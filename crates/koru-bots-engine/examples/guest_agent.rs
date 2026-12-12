@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Linux-only lifecycle acceptance. Synthetic authority, no scheduler or model turn.
+//! Linux shell qualification. Synthetic workspace authority, scheduler held.
+#[cfg(target_os = "linux")]
+#[path = "guest_agent/chat.rs"]
+mod chat;
 #[cfg(not(target_os = "linux"))]
 fn main() {
     panic!("requires the isolated Linux qualification guest")
@@ -74,9 +77,14 @@ mod guest {
 
     fn probe(id: Uuid) {
         let run = Path::new(RUN);
-        let factory = RestrictedCodex::new(*id.as_bytes(), "0.166.0".parse().unwrap())
-            .unwrap()
-            .with_deadline(Instant::now() + Duration::from_secs(10));
+        let factory = RestrictedCodex::new(*id.as_bytes(), "0.166.0".parse().unwrap()).unwrap();
+        if run.join("chat").exists() {
+            let outcome = super::chat::run(factory, request());
+            assert!(empty(id));
+            fs::write(run.join(id.to_string()), outcome).unwrap();
+            return;
+        }
+        let factory = factory.with_deadline(Instant::now() + Duration::from_secs(10));
         if run.join("pinned").exists() {
             let result = factory.verify_startup(request());
             if let Err(e) = &result {
@@ -164,9 +172,16 @@ mod guest {
         );
         let run = Path::new(RUN);
         let pinned = run.join("pinned").exists();
+        let chat = run.join("chat").exists();
         assert_eq!(
             env::args().skip(1).collect::<Vec<_>>(),
-            [if pinned { "--pinned" } else { "--crash" }]
+            [if chat {
+                "--chat"
+            } else if pinned {
+                "--pinned"
+            } else {
+                "--crash"
+            }]
         );
         let bot: Uuid = fs::read_to_string("/bot-id")
             .unwrap()
@@ -247,7 +262,19 @@ mod guest {
             "KORU_BOT_REGISTERED worker={:.8}",
             first.simple().to_string()
         );
-        let last = if pinned {
+        let last = if chat {
+            let marker = run.join(first.to_string());
+            let start = Instant::now();
+            while !marker.metadata().is_ok_and(|m| m.len() > 0) {
+                if start.elapsed() >= Duration::from_secs(124) || current() != Some(first) {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(200));
+            }
+            let outcome = fs::read_to_string(marker).unwrap_or_else(|_| "timeout".into());
+            println!("KORU_CHAT_ENDED outcome={outcome}");
+            first
+        } else if pinned {
             let file = run.join(first.to_string());
             let mut sample = Instant::now();
             let mut previous = None;
