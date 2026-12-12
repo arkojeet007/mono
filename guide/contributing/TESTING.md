@@ -15,6 +15,31 @@ lifetime, registration timeout, wake during shutdown, and nested containment
 with a scripted provider. It opens new engine.db and bot.db files only under
 that fresh root. No Store or account is used; ordinary suite invocation skips it.
 
+For an offline restart check, run
+`cargo run -p koru-bots-engine --example routine_recovery -- create <new-absolute-directory> <bot-uuid>`.
+Run it again with `resume` and the same directory and UUID. It uses synthetic
+time, creates one five-minute Routine, then replays setup across a restart and
+after a pause. It leaves the fixture on disk for inspection. The example never
+dispatches a turn or opens a Store.
+
+The Linux `guest_retirement` example requires a disposable guest with the
+test cgroup, a synthetic provider and the fixed `koru-codex-launch` helper
+built with `--features restricted-codex-helper`. It deliberately kills its own
+worker during a stalled handshake and verifies that a surviving provider tree
+is cleared before the next probe. Keep it out of real service guests.
+
+For the integrated lifecycle check build
+`cargo build -p koru-bots-engine --features guest-qualification --example guest_agent`.
+Only run it in the disposable qualification image as the trusted service user.
+The image supplies the isolated root created by `routine_recovery`, the
+delegated cgroup, the fixed helper, a synthetic provider for `--crash`
+and a read-only pinned CLI for `--pinned`. The supervisor authenticates
+the engine and wakes a real Bot worker. The first check must observe a
+populated provider group **after** worker death, hold a replacement until
+cleanup succeeds, then pass a fresh version probe. The second verifies
+CLI initialization and an empty group on shutdown. The scheduler stays on
+hold throughout. Neither step needs an account or submits a model turn.
+
 The Bots session driver's ordinary tests use in-memory databases and scripted
 providers. Its separate Windows proof is opt-in:
 `python crates/koru-bots-engine/tests/session_process.py --run --root <new-absolute-directory> --program <installed-ACP-wrapper>`.

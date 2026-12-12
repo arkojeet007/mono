@@ -399,6 +399,85 @@ fn created_on_at_due_boundary_retains_the_miss_without_running_it_late() {
     );
 }
 #[test]
+fn five_minute_restart_and_pause_preserve_the_two_claimed_occurrences() {
+    // New York's 2026 changes. Recurrence resolves a wall time to its first
+    // occurrence. After 01:55 EDT the next distinct minute is 02:00 EST.
+    const STEP: i64 = 300_000;
+    for (zone, boundary, repeated) in [
+        ("UTC", STEP * 2, 0),
+        ("America/New_York", 1_772_953_200_000, 0),
+        ("America/New_York", 1_793_512_800_000, 3_600_000),
+    ] {
+        let mut f = Fixture::new();
+        let setup = Uuid::new_v4();
+        let create = Change::Create {
+            bot: f.bot,
+            expected_bot_revision: 1,
+            name: "Briefing".into(),
+            objective: "fetch the latest us news today".into(),
+            recurrence: RecurrenceRule::zoned("*/5 * * * *".parse().unwrap(), zone).unwrap(),
+            documents: vec![],
+            selection: None,
+        };
+        let first = boundary - STEP;
+        let second = boundary + repeated;
+        let row = change(&mut f.db, &f.who, setup, &create, first - STEP + 1)
+            .unwrap()
+            .answer
+            .routine;
+        assert_eq!(row.next_due_ms, Some(first));
+        f.tick(first);
+        let a = f.claim(&row, first + 1);
+        f.publish(&a, first + 2);
+        assert_eq!(f.db.routine_deadline().unwrap(), Some(second));
+        if repeated > 0 {
+            f.tick(boundary);
+            assert_eq!(f.history(&row).len(), 1);
+        }
+        // Repeated startup scans at exactly the due minute.
+        for _ in 0..2 {
+            f.db.evaluate_routines(second, &SystemZone::utc(), Some(None))
+                .unwrap();
+        }
+        let b = f.claim(&row, second + 1);
+        assert_ne!(a.turn, b.turn);
+        let pause = Change::Enable {
+            bot: f.bot,
+            routine: row.id,
+            revision: row.revision,
+            enabled: false,
+        };
+        let command = Uuid::new_v4();
+        let paused = change(&mut f.db, &f.who, command, &pause, second + 2).unwrap();
+        assert!(!paused.answer.routine.enabled);
+        f.publish(&b, second + 3);
+        assert!(
+            change(&mut f.db, &f.who, command, &pause, second + 4)
+                .unwrap()
+                .replayed
+        );
+        assert!(
+            change(&mut f.db, &f.who, setup, &create, second + 5)
+                .unwrap()
+                .replayed
+        );
+        f.tick(second + STEP);
+        let history = f.history(&row);
+        assert_eq!(history.len(), 2);
+        assert!(
+            history
+                .iter()
+                .all(|run| run.state == "answered" && run.reply.is_some())
+        );
+        assert_ne!(history[0].reply, history[1].reply);
+        for at in [first, second] {
+            assert!(history.iter().any(|run| run.occurrence_ms == at));
+        }
+        assert_eq!(f.db.routine_deadline().unwrap(), None);
+    }
+}
+
+#[test]
 fn three_due_routines_create_three_messages_and_cards_atomically() {
     let mut f = Fixture::new();
     let rows = (0..3)

@@ -49,6 +49,7 @@ pub(super) fn serve(
     bootstrap: Bootstrap,
     input: std::io::Stdin,
     policy: crate::launcher::Policy,
+    host: crate::launcher::Host,
 ) -> Result<(), Error> {
     // Each early step says why it failed. A customer's engine ended within
     // two milliseconds of starting, six times, and the log held only
@@ -67,11 +68,12 @@ pub(super) fn serve(
     database.recover_interrupted_turns()?;
     database.connection.execute("DELETE FROM workers", [])?;
     let (worker_requests, worker_commands) = mpsc::sync_channel::<crate::carrier::Request>(64);
-    let launcher = crate::launcher::Launcher::start(
+    let launcher = crate::launcher::Launcher::start_on(
         bootstrap.root.clone(),
         bootstrap.segment.clone(),
         policy,
         worker_requests,
+        host,
     )?;
     let (sender, receiver) = mpsc::sync_channel(64);
     let launch_id = bootstrap.launch_id;
@@ -108,7 +110,7 @@ pub(super) fn serve(
                     .name("koru-bots connection".into())
                     .spawn(move || {
                         let _permit = permit;
-                        handle(stream, &identity, sender);
+                        handle(stream, &identity, sender, host);
                     });
             }
         })
@@ -121,12 +123,16 @@ pub(super) fn serve(
     let mut retry_dispatch = None;
     let mut routine_clock = crate::routines::clock::Clock::new();
     loop {
-        match routine_clock.poll(&mut database, now_ms(), std::time::Instant::now()) {
-            Ok(changed) => dispatch |= changed,
-            Err(_) => routine_clock.retry(std::time::Instant::now()),
+        // The offline guest has no entitlement, gateway or workspace grant.
+        // Hold the scheduler from the very first scan, including on restart.
+        if host.local() {
+            match routine_clock.poll(&mut database, now_ms(), std::time::Instant::now()) {
+                Ok(changed) => dispatch |= changed,
+                Err(_) => routine_clock.retry(std::time::Instant::now()),
+            }
+            dispatch |= recovery.poll(&mut database, std::time::Instant::now());
+            contexts.poll(&admission);
         }
-        dispatch |= recovery.poll(&mut database, std::time::Instant::now());
-        contexts.poll(&admission);
         pending.extend(launcher.events());
         while let Some(event) = pending.pop_front() {
             let current = match &event {
@@ -220,7 +226,7 @@ pub(super) fn serve(
             let _ = request.reply.try_send(response);
         }
         dispatch |= retry_dispatch.is_some_and(|deadline| std::time::Instant::now() >= deadline);
-        if dispatch {
+        if dispatch && host.local() {
             // A committed Stop remains discoverable even if the first read
             // after its commit fails. Never free a physical slot here.
             admission.set_capacity(launcher.capacity());
@@ -384,6 +390,7 @@ fn handle(
     mut stream: koru_ipc::Stream,
     bootstrap: &Bootstrap,
     actor: mpsc::SyncSender<ActorCommand>,
+    host: crate::launcher::Host,
 ) {
     koru_ipc::set_timeouts(&stream, Some(TIMEOUT));
     let Ok((version, request)) = koru_ipc::frame::read_frame::<_, Request>(&mut stream) else {
@@ -394,6 +401,18 @@ fn handle(
     }
     let response = if !matches_authority(&request.authority, &bootstrap.authority) {
         Reply::Refused(Error::Unauthenticated)
+    } else if !host.local()
+        && !matches!(
+            request.command,
+            Command::Hello
+                | Command::Capacity
+                | Command::Status
+                | Command::Stop
+                | Command::WakeBot { .. }
+                | Command::StopBot { .. }
+        )
+    {
+        Reply::Refused(Error::InvalidRequest)
     } else {
         match request.command {
             Command::Creation(request) => {

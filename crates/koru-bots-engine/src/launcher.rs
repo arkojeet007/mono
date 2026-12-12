@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! The Windows local launcher. The engine queues commands; a lifecycle thread
+//! The local launcher. The engine queues commands; a lifecycle thread
 //! owns its Bot-keyed table. Blocking stops each have their own lifecycle task.
 //! No launch, stop or settings read runs on the engine's dispatch thread.
 
@@ -17,6 +17,37 @@ use std::sync::{
 };
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
+
+#[derive(Clone, Copy)]
+pub(crate) enum Host {
+    Local,
+    #[cfg(all(target_os = "linux", feature = "guest-qualification"))]
+    OfflineGuest,
+}
+
+impl Host {
+    pub(crate) fn local(self) -> bool {
+        matches!(self, Self::Local)
+    }
+
+    fn capacity(self, root: &std::path::Path) -> u32 {
+        if self.local() {
+            crate::capacity::configured(root)
+        } else {
+            1
+        }
+    }
+
+    fn retired(self, _id: Uuid) -> bool {
+        match self {
+            Self::Local => true,
+            #[cfg(all(target_os = "linux", feature = "guest-qualification"))]
+            Self::OfflineGuest => {
+                koru_session_runtime::providers::RestrictedCodex::retire(*_id.as_bytes()).is_ok()
+            }
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub struct Policy {
@@ -72,6 +103,7 @@ struct Entry {
     idle_since: Option<Instant>,
     stop_started: bool,
     wake_after_stop: bool,
+    retry_cleanup: Option<Instant>,
 }
 
 pub struct Launcher {
@@ -88,8 +120,16 @@ impl Launcher {
         policy: Policy,
         requests: mpsc::SyncSender<crate::carrier::Request>,
     ) -> Result<Self, Error> {
-        // Unix containment has not been qualified; never silently claim it.
-        if !cfg!(windows) {
+        Self::start_on(root, segment, policy, requests, Host::Local)
+    }
+    pub(crate) fn start_on(
+        root: PathBuf,
+        segment: String,
+        policy: Policy,
+        requests: mpsc::SyncSender<crate::carrier::Request>,
+        host: Host,
+    ) -> Result<Self, Error> {
+        if host.local() && !cfg!(windows) {
             return Err(Error::EngineUnavailable);
         }
         let listener = koru_ipc::Listener::bind(crate::bot_worker::endpoint(&root, &segment)?)
@@ -107,7 +147,7 @@ impl Launcher {
                 run(
                     root,
                     segment,
-                    policy,
+                    (policy, host),
                     entries,
                     receiver,
                     event_tx,
@@ -191,13 +231,13 @@ impl Drop for Launcher {
 fn run(
     root: PathBuf,
     segment: String,
-    policy: Policy,
+    (policy, host): (Policy, Host),
     registry: Registry,
     commands: mpsc::Receiver<Command>,
     events: mpsc::Sender<Event>,
     capacity: Arc<AtomicU32>,
 ) {
-    capacity.store(crate::capacity::configured(&root), Ordering::Release);
+    capacity.store(host.capacity(&root), Ordering::Release);
     let mut entries: BTreeMap<Uuid, Entry> = BTreeMap::new();
     let (stopped, stop_results) = mpsc::channel();
     let mut wake_again = VecDeque::new();
@@ -208,13 +248,13 @@ fn run(
         };
         match command {
             Ok(Command::RefreshCapacity(reply)) => {
-                let sessions = crate::capacity::configured(&root);
+                let sessions = host.capacity(&root);
                 capacity.store(sessions, Ordering::Release);
                 let _ = events.send(Event::CapacityChanged);
                 let _ = reply.try_send(crate::worker::Reply::Capacity { sessions });
             }
             Ok(Command::Ensure(bot)) if !entries.contains_key(&bot) => {
-                capacity.store(crate::capacity::configured(&root), Ordering::Release);
+                capacity.store(host.capacity(&root), Ordering::Release);
                 let gate = Arc::new(Gate {
                     bootstrap: Bootstrap {
                         bot,
@@ -247,7 +287,7 @@ fn run(
                     %bot,
                     incarnation = %gate.bootstrap.incarnation,
                 );
-                let handle = launch(gate.clone(), policy);
+                let handle = launch(gate.clone(), policy, host);
                 entries.insert(
                     bot,
                     Entry {
@@ -256,6 +296,7 @@ fn run(
                         idle_since: None,
                         stop_started: false,
                         wake_after_stop: false,
+                        retry_cleanup: None,
                     },
                 );
             }
@@ -283,16 +324,29 @@ fn run(
         let completed: Vec<_> = entries
             .iter()
             .filter(|(_, entry)| {
-                entry.stop_started && entry.handle.status().state == State::Stopped
+                entry.stop_started
+                    && (entry.retry_cleanup.is_some()
+                        || entry.handle.status().state == State::Stopped)
             })
             .map(|(bot, entry)| (*bot, entry.gate.bootstrap.incarnation, true))
             .collect();
         for (bot, incarnation, gone) in stop_results.try_iter().chain(completed) {
             if gone
-                && entries
-                    .get(&bot)
-                    .is_some_and(|e| e.gate.bootstrap.incarnation == incarnation)
+                && let Some(entry) = entries.get_mut(&bot)
+                && entry.gate.bootstrap.incarnation == incarnation
             {
+                // Reaping a trusted worker says nothing about another UID.
+                // Both a direct stop reply and late Stopped pass this fence.
+                if entry.retry_cleanup.is_some_and(|t| Instant::now() < t) {
+                    continue;
+                }
+                if !host.retired(incarnation) {
+                    if entry.retry_cleanup.is_none() {
+                        tracing::warn!(target: "koru::bots", event = "bot_worker.cleanup_pending", %incarnation);
+                    }
+                    entry.retry_cleanup = Some(Instant::now() + Duration::from_millis(100));
+                    continue;
+                }
                 // This is the only removal path. Timed-out stops retain ownership.
                 if entries
                     .remove(&bot)
@@ -341,12 +395,15 @@ fn run(
             }
         }
     }
-    // Shutdown is already off dispatch. No process can survive the engine's Job.
+    // On unconfirmed shutdown leave ownership to guest init and the next
+    // exclusive startup sweep. Never advertise an Ended event here.
     for entry in entries.values() {
         entry.gate.stopping.store(true, Ordering::Release);
     }
     for entry in entries.values() {
-        let _ = entry.handle.stop();
+        if !entry.handle.stop().child_is_gone() || !host.retired(entry.gate.bootstrap.incarnation) {
+            tracing::warn!(target: "koru::bots", event = "bot_worker.shutdown_unconfirmed");
+        }
     }
 }
 
@@ -371,10 +428,10 @@ fn begin_stop(entry: &mut Entry, results: &mpsc::Sender<(Uuid, Uuid, bool)>) {
     }
 }
 
-fn launch(gate: Arc<Gate>, policy: Policy) -> WorkerHandle<Arc<Gate>> {
+fn launch(gate: Arc<Gate>, policy: Policy, host: Host) -> WorkerHandle<Arc<Gate>> {
     let child = gate.clone();
     let mut spec = WorkerSpec::new(
-        "bot",
+        if host.local() { "bot" } else { "bot-probe" },
         move |_| {
             Ok(LaunchPlan {
                 args: vec!["--bot".into(), child.bootstrap.bot.to_string().into()],

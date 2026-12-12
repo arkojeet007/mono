@@ -58,6 +58,24 @@ pub fn run_supervised(bot: Uuid) -> Result<(), Error> {
 /// caller chooses the file: logging is an executable's choice, not this
 /// library's.
 pub fn run_supervised_logged<G>(bot: Uuid, logging: impl FnOnce(&Path) -> G) -> Result<(), Error> {
+    registered(bot, logging, None)
+}
+
+/// Run a lifecycle probe inside a real registered worker. The guest has
+/// no desktop account or gateway, so it can never enter the ordinary pool.
+#[cfg(all(target_os = "linux", feature = "guest-qualification"))]
+pub fn run_offline_probe(bot: Uuid, probe: fn(Uuid)) -> Result<(), Error> {
+    let lock = std::fs::File::open("/run/qualification/worker.lock")
+        .map_err(|_| Error::EngineUnavailable)?;
+    lock.try_lock().map_err(|_| Error::EngineUnavailable)?;
+    registered(bot, |_| (), Some(probe))
+}
+
+fn registered<G>(
+    bot: Uuid,
+    logging: impl FnOnce(&Path) -> G,
+    probe: Option<fn(Uuid)>,
+) -> Result<(), Error> {
     let mut input = std::io::stdin();
     let bytes =
         koru_agent_worker::read_bootstrap_line(&mut input).map_err(|_| Error::InvalidRequest)?;
@@ -107,11 +125,16 @@ pub fn run_supervised_logged<G>(bot: Uuid, logging: impl FnOnce(&Path) -> G) -> 
         return Err(Error::Unauthenticated);
     }
     let database = BotDatabase::open(&bootstrap.root, bot)?;
+    if let Some(probe) = probe {
+        std::thread::Builder::new()
+            .name("guest probe".into())
+            .spawn(move || probe(bootstrap.incarnation))
+            .map_err(|_| Error::EngineUnavailable)?;
+    }
     #[cfg(feature = "provider-runtime")]
-    {
+    if probe.is_none() {
         return runtime::run(stream, bootstrap, database, parent_alive);
     }
-    #[cfg(not(feature = "provider-runtime"))]
     {
         let _database = database;
         while parent_alive.load(std::sync::atomic::Ordering::Acquire) {

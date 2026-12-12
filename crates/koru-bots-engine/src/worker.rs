@@ -153,6 +153,46 @@ pub fn run_supervised_with_policy(
     root: &Path,
     policy: crate::launcher::Policy,
 ) -> Result<(), Error> {
+    supervised(root, policy, crate::launcher::Host::Local)
+}
+
+/// Only the isolated qualification image has this root, marker and delegated
+/// subtree. The normal Agent and launcher never select this path.
+#[cfg(all(target_os = "linux", feature = "guest-qualification"))]
+pub fn run_offline_guest() -> Result<(), Error> {
+    use std::fs;
+    let root = Path::new("/data/proof");
+    if fs::read_to_string("/etc/koru-retirement-fixture")
+        .as_deref()
+        .ok()
+        != Some("offline\n")
+        || fs::read_to_string("/proc/self/cgroup").as_deref().ok() != Some("0::/fixture/trusted\n")
+        || !root.join("routine-recovery-fixture").is_file()
+    {
+        return Err(Error::EngineUnavailable);
+    }
+    let lock =
+        fs::File::open("/run/qualification/engine.lock").map_err(|_| Error::EngineUnavailable)?;
+    lock.try_lock().map_err(|_| Error::EngineUnavailable)?;
+    // A worker outliving the previous engine must exit before the sweep.
+    let worker =
+        fs::File::open("/run/qualification/worker.lock").map_err(|_| Error::EngineUnavailable)?;
+    worker.try_lock().map_err(|_| Error::EngineUnavailable)?;
+    koru_session_runtime::providers::RestrictedCodex::reap_stale()
+        .map_err(|_| Error::EngineUnavailable)?;
+    drop(worker);
+    supervised(
+        root,
+        Default::default(),
+        crate::launcher::Host::OfflineGuest,
+    )
+}
+
+fn supervised(
+    root: &Path,
+    policy: crate::launcher::Policy,
+    host: crate::launcher::Host,
+) -> Result<(), Error> {
     let mut input = std::io::stdin();
     let bytes =
         koru_agent_worker::read_bootstrap_line(&mut input).map_err(|_| Error::InvalidRequest)?;
@@ -165,5 +205,5 @@ pub fn run_supervised_with_policy(
     {
         return Err(Error::InvalidRequest);
     }
-    server::serve(bootstrap, input, policy)
+    server::serve(bootstrap, input, policy, host)
 }
