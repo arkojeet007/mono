@@ -216,6 +216,9 @@ fn scenario(killed: u8) -> Result<(), String> {
             }
             match listener.accept() {
                 Ok((stream, _)) => {
+                    // Windows can inherit nonblocking mode from the listener.
+                    // The child may still be writing its readiness report.
+                    stream.set_nonblocking(false).map_err(|e| e.to_string())?;
                     stream
                         .set_read_timeout(Some(Duration::from_secs(2)))
                         .map_err(|e| e.to_string())?;
