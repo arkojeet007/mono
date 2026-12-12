@@ -18,6 +18,8 @@ const DEFAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Clone)]
 pub struct CodexConfig {
+    #[cfg(target_os = "linux")]
+    pub(super) restricted: Option<super::RestrictedCodex>,
     pub(super) executable: OsString,
     pub(super) working_directory: PathBuf,
     pub(super) executable_version: ProviderVersion,
@@ -65,6 +67,8 @@ impl CodexConfig {
             ));
         }
         Ok(Self {
+            #[cfg(target_os = "linux")]
+            restricted: None,
             executable: executable.into(),
             working_directory,
             executable_version,

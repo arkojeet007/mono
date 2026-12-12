@@ -7,6 +7,14 @@ license.workspace = true
 publish = false
 description = "Headless PTY transport and session runtime for Koru."
 
+[features]
+restricted-codex-helper = []
+
+[[bin]]
+name = "koru-codex-launch"
+path = "src/bin/koru-codex-launch/main.rs"
+required-features = ["restricted-codex-helper"]
+
 [dependencies]
 agent-client-protocol-schema = { version = "=1.7.0", default-features = false }
 base64.workspace = true

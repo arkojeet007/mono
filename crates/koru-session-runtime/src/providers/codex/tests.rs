@@ -200,6 +200,39 @@ fn initialize_frames(image: bool) -> Vec<Value> {
     ]
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn restricted_approval_declines_and_ends_instead_of_waiting_for_the_owner() {
+    for (method, result) in [
+        (
+            "item/commandExecution/requestApproval",
+            json!({"decision": "decline"}),
+        ),
+        (
+            "item/fileChange/requestApproval",
+            json!({"decision": "decline"}),
+        ),
+        (
+            "item/permissions/requestApproval",
+            json!({"permissions": {}, "scope": "turn"}),
+        ),
+    ] {
+        let (mut control, state) = replay_control(
+            [json!({"id": 19, "method": method, "params": {"turnId": "unattended"}})],
+            Arc::new(NoopAttachmentPathResolver),
+        );
+        control.config.restricted = Some(RestrictedCodex::replay());
+        let error = control.next_event(Duration::ZERO).unwrap_err();
+        assert_eq!(error.stage, ProviderStage::Approval);
+        assert!(control.approvals.is_empty());
+        assert!(control.events.is_empty());
+        assert_eq!(
+            state.lock().unwrap().sent,
+            [json!({"id":19, "result":result})]
+        );
+    }
+}
+
 #[test]
 fn paginated_model_list_selects_one_default_and_forwards_each_cursor() {
     let (mut control, state) = replay_control(

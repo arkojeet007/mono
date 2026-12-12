@@ -8,11 +8,17 @@ mod modes;
 mod normalize;
 mod probe;
 mod questions;
+#[cfg(any(target_os = "linux", test))]
+mod restricted;
 mod skills;
 
 pub use config::CodexConfig;
 pub use launch::{KORU_MCP_SERVER_NAME, mcp_server_overrides};
 pub use probe::{CodexCompatibilityProbe, CodexFactory};
+#[cfg(target_os = "linux")]
+pub(super) use restricted::ProviderGroup;
+#[cfg(target_os = "linux")]
+pub use restricted::RestrictedCodex;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::str::FromStr;
@@ -218,12 +224,28 @@ impl CodexControl {
             ProviderStage::Initialize,
         )?;
         validate_initialize(&initialized, &self.config.executable_version)?;
+        #[cfg(target_os = "linux")]
+        if self.config.restricted.is_some()
+            && (initialized["platformOs"] != "linux"
+                || initialized["codexHome"] != "/run/koru-cli/home")
+        {
+            return Err(failure(
+                ErrorCode::ProviderIncompatible,
+                ProviderStage::Initialize,
+                ProviderDiagnostic::HandshakeRejected,
+            ));
+        }
         self.notify("initialized", json!({}))?;
         Ok(())
     }
 
     fn ensure_transport(&mut self) -> Result<(), ProviderFailure> {
         if self.transport.is_none() {
+            #[cfg(target_os = "linux")]
+            if let Some(guest) = &self.config.restricted {
+                self.transport = Some(Box::new(guest.spawn(&self.config)?));
+                return Ok(());
+            }
             let argv = launch::render_argv_with(
                 self.config.delegation.as_ref(),
                 &self.config.mcp_servers,
@@ -372,6 +394,10 @@ impl CodexControl {
     /// Start a Koru-minted turn on the thread (`turn/start`).
     fn start_turn(&mut self, input: AgentInput) -> Result<(), ProviderFailure> {
         input.validate(self.config.maximum_input_bytes)?;
+        #[cfg(target_os = "linux")]
+        if self.config.restricted.is_some() {
+            restricted::check_input(&input)?;
+        }
         let fingerprint = input_fingerprint(&input);
         if let Some(existing) = self.turns.get(&input.turn_id) {
             if existing.fingerprint != fingerprint {
@@ -590,6 +616,14 @@ impl CodexControl {
 
     /// Add input to the running turn (`turn/steer`).
     pub(super) fn steer_turn(&mut self, input: AgentInput) -> Result<(), ProviderFailure> {
+        #[cfg(target_os = "linux")]
+        if self.config.restricted.is_some() {
+            return Err(failure(
+                ErrorCode::InvalidRequest,
+                ProviderStage::Submit,
+                ProviderDiagnostic::InvalidInput,
+            ));
+        }
         input.validate(self.config.maximum_input_bytes)?;
         let invalid_state = || {
             failure(
@@ -726,6 +760,10 @@ impl AgentControl for CodexControl {
             params["serviceTier"] = tier;
         }
         let thread = self.call("thread/start", params, ProviderStage::Initialize)?;
+        #[cfg(target_os = "linux")]
+        if self.config.restricted.is_some() {
+            restricted::check_thread(&thread)?;
+        }
         policy.observe_thread(&thread);
         let thread_id = thread
             .pointer("/thread/id")

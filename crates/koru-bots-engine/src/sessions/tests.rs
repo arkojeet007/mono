@@ -25,6 +25,7 @@ enum Steering {
 
 #[derive(Clone, Default)]
 struct Plan {
+    probe_cleanup_failed: bool,
     native_images: bool,
     fail_resume: bool,
     lost: bool,
@@ -73,6 +74,13 @@ impl ManagedProviderFactory for Factory {
                 .into(),
         );
         let plan = records.plans.pop_front().unwrap_or_default();
+        if plan.probe_cleanup_failed {
+            return Err(ProviderFailure::new(
+                koru_session_protocol::ErrorCode::ProviderFailed,
+                ProviderStage::Shutdown,
+                ProviderDiagnostic::Io,
+            ));
+        }
         Ok(ManagedProvider {
             control: Box::new(Agent {
                 records: self.0.clone(),
@@ -1234,6 +1242,23 @@ fn an_agent_ended_by_force_is_retired_and_its_failed_resume_rebuilds() {
     assert!(finish(&mut pool).retired);
     assert_eq!(pool.occupied(), 0);
     pool.admit(f.start()).unwrap();
+}
+
+#[test]
+fn unconfirmed_probe_cleanup_keeps_capacity_before_control_exists() {
+    let f = Fixture::new();
+    f.plan(Plan {
+        probe_cleanup_failed: true,
+        ..Default::default()
+    });
+    let mut pool = Pool::new(f.port.worker, BotDatabase::in_memory().unwrap()).unwrap();
+    pool.admit(f.start()).unwrap();
+    let result = finish(&mut pool);
+    assert!(matches!(result.result, Err(Failure::RetirementUnconfirmed)));
+    assert!(!result.retired);
+    assert!(f.records.lock().unwrap().starts.is_empty());
+    assert_eq!(pool.occupied(), 1);
+    assert_eq!(pool.admit(f.start()), Err(Error::Conflict));
 }
 
 #[test]

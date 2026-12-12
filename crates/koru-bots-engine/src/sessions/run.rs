@@ -138,7 +138,7 @@ fn launch(
     // authority to substitute another thread's provider history.
     delegation.resume = token.clone();
     request.delegation = Some(delegation);
-    let mut provider = start.factory.create(request)?;
+    let mut provider = start.factory.create(request).map_err(factory_failure)?;
     match provider.control.start(AgentStart {
         session_id: session,
         parent_session_id: None,
@@ -151,6 +151,18 @@ fn launch(
             }
             Err(error.into())
         }
+    }
+}
+
+// A version probe can own a process tree before the factory returns a
+// control handle. A failed reap must withhold Retired even on this path.
+fn factory_failure(error: koru_session_runtime::providers::ProviderFailure) -> Failure {
+    if error.stage == koru_session_runtime::providers::ProviderStage::Shutdown
+        && !error.ended_by_force()
+    {
+        Failure::RetirementUnconfirmed
+    } else {
+        Failure::Provider(error)
     }
 }
 

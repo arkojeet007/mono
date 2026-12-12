@@ -233,7 +233,6 @@ impl StdioJsonRpc {
         maximum_outbound_frame_bytes: usize,
         inbound: Arc<TransportWake>,
     ) -> Result<Self, ProviderFailure> {
-        let process_tree = ProcessTree::new()?;
         let mut command = Command::new(executable);
         // The effective `PATH` first, so an adapter's own `env` — and a
         // `PATH` it names — lands on top: `claude-agent-acp` is a
@@ -248,7 +247,26 @@ impl StdioJsonRpc {
         command
             .args(argv)
             .envs(env.iter().map(|(name, value)| (name, value)))
-            .current_dir(cwd)
+            .current_dir(cwd);
+        Self::spawn_prepared(
+            command,
+            ProcessTree::new()?,
+            maximum_inbound_frame_bytes,
+            maximum_outbound_frame_bytes,
+            inbound,
+        )
+    }
+
+    /// The restricted Codex adapter builds its command from an empty environment
+    /// and arms its cgroup before exec. The transport still owns the pipes.
+    pub(super) fn spawn_prepared(
+        mut command: Command,
+        process_tree: ProcessTree,
+        maximum_inbound_frame_bytes: usize,
+        maximum_outbound_frame_bytes: usize,
+        inbound: Arc<TransportWake>,
+    ) -> Result<Self, ProviderFailure> {
+        command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             // Provider stderr is not a protocol channel and may contain user
@@ -297,6 +315,10 @@ impl StdioJsonRpc {
     }
 
     fn terminate(&mut self) -> Result<(), ProviderFailure> {
+        #[cfg(target_os = "linux")]
+        if let Some(group) = &self.process_tree.restricted {
+            return group.retire(&mut self.child);
+        }
         let terminated = self.process_tree.terminate(&mut self.child);
         let waited = self
             .child
@@ -486,17 +508,28 @@ fn spawn_pipe_failure() -> ProviderFailure {
 }
 
 fn terminate_and_wait(process_tree: &ProcessTree, child: &mut Child) {
+    #[cfg(target_os = "linux")]
+    if let Some(group) = &process_tree.restricted {
+        let _ = group.retire(child);
+        return;
+    }
     let _ = process_tree.terminate(child);
     let _ = child.wait();
 }
 
 #[cfg(unix)]
-pub(super) struct ProcessTree;
+pub(super) struct ProcessTree {
+    #[cfg(target_os = "linux")]
+    pub(super) restricted: Option<super::codex::ProviderGroup>,
+}
 
 #[cfg(unix)]
 impl ProcessTree {
     pub(super) fn new() -> Result<Self, ProviderFailure> {
-        Ok(Self)
+        Ok(Self {
+            #[cfg(target_os = "linux")]
+            restricted: None,
+        })
     }
 
     pub(super) fn prepare(&self, command: &mut Command) {
