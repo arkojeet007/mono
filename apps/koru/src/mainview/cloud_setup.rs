@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! Windows operator preview. Preparing a runtime does not change Bot ownership.
+mod grok;
 use super::{Instant, MainView, ToastPayload};
 use koru_ai_core::bots::{Bot, BotLifecycle};
 
@@ -131,7 +132,8 @@ pub(super) fn check_request(
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
-enum Stage {
+pub(super) enum Stage {
+    Inspect,
     Allocate,
     Boot,
     Runtime,
@@ -144,6 +146,7 @@ enum Stage {
 impl Stage {
     fn text(self) -> &'static str {
         match self {
+            Self::Inspect => "Reading Grok conversation settings and Routines…",
             Self::Allocate => "Reserving a local cloud test VM…",
             Self::Boot => "Starting the test VM…",
             Self::Runtime => "Checking the Bot worker and runtime…",
@@ -157,7 +160,7 @@ impl Stage {
     fn running(self) -> bool {
         matches!(
             self,
-            Self::Allocate | Self::Boot | Self::Runtime | Self::Shutdown
+            Self::Inspect | Self::Allocate | Self::Boot | Self::Runtime | Self::Shutdown
         )
     }
 }
@@ -254,7 +257,10 @@ fn run_check(selector: String, mut send: impl FnMut(Stage)) -> std::io::Result<S
     })
 }
 
-pub(super) struct Check(std::sync::mpsc::Receiver<Stage>);
+pub(super) enum Check {
+    Startup(std::sync::mpsc::Receiver<Stage>),
+    Grok(grok::Pending),
+}
 
 impl MainView {
     fn cloud_stage(&mut self, stage: Stage) {
@@ -300,14 +306,17 @@ impl MainView {
             drop(selector);
             sender.send(Stage::Passed).unwrap();
         }
-        self.cloud_check = Some(Check(receiver));
+        self.cloud_check = Some(Check::Startup(receiver));
         self.cloud_stage(Stage::Allocate);
         true
     }
 
     pub(super) fn maintain_cloud_check(&mut self) -> bool {
         use std::sync::mpsc::TryRecvError;
-        let Some(Check(receiver)) = &self.cloud_check else {
+        if matches!(self.cloud_check, Some(Check::Grok(_))) {
+            return self.finish_grok_move();
+        }
+        let Some(Check::Startup(receiver)) = &self.cloud_check else {
             return false;
         };
         let mut last = None;

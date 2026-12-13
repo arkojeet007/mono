@@ -23,7 +23,9 @@ impl MainView {
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
         let preparing = matches!(
             action,
-            MenuAction::PrepareCloudBot | MenuAction::CheckCloudDestination
+            MenuAction::PrepareCloudBot
+                | MenuAction::CheckCloudDestination
+                | MenuAction::PrepareGrokMove
         );
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
         if preparing && self.cloud_check.is_some() {
@@ -75,7 +77,9 @@ impl MainView {
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             if matches!(
                 action,
-                MenuAction::PrepareCloudBot | MenuAction::CheckCloudDestination
+                MenuAction::PrepareCloudBot
+                    | MenuAction::CheckCloudDestination
+                    | MenuAction::PrepareGrokMove
             ) && self.tabs().active_tab().id != tab
             {
                 self.bot_roster_action = None;
@@ -102,12 +106,33 @@ impl MainView {
                 Some(view)
                     if matches!(
                         action,
-                        MenuAction::PrepareCloudBot | MenuAction::CheckCloudDestination
+                        MenuAction::PrepareCloudBot
+                            | MenuAction::CheckCloudDestination
+                            | MenuAction::PrepareGrokMove
                     ) =>
                 {
                     let Some(saved) = view.cloud_selection() else {
                         return false;
                     };
+                    if action == MenuAction::PrepareGrokMove {
+                        let selected = saved.cloned().and_then(|saved| {
+                            let (profile, workspace) =
+                                context.ok_or("Open the Bot’s workspace first.")?;
+                            if saved.id != bot
+                                || saved.config.model.provider.as_str() != "agent-grok"
+                            {
+                                return Err("The selected Bot changed. Try again.");
+                            }
+                            cloud_setup::check_request(
+                                &saved,
+                                profile.as_uuid(),
+                                workspace.as_uuid(),
+                            )?;
+                            Ok((saved, profile.as_uuid()))
+                        });
+                        self.bot_roster_action = None;
+                        return self.begin_grok_move(tab, selected);
+                    }
                     let request = saved.and_then(|saved| {
                         if saved.id != bot {
                             return Err("The selected Bot changed. Try again.");
@@ -176,13 +201,16 @@ impl MainView {
             let items = if let Some(bot) = bot {
                 let row = self.explore.bots().menu_row(bot);
                 let archived = row.as_ref().is_some_and(|row| row.archived);
-                let paused = row.is_some_and(|row| row.paused);
+                let paused = row.as_ref().is_some_and(|row| row.paused);
                 // Settings, per-Bot Pause/Resume, and the Bot's lifecycle
                 // (Archive / Unarchive and Trash).
                 let mut items = vec![MenuAction::BotSettings];
                 if !archived {
                     #[cfg(all(windows, feature = "cloud-bot-preview"))]
                     {
+                        if row.is_some_and(|row| row.provider.as_str() == "agent-grok") {
+                            items.push(MenuAction::PrepareGrokMove);
+                        }
                         items.push(MenuAction::CheckCloudDestination);
                         items.push(MenuAction::PrepareCloudBot);
                     }

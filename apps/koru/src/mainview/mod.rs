@@ -5133,6 +5133,13 @@ impl MainView {
                 #[cfg(all(windows, feature = "cloud-bot-preview"))]
                 (None, MenuAction::TestCloudRuntime) => true,
                 #[cfg(all(windows, feature = "cloud-bot-preview"))]
+                (Some(bot), MenuAction::PrepareGrokMove) => {
+                    self.cloud_check.is_none()
+                        && self.explore.bots().row(*bot).is_some_and(|row| {
+                            !row.archived && row.provider.as_str() == "agent-grok"
+                        })
+                }
+                #[cfg(all(windows, feature = "cloud-bot-preview"))]
                 (Some(bot), MenuAction::PrepareCloudBot | MenuAction::CheckCloudDestination) => {
                     self.cloud_check.is_none()
                         && self.explore.bots().row(*bot).is_some_and(|row| {

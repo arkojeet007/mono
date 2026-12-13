@@ -396,6 +396,8 @@ pub enum MenuAction {
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
     PrepareCloudBot,
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    PrepareGrokMove,
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
     CheckCloudDestination,
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
     TestCloudRuntime,
@@ -1417,6 +1419,8 @@ impl MenuAction {
                     koru_i18n::Key::BotsSwitchModel,
                 ));
             }
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            MenuAction::PrepareGrokMove => "Prepare Grok move…",
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             MenuAction::CheckCloudDestination => "Move to Cloud (dry run)",
             #[cfg(all(windows, feature = "cloud-bot-preview"))]

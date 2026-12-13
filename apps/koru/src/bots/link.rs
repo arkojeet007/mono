@@ -1511,7 +1511,7 @@ pub(crate) fn read(reply: Result<BotResponse, Said>) -> Result<Bot, Failure> {
     }
 }
 
-fn connect(root: Option<&std::path::Path>) -> Option<koru_api_client::Client> {
+pub(crate) fn connect(root: Option<&std::path::Path>) -> Option<koru_api_client::Client> {
     connect_checked(root).ok()
 }
 fn connect_checked(

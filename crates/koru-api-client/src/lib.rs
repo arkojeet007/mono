@@ -34,7 +34,7 @@ use koru_ai_wire::{
 };
 
 #[cfg(feature = "ai")]
-pub use koru_ai_wire::bot_routines;
+pub use koru_ai_wire::{bot_routines, bot_threads};
 use koru_store_core::errors::{Code, Error, Result};
 
 pub use koru_api_wire::WorkspaceLifecycleAction;
