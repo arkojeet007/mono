@@ -35,8 +35,37 @@ pub fn guest_acp_version(kind: &str) -> Option<&'static str> {
 }
 
 /// Only the offline image has the root-owned marker and matching binaries.
-/// No session/new, authorization, tools, account overrides or desktop fallback.
+/// No authorization, tools, account overrides or desktop fallback.
 pub fn probe_guest_acp(kind: &str, incarnation: [u8; 16]) -> Result<Option<u64>, ProviderFailure> {
+    probe(kind, incarnation, false).map(|(peak, _)| peak)
+}
+
+/// Only closed classifications leave the provider boundary.
+#[derive(Debug, PartialEq, Eq)]
+pub enum GuestSession {
+    Created,
+    SignInRequired,
+    Refused,
+}
+
+pub fn probe_guest_session(
+    kind: &str,
+    incarnation: [u8; 16],
+) -> Result<(Option<u64>, GuestSession), ProviderFailure> {
+    if !matches!(kind, "opencode" | "grok" | "antigravity")
+        || !Path::new("/etc/koru-session-probe").is_file()
+    {
+        return Err(handshake_rejected());
+    }
+    let (peak, session) = probe(kind, incarnation, true)?;
+    Ok((peak, session.ok_or_else(handshake_rejected)?))
+}
+
+fn probe(
+    kind: &str,
+    incarnation: [u8; 16],
+    create: bool,
+) -> Result<(Option<u64>, Option<GuestSession>), ProviderFailure> {
     let route = route(kind).ok_or_else(handshake_rejected)?;
     if incarnation == [0; 16] || !Path::new("/etc/koru-acp-probe").is_file() {
         return Err(handshake_rejected());
@@ -92,7 +121,13 @@ pub fn probe_guest_acp(kind: &str, incarnation: [u8; 16]) -> Result<Option<u64>,
             4096,
             TransportWake::provider_default(),
         )?;
-        let result = initialize(&mut rpc, &route, version);
+        let result = initialize(&mut rpc, &route, version).and_then(|()| {
+            if create {
+                session(&mut rpc).map(Some)
+            } else {
+                Ok(None)
+            }
+        });
         rpc.terminate_tree()?;
         result
     })();
@@ -104,7 +139,64 @@ pub fn probe_guest_acp(kind: &str, incarnation: [u8; 16]) -> Result<Option<u64>,
     .and_then(|s| s.trim().parse().ok());
     RestrictedCodex::retire(incarnation)
         .map_err(|e| ProviderFailure::io(ProviderStage::Shutdown, &e))?;
-    result.map(|_| peak)
+    result.map(|session| (peak, session))
+}
+
+fn session(rpc: &mut dyn JsonRpcTransport) -> Result<GuestSession, ProviderFailure> {
+    rpc.send(&json!({"jsonrpc":"2.0","id":2,"method":"session/new",
+        "params":{"cwd":"/run/koru-cli/scratch","mcpServers":[]}}))?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    for _ in 0..64 {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        let TransportReceive::Frame(frame) = rpc.receive(left)? else {
+            break;
+        };
+        // A provider may publish progress before the response. Do not
+        // acknowledge a permission, terminal, file or other client request.
+        if frame["jsonrpc"] == "2.0"
+            && frame.get("id").is_none()
+            && frame.get("result").is_none()
+            && frame.get("error").is_none()
+            && frame.get("method").is_some_and(Value::is_string)
+        {
+            continue;
+        }
+        return session_response(&frame);
+    }
+    Err(handshake_rejected())
+}
+
+fn session_response(frame: &Value) -> Result<GuestSession, ProviderFailure> {
+    if frame["jsonrpc"] != "2.0"
+        || frame["id"] != 2
+        || frame.get("method").is_some()
+        || frame.get("result").is_some() == frame.get("error").is_some()
+    {
+        return Err(handshake_rejected());
+    }
+    if let Some(error) = frame.get("error") {
+        let code = error["code"].as_i64().ok_or_else(handshake_rejected)?;
+        if !error["message"].is_string() {
+            return Err(handshake_rejected());
+        }
+        return Ok(if code == -32000 {
+            GuestSession::SignInRequired
+        } else {
+            GuestSession::Refused
+        });
+    }
+    let result = &frame["result"];
+    decode::<acp::NewSessionResponse>(result).map_err(|_| handshake_rejected())?;
+    if result["sessionId"]
+        .as_str()
+        .is_none_or(|s| s.trim().is_empty())
+    {
+        return Err(handshake_rejected());
+    }
+    Ok(GuestSession::Created)
 }
 
 fn initialize(

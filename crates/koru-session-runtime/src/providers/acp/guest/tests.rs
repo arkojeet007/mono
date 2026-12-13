@@ -2,6 +2,27 @@
 use super::*;
 
 #[test]
+fn session_probe_classifies_only_matching_nonempty_sessions_or_typed_errors() {
+    let created = json!({"jsonrpc":"2.0","id":2,"result":{"sessionId":"temporary"}});
+    assert_eq!(session_response(&created).unwrap(), GuestSession::Created);
+    let mut error = json!({"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"private"}});
+    assert_eq!(
+        session_response(&error).unwrap(),
+        GuestSession::SignInRequired
+    );
+    error["error"]["code"] = json!(-32603);
+    assert_eq!(session_response(&error).unwrap(), GuestSession::Refused);
+    for bad in [
+        json!({"jsonrpc":"2.0","id":2,"method":"session/request_permission"}),
+        json!({"jsonrpc":"2.0","id":1,"result":{"sessionId":"other"}}),
+        json!({"jsonrpc":"2.0","id":2,"result":{"sessionId":" "}}),
+        json!({"jsonrpc":"2.0","id":2,"result":created["result"],"error":error["error"]}),
+    ] {
+        assert!(session_response(&bad).is_err())
+    }
+}
+
+#[test]
 fn every_desktop_managed_route_is_accounted_for() {
     for entry in koru_session_profiles::MANAGED_PROVIDER_REGISTRATIONS {
         if entry.kind == "codex" {

@@ -185,6 +185,34 @@ mod guest {
                     }
                 }
                 [flag, kind]
+                    if flag == "--session-acp"
+                        && matches!(kind.as_str(), "opencode" | "grok" | "antigravity") =>
+                {
+                    use koru_session_runtime::providers::{GuestSession, probe_guest_session};
+                    let id = Uuid::new_v4();
+                    let result = probe_guest_session(kind, *id.as_bytes());
+                    assert!(!group(id).try_exists().unwrap());
+                    match result {
+                        Ok((peak, state)) => {
+                            let outcome = match state {
+                                GuestSession::Created => "created",
+                                GuestSession::SignInRequired => "sign-in-required",
+                                GuestSession::Refused => "refused",
+                            };
+                            let peak = peak
+                                .map(|n| n.to_string())
+                                .unwrap_or_else(|| "unavailable".into());
+                            println!(
+                                "KORU_SESSION kind={kind} outcome={outcome} empty=yes prompts=0 peak_bytes={peak}"
+                            );
+                        }
+                        Err(error) => println!(
+                            "KORU_SESSION kind={kind} outcome=failed empty=yes prompts=0 stage={:?} diagnostic={:?}",
+                            error.stage, error.diagnostic
+                        ),
+                    }
+                }
+                [flag, kind]
                     if flag == "--probe-acp"
                         && koru_session_runtime::providers::guest_acp_version(kind).is_some() =>
                 {

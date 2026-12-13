@@ -56,7 +56,12 @@ Keep any interactive subscription trial separate from automated tests.
 The separate offline ACP image runs the catalog and initialization
 checks with the service identity, a fixed helper, read-only executables
 and a fresh private home per provider. No network or credentials are
-needed. The probe sends only ACP initialize. A missing image, wrong
+needed. The startup probe sends only ACP initialize.
+The optional signed-out session check for OpenCode, Grok and Antigravity
+also sends `session/new` with a scratch directory and no tool servers.
+Check for a nonempty session, a sign-in requirement or a provider refusal.
+A session alone says nothing about access to a model. Never start a login
+or prompt from these checks. A missing image, wrong
 pin, unexpected protocol request or failed retirement cannot pass.
 Run the Linux session runtime library tests and the restricted launcher
 tests when changing this path. Keep the desktop account and ordinary

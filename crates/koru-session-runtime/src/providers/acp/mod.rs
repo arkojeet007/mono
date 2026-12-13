@@ -3,7 +3,7 @@
 #[cfg(target_os = "linux")]
 mod guest;
 #[cfg(target_os = "linux")]
-pub use guest::{guest_acp_version, probe_guest_acp};
+pub use guest::{GuestSession, guest_acp_version, probe_guest_acp, probe_guest_session};
 mod antigravity;
 mod claude;
 mod commands;
