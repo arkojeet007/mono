@@ -16,11 +16,12 @@ pub(super) fn runtime(provider: &str) -> Option<&str> {
 /// A local setup selector only. Never include chat history, prompts, credentials,
 /// working folders, file names or other free text in the terminal arguments.
 pub(super) fn request(bot: &Bot) -> Result<String, &'static str> {
+    // First use permanently fixes the working folder (folder_frozen_at_ms).
+    // Setup neither reads nor moves it. Only an outstanding lock is pending.
     if bot.lifecycle != BotLifecycle::Active
         || bot.open_operation.is_some()
         || bot.pending_change.is_some()
         || bot.folder_lock_request.is_some()
-        || bot.folder_frozen_at_ms.is_some()
         || bot.held_by.is_some()
     {
         return Err("Finish the pending Bot change before cloud setup.");
