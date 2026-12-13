@@ -4,6 +4,58 @@ use koru_ai_core::bots::{BotId, BotRequestId, DeviceId};
 use koru_store_core::ids::WorkspaceId;
 
 #[test]
+fn check_selection_is_scoped_to_home_and_hashes_model_and_revision() {
+    let mut bot = crate::bots::tests::bot(BotId::mint(), WorkspaceId::new(), "private", false);
+    let profile = uuid::Uuid::new_v4();
+    let home = bot.home_workspace.as_uuid();
+    let before = check_request(&bot, profile, home).unwrap();
+    let fields = before.split('.').collect::<Vec<_>>();
+    assert_eq!(fields.len(), 4);
+    assert_eq!(fields[0], "p1");
+    assert_eq!(fields[1].len(), 160);
+    assert!(fields[1].ends_with(&format!(
+        "{}{}",
+        bot.id.as_uuid().simple(),
+        profile.simple()
+    )));
+    assert_eq!(fields[2], "codex");
+    assert_eq!(fields[3].len(), 64);
+    assert!(!before.contains("fixture"));
+    assert!(check_request(&bot, uuid::Uuid::nil(), home).is_err());
+    assert!(check_request(&bot, profile, uuid::Uuid::new_v4()).is_err());
+    bot.revision += 1;
+    let revised = check_request(&bot, profile, home).unwrap();
+    assert_ne!(before, revised);
+    bot.config.model.requested_model = "other".into();
+    assert_ne!(revised, check_request(&bot, profile, home).unwrap());
+}
+
+#[test]
+fn a_complete_ordered_sequence_is_required_to_pass() {
+    let mut stages = Vec::new();
+    let result = progress(
+        &b"boot\r\nruntime\r\nshutdown\r\npassed\r\n"[..],
+        &mut |s| stages.push(s),
+    );
+    assert_eq!(result.unwrap(), Stage::Passed);
+    assert_eq!(stages, [Stage::Boot, Stage::Runtime, Stage::Shutdown]);
+    assert_eq!(progress(&b"busy\n"[..], &mut |_| {}).unwrap(), Stage::Busy);
+    for log in [
+        "",
+        "boot\n",
+        "boot\nruntime\npassed\n",
+        "passed\n",
+        "busy\npassed\n",
+        "boot\nruntime\nshutdown\npassed\nother\n",
+    ] {
+        assert_ne!(
+            progress(log.as_bytes(), &mut |_| {}).unwrap(),
+            Stage::Passed
+        );
+    }
+}
+
+#[test]
 fn scoped_setup_excludes_names_and_folders() {
     let mut bot = crate::bots::tests::bot(BotId::mint(), WorkspaceId::new(), "private", false);
     let first = request(&bot).unwrap();

@@ -80,6 +80,12 @@ mod guest {
 
     fn probe(id: Uuid) {
         let run = Path::new(RUN);
+        // A held worker registers and heartbeats without launching Codex.
+        // The selected ACP binary is probed separately in the same guest.
+        if run.join("held").exists() {
+            fs::write(run.join(id.to_string()), "held").unwrap();
+            return;
+        }
         let factory = RestrictedCodex::new(*id.as_bytes(), "0.166.0".parse().unwrap()).unwrap();
         if run.join("chat").exists() {
             let outcome = super::chat::run(factory, request());
@@ -253,11 +259,15 @@ mod guest {
             ],
         );
         let run = Path::new(RUN);
+        let held = run.join("held").exists();
         let pinned = run.join("pinned").exists();
         let chat = run.join("chat").exists();
         assert_eq!(
             env::args().skip(1).collect::<Vec<_>>(),
-            [if chat {
+            [if held {
+                assert!(!chat && !pinned);
+                "--held"
+            } else if chat {
                 "--chat"
             } else if pinned {
                 "--pinned"
@@ -363,6 +373,17 @@ mod guest {
             }
             let outcome = fs::read_to_string(marker).unwrap_or_else(|_| "timeout".into());
             println!("KORU_CHAT_ENDED outcome={outcome}");
+            first
+        } else if held {
+            wait("held registration", || {
+                fs::read_to_string(run.join(first.to_string()))
+                    .as_deref()
+                    .ok()
+                    == Some("held")
+            });
+            // Held registration must not create any provider group.
+            assert!(!group(first).try_exists().unwrap());
+            println!("KORU_WORKER_HELD");
             first
         } else if pinned {
             let file = run.join(first.to_string());

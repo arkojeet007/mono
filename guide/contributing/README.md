@@ -18,15 +18,19 @@ root alongside it, use `koru.bat root-open .dev-data\root-b`: this uses the buil
 binaries and leaves other roots running. An explicit path may be supplied to
 either command. `koru.bat root-stop <path>` stops only that root's services.
 
-The Windows-only `koru/cloud-bot-preview` Cargo feature adds two
-development actions in the Bots navigator. The header menu tests a
-runtime and the menu on an active Bot prepares its destination using
-freshly read settings. Both use Windows Terminal and require an
-operator-supplied `koru-cloud-setup.ps1` beside the executable. Without
-that helper the app reports that setup is unavailable. Ordinary builds
-omit the actions. The setup selector identifies the user scope, owner
-device, workspace, Bot, runtime and requested model. It grants no
-authority. The desktop keeps its Bot and schedules throughout.
+The Windows-only `koru/cloud-bot-preview` feature adds development actions
+in the Bots navigator. Right-click a managed Bot in its home workspace
+and choose **Move to Cloud (dry run)**. The app reads the current
+settings and displays progress while the operator-supplied
+`koru-cloud-prepare.ps1` checks offline startup and shutdown. The selector
+carries scope, device, workspace, Bot and Profile IDs, the runtime and a
+fingerprint of the selection. It grants no authority. The desktop keeps
+the Bot and its schedules throughout. This check does not verify model
+access or sign-in.
+
+The header runtime test and **Set up cloud runtime…** use the separate
+`koru-cloud-setup.ps1` helper in Windows Terminal. Install both helpers
+beside the executable. Ordinary builds omit these preview actions.
 
 `koru.bat font-test` launches the standalone font comparison editor, using the
 monorepo's fonts and rendering dependencies. Its [controls and implementation](../../apps/koru-font-test/README.md)

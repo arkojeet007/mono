@@ -587,6 +587,19 @@ fn the_dialogs_picked_face_moves_by_the_windows_clock_and_stops_with_it() {
 
 #[cfg(all(windows, feature = "cloud-bot-preview"))]
 #[test]
+fn one_cloud_check_per_window_with_an_in_app_result() {
+    let (mut v, _w) = on_bots();
+    assert!(v.begin_cloud_check(Ok("test".into())));
+    assert!(!v.begin_cloud_check(Ok("duplicate".into())));
+    assert!(v.toast.as_ref().unwrap().0.message().contains("Reserving"));
+    assert!(v.maintain_bot_roster_actions());
+    assert!(v.cloud_check.is_none());
+    assert!(v.toast.as_ref().unwrap().0.message().contains("passed"));
+    assert!(!v.maintain_cloud_check());
+}
+
+#[cfg(all(windows, feature = "cloud-bot-preview"))]
+#[test]
 fn cloud_setup_header_is_reachable_before_the_first_bot() {
     let (mut v, w) = on_bots();
     listed(&mut v, vec![]);

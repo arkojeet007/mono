@@ -105,5 +105,236 @@ impl MainView {
     }
 }
 
+/// Send only the owner-read identities and a fingerprint. This is a local
+/// diagnostic selector. It cannot attest a claim or authorize a transfer.
+pub(super) fn check_request(
+    bot: &Bot,
+    profile: uuid::Uuid,
+    workspace: uuid::Uuid,
+) -> Result<String, &'static str> {
+    if profile.is_nil() || workspace != bot.home_workspace.as_uuid() {
+        return Err("Open the Bot’s home workspace to test the move.");
+    }
+    let selection = request(bot)?;
+    let mut digest = blake3::Hasher::new_derive_key("Koru local destination selection v1");
+    digest.update(&bot.revision.to_le_bytes());
+    digest.update(&bot.policy_revision.to_le_bytes());
+    digest.update(selection.as_bytes());
+    let mut parts = selection.split('.');
+    let scope = parts.nth(1).unwrap();
+    let kind = parts.next().unwrap();
+    Ok(format!(
+        "p1.{scope}{}.{kind}.{}",
+        profile.simple(),
+        digest.finalize().to_hex()
+    ))
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum Stage {
+    Allocate,
+    Boot,
+    Runtime,
+    Shutdown,
+    Passed,
+    Busy,
+    Failed,
+}
+
+impl Stage {
+    fn text(self) -> &'static str {
+        match self {
+            Self::Allocate => "Reserving a local cloud test VM…",
+            Self::Boot => "Starting the test VM…",
+            Self::Runtime => "Checking the Bot worker and runtime…",
+            Self::Shutdown => "Stopping the test VM…",
+            Self::Passed => "Offline VM and runtime startup passed. Your Bot stayed here.",
+            Self::Busy => "Another VM test is running. Finish it and try again.",
+            Self::Failed => "Cloud test did not finish. Your Bot stays here.",
+        }
+    }
+
+    fn running(self) -> bool {
+        matches!(
+            self,
+            Self::Allocate | Self::Boot | Self::Runtime | Self::Shutdown
+        )
+    }
+}
+
+/// No stderr, guest diagnostics or arbitrary child output reaches the UI.
+/// A success marker requires the entire sequence and a clean helper exit.
+fn progress(reader: impl std::io::BufRead, send: &mut impl FnMut(Stage)) -> std::io::Result<Stage> {
+    let mut stage = Stage::Allocate;
+    for line in reader.lines() {
+        stage = match (stage, line?.as_str()) {
+            (Stage::Allocate, "busy") => Stage::Busy,
+            (Stage::Allocate, "boot") => Stage::Boot,
+            (Stage::Boot, "runtime") => Stage::Runtime,
+            (Stage::Runtime, "shutdown") => Stage::Shutdown,
+            (Stage::Shutdown, "passed") => Stage::Passed,
+            _ => Stage::Failed,
+        };
+        if stage.running() {
+            send(stage);
+        }
+    }
+    Ok(stage)
+}
+
+#[cfg(not(test))]
+fn run_check(selector: String, mut send: impl FnMut(Stage)) -> std::io::Result<Stage> {
+    use std::{
+        env, io,
+        os::windows::process::CommandExt,
+        path::PathBuf,
+        process::{Command, Stdio},
+    };
+    let helper = env::current_exe()?.with_file_name("koru-cloud-prepare.ps1");
+    let system = env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+    let mut child = Command::new(system.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
+        .args(["-NoProfile", "-NonInteractive", "-File"])
+        .arg(helper)
+        .arg("-Request")
+        .arg(selector)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .creation_flags(0x08000000) // CREATE_NO_WINDOW
+        .spawn()?;
+    // Bound both the pipe read and the wait for PowerShell. A timed-out
+    // bridge cannot vouch for shutdown. The host keeps its own guest lock.
+    let deadline = Instant::now() + std::time::Duration::from_secs(120);
+    let stdout = child.stdout.take().unwrap();
+    let (events, incoming) = std::sync::mpsc::channel();
+    let reader = std::thread::Builder::new()
+        .name("cloud-progress".into())
+        .spawn(move || {
+            let result = progress(io::BufReader::new(stdout), &mut |stage| {
+                let _ = events.send(Some(stage));
+            });
+            let _ = events.send(None);
+            result
+        });
+    let Ok(reader) = reader else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Ok(Stage::Failed);
+    };
+    loop {
+        match incoming.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(Some(stage)) => send(stage),
+            Ok(None) => break,
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Ok(Stage::Failed);
+            }
+        }
+    }
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(Stage::Failed);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    let result = reader.join().unwrap_or(Ok(Stage::Failed))?;
+    Ok(match result {
+        Stage::Passed if status.success() => Stage::Passed,
+        Stage::Busy if status.code() == Some(75) => Stage::Busy,
+        _ => Stage::Failed,
+    })
+}
+
+pub(super) struct Check(std::sync::mpsc::Receiver<Stage>);
+
+impl MainView {
+    fn cloud_stage(&mut self, stage: Stage) {
+        let mut toast = koru_ui::Toast::new(stage.text().into(), None, Instant::now());
+        if stage.running() {
+            toast = toast.with_progress(koru_ui::ProgressMode::Indeterminate);
+        }
+        self.toast = Some((toast, ToastPayload::None));
+    }
+
+    pub(super) fn begin_cloud_check(&mut self, request: Result<String, &'static str>) -> bool {
+        if self.cloud_check.is_some() {
+            return false;
+        }
+        let selector = match request {
+            Ok(s) => s,
+            Err(reason) => return self.open_cloud_setup(Err(reason)),
+        };
+        let (sender, receiver) = std::sync::mpsc::channel();
+        #[cfg(not(test))]
+        {
+            let wake = self.agent.wake_proxy();
+            let send = move |stage| {
+                let _ = sender.send(stage);
+                if let Some(proxy) = &wake {
+                    let _ = proxy.send_event(koru_workspace_host::app::Wake::Store);
+                }
+            };
+            if std::thread::Builder::new()
+                .name("cloud-check".into())
+                .spawn(move || {
+                    let end = run_check(selector, &send).unwrap_or(Stage::Failed);
+                    send(end);
+                })
+                .is_err()
+            {
+                self.cloud_stage(Stage::Failed);
+                return true;
+            }
+        }
+        #[cfg(test)]
+        {
+            drop(selector);
+            sender.send(Stage::Passed).unwrap();
+        }
+        self.cloud_check = Some(Check(receiver));
+        self.cloud_stage(Stage::Allocate);
+        true
+    }
+
+    pub(super) fn maintain_cloud_check(&mut self) -> bool {
+        use std::sync::mpsc::TryRecvError;
+        let Some(Check(receiver)) = &self.cloud_check else {
+            return false;
+        };
+        let mut last = None;
+        loop {
+            match receiver.try_recv() {
+                Ok(stage) if stage.running() => last = Some(stage),
+                Ok(stage) => {
+                    last = Some(stage);
+                    break;
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    last = Some(Stage::Failed);
+                    break;
+                }
+            }
+        }
+        let Some(stage) = last else {
+            return false;
+        };
+        if !stage.running() {
+            self.cloud_check = None;
+        }
+        self.cloud_stage(stage);
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests;

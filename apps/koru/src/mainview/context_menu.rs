@@ -396,6 +396,8 @@ pub enum MenuAction {
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
     PrepareCloudBot,
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    CheckCloudDestination,
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
     TestCloudRuntime,
     BotSettings,
     PauseBot,
@@ -1416,7 +1418,9 @@ impl MenuAction {
                 ));
             }
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
-            MenuAction::PrepareCloudBot => "Set up Move to Cloud…",
+            MenuAction::CheckCloudDestination => "Move to Cloud (dry run)",
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            MenuAction::PrepareCloudBot => "Set up cloud runtime…",
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             MenuAction::TestCloudRuntime => "Test a cloud runtime…",
             MenuAction::BotSettings => {

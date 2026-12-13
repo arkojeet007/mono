@@ -70,10 +70,22 @@ fn probe(
     if incarnation == [0; 16] || !Path::new("/etc/koru-acp-probe").is_file() {
         return Err(handshake_rejected());
     }
-    let version = guest_acp_version(kind).ok_or_else(handshake_rejected)?;
+    // The app preview carries the same OpenCode build as the desktop.
+    // Keep the standalone qualification image on its original pin.
+    let preview_opencode = kind == "opencode"
+        && std::fs::read_to_string("/etc/koru-preview").as_deref().ok() == Some("opencode\n");
+    let version = if preview_opencode {
+        "2.4.5"
+    } else {
+        guest_acp_version(kind).ok_or_else(handshake_rejected)?
+    };
     // Grok omits agentInfo. Antigravity has a different desktop binary.
     // Compare the immutable image bytes before launching either one.
     let digest = match kind {
+        "opencode" if preview_opencode => Some((
+            "/cli/opencode",
+            "2447043d446e3de367d76f2b9b46983d317c53ec058e020178b13ec096c02181",
+        )),
         "grok" => Some((
             "/cli/grok",
             "c2e1e0e9b2fdc73e22ca750b739661e937f235ae5813dd2c4549c350f55bc08a",

@@ -825,6 +825,8 @@ pub struct MainView {
     /// tab, and its one read off the window thread (`bots::labels`).
     bot_labels: crate::bots::labels::ChatLabels,
     bot_roster_action: Option<(koru_ai_core::bots::BotId, u64, MenuAction)>,
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    cloud_check: Option<cloud_setup::Check>,
     /// **The trashed Bots and Bot conversations, for the Trash tab** (S14):
     /// read only while a Trash tab is in front, off the window thread.
     bot_trash: crate::bots::trash::BotTrash,
@@ -2113,6 +2115,8 @@ impl MainView {
             document_previews: Default::default(),
             bot_labels: crate::bots::labels::ChatLabels::default(),
             bot_roster_action: None,
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            cloud_check: None,
             bot_trash: crate::bots::trash::BotTrash::default(),
             held_chat_opens: Vec::new(),
             ai_computer_ask: None,
@@ -5129,10 +5133,11 @@ impl MainView {
                 #[cfg(all(windows, feature = "cloud-bot-preview"))]
                 (None, MenuAction::TestCloudRuntime) => true,
                 #[cfg(all(windows, feature = "cloud-bot-preview"))]
-                (Some(bot), MenuAction::PrepareCloudBot) => {
-                    self.explore.bots().row(*bot).is_some_and(|row| {
-                        !row.archived && cloud_setup::runtime(row.provider.as_str()).is_some()
-                    })
+                (Some(bot), MenuAction::PrepareCloudBot | MenuAction::CheckCloudDestination) => {
+                    self.cloud_check.is_none()
+                        && self.explore.bots().row(*bot).is_some_and(|row| {
+                            !row.archived && cloud_setup::runtime(row.provider.as_str()).is_some()
+                        })
                 }
                 (None, MenuAction::BotTeamPause(_)) => self
                     .explore

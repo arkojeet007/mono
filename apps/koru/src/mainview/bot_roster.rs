@@ -21,7 +21,14 @@ impl MainView {
             };
         };
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
-        let preparing = action == MenuAction::PrepareCloudBot;
+        let preparing = matches!(
+            action,
+            MenuAction::PrepareCloudBot | MenuAction::CheckCloudDestination
+        );
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        if preparing && self.cloud_check.is_some() {
+            return false;
+        }
         #[cfg(not(all(windows, feature = "cloud-bot-preview")))]
         let preparing = false;
         if !preparing
@@ -60,13 +67,25 @@ impl MainView {
     }
 
     pub(super) fn maintain_bot_roster_actions(&mut self) -> bool {
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        let mut changed = self.maintain_cloud_check();
+        #[cfg(not(all(windows, feature = "cloud-bot-preview")))]
         let mut changed = false;
         if let Some((bot, tab, action)) = self.bot_roster_action {
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
-            if action == MenuAction::PrepareCloudBot && self.tabs().active_tab().id != tab {
+            if matches!(
+                action,
+                MenuAction::PrepareCloudBot | MenuAction::CheckCloudDestination
+            ) && self.tabs().active_tab().id != tab
+            {
                 self.bot_roster_action = None;
                 return true;
             }
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            let context = match (&self.pane_context, &self.profile_wait.waiting) {
+                (Some((_, profile, _, Some(workspace))), None) => Some((*profile, *workspace)),
+                _ => None,
+            };
             match self.asking_bot_tab_mut(tab, bot) {
                 None => self.bot_roster_action = None,
                 Some(view) if action == MenuAction::EditBotIdentity => {
@@ -80,7 +99,12 @@ impl MainView {
                     changed = true;
                 }
                 #[cfg(all(windows, feature = "cloud-bot-preview"))]
-                Some(view) if action == MenuAction::PrepareCloudBot => {
+                Some(view)
+                    if matches!(
+                        action,
+                        MenuAction::PrepareCloudBot | MenuAction::CheckCloudDestination
+                    ) =>
+                {
                     let Some(saved) = view.cloud_selection() else {
                         return false;
                     };
@@ -88,9 +112,21 @@ impl MainView {
                         if saved.id != bot {
                             return Err("The selected Bot changed. Try again.");
                         }
+                        if action == MenuAction::CheckCloudDestination {
+                            let (profile, workspace) =
+                                context.ok_or("Open the Bot’s workspace first.")?;
+                            return cloud_setup::check_request(
+                                saved,
+                                profile.as_uuid(),
+                                workspace.as_uuid(),
+                            );
+                        }
                         cloud_setup::request(saved)
                     });
                     self.bot_roster_action = None;
+                    if action == MenuAction::CheckCloudDestination {
+                        return self.begin_cloud_check(request);
+                    }
                     return self.open_cloud_setup(request);
                 }
                 Some(view) if view.identity_loaded() => {
@@ -146,7 +182,10 @@ impl MainView {
                 let mut items = vec![MenuAction::BotSettings];
                 if !archived {
                     #[cfg(all(windows, feature = "cloud-bot-preview"))]
-                    items.push(MenuAction::PrepareCloudBot);
+                    {
+                        items.push(MenuAction::CheckCloudDestination);
+                        items.push(MenuAction::PrepareCloudBot);
+                    }
                     items.push(if paused {
                         MenuAction::ResumeBot
                     } else {
