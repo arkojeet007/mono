@@ -6,6 +6,25 @@ use koru_ai_core::{
 };
 use koru_store_core::ids::WorkspaceId;
 
+#[test]
+fn cancel_or_missing_tab_cannot_launch_the_reply_test() {
+    let mut view = MainView::new();
+    for yes in [false, true] {
+        view.confirm = Some((
+            koru_ui::Confirm::asking("Test?", "One prompt", "Send once", "Cancel"),
+            crate::mainview::trash::ConfirmSubject::SendGrokTest {
+                tab: u64::MAX,
+                bot: BotId::mint(),
+                profile: Uuid::new_v4(),
+                selection: "stale".into(),
+            },
+        ));
+        assert!(view.settle_confirm(yes));
+        assert!(view.confirm.is_none() && view.cloud_check.is_none());
+        assert!(!view.settle_confirm(true));
+    }
+}
+
 fn fixture() -> (Bot, Uuid, thread::Snapshot) {
     let mut bot = crate::bots::tests::bot(BotId::mint(), WorkspaceId::new(), "secret-name", false);
     bot.config.model.provider = AiProviderId::parse("agent-grok").unwrap();

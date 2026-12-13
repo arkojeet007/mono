@@ -134,6 +134,12 @@ pub(super) fn check_request(
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub(super) enum Stage {
     Inspect,
+    GrokBoot(i64),
+    Verified(i64),
+    GrokShutdown(i64),
+    Reply(i64),
+    NoReply,
+    NoSend,
     Allocate,
     Boot,
     Runtime,
@@ -146,6 +152,15 @@ pub(super) enum Stage {
 impl Stage {
     fn text(self) -> &'static str {
         match self {
+            Self::GrokBoot(_) => "Checking the saved Grok sign-in and testing one reply…",
+            Self::Verified(_) | Self::GrokShutdown(_) => {
+                "Grok replied. Waiting for the VM to stop…"
+            }
+            Self::Reply(_) => "Grok returned the expected timestamp.",
+            Self::NoReply => {
+                "Could not verify the Grok reply. A prompt may have been sent. No retry."
+            }
+            Self::NoSend => "No prompt sent. Check the saved sign-in with Prepare Grok move.",
             Self::Inspect => "Reading Grok conversation settings and Routines…",
             Self::Allocate => "Reserving a local cloud test VM…",
             Self::Boot => "Starting the test VM…",
@@ -160,19 +175,34 @@ impl Stage {
     fn running(self) -> bool {
         matches!(
             self,
-            Self::Inspect | Self::Allocate | Self::Boot | Self::Runtime | Self::Shutdown
+            Self::GrokBoot(_)
+                | Self::Verified(_)
+                | Self::GrokShutdown(_)
+                | Self::Inspect
+                | Self::Allocate
+                | Self::Boot
+                | Self::Runtime
+                | Self::Shutdown
         )
     }
 }
 
 /// No stderr, guest diagnostics or arbitrary child output reaches the UI.
 /// A success marker requires the entire sequence and a clean helper exit.
-fn progress(reader: impl std::io::BufRead, send: &mut impl FnMut(Stage)) -> std::io::Result<Stage> {
+fn progress(
+    reader: impl std::io::BufRead,
+    stamp: Option<i64>,
+    send: &mut impl FnMut(Stage),
+) -> std::io::Result<Stage> {
     let mut stage = Stage::Allocate;
     for line in reader.lines() {
         stage = match (stage, line?.as_str()) {
             (Stage::Allocate, "busy") => Stage::Busy,
-            (Stage::Allocate, "boot") => Stage::Boot,
+            (Stage::Allocate, "boot") => stamp.map_or(Stage::Boot, Stage::GrokBoot),
+            (Stage::GrokBoot(t), line) if line == format!("verified {t}") => Stage::Verified(t),
+            (Stage::GrokBoot(_), "unsent") => Stage::NoSend,
+            (Stage::Verified(t), "shutdown") => Stage::GrokShutdown(t),
+            (Stage::GrokShutdown(t), "passed") => Stage::Reply(t),
             (Stage::Boot, "runtime") => Stage::Runtime,
             (Stage::Runtime, "shutdown") => Stage::Shutdown,
             (Stage::Shutdown, "passed") => Stage::Passed,
@@ -193,6 +223,17 @@ fn run_check(selector: String, mut send: impl FnMut(Stage)) -> std::io::Result<S
         path::PathBuf,
         process::{Command, Stdio},
     };
+    let stamp = if selector.starts_with("t1.") {
+        Some(
+            selector
+                .rsplit('.')
+                .next()
+                .and_then(|v| v.parse::<i64>().ok())
+                .ok_or(io::ErrorKind::InvalidInput)?,
+        )
+    } else {
+        None
+    };
     let helper = env::current_exe()?.with_file_name("koru-cloud-prepare.ps1");
     let system = env::var_os("SystemRoot")
         .map(PathBuf::from)
@@ -210,13 +251,14 @@ fn run_check(selector: String, mut send: impl FnMut(Stage)) -> std::io::Result<S
         .spawn()?;
     // Bound both the pipe read and the wait for PowerShell. A timed-out
     // bridge cannot vouch for shutdown. The host keeps its own guest lock.
-    let deadline = Instant::now() + std::time::Duration::from_secs(120);
+    let deadline =
+        Instant::now() + std::time::Duration::from_secs(if stamp.is_some() { 190 } else { 120 });
     let stdout = child.stdout.take().unwrap();
     let (events, incoming) = std::sync::mpsc::channel();
     let reader = std::thread::Builder::new()
         .name("cloud-progress".into())
         .spawn(move || {
-            let result = progress(io::BufReader::new(stdout), &mut |stage| {
+            let result = progress(io::BufReader::new(stdout), stamp, &mut |stage| {
                 let _ = events.send(Some(stage));
             });
             let _ = events.send(None);
@@ -251,7 +293,9 @@ fn run_check(selector: String, mut send: impl FnMut(Stage)) -> std::io::Result<S
     };
     let result = reader.join().unwrap_or(Ok(Stage::Failed))?;
     Ok(match result {
-        Stage::Passed if status.success() => Stage::Passed,
+        Stage::Passed if status.success() && stamp.is_none() => Stage::Passed,
+        Stage::Reply(t) if status.success() && stamp == Some(t) => Stage::Reply(t),
+        Stage::NoSend if status.code() == Some(3) && stamp.is_some() => Stage::NoSend,
         Stage::Busy if status.code() == Some(75) => Stage::Busy,
         _ => Stage::Failed,
     })
@@ -264,7 +308,18 @@ pub(super) enum Check {
 
 impl MainView {
     fn cloud_stage(&mut self, stage: Stage) {
-        let mut toast = koru_ui::Toast::new(stage.text().into(), None, Instant::now());
+        let message = match stage {
+            Stage::Reply(stamp) => chrono::DateTime::from_timestamp(stamp, 0)
+                .map(|time| {
+                    format!(
+                        "Grok VM replied “{} OK”. Your Bot stayed here.",
+                        time.format("%Y-%m-%dT%H:%M:%SZ")
+                    )
+                })
+                .unwrap_or_else(|| stage.text().into()),
+            _ => stage.text().into(),
+        };
+        let mut toast = koru_ui::Toast::new(message, None, Instant::now());
         if stage.running() {
             toast = toast.with_progress(koru_ui::ProgressMode::Indeterminate);
         }
@@ -292,8 +347,13 @@ impl MainView {
             if std::thread::Builder::new()
                 .name("cloud-check".into())
                 .spawn(move || {
+                    let live = selector.starts_with("t1.");
                     let end = run_check(selector, &send).unwrap_or(Stage::Failed);
-                    send(end);
+                    send(if live && end == Stage::Failed {
+                        Stage::NoReply
+                    } else {
+                        end
+                    });
                 })
                 .is_err()
             {
@@ -303,8 +363,13 @@ impl MainView {
         }
         #[cfg(test)]
         {
-            drop(selector);
-            sender.send(Stage::Passed).unwrap();
+            sender
+                .send(if selector.starts_with("t1.") {
+                    Stage::NoSend
+                } else {
+                    Stage::Passed
+                })
+                .unwrap();
         }
         self.cloud_check = Some(Check::Startup(receiver));
         self.cloud_stage(Stage::Allocate);

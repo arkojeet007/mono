@@ -26,6 +26,7 @@ impl MainView {
             MenuAction::PrepareCloudBot
                 | MenuAction::CheckCloudDestination
                 | MenuAction::PrepareGrokMove
+                | MenuAction::TestGrokReply
         );
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
         if preparing && self.cloud_check.is_some() {
@@ -80,6 +81,7 @@ impl MainView {
                 MenuAction::PrepareCloudBot
                     | MenuAction::CheckCloudDestination
                     | MenuAction::PrepareGrokMove
+                    | MenuAction::TestGrokReply
             ) && self.tabs().active_tab().id != tab
             {
                 self.bot_roster_action = None;
@@ -109,12 +111,16 @@ impl MainView {
                         MenuAction::PrepareCloudBot
                             | MenuAction::CheckCloudDestination
                             | MenuAction::PrepareGrokMove
+                            | MenuAction::TestGrokReply
                     ) =>
                 {
                     let Some(saved) = view.cloud_selection() else {
                         return false;
                     };
-                    if action == MenuAction::PrepareGrokMove {
+                    if matches!(
+                        action,
+                        MenuAction::PrepareGrokMove | MenuAction::TestGrokReply
+                    ) {
                         let selected = saved.cloned().and_then(|saved| {
                             let (profile, workspace) =
                                 context.ok_or("Open the Bot’s workspace first.")?;
@@ -131,7 +137,11 @@ impl MainView {
                             Ok((saved, profile.as_uuid()))
                         });
                         self.bot_roster_action = None;
-                        return self.begin_grok_move(tab, selected);
+                        return self.begin_grok_move(
+                            tab,
+                            selected,
+                            action == MenuAction::TestGrokReply,
+                        );
                     }
                     let request = saved.and_then(|saved| {
                         if saved.id != bot {
@@ -210,6 +220,7 @@ impl MainView {
                     {
                         if row.is_some_and(|row| row.provider.as_str() == "agent-grok") {
                             items.push(MenuAction::PrepareGrokMove);
+                            items.push(MenuAction::TestGrokReply);
                         }
                         items.push(MenuAction::CheckCloudDestination);
                         items.push(MenuAction::PrepareCloudBot);

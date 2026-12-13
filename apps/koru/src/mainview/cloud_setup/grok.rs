@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Prepare only. The owner reads below are observations, never a frozen export.
+//! Prepare or verify one synthetic reply after explicit confirmation. The owner reads below are observations, never a frozen export.
 use super::{Bot, Check, MainView, check_request, request};
 use koru_ai_core::bots::BotChatPurpose;
 #[cfg(not(test))]
@@ -12,7 +12,14 @@ type Result<T> = std::result::Result<T, &'static str>;
 const CHANGED: &str = "The Bot or workspace changed. Prepare Grok again.";
 const UNAVAILABLE: &str = "Could not read the Bot’s conversation and Routines. Try again.";
 
+enum Action {
+    Prepare,
+    Ask,
+    Confirmed(String),
+}
+
 pub(in crate::mainview) struct Pending {
+    action: Action,
     tab: u64,
     selected: Box<Bot>,
     profile: Uuid,
@@ -111,7 +118,36 @@ impl MainView {
         &mut self,
         tab: u64,
         selected: Result<(Bot, Uuid)>,
+        test: bool,
     ) -> bool {
+        self.inspect_grok(
+            tab,
+            selected,
+            if test { Action::Ask } else { Action::Prepare },
+        )
+    }
+
+    pub(in crate::mainview) fn confirm_grok_reply(
+        &mut self,
+        tab: u64,
+        bot: koru_ai_core::bots::BotId,
+        profile: Uuid,
+        selection: String,
+    ) -> bool {
+        let Some(Ok(saved)) = self
+            .asking_bot_tab_mut(tab, bot)
+            .and_then(|v| v.cloud_selection())
+            .map(|r| r.cloned())
+        else {
+            return self.open_cloud_setup(Err(CHANGED));
+        };
+        if self.tabs().active_tab().id != tab || saved.id != bot {
+            return self.open_cloud_setup(Err(CHANGED));
+        }
+        self.inspect_grok(tab, Ok((saved, profile)), Action::Confirmed(selection))
+    }
+
+    fn inspect_grok(&mut self, tab: u64, selected: Result<(Bot, Uuid)>, action: Action) -> bool {
         if self.cloud_check.is_some() {
             return false;
         }
@@ -140,6 +176,7 @@ impl MainView {
         #[cfg(test)]
         drop(send);
         self.cloud_check = Some(Check::Grok(Pending {
+            action,
             tab,
             profile,
             selected: Box::new(bot),
@@ -168,7 +205,43 @@ impl MainView {
                 .asking_bot_tab_mut(p.tab, p.selected.id)
                 .and_then(|v| v.cloud_selection())
                 == Some(Ok(&*p.selected));
-        self.open_cloud_setup(if valid { result } else { Err(CHANGED) })
+        if !valid {
+            return self.open_cloud_setup(Err(CHANGED));
+        }
+        let selection = match result {
+            Ok(selection) => selection,
+            Err(reason) => return self.open_cloud_setup(Err(reason)),
+        };
+        match p.action {
+            Action::Prepare => self.open_cloud_setup(Ok(selection)),
+            Action::Ask => {
+                if self.confirm.is_some() {
+                    return self
+                        .open_cloud_setup(Err("Finish the open question and try Grok again."));
+                }
+                self.toast = None;
+                self.confirm = Some((
+                    koru_ui::Confirm::asking(
+                        "Test a Grok reply in the VM?",
+                        "Send one timestamp using this Bot’s saved VM account. This uses subscription quota. Your messages and Routines stay here.",
+                        "Send once",
+                        "Cancel",
+                    ),
+                    crate::mainview::trash::ConfirmSubject::SendGrokTest {
+                        tab: p.tab,
+                        bot: p.selected.id,
+                        profile: p.profile,
+                        selection,
+                    },
+                ));
+                true
+            }
+            Action::Confirmed(expected) if expected == selection => {
+                let stamp = chrono::Utc::now().timestamp();
+                self.begin_cloud_check(Ok(format!("t1.{}.{stamp}", &selection[3..])))
+            }
+            Action::Confirmed(_) => self.open_cloud_setup(Err(CHANGED)),
+        }
     }
 }
 #[cfg(test)]

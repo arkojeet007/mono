@@ -40,6 +40,13 @@ use super::MainView;
 /// the container matches on when the answer comes back.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(super) enum ConfirmSubject {
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    SendGrokTest {
+        tab: u64,
+        bot: koru_ai_core::bots::BotId,
+        profile: uuid::Uuid,
+        selection: String,
+    },
     Trash(NodeId),
     /// A whole gesture's worth of documents, already counted.
     ///
@@ -861,6 +868,16 @@ impl MainView {
         // catalog entry until somebody says yes or no, and a Cancel that only
         // closed the dialog would leave it holding one forever — and the next
         // press would be ignored as *already offering*.
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        if let ConfirmSubject::SendGrokTest {
+            tab,
+            bot,
+            profile,
+            selection,
+        } = subject
+        {
+            return !confirmed || self.confirm_grok_reply(tab, bot, profile, selection);
+        }
         if subject == ConfirmSubject::VoiceConsent {
             self.ask_pane(koru_workspace_host::PaneRequest::VoiceConsent(confirmed));
             return true;
@@ -979,6 +996,8 @@ impl MainView {
             }
             // Answered above, before the cancel path — it is the one subject
             // whose *no* is as much of an answer as its *yes*.
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            ConfirmSubject::SendGrokTest { .. } => unreachable!(),
             ConfirmSubject::VoiceConsent | ConfirmSubject::RoutineStartup => {}
             ConfirmSubject::ClearPersonalDictionary => {
                 koru_workspace_host::spelling::edit(
