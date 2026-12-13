@@ -12,6 +12,25 @@ struct Fixture {
     bot: Bot,
 }
 
+#[cfg(all(windows, feature = "cloud-bot-preview"))]
+#[test]
+fn cloud_setup_requires_a_new_owner_read_after_a_cached_tab() {
+    let mut f = fixture();
+    f.view.know_bot_for_test(f.bot.clone());
+    f.view.refresh_for_cloud_setup();
+    assert!(f.view.cloud_selection().is_none());
+    f.view.shown_pass(None);
+    let seq = f.asked();
+    assert!(f.view.cloud_selection().is_none());
+    let mut updated = f.bot.clone();
+    updated.revision += 1;
+    updated.config.model.requested_model = "updated".into();
+    f.answer(seq, f.bot.id, Ok(updated.clone()));
+    assert_eq!(f.view.cloud_selection().unwrap().unwrap(), &updated);
+    f.view.refresh_for_cloud_setup();
+    assert!(f.view.cloud_selection().is_none());
+}
+
 #[test]
 fn an_authoritatively_idle_open_chat_clears_its_old_activity_mark() {
     use koru_chats_ui::ChatStatus;

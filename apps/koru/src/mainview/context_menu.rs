@@ -393,6 +393,10 @@ pub enum MenuAction {
     /// **Switch a Bot's model** (2026-12-01): its conversation's model
     /// picker opens; another agent's model hands the conversation over.
     SwitchBotModel,
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    PrepareCloudBot,
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    TestCloudRuntime,
     BotSettings,
     PauseBot,
     ResumeBot,
@@ -1411,6 +1415,10 @@ impl MenuAction {
                     koru_i18n::Key::BotsSwitchModel,
                 ));
             }
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            MenuAction::PrepareCloudBot => "Set up Move to Cloud…",
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            MenuAction::TestCloudRuntime => "Test a cloud runtime…",
             MenuAction::BotSettings => {
                 return Cow::Borrowed(koru_i18n::t(
                     crate::format::lang(),

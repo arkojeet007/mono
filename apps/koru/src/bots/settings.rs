@@ -250,6 +250,16 @@ impl Settings {
         self.bot.as_ref()
     }
 
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    pub(crate) fn cloud_setup_ready(&self) -> bool {
+        self.pending.is_empty()
+            && self.rejected.is_none()
+            && !self.awaits_read()
+            && self.model_draft.is_none()
+            && !self.delivering()
+            && self.folder_move.is_none()
+    }
+
     /// The notice as held. Test only: the region says
     /// [`Self::notice_words`], which words a `bot_operation_pending` refusal
     /// by the change the Bot's read names.

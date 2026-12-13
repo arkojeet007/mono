@@ -312,6 +312,8 @@ pub(crate) struct BotView {
     started_chat: bool,
     link: Option<BotsLink>,
     started_link: bool,
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    cloud_read_ok: bool,
     seq: u64,
     in_flight: bool,
     /// The Bot service has been asked since the tab was made: the next
@@ -545,6 +547,8 @@ impl BotView {
             started_chat: false,
             link: None,
             started_link: false,
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            cloud_read_ok: false,
             seq: 0,
             in_flight: false,
             asked: false,
@@ -1650,6 +1654,10 @@ impl BotView {
     }
 
     fn take(&mut self, result: Result<Bot, Failure>) {
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        {
+            self.cloud_read_ok = false;
+        }
         // A Bot that could not be read lets its Routines go; one that
         // changed has them read again, what is shown kept until then. A
         // Bot's own `create_routine` changes the Bot: this used to empty the
@@ -1692,6 +1700,10 @@ impl BotView {
                 }
                 self.note_roster_news(&bot);
                 self.library.know_bot(&bot);
+                #[cfg(all(windows, feature = "cloud-bot-preview"))]
+                {
+                    self.cloud_read_ok = !self.stale;
+                }
                 self.settings.know(bot.clone());
                 if bot.lifecycle != BotLifecycle::Trashed {
                     self.trashed_bot = None;
@@ -2314,6 +2326,27 @@ impl BotView {
 
     pub(crate) fn identity_loaded(&self) -> bool {
         self.settings.bot().is_some()
+    }
+
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    pub(crate) fn refresh_for_cloud_setup(&mut self) {
+        // Let an outstanding read settle first. The next visible pass queues
+        // a new owner read even when the tab still shows cached settings.
+        self.stale = true;
+        self.cloud_read_ok = false;
+    }
+
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    pub(crate) fn cloud_selection(&self) -> Option<Result<&Bot, &'static str>> {
+        if self.stale || !self.asked || self.in_flight {
+            return None;
+        }
+        Some(
+            self.settings
+                .bot()
+                .filter(|_| self.cloud_read_ok && self.settings.cloud_setup_ready())
+                .ok_or("Wait for current Bot settings or finish saving your changes."),
+        )
     }
 
     /// Whether the header has a control the window's `F6` rotation can land

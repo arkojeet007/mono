@@ -12,26 +12,34 @@ impl MainView {
     ) -> bool {
         let Some(bot) = bot else {
             return match action {
+                #[cfg(all(windows, feature = "cloud-bot-preview"))]
+                MenuAction::TestCloudRuntime => self.open_cloud_setup(Ok("trial".into())),
                 MenuAction::BotTeamPause(_) => self.explore.bots_mut().press_team(),
                 MenuAction::BotArchived(_) => self.explore.bots_mut().toggle_archived(),
                 MenuAction::OpenTrash => self.open_trash_tab(),
                 _ => false,
             };
         };
-        if !matches!(
-            action,
-            MenuAction::EditBotIdentity
-                | MenuAction::EditBotRole
-                | MenuAction::MoveBotFolder
-                | MenuAction::SwitchBotModel
-                | MenuAction::BotSettings
-                | MenuAction::PauseBot
-                | MenuAction::ResumeBot
-                | MenuAction::BotNewConversation
-                | MenuAction::ArchiveBot
-                | MenuAction::TrashBot
-                | MenuAction::UnarchiveBot
-        ) {
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        let preparing = action == MenuAction::PrepareCloudBot;
+        #[cfg(not(all(windows, feature = "cloud-bot-preview")))]
+        let preparing = false;
+        if !preparing
+            && !matches!(
+                action,
+                MenuAction::EditBotIdentity
+                    | MenuAction::EditBotRole
+                    | MenuAction::MoveBotFolder
+                    | MenuAction::SwitchBotModel
+                    | MenuAction::BotSettings
+                    | MenuAction::PauseBot
+                    | MenuAction::ResumeBot
+                    | MenuAction::BotNewConversation
+                    | MenuAction::ArchiveBot
+                    | MenuAction::TrashBot
+                    | MenuAction::UnarchiveBot
+            )
+        {
             return false;
         }
         let Some(row) = self.explore.bots().menu_row(bot) else {
@@ -42,13 +50,23 @@ impl MainView {
         if !matches!(&tab.view, TabView::Bot(view) if view.bot() == Some(bot)) {
             return false;
         }
-        self.bot_roster_action = Some((bot, tab.id, action));
+        let tab = tab.id;
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        if preparing && let Some(view) = self.asking_bot_tab_mut(tab, bot) {
+            view.refresh_for_cloud_setup();
+        }
+        self.bot_roster_action = Some((bot, tab, action));
         true
     }
 
     pub(super) fn maintain_bot_roster_actions(&mut self) -> bool {
         let mut changed = false;
         if let Some((bot, tab, action)) = self.bot_roster_action {
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            if action == MenuAction::PrepareCloudBot && self.tabs().active_tab().id != tab {
+                self.bot_roster_action = None;
+                return true;
+            }
             match self.asking_bot_tab_mut(tab, bot) {
                 None => self.bot_roster_action = None,
                 Some(view) if action == MenuAction::EditBotIdentity => {
@@ -60,6 +78,20 @@ impl MainView {
                     view.set_settings_open(true);
                     self.bot_roster_action = None;
                     changed = true;
+                }
+                #[cfg(all(windows, feature = "cloud-bot-preview"))]
+                Some(view) if action == MenuAction::PrepareCloudBot => {
+                    let Some(saved) = view.cloud_selection() else {
+                        return false;
+                    };
+                    let request = saved.and_then(|saved| {
+                        if saved.id != bot {
+                            return Err("The selected Bot changed. Try again.");
+                        }
+                        cloud_setup::request(saved)
+                    });
+                    self.bot_roster_action = None;
+                    return self.open_cloud_setup(request);
                 }
                 Some(view) if view.identity_loaded() => {
                     // The Role page opens as its own tab once the Bot has
@@ -113,6 +145,8 @@ impl MainView {
                 // (Archive / Unarchive and Trash).
                 let mut items = vec![MenuAction::BotSettings];
                 if !archived {
+                    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+                    items.push(MenuAction::PrepareCloudBot);
                     items.push(if paused {
                         MenuAction::ResumeBot
                     } else {
@@ -129,6 +163,8 @@ impl MainView {
                 items
             } else {
                 let mut items = Vec::new();
+                #[cfg(all(windows, feature = "cloud-bot-preview"))]
+                items.push(MenuAction::TestCloudRuntime);
                 if let Some(control) = self.explore.bots().team().control() {
                     items.push(MenuAction::BotTeamPause(control.words));
                 }

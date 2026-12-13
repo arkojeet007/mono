@@ -202,6 +202,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../apps/koru/src/mainview/closed_tabs.rs"),
     ),
     (
+        "apps/koru/src/mainview/cloud_setup.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/cloud_setup.rs"),
+    ),
+    (
         "apps/koru/src/mainview/cloud_sync.rs",
         include_str!("../../../../../../../apps/koru/src/mainview/cloud_sync.rs"),
     ),
@@ -2157,6 +2161,12 @@ pub(super) const ROOTS: &[Root] = &[
             (
                 "closed_tabs",
                 Module::Excluded("data: the reopen list of closed tabs"),
+            ),
+            (
+                "cloud_setup",
+                Module::Excluded(
+                    "orchestration: checks the selected Bot and opens the operator helper using the existing menu and toast",
+                ),
             ),
             (
                 "cloud_sync",

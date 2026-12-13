@@ -224,6 +224,8 @@ windows = { version = "0.62.2", features = [
 koru-winres = { path = "../../crates/koru-winres" }
 
 [features]
+# Local Windows acceptance only. Requires an operator-installed setup helper.
+cloud-bot-preview = []
 # The element layer's fixture theme in the running app, for the preview
 # ELEMENTS-PLAN P1 describes: `KORU_FIXTURE_THEME=1` applies it at startup in
 # place of the preference, `KORU_FIXTURE_CONTRAST=1` its high-contrast table.

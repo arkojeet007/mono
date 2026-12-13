@@ -585,6 +585,26 @@ fn the_dialogs_picked_face_moves_by_the_windows_clock_and_stops_with_it() {
     assert!(!v.sync_bot_faces(later + Duration::from_secs(1)));
 }
 
+#[cfg(all(windows, feature = "cloud-bot-preview"))]
+#[test]
+fn cloud_setup_header_is_reachable_before_the_first_bot() {
+    let (mut v, w) = on_bots();
+    listed(&mut v, vec![]);
+    v.refresh_explore(&w.ws, true);
+    let anchor = v.explore.bots_menu_anchor(v.explore_area(), None);
+    v.explore.bots_mut().request_menu(anchor);
+    v.maintain_bot_roster_actions();
+    let menu = v.menu.as_ref().unwrap();
+    assert!(menu.items().contains(&MenuAction::TestCloudRuntime));
+    assert!(v.item_is_enabled(menu, MenuAction::TestCloudRuntime));
+    assert!(!menu.items().contains(&MenuAction::PrepareCloudBot));
+    assert!(v.run_menu_action(
+        MenuSubject::BotRoster { bot: None },
+        MenuAction::TestCloudRuntime
+    ));
+    assert!(v.toast.is_some());
+}
+
 /// **The Bots header `…` menu opens the Trash**, where trashed Bots are listed
 /// with their Restore, and no Trash row is pinned at the foot of the Bots
 /// column.

@@ -80,6 +80,8 @@ mod chat_status;
 mod chrome_debug;
 mod chrome_focus;
 mod closed_tabs;
+#[cfg(all(windows, feature = "cloud-bot-preview"))]
+mod cloud_setup;
 pub(crate) mod cloud_sync;
 pub(crate) mod context_menu;
 pub(crate) mod delegate;
@@ -5124,6 +5126,14 @@ impl MainView {
             // the Bot is still being delivered: the owner would refuse them
             // (`bot_operation_pending`), and the tab says which change.
             MenuSubject::BotRoster { bot } => match (bot, action) {
+                #[cfg(all(windows, feature = "cloud-bot-preview"))]
+                (None, MenuAction::TestCloudRuntime) => true,
+                #[cfg(all(windows, feature = "cloud-bot-preview"))]
+                (Some(bot), MenuAction::PrepareCloudBot) => {
+                    self.explore.bots().row(*bot).is_some_and(|row| {
+                        !row.archived && cloud_setup::runtime(row.provider.as_str()).is_some()
+                    })
+                }
                 (None, MenuAction::BotTeamPause(_)) => self
                     .explore
                     .bots()
