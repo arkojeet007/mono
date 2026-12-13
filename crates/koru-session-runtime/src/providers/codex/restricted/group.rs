@@ -112,6 +112,17 @@ pub(in crate::providers) struct ProviderGroup {
 }
 
 impl ProviderGroup {
+    pub(in crate::providers) fn probe(
+        incarnation: [u8; 16],
+        command: &mut Command,
+        deadline: Instant,
+    ) -> io::Result<Self> {
+        let path = worker(incarnation)?;
+        Self::arm(&path, command, deadline).inspect_err(|_| {
+            let _ = cleanup(Some(incarnation));
+        })
+    }
+
     pub(super) fn arm(worker: &Path, command: &mut Command, deadline: Instant) -> io::Result<Self> {
         if deadline <= Instant::now() {
             return Err(io::ErrorKind::TimedOut.into());

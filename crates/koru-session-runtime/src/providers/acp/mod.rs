@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
+#[cfg(target_os = "linux")]
+mod guest;
+#[cfg(target_os = "linux")]
+pub use guest::{guest_acp_version, probe_guest_acp};
 mod antigravity;
 mod claude;
 mod commands;
@@ -117,7 +121,9 @@ pub struct AcpControl {
     /// Separate from the bounded content queue: a cancellation deadline must
     /// deliver its terminal event even with every content slot occupied.
     forced_terminal: Option<AgentEvent>,
-    shut_down: bool,
+    // An early failure (for example invalid Grok inventory) can stop
+    // the transport before the owner asks for evidence of retirement.
+    shutdown_result: Option<Result<(), ProviderFailure>>,
     image_reader: Box<dyn input::ImageReader>,
 }
 
@@ -212,7 +218,7 @@ impl AcpControl {
             log: diagnostics::SessionLog::default(),
             unusable: None,
             forced_terminal: None,
-            shut_down: false,
+            shutdown_result: None,
             image_reader: Box::new(input::FileImageReader),
         }
     }
@@ -494,7 +500,7 @@ impl AcpControl {
 
     fn ensure_usable(&mut self, stage: ProviderStage) -> Result<(), ProviderFailure> {
         self.expire_cancel();
-        if self.shut_down || self.unusable.is_some() {
+        if self.shutdown_result.is_some() || self.unusable.is_some() {
             return Err(invalid_state(stage));
         }
         Ok(())
@@ -1204,7 +1210,9 @@ impl AcpControl {
 impl AgentControl for AcpControl {
     fn submission_known_unsent(&self, turn_id: AgentTurnId) -> bool {
         // Failed writes poison this connection; accepted identities are retained.
-        !self.turns.contains_key(&turn_id) && self.unusable.is_none() && !self.shut_down
+        !self.turns.contains_key(&turn_id)
+            && self.unusable.is_none()
+            && self.shutdown_result.is_none()
     }
     fn start(&mut self, start: AgentStart) -> Result<AgentCapabilities, ProviderFailure> {
         let first = self.capabilities.is_none();
@@ -1432,7 +1440,7 @@ impl AgentControl for AcpControl {
             if let Some(event) = self.events.pop_front() {
                 return Ok(Some(event));
             }
-            if self.shut_down {
+            if self.shutdown_result.is_some() {
                 return Err(invalid_state(ProviderStage::Read));
             }
             let mut remaining = deadline
@@ -1485,10 +1493,9 @@ impl AgentControl for AcpControl {
     }
 
     fn shutdown(&mut self) -> Result<(), ProviderFailure> {
-        if self.shut_down {
-            return Ok(());
+        if let Some(result) = &self.shutdown_result {
+            return result.clone();
         }
-        self.shut_down = true;
         let result = match &mut self.transport {
             // A server that never exits on EOF would only spend the whole
             // timeout and then be terminated anyway, reported as a failure.
@@ -1498,6 +1505,7 @@ impl AgentControl for AcpControl {
             Some(transport) => transport.shutdown(self.config.shutdown_timeout),
             None => Ok(()),
         };
+        self.shutdown_result = Some(result.clone());
         self.log.shutdown(&result, self.diagnostics);
         result
     }

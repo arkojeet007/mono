@@ -53,6 +53,24 @@ impl JsonRpcTransport for Script {
     }
 }
 
+#[test]
+fn an_early_shutdown_cannot_hide_failed_retirement_from_the_owner() {
+    let mut h = harness(
+        FakeAcpConfig {
+            fail_at: Some(ProviderStage::Shutdown),
+            ..Default::default()
+        },
+        None,
+        None,
+    );
+    let first = h.control.shutdown().unwrap_err();
+    let again = h.control.shutdown().unwrap_err();
+    assert_eq!(first.stage, ProviderStage::Shutdown);
+    assert_eq!(first.diagnostic, again.diagnostic);
+    let state = h.state.lock().unwrap();
+    assert_eq!(state.shutdowns + state.terminations, 1);
+}
+
 struct Harness {
     control: AcpControl,
     state: Arc<Mutex<FakeAcpState>>,

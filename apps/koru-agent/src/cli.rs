@@ -25,6 +25,8 @@ use std::path::PathBuf;
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Command {
+    #[cfg(feature = "guest-qualification")]
+    GuestLink,
     /// Run the agent. The default when no subcommand is given.
     Run,
     /// Report on a running agent: its device, its shells, what it is holding.
@@ -207,6 +209,11 @@ const FLAGS: &[Flag] = &[
 ];
 
 const COMMANDS: &[(&str, &str)] = &[
+    #[cfg(feature = "guest-qualification")]
+    (
+        "guest-link",
+        "verify one guest and route text over the operator pipes",
+    ),
     ("run", "run the agent (the default)"),
     ("status", "report on the running agent"),
     ("bots", "read the Bots engine diagnostic from its database"),
@@ -388,6 +395,8 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Invocation, Reje
 
         // A bare word is a subcommand.
         let chosen = match token.as_str() {
+            #[cfg(feature = "guest-qualification")]
+            "guest-link" => Command::GuestLink,
             "run" => Command::Run,
             "status" => Command::Status,
             "bots" => Command::Bots,
@@ -457,6 +466,13 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Invocation, Reje
     // **Running is the default**, because that is what a Run-key launch and
     // a double-click mean, and neither can pass an argument.
     let command = command.unwrap_or(Command::Run);
+    #[cfg(feature = "guest-qualification")]
+    if command == Command::GuestLink && tokens.len() != 1 {
+        return Err(Rejected {
+            arg: "guest-link".into(),
+            why: Why::Refused("takes no arguments or profile flags"),
+        });
+    }
     if server {
         // Refused here rather than in `main`, so that no `Invocation` with
         // `server` set and one of these wrong can exist at all.

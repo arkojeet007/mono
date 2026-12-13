@@ -36,6 +36,7 @@ const HELPER: &str = "/usr/libexec/koru-codex-launch";
 /// koru-codex-launch binary. This factory alone does not qualify that image.
 #[derive(Clone)]
 pub struct RestrictedCodex {
+    omit_workspace_tools: bool,
     worker: PathBuf,
     pin: ProviderVersion,
     deadline: Option<Instant>,
@@ -68,12 +69,20 @@ impl RestrictedCodex {
             }
         }
         Ok(Self {
+            omit_workspace_tools: false,
             worker: group::worker(incarnation).map_err(startup)?,
             pin,
             // One factory per run. Its clones and every prepare/retry share
             // this ceiling even if the caller supplies no earlier deadline.
             deadline: Some(Instant::now() + Self::MAX_RUN),
         })
+    }
+
+    /// Keep the engine's normal mint and claim lifecycle but install no
+    /// workspace tool server or token in the isolated provider.
+    pub fn without_workspace_tools(mut self) -> Self {
+        self.omit_workspace_tools = true;
+        self
     }
 
     /// Carry an earlier cutoff from admission through provider startup.
@@ -143,12 +152,16 @@ impl RestrictedCodex {
         config: &CodexConfig,
     ) -> Result<StdioJsonRpc, ProviderFailure> {
         let launch = config.delegation.as_ref().ok_or_else(refuse)?;
-        let port = tool_port(launch)?;
+        let port = tool_port(launch, self.omit_workspace_tools)?;
         let (mut command, group) = self.command()?;
-        command
-            .arg("--app-server")
-            .arg(port.to_string())
-            .envs(launch::child_env(Some(launch)));
+        if self.omit_workspace_tools {
+            command.arg("--no-workspace-tools");
+        } else {
+            command
+                .arg("--app-server")
+                .arg(port.to_string())
+                .envs(launch::child_env(Some(launch)));
+        }
         StdioJsonRpc::spawn_prepared(
             command,
             ProcessTree {
@@ -165,6 +178,7 @@ impl RestrictedCodex {
 impl RestrictedCodex {
     pub(in crate::providers::codex) fn replay() -> Self {
         Self {
+            omit_workspace_tools: false,
             worker: PathBuf::new(),
             pin: "0.166.0".parse().unwrap(),
             deadline: None,
@@ -174,7 +188,7 @@ impl RestrictedCodex {
 
 impl RestrictedCodex {
     fn config(&self, request: ManagedProviderRequest) -> Result<CodexConfig, ProviderFailure> {
-        check_request(&request)?;
+        check_request(&request, self.omit_workspace_tools)?;
         let session = self.clone();
         session.verify_pin()?;
         let mut config = CodexConfig::new(

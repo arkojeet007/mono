@@ -22,10 +22,20 @@ use uuid::Uuid;
 pub(crate) enum Host {
     Local,
     #[cfg(all(target_os = "linux", feature = "guest-qualification"))]
-    OfflineGuest,
+    OfflineGuest {
+        connected: Option<Uuid>,
+    },
 }
 
 impl Host {
+    pub(crate) fn connected(self) -> Option<Uuid> {
+        match self {
+            Self::Local => None,
+            #[cfg(all(target_os = "linux", feature = "guest-qualification"))]
+            Self::OfflineGuest { connected } => connected,
+        }
+    }
+
     pub(crate) fn local(self) -> bool {
         matches!(self, Self::Local)
     }
@@ -42,7 +52,7 @@ impl Host {
         match self {
             Self::Local => true,
             #[cfg(all(target_os = "linux", feature = "guest-qualification"))]
-            Self::OfflineGuest => {
+            Self::OfflineGuest { .. } => {
                 koru_session_runtime::providers::RestrictedCodex::retire(*_id.as_bytes()).is_ok()
             }
         }

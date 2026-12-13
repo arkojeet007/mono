@@ -181,10 +181,19 @@ pub fn run_offline_guest() -> Result<(), Error> {
     koru_session_runtime::providers::RestrictedCodex::reap_stale()
         .map_err(|_| Error::EngineUnavailable)?;
     drop(worker);
+    let connected = if Path::new("/etc/koru-connected").exists() {
+        let bot = crate::bot_worker::connected_bot()?;
+        if fs::read_to_string(root.join("routine-recovery-fixture")).ok() != Some(bot.to_string()) {
+            return Err(Error::Unauthenticated);
+        }
+        Some(bot)
+    } else {
+        None
+    };
     supervised(
         root,
         Default::default(),
-        crate::launcher::Host::OfflineGuest,
+        crate::launcher::Host::OfflineGuest { connected },
     )
 }
 

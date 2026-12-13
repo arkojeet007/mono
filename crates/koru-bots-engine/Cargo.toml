@@ -48,6 +48,7 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+ed25519-dalek.workspace = true
 koru-session-runtime = { path = "../koru-session-runtime" }
 tempfile.workspace = true
 

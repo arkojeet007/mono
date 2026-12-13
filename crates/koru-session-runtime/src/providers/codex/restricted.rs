@@ -44,7 +44,10 @@ fn check_version(
     Ok(())
 }
 
-fn check_request(request: &ManagedProviderRequest) -> Result<(), ProviderFailure> {
+fn check_request(
+    request: &ManagedProviderRequest,
+    omit_workspace_tools: bool,
+) -> Result<(), ProviderFailure> {
     if request.provider != provider_kind()
         || request.account.is_some()
         || request.executable != BINARY
@@ -60,17 +63,30 @@ fn check_request(request: &ManagedProviderRequest) -> Result<(), ProviderFailure
     {
         return Err(refuse());
     }
-    tool_port(request.delegation.as_ref().ok_or_else(refuse)?)?;
+    tool_port(
+        request.delegation.as_ref().ok_or_else(refuse)?,
+        omit_workspace_tools,
+    )?;
     Ok(())
 }
 
-fn tool_port(launch: &DelegationLaunch) -> Result<u16, ProviderFailure> {
+fn tool_port(
+    launch: &DelegationLaunch,
+    omit_workspace_tools: bool,
+) -> Result<u16, ProviderFailure> {
     // A fixed tool catalog in the helper must never expand the issued grant.
     if launch.model.is_some()
         || launch.resume.is_some()
         || launch.credential.is_none()
         || launch.children_allowed
-        || launch.tools.len() != 2
+    {
+        return Err(refuse());
+    }
+    if omit_workspace_tools {
+        if !launch.tools.is_empty() {
+            return Err(refuse());
+        }
+    } else if launch.tools.len() != 2
         || !["read_document", "create_document"]
             .iter()
             .all(|name| launch.tools.iter().any(|t| t.as_str() == *name))

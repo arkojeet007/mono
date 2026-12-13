@@ -6044,6 +6044,7 @@ dependencies = [
  "axum",
  "blake3",
  "chrono",
+ "ed25519-dalek 2.2.0",
  "koru-agent-accounts",
  "koru-agent-worker",
  "koru-ai-core",

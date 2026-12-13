@@ -23,6 +23,39 @@ fn neither_arbitrary_arguments_nor_anonymous_servers_can_run() {
 }
 
 #[test]
+fn acp_probe_is_closed_to_other_programs_credentials_and_arguments() {
+    for kind in ["claude", "opencode", "kimi", "grok", "devin", "antigravity"] {
+        assert!(parse(&["--probe-acp", kind], Some("token")).is_err());
+        assert!(parse(&["--probe-acp", kind, "--extra"], None).is_err());
+        let cmd = parse(&["--probe-acp", kind], None).unwrap();
+        assert!(std::path::Path::new(cmd.get_program()).starts_with("/cli"));
+    }
+    for kind in ["sh", "../node", "codex", ""] {
+        assert!(parse(&["--probe-acp", kind], None).is_err())
+    }
+}
+
+#[test]
+fn no_workspace_tools_preserves_provider_restrictions() {
+    assert!(parse(&["--no-workspace-tools"], Some("sentinel")).is_err());
+    assert!(parse(&["--no-workspace-tools", "4000"], None).is_err());
+    let command = parse(&["--no-workspace-tools"], None).unwrap();
+    let args = command.get_args().collect::<Vec<_>>();
+    for required in [
+        "mcp_servers={}",
+        "features.multi_agent=false",
+        "features.shell_tool=false",
+    ] {
+        assert!(args.contains(&OsStr::new(required)));
+    }
+    assert!(
+        !args
+            .iter()
+            .any(|a| a.to_string_lossy().contains("koru_run"))
+    );
+}
+
+#[test]
 fn the_probe_has_no_bearer_and_the_session_keeps_it_out_of_argv() {
     let token = OsStr::new(koru_env::name::KORU_RUN_MCP_TOKEN);
     let probe = parse(&["--version"], Some("sentinel")).unwrap();

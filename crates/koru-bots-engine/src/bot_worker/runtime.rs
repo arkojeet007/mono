@@ -168,6 +168,7 @@ pub(super) fn run(
     bootstrap: Bootstrap,
     database: BotDatabase,
     alive: Arc<AtomicBool>,
+    connected: bool,
 ) -> Result<(), Error> {
     let registry = Arc::new(door::http::Registry::default());
     let server = door::http::Server::start(Arc::clone(&registry))?;
@@ -196,14 +197,30 @@ pub(super) fn run(
             ))
         })
         .unwrap_or_default();
-    let factory: Arc<dyn ManagedProviderFactory> = Arc::new(Factory {
-        registry: builtin_providers_with_accounts(
-            paths.clone(),
-            koru_agent_accounts::Accounts::in_root(&bootstrap.root),
-        ),
-        root: bootstrap.root.clone(),
-        bot: bootstrap.bot,
-    });
+    let factory: Arc<dyn ManagedProviderFactory> = if connected {
+        #[cfg(all(target_os = "linux", feature = "guest-qualification"))]
+        {
+            Arc::new(
+                koru_session_runtime::providers::RestrictedCodex::new(
+                    *bootstrap.incarnation.as_bytes(),
+                    "0.166.0".parse().map_err(|_| Error::InvalidRequest)?,
+                )
+                .map_err(|_| Error::EngineUnavailable)?
+                .without_workspace_tools(),
+            )
+        }
+        #[cfg(not(all(target_os = "linux", feature = "guest-qualification")))]
+        return Err(Error::EngineUnavailable);
+    } else {
+        Arc::new(Factory {
+            registry: builtin_providers_with_accounts(
+                paths.clone(),
+                koru_agent_accounts::Accounts::in_root(&bootstrap.root),
+            ),
+            root: bootstrap.root.clone(),
+            bot: bootstrap.bot,
+        })
+    };
     let mut pool = sessions::Pool::new(bootstrap.incarnation, database)?;
     let (sender, receiver) = mpsc::sync_channel::<client::Request>(64);
     let client = client::Client(sender);
@@ -294,37 +311,55 @@ pub(super) fn run(
                     // every turn, so a switch reaches the Bot at its next
                     // run. An account that cannot run stops the turn; it
                     // never falls back to another login (D12).
-                    let accounts = koru_agent_accounts::Accounts::in_root(&bootstrap.root);
-                    let bot = bootstrap.bot.hyphenated().to_string();
-                    let holder = koru_agent_accounts::Holder::Bot(&bot);
-                    let provider = configuration.provider.as_str();
-                    if let Err(error) = accounts.hold(provider, holder) {
-                        tracing::warn!(target: "koru::bots", event = "turn.account_unrecorded", %error);
-                    }
-                    let account = match accounts.launch_env_for(provider, Some(holder)) {
-                        Ok(account) => account,
-                        Err(refusal) => {
-                            tracing::warn!(target: "koru::bots", event = "turn.account_refused", thread = %reservation.key.thread, %refusal);
-                            let code = match refusal {
-                                koru_agent_accounts::LaunchRefusal::NeedsSignIn => {
-                                    SetupFailure::AuthenticationRequired
-                                }
-                                koru_agent_accounts::LaunchRefusal::Unavailable => {
-                                    SetupFailure::Provider
-                                }
-                            };
-                            entries.insert(
-                                reservation.key.thread,
-                                Entry {
-                                    reservation,
-                                    port: None,
-                                    account_id: None,
-                                    finished: Some((Some(code), true)),
-                                    failure_recorded: false,
-                                    retry: now,
-                                },
-                            );
-                            continue;
+                    let account = if connected {
+                        if configuration.provider.as_str() != "codex"
+                            || configuration
+                                .selection
+                                .mode
+                                .as_ref()
+                                .map(|mode| mode.as_str())
+                                != Some("auto-review")
+                            || configuration
+                                .working_folder
+                                .as_deref()
+                                .is_some_and(|folder| folder != "/data/proof/work")
+                        {
+                            return Err(Error::NotAllowed);
+                        }
+                        None
+                    } else {
+                        let accounts = koru_agent_accounts::Accounts::in_root(&bootstrap.root);
+                        let bot = bootstrap.bot.hyphenated().to_string();
+                        let holder = koru_agent_accounts::Holder::Bot(&bot);
+                        let provider = configuration.provider.as_str();
+                        if let Err(error) = accounts.hold(provider, holder) {
+                            tracing::warn!(target: "koru::bots", event = "turn.account_unrecorded", %error);
+                        }
+                        match accounts.launch_env_for(provider, Some(holder)) {
+                            Ok(account) => account,
+                            Err(refusal) => {
+                                tracing::warn!(target: "koru::bots", event = "turn.account_refused", thread = %reservation.key.thread, %refusal);
+                                let code = match refusal {
+                                    koru_agent_accounts::LaunchRefusal::NeedsSignIn => {
+                                        SetupFailure::AuthenticationRequired
+                                    }
+                                    koru_agent_accounts::LaunchRefusal::Unavailable => {
+                                        SetupFailure::Provider
+                                    }
+                                };
+                                entries.insert(
+                                    reservation.key.thread,
+                                    Entry {
+                                        reservation,
+                                        port: None,
+                                        account_id: None,
+                                        finished: Some((Some(code), true)),
+                                        failure_recorded: false,
+                                        retry: now,
+                                    },
+                                );
+                                continue;
+                            }
                         }
                     };
                     if !matches!(
@@ -343,7 +378,8 @@ pub(super) fn run(
                             pool.journal_database(),
                             paths.clone(),
                         )
-                        .with_instructions(instructions.clone()),
+                        .with_instructions(instructions.clone())
+                        .with_guest_policy(connected),
                     );
                     let account_id = account.as_ref().map(|env| env.account.clone());
                     let request = ManagedProviderRequest {
@@ -361,7 +397,23 @@ pub(super) fn run(
                         questions: true,
                         account,
                     };
-                    let fresh = configuration.fresh_session;
+                    #[cfg(all(target_os = "linux", feature = "guest-qualification"))]
+                    let request = if connected {
+                        let mut request = request;
+                        use koru_session_runtime::providers::RestrictedCodex;
+                        request.executable = RestrictedCodex::EXECUTABLE.into();
+                        request.working_directory = RestrictedCodex::WORKING_DIRECTORY.into();
+                        request.questions = false;
+                        request
+                            .selection
+                            .as_mut()
+                            .ok_or(Error::InvalidRequest)?
+                            .model = Some("gpt-5.5".parse().map_err(|_| Error::InvalidRequest)?);
+                        request
+                    } else {
+                        request
+                    };
+                    let fresh = connected || configuration.fresh_session;
                     // Neither a session from the old folder nor one from
                     // before the conversation changed agent.
                     let fresh_before_ms = configuration

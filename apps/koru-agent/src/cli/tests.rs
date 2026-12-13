@@ -7,6 +7,17 @@ fn parse_args(args: &[&str]) -> Result<Invocation, Rejected> {
 }
 
 #[test]
+#[cfg(feature = "guest-qualification")]
+fn guest_link_is_explicit_and_cannot_select_a_root() {
+    assert_eq!(
+        parse_args(&["guest-link"]).unwrap().command,
+        Command::GuestLink
+    );
+    assert!(parse_args(&["guest-link", "--root", "example"]).is_err());
+    assert!(parse_args(&["guest-link", "--tray"]).is_err());
+}
+
+#[test]
 fn no_arguments_runs_the_agent() {
     // What a Run-key launch and a double-click mean, and neither can pass one.
     assert_eq!(parse_args(&[]).unwrap().command, Command::Run);

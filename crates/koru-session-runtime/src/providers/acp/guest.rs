@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: MPL-2.0
+//! No credentials or model requests. Probe a pinned read-only image and
+//! retire its process group before reporting an ACP handshake.
+use super::*;
+use crate::providers::{
+    codex::ProviderGroup,
+    process::{ProcessTree, TransportWake},
+};
+use std::{path::Path, process::Command};
+
+fn route(kind: &str) -> Option<AcpRoute> {
+    Some(match kind {
+        "claude" => AcpRoute::claude_code(),
+        "opencode" => AcpRoute::opencode(),
+        "kimi" => AcpRoute::kimi(),
+        "grok" => AcpRoute::grok(),
+        "antigravity" => AcpRoute::antigravity(),
+        "devin" => AcpRoute::devin(),
+        _ => return None,
+    })
+}
+
+/// Exact versions packaged for the Linux qualification image. A desktop
+/// registration alone never enables a launch in a guest.
+pub fn guest_acp_version(kind: &str) -> Option<&'static str> {
+    Some(match kind {
+        "claude" => koru_session_profiles::CLAUDE_ADAPTER_VERSION,
+        "opencode" => "1.19.6",
+        "kimi" => "2.6.0",
+        "grok" => "2.0.21",
+        "devin" => "3000.17.16",
+        "antigravity" => "1.2.1",
+        _ => return None,
+    })
+}
+
+/// Only the offline image has the root-owned marker and matching binaries.
+/// No session/new, authorization, tools, account overrides or desktop fallback.
+pub fn probe_guest_acp(kind: &str, incarnation: [u8; 16]) -> Result<Option<u64>, ProviderFailure> {
+    let route = route(kind).ok_or_else(handshake_rejected)?;
+    if incarnation == [0; 16] || !Path::new("/etc/koru-acp-probe").is_file() {
+        return Err(handshake_rejected());
+    }
+    let version = guest_acp_version(kind).ok_or_else(handshake_rejected)?;
+    // Grok omits agentInfo. Antigravity has a different desktop binary.
+    // Compare the immutable image bytes before launching either one.
+    let digest = match kind {
+        "grok" => Some((
+            "/cli/grok",
+            "c2e1e0e9b2fdc73e22ca750b739661e937f235ae5813dd2c4549c350f55bc08a",
+        )),
+        "antigravity" => Some((
+            "/cli/agy_acp_server.par",
+            "adbf34295671d1fd68b347efe4e4e2587816023cf41b9eff92c451834eb3de95",
+        )),
+        "devin" => Some((
+            "/cli/devin",
+            "2882fbaedbfe743629d2d2ac1fe5cfd259bf01a3121a5c3edf06c24f122347bd",
+        )),
+        _ => None,
+    };
+    if let Some((path, expected)) = digest {
+        let actual = std::fs::File::open(path)
+            .and_then(antigravity::sha256_hex)
+            .map_err(|_| handshake_rejected())?;
+        if actual != expected {
+            return Err(handshake_rejected());
+        }
+    }
+    let pin = ProviderVersion::from_str(version).map_err(|_| handshake_rejected())?;
+    if !route.supports(&pin) {
+        return Err(handshake_rejected());
+    }
+    let mut command = Command::new("/usr/libexec/koru-codex-launch");
+    command
+        .env_clear()
+        .current_dir("/")
+        .args(["--probe-acp", kind]);
+    let group = ProviderGroup::probe(
+        incarnation,
+        &mut command,
+        Instant::now() + Duration::from_secs(15),
+    )
+    .map_err(|e| ProviderFailure::io(ProviderStage::Spawn, &e))?;
+    let result = (|| {
+        let mut rpc = StdioJsonRpc::spawn_prepared(
+            command,
+            ProcessTree {
+                restricted: Some(group),
+            },
+            1024 * 1024,
+            4096,
+            TransportWake::provider_default(),
+        )?;
+        let result = initialize(&mut rpc, &route, version);
+        rpc.terminate_tree()?;
+        result
+    })();
+    let peak = std::fs::read_to_string(format!(
+        "/sys/fs/cgroup/fixture/providers-{:032x}/memory.peak",
+        u128::from_be_bytes(incarnation)
+    ))
+    .ok()
+    .and_then(|s| s.trim().parse().ok());
+    RestrictedCodex::retire(incarnation)
+        .map_err(|e| ProviderFailure::io(ProviderStage::Shutdown, &e))?;
+    result.map(|_| peak)
+}
+
+fn initialize(
+    rpc: &mut dyn JsonRpcTransport,
+    route: &AcpRoute,
+    version: &str,
+) -> Result<(), ProviderFailure> {
+    rpc.send(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+        "protocolVersion":ACP_PROTOCOL_VERSION,"clientInfo":{"name":"koru","version":env!("CARGO_PKG_VERSION")},
+        "clientCapabilities":{}
+    }}))?;
+    let TransportReceive::Frame(frame) = rpc.receive(Duration::from_secs(12))? else {
+        return Err(handshake_rejected());
+    };
+    check(&frame, route, version)
+}
+
+fn check(frame: &Value, route: &AcpRoute, version: &str) -> Result<(), ProviderFailure> {
+    let result = &frame["result"];
+    if frame["jsonrpc"] != "2.0"
+        || frame["id"] != 1
+        || frame.get("method").is_some()
+        || frame.get("error").is_some()
+        || result["protocolVersion"] != ACP_PROTOCOL_VERSION
+        || (!(route.is_grok() && result.get("agentInfo").is_none())
+            && result["agentInfo"]["version"] != version)
+    {
+        return Err(handshake_rejected());
+    }
+    decode::<acp::InitializeResponse>(result).map_err(|_| handshake_rejected())?;
+    if route.is_antigravity() {
+        antigravity::validate_handshake(
+            result,
+            &version.parse().map_err(|_| handshake_rejected())?,
+        )?;
+    }
+    if route.is_claude() {
+        claude::validate_handshake(result)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

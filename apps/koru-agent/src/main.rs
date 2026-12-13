@@ -9,6 +9,8 @@
 //! The binary. Everything it does is in `koru-agent`'s library — see `lib.rs`.
 
 use koru_agent::cli;
+#[cfg(feature = "guest-qualification")]
+mod guest_link;
 
 /// `info` for us, `warn` for everything else — the store's rule, and for the
 /// same reason: without the second half a busy socket's `TRACE` drowns the few
@@ -60,6 +62,14 @@ fn main() {
     }
     if let cli::Command::Version = invocation.command {
         println!("{}", cli::version());
+        return;
+    }
+    #[cfg(feature = "guest-qualification")]
+    if invocation.command == cli::Command::GuestLink {
+        if guest_link::run().is_err() {
+            eprintln!("Guest connection refused.");
+            std::process::exit(1)
+        }
         return;
     }
     if (invocation.open_profile.is_some() || invocation.inherit_stdio)
@@ -130,6 +140,8 @@ fn main() {
     }
 
     match invocation.command {
+        #[cfg(feature = "guest-qualification")]
+        cli::Command::GuestLink => unreachable!("handled before opening any root"),
         cli::Command::Help | cli::Command::Version => unreachable!("answered above"),
         // **The display-free supervisor.** `--server` is the only way in, and
         // the parser has already refused it without `--root`, with `--tray`

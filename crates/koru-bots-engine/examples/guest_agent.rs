@@ -3,6 +3,9 @@
 #[cfg(target_os = "linux")]
 #[path = "guest_agent/chat.rs"]
 mod chat;
+#[cfg(target_os = "linux")]
+#[path = "guest_agent/connected.rs"]
+mod connected;
 #[cfg(not(target_os = "linux"))]
 fn main() {
     panic!("requires the isolated Linux qualification guest")
@@ -157,6 +160,57 @@ mod guest {
             fs::read_to_string("/proc/self/cgroup").unwrap(),
             "0::/fixture/trusted\n"
         );
+        #[cfg(feature = "provider-runtime")]
+        if Path::new("/etc/koru-acp-probe").is_file() {
+            use koru_session_profiles::{MANAGED_PROVIDER_REGISTRATIONS, coding_agents};
+            let args: Vec<_> = env::args().skip(1).collect();
+            match args.as_slice() {
+                [flag] if flag == "--providers" => {
+                    for (_, profile) in coding_agents() {
+                        let kind = profile.label.agent_key().unwrap();
+                        let status = if kind == "codex" {
+                            "connect-check-separate"
+                        } else if !MANAGED_PROVIDER_REGISTRATIONS
+                            .iter()
+                            .any(|p| p.kind == kind)
+                        {
+                            "terminal-only"
+                        } else if koru_session_runtime::providers::guest_acp_version(kind).is_some()
+                        {
+                            "probe-pending"
+                        } else {
+                            "missing-qualified-image"
+                        };
+                        println!("KORU_PROVIDER kind={kind} status={status}");
+                    }
+                }
+                [flag, kind]
+                    if flag == "--probe-acp"
+                        && koru_session_runtime::providers::guest_acp_version(kind).is_some() =>
+                {
+                    let id = Uuid::new_v4();
+                    let probe =
+                        koru_session_runtime::providers::probe_guest_acp(kind, *id.as_bytes());
+                    assert!(!group(id).try_exists().unwrap());
+                    if let Err(error) = probe {
+                        println!(
+                            "KORU_ACP kind={kind} initialize=refused empty=yes prompts=0 stage={:?} diagnostic={:?}",
+                            error.stage, error.diagnostic
+                        );
+                        return;
+                    }
+                    let peak = probe
+                        .unwrap()
+                        .map(|n| n.to_string())
+                        .unwrap_or_else(|| "unavailable".into());
+                    println!(
+                        "KORU_ACP kind={kind} initialize=ok empty=yes prompts=0 peak_bytes={peak}"
+                    );
+                }
+                _ => panic!("invalid offline provider probe"),
+            }
+            return;
+        }
         koru_agent_worker::dispatch(
             env::args(),
             &[
@@ -188,6 +242,10 @@ mod guest {
             .trim()
             .parse()
             .unwrap();
+        let link = Path::new("/etc/koru-connected").exists().then(|| {
+            assert!(chat);
+            super::connected::Link::enroll(bot).expect("guest enrollment")
+        });
         let identity = Bootstrap {
             launch_id: Uuid::new_v4(),
             root: ROOT.into(),
@@ -262,7 +320,11 @@ mod guest {
             "KORU_BOT_REGISTERED worker={:.8}",
             first.simple().to_string()
         );
-        let last = if chat {
+        let last = if let Some(link) = link {
+            let outcome = link.run(call);
+            println!("KORU_CHAT_ENDED outcome={outcome}");
+            first
+        } else if chat {
             let marker = run.join(first.to_string());
             let start = Instant::now();
             while !marker.metadata().is_ok_and(|m| m.len() > 0) {

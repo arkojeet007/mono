@@ -3,6 +3,50 @@
 use super::*;
 
 #[test]
+fn connected_guest_only_accepts_its_own_text_envelopes() {
+    let bot = Uuid::new_v4();
+    let mut envelope = crate::messages::Envelope {
+        id: Uuid::new_v4(),
+        to: bot,
+        thread: None,
+        body: "hello".into(),
+        in_reply_to: None,
+        attachments: vec![],
+        references: vec![],
+        deadline_ms: None,
+        reply_to: Default::default(),
+    };
+    let allowed = |owner: &str, envelope: &crate::messages::Envelope| {
+        guest_command(
+            bot,
+            &Command::Person(crate::person::Request {
+                owner: owner.into(),
+                sender: "person:fixture".into(),
+                command: crate::person::Command::Send {
+                    envelope: envelope.clone(),
+                },
+            }),
+        )
+    };
+    assert!(allowed("fixture", &envelope));
+    assert!(!allowed("other", &envelope));
+    envelope.to = Uuid::new_v4();
+    assert!(!allowed("fixture", &envelope));
+    envelope.to = bot;
+    envelope
+        .references
+        .push(serde_json::json!({"page":"forbidden"}));
+    assert!(!allowed("fixture", &envelope));
+    assert!(!guest_command(bot, &Command::ClockChanged));
+    assert!(!guest_command(
+        bot,
+        &Command::WakeBot {
+            bot: Uuid::new_v4()
+        }
+    ));
+}
+
+#[test]
 fn authority_requires_the_whole_secret() {
     assert!(matches_authority("abcd", "abcd"));
     assert!(!matches_authority("abcd", "abce"));

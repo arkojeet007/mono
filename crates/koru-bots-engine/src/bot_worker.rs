@@ -58,29 +58,56 @@ pub fn run_supervised(bot: Uuid) -> Result<(), Error> {
 /// caller chooses the file: logging is an executable's choice, not this
 /// library's.
 pub fn run_supervised_logged<G>(bot: Uuid, logging: impl FnOnce(&Path) -> G) -> Result<(), Error> {
-    registered(bot, logging, None)
+    registered(bot, logging, None, false)
 }
 
-/// Run a lifecycle probe inside a real registered worker. The guest has
-/// no desktop account or gateway, so it can never enter the ordinary pool.
+/// Run the lifecycle probe unless the isolated image requested a connected
+/// worker. Only an enrolled Bot may enter the restricted session pool.
 #[cfg(all(target_os = "linux", feature = "guest-qualification"))]
 pub fn run_offline_probe(bot: Uuid, probe: fn(Uuid)) -> Result<(), Error> {
     let lock = std::fs::File::open("/run/qualification/worker.lock")
         .map_err(|_| Error::EngineUnavailable)?;
     lock.try_lock().map_err(|_| Error::EngineUnavailable)?;
-    registered(bot, |_| (), Some(probe))
+    if std::path::Path::new("/etc/koru-connected").exists() {
+        if bot != connected_bot()? {
+            return Err(Error::Unauthenticated);
+        }
+        registered(bot, |_| (), None, true)
+    } else {
+        registered(bot, |_| (), Some(probe), false)
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "guest-qualification"))]
+pub(crate) fn connected_bot() -> Result<Uuid, Error> {
+    use std::fs;
+    let bot: Uuid = fs::read_to_string("/bot-id")
+        .map_err(|_| Error::Unauthenticated)?
+        .trim()
+        .parse()
+        .map_err(|_| Error::Unauthenticated)?;
+    if !cfg!(feature = "provider-runtime")
+        || bot.is_nil()
+        || fs::read_to_string("/proc/self/cgroup").as_deref().ok() != Some("0::/fixture/trusted\n")
+        || fs::read_to_string("/run/qualification/enrolled").ok() != Some(bot.to_string())
+    {
+        return Err(Error::Unauthenticated);
+    }
+    Ok(bot)
 }
 
 fn registered<G>(
     bot: Uuid,
     logging: impl FnOnce(&Path) -> G,
     probe: Option<fn(Uuid)>,
+    connected: bool,
 ) -> Result<(), Error> {
     let mut input = std::io::stdin();
     let bytes =
         koru_agent_worker::read_bootstrap_line(&mut input).map_err(|_| Error::InvalidRequest)?;
     let bootstrap: Bootstrap = serde_json::from_slice(&bytes).map_err(|_| Error::InvalidRequest)?;
-    if bot.is_nil()
+    if (connected && bootstrap.root != Path::new("/data/proof"))
+        || bot.is_nil()
         || bootstrap.bot != bot
         || bootstrap.incarnation.is_nil()
         || !bootstrap.root.is_absolute()
@@ -133,7 +160,7 @@ fn registered<G>(
     }
     #[cfg(feature = "provider-runtime")]
     if probe.is_none() {
-        return runtime::run(stream, bootstrap, database, parent_alive);
+        return runtime::run(stream, bootstrap, database, parent_alive, connected);
     }
     {
         let _database = database;

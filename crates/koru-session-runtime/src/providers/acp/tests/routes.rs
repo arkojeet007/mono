@@ -487,7 +487,7 @@ fn grok_requires_a_complete_session_bound_inventory_before_accepting_start() {
                 .start(AgentStart::fresh(SessionId::mint(), None))
                 .is_err()
         );
-        assert!(h.control.shut_down);
+        assert!(h.control.shutdown_result.is_some());
         assert!(h.control.capabilities().is_none());
     }
 }
@@ -500,7 +500,7 @@ fn grok_ignores_other_sessions_but_stops_on_later_child_reintroduction_once() {
     h.control
         .handle_frame(grok_inventory("other-session", json!(["Task"])))
         .unwrap();
-    assert!(!h.control.shut_down);
+    assert!(h.control.shutdown_result.is_none());
     let turn = AgentTurnId::mint();
     h.control.submit(input(turn)).unwrap();
     h.injected
@@ -516,7 +516,7 @@ fn grok_ignores_other_sessions_but_stops_on_later_child_reintroduction_once() {
             .count(),
         1
     );
-    assert!(h.control.shut_down);
+    assert!(h.control.shutdown_result.is_some());
     assert!(h.control.next_event(Duration::ZERO).is_err());
     assert!(h.control.submit(input(AgentTurnId::mint())).is_err());
     assert!(!format!("{events:?}").contains(SESSION));

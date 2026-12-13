@@ -33,7 +33,7 @@ fn request() -> ManagedProviderRequest {
 
 #[test]
 fn refuses_ambient_desktop_state_or_changed_launch_before_probing() {
-    assert!(check_request(&request()).is_ok());
+    assert!(check_request(&request(), false).is_ok());
     let changes: &[fn(&mut ManagedProviderRequest)] = &[
         |r| {
             r.account = Some(koru_agent_accounts::AccountEnv {
@@ -59,8 +59,19 @@ fn refuses_ambient_desktop_state_or_changed_launch_before_probing() {
     for change in changes {
         let mut r = request();
         change(&mut r);
-        assert!(check_request(&r).is_err());
+        assert!(check_request(&r, false).is_err());
     }
+}
+
+#[test]
+fn a_guest_without_workspace_tools_accepts_only_an_empty_catalog() {
+    let mut r = request();
+    assert!(check_request(&r, true).is_err());
+    r.delegation.as_mut().unwrap().tools = Default::default();
+    assert!(check_request(&r, true).is_ok());
+    assert!(check_request(&r, false).is_err());
+    r.delegation.as_mut().unwrap().credential = None;
+    assert!(check_request(&r, true).is_err());
 }
 
 #[test]

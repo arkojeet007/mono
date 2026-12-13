@@ -35,36 +35,99 @@ fn invocation(
     mut args: impl Iterator<Item = OsString>,
     bearer: Option<OsString>,
 ) -> Result<Command, ()> {
-    let mut command = Command::new("/usr/libexec/koru-codex");
-    command
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("HOME", HOME)
-        .env("CODEX_HOME", HOME)
-        .env("TMPDIR", SCRATCH)
-        .current_dir(SCRATCH);
-
+    let mut args = args.by_ref().peekable();
+    let fixed = |program: &str| {
+        let mut command = Command::new(program);
+        command
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", HOME)
+            .env("TMPDIR", SCRATCH)
+            .current_dir(SCRATCH);
+        command
+    };
+    if args.peek().is_some_and(|arg| arg == "--probe-acp") {
+        args.next();
+        if bearer.is_some() {
+            return Err(());
+        }
+        let mut command;
+        match args.next().as_deref().and_then(|a| a.to_str()) {
+            Some("claude") => {
+                command = fixed("/cli/node");
+                command
+                    .arg("/cli/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js")
+                    .env("CLAUDE_CODE_EXECUTABLE", "/cli/claude");
+            }
+            Some("opencode") => {
+                command = fixed("/cli/opencode");
+                command.arg("acp").env("OPENCODE_DISABLE_AUTOUPDATE", "1");
+            }
+            Some("kimi") => {
+                command = fixed("/cli/node");
+                command.args([
+                    "/cli/kimi/node_modules/@moonshot-ai/kimi-code/dist/main.mjs",
+                    "acp",
+                ]);
+            }
+            Some("devin") => {
+                command = fixed("/cli/devin");
+                command.arg("acp");
+            }
+            Some("antigravity") => {
+                command = fixed("/cli/agy_acp_server.par");
+                command.arg("--uid=");
+            }
+            Some("grok") => {
+                command = fixed("/cli/grok");
+                command
+                    .args(["agent", "stdio"])
+                    .env("GROK_SUBAGENTS", "0")
+                    .env("GROK_DISABLE_AUTOUPDATER", "1");
+            }
+            _ => return Err(()),
+        }
+        if args.next().is_some() {
+            return Err(());
+        }
+        return Ok(command);
+    }
+    let mut command = fixed("/usr/libexec/koru-codex");
+    command.env("CODEX_HOME", HOME);
     match args.next().as_deref().and_then(|a| a.to_str()) {
         Some("--version") => {
             command.arg("--version");
         }
-        Some("--app-server") => {
-            let port = args
-                .next()
-                .and_then(|s| s.to_str()?.parse::<u16>().ok())
-                .filter(|p| *p != 0)
-                .ok_or(())?;
-            let token = koru_env::name::KORU_RUN_MCP_TOKEN;
-            let bearer = bearer.filter(|s| !s.is_empty()).ok_or(())?;
-            command.env(token, bearer).args(["app-server", "--stdio"]);
+        Some(mode @ ("--app-server" | "--no-workspace-tools")) => {
+            command.args(["app-server", "--stdio"]);
+            if mode == "--no-workspace-tools" {
+                if bearer.is_some() {
+                    return Err(());
+                }
+                command.args(["-c", "mcp_servers={}"]);
+            } else {
+                let port = args
+                    .next()
+                    .and_then(|s| s.to_str()?.parse::<u16>().ok())
+                    .filter(|p| *p != 0)
+                    .ok_or(())?;
+                let token = koru_env::name::KORU_RUN_MCP_TOKEN;
+                let bearer = bearer.filter(|s| !s.is_empty()).ok_or(())?;
+                command.env(token, bearer);
+                for setting in [
+                    format!("mcp_servers.koru_run.url='http://127.0.0.1:{port}/mcp'"),
+                    "mcp_servers.koru_run.enabled_tools=['create_document','read_document']"
+                        .to_owned(),
+                    format!("mcp_servers.koru_run.bearer_token_env_var='{token}'"),
+                ] {
+                    command.arg("-c").arg(setting);
+                }
+            }
             for setting in [
-                format!("mcp_servers.koru_run.url='http://127.0.0.1:{port}/mcp'"),
-                "mcp_servers.koru_run.enabled_tools=['create_document','read_document']".to_owned(),
-                format!("mcp_servers.koru_run.bearer_token_env_var='{token}'"),
-                "features.multi_agent=false".to_owned(),
-                "features.multi_agent_v2=false".to_owned(),
-                "features.shell_tool=false".to_owned(),
-                "web_search='live'".to_owned(),
+                "features.multi_agent=false",
+                "features.multi_agent_v2=false",
+                "features.shell_tool=false",
+                "web_search='live'",
             ] {
                 command.arg("-c").arg(setting);
             }
@@ -86,6 +149,11 @@ fn launch() -> Result<(), ()> {
     };
     const TRUSTED: u32 = 10001;
     const PROVIDER: u32 = 10002;
+    if env::args_os().nth(1).is_some_and(|a| a == "--probe-acp")
+        && !std::path::Path::new("/etc/koru-acp-probe").is_file()
+    {
+        return Err(());
+    }
 
     let mut command = invocation(
         env::args_os().skip(1),

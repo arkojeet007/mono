@@ -211,6 +211,21 @@ pub(super) fn serve(
                     .push(event)
                     .map(|()| crate::carrier::Reply::Done)
                     .unwrap_or_else(crate::carrier::Reply::Refused),
+                crate::carrier::Reply::LoadContext(sources) if host.connected().is_some() => {
+                    // This guest has no Store, context gateway or workspace grants.
+                    if sources.role.is_none()
+                        && sources.memory.is_none()
+                        && sources.knowledge.is_empty()
+                    {
+                        crate::carrier::Reply::Context(crate::workspace::Context {
+                            role: None,
+                            memory: None,
+                            knowledge: vec![],
+                        })
+                    } else {
+                        crate::carrier::Reply::Refused(Error::NotAllowed)
+                    }
+                }
                 crate::carrier::Reply::LoadContext(sources) => contexts.request(
                     who,
                     context_assignment.expect("only Context prepares sources"),
@@ -226,7 +241,7 @@ pub(super) fn serve(
             let _ = request.reply.try_send(response);
         }
         dispatch |= retry_dispatch.is_some_and(|deadline| std::time::Instant::now() >= deadline);
-        if dispatch && host.local() {
+        if dispatch && (host.local() || host.connected().is_some()) {
             // A committed Stop remains discoverable even if the first read
             // after its commit fails. Never free a physical slot here.
             admission.set_capacity(launcher.capacity());
@@ -386,6 +401,37 @@ impl Drop for Permit {
     }
 }
 
+fn guest_command(bot: Uuid, command: &Command) -> bool {
+    use crate::person::{Command as Person, Query};
+    match command {
+        Command::WakeBot { bot: target } | Command::StopBot { bot: target } => *target == bot,
+        Command::Person(request)
+            if request.owner == "fixture" && request.sender == "person:fixture" =>
+        {
+            match &request.command {
+                Person::Send { envelope } => {
+                    envelope.to == bot
+                        && envelope.attachments.is_empty()
+                        && envelope.references.is_empty()
+                        && envelope.in_reply_to.is_none()
+                        && envelope.deadline_ms.is_none()
+                        && envelope.reply_to == crate::messages::ReplyTo::Thread
+                        && !envelope.body.trim().is_empty()
+                        && envelope.body.len() <= 8192
+                }
+                Person::Read {
+                    query: Query::History { .. },
+                } => true,
+                _ => false,
+            }
+        }
+        _ => matches!(
+            command,
+            Command::Hello | Command::Capacity | Command::Status | Command::Stop
+        ),
+    }
+}
+
 fn handle(
     mut stream: koru_ipc::Stream,
     bootstrap: &Bootstrap,
@@ -401,16 +447,20 @@ fn handle(
     }
     let response = if !matches_authority(&request.authority, &bootstrap.authority) {
         Reply::Refused(Error::Unauthenticated)
-    } else if !host.local()
-        && !matches!(
-            request.command,
-            Command::Hello
-                | Command::Capacity
-                | Command::Status
-                | Command::Stop
-                | Command::WakeBot { .. }
-                | Command::StopBot { .. }
-        )
+    } else if host
+        .connected()
+        .is_some_and(|bot| !guest_command(bot, &request.command))
+        || (!host.local()
+            && host.connected().is_none()
+            && !matches!(
+                request.command,
+                Command::Hello
+                    | Command::Capacity
+                    | Command::Status
+                    | Command::Stop
+                    | Command::WakeBot { .. }
+                    | Command::StopBot { .. }
+            ))
     {
         Reply::Refused(Error::InvalidRequest)
     } else {

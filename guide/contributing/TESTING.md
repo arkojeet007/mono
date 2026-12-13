@@ -40,6 +40,28 @@ cleanup succeeds, then pass a fresh version probe. The second verifies
 CLI initialization and an empty group on shutdown. The scheduler stays on
 hold throughout. Neither step needs an account or submits a model turn.
 
+For the connected variant add `provider-runtime` to the engine feature
+list. Build the desktop peer with
+`cargo build -p koru-agent --bin koru-agent --features guest-qualification`.
+The `guest-link` command expects a private operator pipe. It does not
+open a Koru profile. The operator verifies the allocation and boot proof
+against a trusted console before forwarding the guest registration.
+Use a fresh, single-Bot image with an offline Responses fixture for the
+first check. Send two prompts. Expect two correlated history replies in
+one thread, then stop and check that no worker or provider group remains.
+Also stop after acceptance while the first reply is pending. The worker
+must exit cleanly. The example has no workspace grant or scheduled work.
+Keep any interactive subscription trial separate from automated tests.
+
+The separate offline ACP image runs the catalog and initialization
+checks with the service identity, a fixed helper, read-only executables
+and a fresh private home per provider. No network or credentials are
+needed. The probe sends only ACP initialize. A missing image, wrong
+pin, unexpected protocol request or failed retirement cannot pass.
+Run the Linux session runtime library tests and the restricted launcher
+tests when changing this path. Keep the desktop account and ordinary
+provider launch policy independent of this diagnostic.
+
 The Bots session driver's ordinary tests use in-memory databases and scripted
 providers. Its separate Windows proof is opt-in:
 `python crates/koru-bots-engine/tests/session_process.py --run --root <new-absolute-directory> --program <installed-ACP-wrapper>`.
