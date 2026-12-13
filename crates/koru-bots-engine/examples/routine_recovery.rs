@@ -24,9 +24,24 @@ fn main() {
     assert!(!bot.is_nil());
     let root = Path::new(path);
     assert!(root.is_absolute());
+    #[cfg(feature = "guest-qualification")]
+    if stage == "recover" {
+        koru_bots_engine::transfer_fixture::recover(root, bot);
+        return;
+    }
+    #[cfg(feature = "guest-qualification")]
+    if stage == "verify" {
+        koru_bots_engine::transfer_fixture::verify(root, bot);
+        return;
+    }
+    #[cfg(feature = "guest-qualification")]
+    if matches!(stage.as_str(), "stage" | "adopt") {
+        koru_bots_engine::transfer_fixture::guest(stage, root, bot);
+        return;
+    }
     let marker = root.join("routine-recovery-fixture");
     let resume = match stage.as_str() {
-        "create" => {
+        "create" | "offer" if stage == "create" || cfg!(feature = "guest-qualification") => {
             fs::create_dir(root).expect("new isolated root");
             fs::write(&marker, bot.to_string()).unwrap();
             fs::create_dir(root.join("work")).unwrap();
@@ -45,7 +60,11 @@ fn main() {
     };
     let mut db = Database::open(root).unwrap();
     let request = Uuid::new_v5(&bot, b"create");
-    let workspace = WorkspaceId::from_uuid(Uuid::new_v5(&bot, b"workspace"));
+    let workspace = if stage == "offer" {
+        WorkspaceId::from_uuid(Uuid::from_u128(4))
+    } else {
+        WorkspaceId::from_uuid(Uuid::new_v5(&bot, b"workspace"))
+    };
     let mut configuration = Configuration {
         provider: "codex".parse().unwrap(),
         selection: Default::default(),
@@ -129,6 +148,11 @@ fn main() {
     assert!(row.enabled);
     assert_eq!(row.next_due_ms, Some(300_000));
     assert_eq!(db.status().unwrap().next_routine_at_ms, Some(300_000));
+    #[cfg(feature = "guest-qualification")]
+    if stage == "offer" {
+        koru_bots_engine::transfer_fixture::source(db, root, bot);
+        return;
+    }
     if resume {
         let pause = Change::Enable {
             bot,

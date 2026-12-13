@@ -28,6 +28,8 @@ pub mod person;
 pub mod questions;
 pub mod routines;
 pub mod seen;
+#[cfg(feature = "guest-qualification")]
+pub mod transfer_fixture;
 #[cfg(any(test, feature = "provider-runtime"))]
 pub mod sessions;
 pub mod worker;
