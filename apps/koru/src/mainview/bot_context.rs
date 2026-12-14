@@ -51,7 +51,7 @@ impl MainView {
                 #[cfg(all(windows, feature = "cloud-bot-preview"))]
                 let data = data.map(|mut item| {
                     if self.chat_connected(item.bot.as_uuid()) {
-                        item.name.push_str(" · Local VM");
+                        item.name.push_str(" · Cloud VM");
                     }
                     item
                 });

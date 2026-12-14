@@ -267,6 +267,14 @@ pub(super) fn serve(
                 let _ = reply.try_send(result.map(Reply::Creation).unwrap_or_else(Reply::Refused));
             }
             ActorCommand::Person(request, reply) => {
+                #[cfg(all(windows, feature = "cloud-bot-preview", not(test)))]
+                let _guards = match crate::cloud_route::guard_changes(&database, &request) {
+                    Ok(guards) => guards,
+                    Err(reason) => {
+                        let _ = reply.try_send(Reply::Refused(reason));
+                        continue;
+                    }
+                };
                 let changes = request.command.changes();
                 // A Bot deleted forever runs nothing first: its worker's
                 // credentials are revoked and the process is asked to end
@@ -479,6 +487,12 @@ fn handle(
                 }
             }
             Command::Person(request) => {
+                #[cfg(all(windows, feature = "cloud-bot-preview", not(test)))]
+                if let Some(result) = crate::cloud_route::remote(&request) {
+                    let reply = result.map(Reply::Person).unwrap_or_else(Reply::Refused);
+                    let _ = koru_ipc::frame::write_frame(&mut stream, WIRE_VERSION, &reply);
+                    return;
+                }
                 let (reply, answer) = mpsc::sync_channel(1);
                 if actor
                     .try_send(ActorCommand::Person(request, reply))

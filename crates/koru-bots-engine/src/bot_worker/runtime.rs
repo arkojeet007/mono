@@ -5,7 +5,7 @@ mod client;
 mod paths;
 mod ports;
 #[cfg(all(windows, feature = "cloud-bot-preview"))]
-mod preview;
+pub(crate) mod preview;
 use super::*;
 use crate::{
     capacity::Reservation,

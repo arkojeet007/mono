@@ -827,6 +827,8 @@ pub struct MainView {
     bot_roster_action: Option<(koru_ai_core::bots::BotId, u64, MenuAction)>,
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
     cloud_check: Option<cloud_setup::Check>,
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    cloud_bot: Option<uuid::Uuid>,
     /// **The trashed Bots and Bot conversations, for the Trash tab** (S14):
     /// read only while a Trash tab is in front, off the window thread.
     bot_trash: crate::bots::trash::BotTrash,
@@ -2117,6 +2119,8 @@ impl MainView {
             bot_roster_action: None,
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             cloud_check: None,
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            cloud_bot: cloud_setup::resume(),
             bot_trash: crate::bots::trash::BotTrash::default(),
             held_chat_opens: Vec::new(),
             ai_computer_ask: None,
@@ -5131,13 +5135,27 @@ impl MainView {
             // (`bot_operation_pending`), and the tab says which change.
             MenuSubject::BotRoster { bot } => match (bot, action) {
                 #[cfg(all(windows, feature = "cloud-bot-preview"))]
-                (Some(bot), MenuAction::RouteGrokChat | MenuAction::MoveLocal) => {
-                    self.explore
-                        .bots()
-                        .row(*bot)
-                        .is_some_and(|row| !row.archived && row.provider.as_str() == "agent-grok")
+                (
+                    Some(bot),
+                    MenuAction::RouteGrokChat | MenuAction::MoveLocal | MenuAction::ControlCloud,
+                ) => {
+                    (self.chat_connected(bot.as_uuid())
+                        || self.explore.bots().row(*bot).is_some_and(|row| {
+                            !row.archived && row.provider.as_str() == "agent-grok"
+                        }))
                         && self.chat_move_enabled(bot.as_uuid(), action)
                 }
+                #[cfg(all(windows, feature = "cloud-bot-preview"))]
+                (None, MenuAction::BotTeamPause(_)) if self.cloud_bot.is_some() => false,
+                #[cfg(all(windows, feature = "cloud-bot-preview"))]
+                (
+                    Some(bot),
+                    MenuAction::PauseBot
+                    | MenuAction::ArchiveBot
+                    | MenuAction::MoveBotFolder
+                    | MenuAction::SwitchBotModel
+                    | MenuAction::BotNewConversation,
+                ) if self.chat_connected(bot.as_uuid()) => false,
                 (None, MenuAction::BotTeamPause(_)) => self
                     .explore
                     .bots()

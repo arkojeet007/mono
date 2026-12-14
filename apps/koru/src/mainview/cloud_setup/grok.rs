@@ -250,7 +250,7 @@ impl MainView {
                     if selection.starts_with("m1.") {
                         koru_ui::Confirm::asking(
                             "Move to cloud?",
-                            "This local VM saves chat text and uses its Grok login and quota. Files and schedules stay here. Use Take control in the desktop window to access the VM and its login. The session lasts up to 10 minutes.",
+                            "Chat runs in the VM. Saved cloud Routines resume and can use Grok quota even when Koru is closed. Local files stay here. Take control opens the signed-in VM. Move local stops it and leaves cloud files and Routines there.",
                             "Move to cloud",
                             "Cancel",
                         )

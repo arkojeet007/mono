@@ -9,6 +9,15 @@ pub mod bot_database;
 pub mod bot_worker;
 pub mod capacity;
 pub mod carrier;
+#[cfg(all(feature = "guest-qualification", target_os = "linux"))]
+pub mod cloud_clock;
+#[cfg(any(
+    all(feature = "guest-qualification", target_os = "linux"),
+    all(feature = "cloud-bot-preview", windows)
+))]
+mod cloud_requests;
+#[cfg(all(feature = "cloud-bot-preview", windows, not(test)))]
+mod cloud_route;
 pub mod configuration;
 pub mod creation;
 mod database;

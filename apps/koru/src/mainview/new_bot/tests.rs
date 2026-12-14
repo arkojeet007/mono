@@ -616,8 +616,6 @@ fn only_the_connected_bot_offers_move_local_until_confirmed_shutdown() {
     v.cloud_check = Some(Check::Startup {
         receiver,
         bot: Some(bot),
-        connected: false,
-        returning: None,
     });
     assert!(!v.chat_move_enabled(bot, MenuAction::RouteGrokChat));
     send.send(Stage::ChatReady).unwrap();
@@ -631,6 +629,13 @@ fn only_the_connected_bot_offers_move_local_until_confirmed_shutdown() {
     assert!(!v.move_chat_local(bot));
     assert!(v.maintain_cloud_check());
     assert!(v.chat_move_enabled(bot, MenuAction::MoveLocal));
+    assert!(v.chat_move_enabled(bot, MenuAction::ControlCloud));
+    assert!(!v.chat_move_enabled(other, MenuAction::ControlCloud));
+    let (send, receiver) = std::sync::mpsc::channel();
+    v.cloud_check = Some(Check::Startup {
+        receiver,
+        bot: None,
+    });
     send.send(Stage::ChatStopped).unwrap();
     assert!(v.maintain_cloud_check());
     assert!(v.chat_move_enabled(bot, MenuAction::RouteGrokChat));

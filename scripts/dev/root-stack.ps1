@@ -203,6 +203,16 @@ try {
     $agent = Join-Path $bin "koru-agent.exe"
     $app = Join-Path $bin "koru.exe"
     $reader = Join-Path $bin "koru-read-worker.exe"
+    # An optional, locally provisioned companion. Ordinary checkouts need
+    # neither the operator tools nor the experimental routing features.
+    $companion = Join-Path $repo ".dev-data\cloud-bot-preview"
+    $preview = (Test-Path -LiteralPath (Join-Path $companion 'koru-cloud-prepare.ps1')) -and
+        ($Root -eq [IO.Path]::GetFullPath((Join-Path $repo ".dev-data\root-mode"))) -and
+        ($bin -eq [IO.Path]::GetFullPath((Join-Path $repo "target\debug")))
+    $placed = @(Get-ChildItem -LiteralPath $bin -Filter "vm-*.json" -File -ErrorAction SilentlyContinue).Count -gt 0
+    if ($Action -ne 'Stop' -and $placed -and !$preview) {
+        throw "A Bot is assigned to the cloud VM. Use the original root and companion to move it local first."
+    }
 
     # **One ask, because there is one process to ask.** The API Gateway and the
     # session host are roles of koru-agent.exe now, supervised children ended by
@@ -275,6 +285,11 @@ try {
     } else {
         Write-Host "[Koru] account client: $([Environment]::GetEnvironmentVariable('KORU_PUBLIC_API_ORIGIN', 'Process'))"
     }
+    if ($preview) {
+        $env:KORU_ROOT = $Root
+        $env:KORU_ENABLE_AGENTS = '1'
+        Write-Host "[Koru] local cloud Bot preview enabled"
+    }
     Use-SharedDevelopmentDictionaries $repo
     Write-Host "[Koru] isolated root: $Root"
     if ($Action -eq "Start") {
@@ -303,9 +318,21 @@ try {
         if (-not $env:ORT_LIB_PATH) {
             $env:ORT_LIB_PATH = Join-Path $repo "third-party\sherpa-onnx\1.13.6\sherpa-onnx-v1.13.6-win-x64-static-MT-Release-no-tts-lib\lib"
         }
-        & cargo build --target-dir (Split-Path -Parent $bin) -p koru-agent -p koru -p koru-mcp -p koru-read-worker --features koru-read-worker/recognition
+        $features = 'koru-read-worker/recognition'
+        if ($preview) { $features += ',koru-agent/cloud-bot-preview,koru/cloud-bot-preview' }
+        & cargo build --target-dir (Split-Path -Parent $bin) -p koru-agent -p koru -p koru-mcp -p koru-read-worker --features $features
         if ($LASTEXITCODE -ne 0) {
             throw "the root stack did not build (close any Koru window using this debug binary and retry)"
+        }
+        if ($preview) {
+            # Leave the live companion, its private ticket and the guest intact on rebuild.
+            if (!$placed) {
+                foreach ($name in 'koru-cloud-prepare.ps1','koru-cloud-setup.ps1','cloud_peer.exe','computer.py','route.py','viewer.py') {
+                    Copy-Item -LiteralPath (Join-Path $companion $name) -Destination $bin -Force
+                }
+                Copy-Item -LiteralPath (Join-Path $companion 'novnc') -Destination $bin -Recurse -Force
+            }
+            (Get-FileHash -LiteralPath $agent).Hash | Set-Content -LiteralPath (Join-Path $bin 'preview-agent.sha256') -Encoding ASCII
         }
     }
 

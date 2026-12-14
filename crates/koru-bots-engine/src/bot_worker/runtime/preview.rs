@@ -33,16 +33,16 @@ struct Router {
     // Hold the shared lock across resume fallback, submit and shutdown.
     placement: OnceLock<Result<Placement, ()>>,
 }
-struct Placement {
+pub(crate) struct Placement {
     _guard: fs::File,
-    ticket: Option<Ticket>,
+    pub(crate) ticket: Option<Ticket>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Ticket {
-    bot: Uuid,
+pub(crate) struct Ticket {
+    pub(crate) bot: Uuid,
     thread: Uuid,
-    owner: Uuid,
+    pub(crate) owner: Uuid,
     model: String,
     port: u16,
     key: String,
@@ -68,7 +68,7 @@ fn failure() -> ProviderFailure {
         ProviderDiagnostic::Io,
     )
 }
-fn placement(bot: Uuid) -> Result<Placement, ()> {
+pub(crate) fn placement(bot: Uuid) -> Result<Placement, ()> {
     let base = std::env::current_exe()
         .map_err(|_| ())?
         .with_file_name(format!("vm-{}", bot.simple()));
@@ -128,7 +128,7 @@ impl ManagedProviderFactory for Router {
             return Err(failure());
         }
         // Never forward the launch request, account environment or delegation.
-        let socket = authenticate(ticket).map_err(|_| failure())?;
+        let socket = authenticate(ticket, b"worker").map_err(|_| failure())?;
         Ok(ManagedProvider {
             control: Box::new(Guest {
                 socket,
@@ -154,7 +154,7 @@ impl ProviderWake for Wake {
 
 // Authenticate both ends before any text leaves the worker. Use independent
 // challenges so a captured client proof cannot be used on a new connection.
-fn authenticate(ticket: &Ticket) -> std::io::Result<TcpStream> {
+pub(crate) fn authenticate(ticket: &Ticket, purpose: &[u8]) -> std::io::Result<TcpStream> {
     let mut socket = TcpStream::connect_timeout(
         &SocketAddrV4::new(Ipv4Addr::LOCALHOST, ticket.port).into(),
         Duration::from_secs(2),
@@ -177,7 +177,7 @@ fn authenticate(ticket: &Ticket) -> std::io::Result<TcpStream> {
     mac(b"operator")
         .verify_slice(&proof)
         .map_err(|_| ErrorKind::PermissionDenied)?;
-    socket.write_all(&mac(b"worker").finalize().into_bytes())?;
+    socket.write_all(&mac(purpose).finalize().into_bytes())?;
     let mut ready = [0];
     socket.read_exact(&mut ready)?;
     if ready != [1] {

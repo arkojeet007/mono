@@ -19,6 +19,11 @@ impl MainView {
             };
         };
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        if action == MenuAction::ControlCloud {
+            return self.chat_move_enabled(bot.as_uuid(), action)
+                && self.begin_cloud_check(Ok(format!("c1.{}", bot.as_uuid().simple())));
+        }
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
         if action == MenuAction::MoveLocal {
             return self.move_chat_local(bot.as_uuid());
         }
@@ -161,11 +166,15 @@ impl MainView {
                 // Settings, per-Bot Pause/Resume, and the Bot's lifecycle
                 // (Archive / Unarchive and Trash).
                 let mut items = vec![MenuAction::BotSettings];
+                #[cfg(all(windows, feature = "cloud-bot-preview"))]
+                if self.chat_connected(bot.as_uuid()) {
+                    items.push(MenuAction::ControlCloud);
+                    items.push(MenuAction::MoveLocal);
+                } else if !archived && row.is_some_and(|row| row.provider.as_str() == "agent-grok")
+                {
+                    items.push(self.chat_move_action(bot.as_uuid()));
+                }
                 if !archived {
-                    #[cfg(all(windows, feature = "cloud-bot-preview"))]
-                    if row.is_some_and(|row| row.provider.as_str() == "agent-grok") {
-                        items.push(self.chat_move_action(bot.as_uuid()));
-                    }
                     items.push(if paused {
                         MenuAction::ResumeBot
                     } else {

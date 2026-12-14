@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use uuid::Uuid;
 #[cfg(feature = "provider-runtime")]
-mod runtime;
+pub(crate) mod runtime;
 
 pub(crate) const VERSION: u8 = 1;
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(3);

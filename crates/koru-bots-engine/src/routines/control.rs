@@ -72,6 +72,8 @@ pub fn change(
     if command.is_nil() || encode(action)?.len() > crate::person::MAX_COMMAND_BYTES {
         return Err(Error::InvalidRequest);
     }
+    #[cfg(all(windows, feature = "cloud-bot-preview", not(test)))]
+    let _placement = crate::cloud_route::local(action.bot(), command)?;
     let digest = messages::receipts::digest("routine-change", action)?;
     let subject = who.receipt_subject();
     let tx = db.connection.transaction()?;

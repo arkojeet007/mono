@@ -279,6 +279,8 @@ pub fn execute(
     if command.is_nil() || encode(&change)?.len() > crate::person::MAX_COMMAND_BYTES {
         return Err(Error::InvalidRequest);
     }
+    #[cfg(all(windows, feature = "cloud-bot-preview", not(test)))]
+    let _placement = crate::cloud_route::local(change.bot(), command)?;
     let subject = format!("bot:{}:{}", identity.bot, identity.thread);
     let digest = messages::receipts::digest(call.tool(), call.arguments())?;
     let tx = db.connection.transaction()?;

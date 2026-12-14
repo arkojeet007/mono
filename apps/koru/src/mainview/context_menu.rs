@@ -397,6 +397,8 @@ pub enum MenuAction {
     RouteGrokChat,
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
     MoveLocal,
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    ControlCloud,
     BotSettings,
     PauseBot,
     ResumeBot,
@@ -1419,6 +1421,8 @@ impl MenuAction {
             MenuAction::RouteGrokChat => "Move to cloud",
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             MenuAction::MoveLocal => "Move local",
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            MenuAction::ControlCloud => "Take control",
             MenuAction::BotSettings => {
                 return Cow::Borrowed(koru_i18n::t(
                     crate::format::lang(),

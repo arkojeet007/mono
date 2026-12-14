@@ -719,26 +719,35 @@ bots-engine` to current commands.
 
 ### Windows Bot chat placement preview
 
-The Windows `cloud-bot-preview` feature on both `koru` and `koru-agent`
-enables an operator test with a separately provisioned local VM. Use
-an isolated, writable install directory and a dedicated test root. A
-matching operator must be installed beside the executables. The normal
-build has no chat routing switch.
+The Windows `cloud-bot-preview` feature is optional. On a provisioned
+checkout `koru.bat root` enables it for both the app and Agent. This
+requires the default `.dev-data\root-mode` data root, `target\debug`
+output and a trusted companion in `.dev-data\cloud-bot-preview`. Keep
+the companion, its tickets and the guest disk private. The launcher copies
+the companion when no Bot is placed and checks the matching Agent image.
+Use `koru.bat root-open` to reopen without rebuilding. Avoid switching
+builds, deleting target files or cleaning the checkout while a VM is active.
 
 Run `cargo test -p koru-bots-engine --features cloud-bot-preview --lib`
 and `cargo test -p koru --features cloud-bot-preview --bin koru` for
-in-memory checks. Build the operator probe with
-`cargo build -p koru-bots-engine --features cloud-bot-preview --example preview_chat`.
-The operator starts the probe only after authenticating the offline echo
-guest and its viewer. It checks two separate session admissions, a start
-event, two live deltas and one matching publication per turn. It refuses
-local provider fallback. This check is deliberately outside the test suite.
+in-memory checks. The Windows `preview_chat` example checks two streamed
+turns with an offline guest. Run it only with the separate operator probe.
 
-For interactive acceptance, use a short text-only conversation with an
-active Grok test Bot and no Routines. Confirm **Move to cloud** and
-finish VM sign-in if needed. Wait for the connection, ask about a previous
-message and verify the live text and final answer in the same tab. Check
-the context avatar during work and at rest. Select **Move local** after
-the reply and verify that the next message runs locally.
-The guest keeps a copy of the text. Use synthetic data and an authorized
-test account. Windows retains the message ledger and scheduling authority.
+Use a Grok test Bot with a short text-only main chat and no local Routines.
+Choose **Move to cloud**. Finish VM sign-in if needed, then repeat the move.
+Wait for the cloud indicator. Check that the same conversation streams a
+reply and that no viewer opens. Live sends use the guest subscription.
+
+Create a Routine with the exact objective `Koru clock check` for an offline
+timestamp without a model call. Use **Advanced cron** with `* * * * *`
+and default model and effort. Close Koru, leave the computer awake and
+reopen after five minutes. Right-click the Bot, choose **Take control**,
+then open **Files** and **Routines**. Check for a text file per minute.
+Closing the viewer keeps the guest running. Other objectives can use
+quota every minute. Pause them individually before ending a test.
+
+**Move local** stops the VM after active work completes. The VM keeps
+its own files and schedule definitions. Enabled cloud Routines resume
+on the next move. The Windows Agent retains the main chat ledger. Local
+files, tools, workspace grants and existing Routines do not migrate.
+This preview relies on the local host, its background operator and WSL.

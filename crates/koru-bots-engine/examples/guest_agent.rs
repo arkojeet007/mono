@@ -17,6 +17,10 @@ fn main() {
         koru_bots_engine::resident_fixture::run();
         return;
     }
+    if std::env::args().skip(1).collect::<Vec<_>>() == ["--computer"] {
+        koru_bots_engine::cloud_clock::run();
+        return;
+    }
     guest::run()
 }
 

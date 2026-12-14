@@ -141,6 +141,9 @@ pub(super) enum Stage {
     ChatHeld,
     ChatUnavailable,
     ChatClosing,
+    Opening,
+    Opened,
+    ViewerFailed,
     ChatWorking,
     ChatSetup,
     Allocate,
@@ -151,18 +154,21 @@ pub(super) enum Stage {
 impl Stage {
     fn text(self) -> &'static str {
         match self {
-            Self::ChatClosing => "Ending the VM session. Wait for Windows before sending…",
-            Self::ChatWorking => {
-                "Could not move local yet. Finish the reply, then try again or use End desktop."
+            Self::Opening => "Opening the Bot’s computer…",
+            Self::Opened => "You have control. Closing the viewer keeps the VM running.",
+            Self::ViewerFailed => {
+                "Could not open the computer. Check for an existing viewer or an interrupted VM."
             }
+            Self::ChatClosing => "Ending the VM session. Wait for Windows before sending…",
+            Self::ChatWorking => "Could not move local yet. Finish any active reply and try again.",
             Self::ChatSetup => {
                 "Check Grok sign-in in Windows Terminal. After it passes, choose Move to cloud again."
             }
-            Self::ChatStarting => "Starting Grok and the VM desktop. Wait before sending…",
+            Self::ChatStarting => "Starting Grok in the cloud VM. Wait before sending…",
             Self::ChatReady => {
-                "VM connected. Use Take control in the desktop window. Chat here in Koru."
+                "Running in the cloud VM. Right-click the Bot and choose Take control to see its files."
             }
-            Self::ChatStopped => "Chat is back on Windows.",
+            Self::ChatStopped => "The VM is off. Chat is back on Windows.",
             Self::ChatFailed => {
                 "Could not start VM chat. Check the preview Agent and saved Grok sign-in."
             }
@@ -180,16 +186,13 @@ impl Stage {
     }
 
     fn running(self) -> bool {
-        matches!(
-            self,
-            Self::ChatStarting | Self::ChatReady | Self::Inspect | Self::Allocate
-        )
+        matches!(self, Self::ChatStarting | Self::Inspect | Self::Allocate)
     }
 }
 
 // Only fixed progress events may reach the UI.
 fn is_chat(request: &str) -> bool {
-    request.starts_with("m1.") || request.starts_with("r1.")
+    request.starts_with("m1.") || request.starts_with("r1.") || request.starts_with("c1.")
 }
 
 fn chat_progress(
@@ -200,6 +203,7 @@ fn chat_progress(
     let mut stage = Stage::Allocate;
     for line in reader.lines() {
         stage = match (stage, line?.as_str()) {
+            (Stage::Allocate, "opened") if !returning => Stage::Opened,
             (Stage::Allocate, "starting") if !returning => Stage::ChatStarting,
             (Stage::ChatStarting, "ready") => Stage::ChatReady,
             (Stage::ChatReady, "local") => Stage::ChatStopped,
@@ -226,6 +230,7 @@ fn run_check(selector: String, mut send: impl FnMut(Stage)) -> std::io::Result<S
         process::{Command, Stdio},
     };
     let returning = selector.starts_with("r1.");
+    let viewing = selector.starts_with("c1.");
     let helper = env::current_exe()?.with_file_name("koru-cloud-prepare.ps1");
     let system = env::var_os("SystemRoot")
         .map(PathBuf::from)
@@ -244,7 +249,7 @@ fn run_check(selector: String, mut send: impl FnMut(Stage)) -> std::io::Result<S
     // Bound both the pipe read and the wait for PowerShell. A timed-out
     // bridge cannot vouch for shutdown. The host keeps its own guest lock.
     let deadline =
-        Instant::now() + std::time::Duration::from_secs(if returning { 20 } else { 825 });
+        Instant::now() + std::time::Duration::from_secs(if returning { 65 } else { 205 });
     let stdout = child.stdout.take().unwrap();
     let (events, incoming) = std::sync::mpsc::channel();
     let reader = std::thread::Builder::new()
@@ -287,6 +292,8 @@ fn run_check(selector: String, mut send: impl FnMut(Stage)) -> std::io::Result<S
     };
     let result = reader.join().unwrap_or(Ok(Stage::Failed))?;
     Ok(match result {
+        Stage::ChatReady if status.success() && !viewing && !returning => Stage::ChatReady,
+        Stage::Opened if status.success() && viewing => Stage::Opened,
         Stage::ChatStopped if status.success() => Stage::ChatStopped,
         Stage::ChatClosing if status.success() && returning => Stage::ChatClosing,
         Stage::ChatUnavailable if status.code() == Some(3) => Stage::ChatUnavailable,
@@ -300,15 +307,35 @@ pub(super) enum Check {
     Startup {
         receiver: std::sync::mpsc::Receiver<Stage>,
         bot: Option<uuid::Uuid>,
-        connected: bool,
-        returning: Option<std::sync::mpsc::Receiver<bool>>,
     },
     Grok(grok::Pending),
 }
 
+// Read only the durable placement name at window creation. Every action
+// subsequently authenticates the owner. A stale ticket still blocks local work.
+pub(super) fn resume() -> Option<uuid::Uuid> {
+    #[cfg(not(test))]
+    {
+        let base = std::env::current_exe().ok()?;
+        for entry in std::fs::read_dir(base.parent()?).ok()?.flatten() {
+            let name = entry.file_name();
+            if let Some(id) = name
+                .to_str()
+                .and_then(|n| n.strip_prefix("vm-"))
+                .and_then(|n| n.strip_suffix(".json"))
+                .filter(|id| id.len() == 32)
+                .and_then(|id| uuid::Uuid::parse_str(id).ok())
+            {
+                return Some(id);
+            }
+        }
+    }
+    None
+}
+
 impl MainView {
     pub(super) fn chat_connected(&self, id: uuid::Uuid) -> bool {
-        matches!(self.cloud_check.as_ref(), Some(Check::Startup {bot: Some(bot), connected:true, ..}) if *bot == id)
+        self.cloud_bot == Some(id)
     }
 
     pub(super) fn chat_move_action(&self, id: uuid::Uuid) -> super::MenuAction {
@@ -320,62 +347,24 @@ impl MainView {
     }
 
     pub(super) fn chat_move_enabled(&self, bot: uuid::Uuid, action: super::MenuAction) -> bool {
-        match action {
-            super::MenuAction::RouteGrokChat => self.cloud_check.is_none(),
-            super::MenuAction::MoveLocal => {
-                self.chat_connected(bot)
-                    && matches!(
-                        self.cloud_check.as_ref(),
-                        Some(Check::Startup {
-                            returning: None,
-                            ..
-                        })
-                    )
+        self.cloud_check.is_none()
+            && match action {
+                super::MenuAction::RouteGrokChat => self.cloud_bot.is_none(),
+                super::MenuAction::MoveLocal | super::MenuAction::ControlCloud => {
+                    self.chat_connected(bot)
+                }
+                _ => false,
             }
-            _ => false,
-        }
     }
 
-    // The live operator, not the return request, owns shutdown and the
-    // final "local" receipt. Its original receiver stays attached.
     pub(super) fn move_chat_local(&mut self, bot: uuid::Uuid) -> bool {
-        if !self.chat_connected(bot) || !self.chat_move_enabled(bot, super::MenuAction::MoveLocal) {
-            return false;
-        }
-        let (send, response) = std::sync::mpsc::sync_channel(1);
-        #[cfg(not(test))]
-        {
-            let wake = self.agent.wake_proxy();
-            if std::thread::Builder::new()
-                .name("return-local".into())
-                .spawn(move || {
-                    let ok = matches!(
-                        run_check(format!("r1.{}", bot.simple()), |_| {}),
-                        Ok(Stage::ChatClosing | Stage::ChatStopped)
-                    );
-                    let _ = send.send(ok);
-                    if let Some(proxy) = wake {
-                        let _ = proxy.send_event(koru_workspace_host::app::Wake::Store);
-                    }
-                })
-                .is_err()
-            {
-                self.cloud_stage(Stage::ChatWorking);
-                return true;
-            }
-        }
-        #[cfg(test)]
-        let _ = send.send(false);
-        if let Some(Check::Startup { returning, .. }) = &mut self.cloud_check {
-            *returning = Some(response);
-        }
-        self.cloud_stage(Stage::ChatClosing);
-        true
+        self.chat_move_enabled(bot, super::MenuAction::MoveLocal)
+            && self.begin_cloud_check(Ok(format!("r1.{}", bot.simple())))
     }
 
     fn cloud_stage(&mut self, stage: Stage) {
         let mut toast = koru_ui::Toast::new(stage.text().into(), None, Instant::now());
-        if stage.running() && stage != Stage::ChatReady {
+        if stage.running() || matches!(stage, Stage::Opening | Stage::ChatClosing) {
             toast = toast.with_progress(koru_ui::ProgressMode::Indeterminate);
         }
         self.toast = Some((toast, ToastPayload::None));
@@ -388,6 +377,13 @@ impl MainView {
         let selector = match request {
             Ok(s) => s,
             Err(reason) => return self.open_cloud_setup(Err(reason)),
+        };
+        let start = if selector.starts_with("c1.") {
+            Stage::Opening
+        } else if selector.starts_with("r1.") {
+            Stage::ChatClosing
+        } else {
+            Stage::Allocate
         };
         let bot = selector
             .strip_prefix("m1.")
@@ -416,6 +412,8 @@ impl MainView {
                         Stage::ChatUnavailable if setup.is_some_and(|s| open(&s).is_ok()) => {
                             Stage::ChatSetup
                         }
+                        Stage::Failed if start == Stage::Opening => Stage::ViewerFailed,
+                        Stage::Failed if start == Stage::ChatClosing => Stage::ChatWorking,
                         Stage::Failed => Stage::ChatFailed,
                         other => other,
                     });
@@ -430,13 +428,8 @@ impl MainView {
         {
             sender.send(Stage::ChatFailed).unwrap();
         }
-        self.cloud_check = Some(Check::Startup {
-            receiver,
-            bot,
-            connected: false,
-            returning: None,
-        });
-        self.cloud_stage(Stage::Allocate);
+        self.cloud_check = Some(Check::Startup { receiver, bot });
+        self.cloud_stage(start);
         true
     }
 
@@ -445,13 +438,7 @@ impl MainView {
         if matches!(self.cloud_check, Some(Check::Grok(_))) {
             return self.finish_grok_move();
         }
-        let Some(Check::Startup {
-            receiver,
-            connected,
-            returning,
-            ..
-        }) = &mut self.cloud_check
-        else {
+        let Some(Check::Startup { receiver, bot, .. }) = &mut self.cloud_check else {
             return false;
         };
         let mut last = None;
@@ -469,21 +456,12 @@ impl MainView {
                 }
             }
         }
-        let Some(stage) = last else {
-            if let Some(response) = returning {
-                match response.try_recv() {
-                    Ok(false) | Err(TryRecvError::Disconnected) => {
-                        *returning = None;
-                        self.cloud_stage(Stage::ChatWorking);
-                        return true;
-                    }
-                    Ok(true) => *returning = None,
-                    Err(TryRecvError::Empty) => {}
-                }
-            }
-            return false;
-        };
-        *connected = stage == Stage::ChatReady;
+        let Some(stage) = last else { return false };
+        match stage {
+            Stage::ChatReady | Stage::ChatHeld => self.cloud_bot = *bot,
+            Stage::ChatStopped => self.cloud_bot = None,
+            _ => {}
+        }
         if !stage.running() {
             self.cloud_check = None;
         }
