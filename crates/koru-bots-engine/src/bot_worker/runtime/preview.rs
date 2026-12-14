@@ -1,0 +1,361 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Windows test build only. A local operator may place a single Grok main
+//! thread on the companion's pinned guest. Keep the normal engine journal,
+//! claims, observation stream, cancellation and Publish transaction.
+use crate::messages::Delivery;
+use hmac::{Hmac, Mac};
+use koru_session_protocol::{
+    AgentEvent, AgentTurnId, ApprovalChoiceId, ApprovalDecision, ApprovalId, CapabilitySet,
+    ErrorCode,
+};
+use koru_session_runtime::providers::*;
+use serde::Deserialize;
+use serde_json::json;
+use sha2::Sha256;
+use std::{
+    fs,
+    io::{ErrorKind, Read, Write},
+    net::{Ipv4Addr, Shutdown, SocketAddrV4, TcpStream},
+    sync::{Arc, OnceLock},
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
+
+// The offline example also compiles this module by path.
+#[cfg(test)]
+#[path = "preview/tests.rs"]
+mod tests;
+
+struct Router {
+    local: Arc<dyn ManagedProviderFactory>,
+    bot: Uuid,
+    thread: Uuid,
+    // Hold the shared lock across resume fallback, submit and shutdown.
+    placement: OnceLock<Result<Placement, ()>>,
+}
+struct Placement {
+    _guard: fs::File,
+    ticket: Option<Ticket>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Ticket {
+    bot: Uuid,
+    thread: Uuid,
+    owner: Uuid,
+    model: String,
+    port: u16,
+    key: String,
+}
+
+pub(super) fn wrap(
+    local: Arc<dyn ManagedProviderFactory>,
+    bot: Uuid,
+    thread: Uuid,
+) -> Arc<dyn ManagedProviderFactory> {
+    Arc::new(Router {
+        local,
+        bot,
+        thread,
+        placement: OnceLock::new(),
+    })
+}
+
+fn failure() -> ProviderFailure {
+    ProviderFailure::new(
+        ErrorCode::ProviderFailed,
+        ProviderStage::Read,
+        ProviderDiagnostic::Io,
+    )
+}
+fn placement(bot: Uuid) -> Result<Placement, ()> {
+    let base = std::env::current_exe()
+        .map_err(|_| ())?
+        .with_file_name(format!("vm-{}", bot.simple()));
+    let guard = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(base.with_extension("lock"))
+        .map_err(|_| ())?;
+    guard.try_lock_shared().map_err(|_| ())?;
+    let ticket = match fs::File::open(base.with_extension("json")) {
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
+        Ok(f) => {
+            let mut bytes = Vec::new();
+            f.take(2049).read_to_end(&mut bytes).map_err(|_| ())?;
+            if bytes.len() > 2048 {
+                return Err(());
+            }
+            Some(serde_json::from_slice(&bytes).map_err(|_| ())?)
+        }
+        Err(_) => return Err(()),
+    };
+    Ok(Placement {
+        _guard: guard,
+        ticket,
+    })
+}
+
+impl ManagedProviderFactory for Router {
+    fn create(&self, request: ManagedProviderRequest) -> Result<ManagedProvider, ProviderFailure> {
+        let placement = self
+            .placement
+            .get_or_init(|| placement(self.bot))
+            .as_ref()
+            .map_err(|_| failure())?;
+        let Some(ticket) = &placement.ticket else {
+            return self.local.create(request);
+        };
+        let model = request
+            .selection
+            .as_ref()
+            .and_then(|s| s.model.as_ref())
+            .map_or("default", |m| m.as_str());
+        if ticket.bot != self.bot
+            || ticket.thread != self.thread
+            || request.provider.as_str() != "grok"
+            || ticket.model != model
+            || ticket.key.len() != 64
+            || ticket.port == 0
+            || ticket.owner.is_nil()
+            || request
+                .delegation
+                .as_ref()
+                .is_some_and(|d| d.resume.is_some())
+        {
+            return Err(failure());
+        }
+        // Never forward the launch request, account environment or delegation.
+        let socket = authenticate(ticket).map_err(|_| failure())?;
+        Ok(ManagedProvider {
+            control: Box::new(Guest {
+                socket,
+                owner: ticket.owner,
+                bot: self.bot,
+                thread: self.thread,
+                caps: None,
+                turn: None,
+                started: false,
+                deadline: Instant::now(),
+                partial: Vec::new(),
+                reply: String::new(),
+                done: false,
+            }),
+            wake: Arc::new(Wake),
+        })
+    }
+}
+struct Wake;
+impl ProviderWake for Wake {
+    fn wake(&self) {}
+}
+
+// Authenticate both ends before any text leaves the worker. Use independent
+// challenges so a captured client proof cannot be used on a new connection.
+fn authenticate(ticket: &Ticket) -> std::io::Result<TcpStream> {
+    let mut socket = TcpStream::connect_timeout(
+        &SocketAddrV4::new(Ipv4Addr::LOCALHOST, ticket.port).into(),
+        Duration::from_secs(2),
+    )?;
+    socket.set_write_timeout(Some(Duration::from_secs(3)))?;
+    socket.set_read_timeout(Some(Duration::from_secs(4)))?;
+    let challenge = Uuid::new_v4();
+    socket.write_all(challenge.as_bytes())?;
+    let mut nonce = [0; 32];
+    let mut proof = [0; 32];
+    socket.read_exact(&mut nonce)?;
+    socket.read_exact(&mut proof)?;
+    let mac = |side: &[u8]| {
+        let mut mac = Hmac::<Sha256>::new_from_slice(ticket.key.as_bytes()).unwrap();
+        mac.update(side);
+        mac.update(challenge.as_bytes());
+        mac.update(&nonce);
+        mac
+    };
+    mac(b"operator")
+        .verify_slice(&proof)
+        .map_err(|_| ErrorKind::PermissionDenied)?;
+    socket.write_all(&mac(b"worker").finalize().into_bytes())?;
+    let mut ready = [0];
+    socket.read_exact(&mut ready)?;
+    if ready != [1] {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    Ok(socket)
+}
+
+struct Guest {
+    socket: TcpStream,
+    owner: Uuid,
+    bot: Uuid,
+    thread: Uuid,
+    caps: Option<AgentCapabilities>,
+    turn: Option<AgentTurnId>,
+    started: bool,
+    deadline: Instant,
+    partial: Vec<u8>,
+    reply: String,
+    done: bool,
+}
+
+// Use only the two participants' plain text. The outer session input also
+// carries page contents, instructions and file paths that must stay local.
+fn project(delivery: &Delivery, bot: Uuid, owner: Uuid, thread: Uuid) -> Option<serde_json::Value> {
+    let [work] = delivery.work.as_slice() else {
+        return None;
+    };
+    let sender = format!("person:{owner}");
+    if work.sender != sender
+        || delivery.uncertain
+        || delivery.continuation
+        || delivery.older_history_available
+        || !delivery.resume_accepted.is_empty()
+    {
+        return None;
+    }
+    let mut history = Vec::new();
+    for message in delivery.context.iter().chain(&delivery.work) {
+        if !message.content.attachments.is_empty()
+            || !(message.content.references.is_empty()
+                || (message.sender == bot.to_string()
+                    && message.content.references == [json!({"kind":"reply","thread":thread})]))
+            || message.routine_context.is_some()
+            || message.truncated
+            || message.content.body.trim().is_empty()
+        {
+            return None;
+        }
+        let role = if message.sender == sender {
+            "user"
+        } else if message.sender == bot.to_string() {
+            "assistant"
+        } else {
+            return None;
+        };
+        if message.id != work.id {
+            history.push(json!([role, message.content.body]));
+        }
+    }
+    let payload = json!({"turn":delivery.turn.id,"history":history,"text":work.content.body});
+    (payload.to_string().len() <= 65536).then_some(payload)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum Frame {
+    Delta(String),
+    Complete(String),
+}
+fn decode(
+    reply: &mut String,
+    line: &[u8],
+    turn_id: AgentTurnId,
+) -> Result<AgentEvent, ProviderFailure> {
+    match serde_json::from_slice(line).map_err(|_| failure())? {
+        Frame::Delta(text) if !text.is_empty() && reply.len() + text.len() <= 65536 => {
+            reply.push_str(&text);
+            Ok(AgentEvent::MessageDelta { turn_id, text })
+        }
+        Frame::Complete(text) if !text.trim().is_empty() && text == *reply => {
+            Ok(AgentEvent::TurnCompleted { turn_id })
+        }
+        _ => Err(failure()),
+    }
+}
+impl AgentControl for Guest {
+    fn start(&mut self, start: AgentStart) -> Result<AgentCapabilities, ProviderFailure> {
+        if self.caps.is_some() || start.resume.is_some() {
+            return Err(failure());
+        }
+        let caps = AgentCapabilities {
+            provider: "grok".parse().map_err(|_| failure())?,
+            executable_version: "vm-preview".parse().map_err(|_| failure())?,
+            protocol_version: "1".parse().map_err(|_| failure())?,
+            capabilities: CapabilitySet::new(vec![]),
+            delegation: DelegationFacts::undeclared(),
+        };
+        self.caps = Some(caps.clone());
+        Ok(caps)
+    }
+    fn capabilities(&self) -> Option<&AgentCapabilities> {
+        self.caps.as_ref()
+    }
+    fn submit(&mut self, input: AgentInput) -> Result<(), ProviderFailure> {
+        if self.turn.is_some()
+            || self.caps.is_none()
+            || !input.attachments.is_empty()
+            || !input.skills.is_empty()
+        {
+            return Err(failure());
+        }
+        #[derive(Deserialize)]
+        struct Input {
+            delivery: Delivery,
+        }
+        let data: Input = serde_json::from_str(&input.text).map_err(|_| failure())?;
+        if data.delivery.turn.id.to_string() != input.turn_id.to_string() {
+            return Err(failure());
+        }
+        let value =
+            project(&data.delivery, self.bot, self.owner, self.thread).ok_or_else(failure)?;
+        self.turn = Some(input.turn_id);
+        self.deadline = Instant::now() + Duration::from_secs(105);
+        writeln!(self.socket, "{value}").map_err(|_| failure())
+    }
+    fn next_event(&mut self, timeout: Duration) -> Result<Option<AgentEvent>, ProviderFailure> {
+        let turn = self.turn.ok_or_else(failure)?;
+        if self.done || Instant::now() >= self.deadline {
+            return Err(failure());
+        }
+        // The chat projection needs this boundary before it can safely
+        // append live text. A delta without it could follow a stream gap.
+        if !self.started {
+            self.started = true;
+            return Ok(Some(AgentEvent::TurnStarted { turn_id: turn }));
+        }
+        if !self.partial.contains(&b'\n') {
+            self.socket
+                .set_read_timeout(Some(timeout))
+                .map_err(|_| failure())?;
+            let mut buf = [0; 8192];
+            match self.socket.read(&mut buf) {
+                Ok(0) => return Err(failure()),
+                Ok(n) => self.partial.extend_from_slice(&buf[..n]),
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                    return Ok(None);
+                }
+                Err(_) => return Err(failure()),
+            }
+        }
+        if self.partial.len() > 262144 {
+            return Err(failure());
+        }
+        let Some(end) = self.partial.iter().position(|b| *b == b'\n') else {
+            return Ok(None);
+        };
+        let event = decode(&mut self.reply, &self.partial[..end], turn)?;
+        self.partial.drain(..=end);
+        self.done = matches!(event, AgentEvent::TurnCompleted { .. });
+        Ok(Some(event))
+    }
+    fn cancel(&mut self, _: AgentTurnId) -> Result<(), ProviderFailure> {
+        self.shutdown()
+    }
+    fn answer_approval(
+        &mut self,
+        _: ApprovalId,
+        _: ApprovalDecision,
+        _: Option<ApprovalChoiceId>,
+    ) -> Result<(), ProviderFailure> {
+        Err(failure())
+    }
+    fn diagnostics(&self) -> ProviderDiagnostics {
+        Default::default()
+    }
+    fn shutdown(&mut self) -> Result<(), ProviderFailure> {
+        let _ = self.socket.shutdown(Shutdown::Both);
+        Ok(())
+    }
+}

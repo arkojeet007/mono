@@ -35,6 +35,8 @@ mod bots;
 mod build_stamp;
 mod canvas_view;
 mod chat_diagrams;
+#[cfg(all(windows, feature = "cloud-bot-preview"))]
+mod cloud_desktop;
 mod console;
 mod diff;
 mod feedback;
@@ -687,6 +689,16 @@ impl Host for Manager {
 /// here because they are true of every binary that opens a workspace, and all
 /// three used to accept nonsense silently.
 fn main() {
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    if std::env::args_os()
+        .skip(1)
+        .eq([std::ffi::OsString::from("--local-bot-desktop")])
+    {
+        if !cloud_desktop::run() {
+            std::process::exit(1);
+        }
+        return;
+    }
     // A `windows`-subsystem exe starts with no console even when launched
     // *from* one, so `--help`, `--version` and the strict CLI errors would exit
     // silently -- the exact failure the parser exists to prevent. Attaching to

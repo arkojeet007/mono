@@ -10,6 +10,7 @@ description = "The Koru Agent: owns device integration, supervises the gateway, 
 [features]
 default = []
 guest-qualification = ["dep:ed25519-dalek"]
+cloud-bot-preview = ["koru-bots-engine/cloud-bot-preview"]
 
 # A library with a thin binary: the lifecycle gate needs
 # `CARGO_BIN_EXE_koru-agent`, which

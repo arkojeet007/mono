@@ -716,3 +716,28 @@ the start of this guide, plus the disposable-root desktop acceptance checklist.
 Ordinary AI/delegate tests continue to cover ordinary chats and Runs. Retirement
 has no Cargo feature selector; do not add `--features active` or `--features
 bots-engine` to current commands.
+
+### Windows Bot chat placement preview
+
+The Windows `cloud-bot-preview` feature on both `koru` and `koru-agent`
+enables an operator test with a separately provisioned local VM. Use
+an isolated, writable install directory and a dedicated test root. A
+matching operator must be installed beside the executables. The normal
+build has no chat routing switch.
+
+Run `cargo test -p koru-bots-engine --features cloud-bot-preview --lib`
+and `cargo test -p koru --features cloud-bot-preview --bin koru` for
+in-memory checks. Build the operator probe with
+`cargo build -p koru-bots-engine --features cloud-bot-preview --example preview_chat`.
+The operator starts the probe only after authenticating the offline echo
+guest and its viewer. It checks two separate session admissions, a start
+event, two live deltas and one matching publication per turn. It refuses
+local provider fallback. This check is deliberately outside the test suite.
+
+For interactive acceptance, use a short text-only conversation with an
+active Grok test Bot and no Routines. Prepare its VM login, confirm
+**Move chat to local VM…**, wait for the connection, ask about a previous
+message and verify the live text and final answer in the same tab. End
+the desktop after the reply. Verify the next message runs locally.
+The guest keeps a copy of the text. Use synthetic data and an authorized
+test account. Windows retains the message ledger and scheduling authority.

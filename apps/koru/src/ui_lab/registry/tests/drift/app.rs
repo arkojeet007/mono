@@ -1728,6 +1728,10 @@ pub(super) const ROOTS: &[Root] = &[
                 ),
             ),
             (
+                "cloud_desktop",
+                Module::Excluded("Windows preview host for the existing C-WEB-SURFACE boundary"),
+            ),
+            (
                 "console",
                 Module::Excluded("support: attaches a console on Windows; a no-op elsewhere"),
             ),

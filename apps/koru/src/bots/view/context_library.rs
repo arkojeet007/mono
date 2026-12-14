@@ -24,6 +24,8 @@ use winit::keyboard::{Key as InputKey, ModifiersState, NamedKey};
 
 pub(crate) const SURFACE: &str = "bot-context-library";
 pub(crate) const BODY: Key = Key::surface(SURFACE, "body");
+pub(crate) const AVATAR: Key = Key::surface(SURFACE, "avatar");
+pub(crate) const BOT_NAME: Key = Key::surface(SURFACE, "bot-name");
 pub(crate) const RELOAD: Key = Key::surface(SURFACE, "reload");
 pub(crate) const ARTIFACTS_SECTION: Key = Key::surface(SURFACE, "section-artifacts");
 pub(crate) const ROUTINES_SECTION: Key = Key::surface(SURFACE, "section-routines");
@@ -62,6 +64,8 @@ pub(crate) struct Data {
     pub instance: u64,
     pub revision: u64,
     pub bot: BotId,
+    pub name: String,
+    pub avatar: u8,
     pub lang: Lang,
     pub pages: Vec<Page>,
     pub notices: Vec<String>,
@@ -93,6 +97,8 @@ impl BotView {
             instance: self.context_instance,
             revision: bot.revision,
             bot: bot.id,
+            name: bot.config.name.clone(),
+            avatar: bot.avatar(),
             lang: self.lang,
             pages: Vec::new(),
             notices: Vec::new(),
@@ -502,10 +508,33 @@ impl Surface {
             })
             .child(
                 col("Bot context content")
-                    // The Bots list's air above its heading (S2_5), and the
-                    // content's own sides, so the tabs line up with it
-                    // (2026-11-24: "spacing to top should be the same as
-                    // the bots gap").
+                    .child(
+                        col("Bot context identity")
+                            .items_center()
+                            .pad_x(Space::S3)
+                            .pad_top(Space::S3)
+                            .gap(Space::S2)
+                            .child(
+                                leaf(
+                                    "Bot context avatar",
+                                    crate::bots::faces::FaceLeaf::still(
+                                        data.avatar,
+                                        &data.name,
+                                        crate::bots::faces::INTRO_FACE,
+                                    ),
+                                )
+                                .decorative()
+                                .id(AVATAR),
+                            )
+                            .child(
+                                text(data.name.clone())
+                                    .named("Bot context name")
+                                    .id(BOT_NAME)
+                                    .role(roles::POPOVER_HEADING)
+                                    .emphasis(true)
+                                    .truncate(),
+                            ),
+                    )
                     .child(
                         col("Bot context sections row")
                             .pad_x(Space::S3)

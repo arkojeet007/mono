@@ -160,6 +160,22 @@ fn context_library_subject_excludes_creation_trash_and_stale_document() {
 }
 
 #[test]
+fn context_library_identifies_the_bot_above_both_sections() {
+    use crate::bots::view::context_library::{AVATAR, BOT_NAME};
+    let (mut v, _w) = on_document();
+    let selected = bot();
+    let _link = install(&mut v, &selected, vec![page(&selected)], None);
+    let data = v.bot_context.data.as_ref().unwrap();
+    assert_eq!(data.name, selected.config.name);
+    assert_eq!(data.avatar, selected.avatar());
+    let face = rect(&v, AVATAR);
+    let name = rect(&v, BOT_NAME);
+    let tabs = rect(&v, ARTIFACTS_SECTION);
+    assert!(face.h > 0.0 && face.y + face.h <= name.y);
+    assert!(name.h > 0.0 && name.y + name.h <= tabs.y);
+}
+
+#[test]
 fn context_library_actions_revalidate_subject() {
     let (mut v, mut w) = on_document();
     let first = bot();

@@ -6045,6 +6045,7 @@ dependencies = [
  "blake3",
  "chrono",
  "ed25519-dalek 2.2.0",
+ "hmac 0.12.1",
  "koru-agent-accounts",
  "koru-agent-worker",
  "koru-ai-core",

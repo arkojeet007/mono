@@ -96,6 +96,16 @@ fn prepare_uses_the_effective_main_model_and_sends_no_free_text() {
 }
 
 #[test]
+fn route_binds_the_main_chat_without_free_text_or_schedules() {
+    let (bot, profile, s) = fixture();
+    let scoped = selector(&bot, profile, &s, 0).unwrap();
+    let route = route_request(&bot, &scoped).unwrap();
+    assert!(route.starts_with(&format!("m1.{}.", bot.main_chat.as_uuid().simple())));
+    assert!(route.ends_with(".2.0") && !route.contains("secret"));
+    assert!(route_request(&bot, &selector(&bot, profile, &s, 1).unwrap()).is_err());
+}
+
+#[test]
 fn refuse_unrelated_or_busy_conversations() {
     let (bot, profile, mut s) = fixture();
     assert!(selector(&bot, Uuid::new_v4(), &s, 0).is_err());

@@ -9,6 +9,7 @@ description = "The Bots engine worker, its durable ledger and local control inte
 
 [features]
 default = []
+cloud-bot-preview = ["provider-runtime", "dep:hmac"]
 guest-qualification = ["dep:koru-session-runtime"]
 schema = ["dep:schemars", "koru-delegate-core/schema", "koru-ai-core/schema", "koru-recurrence/schema"]
 # Only the Bot worker owns provider processes. Gateway consumers use the
@@ -16,6 +17,7 @@ schema = ["dep:schemars", "koru-delegate-core/schema", "koru-ai-core/schema", "k
 provider-runtime = ["dep:koru-agent-accounts", "dep:koru-session-runtime", "dep:koru-session-profiles", "dep:axum", "dep:tokio", "dep:rmcp"]
 
 [dependencies]
+hmac = { workspace = true, optional = true }
 axum = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 rmcp = { version = "=3.9.0", default-features = false, features = ["server"], optional = true }
@@ -58,6 +60,10 @@ windows-sys = { workspace = true, features = ["Win32_System_SystemInformation"] 
 [[test]]
 name = "engine_process"
 harness = false
+
+[[example]]
+name = "preview_chat"
+required-features = ["cloud-bot-preview"]
 
 [[example]]
 name = "guest_agent"

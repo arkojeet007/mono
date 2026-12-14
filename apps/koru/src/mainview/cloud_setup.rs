@@ -134,6 +134,12 @@ pub(super) fn check_request(
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub(super) enum Stage {
     Inspect,
+    ChatStarting,
+    ChatReady,
+    ChatStopped,
+    ChatFailed,
+    ChatHeld,
+    ChatUnavailable,
     GrokBoot(i64),
     Verified(i64),
     GrokShutdown(i64),
@@ -161,6 +167,20 @@ impl Stage {
                 "Could not verify the Grok reply. A prompt may have been sent. No retry."
             }
             Self::NoSend => "No prompt sent. Check the saved sign-in with Prepare Grok move.",
+            Self::ChatStarting => "Starting Grok and the VM desktop. Wait before sending…",
+            Self::ChatReady => {
+                "VM connected. Send plain text in this Bot’s main chat. End desktop to return."
+            }
+            Self::ChatStopped => "Chat is back on Windows.",
+            Self::ChatFailed => {
+                "VM chat could not start. Check Prepare Grok move and the preview Agent."
+            }
+            Self::ChatUnavailable => {
+                "Could not connect. Check the VM login and model. Chat is on Windows."
+            }
+            Self::ChatHeld => {
+                "VM session interrupted. Check the last turn and use Move chat to local VM to recover."
+            }
             Self::Inspect => "Reading Grok conversation settings and Routines…",
             Self::Allocate => "Reserving a local cloud test VM…",
             Self::Boot => "Starting the test VM…",
@@ -178,6 +198,8 @@ impl Stage {
             Self::GrokBoot(_)
                 | Self::Verified(_)
                 | Self::GrokShutdown(_)
+                | Self::ChatStarting
+                | Self::ChatReady
                 | Self::Inspect
                 | Self::Allocate
                 | Self::Boot
@@ -215,6 +237,34 @@ fn progress(
     Ok(stage)
 }
 
+fn is_chat(request: &str) -> bool {
+    request.starts_with("m1.") || request.starts_with("r1.")
+}
+
+fn chat_progress(
+    reader: impl std::io::BufRead,
+    returning: bool,
+    send: &mut impl FnMut(Stage),
+) -> std::io::Result<Stage> {
+    let mut stage = Stage::Allocate;
+    for line in reader.lines() {
+        stage = match (stage, line?.as_str()) {
+            (Stage::Allocate, "starting") if !returning => Stage::ChatStarting,
+            (Stage::ChatStarting, "ready") => Stage::ChatReady,
+            (Stage::ChatReady, "local") => Stage::ChatStopped,
+            (Stage::Allocate, "local") if returning => Stage::ChatStopped,
+            (Stage::ChatStarting, "unavailable") => Stage::ChatUnavailable,
+            (Stage::ChatStarting, "busy") => Stage::Busy,
+            (Stage::Allocate | Stage::ChatStarting | Stage::ChatReady, "held") => Stage::ChatHeld,
+            _ => Stage::Failed,
+        };
+        if stage.running() {
+            send(stage)
+        }
+    }
+    Ok(stage)
+}
+
 #[cfg(not(test))]
 fn run_check(selector: String, mut send: impl FnMut(Stage)) -> std::io::Result<Stage> {
     use std::{
@@ -223,6 +273,8 @@ fn run_check(selector: String, mut send: impl FnMut(Stage)) -> std::io::Result<S
         path::PathBuf,
         process::{Command, Stdio},
     };
+    let chat = is_chat(&selector);
+    let returning = selector.starts_with("r1.");
     let stamp = if selector.starts_with("t1.") {
         Some(
             selector
@@ -251,16 +303,28 @@ fn run_check(selector: String, mut send: impl FnMut(Stage)) -> std::io::Result<S
         .spawn()?;
     // Bound both the pipe read and the wait for PowerShell. A timed-out
     // bridge cannot vouch for shutdown. The host keeps its own guest lock.
-    let deadline =
-        Instant::now() + std::time::Duration::from_secs(if stamp.is_some() { 190 } else { 120 });
+    let deadline = Instant::now()
+        + std::time::Duration::from_secs(if chat {
+            825
+        } else if stamp.is_some() {
+            190
+        } else {
+            120
+        });
     let stdout = child.stdout.take().unwrap();
     let (events, incoming) = std::sync::mpsc::channel();
     let reader = std::thread::Builder::new()
         .name("cloud-progress".into())
         .spawn(move || {
-            let result = progress(io::BufReader::new(stdout), stamp, &mut |stage| {
+            let mut publish = |stage| {
                 let _ = events.send(Some(stage));
-            });
+            };
+            let reader = io::BufReader::new(stdout);
+            let result = if chat {
+                chat_progress(reader, returning, &mut publish)
+            } else {
+                progress(reader, stamp, &mut publish)
+            };
             let _ = events.send(None);
             result
         });
@@ -293,6 +357,9 @@ fn run_check(selector: String, mut send: impl FnMut(Stage)) -> std::io::Result<S
     };
     let result = reader.join().unwrap_or(Ok(Stage::Failed))?;
     Ok(match result {
+        Stage::ChatStopped if chat && status.success() => Stage::ChatStopped,
+        Stage::ChatUnavailable if chat && status.code() == Some(3) => Stage::ChatUnavailable,
+        Stage::ChatHeld if chat => Stage::ChatHeld,
         Stage::Passed if status.success() && stamp.is_none() => Stage::Passed,
         Stage::Reply(t) if status.success() && stamp == Some(t) => Stage::Reply(t),
         Stage::NoSend if status.code() == Some(3) && stamp.is_some() => Stage::NoSend,
@@ -302,7 +369,7 @@ fn run_check(selector: String, mut send: impl FnMut(Stage)) -> std::io::Result<S
 }
 
 pub(super) enum Check {
-    Startup(std::sync::mpsc::Receiver<Stage>),
+    Startup(std::sync::mpsc::Receiver<Stage>, Option<uuid::Uuid>, bool),
     Grok(grok::Pending),
 }
 
@@ -320,7 +387,7 @@ impl MainView {
             _ => stage.text().into(),
         };
         let mut toast = koru_ui::Toast::new(message, None, Instant::now());
-        if stage.running() {
+        if stage.running() && stage != Stage::ChatReady {
             toast = toast.with_progress(koru_ui::ProgressMode::Indeterminate);
         }
         self.toast = Some((toast, ToastPayload::None));
@@ -334,6 +401,11 @@ impl MainView {
             Ok(s) => s,
             Err(reason) => return self.open_cloud_setup(Err(reason)),
         };
+        let bot = selector
+            .strip_prefix("m1.")
+            .and_then(|s| s.split('.').nth(1))
+            .and_then(|scope| scope.get(96..128))
+            .and_then(|id| uuid::Uuid::parse_str(id).ok());
         let (sender, receiver) = std::sync::mpsc::channel();
         #[cfg(not(test))]
         {
@@ -348,8 +420,11 @@ impl MainView {
                 .name("cloud-check".into())
                 .spawn(move || {
                     let live = selector.starts_with("t1.");
+                    let chat = is_chat(&selector);
                     let end = run_check(selector, &send).unwrap_or(Stage::Failed);
-                    send(if live && end == Stage::Failed {
+                    send(if chat && end == Stage::Failed {
+                        Stage::ChatFailed
+                    } else if live && end == Stage::Failed {
                         Stage::NoReply
                     } else {
                         end
@@ -364,14 +439,16 @@ impl MainView {
         #[cfg(test)]
         {
             sender
-                .send(if selector.starts_with("t1.") {
+                .send(if is_chat(&selector) {
+                    Stage::ChatFailed
+                } else if selector.starts_with("t1.") {
                     Stage::NoSend
                 } else {
                     Stage::Passed
                 })
                 .unwrap();
         }
-        self.cloud_check = Some(Check::Startup(receiver));
+        self.cloud_check = Some(Check::Startup(receiver, bot, false));
         self.cloud_stage(Stage::Allocate);
         true
     }
@@ -381,7 +458,7 @@ impl MainView {
         if matches!(self.cloud_check, Some(Check::Grok(_))) {
             return self.finish_grok_move();
         }
-        let Some(Check::Startup(receiver)) = &self.cloud_check else {
+        let Some(Check::Startup(receiver, _, connected)) = &mut self.cloud_check else {
             return false;
         };
         let mut last = None;
@@ -402,6 +479,7 @@ impl MainView {
         let Some(stage) = last else {
             return false;
         };
+        *connected = stage == Stage::ChatReady;
         if !stage.running() {
             self.cloud_check = None;
         }

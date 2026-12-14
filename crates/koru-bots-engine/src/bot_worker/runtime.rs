@@ -4,6 +4,8 @@
 mod client;
 mod paths;
 mod ports;
+#[cfg(all(windows, feature = "cloud-bot-preview"))]
+mod preview;
 use super::*;
 use crate::{
     capacity::Reservation,
@@ -426,13 +428,17 @@ pub(super) fn run(
                         provider = %request.provider.as_str(),
                         fresh,
                     );
+                    let session_factory = Arc::clone(&factory);
+                    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+                    let session_factory =
+                        preview::wrap(session_factory, bootstrap.bot, reservation.key.thread);
                     let started = pool.admit(sessions::Start {
                         thread: reservation.key.thread,
                         worker: bootstrap.incarnation,
                         fresh,
                         fresh_before_ms,
                         request,
-                        factory: Arc::clone(&factory),
+                        factory: session_factory,
                         port: port.clone(),
                     });
                     if let Err(error) = &started {

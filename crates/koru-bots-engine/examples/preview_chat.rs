@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Explicit operator smoke check. The fixed synthetic identities must be
+//! connected to an offline echo guest. No local provider fallback.
+#[cfg(not(windows))]
+fn main() {
+    panic!("Windows preview only")
+}
+#[cfg(windows)]
+use koru_bots_engine::messages;
+#[cfg(windows)]
+#[path = "../src/bot_worker/runtime/preview.rs"]
+mod preview;
+#[cfg(windows)]
+fn main() {
+    use koru_bots_engine::{Error, bot_database::BotDatabase, sessions::*};
+    use koru_session_protocol::{AgentEvent, DelegationLaunch, SessionId};
+    use koru_session_runtime::providers::*;
+    use messages::*;
+    use std::{
+        sync::{Arc, Mutex},
+        time::{Duration, Instant},
+    };
+    use uuid::Uuid;
+    let owner = Uuid::from_bytes([0x11; 16]);
+    let bot = Uuid::from_bytes([0x44; 16]);
+    let thread = Uuid::from_bytes([0x66; 16]);
+    let worker = Uuid::new_v4();
+    struct Deny;
+    impl ManagedProviderFactory for Deny {
+        fn create(&self, _: ManagedProviderRequest) -> Result<ManagedProvider, ProviderFailure> {
+            panic!("unexpected local provider")
+        }
+    }
+    struct Probe {
+        worker: Uuid,
+        human: String,
+        bot: Uuid,
+        round: u64,
+        result: Mutex<(usize, String)>,
+    }
+    impl Port for Probe {
+        fn context(&self, _: Uuid) -> Result<Context, Error> {
+            Ok(Context {
+                role: None,
+                knowledge: vec![],
+                memory: None,
+            })
+        }
+        fn credential(&self, _: Uuid, _: Uuid) -> Result<SessionGrant, Error> {
+            let session = SessionId::mint();
+            Ok(SessionGrant {
+                session,
+                launch: DelegationLaunch {
+                    model: None,
+                    mcp_endpoint: "http://127.0.0.1:1/mcp".parse().unwrap(),
+                    credential: Some(session.to_string().parse().unwrap()),
+                    tools: Default::default(),
+                    resume: None,
+                    children_allowed: false,
+                },
+            })
+        }
+        fn claim(
+            &self,
+            thread: Uuid,
+            session: Uuid,
+            resume: Resume,
+            _: usize,
+        ) -> Result<Option<Delivery>, Error> {
+            assert!(matches!(resume, Resume::Rebuilt));
+            let message = |sequence, sender, body: &str| InputMessage {
+                id: Uuid::new_v4(),
+                sequence,
+                sender,
+                content: Content {
+                    body: body.to_owned(),
+                    attachments: vec![],
+                    references: vec![],
+                    in_reply_to: None,
+                    deadline_ms: None,
+                    reply_to: Default::default(),
+                },
+                truncated: false,
+                routine_context: None,
+            };
+            let mut context = vec![
+                message(1, self.human.clone(), "Remember apple."),
+                message(2, self.bot.to_string(), "OK"),
+            ];
+            if self.round == 2 {
+                context.push(message(3, self.human.clone(), "probe 1"));
+                context.push(message(4, self.bot.to_string(), "Offline echo 1 · probe 1"));
+            }
+            for reply in context
+                .iter_mut()
+                .filter(|msg| msg.sender == self.bot.to_string())
+            {
+                reply
+                    .content
+                    .references
+                    .push(serde_json::json!({"kind":"reply","thread":thread}));
+            }
+            Ok(Some(Delivery {
+                id: Uuid::new_v4(),
+                turn: Turn {
+                    id: Uuid::new_v4(),
+                    session,
+                    worker: self.worker,
+                    generation: self.round,
+                },
+                history_boundary: self.round * 2,
+                context,
+                work: vec![message(
+                    2 * self.round + 1,
+                    self.human.clone(),
+                    &format!("probe {}", self.round),
+                )],
+                older_history_available: false,
+                continuation: false,
+                uncertain: false,
+                resume_accepted: vec![],
+            }))
+        }
+        fn accepted(&self, _: Turn, _: Uuid) -> Result<(), Error> {
+            Ok(())
+        }
+        fn unknown(&self, _: Turn, _: Uuid) -> Result<(), Error> {
+            Err(Error::EngineUnavailable)
+        }
+        fn event(&self, _: Turn, event: &AgentEvent) -> Result<(), Error> {
+            let mut result = self.result.lock().unwrap();
+            match event {
+                AgentEvent::TurnStarted { .. } => {
+                    assert_eq!(result.0, 0);
+                    result.0 = 1;
+                }
+                AgentEvent::MessageDelta { text, .. } => {
+                    assert!(result.0 > 0);
+                    result.0 += 1;
+                    result.1.push_str(text);
+                }
+                AgentEvent::TurnCompleted { .. } => assert_eq!(result.0, 3),
+                _ => {}
+            }
+            Ok(())
+        }
+        fn publish(&self, _: Turn, _: Uuid, body: String, _: RunStats) -> Result<(), Error> {
+            let mut result = self.result.lock().unwrap();
+            assert_eq!(result.1, body);
+            assert_eq!(
+                body,
+                format!("Offline echo {} · probe {}", self.round, self.round)
+            );
+            assert_eq!(result.0, 3);
+            result.0 = 4;
+            Ok(())
+        }
+        fn retired(&self, _: Turn) -> Result<(), Error> {
+            Ok(())
+        }
+    }
+    let mut pool = Pool::new(worker, BotDatabase::in_memory().unwrap()).unwrap();
+    for round in 1..=2 {
+        let port = Arc::new(Probe {
+            worker,
+            human: format!("person:{owner}"),
+            bot,
+            round,
+            result: Default::default(),
+        });
+        pool.admit(Start {
+            thread,
+            worker,
+            fresh: false,
+            fresh_before_ms: None,
+            request: ManagedProviderRequest {
+                provider: "grok".parse().unwrap(),
+                executable: Default::default(),
+                working_directory: Default::default(),
+                delegation: None,
+                selection: None,
+                mcp_servers: vec![],
+                questions: false,
+                account: None,
+            },
+            factory: preview::wrap(Arc::new(Deny), bot, thread),
+            port: port.clone(),
+        })
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Some(f) = pool.finished().pop() {
+                assert!(f.retired);
+                f.result.unwrap();
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(port.result.lock().unwrap().0, 4);
+        println!("Turn {round} passed with two streamed chunks and one matching publication.");
+    }
+}

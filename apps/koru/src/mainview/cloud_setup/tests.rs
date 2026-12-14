@@ -134,3 +134,14 @@ fn pending_changes_unsupported_agents_and_shell_input_are_refused() {
         assert!(request(&bot).is_err());
     }
 }
+
+#[test]
+fn vm_chat_progress_requires_ready_and_clean_return() {
+    let run = |raw: &str, returning| chat_progress(raw.as_bytes(), returning, &mut |_| {}).unwrap();
+    assert_eq!(run("starting\nready\nlocal\n", false), Stage::ChatStopped);
+    assert_eq!(run("starting\nready\nheld\n", false), Stage::ChatHeld);
+    assert_eq!(run("starting\nlocal\n", false), Stage::Failed);
+    assert_eq!(run("local\n", true), Stage::ChatStopped);
+    assert_eq!(run("starting\nready\n", true), Stage::Failed);
+    assert_eq!(run("ready\nlocal\n", false), Stage::Failed);
+}

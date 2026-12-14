@@ -27,6 +27,7 @@ impl MainView {
                 | MenuAction::CheckCloudDestination
                 | MenuAction::PrepareGrokMove
                 | MenuAction::TestGrokReply
+                | MenuAction::RouteGrokChat
         );
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
         if preparing && self.cloud_check.is_some() {
@@ -82,6 +83,7 @@ impl MainView {
                     | MenuAction::CheckCloudDestination
                     | MenuAction::PrepareGrokMove
                     | MenuAction::TestGrokReply
+                    | MenuAction::RouteGrokChat
             ) && self.tabs().active_tab().id != tab
             {
                 self.bot_roster_action = None;
@@ -112,6 +114,7 @@ impl MainView {
                             | MenuAction::CheckCloudDestination
                             | MenuAction::PrepareGrokMove
                             | MenuAction::TestGrokReply
+                            | MenuAction::RouteGrokChat
                     ) =>
                 {
                     let Some(saved) = view.cloud_selection() else {
@@ -119,7 +122,9 @@ impl MainView {
                     };
                     if matches!(
                         action,
-                        MenuAction::PrepareGrokMove | MenuAction::TestGrokReply
+                        MenuAction::PrepareGrokMove
+                            | MenuAction::TestGrokReply
+                            | MenuAction::RouteGrokChat
                     ) {
                         let selected = saved.cloned().and_then(|saved| {
                             let (profile, workspace) =
@@ -141,6 +146,7 @@ impl MainView {
                             tab,
                             selected,
                             action == MenuAction::TestGrokReply,
+                            action == MenuAction::RouteGrokChat,
                         );
                     }
                     let request = saved.and_then(|saved| {
@@ -221,6 +227,7 @@ impl MainView {
                         if row.is_some_and(|row| row.provider.as_str() == "agent-grok") {
                             items.push(MenuAction::PrepareGrokMove);
                             items.push(MenuAction::TestGrokReply);
+                            items.push(MenuAction::RouteGrokChat);
                         }
                         items.push(MenuAction::CheckCloudDestination);
                         items.push(MenuAction::PrepareCloudBot);

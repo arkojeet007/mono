@@ -19,7 +19,7 @@ impl MainView {
         let tab = self.tabs().active_tab();
         match &tab.view {
             TabView::Bot(view) => {
-                if self.context_view.section() == Section::Routines {
+                let data = if self.context_view.section() == Section::Routines {
                     let mut data = view.context_subject(tab.id)?;
                     data.section = Section::Routines;
                     // What the window already knows of the Bot's work now:
@@ -47,7 +47,15 @@ impl MainView {
                     Some(data)
                 } else {
                     view.context_library_data(tab.id)
-                }
+                };
+                #[cfg(all(windows,feature="cloud-bot-preview"))]
+                let data=data.map(|mut item|{
+                    if matches!(self.cloud_check.as_ref(),Some(super::cloud_setup::Check::Startup(_,Some(bot),true)) if *bot==item.bot.as_uuid()){
+                        item.name.push_str(" · Local VM");
+                    }
+                    item
+                });
+                data
             }
             _ => None,
         }
