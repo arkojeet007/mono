@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: MPL-2.0
+use super::*;
+use std::io::Cursor;
+
+struct Wire {
+    input: Cursor<Vec<u8>>,
+    output: Vec<u8>,
+}
+
+impl Read for Wire {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        // Exercise arbitrary transport fragmentation.
+        let n = buf.len().min(3);
+        self.input.read(&mut buf[..n])
+    }
+}
+
+impl Write for Wire {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.output.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn server(width: u16, height: u16) -> Wire {
+    let mut bytes = VERSION.to_vec();
+    bytes.extend([2, 1, 2]); // None and VncAuth
+    bytes.extend(0..16); // challenge
+    bytes.extend([0; 4]); // success
+    bytes.extend(width.to_be_bytes());
+    bytes.extend(height.to_be_bytes());
+    bytes.extend([32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0]);
+    bytes.extend([0, 0, 0, 4]);
+    bytes.extend(b"test");
+    Wire {
+        input: Cursor::new(bytes),
+        output: Vec::new(),
+    }
+}
+
+#[test]
+fn authenticates_with_two_independent_blocks_and_requests_one_raw_frame() {
+    let mut wire = server(1280, 800);
+    let frame = connect(&mut wire, b"aaaabbbb").unwrap();
+    assert_eq!((frame.width, frame.height), (1280, 800));
+    assert_eq!(wire.input.position() as usize, wire.input.get_ref().len());
+    let mut expected = VERSION.to_vec();
+    expected.push(2);
+    // DES-ECB with the independently bit-reversed key 8686868646464646.
+    expected.extend(0x79eb10838019136d027323bec93439ea_u128.to_be_bytes());
+    expected.push(1);
+    expected.extend([
+        0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 0, 8, 16, 0, 0, 0,
+    ]);
+    expected.extend([2, 0, 0, 1, 0, 0, 0, 0]);
+    expected.extend([3, 0, 0, 0, 0, 0, 5, 0, 3, 32]);
+    assert_eq!(wire.output, expected);
+    let mut incremental = Vec::new();
+    frame.request(&mut incremental).unwrap();
+    assert_eq!(incremental, [3, 1, 0, 0, 0, 0, 5, 0, 3, 32]);
+}
+
+#[test]
+fn never_falls_back_to_none_or_continues_a_failed_handshake() {
+    let mut wire = server(2, 2);
+    wire.input.get_mut()[12] = 1;
+    assert!(
+        matches!(connect(&mut wire, b"aaaabbbb"), Err(e) if e.kind()==ErrorKind::PermissionDenied)
+    );
+    assert_eq!(wire.output.as_slice(), VERSION);
+
+    let mut wire = server(2, 2);
+    wire.input.get_mut()[34] = 1;
+    assert!(
+        matches!(connect(&mut wire, b"aaaabbbb"), Err(e) if e.kind()==ErrorKind::PermissionDenied)
+    );
+    assert_eq!(wire.output.len(), 12 + 1 + 16);
+    let mut wire = server(2, 2);
+    wire.input.get_mut()[10] = b'3';
+    assert!(connect(&mut wire, b"aaaabbbb").is_err());
+    assert!(wire.output.is_empty());
+}
+
+#[test]
+fn rejects_invalid_dimensions_and_oversized_server_name() {
+    for (w, h) in [(0, 2), (2, 0), (u16::MAX, 1), (4096, 4096)] {
+        assert!(
+            matches!(connect(&mut server(w,h), b"aaaabbbb"), Err(e) if e.kind()==ErrorKind::InvalidData)
+        );
+    }
+    let mut wire = server(2, 2);
+    wire.input.get_mut()[55..59].copy_from_slice(&4097_u32.to_be_bytes());
+    assert!(matches!(connect(&mut wire, b"aaaabbbb"), Err(e) if e.kind()==ErrorKind::InvalidData));
+}
+
+fn frame() -> Frame {
+    Frame {
+        width: 2,
+        height: 2,
+        rgba: vec![0; 16],
+    }
+}
+
+#[test]
+fn ignores_bell_and_clipboard_then_composites_overlapping_rectangles() {
+    let mut bytes = vec![2, 3, 0, 0, 0, 0, 0, 0, 2, b'o', b'k'];
+    bytes.extend([0, 0, 0, 2]);
+    bytes.extend([0, 0, 0, 0, 0, 2, 0, 2, 0, 0, 0, 0]);
+    bytes.extend([1, 2, 3, 0].repeat(4));
+    bytes.extend([0, 1, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0]);
+    bytes.extend([4, 5, 6, 7, 8, 9, 10, 11]);
+    let mut input = bytes.as_slice();
+    let mut frame = frame();
+    assert!(!frame.update(&mut input).unwrap());
+    assert!(!frame.update(&mut input).unwrap());
+    assert!(frame.update(&mut input).unwrap());
+    assert_eq!(
+        frame.rgba,
+        [1, 2, 3, 255, 4, 5, 6, 255, 1, 2, 3, 255, 8, 9, 10, 255]
+    );
+    assert!(input.is_empty());
+}
+
+#[test]
+fn malformed_updates_are_terminal() {
+    for msg in [
+        vec![255],
+        vec![3, 0, 0, 0, 255, 255, 255, 255],
+        vec![0, 0, 255, 255],
+        vec![0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 1], // unsupported encoding
+        vec![0, 0, 0, 1, 255, 255, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0],
+        vec![0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 0, 2, 0, 0, 0, 0],
+        vec![0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0],
+    ] {
+        assert_eq!(
+            frame().update(&mut msg.as_slice()).unwrap_err().kind(),
+            ErrorKind::InvalidData
+        );
+    }
+    let short = [0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 2, 3];
+    assert_eq!(
+        frame().update(&mut short.as_slice()).unwrap_err().kind(),
+        ErrorKind::UnexpectedEof
+    );
+}
+
+#[test]
+fn pointer_and_key_events_preserve_mask_and_network_byte_order() {
+    let mut output = Vec::new();
+    pointer(&mut output, 5, 0x123, 0x234).unwrap();
+    key(&mut output, true, 0x0101f34e).unwrap();
+    key(&mut output, false, 0xff0d).unwrap();
+    assert_eq!(
+        output,
+        [
+            5, 5, 1, 35, 2, 52, 4, 1, 0, 0, 1, 1, 0xf3, 0x4e, 4, 0, 0, 0, 0, 0, 0xff, 0x0d
+        ]
+    );
+}

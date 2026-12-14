@@ -1,14 +1,21 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Standalone Koru window for the opt-in Windows VM preview. WebView2
-//! creation can block. Keep it off the workspace window's event loop and
-//! never open a Profile, save a tab or share the Support WebView context.
+//! Standalone Koru window for a native RFB connection. Operators already
+//! serving a desktop can still launch the previous local WebView viewer.
+mod native;
+mod rfb;
+use native::{Desktop, Wake};
 mod header;
 use header::{Header, Hit};
 use koru_draw::{text::TextEngine, theme};
 use koru_ui::caption::Action;
 use koru_webview::{Navigation, PhysicalRect, WebConfig, WebEvent, WebSurface};
 use koru_window::{MultiWindowApp, WindowKey, WindowRequest, resize, run_windows};
-use std::{cell::Cell, io::Read, rc::Rc, sync::mpsc::Receiver};
+use std::{
+    cell::Cell,
+    io::{Read, Write},
+    rc::Rc,
+    sync::mpsc::Receiver,
+};
 use vello::Scene;
 use winit::{
     dpi::{LogicalSize, PhysicalSize},
@@ -49,7 +56,10 @@ const CONNECT: &str = r#"(()=>{
 struct Viewer {
     surface: Option<(WebSurface, Receiver<WebEvent>)>,
     url: String,
-    proxy: Option<EventLoopProxy<()>>,
+    ticket: Option<native::Ticket>,
+    desktop: Option<Desktop>,
+    announced: bool,
+    proxy: Option<EventLoopProxy<Wake>>,
     ready: Rc<Cell<bool>>,
     controlling: Option<bool>,
     header: Header,
@@ -90,7 +100,7 @@ impl Viewer {
             return false;
         };
         let wake = move || {
-            let _ = proxy.send_event(());
+            let _ = proxy.send_event(Wake::Web);
         };
         let rect = bounds(parent.inner_size(), parent.scale_factor(), self.maximized);
         let Ok(pair) = WebSurface::open(parent, rect, config, wake) else {
@@ -102,7 +112,7 @@ impl Viewer {
 }
 
 impl MultiWindowApp for Viewer {
-    type Event = ();
+    type Event = Wake;
     fn windows(&self) -> &[WindowKey] {
         &[WindowKey(1)]
     }
@@ -113,8 +123,15 @@ impl MultiWindowApp for Viewer {
             .with_inner_size(LogicalSize::new(1120., 760.))
             .with_min_inner_size(LogicalSize::new(480., 360.))
     }
-    fn attach(&mut self, proxy: EventLoopProxy<()>) {
-        self.proxy = Some(proxy);
+    fn attach(&mut self, proxy: EventLoopProxy<Wake>) {
+        if let Some(ticket) = self.ticket.take() {
+            match Desktop::start(ticket, proxy) {
+                Ok(view) => self.desktop = Some(view),
+                Err(_) => self.exit = true,
+            }
+        } else {
+            self.proxy = Some(proxy);
+        }
     }
     fn close_requested(&mut self, _: WindowKey) {
         self.exit = true;
@@ -124,7 +141,7 @@ impl MultiWindowApp for Viewer {
     }
     fn raw_event(&mut self, _: WindowKey, parent: &Window, event: &WindowEvent) {
         if matches!(event, WindowEvent::RedrawRequested) {
-            if self.surface.is_none() {
+            if self.surface.is_none() && self.desktop.is_none() {
                 theme::set_dark(parent.theme() == Some(winit::window::Theme::Dark));
                 self.exit = !self.open(parent);
             } else if self.controlling.is_some() && !self.ready.replace(true) {
@@ -132,8 +149,37 @@ impl MultiWindowApp for Viewer {
                 parent.set_title("Koru · Bot’s computer · Local Firecracker");
             }
         }
+        if self.controlling == Some(true)
+            && let Some(view) = &mut self.desktop
+        {
+            self.exit |= !view.event(event, parent.scale_factor());
+        }
     }
-    fn wake(&mut self, _: ()) -> bool {
+    fn presented(&mut self, _: WindowKey) {
+        if self.desktop.is_some() && !self.announced && self.ready.get() {
+            self.announced = true;
+            let mut stdout = std::io::stdout().lock();
+            self.exit |= stdout
+                .write_all(b"READY\n")
+                .and_then(|_| stdout.flush())
+                .is_err();
+        }
+    }
+    fn wake(&mut self, event: Wake) -> bool {
+        match event {
+            Wake::Frame => {
+                if let Some(view) = &mut self.desktop {
+                    view.refresh();
+                    self.controlling.get_or_insert(true);
+                }
+                return true;
+            }
+            Wake::Closed => {
+                self.exit = true;
+                return false;
+            }
+            Wake::Web => {}
+        }
         let Some((surface, receiver)) = &self.surface else {
             return false;
         };
@@ -207,7 +253,10 @@ impl MultiWindowApp for Viewer {
             }
             Some(Hit::Window(Action::Close) | Hit::End) => self.exit = true,
             Some(Hit::Control) => {
-                if let Some((surface, _)) = &self.surface {
+                if let Some(view) = &mut self.desktop {
+                    self.exit |= !view.release();
+                    self.controlling = self.controlling.map(|enabled| !enabled);
+                } else if let Some((surface, _)) = &self.surface {
                     self.exit |= surface
                         .eval("document.getElementById('control').click()")
                         .is_err();
@@ -227,7 +276,10 @@ impl MultiWindowApp for Viewer {
     ) -> bool {
         false
     }
-    fn draw(&mut self, _: WindowKey, scene: &mut Scene, engine: &mut TextEngine, w: f32, _: f32) {
+    fn draw(&mut self, _: WindowKey, scene: &mut Scene, engine: &mut TextEngine, w: f32, h: f32) {
+        if let Some(view) = &mut self.desktop {
+            view.draw(scene, w, h, self.maximized);
+        }
         self.header
             .draw(scene, engine, w, self.maximized, self.controlling);
     }
@@ -235,12 +287,19 @@ impl MultiWindowApp for Viewer {
 
 pub fn run() -> bool {
     let mut url = String::new();
-    if std::io::stdin().take(128).read_to_string(&mut url).is_err() || !allowed(&url) {
+    if std::io::stdin().take(128).read_to_string(&mut url).is_err() {
+        return false;
+    }
+    let ticket = native::ticket(&url);
+    if ticket.is_some() {
+        url.clear();
+    } else if !allowed(&url) {
         return false;
     }
     let ready = Rc::new(Cell::new(false));
     run_windows(|_| Viewer {
         url,
+        ticket,
         ready: ready.clone(),
         ..Default::default()
     })

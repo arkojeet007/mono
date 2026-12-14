@@ -743,7 +743,11 @@ timestamp without a model call. Use **Advanced cron** with `* * * * *`
 and default model and effort. Close Koru, leave the computer awake and
 reopen after five minutes. Right-click the Bot, choose **Take control**,
 then open **Files** and **Routines**. Check for a text file per minute.
-The viewer has one Koru title bar. Choose **Release control** to watch
+New preview sessions render VNC directly in Koru on Windows. An operator
+already running before the update keeps its original viewer until the VM
+is moved back. For the native path, build with `koru.bat root` while the
+slot is free, then start the VM. The Koru title bar sits directly above
+the guest desktop. Choose **Release control** to watch
 and **Take control** to resume input. The window's × closes the viewer
 at any width. Wider windows also show **Close viewer**. Both leave the
 guest running. Other objectives can use quota every minute. Pause them
