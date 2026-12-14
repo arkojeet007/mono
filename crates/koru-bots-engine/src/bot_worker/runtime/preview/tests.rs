@@ -17,6 +17,7 @@ fn vm_review_round_trip_preserves_stream_and_matches_turn_and_nonce() {
         full_access: Box::new(|| false),
         socket: Some(socket),
         ticket: Ticket {
+            treg: false,
             provider: "grok".into(),
             bot,
             thread,

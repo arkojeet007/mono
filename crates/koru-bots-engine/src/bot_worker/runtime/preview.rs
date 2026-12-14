@@ -45,6 +45,8 @@ pub(crate) struct Placement {
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Ticket {
+    #[serde(default)]
+    treg: bool,
     #[serde(default = "legacy_provider")]
     provider: String,
     pub(crate) bot: Uuid,
@@ -148,6 +150,7 @@ impl ManagedProviderFactory for Router {
                 ticket.owner,
                 ticket.bot,
                 ticket.thread,
+                &ticket.provider,
             )
         });
         Ok(ManagedProvider {
@@ -255,14 +258,14 @@ impl PendingApproval {
             || tool.len() > 160
             || !tool
                 .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"_-. :".contains(&c))
+                .all(|c| c.is_ascii_alphanumeric() || b"_-. :/".contains(&c))
         {
             return Err(failure());
         }
         let id = ApprovalId::mint();
         let choices = koru_session_protocol::one_time_approval_choices();
         let event = AgentEvent::ApprovalRequired {
-            turn_id, approval_id: id, summary: format!("Grok · {tool}"),
+            turn_id, approval_id: id, summary: tool,
             choices: choices.clone(),
             detail: Some("Allow one call from this Bot’s VM? This may use your connected account or credits.".into()),
         };
@@ -615,7 +618,16 @@ impl AgentControl for Guest {
                 if self.thread != self.ticket.thread || self.partial.len() != end + 1 {
                     return Err(failure());
                 }
-                let (pending, event) = PendingApproval::begin(turn, nonce, tool)?;
+                let provider = match self.ticket.provider.as_str() {
+                    "grok" => "Grok",
+                    "claude" if self.ticket.treg && tool.starts_with("Treg.") => "Claude",
+                    "codex" if self.ticket.treg && tool.starts_with("Treg.") => "Codex",
+                    _ => return Err(failure()),
+                };
+                let (pending, mut event) = PendingApproval::begin(turn, nonce, tool)?;
+                if let AgentEvent::ApprovalRequired { summary, .. } = &mut event {
+                    *summary = format!("{provider} · {summary}");
+                }
                 self.approval = Some(pending);
                 // Only the authenticated guest's direct-chat account-tool
                 // request reaches this branch. Re-read on each call so Ask

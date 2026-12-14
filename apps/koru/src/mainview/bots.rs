@@ -1190,7 +1190,11 @@ impl MainView {
                         let placed = view
                             .bot()
                             .is_some_and(|id| self.cloud_bot == Some(id.as_uuid()));
-                        moved |= view.set_cloud_placed(placed);
+                        let treg = placed
+                            && view
+                                .bot()
+                                .is_some_and(|id| self.cloud_watch.treg_bot == Some(id.as_uuid()));
+                        moved |= view.set_cloud_route(placed, treg);
                     }
                     // A conversation's work moved (started, stopped, asked):
                     // the roster's activity is read again (S10).

@@ -876,6 +876,13 @@ fn restricted_cloud_runtimes_do_not_offer_grok_account_controls() {
         assert!(!f.view.cloud_permission_pass());
         assert!(!f.keys().contains(&region::MODE_CHIP));
         assert!(!f.keys().contains(&CHANGE_FOLDER));
+        assert!(f.view.set_cloud_route(true, true));
+        assert!(f.view.cloud_permission_pass());
+        assert!(f.view.cloud_permission_pass());
+        assert!(f.keys().contains(&region::MODE_CHIP));
+        assert_eq!(f.view.mode_shown().as_deref(), Some("ask"));
+        assert!(f.view.set_cloud_route(true, false));
+        assert!(!f.keys().contains(&region::MODE_CHIP));
     }
 }
 

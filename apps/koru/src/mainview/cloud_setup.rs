@@ -111,6 +111,7 @@ pub(super) enum Stage {
     ChatFailed,
     ChatHeld,
     ChatUnavailable,
+    IntegrationUnavailable,
     ChatClosing,
     Opening,
     Opened,
@@ -144,6 +145,9 @@ impl Stage {
             Self::ChatStopped => "The VM is off. Chat is back on Windows.",
             Self::ChatFailed => {
                 "Could not start cloud chat. Check the local cloud service and try again."
+            }
+            Self::IntegrationUnavailable => {
+                "Couldn’t connect to Treg. Your bot stayed here. Check the connection or move without Treg."
             }
             Self::ChatUnavailable => {
                 "Could not connect. Check the VM login and model. Chat is on Windows."
@@ -186,6 +190,7 @@ fn chat_progress(
             (Stage::Allocate, "local") if returning => Stage::ChatStopped,
             (Stage::Allocate, "closing") if returning => Stage::ChatClosing,
             (Stage::ChatStarting, "unavailable") => Stage::ChatUnavailable,
+            (Stage::ChatStarting, "integration") => Stage::IntegrationUnavailable,
             (Stage::ChatStarting, "busy") => Stage::Busy,
             (Stage::Allocate | Stage::ChatStarting | Stage::ChatReady, "held") => Stage::ChatHeld,
             _ => Stage::Failed,
@@ -273,6 +278,7 @@ fn run_check(selector: String, mut send: impl FnMut(Stage)) -> std::io::Result<S
         Stage::ChatStopped if status.success() => Stage::ChatStopped,
         Stage::ChatClosing if status.success() && returning => Stage::ChatClosing,
         Stage::ChatUnavailable if status.code() == Some(3) => Stage::ChatUnavailable,
+        Stage::IntegrationUnavailable if status.code() == Some(6) => Stage::IntegrationUnavailable,
         Stage::ChatHeld => Stage::ChatHeld,
         Stage::Busy if status.code() == Some(75) => Stage::Busy,
         _ => Stage::Failed,
@@ -291,7 +297,7 @@ pub(super) enum Check {
 
 // A replaced ticket is only an invalidation signal. Neither credentials nor
 // the VM's port belong in the UI. Every read still authenticates the owner.
-type TicketStamp = (uuid::Uuid, std::time::SystemTime);
+type TicketStamp = (uuid::Uuid, std::time::SystemTime, bool);
 fn ticket_stamp() -> Option<TicketStamp> {
     #[cfg(not(test))]
     {
@@ -309,7 +315,22 @@ fn ticket_stamp() -> Option<TicketStamp> {
                 // marker. Only a full ticket represents a connected computer.
                 let metadata = entry.metadata().ok()?;
                 if metadata.len() >= 128 {
-                    return Some((id, metadata.modified().ok()?));
+                    #[derive(serde::Deserialize)]
+                    struct Integration {
+                        #[serde(default)]
+                        treg: bool,
+                    }
+                    let treg = metadata.len() <= 4096
+                        && std::fs::File::open(entry.path())
+                            .ok()
+                            .and_then(|file| {
+                                serde_json::from_reader::<_, Integration>(std::io::Read::take(
+                                    file, 4096,
+                                ))
+                                .ok()
+                            })
+                            .is_some_and(|i| i.treg);
+                    return Some((id, metadata.modified().ok()?, treg));
                 }
             }
         }
@@ -318,7 +339,8 @@ fn ticket_stamp() -> Option<TicketStamp> {
 }
 
 pub(super) struct Watch {
-    changes: std::sync::mpsc::Receiver<Option<uuid::Uuid>>,
+    changes: std::sync::mpsc::Receiver<(Option<uuid::Uuid>, bool)>,
+    pub(super) treg_bot: Option<uuid::Uuid>,
     _live: std::sync::Arc<()>,
 }
 
@@ -358,7 +380,7 @@ impl Watch {
                         if check {
                             let current = ticket_stamp();
                             if let Some(bot) = replacement(seen, current) {
-                                if send.send(bot).is_err() {
+                                if send.send((bot, current.is_some_and(|s| s.2))).is_err() {
                                     break;
                                 }
                                 agent.wake_loop();
@@ -381,6 +403,7 @@ impl Watch {
         (
             Self {
                 changes,
+                treg_bot: initial.filter(|s| s.2).map(|s| s.0),
                 _live: live,
             },
             initial.map(|t| t.0),
@@ -397,9 +420,10 @@ fn replacement(
 
 impl MainView {
     pub(super) fn maintain_cloud_placement(&mut self) -> bool {
-        let Some(next) = self.cloud_watch.changes.try_iter().last() else {
+        let Some((next, treg)) = self.cloud_watch.changes.try_iter().last() else {
             return false;
         };
+        self.cloud_watch.treg_bot = next.filter(|_| treg);
         let old = std::mem::replace(&mut self.cloud_bot, next);
         for (_, group) in self.panes.iter_groups_mut() {
             for tab in group.tabs_mut().iter_mut() {

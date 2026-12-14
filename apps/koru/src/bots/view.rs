@@ -336,6 +336,7 @@ pub(crate) struct BotView {
     settings: Box<Settings>,
     /// The window owns placement. Never infer it from a provider or folder.
     cloud_placed: bool,
+    cloud_treg: bool,
     cloud_permission: agent::CloudPermission,
     library: Box<super::library::Library>,
     pub(crate) routines: Box<super::routines::Routines>,
@@ -569,6 +570,7 @@ impl BotView {
             assignment: None,
             settings: Box::default(),
             cloud_placed: false,
+            cloud_treg: false,
             cloud_permission: Default::default(),
             library: Box::default(),
             routines: Box::default(),
@@ -2366,11 +2368,17 @@ impl BotView {
         self.settings.bot().is_some()
     }
 
-    #[cfg(any(test, all(windows, feature = "cloud-bot-preview")))]
+    #[cfg(test)]
     pub(crate) fn set_cloud_placed(&mut self, placed: bool) -> bool {
-        if self.cloud_placed == placed {
+        self.set_cloud_route(placed, false)
+    }
+
+    #[cfg(any(test, all(windows, feature = "cloud-bot-preview")))]
+    pub(crate) fn set_cloud_route(&mut self, placed: bool, treg: bool) -> bool {
+        if self.cloud_placed == placed && self.cloud_treg == treg {
             return false;
         }
+        self.cloud_treg = placed && treg;
         self.cloud_placed = placed;
         self.cloud_permission = Default::default();
         if placed {

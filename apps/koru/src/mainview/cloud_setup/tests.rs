@@ -6,15 +6,20 @@ use koru_store_core::ids::WorkspaceId;
 #[test]
 fn same_bot_replacement_is_detected_even_if_the_gap_was_missed() {
     let bot = uuid::Uuid::new_v4();
-    let first = Some((bot, std::time::UNIX_EPOCH));
+    let first = Some((bot, std::time::UNIX_EPOCH, false));
     let second = Some((
         bot,
         std::time::UNIX_EPOCH + std::time::Duration::from_secs(1),
+        true,
     ));
     assert_eq!(replacement(first, first), None);
     assert_eq!(replacement(first, None), Some(None));
     assert_eq!(replacement(None, second), Some(Some(bot)));
     assert_eq!(replacement(first, second), Some(Some(bot)));
+    assert_eq!(
+        replacement(first, Some((bot, std::time::UNIX_EPOCH, true))),
+        Some(Some(bot))
+    );
 }
 
 #[test]
@@ -96,6 +101,10 @@ fn pending_changes_unsupported_agents_and_shell_input_are_refused() {
 fn vm_chat_progress_requires_ready_and_clean_return() {
     let run = |raw: &str, returning| chat_progress(raw.as_bytes(), returning, &mut |_| {}).unwrap();
     assert_eq!(run("starting\nready\n", false), Stage::ChatReady);
+    assert_eq!(
+        run("starting\nintegration\n", false),
+        Stage::IntegrationUnavailable
+    );
     assert_eq!(run("opened\n", false), Stage::Opened);
     assert_eq!(run("opened\n", true), Stage::Failed);
     assert_eq!(run("starting\nready\nlocal\n", false), Stage::ChatStopped);

@@ -763,8 +763,15 @@ dialog first. Confirm the menu still says **Move to cloud**. Retry and
 finish sign-in in the Windows browser using the dialog. The VM checks its
 own saved sign-in on subsequent moves. No desktop credential is copied.
 For Claude and Codex the preview uses text turns with bounded history
-and public page snapshots. The account permission and interactive browser
-tool checks below apply to Grok.
+and public page snapshots. Interactive browser control remains specific
+to Grok. If Koru detects a supported Treg connection in the default
+Windows Claude or Codex profile, choose **Move without Treg** first.
+Check that the Bot has no Treg tools. Move local and repeat with **Move
+with Treg**. In **Ask first**, request `my_tools`, reject once, then
+allow a fresh request. Confirm the response comes from the tool.
+**Full access** allows calls without a prompt and can spend credits.
+This grant is for direct chat on this move. The Windows helper must
+remain available. Peer messages and Routines have no access to it.
 Wait for the cloud indicator. Check that the same conversation streams a
 reply and that no viewer opens. Live sends use the guest subscription.
 

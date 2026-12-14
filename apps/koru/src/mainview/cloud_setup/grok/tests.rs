@@ -75,6 +75,14 @@ fn fixture() -> (Bot, Uuid, thread::Snapshot) {
 }
 
 #[test]
+fn move_never_adds_an_integration_without_consent_or_silently_drops_one() {
+    assert!(matches_consent("m1.test", "m1.test.treg"));
+    assert!(matches_consent("m1.test.treg", "m1.test.treg"));
+    assert!(!matches_consent("m1.test.treg", "m1.test"));
+    assert!(!matches_consent("m1.test.treg", "m1.other.treg"));
+}
+
+#[test]
 fn move_binds_the_main_chats_actual_provider() {
     let (mut bot, profile, mut snapshot) = fixture();
     for provider in ["agent-claude", "agent-codex", "agent-grok"] {

@@ -160,7 +160,11 @@ pub(super) fn run(selector: &str, send: impl Fn(Progress)) -> std::io::Result<St
         process::{Command, Stdio},
         time::{Duration, Instant},
     };
-    let parts: Vec<_> = selector.split('.').collect();
+    let parts: Vec<_> = selector
+        .strip_suffix(".treg")
+        .unwrap_or(selector)
+        .split('.')
+        .collect();
     let ["m1", _, scope, kind, model, _, _, "0"] = parts.as_slice() else {
         return Ok(Stage::Failed);
     };

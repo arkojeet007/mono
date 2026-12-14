@@ -143,7 +143,35 @@ fn read(bot: &Bot, profile: Uuid) -> Result<String> {
     if first != selector(bot, profile, &latest, page.items.len())? {
         return Err(CHANGED);
     }
-    route_request(bot, &first)
+    let mut route = route_request(bot, &first)?;
+    if let Some(kind @ ("claude" | "codex")) = route.split('.').nth(3)
+        && treg_available(kind)
+    {
+        route.push_str(".treg");
+    }
+    Ok(route)
+}
+
+#[cfg(not(test))]
+fn treg_available(kind: &str) -> bool {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    Command::new("python")
+        .args(["-I", "-B"])
+        .arg(exe.with_file_name("route.py"))
+        .args(["--has-treg", kind])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(0x08000000)
+        .output()
+        .is_ok_and(|out| out.status.success() && out.stdout.trim_ascii() == b"available")
+}
+
+fn matches_consent(expected: &str, available: &str) -> bool {
+    expected == available || available.strip_suffix(".treg") == Some(expected)
 }
 
 impl MainView {
@@ -247,7 +275,19 @@ impl MainView {
                 }
                 self.toast = None;
                 self.confirm = Some((
-                    if selection.starts_with("m1.") {
+                    if selection.ends_with(".treg") {
+                        let provider = if selection.split('.').nth(3) == Some("claude") {
+                            "Claude"
+                        } else {
+                            "Codex"
+                        };
+                        koru_ui::Confirm::asking(
+                            format!("Move {} to the cloud?", p.selected.config.name),
+                            format!("Use Treg from your default Windows {provider} profile in this chat? Your key stays on Windows. Calls can use credits and follow this bot’s cloud permission setting.\n\nLocal files stay here. Saved cloud Routines resume without Treg and can use your subscription."),
+                            "Move with Treg",
+                            "Cancel",
+                        ).with_alternative("Move without Treg").declaring_no_default()
+                    } else if selection.starts_with("m1.") {
                         koru_ui::Confirm::asking(
                             format!("Move {} to the cloud?", p.selected.config.name),
                             concat!(
@@ -276,8 +316,10 @@ impl MainView {
                 ));
                 true
             }
-            Action::Confirmed(expected) if expected == selection && super::is_chat(&selection) => {
-                self.start_check(Ok(selection), Some(p.tab))
+            Action::Confirmed(expected)
+                if matches_consent(&expected, &selection) && super::is_chat(&expected) =>
+            {
+                self.start_check(Ok(expected), Some(p.tab))
             }
             Action::Confirmed(_) => self.open_cloud_setup(Err(CHANGED)),
         }

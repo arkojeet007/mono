@@ -39,7 +39,7 @@ pub mod usage;
 
 pub use home::default_home;
 
-/// Owner preference for account MCP calls in one placed Grok main chat.
+/// Owner preference for account MCP calls in one placed provider's main chat.
 /// The Windows preview trusts the user's private Koru root. Keep the grant
 /// outside the guest workspace, agent homes, settings sync and model input.
 #[cfg(windows)]
@@ -48,14 +48,23 @@ pub struct CloudChatPermission(PathBuf);
 
 #[cfg(windows)]
 impl CloudChatPermission {
-    pub fn new(root: &Path, owner: uuid::Uuid, bot: uuid::Uuid, main: uuid::Uuid) -> Option<Self> {
+    pub fn new(
+        root: &Path,
+        owner: uuid::Uuid,
+        bot: uuid::Uuid,
+        main: uuid::Uuid,
+        provider: &str,
+    ) -> Option<Self> {
+        if !matches!(provider, "grok" | "claude" | "codex") {
+            return None;
+        }
         if !root.is_absolute() || owner.is_nil() || bot.is_nil() || main.is_nil() {
             return None;
         }
         Some(Self(
             root.join("agent")
                 .join("cloud-permissions")
-                .join(format!("grok-{owner}-{bot}-{main}.full")),
+                .join(format!("{provider}-{owner}-{bot}-{main}.full")),
         ))
     }
 

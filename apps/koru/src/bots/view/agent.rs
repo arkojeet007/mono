@@ -68,7 +68,9 @@ impl BotView {
         let Some(bot) = self.settings.bot() else {
             return false;
         };
-        if Some(bot.id) != self.bot() || bot.config.model.provider.as_str() != "agent-grok" {
+        if Some(bot.id) != self.bot()
+            || (!self.cloud_treg && bot.config.model.provider.as_str() != "agent-grok")
+        {
             return false;
         }
         let (send, reply) = std::sync::mpsc::channel();
@@ -79,13 +81,21 @@ impl BotView {
             let owner = bot.user_scope.as_uuid();
             let id = bot.id.as_uuid();
             let thread = bot.main_chat.as_uuid();
+            let provider = bot
+                .config
+                .model
+                .provider
+                .as_str()
+                .strip_prefix("agent-")
+                .unwrap_or("")
+                .to_owned();
             let _ = std::thread::Builder::new()
                 .name("cloud-permission".into())
                 .spawn(move || {
                     let result = (|| {
                         let root = crate::search::gateway_root()?;
                         let grant = koru_agent_accounts::CloudChatPermission::new(
-                            &root, owner, id, thread,
+                            &root, owner, id, thread, &provider,
                         )?;
                         if let Some(full) = change {
                             grant.set_full(full).ok()?;

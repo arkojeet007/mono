@@ -682,10 +682,11 @@ impl BotView {
                 .child(model.fill_weight(1.4))
         };
         let account_tools = self.cloud_placed
-            && self
-                .settings
-                .bot()
-                .is_some_and(|bot| bot.config.model.provider.as_str() == "agent-grok");
+            && (self.cloud_treg
+                || self
+                    .settings
+                    .bot()
+                    .is_some_and(|bot| bot.config.model.provider.as_str() == "agent-grok"));
         if account_tools
             && (self.cloud_permission.pending() || self.cloud_permission.full.is_none())
         {
