@@ -5,7 +5,7 @@ use ed25519_dalek::{Signer, SigningKey};
 use koru_bots_engine::{
     messages::{Accepted, Envelope, Message, Receipt},
     person::{self, Query},
-    worker::{Command, Reply},
+    worker::{Bootstrap, Command, Reply},
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -20,19 +20,31 @@ use uuid::Uuid;
 type Result<T> = std::result::Result<T, &'static str>;
 
 pub(super) struct Link {
+    enrollment: fs::File,
     key: SigningKey,
     stream: BufReader<TcpStream>,
     bot: Uuid,
     deadline: Instant,
 }
 
+impl Drop for Link {
+    fn drop(&mut self) {
+        // A concurrently forked child may temporarily hold a duplicate
+        // descriptor until exec. Revoke the link before closing our copy.
+        let _ = self.enrollment.unlock();
+    }
+}
+
 impl Link {
-    pub fn enroll(bot: Uuid) -> Result<Self> {
+    pub fn enroll(bot: Uuid, bootstrap: &mut Bootstrap) -> Result<Self> {
         let allocation: Uuid = fs::read_to_string("/etc/koru-connected")
             .map_err(|_| "allocation")?
             .trim()
             .parse()
             .map_err(|_| "allocation")?;
+        if allocation.is_nil() || bot.is_nil() {
+            return Err("allocation");
+        }
         let mut seed = [0; 32];
         fs::File::open("/dev/urandom")
             .and_then(|mut f| f.read_exact(&mut seed))
@@ -67,8 +79,10 @@ impl Link {
         if &ack != b"OK" {
             return Err("denied");
         }
-        fs::write("/run/qualification/enrolled", bot.to_string()).map_err(|_| "enroll")?;
         Ok(Self {
+            enrollment: bootstrap
+                .bind_qualification(allocation, bot, &digest.into())
+                .map_err(|_| "enroll")?,
             key,
             stream: BufReader::new(socket),
             bot,

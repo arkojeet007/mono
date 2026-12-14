@@ -25,7 +25,7 @@ pub(crate) enum Host {
     Local,
     #[cfg(all(target_os = "linux", feature = "guest-qualification"))]
     OfflineGuest {
-        connected: Option<Uuid>,
+        connected: Option<crate::worker::enrollment::Proof>,
     },
 }
 
@@ -34,8 +34,30 @@ impl Host {
         match self {
             Self::Local => None,
             #[cfg(all(target_os = "linux", feature = "guest-qualification"))]
-            Self::OfflineGuest { connected } => connected,
+            Self::OfflineGuest { connected } => connected.map(|proof| proof.bot),
         }
+    }
+
+    pub(crate) fn require_live(self) -> Result<(), Error> {
+        #[cfg(all(target_os = "linux", feature = "guest-qualification"))]
+        if let Self::OfflineGuest {
+            connected: Some(proof),
+        } = self
+        {
+            proof.require_live()?;
+        }
+        Ok(())
+    }
+
+    fn worker_id(self, _capability: &str) -> Uuid {
+        #[cfg(all(target_os = "linux", feature = "guest-qualification"))]
+        if let Self::OfflineGuest {
+            connected: Some(proof),
+        } = self
+        {
+            return proof.worker_id(_capability);
+        }
+        Uuid::new_v4()
     }
 
     pub(crate) fn local(self) -> bool {
@@ -107,6 +129,13 @@ struct Gate {
     last_heard: AtomicU64,
     sessions: AtomicU32,
     deadline: Instant,
+}
+impl Gate {
+    fn registered_incarnation(&self) -> Option<Uuid> {
+        (self.registration.load(Ordering::Acquire) == CONNECTED
+            && !self.stopping.load(Ordering::Acquire))
+        .then_some(self.bootstrap.incarnation)
+    }
 }
 type Registry = Arc<Mutex<BTreeMap<Uuid, Arc<Gate>>>>;
 struct Entry {
@@ -211,6 +240,15 @@ impl Launcher {
             .get(&bot)
             .map(|gate| gate.bootstrap.incarnation)
     }
+    // A worker command can already be queued when its registration closes.
+    // The allocation itself lives until retirement, even after a disconnect.
+    pub(crate) fn registered_incarnation(&self, bot: Uuid) -> Option<Uuid> {
+        self.registry
+            .lock()
+            .ok()?
+            .get(&bot)?
+            .registered_incarnation()
+    }
     /// A cache for launcher idle exit, written only from the engine's one
     /// authoritative admission record. Worker heartbeats do not supply it.
     pub fn occupied(&self, bot: Uuid, worker: Uuid, count: u32) {
@@ -276,17 +314,14 @@ fn run(
             }
             Ok(Command::Ensure(bot)) if !entries.contains_key(&bot) => {
                 capacity.store(host.capacity(&root), Ordering::Release);
+                let capability = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
                 let gate = Arc::new(Gate {
                     bootstrap: Bootstrap {
                         bot,
-                        incarnation: Uuid::new_v4(),
+                        incarnation: host.worker_id(&capability),
                         root: root.clone(),
                         segment: segment.clone(),
-                        capability: format!(
-                            "{}{}",
-                            Uuid::new_v4().simple(),
-                            Uuid::new_v4().simple()
-                        ),
+                        capability,
                     },
                     registration: AtomicU8::new(PENDING),
                     stopping: AtomicBool::new(false),
@@ -454,6 +489,8 @@ fn launch(gate: Arc<Gate>, policy: Policy, host: Host) -> WorkerHandle<Arc<Gate>
     let mut spec = WorkerSpec::new(
         if host.local() { "bot" } else { "bot-probe" },
         move |_| {
+            host.require_live()
+                .map_err(|_| "registration_expired".to_owned())?;
             Ok(LaunchPlan {
                 args: vec!["--bot".into(), child.bootstrap.bot.to_string().into()],
                 bootstrap: serde_json::to_vec(&child.bootstrap)

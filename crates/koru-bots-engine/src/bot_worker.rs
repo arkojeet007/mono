@@ -68,32 +68,11 @@ pub fn run_offline_probe(bot: Uuid, probe: fn(Uuid)) -> Result<(), Error> {
     let lock = std::fs::File::open("/run/qualification/worker.lock")
         .map_err(|_| Error::EngineUnavailable)?;
     lock.try_lock().map_err(|_| Error::EngineUnavailable)?;
-    if std::path::Path::new("/etc/koru-connected").exists() {
-        if bot != connected_bot()? {
-            return Err(Error::Unauthenticated);
-        }
+    if crate::worker::enrollment::configured()? {
         registered(bot, |_| (), None, true)
     } else {
         registered(bot, |_| (), Some(probe), false)
     }
-}
-
-#[cfg(all(target_os = "linux", feature = "guest-qualification"))]
-pub(crate) fn connected_bot() -> Result<Uuid, Error> {
-    use std::fs;
-    let bot: Uuid = fs::read_to_string("/bot-id")
-        .map_err(|_| Error::Unauthenticated)?
-        .trim()
-        .parse()
-        .map_err(|_| Error::Unauthenticated)?;
-    if !cfg!(feature = "provider-runtime")
-        || bot.is_nil()
-        || fs::read_to_string("/proc/self/cgroup").as_deref().ok() != Some("0::/fixture/trusted\n")
-        || fs::read_to_string("/run/qualification/enrolled").ok() != Some(bot.to_string())
-    {
-        return Err(Error::Unauthenticated);
-    }
-    Ok(bot)
 }
 
 fn registered<G>(
@@ -116,6 +95,10 @@ fn registered<G>(
         || !bootstrap.capability.bytes().all(|b| b.is_ascii_hexdigit())
     {
         return Err(Error::InvalidRequest);
+    }
+    #[cfg(all(target_os = "linux", feature = "guest-qualification"))]
+    if connected {
+        crate::worker::enrollment::Proof::current()?.check_worker(&bootstrap)?;
     }
     let _logging = logging(&bootstrap.root);
     tracing::info!(

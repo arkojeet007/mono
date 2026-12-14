@@ -285,16 +285,29 @@ impl Admission {
     }
 
     pub fn next(&mut self, db: &Database, now: u64) -> Result<Option<Decision>, Error> {
+        self.next_checked(db, now, |_| Ok(()))
+    }
+
+    /// Validate the selected thread before reserving a slot or reusing a
+    /// provider. A refused start must leave the queue and any idle slot intact.
+    pub(crate) fn next_checked(
+        &mut self,
+        db: &Database,
+        now: u64,
+        check: impl Fn(SessionKey) -> Result<(), Error>,
+    ) -> Result<Option<Decision>, Error> {
         if let Some(mut key) = self.candidate(db, now, false, false)? {
+            check(key)?;
             if self.sessions.len() >= self.limit as usize && !self.sessions.contains_key(&key) {
                 // A blocked oldest request must not hide a lower-ranked request
                 // that can reuse its own slot without exceeding capacity.
                 if let Some(reusable) = self.candidate(db, now, true, false)? {
+                    check(reusable)?;
                     key = reusable;
                 } else {
                     let ending = self.end_idle(db, now, true)?;
                     if ending.is_none() {
-                        self.notify_waiters(db, now)?;
+                        self.notify_waiters(db, now, check)?;
                     }
                     return Ok(ending);
                 }

@@ -9,6 +9,7 @@ use std::sync::{
 use super::*;
 use crate::Database;
 mod context;
+mod guest;
 mod metrics;
 #[cfg(all(feature = "guest-qualification", target_os = "linux"))]
 pub(crate) use metrics::GuestMetrics;
@@ -71,6 +72,10 @@ pub(super) fn serve(
     let mut database = Database::open(&bootstrap.root).inspect_err(|error| {
         tracing::warn!(target: "koru::bots", event = "engine.start_failed", step = "database", %error);
     })?;
+    let guest = host
+        .connected()
+        .map(|bot| guest::Binding::attach(&database, bot))
+        .transpose()?;
     database.recover_interrupted_turns()?;
     database.connection.execute("DELETE FROM workers", [])?;
     let (worker_requests, worker_commands) = mpsc::sync_channel::<crate::carrier::Request>(64);
@@ -183,6 +188,25 @@ pub(super) fn serve(
         }
         for request in worker_commands.try_iter().take(16) {
             let who = request.worker;
+            if let Some(binding) = &guest
+                && let Err(reason) = binding
+                    .worker(
+                        &database,
+                        &admission,
+                        who,
+                        launcher.registered_incarnation(who.bot),
+                    )
+                    .and_then(|()| {
+                        guest::admit_command(&request.command, &admission, who, || {
+                            host.require_live()
+                        })
+                    })
+            {
+                let _ = request
+                    .reply
+                    .try_send(crate::carrier::Reply::Refused(reason));
+                continue;
+            }
             let context_assignment = match &request.command {
                 crate::carrier::Command::Context { reservation } => Some(*reservation),
                 _ => None,
@@ -267,10 +291,16 @@ pub(super) fn serve(
             // A committed Stop remains discoverable even if the first read
             // after its commit fails. Never free a physical slot here.
             admission.set_capacity(launcher.capacity());
-            retry_dispatch = match admission
-                .refresh_stops(&database)
-                .and_then(|()| dispatch_work(&database, &mut admission, &launcher, now_ms()))
-            {
+            retry_dispatch = match admission.refresh_stops(&database).and_then(|()| {
+                host.require_live()?;
+                dispatch_work(
+                    &database,
+                    &mut admission,
+                    &launcher,
+                    guest.as_ref(),
+                    now_ms(),
+                )
+            }) {
                 Ok(()) => None,
                 Err(_) => Some(std::time::Instant::now() + std::time::Duration::from_secs(1)),
             };
@@ -294,6 +324,14 @@ pub(super) fn serve(
             }
             ActorCommand::Purge(request) => pending_purges.push(request),
             ActorCommand::Person(request, reply) => {
+                if let Some(binding) = &guest
+                    && let Err(reason) = host
+                        .require_live()
+                        .and_then(|()| binding.person(&database, &request))
+                {
+                    let _ = reply.try_send(Reply::Refused(reason));
+                    continue;
+                }
                 #[cfg(all(windows, feature = "cloud-bot-preview", not(test)))]
                 let _guards = match crate::cloud_route::guard_changes(&database, &request) {
                     Ok(guards) => guards,
@@ -401,6 +439,12 @@ pub(super) fn serve(
                 });
             }
             ActorCommand::Status(reply) => {
+                if let Some(binding) = &guest
+                    && let Err(reason) = binding.verify(&database)
+                {
+                    let _ = reply.try_send(Reply::Refused(reason));
+                    continue;
+                }
                 let response = database
                     .status()
                     .map(|mut status| {
@@ -420,7 +464,13 @@ pub(super) fn serve(
                 let _ = reply.try_send(response);
             }
             ActorCommand::WakeBot(bot, reply) => {
-                let _ = reply.try_send(wake_bot(&database, bot, || launcher.ensure(bot)));
+                let _ = reply.try_send(wake_bot(&database, bot, || {
+                    if let Some(binding) = &guest {
+                        host.require_live()?;
+                        binding.verify_bot(&database, bot)?;
+                    }
+                    launcher.ensure(bot)
+                }));
                 dispatch = true;
             }
             ActorCommand::StopBot(bot, reply) => {
@@ -446,7 +496,7 @@ fn guest_command(bot: Uuid, command: &Command) -> bool {
     match command {
         Command::WakeBot { bot: target } | Command::StopBot { bot: target } => *target == bot,
         Command::Person(request)
-            if request.owner == "fixture" && request.sender == "person:fixture" =>
+            if request.owner == guest::OWNER && request.sender == guest::SENDER =>
         {
             match &request.command {
                 Person::Send { envelope } => {
@@ -770,9 +820,12 @@ fn dispatch_work(
     database: &Database,
     admission: &mut crate::capacity::Admission,
     launcher: &crate::launcher::Launcher,
+    guest: Option<&guest::Binding>,
     now: i64,
 ) -> Result<(), Error> {
-    while let Some(decision) = admission.next(database, now.max(0) as u64)? {
+    while let Some(decision) = admission.next_checked(database, now.max(0) as u64, |key| {
+        guest.map_or(Ok(()), |binding| binding.start(database, key))
+    })? {
         match decision {
             crate::capacity::Decision::Start { reservation, .. } => {
                 let bot = reservation.key.bot;

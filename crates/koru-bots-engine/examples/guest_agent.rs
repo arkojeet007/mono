@@ -289,16 +289,19 @@ mod guest {
             .trim()
             .parse()
             .unwrap();
-        let link = Path::new("/etc/koru-connected").exists().then(|| {
-            assert!(chat);
-            super::connected::Link::enroll(bot).expect("guest enrollment")
-        });
-        let identity = Bootstrap {
+        let mut identity = Bootstrap {
             launch_id: Uuid::new_v4(),
             root: ROOT.into(),
             segment: koru_channel::segment().into(),
             authority: format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()),
         };
+        let link = Path::new("/etc/koru-connected")
+            .try_exists()
+            .expect("guest image")
+            .then(|| {
+                assert!(chat);
+                super::connected::Link::enroll(bot, &mut identity).expect("guest enrollment")
+            });
         let endpoint = worker::endpoint(&identity.root, &identity.segment).unwrap();
         let child = identity.clone();
         let mut spec = WorkerSpec::new(
