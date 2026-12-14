@@ -743,8 +743,11 @@ timestamp without a model call. Use **Advanced cron** with `* * * * *`
 and default model and effort. Close Koru, leave the computer awake and
 reopen after five minutes. Right-click the Bot, choose **Take control**,
 then open **Files** and **Routines**. Check for a text file per minute.
-Closing the viewer keeps the guest running. Other objectives can use
-quota every minute. Pause them individually before ending a test.
+The viewer has one Koru title bar. Choose **Release control** to watch
+and **Take control** to resume input. The window's × closes the viewer
+at any width. Wider windows also show **Close viewer**. Both leave the
+guest running. Other objectives can use quota every minute. Pause them
+individually before ending a test.
 
 **Move local** stops the VM after active work completes. The VM keeps
 its own files and schedule definitions. Enabled cloud Routines resume
