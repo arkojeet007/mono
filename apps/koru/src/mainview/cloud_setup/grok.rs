@@ -249,8 +249,13 @@ impl MainView {
                 self.confirm = Some((
                     if selection.starts_with("m1.") {
                         koru_ui::Confirm::asking(
-                            "Move to cloud?",
-                            "Chat runs in the VM. Saved cloud Routines resume and can use Grok quota even when Koru is closed. Local files stay here. Take control opens the signed-in VM. Move local stops it and leaves cloud files and Routines there.",
+                            format!("Move {} to the cloud?", p.selected.config.name),
+                            concat!(
+                                "Your bot gets a private computer with its own browser and files. ",
+                                "You can keep chatting here and move your bot back anytime.\n\n",
+                                "Your local files stay on this computer. Saved cloud Routines resume ",
+                                "and can use your Grok quota even when Koru is closed.",
+                            ),
                             "Move to cloud",
                             "Cancel",
                         )
