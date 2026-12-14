@@ -2356,6 +2356,10 @@ impl koru_ui::MenuItem for MenuAction {
             return Some(Cow::Owned(reason));
         }
         match self {
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            MenuAction::RouteGrokChat => Some(Cow::Borrowed(
+                "This preview runs one cloud bot at a time with Grok, Claude or Codex.",
+            )),
             // The help popover's row that waits on a later phase says so
             // (disabled, never hidden).
             MenuAction::Open | MenuAction::OpenInNewWindow => {

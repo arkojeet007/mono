@@ -49,6 +49,12 @@ impl MainView {
             for tab in group.tabs_mut().iter_mut() {
                 if let TabView::BotMetrics(view) = &mut tab.view {
                     changed |= view.visibility(ws, focused && tab.id == active);
+                    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+                    {
+                        changed |= view.set_cloud_bot(
+                            self.cloud_bot.map(koru_ai_core::bots::BotId::from_uuid),
+                        );
+                    }
                     if focused && tab.id == active {
                         target = view.take_target();
                     }

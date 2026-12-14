@@ -10,6 +10,10 @@ While the tab is open, Metrics remembers the report and scroll position for each
 
 ## What the counters mean
 
+In the Windows cloud preview, a blue cloud beside a Bot’s name shows
+where it runs now. Moving it local removes the icon. The icon applies
+to the Bot, even when the selected period includes older work.
+
 - **24h** rolls with the clock. **7d** and **30d** include today and follow local calendar days. **All** groups long histories into larger intervals. Turn consumption belongs to the time work started.
 - **Live status** describes current work. The running count can appear while the rest of the report loads. A Bot that is still working counts as running. Its turn enters the settled totals when it answers, stops or fails. A failed attempt waiting for Retry counts as settled. A pending question alone does not settle a turn. Device slots are shared across workspaces.
 - **Tokens** include only reported usage. Some providers include cached input in their input count. Others report it separately. The total counts it once either way. Reasoning is part of output. Unsplit amounts indicate that the provider did not supply a reliable breakdown. Coverage tells you how many turns contributed measurements.
@@ -17,6 +21,17 @@ While the tab is open, Metrics remembers the report and scroll position for each
 - **Pages** counts recorded page outputs. Tool time adds measured calls, including overlapping calls. These numbers describe work and token consumption. They do not estimate a bill.
 
 ## Routines, work sources and tools
+
+For a cloud Routine in the Windows preview, open its result while the Bot’s
+computer is connected. New successful runs can show active time, tool calls,
+durations and request or result sizes even when the provider omits token
+counts. Missing usage leaves the cost unknown. Earlier results keep their
+original measurements. An interrupted or failed preview run can appear as
+stopped with a cancelled occurrence and incomplete usage.
+
+The guest keeps the history. Reopening Koru reads it again from the connected
+computer. The desktop has no permanent copy yet, and workspace totals still
+cover local work only.
 
 Choose **View metrics** on a Routine’s details or result card. You can also expand the duration on a result to see that run’s measurements and choose **View more details**. Both links open Metrics filtered to the Routine across the selected date range. The summary omits counters the agent did not report. For runs with little timing data it shows start and finish times in UTC when available.
 

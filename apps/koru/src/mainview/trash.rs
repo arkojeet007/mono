@@ -41,6 +41,8 @@ use super::MainView;
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(super) enum ConfirmSubject {
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    CloudSignIn,
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
     SendGrokTest {
         tab: u64,
         bot: koru_ai_core::bots::BotId,
@@ -869,6 +871,10 @@ impl MainView {
         // closed the dialog would leave it holding one forever — and the next
         // press would be ignored as *already offering*.
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        if subject == ConfirmSubject::CloudSignIn {
+            return self.answer_cloud_signin(confirmed);
+        }
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
         if let ConfirmSubject::SendGrokTest {
             tab,
             bot,
@@ -997,7 +1003,7 @@ impl MainView {
             // Answered above, before the cancel path — it is the one subject
             // whose *no* is as much of an answer as its *yes*.
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
-            ConfirmSubject::SendGrokTest { .. } => unreachable!(),
+            ConfirmSubject::SendGrokTest { .. } | ConfirmSubject::CloudSignIn => unreachable!(),
             ConfirmSubject::VoiceConsent | ConfirmSubject::RoutineStartup => {}
             ConfirmSubject::ClearPersonalDictionary => {
                 koru_workspace_host::spelling::edit(

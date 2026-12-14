@@ -540,7 +540,7 @@ impl BotView {
     /// the Bot's folder. Before the first task the choice is saved; after,
     /// it moves the Bot there.
     pub(crate) fn choose_folder(&mut self) -> bool {
-        if !self.settings.can_choose_folder() {
+        if self.cloud_placed || !self.settings.can_choose_folder() {
             return false;
         }
         let start = self
@@ -672,9 +672,7 @@ impl BotView {
     /// the agent no longer lists) its first — its row, in Koru's words, with
     /// its icon and its color.
     pub(super) fn mode_chip_row(&self) -> Option<modes::ModeRow> {
-        let provider = self.agent_provider()?;
-        let listing = self.agent_listing()?;
-        let rows = modes::rows(self.lang, provider.as_str(), &listing.offers());
+        let rows = self.mode_rows();
         let shown = self.mode_shown();
         let at = rows
             .iter()
@@ -950,6 +948,9 @@ impl BotView {
     pub(crate) fn set_settings_open(&mut self, open: bool) {
         self.avatar_dialog = None;
         if open && !self.settings_open {
+            if self.cloud_placed && !self.cloud_permission.pending() {
+                self.cloud_permission = Default::default();
+            }
             self.scroll = 0.;
             self.settings_page = Page::General;
         }
@@ -1310,6 +1311,9 @@ impl BotView {
     /// The folder dialog answered: the change goes to the owner, and is
     /// shown as pending until it answers. The keyboard stays where it was.
     pub(crate) fn folder_chosen(&mut self, folder: &std::path::Path) -> bool {
+        if self.cloud_placed {
+            return false;
+        }
         match self.settings.folder_chosen(folder) {
             Some(command) => {
                 self.send_write(command);
@@ -1605,8 +1609,16 @@ impl BotView {
             k if k == SELECTED_PAGES_TITLE => self.words(Words::BotsSelectedPages),
             k if k == MAY_ASK_HELP => self.words(Words::BotsMayAskHelp),
             k if k == MAY_ASK_NOT_YET => self.words(Words::BotsMayAskNotYet),
-            k if k == RUNS_HERE => self.words(Words::BotsNewBotLocalNote),
-            k if k == MODEL_NOTE => self.words(Words::BotsAppliesToNewConversations),
+            k if k == RUNS_HERE => self.words(if self.cloud_placed {
+                Words::BotsRunsCloud
+            } else {
+                Words::BotsNewBotLocalNote
+            }),
+            k if k == MODEL_NOTE => self.words(if self.cloud_placed {
+                self.cloud_permission_note()
+            } else {
+                Words::BotsAppliesToNewConversations
+            }),
             k if k == AGENT_READINESS => return self.agent_readiness_words(),
             k if k == MODEL_SAVED => self.words(Words::BotsSaved),
             k if k == FOLDER_PENDING => self.folder_pending_words(),

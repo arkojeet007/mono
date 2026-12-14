@@ -620,7 +620,7 @@ impl BotView {
     }
 
     pub(super) fn defaults_section(&self, engine: &mut TextEngine) -> El {
-        let pending = self.settings.general_pending();
+        let pending = self.settings.general_pending() || self.cloud_placed;
         let compact = self.size.0 < 560.;
         let mut title = if compact {
             col("Defaults title")
@@ -681,7 +681,38 @@ impl BotView {
                 .gap(Space::S4)
                 .child(model.fill_weight(1.4))
         };
-        if let Some(mode) = self.mode_chip_row() {
+        let account_tools = self.cloud_placed
+            && self
+                .settings
+                .bot()
+                .is_some_and(|bot| bot.config.model.provider.as_str() == "agent-grok");
+        if account_tools
+            && (self.cloud_permission.pending() || self.cloud_permission.full.is_none())
+        {
+            let mode = col("Permission")
+                .gap(Space::S2)
+                .child(control_label(self.words(Words::AiAgentAsks)))
+                .child(
+                    row("Permission field").child(
+                        self.button(
+                            engine,
+                            "Cloud account tool permission",
+                            MODE_CHIP,
+                            self.words(if self.cloud_permission.failed {
+                                Words::TryAgain
+                            } else {
+                                Words::BotsSaving
+                            }),
+                            ActionStyle::Secondary,
+                            !self.cloud_permission.failed,
+                        )
+                        .fill(),
+                    ),
+                );
+            fields = fields.child(if compact { mode } else { mode.fill() });
+        } else if (!self.cloud_placed || account_tools)
+            && let Some(mode) = self.mode_chip_row()
+        {
             let inks = modes::elements::mode_inks(mode.tone, mode.full_access);
             let mode = col("Permission")
                 .gap(Space::S2)
@@ -694,7 +725,7 @@ impl BotView {
                             MODE_CHIP,
                             mode.title,
                             ActionStyle::Secondary,
-                            pending,
+                            self.settings.general_pending(),
                             Some(Lead {
                                 glyph: mode.icon,
                                 ink: inks.icon,
@@ -712,7 +743,13 @@ impl BotView {
             .child(line(
                 "Bot model note",
                 MODEL_NOTE,
-                self.words(Words::BotsAppliesToNewConversations),
+                self.words(if account_tools {
+                    self.cloud_permission_note()
+                } else if self.cloud_placed {
+                    Words::BotsRunsCloud
+                } else {
+                    Words::BotsAppliesToNewConversations
+                }),
                 Ink::Secondary,
             ));
         if let Some(words) = self.agent_readiness_words() {
@@ -728,17 +765,23 @@ impl BotView {
 
     fn folder_card(&self, engine: &mut TextEngine, folder: &str) -> El {
         let settings = &self.settings;
-        let local = col("Run location")
+        let mut local = col("Run location")
             .gap(Space::S1)
             .child(heading(self.words(Words::BotsNewBotRunsWhere)))
             .child(line(
                 "Bot runs here",
                 RUNS_HERE,
-                self.words(Words::BotsNewBotLocalNote),
+                self.words(if self.cloud_placed {
+                    Words::BotsRunsCloud
+                } else {
+                    Words::BotsNewBotLocalNote
+                }),
                 Ink::Secondary,
-            ))
-            .child(new_bot::cloud_note(self.lang));
-        let track = new_bot::device_track(self.lang, false);
+            ));
+        if !self.cloud_placed {
+            local = local.child(new_bot::cloud_note(self.lang));
+        }
+        let track = new_bot::device_track(self.lang, false, self.cloud_placed);
         let location = if self.size.0 < 660. {
             local.child(track)
         } else {
@@ -748,6 +791,9 @@ impl BotView {
                 .child(local.fill())
                 .child(track.w(DEVICE_WIDTH))
         };
+        if self.cloud_placed {
+            return section(FOLDER_CARD, Words::BotsNewBotRunsWhere).child(location);
+        }
         let path = row("Working folder path")
             .gap(Space::S2)
             .items_center()

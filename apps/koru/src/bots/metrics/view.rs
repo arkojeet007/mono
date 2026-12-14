@@ -663,7 +663,18 @@ fn bots(
                 .iter()
                 .find(|(bot, _)| *bot == id)
                 .map(|(_, v)| v);
-            let mut id = col("Bot name").child(title(name));
+            let heading = if state.cloud_bot == Some(id) {
+                let cloud =
+                    koru_draw::el::icon(koru_draw::icons::CLOUD, koru_draw::theme::IconSize::S)
+                        .decorative()
+                        .ink(Ink::Accent);
+                across(l, "Cloud Bot", vec![title(name), cloud])
+                    .gap(Space::S1)
+                    .items_center()
+            } else {
+                title(name)
+            };
+            let mut id = col("Bot name").child(heading);
             if let Some(c) = live {
                 let badge = if c.needs_you > 0 {
                     Some((MetricsNeedsYou, c.needs_you))
@@ -740,6 +751,11 @@ fn bots(
         };
         line = line.pad_y(Space::S2).radius(Radius::M);
         if let Some(id) = b.bot_id {
+            let label = if state.cloud_bot == Some(id) {
+                format!("{label} · {}", t(l, BotsNewBotCloud))
+            } else {
+                label
+            };
             line = target(line, Action::Bot(id), label, actions, cx);
         }
         table = table.child(divider(Line::Divider)).child(line);

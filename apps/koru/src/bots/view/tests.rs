@@ -842,6 +842,73 @@ fn change_folder_moves_a_bot_whose_folder_is_fixed() {
     assert!(f.view.take_folder_request().is_none());
 }
 
+#[test]
+fn cloud_permission_is_explicit_and_does_not_edit_local_defaults() {
+    let mut bot = unpaused();
+    bot.config.model.provider = koru_ai_core::AiProviderId::parse("agent-grok").unwrap();
+    let mut f = Fixture::opened(bot);
+    let before = f.view.settings.model_shown();
+    f.view.set_cloud_placed(true);
+    assert!(f.view.cloud_permission_pass());
+    assert!(f.view.cloud_permission_pass());
+    assert_eq!(f.view.mode_shown().as_deref(), Some("ask"));
+    assert!(f.view.open_agent_modes());
+    assert!(f.view.choose_agent_mode(1));
+    assert!(!f.view.open_agent_modes());
+    assert!(f.view.cloud_permission_pass());
+    assert!(f.view.mode_chip_row().unwrap().full_access);
+    assert!(f.view.open_agent_modes());
+    assert!(f.view.choose_agent_mode(0));
+    assert!(f.view.cloud_permission_pass());
+    assert!(!f.view.mode_chip_row().unwrap().full_access);
+    assert!(f.view.set_cloud_placed(false));
+    assert!(f.view.settings.model_shown() == before);
+    assert!(!f.view.settings.model_edited());
+}
+
+#[test]
+fn restricted_cloud_runtimes_do_not_offer_grok_account_controls() {
+    for name in ["agent-claude", "agent-codex"] {
+        let mut bot = unpaused();
+        bot.config.model.provider = koru_ai_core::AiProviderId::parse(name).unwrap();
+        let mut f = Fixture::opened(bot);
+        assert!(f.view.set_cloud_placed(true));
+        assert!(!f.view.cloud_permission_pass());
+        assert!(!f.keys().contains(&region::MODE_CHIP));
+        assert!(!f.keys().contains(&CHANGE_FOLDER));
+    }
+}
+
+#[test]
+fn cloud_settings_follow_placement_and_reject_late_local_folder_choices() {
+    let mut bot = unpaused();
+    bot.config.model.provider = koru_ai_core::AiProviderId::parse("agent-grok").unwrap();
+    let mut f = Fixture::opened(bot);
+    let path = std::path::PathBuf::from(&f.bot.config.working_folder);
+    assert!(f.view.perform(Act::ChangeFolder));
+    assert!(f.view.set_cloud_placed(true));
+    assert!(f.view.take_folder_request().is_none());
+    assert!(!f.view.perform(Act::ChangeFolder));
+    assert!(!f.view.folder_chosen(&path));
+    assert!(!f.view.open_agent_picker());
+    assert!(!f.view.open_agent_modes());
+    let keys = f.keys();
+    assert!(keys.contains(&region::MODE_CHIP));
+    assert!(!keys.contains(&CHANGE_FOLDER));
+    assert!(!keys.contains(&new_bot::JOIN_WAITLIST));
+    assert!(!f.view.focus_order().contains(&CHANGE_FOLDER));
+    f.view.with_frame(|_, frame| {
+        assert_eq!(frame.node(new_bot::CLOUD).unwrap().selected, Some(true));
+        assert_eq!(
+            frame.node(new_bot::THIS_DEVICE).unwrap().selected,
+            Some(false)
+        );
+    });
+    assert!(f.view.set_cloud_placed(false));
+    assert!(f.keys().contains(&CHANGE_FOLDER));
+    assert!(f.keys().contains(&new_bot::JOIN_WAITLIST));
+}
+
 /// **The keyboard comes back where it was after the folder dialog**: Enter
 /// on *Change…* asks the window for its dialog, and when the dialog answers
 /// the keyboard is still on *Change…* — which shows *Saving…* in its place

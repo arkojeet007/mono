@@ -39,6 +39,56 @@ pub mod usage;
 
 pub use home::default_home;
 
+/// Owner preference for account MCP calls in one placed Grok main chat.
+/// The Windows preview trusts the user's private Koru root. Keep the grant
+/// outside the guest workspace, agent homes, settings sync and model input.
+#[cfg(windows)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CloudChatPermission(PathBuf);
+
+#[cfg(windows)]
+impl CloudChatPermission {
+    pub fn new(root: &Path, owner: uuid::Uuid, bot: uuid::Uuid, main: uuid::Uuid) -> Option<Self> {
+        if !root.is_absolute() || owner.is_nil() || bot.is_nil() || main.is_nil() {
+            return None;
+        }
+        Some(Self(
+            root.join("agent")
+                .join("cloud-permissions")
+                .join(format!("grok-{owner}-{bot}-{main}.full")),
+        ))
+    }
+
+    /// A missing or malformed grant never authorizes a tool.
+    pub fn full(&self) -> io::Result<bool> {
+        match fs::symlink_metadata(&self.0) {
+            Ok(meta) if meta.is_file() && meta.len() == 0 => Ok(true),
+            Ok(_) => Err(io::ErrorKind::InvalidData.into()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn set_full(&self, full: bool) -> io::Result<()> {
+        if full {
+            fs::create_dir_all(self.0.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+            match fs::File::create_new(&self.0) {
+                Ok(file) => drop(file),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            }
+        } else if let Err(e) = fs::remove_file(&self.0)
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            return Err(e);
+        }
+        if self.full()? != full {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(())
+    }
+}
+
 /// The agents accounts are offered for (Agreed 2026-11-27: Claude and Codex
 /// first). Each is the managed provider kind and built-in profile key.
 pub const CLAUDE: &str = "claude";

@@ -5,14 +5,14 @@ use crate::{
     Database,
     configuration::Configuration,
     creation::{self, Command, Phase, Step},
-    messages::{Person, Publish, Resume},
+    messages::{Person, Publish, Resume, RunStats},
     person::Definition,
     routines::{Change, clock::Clock},
 };
 use koru_delegate_core::{BotAccess, CapturedBotPolicy, WorkspaceId};
 use std::{
     fs,
-    io::{self, BufRead, Write},
+    io::{self, BufRead, Read, Write},
     path::Path,
     sync::mpsc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -31,7 +31,14 @@ fn now() -> i64 {
 use crate::{Error, messages::Delivery, person};
 use std::process::{Command as Process, Stdio};
 
-fn seed(db: &mut Database, who: &Person, bot: Uuid, workspace: WorkspaceId, at: i64) {
+fn seed(
+    db: &mut Database,
+    who: &Person,
+    bot: Uuid,
+    workspace: WorkspaceId,
+    at: i64,
+    provider: &str,
+) {
     let folder = std::env::current_dir().unwrap();
     let name = String::from("Cloud Bot");
     let request = Uuid::new_v5(&bot, b"create");
@@ -63,7 +70,7 @@ fn seed(db: &mut Database, who: &Person, bot: Uuid, workspace: WorkspaceId, at: 
             knowledge: vec![],
             memory: None,
             configuration: Configuration {
-                provider: "grok".parse().unwrap(),
+                provider: provider.parse().unwrap(),
                 selection: Default::default(),
                 working_folder: None,
                 folder_since_ms: None,
@@ -98,7 +105,12 @@ fn seed(db: &mut Database, who: &Person, bot: Uuid, workspace: WorkspaceId, at: 
     assert_eq!(record.bot, bot);
 }
 
-fn execute(id: Uuid, objective: &str, at: i64) -> io::Result<String> {
+fn execute(id: Uuid, objective: &str, at: i64) -> io::Result<(String, RunStats)> {
+    use crate::cloud_result::{LIMIT, decode};
+    let request = serde_json::to_vec(&serde_json::json!({"work":id,"objective":objective}))?;
+    if request.len() > LIMIT {
+        return Err(io::Error::other("Routine request too large"));
+    }
     let dir = Path::new("Routines");
     fs::create_dir_all(dir)?;
     let name = format!("{at}-{id}.txt");
@@ -112,21 +124,30 @@ fn execute(id: Uuid, objective: &str, at: i64) -> io::Result<String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(objective.as_bytes())?;
-    let result = child.wait_with_output()?;
-    let text = String::from_utf8(result.stdout).map_err(io::Error::other)?;
-    if !result.status.success() || text.trim().is_empty() || text.len() > 16384 {
+    let mut bytes = Vec::new();
+    let read = child.stdin.take().unwrap().write_all(&request);
+    let read = read.and_then(|_| {
+        child
+            .stdout
+            .take()
+            .unwrap()
+            .take(LIMIT as u64 + 1)
+            .read_to_end(&mut bytes)
+    });
+    if read.is_err() || bytes.len() > LIMIT {
+        let _ = child.kill();
+    }
+    let status = child.wait()?;
+    read?;
+    if !status.success() {
         return Err(io::Error::other("no confirmed reply"));
     }
+    let (text, stats) = decode(id, &bytes)?;
     let mut file = fs::File::create_new(dir.join(&name))?;
     writeln!(file, "{}", text.trim())?;
     file.sync_all()?;
     fs::File::open(dir)?.sync_all()?;
-    Ok(format!("{}\n\nSaved in Routines/{name}", text.trim()))
+    Ok((format!("{text}\n\nSaved in Routines/{name}"), stats))
 }
 
 fn call(
@@ -188,12 +209,12 @@ fn call(
     Ok(answer)
 }
 
-fn next(db: &mut Database, who: &Person, bot: Uuid, at: i64) -> Option<Delivery> {
+fn next(db: &mut Database, who: &Person, bot: Uuid, at: i64, provider: &str) -> Option<Delivery> {
     let mut after = None;
     loop {
         let page = db.routines(who, bot, after, 16).ok()?;
         for row in page.items {
-            if let Ok(Some(job)) = db.claim_messages(
+            if let Ok(Some(job)) = db.claim_with_provenance(
                 bot,
                 row.thread,
                 Uuid::new_v4(),
@@ -201,6 +222,10 @@ fn next(db: &mut Database, who: &Person, bot: Uuid, at: i64) -> Option<Delivery>
                 Resume::Rebuilt,
                 65536,
                 at,
+                Some(&crate::carrier::LaunchProvenance {
+                    provider: provider.into(),
+                    account: crate::carrier::LaunchAccount::Unknown,
+                }),
             ) {
                 return Some(job);
             }
@@ -210,6 +235,8 @@ fn next(db: &mut Database, who: &Person, bot: Uuid, at: i64) -> Option<Delivery>
 }
 
 pub fn run() {
+    let provider = fs::read_to_string("/run/trial").unwrap();
+    assert!(matches!(provider.as_str(), "grok" | "codex" | "claude"));
     let identity = fs::read_to_string("/run/resident").unwrap();
     assert_eq!(identity.len(), 128);
     let id = |i: usize| Uuid::parse_str(&identity[i..i + 32]).unwrap();
@@ -235,7 +262,14 @@ pub fn run() {
     assert!(revision > 0);
     let mut db = Database::open(&root).unwrap();
     db.recover_interrupted_turns().unwrap();
-    seed(&mut db, &who, bot, WorkspaceId::from_uuid(id(64)), now());
+    seed(
+        &mut db,
+        &who,
+        bot,
+        WorkspaceId::from_uuid(id(64)),
+        now(),
+        &provider,
+    );
     assert_eq!(
         db.connection
             .execute(
@@ -247,23 +281,20 @@ pub fn run() {
     );
     let mut clock = Clock::new();
     let mut metrics = crate::worker::GuestMetrics::new();
-    let (done, completed) = mpsc::sync_channel::<(Delivery, Option<String>, u64)>(1);
+    let (done, completed) = mpsc::sync_channel::<(Delivery, Option<(String, RunStats)>)>(1);
     let mut running = false;
     let mut stopping = false;
     println!("ready");
     loop {
-        if let Ok((job, body, active_ms)) = completed.try_recv() {
-            if let Some(body) = body {
+        if let Ok((job, result)) = completed.try_recv() {
+            if let Some((body, stats)) = result {
                 db.publish_reply(
                     &Publish {
                         command: Uuid::new_v5(&job.work[0].id, b"clock answer"),
                         turn: job.turn,
                         body,
                         outputs: vec![],
-                        stats: Some(crate::messages::RunStats {
-                            active_ms,
-                            ..Default::default()
-                        }),
+                        stats: Some(stats),
                     },
                     now(),
                 )
@@ -284,7 +315,7 @@ pub fn run() {
         if !stopping
             && clock.poll(&mut db, at, Instant::now()).unwrap()
             && !running
-            && let Some(job) = next(&mut db, &who, bot, at)
+            && let Some(job) = next(&mut db, &who, bot, at, &provider)
         {
             db.delivery_accepted(job.turn, job.id).unwrap();
             running = true;
@@ -303,9 +334,10 @@ pub fn run() {
                 let result = answers
                     .into_iter()
                     .collect::<Option<Vec<_>>>()
-                    .map(|items| items.join("\n"))
-                    .filter(|body| body.len() <= 16384);
-                let _ = sender.send((job, result, started.elapsed().as_millis() as u64));
+                    .and_then(|items| {
+                        crate::cloud_result::combine(items, started.elapsed().as_millis() as u64)
+                    });
+                let _ = sender.send((job, result));
             });
         }
         match rx.recv_timeout(Duration::from_millis(200)) {

@@ -608,17 +608,19 @@ fn one_cloud_check_per_window_with_an_in_app_result() {
 #[cfg(all(windows, feature = "cloud-bot-preview"))]
 #[test]
 fn only_the_connected_bot_offers_move_local_until_confirmed_shutdown() {
-    use crate::mainview::cloud_setup::{Check, Stage};
+    use crate::mainview::cloud_setup::{Check, Progress, Stage};
     let (mut v, _) = on_bots();
     let bot = BotId::mint().as_uuid();
     assert!(v.chat_move_enabled(bot, MenuAction::RouteGrokChat));
     let (send, receiver) = std::sync::mpsc::channel();
     v.cloud_check = Some(Check::Startup {
         receiver,
+        signin: None,
+        resume: None,
         bot: Some(bot),
     });
     assert!(!v.chat_move_enabled(bot, MenuAction::RouteGrokChat));
-    send.send(Stage::ChatReady).unwrap();
+    send.send(Progress::Stage(Stage::ChatReady)).unwrap();
     assert!(v.maintain_cloud_check());
     assert!(v.chat_move_enabled(bot, MenuAction::MoveLocal));
     assert!(!v.chat_move_enabled(bot, MenuAction::RouteGrokChat));
@@ -634,9 +636,11 @@ fn only_the_connected_bot_offers_move_local_until_confirmed_shutdown() {
     let (send, receiver) = std::sync::mpsc::channel();
     v.cloud_check = Some(Check::Startup {
         receiver,
+        signin: None,
+        resume: None,
         bot: None,
     });
-    send.send(Stage::ChatStopped).unwrap();
+    send.send(Progress::Stage(Stage::ChatStopped)).unwrap();
     assert!(v.maintain_cloud_check());
     assert!(v.chat_move_enabled(bot, MenuAction::RouteGrokChat));
 }

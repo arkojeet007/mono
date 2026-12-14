@@ -1185,6 +1185,13 @@ impl MainView {
                     if let Some(settings) = &agent_settings {
                         moved |= view.set_agent_settings(settings);
                     }
+                    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+                    {
+                        let placed = view
+                            .bot()
+                            .is_some_and(|id| self.cloud_bot == Some(id.as_uuid()));
+                        moved |= view.set_cloud_placed(placed);
+                    }
                     // A conversation's work moved (started, stopped, asked):
                     // the roster's activity is read again (S10).
                     work_moved |= view.take_status_moved();

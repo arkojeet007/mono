@@ -75,6 +75,18 @@ fn fixture() -> (Bot, Uuid, thread::Snapshot) {
 }
 
 #[test]
+fn move_binds_the_main_chats_actual_provider() {
+    let (mut bot, profile, mut snapshot) = fixture();
+    for provider in ["agent-claude", "agent-codex", "agent-grok"] {
+        bot.config.model.provider = AiProviderId::parse(provider).unwrap();
+        assert!(selector(&bot, profile, &snapshot, 0).is_err());
+        snapshot.conversation.chat.current_model.provider = bot.config.model.provider.clone();
+        let request = route_request(&bot, &selector(&bot, profile, &snapshot, 0).unwrap()).unwrap();
+        assert_eq!(request.split('.').nth(3), provider.strip_prefix("agent-"));
+    }
+}
+
+#[test]
 fn prepare_uses_the_effective_main_model_and_sends_no_free_text() {
     let (bot, profile, mut s) = fixture();
     let before = selector(&bot, profile, &s, 0).unwrap();

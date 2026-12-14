@@ -1,6 +1,47 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
 
+#[test]
+fn cloud_correction_keeps_original_as_history_and_fences_late_reply() {
+    let (mut f, first) = running();
+    let envelope = f.envelope("use Treg");
+    let sent = f.db.accept_message(&f.person, &envelope, 3).unwrap();
+    f.db.interrupt_cloud_chat(&f.person, &envelope, &sent.answer, 3)
+        .unwrap();
+    assert_eq!(
+        f.db.publish_reply(&reply(&first), 4).err(),
+        Some(Error::StaleTurn)
+    );
+    let next = f.claim(Resume::Rebuilt);
+    assert_eq!(next.work.len(), 1);
+    assert_eq!(next.work[0].content.body, "use Treg");
+    assert_eq!(next.context[0].content.body, "first");
+    assert_eq!(
+        next.context.last().unwrap().content.references[0]["turn"],
+        first.turn.id.to_string()
+    );
+    assert!(
+        f.db.accept_message(&f.person, &envelope, 4)
+            .unwrap()
+            .replayed
+    );
+    f.db.interrupt_cloud_chat(&f.person, &envelope, &sent.answer, 5)
+        .unwrap();
+    f.db.delivery_accepted(next.turn, next.id).unwrap();
+}
+
+#[test]
+fn failed_start_keeps_the_follow_up_queued() {
+    let (mut f, first) = running();
+    f.db.connection.execute(r#"UPDATE turns SET state='needs_you',details=CAST('{"setup_failure":"provider"}' AS BLOB) WHERE id=?1"#, [first.turn.id.to_string()]).unwrap();
+    let envelope = f.envelope("keep this");
+    let sent = f.db.accept_message(&f.person, &envelope, 3).unwrap();
+    f.db.interrupt_cloud_chat(&f.person, &envelope, &sent.answer, 3)
+        .unwrap();
+    assert_eq!(f.state(sent.answer.message), "owed");
+    assert_eq!(f.count("inbox"), 2);
+}
+
 fn running() -> (Fixture, Delivery) {
     let mut f = Fixture::new();
     f.send("first");

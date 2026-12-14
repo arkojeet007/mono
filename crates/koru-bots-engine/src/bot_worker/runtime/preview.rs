@@ -30,6 +30,7 @@ mod tests;
 pub(crate) mod peers;
 
 struct Router {
+    root: Option<std::path::PathBuf>,
     local: Arc<dyn ManagedProviderFactory>,
     bot: Uuid,
     thread: Uuid,
@@ -44,22 +45,30 @@ pub(crate) struct Placement {
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Ticket {
+    #[serde(default = "legacy_provider")]
+    provider: String,
     pub(crate) bot: Uuid,
-    thread: Uuid,
+    pub(crate) thread: Uuid,
     pub(crate) owner: Uuid,
     model: String,
     port: u16,
     key: String,
 }
 
+fn legacy_provider() -> String {
+    "grok".into()
+}
+
 pub(super) fn wrap(
     local: Arc<dyn ManagedProviderFactory>,
+    root: Option<std::path::PathBuf>,
     bot: Uuid,
     thread: Uuid,
     placement: Result<Placement, ()>,
     call: Option<peers::Call>,
 ) -> Arc<dyn ManagedProviderFactory> {
     Arc::new(Router {
+        root,
         local,
         bot,
         thread,
@@ -117,7 +126,8 @@ impl ManagedProviderFactory for Router {
             .and_then(|s| s.model.as_ref())
             .map_or("default", |m| m.as_str());
         if ticket.bot != self.bot
-            || request.provider.as_str() != "grok"
+            || !matches!(ticket.provider.as_str(), "grok" | "claude" | "codex")
+            || request.provider.as_str() != ticket.provider
             // Side threads seed their own defaults. They use the pinned guest
             // session model and must pass the peer-only projection below.
             || (ticket.thread == self.thread && ticket.model != model)
@@ -132,8 +142,21 @@ impl ManagedProviderFactory for Router {
             return Err(failure());
         }
         // Never forward the launch request, account environment or delegation.
+        let permission = self.root.as_deref().and_then(|root| {
+            koru_agent_accounts::CloudChatPermission::new(
+                root,
+                ticket.owner,
+                ticket.bot,
+                ticket.thread,
+            )
+        });
         Ok(ManagedProvider {
             control: Box::new(Guest {
+                full_access: Box::new(move || {
+                    permission
+                        .as_ref()
+                        .is_some_and(|p| p.full().unwrap_or(false))
+                }),
                 socket: None,
                 ticket: ticket.clone(),
                 call: self.call.clone(),
@@ -147,6 +170,8 @@ impl ManagedProviderFactory for Router {
                 deadline: Instant::now(),
                 partial: Vec::new(),
                 reply: String::new(),
+                approval: None,
+                resolution: None,
                 done: false,
             }),
             wake: Arc::new(Wake),
@@ -193,6 +218,7 @@ pub(crate) fn authenticate(ticket: &Ticket, purpose: &[u8]) -> std::io::Result<T
 }
 
 struct Guest {
+    full_access: Box<dyn Fn() -> bool + Send + Sync>,
     socket: Option<TcpStream>,
     ticket: Ticket,
     call: Option<peers::Call>,
@@ -206,7 +232,84 @@ struct Guest {
     deadline: Instant,
     partial: Vec<u8>,
     reply: String,
+    approval: Option<PendingApproval>,
+    resolution: Option<AgentEvent>,
     done: bool,
+}
+
+struct PendingApproval {
+    id: ApprovalId,
+    nonce: Uuid,
+    choices: Vec<koru_session_protocol::ApprovalChoice>,
+    expires: Instant,
+}
+
+impl PendingApproval {
+    fn begin(
+        turn_id: AgentTurnId,
+        nonce: Uuid,
+        tool: String,
+    ) -> Result<(Self, AgentEvent), ProviderFailure> {
+        if nonce.is_nil()
+            || tool.is_empty()
+            || tool.len() > 160
+            || !tool
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"_-. :".contains(&c))
+        {
+            return Err(failure());
+        }
+        let id = ApprovalId::mint();
+        let choices = koru_session_protocol::one_time_approval_choices();
+        let event = AgentEvent::ApprovalRequired {
+            turn_id, approval_id: id, summary: format!("Grok · {tool}"),
+            choices: choices.clone(),
+            detail: Some("Allow one call from this Bot’s VM? This may use your connected account or credits.".into()),
+        };
+        Ok((
+            Self {
+                id,
+                nonce,
+                choices,
+                expires: Instant::now() + Duration::from_secs(60),
+            },
+            event,
+        ))
+    }
+
+    fn resolve(
+        &self,
+        id: ApprovalId,
+        decision: ApprovalDecision,
+        choice: Option<ApprovalChoiceId>,
+    ) -> Result<bool, ProviderFailure> {
+        if self.id != id || Instant::now() >= self.expires {
+            return Err(failure());
+        }
+        let option =
+            koru_session_protocol::resolve_approval_choice(&self.choices, decision, choice)
+                .map_err(|_| failure())?;
+        if option.intent.decision() != decision {
+            return Err(failure());
+        }
+        Ok(option.intent.grants())
+    }
+}
+
+impl Guest {
+    fn send_decision(&mut self, allow: bool) -> Result<(), ProviderFailure> {
+        let nonce = self.approval.as_ref().ok_or_else(failure)?.nonce;
+        let turn = self.turn.ok_or_else(failure)?;
+        let socket = self.socket.as_mut().ok_or_else(failure)?;
+        writeln!(
+            socket,
+            "{}",
+            json!({"turn":turn,"nonce":nonce,"allow":allow})
+        )
+        .map_err(|_| failure())?;
+        self.approval = None;
+        Ok(())
+    }
 }
 
 // Use only the two participants' plain text. The outer session input also
@@ -228,31 +331,61 @@ pub(crate) fn project(
     }
     let mut history = Vec::new();
     let assistant = bot.to_string();
+    let mut cards = std::collections::HashSet::new();
     let mut retryable = false;
+    let mut supersedes = None;
     let mut pending = Vec::new();
     for (index, message) in delivery.context.iter().chain(&delivery.work).enumerate() {
         let context = index < delivery.context.len();
         if context && peers::skip_context(message, bot, thread) {
             continue;
         }
-        // The engine interleaves tool receipts and setup failures with
-        // ordinary history. These empty Bot notices have no text to send.
+        // Permission cards remain in the Windows ledger after the turn ends.
+        // An old question is neither user input nor consent for a later call.
+        // Like tool receipts and setup failures it has no text to send.
         // Never drop a work item or serialize a notice or page reference.
         if context
-            && message.sender == assistant
             && message.content.body.is_empty()
             && message.content.attachments.is_empty()
             && message.routine_context.is_none()
             && !message.truncated
             && let [reference] = message.content.references.as_slice()
-            && matches!(
-                reference.get("notice").and_then(|v| v.as_str()),
-                Some("session_setup_failed" | "operation_applied" | "turn_stopped")
-            )
         {
-            retryable |=
-                message.sequence > first.sequence && reference["notice"] == "session_setup_failed";
-            continue;
+            if message.sender == assistant
+                && matches!(
+                    reference.get("notice").and_then(|v| v.as_str()),
+                    Some("session_setup_failed" | "operation_applied" | "turn_stopped")
+                )
+            {
+                retryable |= message.sequence > first.sequence
+                    && reference["notice"] == "session_setup_failed";
+                // Automatic Stop is recorded after the correction commits.
+                // Ordinary history (including a manual Stop) has no authority
+                // to interrupt a later session.
+                if message.sequence > first.sequence && reference["notice"] == "turn_stopped" {
+                    supersedes = Some(Uuid::parse_str(reference["turn"].as_str()?).ok()?);
+                }
+                continue;
+            }
+            if let Some(id) = reference
+                .get("question")
+                .and_then(|v| v.as_str())
+                .and_then(|s| Uuid::parse_str(s).ok())
+            {
+                if message.sender == assistant
+                    && reference["notice"] == "question"
+                    && reference["prompt"]["kind"] == "approval"
+                {
+                    cards.insert(id);
+                    continue;
+                }
+                if message.sender == sender
+                    && reference["answer"]["kind"] == "approval"
+                    && cards.remove(&id)
+                {
+                    continue;
+                }
+            }
         }
         if !message.content.attachments.is_empty()
             || !(message.content.references.is_empty()
@@ -287,7 +420,10 @@ pub(crate) fn project(
     if text.chars().count() > 16000 || history.len() > 200 {
         return None;
     }
-    let payload = json!({"turn":delivery.turn.id,"history":history,"text":text});
+    let mut payload = json!({"turn":delivery.turn.id,"history":history,"text":text});
+    if let Some(previous) = supersedes {
+        payload["supersedes"] = json!(previous);
+    }
     (payload.to_string().len() <= 65536).then_some(payload)
 }
 
@@ -296,13 +432,26 @@ pub(crate) fn project(
 enum Frame {
     Delta(String),
     Complete(String),
+    Approval { nonce: Uuid, tool: String },
 }
+#[cfg(test)]
 fn decode(
     reply: &mut String,
     line: &[u8],
     turn_id: AgentTurnId,
 ) -> Result<AgentEvent, ProviderFailure> {
-    match serde_json::from_slice(line).map_err(|_| failure())? {
+    decode_text(
+        reply,
+        serde_json::from_slice(line).map_err(|_| failure())?,
+        turn_id,
+    )
+}
+fn decode_text(
+    reply: &mut String,
+    frame: Frame,
+    turn_id: AgentTurnId,
+) -> Result<AgentEvent, ProviderFailure> {
+    match frame {
         Frame::Delta(text) if !text.is_empty() && reply.len() + text.len() <= 65536 => {
             reply.push_str(&text);
             Ok(AgentEvent::MessageDelta { turn_id, text })
@@ -319,7 +468,7 @@ impl AgentControl for Guest {
             return Err(failure());
         }
         let caps = AgentCapabilities {
-            provider: "grok".parse().map_err(|_| failure())?,
+            provider: self.ticket.provider.parse().map_err(|_| failure())?,
             executable_version: "vm-preview".parse().map_err(|_| failure())?,
             protocol_version: "1".parse().map_err(|_| failure())?,
             capabilities: CapabilitySet::new(vec![]),
@@ -349,7 +498,7 @@ impl AgentControl for Guest {
         }
         let d = &data.delivery;
         self.turn = Some(input.turn_id);
-        self.deadline = Instant::now() + Duration::from_secs(195);
+        self.deadline = Instant::now() + Duration::from_secs(320);
         let value = if let Some(packet) = peers::packet(d, self.bot, self.thread) {
             packet
         } else {
@@ -362,7 +511,18 @@ impl AgentControl for Guest {
             {
                 // A stale ticket cannot authorize a send. Release the probe
                 // before the local Door can wake another Bot.
-                drop(authenticate(&self.ticket, b"worker").map_err(|_| failure())?);
+                let mut probe = authenticate(&self.ticket, b"worker").map_err(|_| failure())?;
+                if let Some(old) = value.get("supersedes") {
+                    // Local Door handles this command. Forward only the Stop
+                    // and wait for the operator to register it.
+                    writeln!(probe, "{}", json!({"interrupt":old})).map_err(|_| failure())?;
+                    let mut ack = [0];
+                    probe.read_exact(&mut ack).map_err(|_| failure())?;
+                    if ack != [1] {
+                        return Err(failure());
+                    }
+                }
+                drop(probe);
                 self.outbound = Some(request);
                 return Ok(());
             }
@@ -412,6 +572,22 @@ impl AgentControl for Guest {
                 output: None,
             }));
         }
+        if let Some(event) = self.resolution.take() {
+            return Ok(Some(event));
+        }
+        if let Some(pending) = &self.approval {
+            let left = pending.expires.saturating_duration_since(Instant::now());
+            if !left.is_zero() {
+                std::thread::sleep(timeout.min(left).min(Duration::from_millis(100)));
+                return Ok(None);
+            }
+            let approval_id = pending.id;
+            self.send_decision(false)?;
+            return Ok(Some(AgentEvent::ApprovalExpired {
+                turn_id: turn,
+                approval_id,
+            }));
+        }
         if !self.partial.contains(&b'\n') {
             let socket = self.socket.as_mut().ok_or_else(failure)?;
             socket
@@ -433,7 +609,26 @@ impl AgentControl for Guest {
         let Some(end) = self.partial.iter().position(|b| *b == b'\n') else {
             return Ok(None);
         };
-        let event = decode(&mut self.reply, &self.partial[..end], turn)?;
+        let frame = serde_json::from_slice(&self.partial[..end]).map_err(|_| failure())?;
+        let event = match frame {
+            Frame::Approval { nonce, tool } => {
+                if self.thread != self.ticket.thread || self.partial.len() != end + 1 {
+                    return Err(failure());
+                }
+                let (pending, event) = PendingApproval::begin(turn, nonce, tool)?;
+                self.approval = Some(pending);
+                // Only the authenticated guest's direct-chat account-tool
+                // request reaches this branch. Re-read on each call so Ask
+                // first takes effect even during a long-running turn.
+                if (self.full_access)() {
+                    self.send_decision(true)?;
+                    self.partial.drain(..=end);
+                    return Ok(None);
+                }
+                event
+            }
+            text => decode_text(&mut self.reply, text, turn)?,
+        };
         self.partial.drain(..=end);
         self.done = matches!(event, AgentEvent::TurnCompleted { .. });
         Ok(Some(event))
@@ -443,11 +638,24 @@ impl AgentControl for Guest {
     }
     fn answer_approval(
         &mut self,
-        _: ApprovalId,
-        _: ApprovalDecision,
-        _: Option<ApprovalChoiceId>,
+        approval_id: ApprovalId,
+        decision: ApprovalDecision,
+        choice: Option<ApprovalChoiceId>,
     ) -> Result<(), ProviderFailure> {
-        Err(failure())
+        let turn_id = self.turn.ok_or_else(failure)?;
+        let allow =
+            self.approval
+                .as_ref()
+                .ok_or_else(failure)?
+                .resolve(approval_id, decision, choice)?;
+        self.send_decision(allow)?;
+        self.resolution = Some(AgentEvent::ApprovalResolved {
+            turn_id,
+            approval_id,
+            decision,
+            choice,
+        });
+        Ok(())
     }
     fn diagnostics(&self) -> ProviderDiagnostics {
         Default::default()

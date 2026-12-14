@@ -183,7 +183,14 @@ fn main() {
                 questions: false,
                 account: None,
             },
-            factory: preview::wrap(Arc::new(Deny), bot, thread, preview::placement(bot), None),
+            factory: preview::wrap(
+                Arc::new(Deny),
+                None,
+                bot,
+                thread,
+                preview::placement(bot),
+                None,
+            ),
             port: port.clone(),
         })
         .unwrap();

@@ -77,7 +77,7 @@ impl MainView {
 
     pub(super) fn maintain_bot_roster_actions(&mut self) -> bool {
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
-        let mut changed = self.maintain_cloud_check();
+        let mut changed = self.maintain_cloud_placement() | self.maintain_cloud_check();
         #[cfg(not(all(windows, feature = "cloud-bot-preview")))]
         let mut changed = false;
         if let Some((bot, tab, action)) = self.bot_roster_action {
@@ -111,7 +111,9 @@ impl MainView {
                     let selected = saved.cloned().and_then(|saved| {
                         let (profile, workspace) =
                             context.ok_or("Open the Bot’s workspace first.")?;
-                        if saved.id != bot || saved.config.model.provider.as_str() != "agent-grok" {
+                        if saved.id != bot
+                            || !super::cloud_setup::can_move(saved.config.model.provider.as_str())
+                        {
                             return Err("The selected Bot changed. Try again.");
                         }
                         cloud_setup::check_request(&saved, profile.as_uuid(), workspace.as_uuid())?;
@@ -178,9 +180,9 @@ impl MainView {
                         .unwrap_or(items.len());
                     if self.chat_connected(bot.as_uuid()) {
                         items.splice(at..at, [MenuAction::ControlCloud, MenuAction::MoveLocal]);
-                    } else if !archived
-                        && row.is_some_and(|row| row.provider.as_str() == "agent-grok")
-                    {
+                    } else if !archived && row.is_some() {
+                        // Keep the action discoverable. Enablement checks both the
+                        // effective provider and the shared VM slot at click time.
                         items.insert(at, self.chat_move_action(bot.as_uuid()));
                     }
                     items

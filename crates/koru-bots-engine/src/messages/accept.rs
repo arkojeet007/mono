@@ -2,6 +2,69 @@
 use super::*;
 
 impl Database {
+    #[cfg(any(test, all(windows, feature = "cloud-bot-preview")))]
+    pub(crate) fn interrupt_cloud_chat(
+        &mut self,
+        person: &Person,
+        envelope: &Envelope,
+        accepted: &Accepted,
+        now: i64,
+    ) -> Result<(), Error> {
+        use rusqlite::OptionalExtension;
+        if envelope.thread != Some(accepted.thread)
+            || !envelope.mentions.is_empty()
+            || !envelope.attachments.is_empty()
+            || !envelope.references.is_empty()
+            || envelope.deadline_ms.is_some()
+            || envelope.body.trim().is_empty()
+            || envelope.body.chars().count() > 16000
+        {
+            return Ok(());
+        }
+        // Only supersede an earlier owner delivery. Stop on a setup failure
+        // would also cancel pending obligations, including this correction.
+        let active = self
+            .connection
+            .query_row(
+                "SELECT t.id,t.generation,t.worker_incarnation,t.session
+             FROM turns t JOIN threads h ON h.id=t.thread
+             WHERE t.thread=?1 AND t.bot=?2 AND h.kind='main'
+               AND t.state IN ('running','needs_you') AND t.stopped=0
+               AND json_extract(CAST(t.details AS TEXT),'$.setup_failure') IS NULL
+               AND EXISTS (SELECT 1 FROM deliveries d
+                 JOIN delivery_obligations x ON x.delivery=d.id
+                 JOIN obligations o ON o.id=x.obligation JOIN messages m ON m.id=o.message
+                 WHERE d.turn=t.id AND d.state IN ('accepted','offered')
+                   AND m.sender=?3 AND m.sequence<?4 AND o.state IN ('owed','delivered'))
+             ORDER BY t.generation DESC LIMIT 1",
+                rusqlite::params![
+                    accepted.thread.to_string(),
+                    envelope.to.to_string(),
+                    person.sender,
+                    accepted.sequence
+                ],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                    ))
+                },
+            )
+            .optional()?;
+        if let Some((key, generation, worker, session)) = active {
+            let turn = Turn {
+                id: id(key)?,
+                generation,
+                worker: id(worker)?,
+                session: id(session)?,
+            };
+            self.stop_turn(person, Uuid::new_v4(), turn, now)?;
+        }
+        Ok(())
+    }
+
     /// Read the exact receipt before gateway revalidation of new-send effects.
     /// Current message authority still applies; changed/expired ids refuse.
     pub fn message_receipt(

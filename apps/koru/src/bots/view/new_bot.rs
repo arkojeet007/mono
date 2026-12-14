@@ -842,7 +842,7 @@ impl NewBotDialog {
     /// built. It wears the struck cloud and the hint ink, and the sentence
     /// under the track says so in words.
     fn runs(&self) -> El {
-        device_track(self.lang, true)
+        device_track(self.lang, true, false)
             .child(Self::sentence(
                 "New bot local note",
                 LOCAL_NOTE,
@@ -1724,7 +1724,7 @@ impl NewBotDialog {
 #[cfg(test)]
 mod tests;
 
-pub(super) fn device_track(lang: Lang, interactive: bool) -> El {
+pub(super) fn device_track(lang: Lang, interactive: bool, cloud: bool) -> El {
     let segment = |name: &'static str, key: Key, glyph: char, words: Words, ink: Ink| {
         row(name)
             .id(key)
@@ -1748,9 +1748,9 @@ pub(super) fn device_track(lang: Lang, interactive: bool) -> El {
         THIS_DEVICE,
         icons::DESKTOP,
         Words::BotsNewBotThisDevice,
-        Ink::Primary,
+        if cloud { Ink::Secondary } else { Ink::Primary },
     )
-    .selected(true)
+    .selected(!cloud)
     .semantics(Role::Button)
     .name(Words::BotsNewBotThisDevice);
     let device = if interactive {
@@ -1776,16 +1776,24 @@ pub(super) fn device_track(lang: Lang, interactive: bool) -> El {
                 segment(
                     "New bot cloud",
                     CLOUD,
-                    icons::CLOUD_SLASH,
+                    if cloud {
+                        icons::CLOUD
+                    } else {
+                        icons::CLOUD_SLASH
+                    },
                     Words::BotsNewBotCloud,
                     // Readable though not offered (Steven,
                     // 2026-12-03: "increase the contrast").
-                    Ink::Secondary,
+                    if cloud { Ink::Primary } else { Ink::Secondary },
                 )
-                .disabled(true)
-                .selected(false)
-                .semantics(Role::Button)
-                .name(Words::BotsNewBotCloudUnavailable),
+                .disabled(!cloud)
+                .selected(cloud)
+                .semantics(if cloud { Role::Group } else { Role::Button })
+                .name(if cloud {
+                    Words::BotsNewBotCloud
+                } else {
+                    Words::BotsNewBotCloudUnavailable
+                }),
             ),
     )
 }

@@ -849,6 +849,8 @@ pub struct MainView {
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
     cloud_check: Option<cloud_setup::Check>,
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    cloud_watch: cloud_setup::Watch,
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
     cloud_bot: Option<uuid::Uuid>,
     /// **The trashed Bots and Bot conversations, for the Trash tab** (S14):
     /// read only while a Trash tab is in front, off the window thread.
@@ -2106,6 +2108,8 @@ impl MainView {
         workspace_links: koru_workspaces_ui::WorkspaceLinks,
         content_services: bool,
     ) -> Self {
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        let (cloud_watch, cloud_bot) = cloud_setup::Watch::start(content_services.then_some(&agent));
         Self {
             panes: panes::PaneTree::new(Tab::welcome()),
             viewport: (900.0, 560.0),
@@ -2146,7 +2150,9 @@ impl MainView {
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             cloud_check: None,
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
-            cloud_bot: cloud_setup::resume(),
+            cloud_bot,
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            cloud_watch,
             bot_trash: crate::bots::trash::BotTrash::default(),
             held_chat_opens: Vec::new(),
             ai_computer_ask: None,
@@ -5362,7 +5368,7 @@ impl MainView {
                 ) => {
                     (self.chat_connected(bot.as_uuid())
                         || self.explore.bots().row(*bot).is_some_and(|row| {
-                            !row.archived && row.provider.as_str() == "agent-grok"
+                            !row.archived && cloud_setup::can_move(row.provider.as_str())
                         }))
                         && self.chat_move_enabled(bot.as_uuid(), action)
                 }

@@ -197,6 +197,18 @@ impl MetricsView {
         self.hot = None;
         self.focus = None;
     }
+    #[cfg(any(test, all(windows, feature = "cloud-bot-preview")))]
+    pub(crate) fn set_cloud_bot(&mut self, bot: Option<BotId>) -> bool {
+        if self.state.cloud_bot == bot {
+            return false;
+        }
+        // Placement changes independently of the usage snapshot. Keep range,
+        // sort and scroll, but rebuild the row and its accessible name.
+        self.state.cloud_bot = bot;
+        self.layouts = Default::default();
+        self.frame = None;
+        true
+    }
     pub fn open(&mut self, ws: WorkspaceId, scope: MetricsScope) {
         if self.state.workspace == ws && self.state.scope == scope && self.state.notice.is_none() {
             return;

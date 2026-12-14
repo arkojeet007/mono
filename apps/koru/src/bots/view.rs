@@ -334,6 +334,9 @@ pub(crate) struct BotView {
     header_bottom: Cell<f32>,
     // -------------------------------------------- the settings (S5)
     settings: Box<Settings>,
+    /// The window owns placement. Never infer it from a provider or folder.
+    cloud_placed: bool,
+    cloud_permission: agent::CloudPermission,
     library: Box<super::library::Library>,
     pub(crate) routines: Box<super::routines::Routines>,
     /// The Routine whose timing dialog was asked for: the window opens it.
@@ -565,6 +568,8 @@ impl BotView {
             header_bottom: Cell::new(f32::INFINITY),
             assignment: None,
             settings: Box::default(),
+            cloud_placed: false,
+            cloud_permission: Default::default(),
             library: Box::default(),
             routines: Box::default(),
             routine_timing_request: None,
@@ -1271,6 +1276,7 @@ impl BotView {
         // A trashed Bot lists nothing: its list would be refused.
         let listed = !self.facts.as_ref().is_some_and(|facts| facts.trashed) && self.list_pass();
         // The catalog only while the settings are shown (S6).
+        let permission = self.cloud_permission_pass();
         let catalog = self.settings_open && self.catalog.pass(root);
         self.settle_agent_refreshes();
         let library = self.library_pass();
@@ -1303,6 +1309,7 @@ impl BotView {
             || polled
             || listed
             || lifecycle
+            || permission
             || catalog
             || library
             || routines
@@ -2359,6 +2366,23 @@ impl BotView {
         self.settings.bot().is_some()
     }
 
+    #[cfg(any(test, all(windows, feature = "cloud-bot-preview")))]
+    pub(crate) fn set_cloud_placed(&mut self, placed: bool) -> bool {
+        if self.cloud_placed == placed {
+            return false;
+        }
+        self.cloud_placed = placed;
+        self.cloud_permission = Default::default();
+        if placed {
+            self.folder_request = None;
+            self.agent = None;
+            if self.focus == Some(region::CHANGE_FOLDER) || self.focus == Some(region::MODE_CHIP) {
+                self.focus = None;
+            }
+        }
+        true
+    }
+
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
     pub(crate) fn refresh_for_cloud_setup(&mut self) {
         // Let an outstanding read settle first. The next visible pass queues
@@ -2912,7 +2936,7 @@ impl View for BotView {
 
     fn maintenance_clock(&self) -> Option<(std::time::Instant, &'static str)> {
         let now = std::time::Instant::now();
-        let in_flight = self.in_flight.then(|| {
+        let in_flight = (self.in_flight || self.cloud_permission.pending()).then(|| {
             (
                 now.checked_add(std::time::Duration::from_millis(50))
                     .unwrap_or(now),

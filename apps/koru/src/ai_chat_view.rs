@@ -813,6 +813,11 @@ impl AiChatView {
         self.surface.take_open_bot_conversation()
     }
 
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    pub(crate) fn bot_connection_changed(&mut self, bot: koru_ai_core::bots::BotId) {
+        self.surface.bot_connection_changed(bot);
+    }
+
     pub(crate) fn managed_tab_title(&self) -> Option<koru_ai_ui::ManagedTabTitle> {
         self.surface.managed_tab_title()
     }

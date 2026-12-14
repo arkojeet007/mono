@@ -63,6 +63,7 @@ fn cloud_actions_align_with_the_other_bot_rows() {
     use MenuAction::*;
     use koru_draw::icons;
     use koru_ui::MenuItem as _;
+    assert!(RouteGrokChat.disabled_reason().unwrap().contains("Grok"));
 
     for (action, icon) in [
         (ControlCloud, icons::CURSOR),

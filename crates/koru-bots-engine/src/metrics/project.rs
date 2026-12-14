@@ -54,7 +54,7 @@ fn outcome(state: &str, failed: bool) -> Option<&'static str> {
 // ACP can report an MCP call as Other. Keep its original category but
 // recognize structured tool identifiers. Never forward a path, command,
 // argument list or arbitrary human-readable label.
-fn operation(label: &str) -> Option<String> {
+pub(crate) fn operation(label: &str) -> Option<String> {
     if let Some(rest) = label.strip_prefix("mcp__") {
         let (server, method) = rest.split_once("__")?;
         let identifier = |s: &str| {

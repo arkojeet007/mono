@@ -853,7 +853,29 @@ pub fn handle(
         }
         Command::Read { query } => read::query(db, &who, query),
         Command::Change { id, action } => value(change::apply(db, &who, id, &action, now)?),
-        Command::Send { envelope } => value(db.accept_message(&who, &envelope, now)?),
+        Command::Send { envelope } => {
+            let receipt = db.accept_message(&who, &envelope, now)?;
+            #[cfg(all(windows, feature = "cloud-bot-preview", not(test)))]
+            if !receipt.replayed
+                && envelope.thread.is_some()
+                && let Ok(guard) = crate::bot_worker::runtime::preview::placement(envelope.to)
+                && let Some(ticket) = &guard.ticket
+                && ticket.bot == envelope.to
+                && ticket.owner.to_string() == who.owner
+                && who.sender == format!("person:{}", ticket.owner)
+                && ticket.thread == receipt.answer.thread
+            {
+                // The Send is already durable. If interruption loses a race,
+                // leave the follow-up queued and return its original receipt.
+                if db
+                    .interrupt_cloud_chat(&who, &envelope, &receipt.answer, now)
+                    .is_err()
+                {
+                    tracing::warn!("Cloud chat correction queued after interruption failed");
+                }
+            }
+            value(receipt)
+        }
         Command::Answer {
             id,
             question,

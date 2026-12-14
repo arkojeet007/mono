@@ -45,6 +45,94 @@ use super::region::{AGENT_CARD, MODE_CHIP, MODEL_CHIP};
 use crate::bots::catalog::{AgentSettings, Catalog};
 use crate::bots::settings::ModelDraft;
 
+#[derive(Default)]
+pub(super) struct CloudPermission {
+    pub(super) full: Option<bool>,
+    pub(super) failed: bool,
+    reply: Option<std::sync::mpsc::Receiver<Option<bool>>>,
+}
+
+impl CloudPermission {
+    pub(super) fn pending(&self) -> bool {
+        self.reply.is_some()
+    }
+}
+
+impl BotView {
+    // Reading the policy and changing it both happen off the window thread.
+    // The selected mode changes only once the preference has been verified.
+    fn request_cloud_permission(&mut self, change: Option<bool>) -> bool {
+        if !self.cloud_placed || self.cloud_permission.pending() || !self.settings_open {
+            return false;
+        }
+        let Some(bot) = self.settings.bot() else {
+            return false;
+        };
+        if Some(bot.id) != self.bot() || bot.config.model.provider.as_str() != "agent-grok" {
+            return false;
+        }
+        let (send, reply) = std::sync::mpsc::channel();
+        self.cloud_permission.reply = Some(reply);
+        self.cloud_permission.failed = false;
+        #[cfg(all(windows, feature = "cloud-bot-preview", not(test)))]
+        {
+            let owner = bot.user_scope.as_uuid();
+            let id = bot.id.as_uuid();
+            let thread = bot.main_chat.as_uuid();
+            let _ = std::thread::Builder::new()
+                .name("cloud-permission".into())
+                .spawn(move || {
+                    let result = (|| {
+                        let root = crate::search::gateway_root()?;
+                        let grant = koru_agent_accounts::CloudChatPermission::new(
+                            &root, owner, id, thread,
+                        )?;
+                        if let Some(full) = change {
+                            grant.set_full(full).ok()?;
+                        }
+                        grant.full().ok()
+                    })();
+                    let _ = send.send(result);
+                });
+        }
+        #[cfg(not(all(windows, feature = "cloud-bot-preview", not(test))))]
+        let _ = send.send(Some(change.unwrap_or(false)));
+        true
+    }
+
+    pub(super) fn cloud_permission_pass(&mut self) -> bool {
+        if !self.cloud_placed {
+            return false;
+        }
+        if let Some(reply) = &self.cloud_permission.reply {
+            use std::sync::mpsc::TryRecvError;
+            let result = match reply.try_recv() {
+                Err(TryRecvError::Empty) => return false,
+                Err(TryRecvError::Disconnected) => None,
+                Ok(result) => result,
+            };
+            self.cloud_permission.reply = None;
+            self.cloud_permission.failed = result.is_none();
+            self.cloud_permission.full = result;
+            return true;
+        }
+        self.cloud_permission.full.is_none()
+            && !self.cloud_permission.failed
+            && self.request_cloud_permission(None)
+    }
+
+    pub(super) fn cloud_permission_note(&self) -> super::Words {
+        use super::Words;
+        if self.cloud_permission.failed {
+            Words::BotsCloudPermissionError
+        } else if self.cloud_permission.full == Some(true) {
+            Words::BotsCloudPermissionFull
+        } else {
+            Words::BotsCloudPermissionNote
+        }
+    }
+}
+
 /// **Whether a Bot's agent stays the one it was created with** (QUESTIONS
 /// O42, recommended and built): the card shows the agent and offers no
 /// other. A runtime change would touch the folder, the modes and every
@@ -538,7 +626,7 @@ impl BotView {
 
     /// **The model's chip**: the picker opens under it, on the Bot's agent.
     pub(super) fn open_agent_picker(&mut self) -> bool {
-        if self.agent_draft().is_none() {
+        if self.cloud_placed || self.agent_draft().is_none() {
             return false;
         }
         if let Some(provider) = self.agent_provider() {
@@ -552,7 +640,38 @@ impl BotView {
     }
 
     /// The mode list's rows: the Bot's agent's modes in Koru's words.
-    fn mode_rows(&self) -> Vec<ModeRow> {
+    pub(super) fn mode_rows(&self) -> Vec<ModeRow> {
+        if self.cloud_placed {
+            use super::{Words, icons};
+            let mode = |id: &str, title, help, icon, full| ModeRow {
+                id: id.into(),
+                title: self.words(title),
+                help: Some(self.words(help)),
+                icon,
+                full_access: full,
+                tone: if full {
+                    koru_ui::split_button::SplitTone::Warning
+                } else {
+                    koru_ui::split_button::SplitTone::Accent
+                },
+            };
+            return vec![
+                mode(
+                    "ask",
+                    Words::AiAgentModeAskFirst,
+                    Words::BotsCloudPermissionNote,
+                    icons::QUESTION,
+                    false,
+                ),
+                mode(
+                    "full-access",
+                    Words::AiAgentModeFullAccess,
+                    Words::BotsCloudPermissionFull,
+                    icons::WARNING,
+                    true,
+                ),
+            ];
+        }
         let Some(provider) = self.agent_provider() else {
             return Vec::new();
         };
@@ -564,6 +683,12 @@ impl BotView {
 
     /// The mode the draft names, else the one the agent says it starts in.
     pub(super) fn mode_shown(&self) -> Option<String> {
+        if self.cloud_placed {
+            return self
+                .cloud_permission
+                .full
+                .map(|full| if full { "full-access" } else { "ask" }.to_owned());
+        }
         if let Some(mode) = self.agent_draft().and_then(|draft| draft.mode) {
             return Some(mode);
         }
@@ -578,6 +703,14 @@ impl BotView {
     /// **The mode's chip**: the list opens under it, the keyboard on the
     /// current mode.
     pub(super) fn open_agent_modes(&mut self) -> bool {
+        if self.cloud_placed {
+            if self.cloud_permission.failed {
+                return self.request_cloud_permission(None);
+            }
+            if self.cloud_permission.pending() || self.cloud_permission.full.is_none() {
+                return false;
+            }
+        }
         let rows = self.mode_rows();
         if rows.is_empty() {
             return false;
@@ -615,10 +748,14 @@ impl BotView {
     }
 
     /// A mode chosen: into the draft, and the list closes.
-    fn choose_agent_mode(&mut self, index: usize) -> bool {
+    pub(super) fn choose_agent_mode(&mut self, index: usize) -> bool {
         let Some(row) = self.mode_rows().into_iter().nth(index) else {
             return false;
         };
+        if self.cloud_placed {
+            self.close_agent_popover(MODE_CHIP);
+            return self.request_cloud_permission(Some(row.full_access));
+        }
         if let Some(mut draft) = self.agent_draft() {
             draft.mode = Some(row.id);
             self.edit_agent_draft(draft);

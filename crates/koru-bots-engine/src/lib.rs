@@ -11,6 +11,8 @@ pub mod capacity;
 pub mod carrier;
 #[cfg(all(feature = "guest-qualification", target_os = "linux"))]
 pub mod cloud_clock;
+#[cfg(any(test, all(feature = "guest-qualification", target_os = "linux")))]
+mod cloud_result;
 #[cfg(any(
     all(feature = "guest-qualification", target_os = "linux"),
     all(feature = "cloud-bot-preview", windows)

@@ -9,7 +9,7 @@ use std::sync::mpsc::{self, TryRecvError};
 use uuid::Uuid;
 
 type Result<T> = std::result::Result<T, &'static str>;
-const CHANGED: &str = "The Bot or workspace changed. Prepare Grok again.";
+const CHANGED: &str = "The bot or workspace changed. Try moving it again.";
 const UNAVAILABLE: &str = "Could not read the Bot’s conversation and Routines. Try again.";
 
 enum Action {
@@ -36,19 +36,20 @@ fn selector(bot: &Bot, profile: Uuid, s: &thread::Snapshot, routines: usize) -> 
         || chat.id.as_uuid().is_nil()
         || s.paused != bot.paused
         || s.origin.is_some()
-        || bot.config.model.provider.as_str() != "agent-grok"
+        || !super::can_move(bot.config.model.provider.as_str())
         || routines > 16
     {
         return Err(CHANGED);
     }
     if !s.turns.is_empty() || s.waiting_messages != 0 {
         return Err(
-            "Grok is still working on this computer. Wait for the reply, then choose Move to cloud.",
+            "Your bot is still working here. Wait for the reply, then choose Move to cloud.",
         );
     }
-    if chat.current_model.provider.as_str() != "agent-grok" {
+    if chat.current_model.provider != bot.config.model.provider {
         return Err("The main conversation uses a different runtime.");
     }
+    let kind = super::runtime(chat.current_model.provider.as_str()).ok_or(CHANGED)?;
     let mut effective = bot.clone();
     effective.config.model = chat.current_model.clone();
     let selection = request(&effective)?;
@@ -62,7 +63,7 @@ fn selector(bot: &Bot, profile: Uuid, s: &thread::Snapshot, routines: usize) -> 
     digest.update(&s.head_sequence.to_le_bytes());
     digest.update(&(routines as u64).to_le_bytes());
     Ok(format!(
-        "g1.{scope}.grok.{encoded}.{}.{}.{routines}",
+        "g1.{scope}.{kind}.{encoded}.{}.{}.{routines}",
         digest.finalize().to_hex(),
         s.head_sequence
     ))
@@ -72,7 +73,7 @@ fn selector(bot: &Bot, profile: Uuid, s: &thread::Snapshot, routines: usize) -> 
 // operator still requires explicit consent and a prepared guest sign-in.
 fn route_request(bot: &Bot, selection: &str) -> Result<String> {
     if bot.paused || !selection.ends_with(".0") {
-        return Err("Use an active Grok test Bot without Routines.");
+        return Err("Choose an active bot without local Routines for this preview.");
     }
     let thread = bot.main_chat.as_uuid().simple();
     Ok(format!(
@@ -117,7 +118,7 @@ fn read(bot: &Bot, profile: Uuid) -> Result<String> {
         return Err(CHANGED);
     }
     if page.next_schedule.is_some() {
-        return Err("Grok preparation supports up to 16 Routines in this preview.");
+        return Err("This preview requires a bot without local Routines.");
     }
     let BotResponse::Bot { bot: current } = ai
         .bots(&BotCommand::Read { bot_id: bot.id })
@@ -137,7 +138,7 @@ fn read(bot: &Bot, profile: Uuid) -> Result<String> {
             .iter()
             .any(|p| p.bot != bot.id.as_uuid())
     {
-        return Err("Choose an active Grok test Bot in a one-on-one conversation.");
+        return Err("Choose an active bot in a one-on-one conversation.");
     }
     if first != selector(bot, profile, &latest, page.items.len())? {
         return Err(CHANGED);
@@ -242,8 +243,7 @@ impl MainView {
         match p.action {
             Action::Route => {
                 if self.confirm.is_some() {
-                    return self
-                        .open_cloud_setup(Err("Finish the open question and try Grok again."));
+                    return self.open_cloud_setup(Err("Finish the open question and try again."));
                 }
                 self.toast = None;
                 self.confirm = Some((
@@ -254,7 +254,7 @@ impl MainView {
                                 "Your bot gets a private computer with its own browser and files. ",
                                 "You can keep chatting here and move your bot back anytime.\n\n",
                                 "Your local files stay on this computer. Saved cloud Routines resume ",
-                                "and can use your Grok quota even when Koru is closed.",
+                                "and can use your subscription even when Koru is closed.",
                             ),
                             "Move to cloud",
                             "Cancel",
@@ -277,7 +277,7 @@ impl MainView {
                 true
             }
             Action::Confirmed(expected) if expected == selection && super::is_chat(&selection) => {
-                self.begin_cloud_check(Ok(selection))
+                self.start_check(Ok(selection), Some(p.tab))
             }
             Action::Confirmed(_) => self.open_cloud_setup(Err(CHANGED)),
         }

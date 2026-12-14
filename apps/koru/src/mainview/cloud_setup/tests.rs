@@ -4,6 +4,20 @@ use koru_ai_core::bots::{BotId, BotRequestId, DeviceId};
 use koru_store_core::ids::WorkspaceId;
 
 #[test]
+fn same_bot_replacement_is_detected_even_if_the_gap_was_missed() {
+    let bot = uuid::Uuid::new_v4();
+    let first = Some((bot, std::time::UNIX_EPOCH));
+    let second = Some((
+        bot,
+        std::time::UNIX_EPOCH + std::time::Duration::from_secs(1),
+    ));
+    assert_eq!(replacement(first, first), None);
+    assert_eq!(replacement(first, None), Some(None));
+    assert_eq!(replacement(None, second), Some(Some(bot)));
+    assert_eq!(replacement(first, second), Some(Some(bot)));
+}
+
+#[test]
 fn check_selection_is_scoped_to_home_and_hashes_model_and_revision() {
     let mut bot = crate::bots::tests::bot(BotId::mint(), WorkspaceId::new(), "private", false);
     let profile = uuid::Uuid::new_v4();

@@ -41,6 +41,10 @@ pub(crate) struct State {
     pending: Option<(Uuid, wire::Command)>,
     requested_token: Uuid,
     failed: bool,
+    // Keep a read failure separate from any later composer error.
+    read_error: Option<String>,
+    retry_read_at: Option<Instant>,
+    read_retries: usize,
     open: bool,
     cursor: Part,
     scroll: f32,
@@ -522,6 +526,7 @@ impl ChatSurface {
         self.review.answer = None;
         self.review.stamp = None;
         self.review.failed = self.review.pending.is_some();
+        self.review.retry_read_at = None;
     }
     pub(crate) fn resume_reviews(&mut self) {
         if self.review.failed
@@ -542,6 +547,75 @@ impl ChatSurface {
             s.snapshot.conversation.chat.updated_at,
         ))
     }
+    /// A replacement Bot connection invalidates the old read, even if the
+    /// local conversation revision did not change. The regular reader still
+    /// verifies access. No queued send, answer or mutation is resubmitted.
+    pub fn bot_connection_changed(&mut self, bot: BotId) {
+        if self.review_subject().is_none_or(|s| s.0 != bot) || self.review.assignment.is_some() {
+            return;
+        }
+        self.refresh_room();
+        self.review.read_retries = 0;
+        self.review.retry_read_at = None;
+        self.review.stamp = None;
+        self.review.dirty = true;
+        match &self.review.pending {
+            Some((
+                _,
+                wire::Command::Reviews {
+                    before: None,
+                    thread: None,
+                    ..
+                },
+            )) => {
+                self.review.pending = None;
+                self.review.failed = false;
+                self.waiting = self.attempt.is_some();
+            }
+            Some((_, command @ (wire::Command::Review { .. } | wire::Command::Reviews { .. }))) => {
+                if !self.review.background && self.reader.is_some() {
+                    let command = command.clone();
+                    self.review.pending = None;
+                    self.request_review(command);
+                }
+                return;
+            }
+            Some(_) => return,
+            None => {}
+        }
+        if self.reader.is_some() {
+            self.refresh_reviews();
+        }
+    }
+
+    pub(crate) fn retry_review_read(&mut self, now: Instant) {
+        if self.review.background
+            || self.reader.is_none()
+            || !self.review.retry_read_at.is_some_and(|at| now >= at)
+        {
+            return;
+        }
+        self.review.retry_read_at = None;
+        if self.review.failed
+            && matches!(
+                self.review.pending,
+                Some((
+                    _,
+                    wire::Command::Reviews {
+                        before: None,
+                        thread: None,
+                        ..
+                    }
+                ))
+            )
+        {
+            self.review.failed = false;
+            self.review.pending = None;
+            self.review.stamp = None;
+            self.refresh_reviews();
+        }
+    }
+
     pub(crate) fn refresh_reviews(&mut self) {
         let Some((bot, _, stamp)) = self.review_subject() else {
             return;
@@ -570,6 +644,7 @@ impl ChatSurface {
         }
         let request = Uuid::new_v4();
         self.review.requested_token = self.review.token;
+        self.review.retry_read_at = None;
         self.review.failed = false;
         self.review.pending = Some((request, command.clone()));
         if !self.send_command(Command::RoutineReview {
@@ -657,11 +732,46 @@ impl ChatSurface {
             Err(failure) => {
                 self.waiting = self.attempt.is_some();
                 self.review.failed = true;
-                self.status = Some(self.review_failure(&failure));
+                let words = self.review_failure(&failure);
+                if let Some((
+                    _,
+                    command @ (wire::Command::Reviews { .. } | wire::Command::Review { .. }),
+                )) = &self.review.pending
+                {
+                    self.review.read_error = Some(words.clone());
+                    if matches!(
+                        command,
+                        wire::Command::Reviews {
+                            before: None,
+                            thread: None,
+                            ..
+                        }
+                    ) && (failure.retryable || failure.code == "unauthenticated")
+                        && let Some(delay) = [2, 5, 12, 25].get(self.review.read_retries)
+                    {
+                        self.review.read_retries += 1;
+                        self.review.retry_read_at =
+                            Some(Instant::now() + Duration::from_secs(*delay));
+                    }
+                }
+                self.status = Some(words);
                 return true;
             }
         };
         let (_, command) = self.review.pending.take().unwrap();
+        if matches!((&command, &response),
+            (wire::Command::Reviews { .. }, wire::Response::Reviews { page }) if page.bot == bot.as_uuid())
+            || matches!((&command, &response),
+            (wire::Command::Review { .. }, wire::Response::Review { detail }) if detail.bot == bot.as_uuid())
+        {
+            self.review.read_retries = 0;
+            self.review.retry_read_at = None;
+            if let Some(previous) = self.review.read_error.take()
+                && self.status.as_ref() == Some(&previous)
+            {
+                self.status = None;
+            }
+        }
         // `queue_command` sets `self.waiting = true` for `Command::RoutineReview`.
         // Clear it here before handling the response so a completed review read
         // does not leave `ai:poll` waking the event loop at 62.5 Hz forever; any

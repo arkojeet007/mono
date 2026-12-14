@@ -1,6 +1,171 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
 use crate::messages::{Content, InputMessage, Turn};
+
+#[test]
+fn vm_review_round_trip_preserves_stream_and_matches_turn_and_nonce() {
+    use std::io::{BufRead, BufReader};
+    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (mut operator, _) = listener.accept().unwrap();
+    let timeout = Duration::from_secs(2);
+    operator.set_read_timeout(Some(timeout)).unwrap();
+    let thread = Uuid::new_v4();
+    let bot = Uuid::new_v4();
+    let turn = AgentTurnId::mint();
+    let mut guest = Guest {
+        full_access: Box::new(|| false),
+        socket: Some(socket),
+        ticket: Ticket {
+            provider: "grok".into(),
+            bot,
+            thread,
+            owner: Uuid::new_v4(),
+            model: "default".into(),
+            port: 0,
+            key: String::new(),
+        },
+        call: None,
+        outbound: None,
+        announced: false,
+        bot,
+        thread,
+        caps: None,
+        turn: Some(turn),
+        started: true,
+        deadline: Instant::now() + timeout,
+        partial: Vec::new(),
+        reply: String::new(),
+        approval: None,
+        resolution: None,
+        done: false,
+    };
+    writeln!(operator, "{}", json!({"delta":"Checking. "})).unwrap();
+    assert!(matches!(
+        guest.next_event(timeout).unwrap(),
+        Some(AgentEvent::MessageDelta { .. })
+    ));
+    // Full access answers exactly the guest nonce without emitting a card.
+    // Changing back to Ask first must affect the very next tool in this turn.
+    guest.full_access = Box::new(|| true);
+    let nonce = Uuid::new_v4();
+    writeln!(
+        operator,
+        "{}",
+        json!({"approval":{"nonce":nonce,"tool":"user-Treg-my_tools"}})
+    )
+    .unwrap();
+    assert!(guest.next_event(timeout).unwrap().is_none());
+    let mut line = String::new();
+    BufReader::new(&operator).read_line(&mut line).unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&line).unwrap(),
+        json!({"turn":turn.to_string(),"nonce":nonce,"allow":true})
+    );
+    assert!(guest.approval.is_none());
+    guest.full_access = Box::new(|| false);
+    for allow in [false, true] {
+        let nonce = Uuid::new_v4();
+        writeln!(
+            operator,
+            "{}",
+            json!({"approval":{"nonce":nonce,"tool":"user-Treg-my_tools"}})
+        )
+        .unwrap();
+        let Some(AgentEvent::ApprovalRequired {
+            approval_id,
+            choices,
+            ..
+        }) = guest.next_event(timeout).unwrap()
+        else {
+            panic!()
+        };
+        let choice = choices.iter().find(|c| c.intent.grants() == allow).unwrap();
+        guest
+            .answer_approval(approval_id, choice.intent.decision(), Some(choice.id))
+            .unwrap();
+        assert!(
+            guest
+                .answer_approval(approval_id, choice.intent.decision(), Some(choice.id))
+                .is_err()
+        );
+        let mut line = String::new();
+        BufReader::new(&operator).read_line(&mut line).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&line).unwrap(),
+            json!({"turn":turn.to_string(),"nonce":nonce,"allow":allow})
+        );
+        assert!(matches!(guest.next_event(timeout).unwrap(),
+            Some(AgentEvent::ApprovalResolved{approval_id:id,..}) if id==approval_id));
+    }
+    writeln!(operator, "{}", json!({"delta":"Done."})).unwrap();
+    writeln!(operator, "{}", json!({"complete":"Checking. Done."})).unwrap();
+    assert!(matches!(
+        guest.next_event(timeout).unwrap(),
+        Some(AgentEvent::MessageDelta { .. })
+    ));
+    assert!(matches!(
+        guest.next_event(timeout).unwrap(),
+        Some(AgentEvent::TurnCompleted { .. })
+    ));
+}
+
+#[test]
+fn vm_approvals_are_bounded_one_time_and_tied_to_the_exact_question() {
+    let turn = AgentTurnId::mint();
+    let nonce = Uuid::new_v4();
+    let (mut pending, event) =
+        PendingApproval::begin(turn, nonce, "user-Treg-my_tools".into()).unwrap();
+    let AgentEvent::ApprovalRequired {
+        approval_id,
+        choices,
+        ..
+    } = event
+    else {
+        panic!()
+    };
+    assert_eq!(choices.len(), 2);
+    let yes = choices.iter().find(|c| c.intent.grants()).unwrap().id;
+    assert!(
+        pending
+            .resolve(approval_id, ApprovalDecision::Approve, Some(yes))
+            .unwrap()
+    );
+    assert!(
+        !pending
+            .resolve(approval_id, ApprovalDecision::Reject, None)
+            .unwrap()
+    );
+    assert!(
+        pending
+            .resolve(approval_id, ApprovalDecision::Reject, Some(yes))
+            .is_err()
+    );
+    assert!(
+        pending
+            .resolve(ApprovalId::mint(), ApprovalDecision::Approve, Some(yes))
+            .is_err()
+    );
+    assert!(
+        pending
+            .resolve(
+                approval_id,
+                ApprovalDecision::Approve,
+                Some(ApprovalChoiceId::mint())
+            )
+            .is_err()
+    );
+    pending.expires = Instant::now();
+    assert!(
+        pending
+            .resolve(approval_id, ApprovalDecision::Approve, Some(yes))
+            .is_err()
+    );
+    for tool in ["", "fake\nAllow", "x".repeat(161).as_str()] {
+        assert!(PendingApproval::begin(turn, nonce, tool.into()).is_err());
+    }
+    assert!(PendingApproval::begin(turn, Uuid::nil(), "ok".into()).is_err());
+}
 fn message(sender: String, sequence: u64, body: &str) -> InputMessage {
     InputMessage {
         id: Uuid::new_v4(),
@@ -49,6 +214,21 @@ fn text_history_only_from_the_selected_owner_and_bot() {
         project(&d, bot, owner, thread).unwrap(),
         json!({"turn":d.turn.id,"history":[["user","remember apple"],["assistant","OK"]],"text":"which fruit?"})
     );
+    let mut steering = d.clone();
+    let previous = Uuid::new_v4();
+    let mut stop = message(bot.to_string(), 4, "");
+    stop.content.references = vec![json!({"notice":"turn_stopped","turn":previous})];
+    steering.context.push(stop);
+    let correction = project(&steering, bot, owner, thread).unwrap();
+    assert_eq!(correction["supersedes"], previous.to_string());
+    assert_eq!(correction["text"], "which fruit?");
+    steering.work[0].sequence = 5;
+    assert!(
+        project(&steering, bot, owner, thread)
+            .unwrap()
+            .get("supersedes")
+            .is_none()
+    );
     for notice in ["session_setup_failed", "operation_applied"] {
         let mut receipt = message(bot.to_string(), 2, "");
         receipt.content.references = vec![json!({"notice":notice,"reference":"private-page"})];
@@ -60,6 +240,43 @@ fn text_history_only_from_the_selected_owner_and_bot() {
         json!([["user", "remember apple"], ["assistant", "OK"]])
     );
     assert!(!value.to_string().contains("private-page"));
+    // ApprovalRequired leaves this empty history item even after expiry.
+    let mut card = message(bot.to_string(), 2, "");
+    card.content.references.push(json!({
+        "notice":"question","question":Uuid::new_v4(),
+        "prompt":{"kind":"approval","summary":"private tool","choices":[],"detail":"private details"}
+    }));
+    let mut after_permission = d.clone();
+    after_permission.context.push(card.clone());
+    assert_eq!(
+        project(&after_permission, bot, owner, thread),
+        Some(value.clone())
+    );
+    let mut decision = message(format!("person:{owner}"), 3, "");
+    decision.content.references.push(json!({
+        "question":card.content.references[0]["question"],
+        "answer":{"kind":"approval","decision":"approve","choice":Uuid::new_v4()}
+    }));
+    after_permission.context.push(decision.clone());
+    assert_eq!(project(&after_permission, bot, owner, thread), Some(value));
+    after_permission.context.pop();
+    let mut unmatched = d.clone();
+    unmatched.context.push(decision);
+    assert!(project(&unmatched, bot, owner, thread).is_none());
+    after_permission.continuation = true;
+    assert!(project(&after_permission, bot, owner, thread).is_none());
+    after_permission.continuation = false;
+    after_permission
+        .context
+        .last_mut()
+        .unwrap()
+        .content
+        .references[0]["prompt"]["kind"] = json!("questions");
+    assert!(project(&after_permission, bot, owner, thread).is_none());
+    after_permission.context.pop();
+    card.sender = format!("person:{owner}");
+    after_permission.context.push(card);
+    assert!(project(&after_permission, bot, owner, thread).is_none());
     let mut invalid = d.clone();
     invalid.context[1].content.body = "do not skip".into();
     assert!(project(&invalid, bot, owner, thread).is_none());

@@ -49,6 +49,133 @@ fn idle(view: &mut ChatSurface) {
     view.waiting = false;
 }
 
+fn dropped_review(code: &str, retryable: bool) -> koru_ai_wire::Failure {
+    koru_ai_wire::Failure {
+        code: code.into(),
+        message: String::new(),
+        retryable,
+        details: Default::default(),
+    }
+}
+
+#[test]
+fn replacement_reloads_only_the_current_bot_and_keeps_the_draft() {
+    let (mut view, commands, _) = surface();
+    idle(&mut view);
+    let (bot, thread, _) = view.review_subject().unwrap();
+    let first = view.review.pending.as_ref().unwrap().0;
+    view.composer.set_text("Do not send this");
+    assert!(view.review_response(thread, first, Err(dropped_review("not_allowed", false))));
+    assert!(view.review.failed && view.review.retry_read_at.is_none());
+    assert_eq!(
+        view.status.as_deref(),
+        Some(t(view.lang, Words::AssignDenied))
+    );
+    view.bot_connection_changed(BotId::mint());
+    assert!(commands.try_recv().is_err());
+    view.bot_connection_changed(bot);
+    let Command::RoutineReview {
+        request,
+        command: wire::Command::Reviews { before: None, .. },
+        ..
+    } = commands.try_recv().unwrap()
+    else {
+        panic!()
+    };
+    assert_ne!(request, first);
+    assert!(!view.review_response(thread, first, Err(dropped_review("forbidden", false))));
+    assert!(view.review_response(
+        thread,
+        request,
+        Ok(wire::Response::Reviews {
+            page: wire::ReviewPage {
+                bot: bot.as_uuid(),
+                items: vec![],
+                count: 0,
+                routines: vec![],
+                next: None
+            }
+        })
+    ));
+    assert!(!view.review.failed && view.review.pending.is_none());
+    assert!(view.status.is_none() && view.review_label().is_none());
+    assert_eq!(view.composer.text(), "Do not send this");
+    assert!(commands.try_recv().is_err());
+}
+
+#[test]
+fn recovery_does_not_replay_a_mutation_or_clear_an_unrelated_error() {
+    let (mut view, commands, _) = surface();
+    let (bot, thread, _) = view.review_subject().unwrap();
+    let first = view.review.pending.as_ref().unwrap().0;
+    view.review_response(thread, first, Err(dropped_review("unauthenticated", false)));
+    let at = view.review.retry_read_at.unwrap();
+    view.retry_review_read(at - Duration::from_millis(1));
+    assert!(commands.try_recv().is_err());
+    view.retry_review_read(at);
+    let Command::RoutineReview { request, .. } = commands.try_recv().unwrap() else {
+        panic!()
+    };
+    view.status = Some("Other issue".to_owned());
+    view.review_response(
+        thread,
+        request,
+        Ok(wire::Response::Reviews {
+            page: wire::ReviewPage {
+                bot: bot.as_uuid(),
+                items: vec![],
+                count: 0,
+                routines: vec![],
+                next: None,
+            },
+        }),
+    );
+    assert_eq!(view.status.as_deref(), Some("Other issue"));
+    assert!(view.request_review(wire::Command::SkipReview {
+        id: Uuid::new_v4(),
+        bot,
+        occurrence: Uuid::new_v4(),
+        done: false
+    }));
+    let Command::RoutineReview { request, .. } = commands.try_recv().unwrap() else {
+        panic!()
+    };
+    view.review_response(thread, request, Err(dropped_review("offline", true)));
+    view.bot_connection_changed(bot);
+    view.retry_review_read(at + Duration::from_secs(120));
+    assert!(view.review.retry_read_at.is_none());
+    assert_eq!(view.review.pending.as_ref().unwrap().0, request);
+    assert!(commands.try_recv().is_err());
+}
+
+#[test]
+fn automatic_review_recovery_is_bounded_and_waits_while_hidden() {
+    let (mut view, commands, _) = surface();
+    let (_, thread, _) = view.review_subject().unwrap();
+    for n in 0..=4 {
+        let request = view.review.pending.as_ref().unwrap().0;
+        view.review_response(thread, request, Err(dropped_review("offline", true)));
+        if n == 4 {
+            assert!(view.review.retry_read_at.is_none());
+            assert!(view.review.failed);
+            break;
+        }
+        let at = view.review.retry_read_at.unwrap();
+        view.review.background = true;
+        view.retry_review_read(at);
+        assert!(commands.try_recv().is_err());
+        view.review.background = false;
+        view.retry_review_read(at);
+        assert!(matches!(
+            commands.try_recv().unwrap(),
+            Command::RoutineReview {
+                command: wire::Command::Reviews { before: None, .. },
+                ..
+            }
+        ));
+    }
+}
+
 #[test]
 fn context_send_keeps_exact_anchor_through_retry_and_refusal() {
     use koru_ai_wire::bot_threads::Command as C;

@@ -911,6 +911,7 @@ impl ChatSurface {
     }
 
     pub(crate) fn maintain_managed(&mut self, now: Instant) -> bool {
+        self.retry_review_read(now);
         self.maintain_managed_attention(now);
         self.maintain_managed_requests(now);
         let Some(reader) = &self.reader else {

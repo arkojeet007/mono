@@ -58,7 +58,25 @@ The `guest-link` command expects a private operator pipe. It does not
 open a Koru profile. The operator verifies the allocation and boot proof
 against a trusted console before forwarding the guest registration.
 Use a fresh, single-Bot image with an offline Responses fixture for the
-first check. Send two prompts. Expect two correlated history replies in
+first check. Use the same Bot UUID for enrollment and the
+`routine_recovery create` image. On each boot the engine expects the
+fixture owner and the original synthetic workspace policy. An extra Bot
+or mismatched policy prevents startup. A connected worker can receive
+work only for a conversation between that Bot and the fixture sender.
+Each connection uses a fresh generation-one proof. The guest Agent
+holds the existing temporary enrollment file locked while the connection
+is open. Engine and worker startup each check their own pipe credentials
+against that proof. A stale file cannot authorize another start. Let
+the previous engine stop before restarting this qualification check.
+The in-memory registration and reconnect checks run with
+`cargo test --locked -p koru-bots-engine --lib -- worker::enrollment:: worker::server::guest:: launcher::registration::`.
+On GNU/Linux, add `--features guest-qualification,provider-runtime`
+before `--lib` to exercise process death and restart with real locks on
+anonymous memory files. A replacement must wait for the previous engine
+to exit. Even if the same challenge is accepted again, neither previous
+process can reuse its startup credentials.
+
+Send two prompts. Expect two correlated history replies in
 one thread, then stop and check that no worker or provider group remains.
 Also stop after acceptance while the first reply is pending. The worker
 must exit cleanly. The example has no workspace grant or scheduled work.
@@ -728,13 +746,25 @@ the companion when no Bot is placed and checks the matching Agent image.
 Use `koru.bat root-open` to reopen without rebuilding. Avoid switching
 builds, deleting target files or cleaning the checkout while a VM is active.
 
+Right-click a local Bot. **Move to cloud** stays visible for an active
+Bot. The preview enables it for Grok, Claude and Codex when the slot
+is free. Check the disabled reason on an unsupported Bot. In workspace Metrics, check that the
+blue cloud appears beside only the placed Bot and clears on Move local,
+including when returning to a cached date range.
+
 Run `cargo test -p koru-bots-engine --features cloud-bot-preview --lib`
 and `cargo test -p koru --features cloud-bot-preview --bin koru` for
 in-memory checks. The Windows `preview_chat` example checks two streamed
 turns with an offline guest. Run it only with the separate operator probe.
 
-Use a Grok test Bot with a short text-only main chat and no local Routines.
-Choose **Move to cloud**. Finish VM sign-in if needed, then repeat the move.
+Use a Grok, Claude or Codex test Bot with a short main chat and no local
+Routines. Choose **Move to cloud**. On a fresh disk, cancel the sign-in
+dialog first. Confirm the menu still says **Move to cloud**. Retry and
+finish sign-in in the Windows browser using the dialog. The VM checks its
+own saved sign-in on subsequent moves. No desktop credential is copied.
+For Claude and Codex the preview uses text turns with bounded history
+and public page snapshots. The account permission and interactive browser
+tool checks below apply to Grok.
 Wait for the cloud indicator. Check that the same conversation streams a
 reply and that no viewer opens. Live sends use the guest subscription.
 
@@ -762,6 +792,19 @@ Check the Routine filter and the run counts in Metrics. The preview reads
 the report from the running guest. Historical reports for a placed Routine
 use the guest clock's calendar. The desktop workspace totals do not yet
 include guest history.
+
+Run `cargo test --locked -p koru-bots-engine --lib -- cloud_result::`
+for the in-memory guest result checks. Replaying publication must yield a
+single turn with 120 tokens, including 40 cached input and 5 reasoning,
+and 1,500 ms active. The tool has a measured empty request and a 17-byte
+result. Also check malformed and oversized results, mismatched work,
+absent fields and multiple items sharing a turn.
+
+For a connected preview, inspect an existing successful web run captured
+by the updated guest. Compare its active time and recorded calls with
+the same date range in the Routine report. Check the tool category and
+size coverage. Refresh twice without starting work and verify the totals
+stay fixed. An absent usage event must not produce a token estimate.
 
 Send the exact text `Koru browser check` in the cloud chat or use it as
 a Routine objective. It opens a temporary page in the Bot’s Chromium
@@ -799,11 +842,17 @@ Keep Koru running for both directions. Each Bot reply may use quota.
 4. Ask Grok to open https://example.com/ with Playwright and click
    Learn more. Check the IANA destination and heading. Automation uses
    a separate browser context from the tabs you open manually.
+5. Close Chromium in the VM. From the local Bot, mention the cloud Bot
+   and ask it to open koru.do and summarize the home page. Look for a
+   sourced reply in the side conversation. Check that closing Chromium
+   and using the dock again still allows a direct browser request.
 
 The Windows Agent checks explicit outgoing commands against the active
 turn’s Koru tools. Incoming Bot text is handled in a fresh guest session
-without the owner's history, browser tools or Routine commands. Only
-plain text is supported. Routines can continue while Koru is closed.
+without the owner's history, account approvals or Routine commands.
+It can read public pages in an isolated Playwright context. It cannot
+use the manual profile if Playwright is unavailable. Only plain text
+is supported. Routines can continue while Koru is closed.
 Bot messaging still depends on the Windows Agent.
 
 **Move local** stops the VM after active work completes. The VM keeps

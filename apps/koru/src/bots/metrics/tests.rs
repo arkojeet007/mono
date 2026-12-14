@@ -133,6 +133,34 @@ fn fixture() -> MetricsView {
     v
 }
 #[test]
+fn placement_updates_the_cached_row_without_changing_the_report() {
+    let mut v = fixture();
+    let data = v.state.data.clone().unwrap();
+    let bot = data.bots.rows[0].bot_id.unwrap();
+    v.set_viewport(1220., 720.);
+    for placement in [None, Some(bot), None] {
+        v.set_cloud_bot(placement);
+        v.paint_report(&mut Scene::new(), Affine::IDENTITY, Lang::En);
+        assert_eq!(
+            v.frame.as_ref().unwrap().named("Cloud Bot").count(),
+            usize::from(placement.is_some())
+        );
+        let row = v
+            .frame
+            .as_ref()
+            .unwrap()
+            .node(Action::Bot(bot).id())
+            .unwrap();
+        assert_eq!(
+            matches!(&row.label, Some(koru_draw::el::Name::Text(s)) if s.contains("Cloud")),
+            placement.is_some()
+        );
+        assert!(!v.set_cloud_bot(placement));
+        assert!(Arc::ptr_eq(&data, v.state.data.as_ref().unwrap()));
+    }
+}
+
+#[test]
 fn revisiting_a_period_reuses_the_report_and_layout_but_resume_checks_access() {
     let mut v = fixture();
     let ws = v.state.workspace;

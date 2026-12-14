@@ -491,6 +491,7 @@ pub(super) fn run(
                         let port = port.clone();
                         preview::wrap(
                             session_factory,
+                            Some(bootstrap.root.clone()),
                             bootstrap.bot,
                             reservation.key.thread,
                             guard,
