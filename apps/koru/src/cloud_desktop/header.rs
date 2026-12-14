@@ -87,14 +87,21 @@ impl Header {
             Some(false) => ("Watching", "Take control", ActionStyle::Primary),
         };
         let toggle = ActionButton::new(label, style, None);
+        let action = if overlay {
+            "Exit full screen"
+        } else {
+            "Full screen"
+        };
+        let hinted = koru_keys::show_hint(
+            koru_keys::ShortcutId::ToggleBotViewerFullscreen,
+            koru_keys::Section::Heading,
+        )
+        .map(|hint| format!("{action}  {hint}"));
+        let action = hinted.as_deref().unwrap_or(action);
         let fullscreen = if overlay {
-            ActionButton::new(
-                "Exit full screen",
-                ActionStyle::Ghost,
-                Some(icons::ARROWS_IN_SIMPLE),
-            )
+            ActionButton::new(action, ActionStyle::Ghost, Some(icons::ARROWS_IN_SIMPLE))
         } else if width >= 780. {
-            ActionButton::new("Full screen", ActionStyle::Ghost, Some(icons::CORNERS_OUT))
+            ActionButton::new(action, ActionStyle::Ghost, Some(icons::CORNERS_OUT))
         } else {
             ActionButton::icon(icons::CORNERS_OUT, ActionStyle::Ghost)
         };

@@ -111,6 +111,15 @@ pub struct LinkSpan {
     pub url: String,
 }
 
+impl LinkSpan {
+    /// Keep the favicon padding clickable. Resting and hover underlines
+    /// both follow the decorated text runs, starting at the label.
+    fn underline_range(&self, text: &str) -> Range<usize> {
+        let label = text[self.range.clone()].trim_start_matches('\u{a0}');
+        self.range.end - label.len()..self.range.end
+    }
+}
+
 /// **The link under a point**, in whichever block drew it — a paragraph's
 /// text ([`link_at`]) or one of a table's cells ([`table::link_at`]). Every
 /// block answers with this one shape, so a surface follows, lights and
@@ -635,7 +644,7 @@ fn text_layout_listed(
     }
     let underline = styles.link_underline_color();
     for link in &links {
-        builder.push(StyleProperty::Underline(true), link.range.clone());
+        builder.push(StyleProperty::Underline(true), link.underline_range(&text));
         builder.push(
             StyleProperty::UnderlineBrush(Some(Brush(underline))),
             link.range.clone(),
@@ -931,6 +940,41 @@ mod tests {
             render_block(&mut engine, "---", 200.0, &Styles::ui()),
             Rendered::Rule
         ));
+    }
+
+    #[test]
+    fn favicon_padding_is_part_of_the_link_but_has_no_underline() {
+        let mut engine = TextEngine::new();
+        let label = "\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}Koru";
+        let Rendered::Text {
+            layout,
+            links,
+            text,
+            ..
+        } = render_block(
+            &mut engine,
+            &format!("[{label}](https://koru.do)"),
+            400.0,
+            &Styles::chat(),
+        )
+        else {
+            panic!("text")
+        };
+        assert_eq!(&text[links[0].range.clone()], label);
+        let runs: Vec<_> = layout
+            .lines()
+            .flat_map(|line| line.items())
+            .filter_map(|item| match item {
+                parley::PositionedLayoutItem::GlyphRun(run) => {
+                    Some((run.style().underline.is_some(), run.advance()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(!runs[0].0);
+        assert!(runs.last().unwrap().0);
+        let padding: f32 = runs.iter().take_while(|r| !r.0).map(|r| r.1).sum();
+        assert!((16.0..23.0).contains(&padding), "icon slot {padding}");
     }
 
     #[test]

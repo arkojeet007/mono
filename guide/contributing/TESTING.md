@@ -748,10 +748,11 @@ already running before the update keeps its original viewer until the VM
 is moved back. For the native path, build with `koru.bat root` while the
 slot is free, then start the VM. The Koru title bar sits directly above
 the guest desktop and uses the Bot name captured at placement. Chromium
-starts on a new tab. Choose **Full screen** to request the monitor’s pixel
-dimensions from the VM. Move the pointer to the top edge anywhere on
-the screen. The Koru header appears over the desktop. Choose **Exit full
-screen** to restore the window. While controlling, the pointer moves
+starts on a new tab. Choose **Full screen** or press **F11** to request
+the monitor’s pixel dimensions from the VM. Move the pointer all the way
+to the top edge, anywhere across the screen. The Koru header appears over
+the desktop. Choose **Exit full screen** or press **F11** again to restore
+the window. Escape remains available to the guest. While controlling, the pointer moves
 locally. Choose **Release control** to watch
 and **Take control** to resume input. The window's × closes the viewer
 at any width. Wider windows also show **Close viewer**. Both leave the
@@ -763,6 +764,10 @@ profile, presses Enter on the page’s button and verifies the title change.
 It uses no model quota. The test page closes itself after success.
 For a public page, send `Koru open https://github.com/`. Check the returned
 title and the tab in **Take control**. This exact command uses no model.
+With disposable tabs open, send `close all tabs and show only github`.
+This chat command opens the destination first, then asks the other tabs
+in that browser profile to close. Check **Take control** for any prompts
+about unsaved work. A Routine cannot request this action.
 Ask for today's top US news with links to test a live Grok answer. Verify
 each claim against its source. Keep private links out of prompts. The
 Bot’s Chromium profile may already be signed in and page content can be

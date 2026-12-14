@@ -21,7 +21,7 @@ use winit::{
     dpi::{LogicalSize, PhysicalSize},
     event::{ElementState, WindowEvent},
     event_loop::EventLoopProxy,
-    keyboard::{Key, ModifiersState},
+    keyboard::{Key, ModifiersState, PhysicalKey},
     window::{ResizeDirection, Window, WindowAttributes},
 };
 
@@ -68,6 +68,8 @@ struct Viewer {
     fullscreen: bool,
     overlay: bool,
     fullscreen_request: Option<bool>,
+    modifiers: ModifiersState,
+    fullscreen_key: Option<PhysicalKey>,
     request: Option<WindowRequest>,
     exit: bool,
 }
@@ -84,6 +86,46 @@ fn bounds(size: PhysicalSize<u32>, scale: f64, maximized: bool) -> PhysicalRect 
 }
 
 impl Viewer {
+    fn toggle_fullscreen(&mut self) {
+        if let Some(view) = &mut self.desktop {
+            self.exit |= !view.release();
+        }
+        self.fullscreen_request = Some(!self.fullscreen);
+    }
+
+    // Resolve before sending input to RFB. Keep ownership until key up,
+    // including repeats and any change of modifiers while held.
+    fn local_key(
+        &mut self,
+        key: &Key,
+        physical: PhysicalKey,
+        state: ElementState,
+        repeat: bool,
+        synthetic: bool,
+    ) -> bool {
+        if self.fullscreen_key == Some(physical) {
+            if state == ElementState::Released {
+                self.fullscreen_key = None;
+            }
+            return true;
+        }
+        if state == ElementState::Released
+            || self.native_title.is_none()
+            || !koru_keys::registry::get(koru_keys::ShortcutId::ToggleBotViewerFullscreen)
+                .chord
+                .matches(key, None, self.modifiers)
+        {
+            return false;
+        }
+        if !repeat && !synthetic {
+            self.fullscreen_key = Some(physical);
+            if self.controlling.is_some() {
+                self.toggle_fullscreen();
+            }
+        }
+        true
+    }
+
     fn title(&self, status: &str) -> String {
         let name = self.native_title.as_deref().unwrap_or("Bot’s computer");
         format!("Koru · {name} · {status}")
@@ -171,6 +213,28 @@ impl MultiWindowApp for Viewer {
         self.exit
     }
     fn raw_event(&mut self, _: WindowKey, parent: &Window, event: &WindowEvent) {
+        match event {
+            WindowEvent::ModifiersChanged(mods) => self.modifiers = mods.state(),
+            WindowEvent::Focused(false) => {
+                self.modifiers = ModifiersState::empty();
+                self.fullscreen_key = None;
+            }
+            WindowEvent::KeyboardInput {
+                event: key,
+                is_synthetic,
+                ..
+            } if self.local_key(
+                &key.logical_key,
+                key.physical_key,
+                key.state,
+                key.repeat,
+                *is_synthetic,
+            ) =>
+            {
+                return;
+            }
+            _ => {}
+        }
         if self.desktop.is_some()
             && matches!(
                 event,
@@ -180,6 +244,14 @@ impl MultiWindowApp for Viewer {
             let fullscreen = parent.fullscreen().is_some();
             if self.fullscreen != fullscreen {
                 self.fullscreen = fullscreen;
+                // winit's classic shadow moves the client down one physical
+                // pixel in WM_NCCALCSIZE. Remove that strip in full screen
+                // so the exact top row delivers cursor events to our header.
+                koru_window::frame::apply(
+                    parent,
+                    theme::p().panel_border,
+                    fullscreen || parent.is_maximized(),
+                );
                 self.overlay = false;
                 self.header.hide();
                 // The window can already cover the monitor. In that case
@@ -325,12 +397,7 @@ impl MultiWindowApp for Viewer {
                 self.request = Some(WindowRequest::ToggleMaximise)
             }
             Some(Hit::Window(Action::Close) | Hit::End) => self.exit = true,
-            Some(Hit::Fullscreen) => {
-                if let Some(view) = &mut self.desktop {
-                    self.exit |= !view.release();
-                }
-                self.fullscreen_request = Some(!self.fullscreen);
-            }
+            Some(Hit::Fullscreen) => self.toggle_fullscreen(),
             Some(Hit::Control) => {
                 if let Some(view) = &mut self.desktop {
                     if let Some(enabled) = &mut self.controlling {
@@ -355,7 +422,7 @@ impl MultiWindowApp for Viewer {
         _: Option<&str>,
         _: ModifiersState,
     ) -> bool {
-        false
+        self.fullscreen_request.is_some()
     }
     fn draw(&mut self, _: WindowKey, scene: &mut Scene, engine: &mut TextEngine, w: f32, h: f32) {
         if let Some(view) = &mut self.desktop {

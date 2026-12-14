@@ -109,7 +109,7 @@ fn fullscreen_reveals_the_whole_header_from_either_edge_or_center() {
         );
         assert!(!viewer.is_caption(key, 12., 12.));
         assert!(!viewer.pointer_moved(key, edge, 18.));
-        assert!(viewer.pointer_moved(key, edge, 1.));
+        assert!(viewer.pointer_moved(key, edge, 0.));
         viewer.draw(key, &mut Scene::new(), &mut engine, 1600., 900.);
         let find = |hit| {
             (0..1600)
@@ -129,4 +129,44 @@ fn fullscreen_reveals_the_whole_header_from_either_edge_or_center() {
         assert_eq!(viewer.controlling, Some(false));
         assert!(!viewer.exit);
     }
+}
+
+#[test]
+fn native_viewer_owns_the_fullscreen_chord_once_per_physical_press() {
+    use winit::event::ElementState::{Pressed, Released};
+    use winit::keyboard::{KeyCode, NamedKey};
+    let key = WindowKey(1);
+    let physical = PhysicalKey::Code(KeyCode::F11);
+    let toggle = Key::Named(NamedKey::F11);
+    let mut viewer = Viewer {
+        native_title: Some("Grok’s computer".to_string()),
+        controlling: Some(true),
+        ..Default::default()
+    };
+    for fullscreen in [false, true] {
+        viewer.fullscreen = fullscreen;
+        viewer.controlling = Some(!fullscreen);
+        assert!(viewer.local_key(&toggle, physical, Pressed, false, false));
+        assert_eq!(viewer.take_fullscreen_request(key), Some(!fullscreen));
+        assert!(viewer.local_key(&toggle, physical, Pressed, true, false));
+        viewer.modifiers = ModifiersState::SHIFT;
+        assert!(viewer.local_key(&toggle, physical, Released, false, false));
+        assert_eq!(viewer.take_fullscreen_request(key), None);
+        assert_eq!(viewer.controlling, Some(!fullscreen));
+        assert!(!viewer.local_key(&toggle, physical, Pressed, false, false));
+        viewer.modifiers = ModifiersState::empty();
+        assert!(!viewer.local_key(&toggle, physical, Released, false, false));
+    }
+    assert!(viewer.local_key(&toggle, physical, Pressed, false, true));
+    assert_eq!(viewer.take_fullscreen_request(key), None);
+    assert!(!viewer.local_key(
+        &Key::Named(NamedKey::Escape),
+        PhysicalKey::Code(KeyCode::Escape),
+        Pressed,
+        false,
+        false
+    ));
+    viewer.native_title = None;
+    assert!(!viewer.local_key(&toggle, physical, Pressed, false, false));
+    assert_eq!(viewer.take_fullscreen_request(key), None);
 }

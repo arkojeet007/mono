@@ -212,7 +212,10 @@ fn layout_cell(
     let underline = styles.link_underline_color();
     for link in links {
         let range = link.range.clone();
-        builder.push(StyleProperty::Underline(true), range.clone());
+        builder.push(
+            StyleProperty::Underline(true),
+            link.underline_range(&cell.text),
+        );
         builder.push(
             StyleProperty::UnderlineBrush(Some(Brush(underline))),
             range.clone(),

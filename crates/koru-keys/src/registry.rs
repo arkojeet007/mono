@@ -63,6 +63,8 @@ pub enum Layer {
     /// The AI chat's composer (`koru-ai-ui`), asked **after** its editor:
     /// a key the editor declines falls through to the chat.
     Chat = 5,
+    /// Standalone cloud Bot desktop preview, which has no workspace inspector.
+    BotViewer = 6,
 }
 
 impl Layer {
@@ -74,6 +76,7 @@ impl Layer {
             Self::View => "Document",
             Self::Editor => "Editing",
             Self::Chat => "AI chat",
+            Self::BotViewer => "Bot’s computer",
         }
     }
 }
@@ -88,6 +91,7 @@ pub enum ShortcutId {
     PinWindow,
     ToggleUiInspector,
     ToggleInspectorSpacingRays,
+    ToggleBotViewerFullscreen,
     ZoomIn,
     ZoomOut,
     ZoomReset,
@@ -530,6 +534,17 @@ const DICTATE: Chord = Chord::new(On::Letter('d'), PRIMARY_SHIFT);
 
 /// Every shortcut, grouped by the layer that resolves it.
 pub const REGISTRY: &[Shortcut] = &[
+    // The native viewer runs in its own process, without the workspace
+    // inspector. Its preview-only layer has no published shortcuts yet.
+    Shortcut {
+        shares_chord_with: Some(ShortcutId::ToggleInspectorSpacingRays),
+        ..s_internal(
+            ShortcutId::ToggleBotViewerFullscreen,
+            Layer::BotViewer,
+            "Toggle full screen",
+            Chord::new(named(NamedKey::F11), NONE),
+        )
+    },
     s_internal(
         ShortcutId::ToggleInspectorSpacingRays,
         Layer::Shell,
