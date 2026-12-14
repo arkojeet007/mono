@@ -55,7 +55,9 @@ fn authenticates_with_two_independent_blocks_and_requests_one_raw_frame() {
     expected.extend([
         0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 0, 8, 16, 0, 0, 0,
     ]);
-    expected.extend([2, 0, 0, 1, 0, 0, 0, 0]);
+    expected.extend([2, 0, 0, 3, 0, 0, 0, 0]);
+    expected.extend((-308_i32).to_be_bytes());
+    expected.extend((-223_i32).to_be_bytes());
     expected.extend([3, 0, 0, 0, 0, 0, 5, 0, 3, 32]);
     assert_eq!(wire.output, expected);
     let mut incremental = Vec::new();
@@ -101,6 +103,123 @@ fn frame() -> Frame {
         width: 2,
         height: 2,
         rgba: vec![0; 16],
+        screen: None,
+        painted: false,
+        resized: false,
+    }
+}
+
+fn extended(reason: u8, status: u8, width: u16, height: u16) -> Vec<u8> {
+    let mut packet = vec![0, 0, 0, 1, 0, reason, 0, status];
+    packet.extend(width.to_be_bytes());
+    packet.extend(height.to_be_bytes());
+    packet.extend((-308_i32).to_be_bytes());
+    packet.extend([1, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0]);
+    packet.extend(width.to_be_bytes());
+    packet.extend(height.to_be_bytes());
+    packet.extend([5, 6, 7, 8]);
+    packet
+}
+
+#[test]
+fn resize_requires_announcement_and_keeps_screen_identity_and_flags() {
+    let mut frame = frame();
+    assert!(frame.screen.is_none());
+    assert!(frame.update(&mut extended(0, 0, 2, 2).as_slice()).unwrap());
+    assert!(!frame.painted);
+    let screen = frame.screen.unwrap();
+    let mut request = Vec::new();
+    for (w, h) in [
+        (2, 2),
+        (0, 900),
+        (1600, 0),
+        (4097, 1),
+        (4096, 2161),
+        (u32::MAX, u32::MAX),
+    ] {
+        assert!(!screen.resize(&mut request, w, h).unwrap());
+    }
+    assert!(request.is_empty());
+    assert!(screen.resize(&mut request, 3840, 2160).unwrap());
+    assert_eq!(
+        request,
+        [
+            251, 0, 15, 0, 8, 112, 1, 0, 1, 2, 3, 4, 0, 0, 0, 0, 15, 0, 8, 112, 5, 6, 7, 8
+        ]
+    );
+    assert_eq!((frame.width, frame.height), (2, 2));
+}
+
+#[test]
+fn a_changed_size_requests_one_full_repaint_without_an_announcement_loop() {
+    let mut frame = frame();
+    frame.update(&mut extended(1, 0, 3, 1).as_slice()).unwrap();
+    assert_eq!((frame.width, frame.height, frame.rgba.len()), (3, 1, 12));
+    assert!(!frame.painted);
+    let mut request = Vec::new();
+    frame.request(&mut request).unwrap();
+    assert_eq!(request, [3, 0, 0, 0, 0, 0, 0, 3, 0, 1]);
+    frame.update(&mut extended(0, 0, 3, 1).as_slice()).unwrap();
+    request.clear();
+    frame.request(&mut request).unwrap();
+    assert_eq!(request, [3, 1, 0, 0, 0, 0, 0, 3, 0, 1]);
+    let raw = [0, 0, 0, 1, 0, 2, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 9, 8, 7, 0];
+    assert!(frame.update(&mut raw.as_slice()).unwrap());
+    assert!(frame.painted);
+    assert_eq!(frame.rgba[8..], [9, 8, 7, 255]);
+}
+
+#[test]
+fn denied_resize_preserves_old_pixels_and_consumes_undefined_layout_fields() {
+    let mut frame = frame();
+    frame.update(&mut extended(0, 0, 2, 2).as_slice()).unwrap();
+    frame.rgba.fill(42);
+    let previous = frame.screen;
+    let mut packet = extended(1, 1, 0, 0);
+    packet.push(2);
+    let mut input = packet.as_slice();
+    assert!(frame.update(&mut input).unwrap());
+    assert_eq!(frame.screen, previous);
+    assert_eq!(frame.rgba, [42; 16]);
+    assert!(!frame.painted && !frame.resized);
+    assert!(!frame.update(&mut input).unwrap());
+    assert!(input.is_empty());
+}
+
+#[test]
+fn legacy_and_multi_head_layouts_scale_without_replacing_the_screen_configuration() {
+    let mut frame = frame();
+    let mut packet = extended(0, 0, 2, 2);
+    packet[16] = 2;
+    packet[29] = 1;
+    packet.extend([4, 3, 2, 1, 0, 1, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0]);
+    assert!(frame.update(&mut packet.as_slice()).unwrap());
+    assert!(frame.screen.is_none());
+    let mut legacy = vec![0, 0, 0, 1, 0, 0, 0, 0, 0, 4, 0, 3];
+    legacy.extend((-223_i32).to_be_bytes());
+    assert!(frame.update(&mut legacy.as_slice()).unwrap());
+    assert_eq!((frame.width, frame.height), (4, 3));
+    assert!(frame.screen.is_none() && frame.resized && !frame.painted);
+}
+
+#[test]
+fn rejects_oversized_layouts_and_offscreen_heads_before_reallocation() {
+    let mut frame = frame();
+    let mut offscreen = extended(0, 0, 2, 2);
+    offscreen[25] = 1;
+    let mut legacy = vec![0, 0, 0, 1, 0, 0, 0, 0, 255, 255, 255, 255];
+    legacy.extend((-223_i32).to_be_bytes());
+    for msg in [
+        legacy,
+        offscreen,
+        extended(1, 0, 4096, 2161),
+        extended(2, 0, 0, 0),
+    ] {
+        assert_eq!(
+            frame.update(&mut msg.as_slice()).unwrap_err().kind(),
+            ErrorKind::InvalidData
+        );
+        assert_eq!(frame.rgba.len(), 16);
     }
 }
 

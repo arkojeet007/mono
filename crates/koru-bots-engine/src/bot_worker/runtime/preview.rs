@@ -203,13 +203,10 @@ struct Guest {
 // Use only the two participants' plain text. The outer session input also
 // carries page contents, instructions and file paths that must stay local.
 fn project(delivery: &Delivery, bot: Uuid, owner: Uuid, thread: Uuid) -> Option<serde_json::Value> {
-    let [work] = delivery.work.as_slice() else {
-        return None;
-    };
+    let first = delivery.work.first()?;
     let sender = format!("person:{owner}");
-    if work.sender != sender
+    if delivery.work.iter().any(|m| m.sender != sender)
         || delivery.uncertain
-        || delivery.continuation
         || delivery.older_history_available
         || !delivery.resume_accepted.is_empty()
     {
@@ -217,11 +214,14 @@ fn project(delivery: &Delivery, bot: Uuid, owner: Uuid, thread: Uuid) -> Option<
     }
     let mut history = Vec::new();
     let assistant = bot.to_string();
-    for message in delivery.context.iter().chain(&delivery.work) {
+    let mut retryable = false;
+    let mut pending = Vec::new();
+    for (index, message) in delivery.context.iter().chain(&delivery.work).enumerate() {
+        let context = index < delivery.context.len();
         // The engine interleaves tool receipts and setup failures with
         // ordinary history. These empty Bot notices have no text to send.
         // Never drop a work item or serialize a notice or page reference.
-        if message.id != work.id
+        if context
             && message.sender == assistant
             && message.content.body.is_empty()
             && message.content.attachments.is_empty()
@@ -230,9 +230,11 @@ fn project(delivery: &Delivery, bot: Uuid, owner: Uuid, thread: Uuid) -> Option<
             && let [reference] = message.content.references.as_slice()
             && matches!(
                 reference.get("notice").and_then(|v| v.as_str()),
-                Some("session_setup_failed" | "operation_applied")
+                Some("session_setup_failed" | "operation_applied" | "turn_stopped")
             )
         {
+            retryable |=
+                message.sequence > first.sequence && reference["notice"] == "session_setup_failed";
             continue;
         }
         if !message.content.attachments.is_empty()
@@ -252,11 +254,23 @@ fn project(delivery: &Delivery, bot: Uuid, owner: Uuid, thread: Uuid) -> Option<
         } else {
             return None;
         };
-        if message.id != work.id {
+        if context {
             history.push(json!([role, message.content.body]));
+        } else {
+            pending.push(message.content.body.as_str());
         }
     }
-    let payload = json!({"turn":delivery.turn.id,"history":history,"text":work.content.body});
+    // RetrySetup reopens a failed delivery using a new turn ID. Include
+    // subsequent queued owner messages in that one turn. Never infer
+    // permission to replay a delivery after an unexplained crash.
+    if delivery.continuation && !retryable {
+        return None;
+    }
+    let text = pending.join("\n\n");
+    if text.chars().count() > 16000 || history.len() > 200 {
+        return None;
+    }
+    let payload = json!({"turn":delivery.turn.id,"history":history,"text":text});
     (payload.to_string().len() <= 65536).then_some(payload)
 }
 

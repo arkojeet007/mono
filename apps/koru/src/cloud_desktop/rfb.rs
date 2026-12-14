@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! RFB 3.8 for the fixed-size TigerVNC desktop over Koru's private transport.
-//! The peer paints the cursor. Only Raw is negotiated, so the client needs
-//! neither a decompressor nor the guest's clipboard or filesystem.
+//! RFB 3.8 for TigerVNC over Koru's private transport. The peer paints
+//! the cursor. We accept Raw pixels and desktop layout announcements.
 use std::io::{self, ErrorKind, Read, Write};
 use windows::{
     Win32::Security::Cryptography::{
@@ -12,14 +11,102 @@ use windows::{
 
 const VERSION: &[u8; 12] = b"RFB 003.008\n";
 const VNC_AUTH: u8 = 2;
-const MAX_EDGE: u16 = 4096;
-const MAX_PIXELS: usize = 4096 * 2160;
+const MAX_EDGE: u32 = 4096;
+const MAX_PIXELS: u32 = 4096 * 2160;
 const MAX_RECTS: u16 = 8192;
+const EXTENDED_DESKTOP_SIZE: i32 = -308;
+const DESKTOP_SIZE: i32 = -223;
+
+fn valid_size(width: u32, height: u32) -> bool {
+    (1..=MAX_EDGE).contains(&width)
+        && (1..=MAX_EDGE).contains(&height)
+        && width * height <= MAX_PIXELS
+}
+
+/// SetDesktopSize is permitted only after an ExtendedDesktopSize announcement.
+/// Preserve the server's screen ID and all flags. Don't replace a multi-head
+/// configuration or change any local pixels until the server accepts.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct Screen {
+    pub width: u16,
+    pub height: u16,
+    id: [u8; 4],
+    flags: [u8; 4],
+}
+
+impl Screen {
+    pub(super) fn resize(
+        &self,
+        stream: &mut impl Write,
+        width: u32,
+        height: u32,
+    ) -> io::Result<bool> {
+        if !valid_size(width, height) || (width, height) == (self.width.into(), self.height.into())
+        {
+            return Ok(false);
+        }
+        let [w1, w2] = (width as u16).to_be_bytes();
+        let [h1, h2] = (height as u16).to_be_bytes();
+        stream.write_all(&[251, 0, w1, w2, h1, h2, 1, 0])?;
+        stream.write_all(&self.id)?;
+        stream.write_all(&[0, 0, 0, 0, w1, w2, h1, h2])?;
+        stream.write_all(&self.flags)?;
+        stream.flush()?;
+        Ok(true)
+    }
+}
+
+struct Layout {
+    width: u16,
+    height: u16,
+    screen: Option<Screen>,
+}
+
+fn extended_layout(
+    stream: &mut impl Read,
+    width: u16,
+    height: u16,
+    denied: bool,
+) -> io::Result<Option<Layout>> {
+    let [count, ..] = read::<4>(stream)?;
+    let mut screen = None;
+    for _ in 0..count {
+        let id = read(stream)?;
+        let x = u16::from_be_bytes(read(stream)?);
+        let y = u16::from_be_bytes(read(stream)?);
+        let w = u16::from_be_bytes(read(stream)?);
+        let h = u16::from_be_bytes(read(stream)?);
+        let flags = read(stream)?;
+        // On failure all geometry fields are undefined. Consume them,
+        // retaining the previous screen and pixel buffer unchanged.
+        if denied {
+            continue;
+        }
+        require(x < width && (1..=width - x).contains(&w))?;
+        require(y < height && (1..=height - y).contains(&h))?;
+        if count == 1 && (w, h) == (width, height) {
+            screen = Some(Screen {
+                width,
+                height,
+                id,
+                flags,
+            });
+        }
+    }
+    Ok((!denied).then_some(Layout {
+        width,
+        height,
+        screen,
+    }))
+}
 
 pub(super) struct Frame {
     pub width: u16,
     pub height: u16,
     pub rgba: Vec<u8>,
+    pub screen: Option<Screen>,
+    pub painted: bool,
+    resized: bool,
 }
 
 fn require(condition: bool) -> io::Result<()> {
@@ -102,20 +189,25 @@ pub(super) fn connect(stream: &mut (impl Read + Write), password: &[u8; 8]) -> i
     stream.flush()?;
     let width = u16::from_be_bytes(read(stream)?);
     let height = u16::from_be_bytes(read(stream)?);
-    require((1..=MAX_EDGE).contains(&width) && (1..=MAX_EDGE).contains(&height))?;
+    require(valid_size(width.into(), height.into()))?;
     let pixels = usize::from(width) * usize::from(height);
-    require(pixels <= MAX_PIXELS)?;
     read::<16>(stream)?; // Server's default format is replaced below.
     discard(stream, 4096)?; // The desktop name is untrusted and never displayed.
 
-    // SetPixelFormat: true color, 32 bits, little endian RGBX. SetEncodings: Raw.
+    // SetPixelFormat: true color, 32 bits, little endian RGBX. Unknown
+    // pseudo-encodings are ignored by fixed-size servers.
     stream.write_all(&[
-        0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 0, 8, 16, 0, 0, 0, 2, 0, 0, 1, 0, 0, 0, 0,
+        0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 0, 8, 16, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0,
     ])?;
+    stream.write_all(&EXTENDED_DESKTOP_SIZE.to_be_bytes())?;
+    stream.write_all(&DESKTOP_SIZE.to_be_bytes())?;
     let frame = Frame {
         width,
         height,
         rgba: vec![0; pixels * 4],
+        screen: None,
+        painted: false,
+        resized: false,
     };
     frame.request_area(stream, false)?;
     Ok(frame)
@@ -130,12 +222,16 @@ impl Frame {
     }
 
     pub(super) fn request(&self, stream: &mut impl Write) -> io::Result<()> {
-        self.request_area(stream, true)
+        // TigerVNC responds to full requests with the current layout, so
+        // only a real change of dimensions warrants another full request.
+        self.request_area(stream, !self.resized)
     }
 
     /// Read one complete message. Only a FramebufferUpdate consumes our
     /// request. Any error is terminal, including a partial rectangle.
     pub(super) fn update(&mut self, stream: &mut impl Read) -> io::Result<bool> {
+        self.painted = false;
+        self.resized = false;
         match read(stream)? {
             [0] => {
                 read::<1>(stream)?;
@@ -143,12 +239,37 @@ impl Frame {
                 require(count <= MAX_RECTS)?;
                 // Limit total work even when rectangles overlap.
                 let mut remaining = self.rgba.len() * 2;
-                for _ in 0..count {
+                let mut layout = None;
+                let mut extended = false;
+                for i in 0..count {
                     let x = u16::from_be_bytes(read(stream)?);
                     let y = u16::from_be_bytes(read(stream)?);
                     let w = u16::from_be_bytes(read(stream)?);
                     let h = u16::from_be_bytes(read(stream)?);
-                    require(i32::from_be_bytes(read(stream)?) == 0)?;
+                    match i32::from_be_bytes(read(stream)?) {
+                        EXTENDED_DESKTOP_SIZE => {
+                            // A layout-only update can contain multiple
+                            // replies. Allocate once for the final layout.
+                            require(!self.painted && count <= 16)?;
+                            extended = true;
+                            if let Some(next) = extended_layout(stream, w, h, x == 1 && y != 0)? {
+                                require(valid_size(w.into(), h.into()))?;
+                                layout = Some(next);
+                            }
+                            continue;
+                        }
+                        DESKTOP_SIZE => {
+                            require(!extended && i + 1 == count && valid_size(w.into(), h.into()))?;
+                            layout = Some(Layout {
+                                width: w,
+                                height: h,
+                                screen: None,
+                            });
+                            continue;
+                        }
+                        0 if !extended => {}
+                        _ => return Err(ErrorKind::InvalidData.into()),
+                    }
                     require(x < self.width && (1..=self.width - x).contains(&w))?;
                     require(y < self.height && (1..=self.height - y).contains(&h))?;
                     let stride = usize::from(self.width) * 4;
@@ -164,6 +285,22 @@ impl Frame {
                             let at = start + i * stride;
                             read_pixels(stream, &mut self.rgba[at..at + row])?;
                         }
+                    }
+                    self.painted = true;
+                }
+                if let Some(Layout {
+                    width,
+                    height,
+                    screen,
+                }) = layout
+                {
+                    self.screen = screen;
+                    if (width, height) != (self.width, self.height) {
+                        self.width = width;
+                        self.height = height;
+                        self.rgba = vec![0; usize::from(width) * usize::from(height) * 4];
+                        self.resized = true;
+                        self.painted = false;
                     }
                 }
                 Ok(true)

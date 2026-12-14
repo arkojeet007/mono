@@ -168,6 +168,12 @@ pub trait MultiWindowApp {
         false
     }
 
+    /// Enter or leave borderless full screen on this window's current monitor.
+    /// The app learns the resulting physical dimensions through `resized`.
+    fn take_fullscreen_request(&mut self, _key: WindowKey) -> Option<bool> {
+        None
+    }
+
     fn take_window_request(&mut self, _key: WindowKey) -> Option<WindowRequest> {
         None
     }
@@ -757,6 +763,13 @@ impl<M: MultiWindowApp> Windows<M> {
 
         let order = std::mem::take(&mut self.order);
         for &key in &order {
+            if let Some(fullscreen) = self.app.take_fullscreen_request(key)
+                && let Some(live) = self.live.get(&key)
+            {
+                live.window.set_fullscreen(
+                    fullscreen.then_some(winit::window::Fullscreen::Borderless(None)),
+                );
+            }
             if self.app.take_activation_request(key)
                 && self.app.window_activation(key).allows_focus()
                 && let Some(live) = self.live.get(&key)

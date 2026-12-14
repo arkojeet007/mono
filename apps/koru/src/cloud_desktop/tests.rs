@@ -45,6 +45,7 @@ fn viewer_actions_share_the_caption_without_stealing_window_controls_or_drag_spa
                 .collect();
             assert_eq!(hits.contains(&Hit::Control), state.is_some());
             assert_eq!(hits.contains(&Hit::End), width >= 600 && state.is_some());
+            assert!(!hits.contains(&Hit::Fullscreen));
             assert!(viewer.is_caption(key, 45., 19.));
             assert!(!viewer.is_caption(key, 45., 60.));
             for (i, action) in [Action::Close, Action::ToggleMaximise, Action::Minimise]
@@ -57,4 +58,66 @@ fn viewer_actions_share_the_caption_without_stealing_window_controls_or_drag_spa
             }
         }
     }
+}
+
+#[test]
+fn native_caption_keeps_the_bot_name_and_actions_at_any_width() {
+    let mut engine = TextEngine::new();
+    let key = WindowKey(1);
+    let mut viewer = Viewer {
+        controlling: Some(true),
+        native_title: Some("Grok’s computer".to_string()),
+        ..Default::default()
+    };
+    assert_eq!(
+        viewer.title("Local Firecracker"),
+        "Koru · Grok’s computer · Local Firecracker"
+    );
+    viewer.native_title = Some("Long name ".repeat(30));
+    for width in [480, 599, 600, 779, 780, 1120] {
+        viewer.draw(key, &mut Scene::new(), &mut engine, width as f32, 360.);
+        let x = (0..width)
+            .find(|x| viewer.header.hit(*x as f32, 19.) == Some(Hit::Fullscreen))
+            .unwrap() as f32;
+        assert!(!viewer.is_caption(key, x, 19.));
+        assert!(viewer.click(key, &mut engine, x, 19., false));
+        assert_eq!(viewer.take_fullscreen_request(key), Some(true));
+        assert_eq!(viewer.take_fullscreen_request(key), None);
+        assert_eq!(
+            viewer.header.hit(width as f32 - 10., 19.),
+            Some(Hit::Window(Action::Close))
+        );
+        assert!(!viewer.exit);
+    }
+}
+
+#[test]
+fn fullscreen_reserves_no_edges_and_reveals_exit_only_from_top_center() {
+    let mut engine = TextEngine::new();
+    let key = WindowKey(1);
+    let mut viewer = Viewer {
+        controlling: Some(false),
+        native_title: Some("Grok’s computer".to_string()),
+        ..Default::default()
+    };
+    viewer.draw(key, &mut Scene::new(), &mut engine, 1600., 900.);
+    viewer.fullscreen = true;
+    viewer.draw(key, &mut Scene::new(), &mut engine, 1600., 900.);
+    assert_eq!(
+        viewer.resize_direction(key, 1600., 900., 0., 0., false),
+        None
+    );
+    assert!(!viewer.is_caption(key, 12., 12.));
+    assert_eq!(viewer.header.hit(1590., 19.), None);
+    assert_eq!(viewer.header.hit(800., 16.), None);
+    assert!(viewer.pointer_moved(key, 800., 0.));
+    viewer.draw(key, &mut Scene::new(), &mut engine, 1600., 900.);
+    assert_eq!(viewer.header.hit(800., 16.), Some(Hit::Fullscreen));
+    assert!(viewer.pointer_left(key));
+    assert_eq!(viewer.header.hit(800., 16.), None);
+    viewer.pointer_moved(key, 800., 0.);
+    assert!(viewer.click(key, &mut engine, 800., 16., false));
+    assert_eq!(viewer.take_fullscreen_request(key), Some(false));
+    assert_eq!(viewer.controlling, Some(false));
+    assert!(!viewer.exit);
 }

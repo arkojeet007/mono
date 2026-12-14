@@ -24,6 +24,13 @@ pub(super) struct Ticket {
     port: u16,
     nonce: [u8; 32],
     password: [u8; 8],
+    name: String,
+}
+
+impl Ticket {
+    pub(super) fn title(&self) -> String {
+        format!("{}’s computer", self.name)
+    }
 }
 
 pub(super) fn ticket(line: &str) -> Option<Ticket> {
@@ -31,6 +38,27 @@ pub(super) fn ticket(line: &str) -> Option<Ticket> {
     let port = fields.next()?.parse::<u16>().ok()?;
     let token = fields.next()?;
     let password = fields.next()?.as_bytes();
+    let name = if let Some(encoded) = fields.next() {
+        if encoded.is_empty()
+            || encoded.len() > 768
+            || encoded.len() % 2 != 0
+            || !encoded.is_ascii()
+        {
+            return None;
+        }
+        let bytes = (0..encoded.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&encoded[i..i + 2], 16))
+            .collect::<Result<Vec<_>, _>>()
+            .ok()?;
+        let name = String::from_utf8(bytes).ok()?;
+        if name.chars().any(char::is_control) || name.trim().is_empty() {
+            return None;
+        }
+        name
+    } else {
+        "Bot".into()
+    };
     if fields.next().is_some()
         || port < 1024
         || token.len() != 64
@@ -49,6 +77,7 @@ pub(super) fn ticket(line: &str) -> Option<Ticket> {
     }
     Some(Ticket {
         port,
+        name,
         nonce,
         password: password.try_into().ok()?,
     })
@@ -60,7 +89,7 @@ pub(super) enum Wake {
     Frame,
     Closed,
 }
-type Latest = Arc<Mutex<Option<ImageBrush>>>;
+type Latest = Arc<Mutex<Option<(ImageBrush, Option<rfb::Screen>)>>>;
 
 fn receive(
     ticket: Ticket,
@@ -93,21 +122,27 @@ fn receive(
         if !frame.update(&mut reader)? {
             continue;
         }
-        if first {
-            // An unchanged screen can legitimately stay silent indefinitely.
-            reader.get_ref().set_read_timeout(None)?;
-            first = false;
-        }
-        let image = ImageBrush::new(ImageData {
-            data: Blob::new(Arc::new(frame.rgba.clone())),
-            format: ImageFormat::Rgba8,
-            alpha_type: ImageAlphaType::Alpha,
-            width: frame.width.into(),
-            height: frame.height.into(),
-        });
-        let notify = latest.lock().unwrap().replace(image).is_none();
-        if notify && proxy.send_event(Wake::Frame).is_err() {
-            return Ok(());
+        if frame.painted {
+            if first {
+                // An unchanged screen can legitimately stay silent indefinitely.
+                reader.get_ref().set_read_timeout(None)?;
+                first = false;
+            }
+            let image = ImageBrush::new(ImageData {
+                data: Blob::new(Arc::new(frame.rgba.clone())),
+                format: ImageFormat::Rgba8,
+                alpha_type: ImageAlphaType::Alpha,
+                width: frame.width.into(),
+                height: frame.height.into(),
+            });
+            let notify = latest
+                .lock()
+                .unwrap()
+                .replace((image, frame.screen))
+                .is_none();
+            if notify && proxy.send_event(Wake::Frame).is_err() {
+                return Ok(());
+            }
         }
         let mut request = Vec::new();
         frame.request(&mut request)?;
@@ -122,6 +157,10 @@ pub(super) struct Desktop {
     image: Option<ImageBrush>,
     tx: SyncSender<Vec<u8>>,
     input: input::Input,
+    screen: Option<rfb::Screen>,
+    original: Option<(u32, u32)>,
+    target: Option<(u32, u32)>,
+    requested: Option<(u32, u32)>,
 }
 
 impl Desktop {
@@ -132,6 +171,10 @@ impl Desktop {
             image: None,
             tx: tx.clone(),
             input: Default::default(),
+            screen: None,
+            original: None,
+            target: None,
+            requested: None,
         };
         let latest = view.latest.clone();
         std::thread::Builder::new()
@@ -143,9 +186,41 @@ impl Desktop {
         Ok(view)
     }
     pub(super) fn refresh(&mut self) {
-        if let Some(image) = self.latest.lock().unwrap().take() {
+        let latest = self.latest.lock().unwrap().take();
+        if let Some((image, screen)) = latest {
+            self.original
+                .get_or_insert((image.image.width, image.image.height));
+            self.screen = screen;
             self.image = Some(image);
+            self.request_size();
         }
+    }
+    pub(super) fn resize(&mut self, size: winit::dpi::PhysicalSize<u32>, fullscreen: bool) -> bool {
+        if size.width == 0 || size.height == 0 {
+            return true;
+        }
+        self.target = fullscreen.then_some((size.width, size.height));
+        self.request_size()
+    }
+
+    fn request_size(&mut self) -> bool {
+        let (Some(screen), Some(size)) = (self.screen, self.target.or(self.original)) else {
+            return true;
+        };
+        if self.requested == Some(size) {
+            return true;
+        }
+        let mut data = Vec::new();
+        if screen.resize(&mut data, size.0, size.1).unwrap_or(false) {
+            if self.tx.try_send(data).is_err() {
+                return false;
+            }
+            self.requested = Some(size);
+        } else {
+            // A previous request can still be in flight. Recheck after its reply.
+            self.requested = None;
+        }
+        true
     }
     pub(super) fn release(&mut self) -> bool {
         let mut data = Vec::new();
@@ -157,13 +232,14 @@ impl Desktop {
         self.input.event(event, scale, &mut data);
         data.is_empty() || self.tx.try_send(data).is_ok()
     }
-    pub(super) fn draw(&mut self, canvas: &mut Scene, w: f32, h: f32, max: bool) {
+    pub(super) fn draw(&mut self, canvas: &mut Scene, w: f32, h: f32, max: bool, fullscreen: bool) {
         let Some(image) = &self.image else {
             return;
         };
         let width = image.image.width as f32;
         let height = image.image.height as f32;
-        let rect = fit(w, h, width, height, max);
+        let rect = fit(w, h, width, height, max, fullscreen);
+        let top = if fullscreen { 0. } else { theme::CAPTION_H };
         self.input.viewport = Some((rect, width, height));
         if rect.w <= 0. || rect.h <= 0. {
             return;
@@ -172,7 +248,7 @@ impl Desktop {
             canvas,
             Affine::IDENTITY,
             theme::p().canvas,
-            &scene::rect(0., theme::CAPTION_H, w, h - theme::CAPTION_H),
+            &scene::rect(0., top, w, h - top),
         );
         scene::draw_image(
             canvas,
@@ -183,13 +259,18 @@ impl Desktop {
     }
 }
 
-fn fit(w: f32, h: f32, width: f32, height: f32, max: bool) -> Rect {
-    let edge = if max { 0. } else { koru_window::resize::BORDER };
-    let body = h - theme::CAPTION_H - edge;
+fn fit(w: f32, h: f32, width: f32, height: f32, max: bool, fullscreen: bool) -> Rect {
+    let top = if fullscreen { 0. } else { theme::CAPTION_H };
+    let edge = if max || fullscreen {
+        0.
+    } else {
+        koru_window::resize::BORDER
+    };
+    let body = h - top - edge;
     let k = ((w - 2. * edge) / width).min(body / height).max(0.);
     Rect::new(
         (w - width * k) / 2.,
-        theme::CAPTION_H + (body - height * k) / 2.,
+        top + (body - height * k) / 2.,
         width * k,
         height * k,
     )

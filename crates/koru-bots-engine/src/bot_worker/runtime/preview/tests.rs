@@ -68,6 +68,26 @@ fn text_history_only_from_the_selected_owner_and_bot() {
     assert!(project(&invalid, bot, owner, thread).is_none());
     assert!(project(&d, bot, Uuid::new_v4(), thread).is_none());
     assert!(project(&d, Uuid::new_v4(), owner, thread).is_none());
+    let mut retry = d.clone();
+    retry.continuation = true;
+    assert!(project(&retry, bot, owner, thread).is_none());
+    let mut failure = message(bot.to_string(), 4, "");
+    failure
+        .content
+        .references
+        .push(json!({"notice":"session_setup_failed","detail":"private"}));
+    retry.context.push(failure);
+    retry
+        .work
+        .push(message(format!("person:{owner}"), 5, "second question"));
+    let value = project(&retry, bot, owner, thread).unwrap();
+    assert_eq!(value["text"], "which fruit?\n\nsecond question");
+    assert!(!value.to_string().contains("private"));
+    retry.uncertain = true;
+    assert!(project(&retry, bot, owner, thread).is_none());
+    retry.uncertain = false;
+    retry.work[1].sender = bot.to_string();
+    assert!(project(&retry, bot, owner, thread).is_none());
     d.uncertain = true;
     assert!(project(&d, bot, owner, thread).is_none());
     d.uncertain = false;

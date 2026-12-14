@@ -19,7 +19,7 @@ use std::{
 use vello::Scene;
 use winit::{
     dpi::{LogicalSize, PhysicalSize},
-    event::WindowEvent,
+    event::{ElementState, WindowEvent},
     event_loop::EventLoopProxy,
     keyboard::{Key, ModifiersState},
     window::{ResizeDirection, Window, WindowAttributes},
@@ -57,6 +57,7 @@ struct Viewer {
     surface: Option<(WebSurface, Receiver<WebEvent>)>,
     url: String,
     ticket: Option<native::Ticket>,
+    native_title: Option<String>,
     desktop: Option<Desktop>,
     announced: bool,
     proxy: Option<EventLoopProxy<Wake>>,
@@ -64,6 +65,8 @@ struct Viewer {
     controlling: Option<bool>,
     header: Header,
     maximized: bool,
+    fullscreen: bool,
+    fullscreen_request: Option<bool>,
     request: Option<WindowRequest>,
     exit: bool,
 }
@@ -80,6 +83,29 @@ fn bounds(size: PhysicalSize<u32>, scale: f64, maximized: bool) -> PhysicalRect 
 }
 
 impl Viewer {
+    fn title(&self, status: &str) -> String {
+        let name = self.native_title.as_deref().unwrap_or("Bot’s computer");
+        format!("Koru · {name} · {status}")
+    }
+
+    // Never send a local action to the remote screen beneath it. Forward
+    // releases so a drag ending over the exit control cannot get stuck.
+    fn local_pointer(&self, event: &WindowEvent, scale: f64) -> bool {
+        self.fullscreen
+            && match event {
+                WindowEvent::CursorMoved { position, .. } => {
+                    let p = position.to_logical::<f32>(scale);
+                    self.header.hit(p.x, p.y) == Some(Hit::Fullscreen)
+                }
+                WindowEvent::MouseInput {
+                    state: ElementState::Pressed,
+                    ..
+                }
+                | WindowEvent::MouseWheel { .. } => self.header.over_exit(),
+                _ => false,
+            }
+    }
+
     fn open(&mut self, parent: &Window) -> bool {
         let url = self.url.clone();
         let config = WebConfig {
@@ -119,7 +145,7 @@ impl MultiWindowApp for Viewer {
     fn window(&self, _: WindowKey) -> WindowAttributes {
         Window::default_attributes()
             .with_decorations(false)
-            .with_title("Koru · Bot’s computer · Connecting…")
+            .with_title(self.title("Connecting…"))
             .with_inner_size(LogicalSize::new(1120., 760.))
             .with_min_inner_size(LogicalSize::new(480., 360.))
     }
@@ -140,16 +166,36 @@ impl MultiWindowApp for Viewer {
         self.exit
     }
     fn raw_event(&mut self, _: WindowKey, parent: &Window, event: &WindowEvent) {
+        if self.desktop.is_some()
+            && matches!(
+                event,
+                WindowEvent::Resized(_) | WindowEvent::RedrawRequested
+            )
+        {
+            let fullscreen = parent.fullscreen().is_some();
+            if self.fullscreen != fullscreen {
+                self.fullscreen = fullscreen;
+                self.header.hover(None);
+                // The window can already cover the monitor. In that case
+                // the caption still changes even without a resize event.
+                if matches!(event, WindowEvent::RedrawRequested)
+                    && let Some(view) = &mut self.desktop
+                {
+                    self.exit |= !view.resize(parent.inner_size(), fullscreen);
+                }
+            }
+        }
         if matches!(event, WindowEvent::RedrawRequested) {
             if self.surface.is_none() && self.desktop.is_none() {
                 theme::set_dark(parent.theme() == Some(winit::window::Theme::Dark));
                 self.exit = !self.open(parent);
             } else if self.controlling.is_some() && !self.ready.replace(true) {
                 // The operator recognises this title when reactivating the viewer.
-                parent.set_title("Koru · Bot’s computer · Local Firecracker");
+                parent.set_title(&self.title("Local Firecracker"));
             }
         }
         if self.controlling == Some(true)
+            && !self.local_pointer(event, parent.scale_factor())
             && let Some(view) = &mut self.desktop
         {
             self.exit |= !view.event(event, parent.scale_factor());
@@ -211,6 +257,12 @@ impl MultiWindowApp for Viewer {
         redraw
     }
     fn resized(&mut self, _: WindowKey, size: PhysicalSize<u32>, scale: f64) {
+        if let Some(view) = &mut self.desktop {
+            if size.width > 0 && size.height > 0 {
+                self.exit |= !view.resize(size, self.fullscreen);
+            }
+            return;
+        }
         let rect = bounds(size, scale, self.maximized);
         if rect.width > 0
             && rect.height > 0
@@ -228,7 +280,7 @@ impl MultiWindowApp for Viewer {
         y: f32,
         max: bool,
     ) -> Option<ResizeDirection> {
-        resize::edge(w, h, x, y, max)
+        resize::edge(w, h, x, y, max || self.fullscreen)
     }
     fn set_maximised(&mut self, _: WindowKey, max: bool) -> bool {
         std::mem::replace(&mut self.maximized, max) != max
@@ -236,8 +288,11 @@ impl MultiWindowApp for Viewer {
     fn take_window_request(&mut self, _: WindowKey) -> Option<WindowRequest> {
         self.request.take()
     }
+    fn take_fullscreen_request(&mut self, _: WindowKey) -> Option<bool> {
+        self.fullscreen_request.take()
+    }
     fn is_caption(&self, _: WindowKey, x: f32, y: f32) -> bool {
-        y < theme::CAPTION_H && self.header.hit(x, y).is_none()
+        !self.fullscreen && y < theme::CAPTION_H && self.header.hit(x, y).is_none()
     }
     fn pointer_moved(&mut self, _: WindowKey, x: f32, y: f32) -> bool {
         self.header.hover(self.header.hit(x, y))
@@ -252,6 +307,12 @@ impl MultiWindowApp for Viewer {
                 self.request = Some(WindowRequest::ToggleMaximise)
             }
             Some(Hit::Window(Action::Close) | Hit::End) => self.exit = true,
+            Some(Hit::Fullscreen) => {
+                if let Some(view) = &mut self.desktop {
+                    self.exit |= !view.release();
+                }
+                self.fullscreen_request = Some(!self.fullscreen);
+            }
             Some(Hit::Control) => {
                 if let Some(view) = &mut self.desktop {
                     self.exit |= !view.release();
@@ -278,19 +339,34 @@ impl MultiWindowApp for Viewer {
     }
     fn draw(&mut self, _: WindowKey, scene: &mut Scene, engine: &mut TextEngine, w: f32, h: f32) {
         if let Some(view) = &mut self.desktop {
-            view.draw(scene, w, h, self.maximized);
+            view.draw(scene, w, h, self.maximized, self.fullscreen);
         }
-        self.header
-            .draw(scene, engine, w, self.maximized, self.controlling);
+        if self.fullscreen {
+            self.header.draw_fullscreen(scene, engine, w);
+        } else {
+            self.header.draw(
+                scene,
+                engine,
+                w,
+                self.maximized,
+                self.controlling,
+                self.native_title.as_deref(),
+            );
+        }
     }
 }
 
 pub fn run() -> bool {
     let mut url = String::new();
-    if std::io::stdin().take(128).read_to_string(&mut url).is_err() {
+    if std::io::stdin()
+        .take(1024)
+        .read_to_string(&mut url)
+        .is_err()
+    {
         return false;
     }
     let ticket = native::ticket(&url);
+    let native_title = ticket.as_ref().map(native::Ticket::title);
     if ticket.is_some() {
         url.clear();
     } else if !allowed(&url) {
@@ -300,6 +376,7 @@ pub fn run() -> bool {
     run_windows(|_| Viewer {
         url,
         ticket,
+        native_title,
         ready: ready.clone(),
         ..Default::default()
     })

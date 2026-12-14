@@ -747,10 +747,20 @@ New preview sessions render VNC directly in Koru on Windows. An operator
 already running before the update keeps its original viewer until the VM
 is moved back. For the native path, build with `koru.bat root` while the
 slot is free, then start the VM. The Koru title bar sits directly above
-the guest desktop. Choose **Release control** to watch
+the guest desktop and uses the Bot name captured at placement. Chromium
+starts on a new tab. Choose **Full screen** to request the monitor’s pixel
+dimensions from the VM. To leave, point at the top center and choose
+**Exit full screen**. Choose **Release control** to watch
 and **Take control** to resume input. The window's × closes the viewer
 at any width. Wider windows also show **Close viewer**. Both leave the
-guest running. Other objectives can use quota every minute. Pause them
+guest running.
+
+Send the exact text `Koru browser check` in the cloud chat or use it as
+a Routine objective. It opens a temporary page in the Bot’s Chromium
+profile, presses Enter on the page’s button and verifies the title change.
+It uses no model quota. The test page closes itself after success.
+This checks a single browser action. The Grok session remains text-only.
+Other objectives can use quota every minute. Pause them
 individually before ending a test.
 
 **Move local** stops the VM after active work completes. The VM keeps
