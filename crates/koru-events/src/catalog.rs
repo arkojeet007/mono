@@ -2062,6 +2062,109 @@ payload!(TerminalTabOpened, "terminal.tab.opened", |self| {
         .attr("kind", AttrValue::Token(self.kind.token().to_string()))
 });
 
+/// Which Koru Code Git operation ran — `terminal.code.operation`'s `operation`
+/// vocabulary.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TerminalCodeOp {
+    List,
+    Status,
+    Create,
+    Remove,
+    CheckRemoval,
+    Settings,
+}
+
+impl TerminalCodeOp {
+    pub fn token(self) -> &'static str {
+        match self {
+            TerminalCodeOp::List => "list",
+            TerminalCodeOp::Status => "status",
+            TerminalCodeOp::Create => "create",
+            TerminalCodeOp::Remove => "remove",
+            TerminalCodeOp::CheckRemoval => "check_removal",
+            TerminalCodeOp::Settings => "settings",
+        }
+    }
+}
+
+/// Outcome of a Koru Code Git operation — `terminal.code.operation`'s `outcome`
+/// vocabulary.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TerminalCodeOutcome {
+    Ok,
+    Refused,
+    Failed,
+}
+
+impl TerminalCodeOutcome {
+    pub fn token(self) -> &'static str {
+        match self {
+            TerminalCodeOutcome::Ok => "ok",
+            TerminalCodeOutcome::Refused => "refused",
+            TerminalCodeOutcome::Failed => "failed",
+        }
+    }
+}
+
+/// Closed refusal reason — `terminal.code.operation`'s `refusal_reason`
+/// vocabulary.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TerminalCodeRefusalReason {
+    None,
+    Unpublished,
+    Uncommitted,
+    Locked,
+    SessionStuck,
+    Conflict,
+    GitUnavailable,
+    Other,
+}
+
+impl TerminalCodeRefusalReason {
+    pub fn token(self) -> &'static str {
+        match self {
+            TerminalCodeRefusalReason::None => "none",
+            TerminalCodeRefusalReason::Unpublished => "unpublished",
+            TerminalCodeRefusalReason::Uncommitted => "uncommitted",
+            TerminalCodeRefusalReason::Locked => "locked",
+            TerminalCodeRefusalReason::SessionStuck => "session_stuck",
+            TerminalCodeRefusalReason::Conflict => "conflict",
+            TerminalCodeRefusalReason::GitUnavailable => "git_unavailable",
+            TerminalCodeRefusalReason::Other => "other",
+        }
+    }
+}
+
+/// `terminal.code.operation`: one Koru Code Git operation reached its answer.
+/// Paths, branch names, task text and repository names deliberately have no
+/// field.
+pub struct TerminalCodeOperation {
+    pub operation: TerminalCodeOp,
+    pub outcome: TerminalCodeOutcome,
+    pub duration_ms_bucket: u32,
+    pub refusal_reason: TerminalCodeRefusalReason,
+}
+
+payload!(TerminalCodeOperation, "terminal.code.operation", |self| {
+    Draft::new(EventName::from_static(Self::NAME))
+        .attr(
+            "operation",
+            AttrValue::Token(self.operation.token().to_string()),
+        )
+        .attr(
+            "outcome",
+            AttrValue::Token(self.outcome.token().to_string()),
+        )
+        .attr(
+            "duration_ms_bucket",
+            AttrValue::Bucket(self.duration_ms_bucket),
+        )
+        .attr(
+            "refusal_reason",
+            AttrValue::Token(self.refusal_reason.token().to_string()),
+        )
+});
+
 // ---------------------------------------------------------------- Cloud MCP
 //
 // The hosted MCP server's usage (Cloud MCP TECHNICAL.final C18, §12). The

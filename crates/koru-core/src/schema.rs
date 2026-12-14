@@ -27,6 +27,7 @@ use loro::{
 };
 use uuid::Uuid;
 
+pub mod assignment;
 pub mod file_references;
 mod read_validation;
 pub use read_validation::{DocumentReadIdentity, DocumentReadValidationError, NodeReadEvidence};

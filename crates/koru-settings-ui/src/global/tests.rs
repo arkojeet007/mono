@@ -159,14 +159,14 @@ fn text_controls_apply_immediately_and_raster_reset_keeps_heading_weight() {
     assert!(choose(&mut surface, "500"));
     assert_eq!(theme::headings_font().weight_for(Some(1)), 500.0);
     assert_eq!(theme::headings_font().weight_for(Some(6)), 500.0);
-    assert!(choose(&mut surface, "1.25"));
-    assert_eq!(koru_draw::text_rendering::current().gamma, 1.25);
+    assert!(choose(&mut surface, "1.5"));
+    assert_eq!(koru_draw::text_rendering::current().gamma, 1.5);
     assert!(choose(&mut surface, "MSAA8"));
     assert_eq!(
         koru_draw::text_rendering::current().antialiasing,
         koru_settings::TextAntialiasing::Msaa8
     );
-    assert_eq!(koru_draw::text_rendering::current().gamma, 1.25);
+    assert_eq!(koru_draw::text_rendering::current().gamma, 1.5);
     assert!(choose(&mut surface, "Restore defaults"));
     assert_eq!(
         koru_draw::text_rendering::current(),

@@ -2684,6 +2684,47 @@ impl BuiltInDocument {
         docview::State::read(ws, self.body(), self.body().armed())
     }
 
+    /// The assignment flyout lives in the shell. Keep the original menu
+    /// and selection until the user chooses a Bot or dismisses both.
+    pub fn assignment_flyout(&mut self, ws: &WorkspaceDoc) -> Option<(Rect, Rect)> {
+        let OpenMenu::Context(menu) = self.menu? else {
+            return None;
+        };
+        let i = menu.hover?;
+        if !matches!(
+            context_menu::choice_at(
+                i,
+                self.context_pill_kind(),
+                self.context_spell().as_ref(),
+                self.focused_block_context()
+            ),
+            Some(context_menu::Choice::AssignToBot)
+        ) {
+            return None;
+        }
+        let rows = self.menu_shape();
+        let vp = self.menu_viewport();
+        let row = menu.row_rect(&rows, vp, i);
+        let (x, y) = self.editor.view.pointer;
+        if self.editor.view.wants_assignment.is_none() {
+            if !row.contains(x, y) || !rows.get(i)?.selectable() {
+                return None;
+            }
+            let node = self
+                .context_reminder_node
+                .or_else(|| self.editor.body.focused().map(|r| r.id))?;
+            self.editor.request_bot_assignment(ws, node, None);
+        }
+        Some((menu.panel(&rows, vp), row))
+    }
+
+    pub fn finish_assignment_flyout(&mut self) {
+        if matches!(self.menu, Some(OpenMenu::Context(_))) {
+            self.menu = None;
+            self.bubble_hover = None;
+        }
+    }
+
     fn menu_key(&mut self, ws: &mut WorkspaceDoc, key: &Key) -> bool {
         let rows = self.menu_rows(ws);
         match key {
@@ -2699,6 +2740,21 @@ impl BuiltInDocument {
             Key::Named(NamedKey::ArrowUp) => {
                 if let Some(open) = self.menu.as_mut() {
                     open.menu_mut().step(&rows, -1);
+                }
+            }
+            Key::Named(NamedKey::ArrowRight) if matches!(self.menu, Some(OpenMenu::Context(_))) => {
+                if let Some(i) = self.menu.and_then(|m| m.menu().hover)
+                    && matches!(
+                        context_menu::choice_at(
+                            i,
+                            self.context_pill_kind(),
+                            self.context_spell().as_ref(),
+                            self.focused_block_context()
+                        ),
+                        Some(context_menu::Choice::AssignToBot)
+                    )
+                {
+                    self.choose_menu(ws, i, None);
                 }
             }
             Key::Named(NamedKey::Enter) => {
@@ -3016,29 +3072,28 @@ impl BuiltInDocument {
                         self.editor.open_move_selection_picker(ws);
                         None
                     }
-                    // The view only asks. Starting an agent needs the gateway,
-                    // a device and a store, none of which is a view's, so the
-                    // shell drains this and opens the one delegation modal —
-                    // the same surface `/delegate` reaches.
-                    Some(context_menu::Choice::Delegate) => {
-                        let node = self.context_reminder_node.or_else(|| {
+                    Some(context_menu::Choice::AssignToBot) => {
+                        let node = reminder_node.or_else(|| {
                             koru_editor::Editing::body(&self.editor)
                                 .focused()
                                 .map(|row| row.id)
                         });
-                        // **What the row says becomes what was asked for.**
-                        // Somebody who right-clicks a line and chooses
-                        // *Delegate* has written the objective already; the
-                        // modal opening empty asks them to write it twice.
-                        // Read here because this is where the document is.
-                        // **`koru_editor`'s reading, not a second copy.**
-                        // `/delegate` reads the same row the same way (see
-                        // `koru_editor::objective`), and two answers to "what
-                        // does this line say" is exactly the pair that drifts.
-                        let objective = node
-                            .map(|node| koru_editor::row_words(ws, node))
-                            .unwrap_or_default();
-                        koru_editor::Editing::request_delegation(&mut self.editor, node, objective);
+                        if koru_features::bots()
+                            && let Some(node) = node
+                        {
+                            self.menu = open;
+                            self.context_reminder_node = reminder_node;
+                            self.context_reminder = reminder;
+                            if let Some(parent) = self.menu.as_mut() {
+                                parent.menu_mut().hover = Some(i);
+                            }
+                            koru_editor::Editing::request_bot_assignment(
+                                &mut self.editor,
+                                ws,
+                                node,
+                                None,
+                            );
+                        }
                         None
                     }
                     Some(context_menu::Choice::Tags) => {

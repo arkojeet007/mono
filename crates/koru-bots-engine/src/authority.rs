@@ -221,7 +221,9 @@ impl Database {
             return Err(Error::SessionConflict);
         }
         let running: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM turns WHERE bot=?1 AND thread=?2 AND state IN ('running','needs_you'))",
+            "SELECT EXISTS(SELECT 1 FROM turns WHERE thread=?2 AND (
+               (bot=?1 AND state IN ('running','needs_you')) OR
+               (state IN ('running','needs_you','parked') AND EXISTS(SELECT 1 FROM room_floor WHERE thread=?2))))",
             params![who.bot.to_string(), request.thread.to_string()],
             |r| r.get(0),
         )?;
@@ -259,6 +261,18 @@ impl Database {
         budget: usize,
         now: i64,
     ) -> Result<Option<messages::Delivery>, Error> {
+        self.claim_launched_session(who, session, resume, budget, now, None)
+    }
+
+    pub(crate) fn claim_launched_session(
+        &mut self,
+        who: Worker,
+        session: Uuid,
+        resume: messages::Resume,
+        budget: usize,
+        now: i64,
+        provenance: Option<&crate::carrier::LaunchProvenance>,
+    ) -> Result<Option<messages::Delivery>, Error> {
         worker(&self.connection, who)?;
         let thread:Option<String>=self.connection.query_row("SELECT thread FROM credentials WHERE bot=?1 AND worker_incarnation=?2 AND session=?3 AND revoked=0",params![who.bot.to_string(),who.incarnation.to_string(),session.to_string()],|r|r.get(0)).optional()?;
         let thread = id(thread.ok_or(Error::CredentialRevoked)?)?;
@@ -272,7 +286,7 @@ impl Database {
         if used {
             return Err(Error::SessionConflict);
         }
-        self.claim_messages(
+        self.claim_with_provenance(
             who.bot,
             thread,
             who.incarnation,
@@ -280,6 +294,7 @@ impl Database {
             resume,
             budget,
             now,
+            provenance,
         )
     }
 }

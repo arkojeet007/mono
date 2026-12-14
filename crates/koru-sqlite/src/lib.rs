@@ -46,7 +46,11 @@ pub use memory::{MemoryName, is_memory_only, open_memory};
 
 /// One forward step. `sql` runs inside a transaction; if it fails, the
 /// version does not move and nothing is left half-applied.
+#[derive(Default)]
 pub struct Migration {
+    /// Opt in only for a table rebuild. Suspend FK enforcement outside the
+    /// transaction, inspect every table before stamping, then restore it.
+    pub rebuild_tables: bool,
     pub to: i64,
     /// What the step is called in the log — the schema file's name where
     /// there is one, a short label otherwise.
@@ -243,28 +247,21 @@ pub fn migrate(
             migration = step.name,
             "applying SQL migration"
         );
-        let tx = connection
-            .transaction()
-            .map_err(|error| OpenError::sql(database, "begin a migration of", error))?;
-        if !step.sql.trim().is_empty() {
-            tx.execute_batch(step.sql)
-                .map_err(|error| OpenError::sql(database, "apply a migration of", error))?;
+        if step.rebuild_tables {
+            let mut guard = ForeignKeys {
+                database,
+                connection,
+                restored: false,
+            };
+            let result = guard
+                .set(false)
+                .and_then(|()| apply_step(database, step, guard.connection));
+            guard.set(true)?;
+            guard.restored = true;
+            result?;
+        } else {
+            apply_step(database, step, connection)?;
         }
-        for (table, column, declaration) in step.columns {
-            if has_column(database, &tx, table, column)? {
-                continue;
-            }
-            tx.execute_batch(&format!(
-                "ALTER TABLE {table} ADD COLUMN {column} {declaration};"
-            ))
-            .map_err(|error| OpenError::sql(database, "add a column in a migration of", error))?;
-        }
-        // `user_version` takes no parameter binding. `step.to` is an `i64`
-        // from a compiled-in table, so there is no injection surface here.
-        tx.pragma_update(None, "user_version", step.to)
-            .map_err(|error| OpenError::sql(database, "stamp a migration of", error))?;
-        tx.commit()
-            .map_err(|error| OpenError::sql(database, "commit a migration of", error))?;
         tracing::info!(
             database,
             from,
@@ -276,6 +273,100 @@ pub fn migrate(
         from = step.to;
     }
     user_version(database, connection)
+}
+
+// SQLite silently ignores foreign_keys changes inside a transaction.
+// Verify both transitions. Restore explicitly on returned errors, and
+// also on unwinding after the transaction has rolled back.
+struct ForeignKeys<'a> {
+    database: &'static str,
+    connection: &'a mut Connection,
+    restored: bool,
+}
+impl ForeignKeys<'_> {
+    fn set(&mut self, enabled: bool) -> Result<(), OpenError> {
+        let operation = if enabled {
+            "restore foreign keys after migrating"
+        } else {
+            "suspend foreign keys before migrating"
+        };
+        let sql = |e| OpenError::sql(self.database, operation, e);
+        self.connection
+            .pragma_update(None, "foreign_keys", enabled)
+            .map_err(sql)?;
+        let actual: i64 = self
+            .connection
+            .pragma_query_value(None, "foreign_keys", |r| r.get(0))
+            .map_err(sql)?;
+        if actual != i64::from(enabled) {
+            return Err(OpenError::Storage {
+                database: self.database,
+                operation,
+                detail: "foreign_keys did not change".into(),
+            });
+        }
+        Ok(())
+    }
+}
+impl Drop for ForeignKeys<'_> {
+    fn drop(&mut self) {
+        if !self.restored {
+            let _ = self.set(true);
+        }
+    }
+}
+
+fn apply_step(
+    database: &'static str,
+    step: &Migration,
+    connection: &mut Connection,
+) -> Result<(), OpenError> {
+    const VERIFY: &str = "verify foreign keys after migrating";
+    let tx = if step.rebuild_tables {
+        connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+    } else {
+        connection.transaction()
+    }
+    .map_err(|error| OpenError::sql(database, "begin a migration of", error))?;
+    if !step.sql.trim().is_empty() {
+        tx.execute_batch(step.sql)
+            .map_err(|error| OpenError::sql(database, "apply a migration of", error))?;
+    }
+    for (table, column, declaration) in step.columns {
+        if has_column(database, &tx, table, column)? {
+            continue;
+        }
+        tx.execute_batch(&format!(
+            "ALTER TABLE {table} ADD COLUMN {column} {declaration};"
+        ))
+        .map_err(|error| OpenError::sql(database, "add a column in a migration of", error))?;
+    }
+    if step.rebuild_tables {
+        let mut check = tx
+            .prepare("PRAGMA foreign_key_check")
+            .map_err(|e| OpenError::sql(database, VERIFY, e))?;
+        let mut rows = check
+            .query([])
+            .map_err(|e| OpenError::sql(database, VERIFY, e))?;
+        if rows
+            .next()
+            .map_err(|e| OpenError::sql(database, VERIFY, e))?
+            .is_some()
+        {
+            return Err(OpenError::Storage {
+                database,
+                operation: VERIFY,
+                detail: "foreign key violation".into(),
+            });
+        }
+    }
+    // `user_version` takes no parameter binding. `step.to` is an `i64`
+    // from a compiled-in table, so there is no injection surface here.
+    tx.pragma_update(None, "user_version", step.to)
+        .map_err(|error| OpenError::sql(database, "stamp a migration of", error))?;
+    tx.commit()
+        .map_err(|error| OpenError::sql(database, "commit a migration of", error))?;
+    Ok(())
 }
 
 pub fn user_version(database: &'static str, connection: &Connection) -> Result<i64, OpenError> {

@@ -149,6 +149,7 @@ impl Fixture {
                     owner: "owner".into(),
                 },
                 &Envelope {
+                    mentions: Vec::new(),
                     id: Uuid::new_v4(),
                     to: key.bot,
                     thread: Some(key.thread),

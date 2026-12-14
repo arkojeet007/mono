@@ -185,6 +185,7 @@ fn decision_migration_ai22_precommit_fk_failure_rolls_back_schema_rows_and_stamp
         MIGRATIONS[21].sql
     );
     let steps = [Migration {
+        rebuild_tables: false,
         to: 22,
         name: "022_fk_failure_fixture.sql",
         sql: Box::leak(sql.into_boxed_str()),

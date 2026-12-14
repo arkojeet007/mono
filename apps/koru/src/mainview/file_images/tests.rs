@@ -12,6 +12,34 @@ fn picture() -> Arc<ViewerImage> {
 }
 
 #[test]
+fn artifact_image_save_reports_once_even_after_close_without_leaking_the_path() {
+    use koru_i18n::{Key as Words, t};
+    let (mut v, _) = crate::mainview::harness::container();
+    for (result, key) in [
+        (Ok(()), Words::BotsSaved),
+        (
+            Err(String::from("sensitive path")),
+            Words::AssignmentArtifactSaveFailed,
+        ),
+    ] {
+        v.open_artifact_image("image.png".into(), Arc::new(vec![]), picture());
+        let (tx, rx) = std::sync::mpsc::channel();
+        v.file_images.saving = Some(rx);
+        assert!(v.file_images.save_deadline().is_some());
+        assert!(!v.maintain_artifact_image_save());
+        assert!(v.file_image_input(|_| Outcome::Close));
+        tx.send(result).unwrap();
+        assert!(v.maintain_artifact_image_save());
+        assert_eq!(
+            v.toast.as_ref().unwrap().0.message(),
+            t(crate::format::lang(), key)
+        );
+        assert!(v.file_images.save_deadline().is_none());
+        assert!(!v.maintain_artifact_image_save());
+    }
+}
+
+#[test]
 fn workspace_image_viewer_search_selects_opens_and_closes_without_losing_selection() {
     let (mut view, mut workspace) = crate::mainview::harness::container();
     let file = DocumentId::new();

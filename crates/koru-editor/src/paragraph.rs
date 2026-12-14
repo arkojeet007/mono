@@ -139,6 +139,9 @@ pub struct Paragraph {
     /// Each pill's palette, caption and dangling state, resolved once per
     /// rebuild so drawing a frame never reads the document.
     pub pills: HashMap<koru_core::AttrId, PillInfo>,
+    /// Width used by the last reflow. A live caption update, hit test and
+    /// paint must use the exact same fitted visual as the inline box.
+    pub(crate) assignment_width: f32,
     /// The attribute chips this row's node earns — a tag chip per `koru.tag`,
     /// a swatch for `koru.color` — derived once per rebuild/refresh by
     /// [`crate::chips::attribute_chips`]. Empty for the common row, and an
@@ -311,6 +314,7 @@ impl Paragraph {
             text: node.content.as_text().unwrap_or_default().to_string(),
             runs,
             pills,
+            assignment_width: f32::INFINITY,
             chips: crate::chips::attribute_chips(node),
             icon: node.meta.icon.clone(),
             level_name: node.meta.level_name.clone(),
@@ -534,7 +538,9 @@ impl Paragraph {
                 next.trashed = current.trashed;
                 if matches!(
                     current.kind,
-                    koru_draw::pill::PillKind::Schedule | koru_draw::pill::PillKind::SchedulePaused
+                    koru_draw::pill::PillKind::Schedule
+                        | koru_draw::pill::PillKind::SchedulePaused
+                        | koru_draw::pill::PillKind::Assignment(..)
                 ) {
                     next.kind = current.kind;
                 }

@@ -19,7 +19,12 @@ fn navigation(
     after: Option<uuid::Uuid>,
 ) -> Result<crate::managed_navigation::Page, koru_ai_wire::Failure> {
     match client.ai().bot_thread(&C::Cards { thread, after })? {
-        R::Cards { items, next } => Ok(crate::managed_navigation::Page { after, items, next }),
+        R::Cards { items, next } => Ok(crate::managed_navigation::Page {
+            after,
+            items,
+            next,
+            ..Default::default()
+        }),
         _ => Err(malformed()),
     }
 }
@@ -80,9 +85,11 @@ fn refreshed(
     // published into history; events never outrun the snapshot we send.
     let R::Observed {
         boot,
+        assign_summary_rev,
         cursor,
         gap,
         entries,
+        ..
     } = client.ai().bot_thread(&C::Observe {
         thread: poll.thread,
         boot: poll.boot,
@@ -93,6 +100,7 @@ fn refreshed(
     };
     if !poll.full && !needs_full_refresh(gap, &entries) {
         return Ok(PollOutcome::Observed(Feed {
+            summary_rev: assign_summary_rev,
             boot,
             cursor,
             gap,
@@ -115,14 +123,31 @@ fn refreshed(
     else {
         return Err(malformed());
     };
+    let mut navigation = navigation(client, poll.thread, poll.navigation_after)?;
+    if snapshot.conversation.label.purpose == koru_ai_core::bots::BotChatPurpose::Main {
+        navigation.references = crate::managed_navigation::timeline::read(
+            &navigation.items,
+            poll.reference_stamp,
+            (boot, assign_summary_rev),
+            |targets| match client
+                .ai()
+                .bot_thread(&C::ReferenceSummaries { targets })
+                .ok()?
+            {
+                R::ReferenceSummaries { items } => Some(items),
+                _ => None,
+            },
+        );
+    }
     Ok(PollOutcome::Refreshed(Box::new(Refreshed {
-        navigation: navigation(client, poll.thread, poll.navigation_after)?,
+        navigation,
         attention: attention(client, poll.thread, poll.attention_after)?,
         snapshot,
         messages,
         after,
         questions,
         feed: Feed {
+            summary_rev: assign_summary_rev,
             boot,
             cursor,
             gap,
@@ -307,6 +332,7 @@ pub(super) fn handle(
         }
         Command::EnginePoll(poll) => {
             let poll = Poll {
+                reference_stamp: poll.reference_stamp,
                 navigation_after: poll.navigation_after,
                 attention_after: poll.attention_after.clone(),
                 thread: poll.thread,

@@ -784,6 +784,7 @@ fn terminal_settings_round_trip() {
         cursor_height: TerminalCursorHeight::Tall,
         cursor_blink: TerminalCursorBlink::On,
         composer_default: false,
+        default_shell: Some("powershell".into()),
     };
     let written = render_terminal(&settings);
     let mut again = TerminalSettings::default();

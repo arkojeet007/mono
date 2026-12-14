@@ -492,7 +492,13 @@ Returns: a WebSocket; the token travels on the upgrade, never in the protocol
 
 A document's whole state, for a client that has none
 
-Returns: application/octet-stream — a Loro snapshot, ready to import
+Returns: application/octet-stream — a Loro snapshot, ready to import. X-Koru-Document-Seq identifies the local journal position when the replica matches durable storage.
+
+## POST `/v1/workspaces/{id}/updates-since/{document}`
+
+Catch up a document from a binary Loro version vector
+
+Returns: Send a Loro version vector as application/octet-stream. Returns binary Loro updates or an empty body when current, with the local journal position in X-Koru-Document-Seq.
 
 ## GET `/v1/workspaces/{id}/documents/{document}/history`
 
@@ -586,13 +592,13 @@ Returns: nothing. Machine-local and derived: it feeds recent queries and a works
 
 ## POST `/v1/ai/bots/engine`
 
-Read or change engine-owned Bots and conversations
+Read or change engine-owned Bots and conversations and inspect workspace Metrics
 
 Returns: An owner-scoped read, revision-checked durable receipt, or explicit live-feed gap. Available only when the supervised Bots engine is composed; no legacy data is read.
 
 ## POST `/v1/ai/bots`
 
-Create or configure an engine-owned Bot, manage its Library and Routines, pause, archive, trash or restore it, and list its conversations and activity
+Manage an engine-owned Bot, its Library and Routines, list conversations and activity, and inspect workspace Metrics
 
 Returns: Native engine configuration, revision-checked receipts, Library page bindings, Routine observations and controls, conversation references or lifecycle progress. New Routines are enabled by default. Library pages provide context without granting edit permission. Conversation history and messages use the Bot thread API; ordinary AI chats and Runs do not execute Bot work.
 

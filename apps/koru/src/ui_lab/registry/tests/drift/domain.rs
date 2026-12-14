@@ -678,6 +678,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../crates/koru-editor/src/accessibility/text_positions.rs"),
     ),
     (
+        "crates/koru-editor/src/assignments.rs",
+        include_str!("../../../../../../../crates/koru-editor/src/assignments.rs"),
+    ),
+    (
         "crates/koru-editor/src/body.rs",
         include_str!("../../../../../../../crates/koru-editor/src/body.rs"),
     ),
@@ -692,6 +696,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
     (
         "crates/koru-editor/src/clipboard.rs",
         include_str!("../../../../../../../crates/koru-editor/src/clipboard.rs"),
+    ),
+    (
+        "crates/koru-editor/src/clipboard/lists.rs",
+        include_str!("../../../../../../../crates/koru-editor/src/clipboard/lists.rs"),
     ),
     (
         "crates/koru-editor/src/components/attr_menu.rs",
@@ -2044,6 +2052,7 @@ pub(super) const CRATES: &[Crate] = &[
                 "accessibility",
                 Module::Records(&["H-EDITOR-ACCESSIBILITY"]),
             ),
+            ("assignments", Module::Records(&["C-DOCUMENT-EDITOR"])),
             ("body", Module::Records(&["C-DOCUMENT-EDITOR"])),
             (
                 "browser",

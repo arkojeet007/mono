@@ -55,12 +55,8 @@ pub enum Choice {
     /// Open the document picker in move mode over the selection — the same
     /// picker `@` over marked rows opens, hence the `@` hint on the row.
     MoveToDocument,
-    /// **Hand this work to an agent** (ROADMAP D7): one of the four gestures
-    /// behind the single delegation entry. Beside *Add reminder* because it is
-    /// the same shape of thought — hand this line to something that will act
-    /// on it later — and the view only *asks*: the modal belongs to the
-    /// container.
-    Delegate,
+    /// Ask the container for a Bot assignment on the selected text or clicked row.
+    AssignToBot,
     /// Open the tag chooser over the selection (or the clicked row) — the
     /// same picker `/tag` and `#tag` open.
     Tags,
@@ -483,8 +479,7 @@ impl Choice {
     /// Whether this build shows the surface the choice belongs to
     /// (`koru_features`, guide/contributing/FEATURE-FLAGS.md): the task rows with
     /// tasks (Due stays — it still makes a task), the reminder rows with
-    /// reminders, Delegate with Koru AI and the agent views
-    /// (`koru_features::delegate`).
+    /// reminders and assignment with Bots.
     pub fn shown_in_product(self) -> bool {
         match self {
             Self::GoToTask | Self::CompleteTask | Self::RemoveFromTasks | Self::Priority => {
@@ -495,7 +490,7 @@ impl Choice {
             | Self::ReminderPause
             | Self::ReminderResume
             | Self::ReminderDelete => koru_features::reminders(),
-            Self::Delegate => koru_features::delegate(),
+            Self::AssignToBot => koru_features::bots(),
             // A developer's switch rather than a product flag, filtered the
             // same way so the drawn rows and the map agree.
             Self::SaveReading => koru_workspace_host::reading_file::enabled(),
@@ -858,17 +853,13 @@ fn full_rows(
         ))
         .with_icon(icons::CLOCK)
         .enabled(has_reminder_target),
-        // **Delegating is the reminder's sibling**: both hand this line to
-        // something that will act on it later, which is why the row sits
-        // beside it rather than up with Cut and Copy. The Agents identity
-        // glyph, the one the slash command and the `+` menu wear, so four
-        // gestures reaching one modal look like each other. No chord —
-        // `Ctrl+Enter` belongs to the modal this row opens, not to the row.
-        // Enabled whenever there is a row under the pointer: a delegation
-        // needs an objective, not a selection, and the selection is only what
-        // it starts with.
-        menu::Row::item(koru_i18n::t(lang, koru_i18n::Key::DelegateMenuRow))
+        menu::Row::item(koru_i18n::t(lang, koru_i18n::Key::AssignToBot))
             .with_icon(icons::ROBOT)
+            .with_trailing(menu::Trailing::Note(if lang.is_rtl() {
+                "‹"
+            } else {
+                "›"
+            }))
             .enabled(has_target),
         // **The last row of the row menu, below a hairline, in red** — the
         // design's card, and the only place in this menu something is taken
@@ -1191,7 +1182,7 @@ fn choice_at_edit(index: usize, has_table: bool, picture: bool) -> Option<Choice
         13 => Some(Choice::Due),
         14 => Some(Choice::Priority),
         15 => Some(Choice::Remind),
-        16 => Some(Choice::Delegate),
+        16 => Some(Choice::AssignToBot),
         18 => Some(Choice::RemoveFromTasks),
         21 if has_table => Some(Choice::Table(koru_editor::table::Edit::ToggleView)),
         22 if has_table => Some(Choice::Table(koru_editor::table::Edit::InsertRowAbove)),
@@ -2472,7 +2463,7 @@ mod tests {
     #[test]
     fn ordinary_context_puts_toolbar_above_click_and_menu_below() {
         // **Higher up the page than it used to be**, because the menu grew a
-        // row: *Delegate…* joined the group the reminder closes, and a
+        // row: *Assign to @* joined the group the reminder closes, and a
         // seven-hundred-pixel window no longer has room below a click at 300
         // for the whole of it. What the test is about — toolbar above the
         // click, menu below, both left-aligned — is unchanged.
@@ -2832,8 +2823,43 @@ mod chip_menu_tests {
         assert!(labels(TaskContext::NotATask).contains(&"Complete".to_owned()));
     }
 
+    #[test]
+    fn the_document_menu_has_one_localized_assignment_action_when_bots_ship() {
+        koru_features::testing::with(koru_features::Features::ALL_ON, || {
+            for lang in koru_i18n::Lang::ALL {
+                let drawn = rows(
+                    true,
+                    true,
+                    false,
+                    TaskContext::Open,
+                    true,
+                    None,
+                    None,
+                    PillContext::None,
+                    None,
+                    lang,
+                );
+                let expected = koru_i18n::t(lang, koru_i18n::Key::AssignToBot);
+                let mut count = 0;
+                for (index, row) in drawn.iter().enumerate() {
+                    if let menu::Row::Item { label, .. } = row {
+                        assert_ne!(label.to_string(), "Delegate…");
+                        if label.to_string() == expected {
+                            count += 1;
+                            assert_eq!(
+                                choice_at(index, PillContext::None, None, None),
+                                Some(Choice::AssignToBot)
+                            );
+                        }
+                    }
+                }
+                assert_eq!(count, 1);
+            }
+        });
+    }
+
     /// **The simplified product's row menu** (koru-features all off): the
-    /// task, reminder and delegate rows are gone, no divider leads, trails or
+    /// task, reminder and assignment rows are gone, no divider leads, trails or
     /// doubles, and every row that is left — table group included — still
     /// maps to the choice its label names. This is the index trap the
     /// identity-based [`kept`] exists for.

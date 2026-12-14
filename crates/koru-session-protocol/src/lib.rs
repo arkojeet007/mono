@@ -14,6 +14,7 @@
 mod agent_commands;
 mod approval;
 mod attachment;
+mod code;
 mod command;
 mod delegation;
 mod error;
@@ -36,6 +37,7 @@ mod tool;
 pub use agent_commands::*;
 pub use approval::*;
 pub use attachment::*;
+pub use code::*;
 pub use command::*;
 pub use delegation::*;
 pub use error::*;

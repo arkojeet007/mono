@@ -132,7 +132,115 @@ fn repeated_firings_keep_their_own_reply_order_and_keyboard_thread_link() {
 }
 
 #[test]
-fn main_chat_keeps_result_anchors_without_transcript_rows() {
+fn main_chat_keeps_two_published_occurrences_when_a_third_is_running() {
+    use koru_ai_core::bots::references::{
+        ArtifactKind, ReferenceArtifact, ReferenceStatus as Status, ReferenceSummary,
+        ReferenceTarget,
+    };
+    let (mut view, commands, _) = surface();
+    let first = card();
+    let mut second = first.clone();
+    second.id = Uuid::new_v4();
+    second.sequence = 4;
+    second.message = Uuid::new_v4();
+    let result = second.routine.as_mut().unwrap();
+    result.occurrence = Uuid::new_v4();
+    result.reply = Uuid::new_v4();
+    let chat = first.thread.unwrap();
+    let shared_document = Uuid::new_v4();
+    let stamp = (Uuid::new_v4(), 7);
+    let cards = vec![second.clone(), first.clone()];
+    let references = timeline::read(&cards, None, stamp, |targets| {
+        assert_eq!(targets.len(), 2);
+        let mut items = Vec::new();
+        for (i, card) in [first.clone(), second.clone()].iter().enumerate() {
+            let result = card.routine.as_ref().unwrap();
+            let target = ReferenceTarget::RoutineOccurrence {
+                thread: chat,
+                occurrence: result.occurrence,
+            };
+            assert!(targets.contains(&target));
+            items.push(ReferenceSummary {
+                target,
+                status: Status::Replied,
+                duration_ms: Some((i + 1) as u64 * 60_000),
+                reply: Some(result.reply),
+                artifact_count: 1,
+                primary_artifact: Some(ReferenceArtifact {
+                    id: Uuid::new_v4(),
+                    kind: ArtifactKind::Document,
+                    title: format!("Brief {}", i + 1),
+                    workspace_id: None,
+                    document_id: Some(shared_document),
+                    attachment_id: None,
+                }),
+                title: card.title.clone(),
+                participants: Vec::new(),
+                origin: None,
+                link_state: None,
+                updated_at_ms: 0,
+            });
+        }
+        // A running third occurrence must never override a published one,
+        // even if the reader also has its live status.
+        items.push(ReferenceSummary {
+            target: ReferenceTarget::RoutineOccurrence {
+                thread: chat,
+                occurrence: Uuid::new_v4(),
+            },
+            status: Status::Working,
+            reply: None,
+            primary_artifact: None,
+            ..items[0].clone()
+        });
+        Some(items)
+    });
+    assert_eq!(references.items.len(), 2);
+    let state = view.managed.as_mut().unwrap();
+    state.navigation = State::new(Page {
+        items: cards.clone(),
+        references,
+        ..Default::default()
+    });
+    let unchanged = timeline::read(&cards, state.navigation.reference_stamp(), stamp, |_| {
+        panic!("unchanged revision")
+    });
+    assert!(!state.navigation.ingest(Page {
+        items: cards.clone(),
+        references: unchanged,
+        ..Default::default()
+    }));
+    let restarted = timeline::read(&cards, Some(stamp), (Uuid::new_v4(), 7), |_| {
+        Some(Vec::new())
+    });
+    assert!(!restarted.unchanged);
+    view.rebuild_managed_navigation(420.0);
+    view.place_managed_navigation(None, 0.);
+    let rows: Vec<_> = view
+        .navigation()
+        .rows
+        .iter()
+        .filter(|r| matches!(r.action, Some(Action::Timeline(..))))
+        .collect();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].id, first.id);
+    assert_eq!(rows[1].id, second.id);
+    assert!(rows[0].body.contains("Brief 1"));
+    assert!(rows[1].body.contains("Brief 2"));
+    assert!(rows[0].height > 0. && rows[1].top >= rows[0].top + rows[0].height);
+    let index = view
+        .navigation()
+        .rows
+        .iter()
+        .position(|r| r.id == second.id)
+        .unwrap();
+    assert!(view.activate_managed_navigation(index));
+    assert_eq!(view.take_open_bot_conversation().unwrap().2, chat);
+    assert!(commands.try_recv().is_err());
+}
+
+#[test]
+fn main_chat_shows_clickable_result_anchors_without_replaying_the_reply() {
     let (mut view, _, _) = surface();
     let result = card();
     view.managed.as_mut().unwrap().navigation = State::new(Page {
@@ -140,7 +248,14 @@ fn main_chat_keeps_result_anchors_without_transcript_rows() {
         ..Default::default()
     });
     view.rebuild_managed_navigation(420.0);
-    assert!(!view.navigation().rows.iter().any(|row| row.id == result.id));
+    let row = view
+        .navigation()
+        .rows
+        .iter()
+        .find(|row| row.id == result.id)
+        .unwrap();
+    assert!(matches!(row.action, Some(Action::Timeline(..))));
+    assert!(row.replies.is_empty());
     assert!(
         view.navigation()
             .items
@@ -190,7 +305,7 @@ fn routine_reply_and_link_share_one_measured_parent_at_narrow_widths() {
         .truncated = true;
     for width in [180.0, 420.0] {
         let mut entry = row(&card, None, view.lang).unwrap();
-        reply::prepare(&mut entry, &mut view.engine, width, false);
+        reply::prepare(&mut entry, &mut view.engine, width, None);
         entry.height = entry.compact_height(&mut view.engine, &view.bot_faces, width);
         let tree = entry.compact_tree(
             &mut view.engine,

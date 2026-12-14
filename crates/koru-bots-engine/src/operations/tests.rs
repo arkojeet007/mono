@@ -84,6 +84,7 @@ impl Fixture {
         db.accept_message(
             &person,
             &messages::Envelope {
+                mentions: Vec::new(),
                 id: Uuid::new_v4(),
                 to: bot,
                 thread: Some(thread),
@@ -716,6 +717,17 @@ fn output_is_derived_from_evidence_and_late_result_attaches_to_exact_reply() {
         assert_eq!(id, record.output.to_string());
         let evidence: NativeResultReference = decode(&reference).unwrap();
         assert_eq!(evidence.document, record.store.document);
+        let (artifact, document, operation): (String, String, String) =
+            f.db.connection
+                .query_row(
+                    "SELECT id,document_id,operation_id FROM thread_artifacts",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .unwrap();
+        assert_eq!(artifact, id);
+        assert_eq!(document, evidence.document.to_string());
+        assert_eq!(operation, record.key.operation.to_string());
         // An identical report cannot attach a duplicate output.
         report(&mut f);
         assert_eq!(

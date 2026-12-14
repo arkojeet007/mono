@@ -5,6 +5,7 @@ use koru_ai_wire::bot_threads as wire;
 
 fn message(sequence: u64, sender: &str) -> wire::Message {
     wire::Message {
+        sender_info: None,
         id: Uuid::new_v4(),
         sequence,
         sender: sender.into(),

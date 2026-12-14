@@ -21,6 +21,11 @@ impl Database {
             return Err(Error::StaleTurn);
         }
         let thread = id(thread)?;
+        // Only a Room claim may cross an ordering boundary or charge a hop.
+        // The next turn receives these messages from the durable queue.
+        if turns::floor::is_room(&tx, thread)? {
+            return Ok(None);
+        }
         let bot = id(bot)?;
         let next: Option<(String, String, u64, String, String, Vec<u8>, i64)> = tx.query_row(
             "SELECT o.id,m.id,m.sequence,m.sender,m.kind,m.payload,m.accepted_at_ms FROM obligations o JOIN inbox i ON i.id=o.id JOIN messages m ON m.id=o.message WHERE o.thread=?1 AND o.bot=?2 AND o.state='owed' AND (json_extract(CAST(m.payload AS TEXT),'$.deadline_ms') IS NULL OR json_extract(CAST(m.payload AS TEXT),'$.deadline_ms')>=?4) AND NOT EXISTS(SELECT 1 FROM delivery_obligations x JOIN deliveries d ON d.id=x.delivery WHERE x.obligation=o.id AND d.turn=?3) ORDER BY m.sequence,o.id LIMIT 1",

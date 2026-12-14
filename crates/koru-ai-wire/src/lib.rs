@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 
+pub use koru_ai_core::bots::references as bot_references;
 pub use koru_ai_core::bots::{BotCommand, BotResponse};
 pub mod bot_routines;
 pub mod bot_threads;

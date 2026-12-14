@@ -5,12 +5,14 @@ use koru_store_core::errors::Code;
 
 const STEPS: &[Migration] = &[
     Migration {
+        rebuild_tables: false,
         to: 1,
         name: "step 1",
         sql: "CREATE TABLE thing (id TEXT PRIMARY KEY);",
         columns: &[],
     },
     Migration {
+        rebuild_tables: false,
         to: 2,
         name: "step 2",
         sql: "",
@@ -70,12 +72,14 @@ fn a_newer_database_is_refused_rather_than_rewritten() {
 fn a_failing_migration_leaves_the_version_where_it_was() {
     const BAD: &[Migration] = &[
         Migration {
+            rebuild_tables: false,
             to: 1,
             name: "step 1",
             sql: "CREATE TABLE ok (id TEXT);",
             columns: &[],
         },
         Migration {
+            rebuild_tables: false,
             to: 2,
             name: "step 2",
             sql: "THIS IS NOT SQL;",
@@ -143,6 +147,7 @@ fn size_is_reported_in_bytes() {
 fn adding_a_column_that_is_already_there_is_a_no_op() {
     const FIRST: &[Migration] = &[
         Migration {
+            rebuild_tables: false,
             to: 1,
             name: "step 1",
             sql: "CREATE TABLE thing (id TEXT PRIMARY KEY);",
@@ -150,6 +155,7 @@ fn adding_a_column_that_is_already_there_is_a_no_op() {
         },
         // The edited migration: two columns where it once had one.
         Migration {
+            rebuild_tables: false,
             to: 2,
             name: "step 2",
             sql: "",
@@ -159,18 +165,21 @@ fn adding_a_column_that_is_already_there_is_a_no_op() {
     // ...and the corrected shape, which adds the second one again a version later.
     const THEN: &[Migration] = &[
         Migration {
+            rebuild_tables: false,
             to: 1,
             name: "step 1",
             sql: "CREATE TABLE thing (id TEXT PRIMARY KEY);",
             columns: &[],
         },
         Migration {
+            rebuild_tables: false,
             to: 2,
             name: "step 2",
             sql: "",
             columns: &[("thing", "note", "TEXT"), ("thing", "who", "TEXT")],
         },
         Migration {
+            rebuild_tables: false,
             to: 3,
             name: "step 3",
             sql: "",

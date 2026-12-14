@@ -818,6 +818,12 @@ pub trait View {
         false
     }
 
+    /// **The answer to [`PaneRequest::ChooseProjectFolder`]** (Koru Code).
+    /// Called only on a real choice; `true` when the view wants redrawing.
+    fn project_folder_chosen(&mut self, _chosen: std::path::PathBuf) -> bool {
+        false
+    }
+
     /// The answer to a Composer This computer file or folder picker.
     fn ai_computer_path_chosen(&mut self, _chosen: std::path::PathBuf) -> bool {
         false
@@ -1870,6 +1876,11 @@ pub trait View {
         Vec::new()
     }
 
+    /// Assign succeeded. The thread exists even if this separate edit fails.
+    fn take_wants_assignment_pills(&mut self) -> Vec<runpill::AssignmentPill> {
+        Vec::new()
+    }
+
     /// Schedule references accepted from a document-origin Repeat gesture.
     /// They travel separately from Run pills because the two targets have
     /// different identities and open different product surfaces.
@@ -2391,6 +2402,26 @@ pub trait View {
     fn background_deadline(&self) -> Option<std::time::Instant> {
         None
     }
+    /// A pill insertion received durable confirmation or requires explicit repair.
+    fn assignment_written(
+        &mut self,
+        _workspace: koru_core::WorkspaceId,
+        _document: koru_core::DocumentId,
+        _thread: uuid::Uuid,
+        _result: Result<(), koru_store_core::Code>,
+    ) {
+    }
+
+    fn maintain_assignments(
+        &mut self,
+        _workspace: &koru_workspace::Workspace,
+        _now: std::time::Instant,
+        _visible: bool,
+        _focused: bool,
+    ) -> bool {
+        false
+    }
+
     fn background_maintain(&mut self, _now: std::time::Instant, _app_hidden: bool) -> bool {
         false
     }
@@ -3144,6 +3175,13 @@ pub enum PaneRequest {
         title: String,
         start: Option<std::path::PathBuf>,
     },
+    /// **Choose the directory a project points at** (Koru Code / Terminal
+    /// `SetProjectRoot`). A choice returns through
+    /// [`View::project_folder_chosen`]; cancelling answers nothing.
+    ChooseProjectFolder {
+        title: String,
+        start: Option<std::path::PathBuf>,
+    },
     /// A Composer This computer choice; the view remembers the requesting
     /// chat surface and whether it requested a file or a folder.
     ChooseAiComputer {
@@ -3427,6 +3465,7 @@ impl PaneRequest {
             Self::ChooseDelegateFolder { .. } => "request.choose_delegate_folder",
             Self::ChooseRecordingPath { .. } => "request.choose_recording_path",
             Self::ChooseAiChatFolder { .. } => "request.choose_ai_chat_folder",
+            Self::ChooseProjectFolder { .. } => "request.choose_project_folder",
             Self::ChooseAiComputer { .. } => "request.choose_ai_computer",
             Self::ImportAiWorkspaceFile { .. } => "request.import_ai_workspace_file",
             Self::RenameWorkspace(..) => "request.rename_workspace",

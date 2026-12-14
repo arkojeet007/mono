@@ -723,24 +723,50 @@ pub trait Editing {
         self.view_mut().wants_reminder.pop_front()
     }
 
-    /// Drain `/delegate`, or a document selection's *Delegate…* row.
-    ///
-    /// `Option` rather than a queue, unlike the reminder above: a delegation
-    /// opens a modal that stands over the whole window, so a second request
-    /// cannot be made before the first is drained.
-    fn take_delegate_request(&mut self) -> Option<crate::view_state::DelegateRequest> {
-        self.view_mut().wants_delegate.take()
-    }
-
-    /// Ask for the delegation modal from a non-text entry point — the
-    /// document's right-click menu over a selection. Writes nothing, so
-    /// cancelling has nothing to take back.
-    fn request_delegation(&mut self, node: Option<NodeId>, objective: String) {
-        self.view_mut().wants_delegate = Some(crate::view_state::DelegateRequest {
-            node,
-            from_selection: true,
-            objective,
-        });
+    /// Capture the origin before a menu or picker changes the selection.
+    fn request_bot_assignment(&mut self, ws: &WorkspaceDoc, node: NodeId, bot: Option<String>) {
+        let body = self.body();
+        if bot.is_none()
+            && let Some(((start, _), (end, _))) = body.text_selection_span()
+            && body.rows[start..=end].iter().any(|row| row.id == node)
+        {
+            let target = body.rows[end].id;
+            let mut quote = String::new();
+            for index in start..=end {
+                if index != start {
+                    quote.push('\n')
+                }
+                if let Some(range) = body.row_text_selection(index)
+                    && let Some(selected) = body.rows[index].text.get(range)
+                {
+                    quote.push_str(selected);
+                }
+                if quote.len() >= 4096 {
+                    quote.truncate(quote.floor_char_boundary(4096));
+                    break;
+                }
+            }
+            self.view_mut().wants_assignment = Some((target, quote, None));
+            return;
+        }
+        let mut nodes = body.selected_ids();
+        if !nodes.contains(&node) || bot.is_some() {
+            nodes = vec![node];
+        }
+        let target = nodes.last().copied().unwrap_or(node);
+        let mut quote = String::new();
+        for id in nodes {
+            let text = crate::objective::row_words(ws, id);
+            if !quote.is_empty() {
+                quote.push('\n');
+            }
+            quote.push_str(&text);
+            if quote.len() >= 4096 {
+                quote.truncate(quote.floor_char_boundary(4096));
+                break;
+            }
+        }
+        self.view_mut().wants_assignment = Some((target, quote, bot));
     }
 
     /// Start the same reminder flow from a non-text entry point. Unlike the
@@ -934,6 +960,69 @@ pub trait Editing {
             }
             _ => false,
         }
+    }
+
+    /// Only the active tab receives a projection. Dormant bodies retain
+    /// their prior visuals until the activation refresh.
+    fn set_assignment_captions(
+        &mut self,
+        captions: &std::collections::HashMap<uuid::Uuid, crate::assignments::Caption>,
+        visible: bool,
+    ) -> bool {
+        if !visible {
+            return false;
+        }
+        let inset = self.top_inset();
+        let (body, view) = self.parts();
+        if !crate::assignments::project(body, view, captions) {
+            return false;
+        }
+        if !body.assignment_heights.is_empty() {
+            let width = view.view_mode.effective_w(view.viewport.0);
+            let (scroll, height) = (view.scroll, view.viewport.1);
+            self.refresh_dirty_rows(width, inset, scroll, height);
+        }
+        true
+    }
+
+    fn refresh_dirty_rows(
+        &mut self,
+        viewport_w: f32,
+        top_inset: f32,
+        scroll: f32,
+        viewport_h: f32,
+    ) {
+        let (body, view) = self.parts();
+        if body.assignment_heights.is_empty() {
+            return;
+        }
+        rowlayout::reflow(
+            &mut view.engine,
+            body,
+            viewport_w,
+            top_inset,
+            scroll,
+            viewport_h,
+        );
+        crate::draw::reserve_reminder_space(
+            body,
+            &mut view.engine,
+            &view.tags,
+            &view.lists,
+            &view.reminder_chips,
+            viewport_w,
+        );
+        let mut offset = 0.0;
+        for (id, (i, y, height)) in body.assignment_heights.drain() {
+            if y + height <= scroll
+                && let Some(row) = body.rows.get(i).filter(|r| r.id == id)
+            {
+                offset += row.height - height;
+            }
+        }
+        view.scroll = scroll + offset;
+        view.content_h = rowlayout::content_height(body);
+        view.clamp_scroll(view.content_h);
     }
 
     /// Every document an open row deep-links into.
@@ -3876,6 +3965,8 @@ pub trait Editing {
             return false;
         };
         self.view_mut().selected_pill = Some((index, attr));
+        self.view_mut().artifact_selected =
+            dir < 0 && crate::assignments::split(self.body(), self.view(), index, attr).is_some();
         true
     }
 
@@ -4393,14 +4484,23 @@ pub trait Editing {
             // host's id for the choice under the role its section named,
             // captioned by the choice's title. One with no target is the
             // caption as text, like every other spec that names nothing.
-            PillKind::Mention | PillKind::Bot(_) => match &spec.mention {
-                Some(target) => Attr::labelled(
-                    target.role.clone(),
-                    AttrValue::Text(target.id.clone()),
-                    spec.label.clone(),
-                ),
-                None => Attr::new("document", AttrValue::Text(spec.label.clone())),
-            },
+            PillKind::Mention | PillKind::Bot(_) | PillKind::Assignment(..) => {
+                match &spec.mention {
+                    Some(target) if target.role == koru_core::attributes::ROLE_BOT_ASSIGNMENT => {
+                        uuid::Uuid::parse_str(&target.id)
+                            .map(|id| koru_core::attributes::bot_assignment(id, &spec.label))
+                            .unwrap_or_else(|_| {
+                                Attr::new("document", AttrValue::Text(spec.label.clone()))
+                            })
+                    }
+                    Some(target) => Attr::labelled(
+                        target.role.clone(),
+                        AttrValue::Text(target.id.clone()),
+                        spec.label.clone(),
+                    ),
+                    None => Attr::new("document", AttrValue::Text(spec.label.clone())),
+                }
+            }
         }
     }
 
@@ -4482,8 +4582,21 @@ pub trait Editing {
         }
 
         self.body_mut().focus_on(trigger.node);
-        let attr = self.attr_for(ws, &spec);
         let id = trigger.node;
+        if let Some(mention) = &spec.mention
+            && mention.role == crate::components::entity_picker::ASSIGN_BOT
+        {
+            if matches!(trigger.anchor, Anchor::TriggerText) && end > start {
+                ws.checkpoint();
+                let _ = ws.delete_text(id, start..end);
+                self.body_mut().refresh(ws, id);
+                self.place_caret(start);
+                self.reflow();
+            }
+            self.request_bot_assignment(ws, id, Some(mention.id.clone()));
+            return;
+        }
+        let attr = self.attr_for(ws, &spec);
         ws.checkpoint();
         if end > start {
             let _ = ws.delete_text(id, start..end);
@@ -6326,35 +6439,6 @@ pub trait Editing {
             // The shell drains this and asks the controller, which is what
             // makes the row and the chord one action.
             self.view_mut().wants_dictation = true;
-            return;
-        }
-        if cmd == command_menu::Command::Delegate {
-            self.view_mut().overlay = Overlay::None;
-            // The typed `/delegate` goes first, so the modal opens over the
-            // row rather than over the command that asked for it — and so
-            // cancelling leaves the document as it was, with nothing to undo.
-            let from_trigger = trigger.as_ref().map(|t| t.node);
-            if let Some(t) = trigger {
-                self.erase_trigger(ws, t);
-            }
-            // Handing work to an agent is the container's, not the view's:
-            // the shell drains this and opens the one delegation modal, the
-            // same one the `+` menu and the two right-click rows reach.
-            let node = from_trigger.or_else(|| self.body().focused().map(|row| row.id));
-            // **What is left on the row is what was asked for.** The command
-            // itself is already gone — `erase_trigger` above ran first — so
-            // this reads the words a person wrote *around* it, exactly as a
-            // selection's *Delegate…* reads the line it was raised on. A row
-            // holding nothing but `/delegate` leaves an empty objective, which
-            // is the same empty box that gesture always opened.
-            let objective = node
-                .map(|node| crate::objective::row_words(ws, node))
-                .unwrap_or_default();
-            self.view_mut().wants_delegate = Some(crate::view_state::DelegateRequest {
-                node,
-                from_selection: false,
-                objective,
-            });
             return;
         }
         if cmd == command_menu::Command::Attachment {
@@ -8436,7 +8520,8 @@ pub trait Editing {
 
     fn document_pill_at(&self, ws: &WorkspaceDoc, x: f32, y: f32) -> Option<(usize, AttrId)> {
         let (i, attr) = self.pill_at(x, y)?;
-        if self.entity_document_behind(ws, i, attr).is_some()
+        if self.body().assignment_behind(i, attr).is_some()
+            || self.entity_document_behind(ws, i, attr).is_some()
             || self.document_behind(ws, i, attr).is_some()
         {
             Some((i, attr))
@@ -8456,6 +8541,50 @@ pub trait Editing {
     fn run_pill_at(&self, ws: &WorkspaceDoc, x: f32, y: f32) -> Option<koru_core::DocumentId> {
         let (row, attr) = self.pill_at(x, y)?;
         self.run_behind(ws, row, attr)
+    }
+
+    /// Container menus use one target for a right click and a keyboard
+    /// selection. Coordinates are viewport-local, including Page's inset.
+    fn assignment_menu_target(
+        &self,
+        point: Option<(f32, f32)>,
+    ) -> Option<(NodeId, AttrId, uuid::Uuid, (f32, f32))> {
+        if self.view().overlay.is_open() {
+            return None;
+        }
+        let (row, attr) = match point {
+            Some((x, y)) => self.pill_at(x - self.view().content_x, y)?,
+            None => self.view().selected_pill?,
+        };
+        let thread = self.body().assignment_behind(row, attr)?;
+        let r = self.pill_viewport_rect(row, attr)?;
+        Some((
+            self.body().rows.get(row)?.id,
+            attr,
+            thread,
+            point.unwrap_or((r.x, r.y + r.h)),
+        ))
+    }
+
+    /// Normal undoable text deletion on the live replica. The window's
+    /// assignment observer waits for StoreSession::acked before reconciling.
+    fn remove_assignment_pill(
+        &mut self,
+        ws: &mut WorkspaceDoc,
+        node: NodeId,
+        attr: AttrId,
+        thread: uuid::Uuid,
+    ) -> bool {
+        if self.view().read_only
+            || self.body().row(node).is_none()
+            || ws.remove_assignment(node, attr, thread).is_err()
+        {
+            return false;
+        }
+        self.view_mut().selected_pill = None;
+        self.body_mut().rebuild(ws);
+        self.reflow();
+        true
     }
 
     /// A schedule pill under a point, as its opaque storage id.
@@ -8599,6 +8728,10 @@ pub trait Editing {
         // document tab would show an empty page. It goes out on its own
         // request, which the container answers with the run's own views. This
         // check comes first because `as_document_reference` answers for both.
+        if let Some(thread) = self.body().assignment_behind(row, attr) {
+            self.view_mut().wants_assignment_open = Some((thread, where_));
+            return true;
+        }
         if let Some(schedule) = self.schedule_behind(ws, row, attr) {
             self.view_mut().wants_schedule_open = Some((schedule, where_));
             return true;
@@ -8699,6 +8832,25 @@ pub trait Editing {
     /// container, which is the only thing that can put a run on screen.
     fn take_wants_run_open(&mut self) -> Option<(koru_core::DocumentId, OpenWhere)> {
         self.view_mut().wants_run_open.take()
+    }
+
+    fn take_wants_assignment_open(&mut self) -> Option<(uuid::Uuid, OpenWhere)> {
+        self.view_mut().wants_assignment_open.take()
+    }
+
+    fn take_wants_artifact_open(&mut self) -> Option<crate::assignments::Split> {
+        self.view_mut().wants_artifact_open.take()
+    }
+
+    fn assignment_splits(&self) -> Vec<crate::assignments::Split> {
+        self.assignment_controls()
+            .into_iter()
+            .filter_map(|c| c.split)
+            .collect()
+    }
+
+    fn assignment_controls(&self) -> Vec<crate::assignments::AssignmentControl> {
+        crate::assignments::visible_controls(self.body(), self.view())
     }
 
     /// The run a right-click asked for a menu about, if any. Taken by the
@@ -9254,6 +9406,14 @@ pub trait Editing {
             OpenWhere::SameTab
         };
         if let Some((i, attr)) = self.document_pill_at(ws, cx, y) {
+            if where_ == OpenWhere::SameTab
+                && !choose
+                && let Some(split) = crate::assignments::split(self.body(), self.view(), i, attr)
+                && split.artifact.contains(cx + self.view().content_x, y)
+            {
+                self.view_mut().wants_artifact_open = Some(split);
+                return true;
+            }
             if choose && let Some(reference) = self.pill_reference(ws, i, attr) {
                 self.view_mut().wants_place_chooser = Some(reference);
                 koru_ui::keys::debug::write(format_args!(
@@ -9866,6 +10026,26 @@ pub trait Editing {
         mods: ModifiersState,
     ) -> Option<bool> {
         let (row, attr) = self.view().selected_pill?;
+        if mods.is_empty()
+            && let Some(split) = crate::assignments::split(self.body(), self.view(), row, attr)
+        {
+            let selected = self.view().artifact_selected;
+            match key {
+                Key::Named(NamedKey::ArrowRight) if !selected => {
+                    self.view_mut().artifact_selected = true;
+                    return Some(true);
+                }
+                Key::Named(NamedKey::ArrowLeft) if selected => {
+                    self.view_mut().artifact_selected = false;
+                    return Some(true);
+                }
+                Key::Named(NamedKey::Enter) if selected => {
+                    self.view_mut().wants_artifact_open = Some(split);
+                    return Some(true);
+                }
+                _ => {}
+            }
+        }
         if matches!(key, Key::Named(NamedKey::Enter)) {
             // *Primary*, not Control: the chord is Cmd+Enter on macOS and
             // Ctrl+Enter everywhere else, and `koru-keys` is the one place that
@@ -12526,6 +12706,151 @@ mod tests {
         assert!(!e.body.has_cross_row_text_selection());
         assert_eq!(e.body.rows.len(), 3, "rows 0 and 1 merged at the cut");
         assert!(e.body.rows[0].text.starts_with("alX"));
+    }
+
+    #[test]
+    fn assignment_quotes_the_selection_and_places_the_pill_on_its_last_row() {
+        let (ws, mut e) = editor_over(&["hello world", "second line", "tail end"]);
+        e.body.focus = 0;
+        e.body.rows[0].select_range_now(6, 6);
+        e.extend_text_selection_to(2, 4);
+        let node = e.body.rows[1].id;
+        e.request_bot_assignment(&ws, node, None);
+        let (target, excerpt, bot) = e.view.wants_assignment.take().unwrap();
+        assert_eq!(target, e.body.rows[2].id);
+        assert_eq!(excerpt, "world\nsecond line\ntail");
+        assert!(bot.is_none());
+        assert_eq!(e.body.text_selection_span(), Some(((0, 6), (2, 4))));
+    }
+
+    #[test]
+    fn assignment_picker_escape_never_dispatches_and_enter_only_requests_a_composer() {
+        use crate::components::entity_picker::{ASSIGN_BOT, ExtraChoice, ExtraSection};
+        for key in [NamedKey::Escape, NamedKey::Enter] {
+            let (mut ws, mut e) = editor_over(&[""]);
+            e.view.active = true;
+            e.key(
+                &mut ws,
+                &Key::Character("@".into()),
+                Some("@"),
+                ModifiersState::empty(),
+            );
+            assert!(e.set_entity_extras(ExtraSection {
+                role: ASSIGN_BOT.into(),
+                choices: vec![ExtraChoice {
+                    id: "bot-id".into(),
+                    title: "CFO".into(),
+                    note: None
+                }],
+                ..Default::default()
+            }));
+            e.key(&mut ws, &Key::Named(key), None, ModifiersState::empty());
+            assert!(!e.view.overlay.is_open());
+            assert_eq!(
+                e.view.wants_assignment.and_then(|(_, _, bot)| bot),
+                (key == NamedKey::Enter).then(|| "bot-id".into())
+            );
+        }
+    }
+
+    #[test]
+    fn assignment_context_removes_one_exact_anchor_with_undo_and_no_stale_fallback() {
+        let (mut ws, mut editor) = editor_over(&["明日"]);
+        let node = editor.body.rows[0].id;
+        let thread = uuid::Uuid::new_v4();
+        let mut add = || {
+            ws.insert_pill(
+                node,
+                0,
+                &koru_core::attributes::bot_assignment(thread, "Scout"),
+            )
+            .unwrap()
+        };
+        let first = add();
+        let second = add();
+        editor.body.rebuild(&ws);
+        editor.reflow();
+        editor.view.content_x = 37.;
+        let r = editor.pill_viewport_rect(0, first).unwrap();
+        let point = (r.x + r.w / 2., r.y + r.h / 2.);
+        assert_eq!(
+            editor.assignment_menu_target(Some(point)),
+            Some((node, first, thread, point))
+        );
+        editor.view.selected_pill = Some((0, first));
+        assert_eq!(editor.assignment_menu_target(None).unwrap().1, first);
+        ws.enable_undo();
+        assert!(editor.remove_assignment_pill(&mut ws, node, first, thread));
+        assert_eq!(editor.view.selected_pill, None);
+        assert_eq!(editor.body.assignment_behind(0, second), Some(thread));
+        assert!(!editor.remove_assignment_pill(&mut ws, node, first, thread));
+        assert!(!editor.remove_assignment_pill(&mut ws, node, second, uuid::Uuid::new_v4()));
+        assert_eq!(
+            ws.read(node).unwrap().content.as_text().unwrap(),
+            format!("{}明日", koru_core::ANCHOR)
+        );
+        assert!(ws.undo().unwrap());
+        assert_eq!(ws.read(node).unwrap().content.attrs().len(), 2);
+        assert!(ws.redo().unwrap());
+        assert_eq!(ws.read(node).unwrap().content.attrs()[0].id, second);
+    }
+
+    #[test]
+    fn assignment_thread_link_replaces_the_trigger_without_requesting_an_assignment() {
+        use crate::components::entity_picker::{ASSIGN_BOT, ExtraChoice, ExtraSection};
+        let (mut ws, mut editor) = editor_over(&[""]);
+        editor.view.active = true;
+        let node = editor.body.rows[0].id;
+        let bot = uuid::Uuid::new_v4().to_string();
+        let thread = uuid::Uuid::new_v4();
+        for c in ["@", "c", "#"] {
+            editor.key(
+                &mut ws,
+                &Key::Character(c.into()),
+                Some(c),
+                ModifiersState::empty(),
+            );
+            if c == "@" {
+                editor.set_entity_extras(ExtraSection {
+                    role: ASSIGN_BOT.into(),
+                    choices: vec![ExtraChoice {
+                        id: bot.clone(),
+                        title: "CFO".into(),
+                        note: None,
+                    }],
+                    ..Default::default()
+                });
+            }
+        }
+        let Overlay::Entity(picker) = &mut editor.view.overlay else {
+            panic!()
+        };
+        assert_eq!(picker.take_bot_thread_request(), Some(bot.clone()));
+        assert!(picker.set_bot_threads(
+            &bot,
+            Ok(vec![ExtraChoice {
+                id: thread.to_string(),
+                title: "Forecast".into(),
+                note: None,
+            }])
+        ));
+        editor.key(
+            &mut ws,
+            &Key::Named(NamedKey::Enter),
+            None,
+            ModifiersState::empty(),
+        );
+        assert!(editor.view.wants_assignment.is_none());
+        assert!(!editor.body.rows[0].text.contains("@c#"));
+        let stored = ws.read(node).unwrap();
+        assert_eq!(
+            stored
+                .content
+                .attrs()
+                .iter()
+                .find_map(koru_core::attributes::assignment_thread),
+            Some(thread)
+        );
     }
 
     #[test]
@@ -15820,6 +16145,47 @@ mod tests {
             }
         });
         point.expect("the pill has a rect")
+    }
+
+    /// Freeze the literal role and both stored reference shapes. A new assignment
+    /// writer must never be needed to read an old document.
+    #[test]
+    fn historical_run_snapshot_renders_and_opens_read_only() {
+        let run = koru_core::DocumentId::new();
+        for reference in [
+            AttrValue::Document(koru_core::DocumentReference::new(run)),
+            AttrValue::Ref(Ref::in_doc(
+                NodeId::from_uuid(run.as_uuid()),
+                DocRef::Document(run),
+            )),
+        ] {
+            let (mut fixture, original) = editor_over(&["Release notes"]);
+            let row = original.body.rows[0].id;
+            let attr = Attr::labelled("koru.run", reference, "Review build");
+            let id = fixture.insert_pill(row, 0, &attr).unwrap();
+            let mut ws = WorkspaceDoc::from_snapshot(&fixture.export_snapshot().unwrap()).unwrap();
+            let before = ws.version();
+            let mut editor = Editor::over(&ws);
+            editor.view.read_only = true;
+            editor.set_viewport(900.0, 560.0);
+
+            let info = &editor.body.rows[0].pills[&id];
+            assert_eq!(info.kind, koru_draw::pill::PillKind::Run);
+            assert_eq!(info.label, "Review build");
+            assert_eq!(editor.run_pill_documents(), vec![run]);
+            let rect = editor.pill_viewport_rect(0, id).expect("laid out run pill");
+            assert!(rect.w > 0. && rect.h > 0.);
+            let (x, y) = rect.centre();
+            assert_eq!(editor.run_pill_at(&ws, x, y), Some(run));
+            assert!(editor.mouse_down(&mut ws, x, y, false));
+            assert_eq!(
+                editor.take_wants_run_open(),
+                Some((run, OpenWhere::SameTab))
+            );
+            assert!(editor.view.wants_open.is_none());
+            assert!(editor.view.wants_assignment_open.is_none());
+            assert_eq!(ws.version(), before);
+        }
     }
 
     #[test]

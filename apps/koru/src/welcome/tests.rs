@@ -62,6 +62,59 @@ fn terminal_customization_and_cloud_subscription_have_their_own_links() {
     assert_eq!(cloud_pricing_url(), "https://koru.do/pricing");
 }
 
+/// **Assistants reach Koru through Koru Cloud**, so the row is on the page
+/// only where there is one: each chip opens that assistant's connectors page,
+/// the address is copied for any other client, and the link is the plugin's
+/// releases page.
+#[test]
+fn the_assistants_row_offers_connectors_the_address_and_the_plugin() {
+    let mut view = page();
+    assert!(
+        !view
+            .rows_of(Section::FirstMinutes)
+            .contains(&RowId::Assistants),
+        "a build with no Koru Cloud has nothing to connect to"
+    );
+    view.set_cloud(WelcomeCloud::Offline);
+    assert!(
+        view.rows_of(Section::FirstMinutes)
+            .contains(&RowId::Assistants)
+    );
+    for (target, want) in [
+        (
+            Target::Assistant(Assistant::Claude),
+            WelcomeWant::OpenAssistant(Assistant::Claude),
+        ),
+        (
+            Target::Assistant(Assistant::ChatGpt),
+            WelcomeWant::OpenAssistant(Assistant::ChatGpt),
+        ),
+        (
+            Target::Assistant(Assistant::Grok),
+            WelcomeWant::OpenAssistant(Assistant::Grok),
+        ),
+        (Target::CopyCloudUrl, WelcomeWant::CopyCloudMcpUrl),
+        (Target::PluginLink, WelcomeWant::DownloadPlugin),
+    ] {
+        let rect = rect_of(&mut view, target);
+        assert!(press(&mut view, rect));
+        assert_eq!(view.take_wants(), [want]);
+    }
+    assert!(view.is_done(RowId::Assistants));
+    let row = laid(&mut view)
+        .sections
+        .iter()
+        .flat_map(|s| &s.rows)
+        .find(|row| row.id == RowId::Assistants)
+        .unwrap();
+    assert_eq!(
+        row.code.as_ref().map(|(text, _)| text.as_str()),
+        Some(CLOUD_MCP_SERVER)
+    );
+    assert!(Assistant::Claude.url().contains("mcp.koru.do%2Fmcp"));
+    assert!(plugin_releases_url().ends_with("koruworks/koru-plugin/releases/latest"));
+}
+
 fn laid(view: &mut WelcomeView) -> &Layout {
     view.ensure_laid()
 }
@@ -159,7 +212,11 @@ fn only_rows_with_an_action_tick_and_only_checklist_rows_count() {
             "computer",
             "ai",
             "mcp",
-            "terminal-agent"
+            "terminal-agent",
+            "cloud",
+            "runtimes",
+            "first-bot",
+            "assistants",
         ]
     );
 }
@@ -204,7 +261,11 @@ fn the_header_counts_and_a_finished_card_stays_open() {
     );
 
     view.set_done(["mcp", "terminal-agent"]);
-    let further = &laid(&mut view).sections[2];
+    let further = laid(&mut view)
+        .sections
+        .iter()
+        .find(|section| section.section == Section::Further)
+        .expect("Further is present");
     assert_eq!(
         further.progress.as_ref().map(|(text, _)| text.as_str()),
         Some("2 of 2 done")
@@ -312,7 +373,10 @@ fn every_import_chip_names_its_registered_format() {
         .iter()
         .flat_map(|s| s.rows.iter())
         .flat_map(|r| r.chips.iter())
-        .map(|(id, label, _)| (*id, label.clone()))
+        .filter_map(|(target, label, _)| match target {
+            Target::Import(id) => Some((*id, label.clone())),
+            _ => None,
+        })
         .collect();
     let labels: Vec<&str> = chips.iter().map(|(_, label)| label.as_str()).collect();
     assert_eq!(
@@ -392,11 +456,14 @@ fn the_hidden_rows_and_chat_are_not_on_the_page() {
             RowId::FirstDocument,
             RowId::Documents,
             RowId::Files,
+            RowId::Assistants,
             RowId::Reminder,
             RowId::Feedback
         ]
     );
-    assert_eq!(Section::Devices.rows(), [RowId::Computer]);
+    // The Cloud row is in the section; whether it is on the page is the
+    // view's Cloud state (`WelcomeView::rows_of`).
+    assert_eq!(Section::Devices.rows(), [RowId::Cloud, RowId::Computer]);
     assert_eq!(
         Section::Further.rows(),
         [RowId::TerminalAgent, RowId::Mcp],
@@ -746,6 +813,20 @@ fn tab_walks_the_actions_in_page_order_and_enter_presses_the_focused_one() {
     );
     assert!(key(&mut view, NamedKey::Tab, ModifiersState::empty()));
     assert_eq!(view.focus, Some(Target::Customize));
+    // The quick choices follow, line by line, before the first section.
+    let quick = 3 + super::quick::ACCENTS + super::quick::FONTS.len() + super::quick::SIZES.len();
+    for _ in 0..quick {
+        assert!(key(&mut view, NamedKey::Tab, ModifiersState::empty()));
+        assert!(matches!(
+            view.focus,
+            Some(
+                Target::QuickTheme(_)
+                    | Target::QuickAccent(_)
+                    | Target::QuickFont(_)
+                    | Target::QuickSize(_)
+            )
+        ));
+    }
     assert!(key(&mut view, NamedKey::Tab, ModifiersState::empty()));
     assert_eq!(view.focus, Some(Target::Row(RowId::FirstDocument)));
     assert!(key(&mut view, NamedKey::Tab, ModifiersState::empty()));
@@ -755,8 +836,9 @@ fn tab_walks_the_actions_in_page_order_and_enter_presses_the_focused_one() {
 
     let order = view.focus_order();
     assert!(order.contains(&Target::Email) && order.contains(&Target::PairQr));
-    assert!(key(&mut view, NamedKey::Tab, ModifiersState::SHIFT));
-    assert!(key(&mut view, NamedKey::Tab, ModifiersState::SHIFT));
+    for _ in 0..quick + 2 {
+        assert!(key(&mut view, NamedKey::Tab, ModifiersState::SHIFT));
+    }
     assert_eq!(view.focus, Some(Target::Customize));
     assert!(key(&mut view, NamedKey::Tab, ModifiersState::SHIFT));
     assert_eq!(
@@ -834,15 +916,25 @@ fn capture(view: &mut WelcomeView) -> inspect::Snapshot {
 fn what_is_drawn_is_exactly_what_can_be_pressed() {
     let mut view = page();
     view.set_done(["first-document"]);
-    let _ = capture(&mut view);
-    let hits = laid(&mut view).hits.clone();
-    assert_eq!(view.drawn, hits);
+    let check = |view: &mut WelcomeView| {
+        let _ = capture(view);
+        let mut hits = laid(view).hits.clone();
+        // Paint order can differ from keyboard order. Match every target and
+        // rectangle exactly once, including repeated links on separate lines.
+        for drawn in &view.drawn {
+            let at = hits
+                .iter()
+                .position(|hit| hit == drawn)
+                .unwrap_or_else(|| panic!("drawn control has no matching hit: {drawn:?}"));
+            hits.remove(at);
+        }
+        assert!(hits.is_empty(), "undrawn hit regions: {hits:?}");
+    };
+    check(&mut view);
     // And again while scrolled, where a drift would show first.
     view.set_viewport(760.0, 500.0);
     View::scroll_by(&mut view, MouseScrollDelta::LineDelta(0.0, -5.0));
-    let _ = capture(&mut view);
-    let hits = laid(&mut view).hits.clone();
-    assert_eq!(view.drawn, hits);
+    check(&mut view);
 }
 
 #[test]
@@ -874,15 +966,15 @@ fn the_inspector_shows_one_named_tree_with_no_loose_primitives() {
     );
     let count = |name: &str| snapshot.records.iter().filter(|r| r.name == name).count();
     assert_eq!(count("Welcome header"), 0, "the page has no header for now");
-    assert_eq!(count("Welcome section"), 3);
+    assert_eq!(count("Welcome section"), 5);
     assert_eq!(count("Welcome footer"), 0, "the page has no footer");
     assert_eq!(count("Welcome pair QR"), 1);
     assert_eq!(count("KoruLogo"), 0, "no header, so no mark");
     assert_eq!(count("KoruTextTitle"), 0, "no header, so no greeting");
     assert_eq!(
         count("Welcome row"),
-        8,
-        "every row of all three sections but the six hidden for now"
+        10,
+        "every visible row across all five sections"
     );
     assert_eq!(count("Welcome command"), 1, "the MCP command");
     assert_eq!(count("Welcome agents"), 1, "the MCP row's line of agents");

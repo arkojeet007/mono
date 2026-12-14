@@ -190,7 +190,9 @@ pub enum NavigatorMode {
     /// [`koru_chats_ui::ChatsSurface`]. Opening, starting and the question
     /// before a delete are reported as outcomes; the container answers them.
     Chats,
-    Agents,
+    /// **Koru Code**: repositories, Git worktrees, agent chats, terminal
+    /// sessions, scheduled work and delegated runs (TECHNICAL.final C3).
+    Code,
     /// What the workspace's delegated runs produced, and what they left in
     /// their `.artifacts/<RunId>/` folders that is not a result yet (D19,
     /// D29, D37). Like `Tasks` its rows are not the manifest: they are the
@@ -229,7 +231,7 @@ impl NavigatorMode {
             Self::Home
             | Self::Tasks
             | Self::Chats
-            | Self::Agents
+            | Self::Code
             | Self::Artifacts
             | Self::Socials
             | Self::Bots => None,
@@ -246,7 +248,7 @@ impl NavigatorMode {
             Self::Files => "files",
             Self::Tasks => "tasks",
             Self::Chats => "chats",
-            Self::Agents => "agents",
+            Self::Code => "code",
             Self::Artifacts => "artifacts",
             Self::Canvases => "canvases",
             Self::Socials => "socials",
@@ -272,7 +274,7 @@ impl NavigatorMode {
             Self::Files => t(lang, Key::A11yFilesHeading),
             Self::Tasks => t(lang, Key::A11yTasksHeading),
             Self::Chats => t(lang, Key::ChatsTitle),
-            Self::Agents => t(lang, Key::A11yAgentsHeading),
+            Self::Code => koru_i18n::code::t(lang, koru_i18n::code::Key::Title),
             Self::Artifacts => t(lang, Key::ArtifactsTitle),
             Self::Canvases => t(lang, Key::CanvasesTitle),
             Self::Socials => koru_i18n::socials::t(lang, koru_i18n::socials::Key::Title),
@@ -295,7 +297,7 @@ impl NavigatorMode {
         Self::Files,
         Self::Tasks,
         Self::Chats,
-        Self::Agents,
+        Self::Code,
         Self::Artifacts,
         Self::Canvases,
         Self::Socials,
@@ -303,18 +305,21 @@ impl NavigatorMode {
     ];
 
     /// Whether this build shows the mode (`koru_features`,
-    /// guide/contributing/FEATURE-FLAGS.md): Tasks with tasks, Chats with Koru AI,
-    /// Agents and Artifacts with agent views, Canvases with canvas, Socials with
-    /// socials, Bots where agents and Koru AI both are — never behind agent
-    /// views (`crate::bots::shown`). Documents and Files always. Home while
-    /// `koru_features::HOME_SHOWN` says so — hidden for now (2026-11-03).
+    /// guide/contributing/FEATURE-FLAGS.md): Code with `koru_features::code()`
+    /// (nightly and local dev builds by default, hidden on stable/beta),
+    /// Tasks with tasks, Chats with Koru AI, Artifacts with agent views,
+    /// Canvases with canvas, Socials with socials, Bots where agents and Koru
+    /// AI both are — never behind agent views (`crate::bots::shown`).
+    /// Documents and Files always. Home while `koru_features::HOME_SHOWN` says
+    /// so — hidden for now (2026-11-03).
     pub fn shown_in_product(self) -> bool {
         match self {
             Self::Home => koru_features::home(),
             Self::Documents | Self::Files => true,
             Self::Tasks => koru_features::tasks(),
             Self::Chats => koru_features::ai(),
-            Self::Agents | Self::Artifacts => koru_features::agent_views(),
+            Self::Code => koru_features::code(),
+            Self::Artifacts => koru_features::agent_views(),
             Self::Canvases => koru_features::canvas(),
             Self::Socials => koru_features::socials(),
             Self::Bots => crate::bots::shown(),
@@ -347,7 +352,9 @@ impl NavigatorMode {
             "files" => Some(Self::Files),
             "tasks" => Some(Self::Tasks),
             "chats" => Some(Self::Chats),
-            "agents" => Some(Self::Agents),
+            // C3: saved `agents` rail entries map directly to `Code` so nobody's
+            // order or `Alt+N` slot moves.
+            "code" | "agents" => Some(Self::Code),
             "artifacts" => Some(Self::Artifacts),
             "canvases" => Some(Self::Canvases),
             "socials" => Some(Self::Socials),
@@ -697,6 +704,7 @@ pub enum FooterRow {
 /// Stable-within-the-window keys for schedule presentation rows. A fired run
 /// also appears in the Runs section, so neither its RunId nor the ScheduleId
 /// alone can be used as a unique tree row identity.
+#[allow(dead_code)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum ScheduleNode {
     Schedule(koru_delegate_core::ScheduleId),
@@ -733,6 +741,16 @@ pub struct RowParts {
     /// The `…` that opens this row's menu. Drawn on hover; **its width is
     /// reserved always.**
     pub dots: Rect,
+}
+
+/// An open Koru AI chat rendered as a live session child row under its worktree
+/// in the Code navigator (matching Frame 5 of `koru-code-experience.pen`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodeWorktreeChatEntry {
+    pub chat_id: koru_chats_ui::ChatId,
+    pub title: String,
+    pub provider_id: String,
+    pub state: crate::code::worktree_view::WorktreeSessionState,
 }
 
 #[derive(Default)]
@@ -883,6 +901,45 @@ pub struct ExploreView {
     /// sharing the set would forget every Agents fold on the next Documents
     /// rebuild.
     agent_collapsed: HashSet<NodeId>,
+    // --------------------------------------------------------- Koru Code
+    /// Per-project Git worktree listings pushed from `MainView::code`.
+    code_worktrees: HashMap<ProjectId, koru_session_protocol::WorktreeListOutcome>,
+    /// Projects whose Git remote resolves to a GitHub repository (drawn with
+    /// the GitHub icon in the Code navigator instead of a plain folder/branch).
+    code_github_projects: HashSet<ProjectId>,
+    /// Per-worktree (normalized path) diff & unpushed counts.
+    code_statuses: HashMap<String, koru_session_protocol::WorktreeStatus>,
+    /// Live open-chat activity & unread state keyed by chat id string.
+    code_chat_activity: HashMap<String, crate::code::projection::ChatActivity>,
+    /// Per-worktree inline errors keyed by normalized worktree path.
+    code_row_errors: HashMap<String, String>,
+    /// Bridged row key -> `(ProjectId, worktree_path)` for Code worktree rows.
+    code_worktree_rows: HashMap<NodeId, (ProjectId, String)>,
+    /// Recorded chat title for each Code worktree row, so quick-filtering in
+    /// Code mode also finds worktrees by their chat's name.
+    code_worktree_chat_titles: HashMap<NodeId, String>,
+    /// Worktree rows whose agent is waiting on the user (`NeedsYou`).
+    code_worktree_needs_you: HashSet<NodeId>,
+    /// Worktree rows with an unseen finished reply (`Unread`).
+    code_worktree_unread: HashSet<NodeId>,
+    /// Worktree rows representing the repository's primary/home checkout (`main`),
+    /// drawn with the `HOUSE` glyph instead of `GIT_BRANCH`.
+    code_worktree_home_rows: HashSet<NodeId>,
+    /// Live state (`NeedsYou`, `Working`, `Idle`) per Code session child row.
+    code_session_states: HashMap<NodeId, crate::code::worktree_view::WorktreeSessionState>,
+    /// Provider id (`"agent-claude"`, `"agent-codex"`, `"terminal"`, …) per Code
+    /// session child row, rendered in the trailing 20×18 brand badge.
+    code_session_providers: HashMap<NodeId, String>,
+    /// Open Koru AI chat child rows under worktrees -> their `ChatId`.
+    code_chat_session_ids: HashMap<NodeId, koru_chats_ui::ChatId>,
+    /// Open AI chats grouped by normalized worktree path (pushed from `MainView`).
+    code_worktree_open_chats: HashMap<String, Vec<CodeWorktreeChatEntry>>,
+    /// Cached ended/resumable session counts keyed by normalized worktree path.
+    code_worktree_ended_counts: HashMap<String, usize>,
+    /// Collapsed worktree summary per row: `(any_needs_you, running_provider_ids, ended_count)`.
+    code_worktree_collapsed_badges: HashMap<NodeId, (bool, Vec<String>, usize)>,
+    /// Informational rows under a project (e.g. *Koru Code needs Git 2.36 or later*).
+    code_info_rows: HashSet<NodeId>,
     rows: Vec<Row>,
     scroll: f32,
     /// Offset from the thumb top while the library scrollbar is grabbed.
@@ -1486,7 +1543,110 @@ impl ExploreView {
     /// Show the Agents catalog. `Ctrl+Shift+E` on a run tab is its caller in
     /// the container: revealing a run means this column, on that run's row.
     pub fn show_agents(&mut self) {
-        self.set_navigator_mode(NavigatorMode::Agents);
+        self.set_navigator_mode(NavigatorMode::Code);
+    }
+
+    /// Resolve the Code tree worktree node for `(project, folder)` using the
+    /// same most-specific worktree placement rule as `project_code`.
+    fn code_worktree_node_for_folder(
+        &self,
+        project: ProjectId,
+        folder: Option<&str>,
+    ) -> Option<NodeId> {
+        let koru_session_protocol::WorktreeListOutcome::Worktrees { worktrees, .. } =
+            self.code_worktrees.get(&project)?
+        else {
+            return None;
+        };
+        if worktrees.is_empty() {
+            return None;
+        }
+        let ci = koru_git::platform_case_insensitive();
+        let wt_paths: Vec<&str> = worktrees.iter().map(|w| w.path.as_str()).collect();
+        let home_idx = worktrees.iter().position(|w| w.home).unwrap_or(0);
+        let idx = folder
+            .and_then(|cwd| koru_git::most_specific_containing_path(cwd, &wt_paths, ci))
+            .unwrap_or(home_idx);
+        Some(Self::code_worktree_node(project, &worktrees[idx].path))
+    }
+
+    /// Row `NodeId` representing a project-connected session or chat in the
+    /// Code tree (preferring the live session row, then worktree, then project).
+    pub fn code_item_node(
+        &self,
+        project: ProjectId,
+        worktree_path: Option<&str>,
+        session: Option<SessionId>,
+    ) -> NodeId {
+        if let Some(sid) = session {
+            let s_node = NodeId::from_uuid(sid.as_uuid());
+            if self.rows.iter().any(|r| r.node == s_node) {
+                return s_node;
+            }
+        }
+        let effective_folder = worktree_path.or_else(|| {
+            session
+                .and_then(|sid| self.agent_session(sid))
+                .and_then(|s| s.working_directory.as_deref())
+        });
+        if let Some(wt_node) = self.code_worktree_node_for_folder(project, effective_folder)
+            && self.rows.iter().any(|r| r.node == wt_node)
+        {
+            return wt_node;
+        }
+        let proj_node = NodeId::from_uuid(project.as_uuid());
+        if self.rows.iter().any(|r| r.node == proj_node) {
+            return proj_node;
+        }
+        session
+            .map(|sid| NodeId::from_uuid(sid.as_uuid()))
+            .or_else(|| self.code_worktree_node_for_folder(project, effective_folder))
+            .unwrap_or(proj_node)
+    }
+
+    /// Switch to the Code view, unfold `project` (and its matching worktree, if
+    /// any), rebuild the Code tree rows, and select + reveal the session,
+    /// worktree, or project row.
+    pub fn reveal_code_item(
+        &mut self,
+        project: ProjectId,
+        worktree_path: Option<&str>,
+        session: Option<SessionId>,
+    ) -> NodeId {
+        self.show_agents();
+        let proj_node = NodeId::from_uuid(project.as_uuid());
+        if self.mode != NavigatorMode::Code {
+            return proj_node;
+        }
+        self.agent_collapsed.remove(&proj_node);
+
+        let effective_folder = worktree_path.map(str::to_owned).or_else(|| {
+            session
+                .and_then(|sid| self.agent_session(sid))
+                .and_then(|s| s.working_directory.clone())
+        });
+        if let Some(wt_node) =
+            self.code_worktree_node_for_folder(project, effective_folder.as_deref())
+        {
+            self.agent_collapsed.remove(&wt_node);
+        }
+
+        // Rebuild now that any collapsed ancestors are open so the target row
+        // exists in `self.rows` before `set_selected` and `focus_tree`.
+        self.rebuild_agent_rows();
+
+        let target = self.code_item_node(project, effective_folder.as_deref(), session);
+        self.set_selected(Some(target));
+        self.reveal(target);
+        target
+    }
+
+    #[cfg(test)]
+    pub fn collapse_code_node(&mut self, node: NodeId) {
+        self.agent_collapsed.insert(node);
+        if self.mode == NavigatorMode::Code {
+            self.rebuild_agent_rows();
+        }
     }
 
     /// Replace the session half of the Agents catalog. Returns whether the
@@ -1499,7 +1659,7 @@ impl ExploreView {
             return false;
         }
         self.agent_sessions = sessions;
-        if self.mode != NavigatorMode::Agents {
+        if self.mode != NavigatorMode::Code {
             return false;
         }
         self.rebuild_agent_rows();
@@ -1514,11 +1674,104 @@ impl ExploreView {
             return false;
         }
         self.agent_projects = projects;
-        if self.mode != NavigatorMode::Agents {
+        if self.mode != NavigatorMode::Code {
             return false;
         }
         self.rebuild_agent_rows();
         true
+    }
+
+    /// Push fresh Koru Code worktree listings, statuses, live chat activity and
+    /// row errors from `MainView::code`.
+    pub fn set_code_projection_inputs(
+        &mut self,
+        worktrees: HashMap<ProjectId, koru_session_protocol::WorktreeListOutcome>,
+        statuses: HashMap<String, koru_session_protocol::WorktreeStatus>,
+        chat_activity: HashMap<String, crate::code::projection::ChatActivity>,
+        row_errors: HashMap<String, String>,
+    ) -> bool {
+        if self.code_worktrees == worktrees
+            && self.code_statuses == statuses
+            && self.code_chat_activity == chat_activity
+            && self.code_row_errors == row_errors
+        {
+            return false;
+        }
+        self.code_worktrees = worktrees;
+        self.code_statuses = statuses;
+        self.code_chat_activity = chat_activity;
+        self.code_row_errors = row_errors;
+        if self.mode != NavigatorMode::Code {
+            return false;
+        }
+        self.rebuild_agent_rows();
+        true
+    }
+
+    /// Push the set of projects whose Git remote resolves to GitHub.
+    pub fn set_code_github_projects(&mut self, projects: HashSet<ProjectId>) -> bool {
+        if self.code_github_projects == projects {
+            return false;
+        }
+        self.code_github_projects = projects;
+        self.mode == NavigatorMode::Code
+    }
+
+    /// Push open worktree AI chats and cached ended session counts so the Code
+    /// tree can show live chat sessions under each worktree and collapsed badges.
+    pub fn set_code_worktree_sessions_summary(
+        &mut self,
+        open_chats: HashMap<String, Vec<CodeWorktreeChatEntry>>,
+        ended_counts: HashMap<String, usize>,
+    ) -> bool {
+        if self.code_worktree_open_chats == open_chats
+            && self.code_worktree_ended_counts == ended_counts
+        {
+            return false;
+        }
+        self.code_worktree_open_chats = open_chats;
+        self.code_worktree_ended_counts = ended_counts;
+        if self.mode != NavigatorMode::Code {
+            return false;
+        }
+        self.rebuild_agent_rows();
+        true
+    }
+
+    /// Open AI chat id for a Code session child row, if this row is a chat.
+    pub fn code_chat_session_id(&self, node: NodeId) -> Option<koru_chats_ui::ChatId> {
+        self.code_chat_session_ids.get(&node).copied()
+    }
+
+    /// `(ProjectId, worktree_path)` for a Code worktree row.
+    pub fn code_worktree_at(&self, node: NodeId) -> Option<(ProjectId, &str)> {
+        self.code_worktree_rows
+            .get(&node)
+            .map(|(pid, path)| (*pid, path.as_str()))
+    }
+    /// Visible project ids that have a local folder (candidates for Git worktrees).
+    pub fn visible_code_project_ids(&self) -> Vec<ProjectId> {
+        let current = (
+            self.current_profile.map(|p| p.as_uuid()),
+            self.current.map(|w| w.as_uuid()),
+        );
+        self.agent_projects
+            .iter()
+            .filter(|project| {
+                project.root_directory.is_some()
+                    && match project.workspace_scope {
+                        None => true,
+                        Some(scope) => {
+                            current
+                                == (
+                                    Some(scope.profile.as_uuid()),
+                                    Some(scope.workspace.as_uuid()),
+                                )
+                        }
+                    }
+            })
+            .map(|p| p.id)
+            .collect()
     }
 
     /// The project registry this navigator was last handed.
@@ -1584,8 +1837,10 @@ impl ExploreView {
         }
         // **The Chats view boots when shown**, for the same reason; while it
         // is showing, the container refreshes it whenever a chat surface
-        // says the list changed. Free before its reader exists.
-        if mode == NavigatorMode::Chats {
+        // says the list changed. Code mode refreshes it too so recorded
+        // worktree chat titles are current for quick-filtering. Free before
+        // its reader exists.
+        if matches!(mode, NavigatorMode::Chats | NavigatorMode::Code) {
             self.chats.refresh();
         }
         self.chats.clear_focus();
@@ -1606,7 +1861,7 @@ impl ExploreView {
     /// manifest prune forgetting the other's state.
     fn fold_set(&mut self) -> &mut HashSet<NodeId> {
         match self.mode {
-            NavigatorMode::Agents => &mut self.agent_collapsed,
+            NavigatorMode::Code => &mut self.agent_collapsed,
             // Tasks folds nothing of its own — the rail owns its rows — so it
             // shares the manifest's set rather than inventing a third.
             NavigatorMode::Documents
@@ -1627,7 +1882,7 @@ impl ExploreView {
     /// [`fold_set`](Self::fold_set), read-only.
     fn fold_set_ref(&self) -> &HashSet<NodeId> {
         match self.mode {
-            NavigatorMode::Agents => &self.agent_collapsed,
+            NavigatorMode::Code => &self.agent_collapsed,
             NavigatorMode::Documents
             | NavigatorMode::Files
             | NavigatorMode::Tasks
@@ -1873,7 +2128,16 @@ impl ExploreView {
         let landing = self
             .selected
             .and_then(|id| self.rows.iter().position(|r| r.node == id))
-            .unwrap_or(0);
+            .unwrap_or_else(|| {
+                if self.mode == NavigatorMode::Code {
+                    self.rows
+                        .iter()
+                        .position(|r| r.node != Self::agent_projects_header_node())
+                        .unwrap_or(0)
+                } else {
+                    0
+                }
+            });
         self.focus = Some(self.rows[landing].node);
         self.scroll_into_view(area, landing);
         true
@@ -2151,7 +2415,7 @@ impl ExploreView {
     /// string per node, with no text layout — the labels are measured only for
     /// the handful of rows actually drawn.
     pub fn rebuild(&mut self, ws: &WorkspaceDoc) {
-        if self.mode == NavigatorMode::Agents {
+        if self.mode == NavigatorMode::Code {
             // Agents rows come from the session catalog, not the document —
             // but the pinned Trash row is on screen in every mode, and this
             // is its counting place on the document-backed path.
@@ -2305,7 +2569,7 @@ impl ExploreView {
         // the manifest modes use (`set_navigator_mode`, `rebuild_from_entries`)
         // and diverts to its own projection — so the container's one
         // `explore_stale` path refreshes whichever mode is showing.
-        if self.mode == NavigatorMode::Agents {
+        if self.mode == NavigatorMode::Code {
             return self.rebuild_agent_rows();
         }
         // Tasks is an index over the workspace rather than a projection of the
@@ -2495,6 +2759,46 @@ impl ExploreView {
         NodeId::from_uuid(uuid::Uuid::from_u128(1))
     }
 
+    fn code_worktree_node(project: ProjectId, path: &str) -> NodeId {
+        let norm =
+            koru_git::normalize_path_for_compare(path, koru_git::platform_case_insensitive());
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"koru-code-wt\0");
+        hasher.update(project.as_uuid().as_bytes());
+        hasher.update(norm.as_bytes());
+        let hash = hasher.finalize();
+        let bytes: [u8; 16] = hash.as_bytes()[..16].try_into().unwrap();
+        NodeId::from_uuid(uuid::Uuid::from_bytes(bytes))
+    }
+
+    fn code_info_node(project: ProjectId) -> NodeId {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"koru-code-info\0");
+        hasher.update(project.as_uuid().as_bytes());
+        let hash = hasher.finalize();
+        let bytes: [u8; 16] = hash.as_bytes()[..16].try_into().unwrap();
+        NodeId::from_uuid(uuid::Uuid::from_bytes(bytes))
+    }
+
+    /// Whether `node` is a Git-backed Code project row that supports creating a new worktree.
+    fn code_git_project_for_row(&self, node: NodeId) -> Option<ProjectId> {
+        if self.mode != NavigatorMode::Code {
+            return None;
+        }
+        let project = self
+            .agent_projects
+            .iter()
+            .find(|p| NodeId::from_uuid(p.id.as_uuid()) == node)?;
+        if project.root_directory.is_none() {
+            return None;
+        }
+        matches!(
+            self.code_worktrees.get(&project.id),
+            Some(koru_session_protocol::WorktreeListOutcome::Worktrees { .. })
+        )
+        .then_some(project.id)
+    }
+
     /// Whether this row names a session (as against a project group).
     fn is_agent_session_row(&self, node: NodeId) -> bool {
         self.agent_session_ids.contains_key(&node)
@@ -2523,7 +2827,7 @@ impl ExploreView {
             return false;
         }
         self.agent_runs = runs;
-        if self.mode != NavigatorMode::Agents {
+        if self.mode != NavigatorMode::Code {
             return false;
         }
         self.rebuild_agent_rows();
@@ -2546,21 +2850,11 @@ impl ExploreView {
         self.agent_schedules = schedules;
         self.agent_schedule_state = state;
         self.agent_schedules_known = true;
-        if self.mode != NavigatorMode::Agents {
+        if self.mode != NavigatorMode::Code {
             return false;
         }
         self.rebuild_agent_rows();
         true
-    }
-
-    #[cfg(test)]
-    pub(crate) fn agent_schedule_run(&self, node: NodeId) -> Option<koru_delegate_core::RunId> {
-        self.agent_schedule_run_ids.get(&node).copied()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn agent_schedule_metadata_row(&self, node: NodeId) -> bool {
-        self.agent_schedule_metadata.contains(&node)
     }
 
     /// Resolve only schedule parents and their metadata. A fired Run child and
@@ -2608,10 +2902,7 @@ impl ExploreView {
         &self.agent_runs
     }
 
-    /// The same question for a session row — asked by the suite so a nested
-    /// row can be checked against the session it names rather than against
-    /// its label, which two sessions of the same profile share.
-    #[cfg(test)]
+    /// The session id for a session row in the Code tree.
     pub fn agent_session_id(&self, node: NodeId) -> Option<SessionId> {
         self.agent_session_ids.get(&node).copied()
     }
@@ -2717,7 +3008,11 @@ impl ExploreView {
     /// keeps the menu honest before the press.
     pub fn agent_project_has_running(&self, id: ProjectId) -> bool {
         self.agent_sessions.iter().any(|session| {
-            session.project_id == Some(id) && session.process == ProcessState::Running
+            session.project_id == Some(id)
+                && matches!(
+                    session.process,
+                    ProcessState::Starting | ProcessState::Running
+                )
         })
     }
 
@@ -2759,7 +3054,7 @@ impl ExploreView {
     /// modes open the node; an Agents session row asks for its tab, and an
     /// Agents group row is a place, not a thing to open.
     fn open_row_outcome(&self, node: NodeId) -> Outcome {
-        if self.mode != NavigatorMode::Agents {
+        if self.mode != NavigatorMode::Code {
             return Outcome::OpenNode(node);
         }
         if let Some(run) = self.agent_schedule_run_ids.get(&node) {
@@ -2773,6 +3068,18 @@ impl ExploreView {
         }
         if let Some(run) = self.agent_run_ids.get(&node) {
             return Outcome::OpenRun(*run);
+        }
+        if let Some(chat_id) = self.code_chat_session_ids.get(&node).copied() {
+            return Outcome::OpenAiChat(chat_id);
+        }
+        if let Some((project, path)) = self.code_worktree_rows.get(&node) {
+            return Outcome::OpenWorktree {
+                project: *project,
+                path: path.clone(),
+            };
+        }
+        if self.code_info_rows.contains(&node) {
+            return Outcome::Consumed;
         }
         match self.agent_session_ids.get(&node) {
             Some(session) => Outcome::OpenSession(*session),
@@ -2796,8 +3103,20 @@ impl ExploreView {
         if let Some(session) = self.agent_session_ids.get(&node).copied() {
             return Outcome::OpenSession(session);
         }
+        if let Some(chat_id) = self.code_chat_session_ids.get(&node).copied() {
+            return Outcome::OpenAiChat(chat_id);
+        }
         if let Some(run) = self.agent_run_ids.get(&node).copied() {
             return Outcome::OpenRun(run);
+        }
+        if let Some((project, path)) = self.code_worktree_rows.get(&node) {
+            return Outcome::OpenWorktree {
+                project: *project,
+                path: path.clone(),
+            };
+        }
+        if self.code_info_rows.contains(&node) {
+            return Outcome::Consumed;
         }
         let has_children = self
             .rows
@@ -2849,6 +3168,16 @@ impl ExploreView {
         self.agent_schedule_run_ids.clear();
         self.agent_schedule_metadata.clear();
         self.agent_schedule_metadata_ids.clear();
+        self.code_worktree_rows.clear();
+        self.code_worktree_chat_titles.clear();
+        self.code_worktree_needs_you.clear();
+        self.code_worktree_unread.clear();
+        self.code_worktree_home_rows.clear();
+        self.code_session_states.clear();
+        self.code_session_providers.clear();
+        self.code_chat_session_ids.clear();
+        self.code_worktree_collapsed_badges.clear();
+        self.code_info_rows.clear();
 
         // Allocate schedule presentation identities before collapse-all reads
         // them. The map keeps the same row stable across list invalidations.
@@ -2950,38 +3279,33 @@ impl ExploreView {
             None => {}
         }
 
-        let mut groups: Vec<(NodeId, String, Vec<&SessionSummary>)> = visible
+        let run_claimed: HashSet<SessionId> = claimed.keys().copied().collect();
+        let current_profile_str = self
+            .current_profile
+            .map(|p| p.as_uuid().hyphenated().to_string());
+        let profile_names: HashMap<String, String> = self
+            .profiles
             .iter()
-            .map(|project| {
-                (
-                    NodeId::from_uuid(project.id.as_uuid()),
-                    project.name.clone(),
-                    grouped.remove(&Some(project.id)).unwrap_or_default(),
-                )
-            })
+            .map(|p| (p.id.as_uuid().hyphenated().to_string(), p.name.clone()))
             .collect();
-        // The bucket sits last: it is where things have not been put yet, and
-        // first would read as the default place rather than the leftover one.
-        // Drawn when it holds something, **or when the tree would otherwise be
-        // blank** — Koru Terminal's rule: an empty group beside real content
-        // is noise, and a blank pane with nothing under its heading is worse.
-        let bucket = grouped.remove(&None).unwrap_or_default();
-        // …and **only** when the tree would otherwise be blank: with a run
-        // under its own heading below, an empty *Unassigned* is the noise
-        // the rule exists to avoid rather than the emptiness it guards
-        // against. This is the maintainers' own case — three delegated runs, three
-        // sessions, no projects — where every session now hangs under its
-        // run and the bucket has nothing left in it.
-        if !bucket.is_empty()
-            || (groups.is_empty() && self.agent_runs.is_empty() && self.agent_schedules.is_empty())
-        {
-            groups.push((Self::agent_unassigned_node(), "Unassigned".into(), bucket));
-        }
+        let projection =
+            crate::code::projection::project_code(&crate::code::projection::ProjectionInput {
+                visible_projects: &visible,
+                all_known_project_ids: &known,
+                worktrees_by_project: &self.code_worktrees,
+                statuses_by_path: &self.code_statuses,
+                sessions: &self.agent_sessions,
+                run_claimed_sessions: &run_claimed,
+                chat_activity: &self.code_chat_activity,
+                row_errors: &self.code_row_errors,
+                current_profile_id: current_profile_str.as_deref(),
+                profile_names: &profile_names,
+                case_insensitive: koru_git::platform_case_insensitive(),
+            });
 
         // The *Projects* heading, first — the pane's counterpart to
         // Koru Terminal's section row, carrying the `+` that creates a project
-        // in its reserved trailing lane. An ordinary row of the cache so the
-        // hit test, the culling and the scroll all handle it for free.
+        // in its reserved trailing lane.
         self.rows.push(Row {
             node: Self::agent_projects_header_node(),
             depth: 0,
@@ -2995,19 +3319,26 @@ impl ExploreView {
             note: None,
         });
 
-        for (node, label, sessions) in groups {
-            let expanded = !self.agent_collapsed.contains(&node);
+        let lang = crate::format::lang();
+        let open_folds = self.quick_opens_folds();
+        for proj in projection.projects {
+            let node = NodeId::from_uuid(proj.project.id.as_uuid());
+            let expanded = open_folds || !self.agent_collapsed.contains(&node);
+            let has_children = match &proj.body {
+                crate::code::projection::ProjectedProjectBody::Worktrees(wts) => !wts.is_empty(),
+                crate::code::projection::ProjectedProjectBody::GitUnavailable { .. } => true,
+                crate::code::projection::ProjectedProjectBody::LocalFolder(sessions) => {
+                    !sessions.is_empty()
+                }
+            };
             self.rows.push(Row {
                 node,
                 depth: 0,
-                label,
-                // Any kind that is neither `Document` nor `File` keeps the
-                // drag-to-move machinery off these rows; the glyph is chosen
-                // by mode in `draw_row_body`, never read off this field.
+                label: proj.project.name.clone(),
                 kind: Kind::Task,
                 mime: None,
                 icon: None,
-                has_children: !sessions.is_empty(),
+                has_children,
                 expanded,
                 file_state: FileState::Present,
                 note: None,
@@ -3015,151 +3346,219 @@ impl ExploreView {
             if !expanded {
                 continue;
             }
-            for session in sessions {
-                let row = NodeId::from_uuid(session.id.as_uuid());
-                self.agent_session_ids.insert(row, session.id);
-                self.rows.push(Row {
-                    node: row,
-                    depth: 1,
-                    label: session.display_name.clone(),
-                    kind: Kind::Task,
-                    mime: None,
-                    icon: None,
-                    has_children: false,
-                    expanded: true,
-                    file_state: FileState::Present,
-                    note: None,
-                });
+            match proj.body {
+                crate::code::projection::ProjectedProjectBody::Worktrees(wts) => {
+                    let ci = koru_git::platform_case_insensitive();
+                    for wt in wts {
+                        let wt_node = Self::code_worktree_node(proj.project.id, &wt.summary.path);
+                        self.code_worktree_rows
+                            .insert(wt_node, (proj.project.id, wt.summary.path.clone()));
+                        if wt.summary.home {
+                            self.code_worktree_home_rows.insert(wt_node);
+                        }
+                        if let Some(chat_id) = wt
+                            .summary
+                            .koru
+                            .as_ref()
+                            .and_then(|meta| meta.chat.as_deref())
+                            && let Some(chat) = self
+                                .chats
+                                .chats()
+                                .iter()
+                                .find(|chat| chat.id.to_string() == chat_id)
+                            && !chat.title.trim().is_empty()
+                        {
+                            self.code_worktree_chat_titles
+                                .insert(wt_node, chat.title.clone());
+                        }
+                        match wt.agent_status {
+                            koru_chats_ui::ChatStatus::Working => {
+                                self.agent_runs_working.insert(wt_node);
+                            }
+                            koru_chats_ui::ChatStatus::NeedsYou => {
+                                self.code_worktree_needs_you.insert(wt_node);
+                            }
+                            koru_chats_ui::ChatStatus::Unread => {
+                                self.code_worktree_unread.insert(wt_node);
+                            }
+                            koru_chats_ui::ChatStatus::Idle => {}
+                        }
+                        let norm_wt = koru_git::normalize_path_for_compare(&wt.summary.path, ci);
+                        let open_chats = self
+                            .code_worktree_open_chats
+                            .get(&norm_wt)
+                            .cloned()
+                            .unwrap_or_default();
+                        let ended_count = self
+                            .code_worktree_ended_counts
+                            .get(&norm_wt)
+                            .copied()
+                            .unwrap_or(0);
+
+                        let mut any_needs_you = self.code_worktree_needs_you.contains(&wt_node);
+                        let mut badge_providers: Vec<String> = Vec::new();
+                        for chat in &open_chats {
+                            if chat.state
+                                == crate::code::worktree_view::WorktreeSessionState::NeedsYou
+                            {
+                                any_needs_you = true;
+                            }
+                            badge_providers.push(chat.provider_id.clone());
+                        }
+                        for session in &wt.sessions {
+                            let st = crate::code::worktree_view::session_state_of(session);
+                            if st == crate::code::worktree_view::WorktreeSessionState::NeedsYou {
+                                any_needs_you = true;
+                            }
+                            let (pid, _) =
+                                crate::code::worktree_view::provider_for_session_summary(session);
+                            badge_providers.push(pid);
+                        }
+                        if !badge_providers.is_empty() || ended_count > 0 {
+                            self.code_worktree_collapsed_badges
+                                .insert(wt_node, (any_needs_you, badge_providers, ended_count));
+                        }
+
+                        let label = wt.summary.name.clone();
+                        let has_children = !wt.sessions.is_empty() || !open_chats.is_empty();
+                        let wt_expanded = open_folds || !self.agent_collapsed.contains(&wt_node);
+                        self.rows.push(Row {
+                            node: wt_node,
+                            depth: 1,
+                            label,
+                            kind: Kind::Task,
+                            mime: None,
+                            icon: None,
+                            has_children,
+                            expanded: wt_expanded,
+                            file_state: FileState::Present,
+                            note: None,
+                        });
+                        if wt_expanded {
+                            for chat in open_chats {
+                                let row = NodeId::from_uuid(chat.chat_id.as_uuid());
+                                self.code_chat_session_ids.insert(row, chat.chat_id);
+                                self.code_session_states.insert(row, chat.state);
+                                self.code_session_providers.insert(row, chat.provider_id);
+                                if chat.state
+                                    == crate::code::worktree_view::WorktreeSessionState::Working
+                                {
+                                    self.agent_runs_working.insert(row);
+                                }
+                                self.rows.push(Row {
+                                    node: row,
+                                    depth: 2,
+                                    label: chat.title,
+                                    kind: Kind::Task,
+                                    mime: None,
+                                    icon: None,
+                                    has_children: false,
+                                    expanded: true,
+                                    file_state: FileState::Present,
+                                    note: None,
+                                });
+                            }
+                            for session in wt.sessions {
+                                let row = NodeId::from_uuid(session.id.as_uuid());
+                                let st = crate::code::worktree_view::session_state_of(&session);
+                                let (pid, _) =
+                                    crate::code::worktree_view::provider_for_session_summary(
+                                        &session,
+                                    );
+                                self.agent_session_ids.insert(row, session.id);
+                                self.code_session_states.insert(row, st);
+                                self.code_session_providers.insert(row, pid);
+                                if st == crate::code::worktree_view::WorktreeSessionState::Working {
+                                    self.agent_runs_working.insert(row);
+                                }
+                                self.rows.push(Row {
+                                    node: row,
+                                    depth: 2,
+                                    label: session.display_name,
+                                    kind: Kind::Task,
+                                    mime: None,
+                                    icon: None,
+                                    has_children: false,
+                                    expanded: true,
+                                    file_state: FileState::Present,
+                                    note: None,
+                                });
+                            }
+                        }
+                    }
+                }
+                crate::code::projection::ProjectedProjectBody::GitUnavailable {
+                    found_version: _,
+                    sessions,
+                } => {
+                    let info_node = Self::code_info_node(proj.project.id);
+                    self.code_info_rows.insert(info_node);
+                    self.rows.push(Row {
+                        node: info_node,
+                        depth: 1,
+                        label: koru_i18n::code::t(lang, koru_i18n::code::Key::NeedsGitMessage)
+                            .to_owned(),
+                        kind: Kind::Task,
+                        mime: None,
+                        icon: None,
+                        has_children: false,
+                        expanded: true,
+                        file_state: FileState::Present,
+                        note: None,
+                    });
+                    for session in sessions {
+                        let row = NodeId::from_uuid(session.id.as_uuid());
+                        let st = crate::code::worktree_view::session_state_of(&session);
+                        let (pid, _) =
+                            crate::code::worktree_view::provider_for_session_summary(&session);
+                        self.agent_session_ids.insert(row, session.id);
+                        self.code_session_states.insert(row, st);
+                        self.code_session_providers.insert(row, pid);
+                        self.rows.push(Row {
+                            node: row,
+                            depth: 1,
+                            label: session.display_name,
+                            kind: Kind::Task,
+                            mime: None,
+                            icon: None,
+                            has_children: false,
+                            expanded: true,
+                            file_state: FileState::Present,
+                            note: None,
+                        });
+                    }
+                }
+                crate::code::projection::ProjectedProjectBody::LocalFolder(sessions) => {
+                    for session in sessions {
+                        let row = NodeId::from_uuid(session.id.as_uuid());
+                        let st = crate::code::worktree_view::session_state_of(&session);
+                        let (pid, _) =
+                            crate::code::worktree_view::provider_for_session_summary(&session);
+                        self.agent_session_ids.insert(row, session.id);
+                        self.code_session_states.insert(row, st);
+                        self.code_session_providers.insert(row, pid);
+                        self.rows.push(Row {
+                            node: row,
+                            depth: 1,
+                            label: session.display_name,
+                            kind: Kind::Task,
+                            mime: None,
+                            icon: None,
+                            has_children: false,
+                            expanded: true,
+                            file_state: FileState::Present,
+                            note: None,
+                        });
+                    }
+                }
             }
         }
 
-        // **Scheduled work, as its own section beside Projects and Runs.** A
-        // schedule row is its authored name; opening the fold reveals the
-        // localized rule, fixed-height metadata, and actual fired runs.
-        if self.agent_schedules_known {
-            self.rows.push(Row {
-                node: Self::agent_schedules_header_node(),
-                depth: 0,
-                label: koru_i18n::t(
-                    crate::format::lang(),
-                    koru_i18n::Key::ScheduleNavigatorTitle,
-                )
-                .to_owned(),
-                kind: Kind::Task,
-                mime: None,
-                icon: None,
-                has_children: false,
-                expanded: true,
-                file_state: FileState::Present,
-                note: None,
-            });
-            let catalog_label = match self.agent_schedule_state {
-                crate::schedule_index::CatalogState::Loading => {
-                    Some(koru_i18n::Key::ScheduleNavigatorLoading)
-                }
-                crate::schedule_index::CatalogState::Incomplete => {
-                    Some(koru_i18n::Key::ScheduleNavigatorIncomplete)
-                }
-                crate::schedule_index::CatalogState::Error => {
-                    Some(koru_i18n::Key::ScheduleNavigatorError)
-                }
-                crate::schedule_index::CatalogState::Ready if schedules.is_empty() => {
-                    Some(koru_i18n::Key::ScheduleNavigatorEmpty)
-                }
-                crate::schedule_index::CatalogState::Ready => None,
-            };
-            if let Some(key) = catalog_label {
-                let node = self.schedule_node(ScheduleNode::Catalog);
-                self.agent_schedule_metadata.insert(node);
-                self.rows.push(Row {
-                    node,
-                    depth: 1,
-                    label: koru_i18n::t(crate::format::lang(), key).to_owned(),
-                    kind: Kind::Task,
-                    mime: None,
-                    icon: None,
-                    has_children: false,
-                    expanded: true,
-                    file_state: FileState::Present,
-                    note: None,
-                });
-            }
-            let mut live_schedule_nodes = HashSet::new();
-            if catalog_label.is_some() {
-                live_schedule_nodes.insert(ScheduleNode::Catalog);
-            }
-            for schedule in schedules {
-                let key = ScheduleNode::Schedule(schedule.schedule);
-                live_schedule_nodes.insert(key);
-                let node = self.schedule_node(key);
-                self.agent_schedule_ids.insert(node, schedule.schedule);
-                if schedule.paused {
-                    self.agent_schedules_paused.insert(node);
-                }
-                let expanded = !self.agent_collapsed.contains(&node);
-                self.rows.push(Row {
-                    node,
-                    depth: 1,
-                    label: schedule.name,
-                    kind: Kind::Task,
-                    mime: None,
-                    icon: None,
-                    has_children: true,
-                    expanded,
-                    file_state: FileState::Present,
-                    note: None,
-                });
-                if !expanded {
-                    continue;
-                }
-                for (key, label) in [
-                    (ScheduleNode::Rule(schedule.schedule), schedule.rule),
-                    (ScheduleNode::Next(schedule.schedule), schedule.next),
-                    (ScheduleNode::Owner(schedule.schedule), schedule.owner),
-                    (ScheduleNode::State(schedule.schedule), schedule.state),
-                ] {
-                    live_schedule_nodes.insert(key);
-                    let child = self.schedule_node(key);
-                    self.agent_schedule_metadata.insert(child);
-                    self.agent_schedule_metadata_ids
-                        .insert(child, schedule.schedule);
-                    self.rows.push(Row {
-                        node: child,
-                        depth: 2,
-                        label,
-                        kind: Kind::Task,
-                        mime: None,
-                        icon: None,
-                        has_children: false,
-                        expanded: true,
-                        file_state: FileState::Present,
-                        note: None,
-                    });
-                }
-                for run in schedule.runs {
-                    let key = ScheduleNode::Run(schedule.schedule, run.run);
-                    live_schedule_nodes.insert(key);
-                    let child = self.schedule_node(key);
-                    self.agent_schedule_run_ids.insert(child, run.run);
-                    self.rows.push(Row {
-                        node: child,
-                        depth: 2,
-                        label: run.label,
-                        kind: Kind::Task,
-                        mime: None,
-                        icon: None,
-                        has_children: false,
-                        expanded: true,
-                        file_state: FileState::Present,
-                        note: None,
-                    });
-                }
-            }
-            self.agent_schedule_nodes
-                .retain(|key, _| live_schedule_nodes.contains(key));
-        } else {
-            self.agent_schedule_nodes.clear();
-        }
+        // Unassigned and Schedules sections are intentionally omitted in Koru Code;
+        // the Code sidebar shows Projects (with the dashed "No projects yet" empty
+        // card when none exist) and active Runs when present.
+        let _ = projection.other_sessions;
+        self.agent_schedule_nodes.clear();
 
         // **The runs, under their own heading.** Below the sessions because
         // a session is what is happening now and a run is what was asked
@@ -3203,7 +3602,7 @@ impl ExploreView {
                 let session = run
                     .session
                     .and_then(|id| self.agent_sessions.iter().find(|summary| summary.id == id));
-                let expanded = !self.agent_collapsed.contains(&node);
+                let expanded = open_folds || !self.agent_collapsed.contains(&node);
                 self.rows.push(Row {
                     node,
                     depth: 1,
@@ -3258,6 +3657,22 @@ impl ExploreView {
                         .map(|run| NodeId::from_uuid(run.run.as_uuid())),
                 )
                 .chain(self.agent_schedule_ids.keys().copied())
+                // Worktrees can fold shut too — retain every known worktree
+                // node across both visible rows and collapsed projects so
+                // collapsing a worktree (or its parent project) never drops
+                // its fold state on the next rebuild.
+                .chain(self.code_worktree_rows.keys().copied())
+                .chain(self.code_worktrees.iter().flat_map(|(proj_id, outcome)| {
+                    let slice = match outcome {
+                        koru_session_protocol::WorktreeListOutcome::Worktrees {
+                            worktrees, ..
+                        } => worktrees.as_slice(),
+                        _ => &[],
+                    };
+                    slice
+                        .iter()
+                        .map(move |wt| Self::code_worktree_node(*proj_id, &wt.path))
+                }))
                 .collect();
             self.agent_collapsed.retain(|id| live.contains(id));
         }
@@ -4528,7 +4943,13 @@ impl ExploreView {
                     return Outcome::Consumed;
                 };
                 if part == PopoverPart::Gear {
-                    return Outcome::OpenProfileInNewWindow(id);
+                    // The current Profile's lane is its settings; another's
+                    // opens it beside this window.
+                    return if self.current_profile == Some(id) {
+                        Outcome::ManageProfile(id)
+                    } else {
+                        Outcome::OpenProfileInNewWindow(id)
+                    };
                 }
                 if self.current_profile == Some(id) {
                     Outcome::Consumed
@@ -4573,7 +4994,7 @@ impl ExploreView {
                 // catalog nothing here may write.
                 NavigatorMode::Tasks
                 | NavigatorMode::Chats
-                | NavigatorMode::Agents
+                | NavigatorMode::Code
                 | NavigatorMode::Artifacts
                 | NavigatorMode::Canvases
                 | NavigatorMode::Home
@@ -4775,8 +5196,7 @@ impl ExploreView {
                 if matches!(
                     hovered,
                     Some(PopoverRow::Workspace(_) | PopoverRow::Profile(_))
-                ) && self.popover_part.is_none()
-                    && !matches!(hovered, Some(PopoverRow::Profile(i)) if self.profiles.get(i).is_some_and(|p| Some(p.id) == self.current_profile)) =>
+                ) && self.popover_part.is_none() =>
             {
                 self.popover_part = Some(PopoverPart::Gear);
                 Some(Outcome::Consumed)
@@ -5000,13 +5420,14 @@ impl ExploreView {
     pub fn apps_rail_mouse_down(&mut self, rail: Rect, x: f32, y: f32) -> Outcome {
         let rects = self.apps_rail_rects(rail);
         match self.rail_hit(rail, x, y) {
-            // **A square switches, and can be carried** — the open one too,
-            // so the run can be put in any order. The switch happens on
-            // release, which is what lets the same press start a drag.
+            // **A square switches, and a pinned one can be carried** — the
+            // open one too, so the run can be put in any order. A pinned
+            // square switches on release so the same press can start a drag;
+            // a visiting square outside the pinned run is not carried and
+            // switches on press.
             Some(apps_rail::Hit::Workspace(id)) => {
                 self.close_popover();
-                self.begin_workspace_drag(id, &rects, y);
-                Outcome::Consumed
+                self.press_workspace_square(id, &rects, y)
             }
             // No workspace open: the waiting square still opens the menu,
             // the one way to choose one.
@@ -5087,7 +5508,7 @@ impl ExploreView {
             NavigatorMode::Documents => icons::FILES,
             NavigatorMode::Files => icons::FOLDER,
             NavigatorMode::Tasks => icons::CHECK_SQUARE_OFFSET,
-            NavigatorMode::Agents => icons::ROBOT,
+            NavigatorMode::Code => icons::CODE,
             // Named by the surface, so the mode row and the column cannot
             // disagree about which picture means *artifacts*.
             NavigatorMode::Artifacts => koru_artifacts_ui::MODE_ICON,
@@ -5203,12 +5624,11 @@ impl ExploreView {
             .collect()
     }
 
-    /// Whether `row` pays for a caret lane left of its icon: only an Agents
-    /// row with children (Koru Terminal's tree). Every other tree row keeps a
-    /// file row's padding and shows its chevron in the icon's slot on hover
-    /// (the review's note).
-    fn reserves_caret_lane(&self, row: &Row) -> bool {
-        self.mode == NavigatorMode::Agents && row.has_children
+    /// Whether `row` pays for a caret lane left of its icon. Every tree row —
+    /// Documents and Code alike — keeps a file row's padding and shows its
+    /// disclosure chevron in the icon's slot only on hover.
+    fn reserves_caret_lane(&self, _row: &Row) -> bool {
+        false
     }
 
     /// The caret box inside a row, or a zero-sized rect for a leaf. Separate so
@@ -5304,8 +5724,27 @@ impl ExploreView {
         } else {
             Rect::new(dots.x, dots.y, 0.0, 0.0)
         };
+        // Reserve width for Code collapsed worktree summary badges / "N ended"
+        // so the worktree name elides cleanly before them.
+        let code_trailing_extra = if self.mode == NavigatorMode::Code
+            && let Some((needs_you, providers, ended_count)) =
+                self.code_worktree_collapsed_badges.get(&row.node)
+        {
+            if !row.expanded && !providers.is_empty() {
+                let shown = providers.len().min(2) as f32;
+                let extra_count = if providers.len() > 2 { 20.0 } else { 0.0 };
+                let dot = if *needs_you { 10.0 } else { 0.0 };
+                (dot + shown * 22.0 + extra_count - ROW_DOTS).max(0.0)
+            } else if providers.is_empty() && *ended_count > 0 {
+                (48.0 - ROW_DOTS).max(0.0)
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
         // The label stops at whichever adornment the row actually has.
-        let right = if row.note.is_some() { note.x } else { plus.x };
+        let right = (if row.note.is_some() { note.x } else { plus.x }) - code_trailing_extra;
         RowParts {
             caret: self.caret_rect(row, r),
             icon: Rect::new(icon_x, r.y, PAGE_ICON_SLOT, r.h),
@@ -5757,7 +6196,7 @@ impl ExploreView {
         // arrows carry on from what you just clicked rather than from wherever
         // they were last. The Agents heading is furniture: pressing its `+`
         // must not park the focus ring on a label.
-        if !(self.mode == NavigatorMode::Agents
+        if !(self.mode == NavigatorMode::Code
             && matches!(
                 self.rows[i].node,
                 node if node == Self::agent_projects_header_node()
@@ -5785,7 +6224,7 @@ impl ExploreView {
         if parts.plus.contains(x, y) {
             return Outcome::NewChildDocument(row.node);
         }
-        if self.mode != NavigatorMode::Agents && parts.dots.contains(x, y) {
+        if self.mode != NavigatorMode::Code && parts.dots.contains(x, y) {
             let nodes = self.select_for_menu(row.node);
             self.menu_row = Some(row.node);
             return Outcome::NodeMenu {
@@ -5807,6 +6246,7 @@ impl ExploreView {
             return Outcome::OpenNote(note);
         }
         if parts.caret.contains(x, y) {
+            self.quick_armed = true;
             // Toggled against the fold set rather than `row.expanded`, which
             // is a *cached* copy: the rows are only refreshed when the caller
             // rebuilds, so trusting them here would make two clicks in a row
@@ -5823,13 +6263,21 @@ impl ExploreView {
         // between projects), and a project row folds. Reported before the
         // manifest drag seed below so the document machinery never arms over
         // the catalog.
-        if self.mode == NavigatorMode::Agents {
+        if self.mode == NavigatorMode::Code {
             if row.node == Self::agent_projects_header_node() {
                 if parts.dots.contains(x, y) {
                     return Outcome::NewAgentProject;
                 }
                 return Outcome::Consumed;
             }
+            if parts.dots.contains(x, y)
+                && let Some(project_id) = self.code_git_project_for_row(row.node)
+            {
+                return Outcome::NewWorktree(project_id);
+            }
+            // A press on a Code row is being in the sidebar: typing next
+            // filters the pane, matching Documents, Files, Tasks, and Chats.
+            self.quick_armed = true;
             // **A run row seeds one too.** Its release opens the run, exactly
             // as a plain press always did; what crossing the threshold buys
             // is the one thing a run can be dragged *to* — the pinned Trash
@@ -6028,7 +6476,7 @@ impl ExploreView {
     /// the drag onto the bin) could act on. Without this the one selection
     /// model would hand a *Delete 4 runs* menu a project and a session.
     fn joins_selection(&self, node: NodeId) -> bool {
-        if self.mode != NavigatorMode::Agents {
+        if self.mode != NavigatorMode::Code {
             return true;
         }
         self.agent_run_ids.contains_key(&node) || self.agent_schedule_ids.contains_key(&node)
@@ -6172,7 +6620,7 @@ impl ExploreView {
         // renamed, deleted or chosen (ADR-264). A session row offers its own
         // menu — Open in new tab, Move to new window, Move to project ▸,
         // Terminate (Q-E7 P8) — reported for the container to build.
-        if self.mode == NavigatorMode::Agents {
+        if self.mode == NavigatorMode::Code {
             return match self.row_at(area, x, y) {
                 Some(i) => {
                     let node = self.rows[i].node;
@@ -6181,6 +6629,23 @@ impl ExploreView {
                     // Terminate (Q-E7 P8). The pane reports which session; the
                     // container builds the menu, the same boundary the project
                     // menu keeps.
+                    if let Some((project, path)) = self.code_worktree_rows.get(&node) {
+                        self.selection.clear();
+                        self.selection_anchor = None;
+                        return Outcome::WorktreeMenu {
+                            project: *project,
+                            path: path.clone(),
+                            at: (x, y),
+                        };
+                    }
+                    if let Some(chat_id) = self.code_chat_session_ids.get(&node).copied() {
+                        self.selection.clear();
+                        self.selection_anchor = None;
+                        return Outcome::AiChatMenu {
+                            chats: vec![chat_id],
+                            at: (x, y),
+                        };
+                    }
                     if let Some(session) = self.agent_session_ids.get(&node).copied() {
                         // A session joins no run selection, so a menu about
                         // one puts that selection down first — the library's
@@ -6669,7 +7134,7 @@ impl ExploreView {
     /// requirement 3's "idle surfaces do no timer work", and it is the same
     /// answer `koru_runs_ui`'s worker stops polling on.
     fn runs_turning(&self) -> bool {
-        self.mode == NavigatorMode::Agents && !self.agent_runs_working.is_empty()
+        self.mode == NavigatorMode::Code && !self.agent_runs_working.is_empty()
     }
 
     /// How far round every working run's ring is at `now`, in radians.
@@ -6902,7 +7367,7 @@ impl ExploreView {
         // project is the catalog's collation, not the pointer's — so the
         // carried row follows the pointer while the target group is only
         // highlighted, and the drop reports a move verb rather than a reorder.
-        if self.mode == NavigatorMode::Agents {
+        if self.mode == NavigatorMode::Code {
             let target = self.agents_drop_group(y, grab_dy, area);
             if let Some(d) = self.drag.as_mut() {
                 d.last = target.map(|node| DropTarget::Row {
@@ -7046,7 +7511,7 @@ impl ExploreView {
     /// The group row an armed Agents drag would drop into, for the draw pass's
     /// highlight. `None` at rest, in every other mode, and over no landing.
     fn agents_drop_target_row(&self) -> Option<NodeId> {
-        if self.mode != NavigatorMode::Agents {
+        if self.mode != NavigatorMode::Code {
             return None;
         }
         match self.drag.as_ref().filter(|d| d.armed)?.last {
@@ -7080,7 +7545,7 @@ impl ExploreView {
         // unarmed release is the click that opens the session's tab. Answered
         // before the Trash arm below: a session is not a document, and a
         // release over the pinned bin must not report a trash of nothing.
-        if self.mode == NavigatorMode::Agents {
+        if self.mode == NavigatorMode::Code {
             self.slides.clear();
             self.drag_tick = None;
             if !d.armed {
@@ -7564,7 +8029,7 @@ impl ExploreView {
                 self.mode,
                 NavigatorMode::Tasks
                     | NavigatorMode::Chats
-                    | NavigatorMode::Agents
+                    | NavigatorMode::Code
                     | NavigatorMode::Artifacts
                     | NavigatorMode::Bots
             )
@@ -7587,7 +8052,7 @@ impl ExploreView {
             NavigatorMode::Home
                 | NavigatorMode::Tasks
                 | NavigatorMode::Chats
-                | NavigatorMode::Agents
+                | NavigatorMode::Code
                 | NavigatorMode::Socials
                 | NavigatorMode::Artifacts
         ) {
@@ -7639,7 +8104,7 @@ impl ExploreView {
             NavigatorMode::Home
             | NavigatorMode::Tasks
             | NavigatorMode::Chats
-            | NavigatorMode::Agents
+            | NavigatorMode::Code
             | NavigatorMode::Socials
             | NavigatorMode::Artifacts
             | NavigatorMode::Bots => ("", "", Outcome::Consumed),
@@ -7845,6 +8310,11 @@ impl ExploreView {
         }
 
         if self.rows.is_empty() {
+            if self.quick.is_some() {
+                self.empty_cta = None;
+                self.empty_subscribe = None;
+                return;
+            }
             let lead = leading_x(0.0);
             let x = inner.x + lead;
             let max_w = (inner.w - lead * 2.0).max(1.0);
@@ -7870,7 +8340,7 @@ impl ExploreView {
             // depends on how the sentence wraps at this column's width and the
             // hit test has no engine. `WelcomeView` caches its font chips for
             // the same reason.
-            if matches!(self.mode, NavigatorMode::Tasks | NavigatorMode::Agents) {
+            if matches!(self.mode, NavigatorMode::Tasks | NavigatorMode::Code) {
                 self.empty_cta = None;
                 self.empty_subscribe = None;
                 return;
@@ -8016,6 +8486,16 @@ impl ExploreView {
             );
         }
 
+        // Empty Code projects card ("No projects yet") directly below the
+        // `Projects` heading when there are no projects yet (Frame 1 design).
+        if self.mode == NavigatorMode::Code
+            && self.quick.is_none()
+            && self.rows.len() == 1
+            && self.rows[0].node == Self::agent_projects_header_node()
+        {
+            self.draw_code_empty_projects_card(scene, root, engine, area, top, p);
+        }
+
         // The carried block is lifted out of the flow and follows the pointer.
         // It is drawn last, over its neighbours, the way a carried tab is.
         if armed {
@@ -8031,6 +8511,82 @@ impl ExploreView {
                 self.scroll_drag.is_some() || self.scrollbar_hover,
             );
         }
+    }
+
+    /// Dashed-border empty state shown beneath the `Projects` heading in Code
+    /// mode when no projects exist yet (Frame 1 of `koru-code-experience.pen`).
+    fn draw_code_empty_projects_card(
+        &self,
+        scene: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        area: Rect,
+        top: f32,
+        p: &theme::Palette,
+    ) {
+        let inner = self.content_area(area);
+        let pad_x = 12.0_f32;
+        let card_w = (inner.w - pad_x * 2.0).max(0.0);
+        if card_w < 80.0 {
+            return;
+        }
+        let card_x = inner.x + pad_x;
+        let card_y = top + theme::NAV_ROW_H + 8.0;
+
+        let inner_text_w = (card_w - 32.0).max(40.0);
+        let title = engine.simple_layout("No projects yet", theme::role::section_heading());
+        let subtitle = engine.simple_layout_wrapped_centered(
+            "Projects you create or open will show up here.",
+            theme::role::meta(),
+            inner_text_w,
+        );
+
+        let badge_s = 36.0_f32;
+        let pad_y = 24.0_f32;
+        let card_h = pad_y + badge_s + 12.0 + title.height() + 4.0 + subtitle.height() + pad_y;
+        let card_rect = Rect::new(card_x, card_y, card_w, card_h);
+
+        let _scope = koru_draw::inspect::scope(
+            "CodeEmptyProjectsCard",
+            "surface",
+            root,
+            scene::rect(card_rect.x, card_rect.y, card_rect.w, card_rect.h),
+            |_| {},
+        );
+
+        let rr = scene::rrect(card_rect.x, card_rect.y, card_rect.w, card_rect.h, 8.0);
+        let dashed = vello::kurbo::Stroke::new(1.0).with_dashes(0.0, [4.0, 4.0]);
+        scene.stroke(&dashed, root, p.panel_border, None, &rr);
+
+        let mut cy = card_rect.y + pad_y;
+
+        // Icon badge (36x36 rounded square, fill = p.ground)
+        let badge = Rect::new(
+            card_rect.x + (card_rect.w - badge_s) * 0.5,
+            cy,
+            badge_s,
+            badge_s,
+        );
+        scene::fill(
+            scene,
+            root,
+            p.ground,
+            &scene::rrect(badge.x, badge.y, badge.w, badge.h, 8.0),
+        );
+        let ico = engine.icon_layout(icons::FOLDER, 18.0);
+        let ix = badge.x + (badge.w - ico.width()) * 0.5;
+        let iy = scene::centre_y_in(&ico, badge);
+        scene::draw_layout(scene, root, &ico, ix, iy, Some(p.text_dim));
+        cy += badge_s + 12.0;
+
+        // Title ("No projects yet")
+        let tx = card_rect.x + (card_rect.w - title.width()) * 0.5;
+        scene::draw_layout(scene, root, &title, tx, cy, Some(p.text));
+        cy += title.height() + 4.0;
+
+        // Subtitle ("Projects you create or open will show up here.")
+        let sx = card_rect.x + (card_rect.w - inner_text_w) * 0.5;
+        scene::draw_layout(scene, root, &subtitle, sx, cy, Some(p.text_dim));
     }
 
     /// The pinned Trash row at the foot of the column.
@@ -8115,7 +8671,7 @@ impl ExploreView {
                 Rect::new(icon_x, r.y, 18.0, r.h),
                 fg,
             );
-            let text = engine.simple_layout(&label, theme::role::row());
+            let text = engine.simple_layout(&label, theme::role::ui());
             scene::draw_layout_first_line(
                 scene,
                 root,
@@ -8138,7 +8694,7 @@ impl ExploreView {
         if self.agents_drop_target_row() == Some(row.node) {
             return RowTreatment::DropTarget;
         }
-        if self.mode == NavigatorMode::Agents && row.node == Self::agent_projects_header_node() {
+        if self.mode == NavigatorMode::Code && row.node == Self::agent_projects_header_node() {
             return RowTreatment::Heading;
         }
         // Files have one selection: the explicit picked set. A search/reveal
@@ -8184,8 +8740,8 @@ impl ExploreView {
         // The Agents *Projects* heading: a dim section label with the create
         // `+` in the reserved trailing lane — Koru Terminal's heading band,
         // drawn as a row of this tree. Nothing else of a row applies to it.
-        if self.mode == NavigatorMode::Agents && row.node == Self::agent_projects_header_node() {
-            let label = engine.simple_layout(&row.label, theme::role::hint());
+        if self.mode == NavigatorMode::Code && row.node == Self::agent_projects_header_node() {
+            let label = engine.simple_layout(&row.label, theme::role::ui());
             scene::draw_layout_first_line(
                 scene,
                 root,
@@ -8215,34 +8771,52 @@ impl ExploreView {
         let text_x = parts.label.x;
         // Bounded by the `…`'s reserved lane, so the label is the same width
         // hovered and idle and cannot shuffle as the pointer goes past.
-        let fitted = engine.elided(&row.label, theme::role::row(), parts.label.w);
+        let fitted = engine.elided(&row.label, theme::role::ui(), parts.label.w);
         // **One signal, not two.** The open document used to be semibold as well
         // as full-strength, which earned its keep while "open" was a slightly
         // darker stripe. It is a card now — filled, outlined, lifted off the
         // column — and a weight change on top of that is a second answer to a
         // question already answered, and one that makes the row jump as the
         // selection moves.
-        let label = engine.simple_layout(&fitted, theme::role::row());
+        let label = engine.simple_layout(&fitted, theme::role::ui());
         let label_metrics = label.lines().next().map(|line| *line.metrics());
         let line_h = label_metrics.map_or(0.0, |metrics| metrics.line_height);
         let label_y = r.y + (r.h - line_h) * 0.5;
         if caret_in_slot && hovered {
             // The chevron has the slot.
-        } else if self.mode == NavigatorMode::Agents {
+        } else if self.mode == NavigatorMode::Code {
             // A session wears its product's mark — the **same** projection the
             // tab draws (Q-E7 P6) — falling back to the terminal glyph only
             // when the profile resolves to no mark. A project group keeps the
             // folder glyph. `row.kind` is only the drag-machinery guard on
             // this projection — see `rebuild_agent_rows`.
             let slot = Rect::new(icon_x, r.y, PAGE_ICON_SLOT, r.h);
-            if self.is_agent_session_row(row.node) {
+            if let Some(&state) = self.code_session_states.get(&row.node) {
+                let icon_box = Rect::new(
+                    slot.x + (slot.w - 14.0) * 0.5,
+                    slot.y + (slot.h - 14.0) * 0.5,
+                    14.0,
+                    14.0,
+                );
+                if state == crate::code::worktree_view::WorktreeSessionState::Working
+                    && self.agent_runs_working.contains(&row.node)
+                {
+                    let (cx, cy) = icon_box.centre();
+                    let spun = root
+                        * Affine::translate((cx as f64, cy as f64))
+                        * Affine::rotate(self.runs_spin_angle(Instant::now()))
+                        * Affine::translate((-(cx as f64), -(cy as f64)));
+                    draw_icon(scene, spun, engine, icons::CIRCLE_NOTCH, icon_box, p.accent);
+                } else {
+                    crate::code::worktree_view::draw_session_state_icon(
+                        scene, root, engine, state, icon_box,
+                    );
+                }
+            } else if self.is_agent_session_row(row.node) {
                 match self.agent_session_mark(row.node) {
                     Some(koru_draw::brand::ProfileMark::Glyph(glyph)) => {
                         draw_icon(scene, root, engine, glyph, slot, p.text_dim);
                     }
-                    // A vector logo the icon font cannot carry: a CAPTION_ICON
-                    // square centred in the slot, the size the tab strip and
-                    // the + menu draw it at, so every surface's marks line up.
                     Some(koru_draw::brand::ProfileMark::Brand(brand)) => {
                         let side = theme::CAPTION_ICON;
                         scene::draw_brand_icon(
@@ -8274,19 +8848,29 @@ impl ExploreView {
                 // suggesting that it can be opened.
             } else if self.agent_schedule_run_ids.contains_key(&row.node) {
                 draw_icon(scene, root, engine, icons::FOLDER, slot, p.text_dim);
+            } else if self.code_worktree_rows.contains_key(&row.node) {
+                let glyph = if self.code_worktree_home_rows.contains(&row.node) {
+                    icons::HOUSE
+                } else {
+                    icons::GIT_BRANCH
+                };
+                let color = if self.code_worktree_unread.contains(&row.node) {
+                    p.accent
+                } else {
+                    p.text_dim
+                };
+                draw_icon(scene, root, engine, glyph, slot, color);
             } else if self.agent_runs_working.contains(&row.node) {
-                // **A working run shows movement, not a folder.** An open ring
-                // turning on the app's progress loop: a folder says "a place
-                // things are", which is exactly what a run in flight is not.
-                // It stops the moment the run does — the row goes back to the
-                // folder, and with the last one the window stops asking for
-                // frames.
                 let (cx, cy) = slot.centre();
                 let spun = root
                     * Affine::translate((cx as f64, cy as f64))
                     * Affine::rotate(self.runs_spin_angle(Instant::now()))
                     * Affine::translate((-(cx as f64), -(cy as f64)));
                 draw_icon(scene, spun, engine, icons::CIRCLE_NOTCH, slot, p.text_dim);
+            } else if self.code_worktree_needs_you.contains(&row.node) {
+                draw_icon(scene, root, engine, icons::PAUSE, slot, p.notice_fg);
+            } else if self.code_info_rows.contains(&row.node) {
+                draw_icon(scene, root, engine, icons::WARNING, slot, p.notice_fg);
             } else if self.agent_runs_paused.contains(&row.node) {
                 // **A run that stopped and is waiting for a person does not
                 // turn.** An interrupted run's process is gone after a
@@ -8299,6 +8883,18 @@ impl ExploreView {
                 // Drawn from `root`, not from a spun affine: it is a still
                 // glyph, and nothing here asks for another frame.
                 draw_icon(scene, root, engine, icons::PAUSE, slot, p.text_dim);
+            } else if let Some(project_id) = self.agent_project_at(row.node) {
+                let glyph = if self.code_github_projects.contains(&project_id) {
+                    icons::GITHUB
+                } else if matches!(
+                    self.code_worktrees.get(&project_id),
+                    Some(koru_session_protocol::WorktreeListOutcome::Worktrees { .. })
+                ) {
+                    icons::GIT_BRANCH
+                } else {
+                    icons::FOLDER
+                };
+                draw_icon(scene, root, engine, glyph, slot, p.text_dim);
             } else {
                 draw_icon(scene, root, engine, icons::FOLDER, slot, p.text_dim);
             }
@@ -8349,13 +8945,16 @@ impl ExploreView {
                 icon_color,
             );
         }
+        let needs_you_row = self.mode == NavigatorMode::Code
+            && self.code_session_states.get(&row.node)
+                == Some(&crate::code::worktree_view::WorktreeSessionState::NeedsYou);
         let label_colour = match row.file_state {
             // Placeholder, not disabled: the name is real and the bytes are not
             // here yet. `placeholder` is the token that means exactly that, and
             // this is its first use.
             FileState::Remote => p.placeholder,
             FileState::Fetching => p.accent,
-            FileState::Present if emphasised => p.text,
+            FileState::Present if emphasised || needs_you_row => p.text,
             FileState::Present => p.text_dim,
         };
         // While the quick filter is on: a row kept only for what is inside
@@ -8378,7 +8977,7 @@ impl ExploreView {
                 text_x,
                 label_y,
                 parts.label.w,
-                theme::role::row(),
+                theme::role::ui(),
                 label_colour,
                 p.text,
                 p.highlights[0].1,
@@ -8396,7 +8995,108 @@ impl ExploreView {
         // menu is open, or the button would vanish under the menu it opened.
         // Never in Agents mode: its menus open by right-click (Koru Terminal's
         // shape), and the trailing lane there belongs to the heading's `+`.
-        if self.mode != NavigatorMode::Agents && (hovered || self.menu_row == Some(row.node)) {
+        if self.mode == NavigatorMode::Code {
+            if self.code_git_project_for_row(row.node).is_some() {
+                draw_icon(
+                    scene,
+                    root,
+                    engine,
+                    icons::PLUS,
+                    parts.dots,
+                    if hovered { p.text } else { p.text_dim },
+                );
+            } else if let Some(provider_id) = self.code_session_providers.get(&row.node) {
+                // Trailing 20×18 agent brand badge on session rows (Frame 5).
+                let tile = Rect::new(
+                    r.x + r.w - theme::NAV_PAD - 20.0,
+                    r.y + (r.h - 18.0) * 0.5,
+                    20.0,
+                    18.0,
+                );
+                scene::fill(
+                    scene,
+                    root,
+                    p.ground,
+                    &scene::rrect(tile.x, tile.y, tile.w, tile.h, 4.0),
+                );
+                let mark_box = Rect::new(tile.x + 4.0, tile.y + 3.0, 12.0, 12.0);
+                if provider_id == "terminal" {
+                    draw_icon(scene, root, engine, icons::TERMINAL, mark_box, p.text_dim);
+                } else {
+                    crate::code::agent_picker::draw_agent_mark(
+                        scene,
+                        root,
+                        engine,
+                        provider_id,
+                        mark_box,
+                        p.text,
+                    );
+                }
+            } else if let Some((needs_you, providers, ended_count)) =
+                self.code_worktree_collapsed_badges.get(&row.node)
+            {
+                let mut rx = r.x + r.w - theme::NAV_PAD;
+                if !row.expanded && !providers.is_empty() {
+                    if providers.len() > 2 {
+                        let extra = format!("+{}", providers.len() - 2);
+                        let l = engine.simple_layout(&extra, theme::role::meta());
+                        rx -= l.width() + 2.0;
+                        scene::draw_layout(
+                            scene,
+                            root,
+                            &l,
+                            rx,
+                            scene::centre_y_in(&l, r),
+                            Some(p.text_dim),
+                        );
+                        rx -= 3.0;
+                    }
+                    for provider_id in providers.iter().take(2).rev() {
+                        rx -= 20.0;
+                        let tile = Rect::new(rx, r.y + (r.h - 18.0) * 0.5, 20.0, 18.0);
+                        scene::fill(
+                            scene,
+                            root,
+                            p.ground,
+                            &scene::rrect(tile.x, tile.y, tile.w, tile.h, 4.0),
+                        );
+                        let mark_box = Rect::new(tile.x + 4.0, tile.y + 3.0, 12.0, 12.0);
+                        if provider_id == "terminal" {
+                            draw_icon(scene, root, engine, icons::TERMINAL, mark_box, p.text_dim);
+                        } else {
+                            crate::code::agent_picker::draw_agent_mark(
+                                scene,
+                                root,
+                                engine,
+                                provider_id,
+                                mark_box,
+                                p.text,
+                            );
+                        }
+                        rx -= 2.0;
+                    }
+                    if *needs_you {
+                        rx -= 8.0;
+                        let dot = vello::kurbo::Circle::new(
+                            (rx as f64 + 3.0, (r.y + r.h * 0.5) as f64),
+                            3.0,
+                        );
+                        scene::fill(scene, root, p.notice_fg, &dot);
+                    }
+                } else if providers.is_empty() && *ended_count > 0 {
+                    let ended_str = format!("{ended_count} ended");
+                    let l = engine.simple_layout(&ended_str, theme::role::meta());
+                    scene::draw_layout(
+                        scene,
+                        root,
+                        &l,
+                        rx - l.width(),
+                        scene::centre_y_in(&l, r),
+                        Some(p.text_dim),
+                    );
+                }
+            }
+        } else if hovered || self.menu_row == Some(row.node) {
             actions::draw_dots(scene, root, engine, parts.dots, false);
             if parts.plus.w > 0.0 {
                 draw_icon(scene, root, engine, icons::PLUS, parts.plus, p.text_dim);

@@ -219,6 +219,50 @@ fn inverted_button_uses_foreground_ink_and_reports_its_token() {
     );
 }
 
+#[test]
+fn sibling_buttons_share_baseline_regardless_of_descenders() {
+    let mut engine = TextEngine::new();
+    let mut canvas = Scene::new();
+    let root = Affine::IDENTITY;
+    let cancel_rect = Rect::new(0.0, 20.0, 90.0, H);
+    let create_rect = Rect::new(100.0, 20.0, 140.0, H);
+
+    let capture = koru_draw::inspect::Frame::begin(1, root, scene::rect(0.0, 0.0, 300.0, 80.0));
+    draw_button_enabled(
+        &mut canvas,
+        root,
+        &mut engine,
+        cancel_rect,
+        "Cancel",
+        ButtonRole::Secondary,
+        false,
+        false,
+        true,
+    );
+    draw_button_enabled(
+        &mut canvas,
+        root,
+        &mut engine,
+        create_rect,
+        "Create project",
+        ButtonRole::Primary,
+        false,
+        false,
+        true,
+    );
+    let records = capture.finish().records;
+    let label_ys: Vec<f64> = records
+        .iter()
+        .filter(|r| r.name == "Button label")
+        .map(|r| r.bounds[1])
+        .collect();
+    assert_eq!(label_ys.len(), 2);
+    assert!(
+        (label_ys[0] - label_ys[1]).abs() < 0.01,
+        "expected equal baseline y for 'Cancel' and 'Create project', got {label_ys:?}"
+    );
+}
+
 /// **An icon-only action is centred** (2026-11-25: "Make sure the icons are
 /// centered"): no label means no gap before the glyph, so its width is the
 /// glyph and the air alone — the glyph sits in the middle of its square.

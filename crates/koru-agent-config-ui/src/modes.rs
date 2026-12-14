@@ -171,6 +171,64 @@ const KNOWN: &[(&str, &str, Option<Words>, Option<Words>, char, Role)] = &[
         icons::WARNING,
         Role::Full,
     ),
+    // GitHub Copilot over ACP (`copilot --acp`).
+    (
+        "agent-copilot",
+        "https://agentclientprotocol.com/protocol/session-modes#agent",
+        Some(Words::AiAgentModeAskFirst),
+        None,
+        icons::QUESTION,
+        Role::Ask,
+    ),
+    (
+        "agent-copilot",
+        "https://agentclientprotocol.com/protocol/session-modes#plan",
+        Some(Words::AiAgentModePlan),
+        None,
+        icons::LIST_CHECKS,
+        Role::Other,
+    ),
+    (
+        "agent-copilot",
+        "https://agentclientprotocol.com/protocol/session-modes#autopilot",
+        Some(Words::AiAgentModeFullAccess),
+        Some(Words::AiAgentModeFullAccessHelp),
+        icons::WARNING,
+        Role::Full,
+    ),
+    // Meta Muse Code over ACP (`muse acp`).
+    (
+        "agent-muse",
+        "onRequest",
+        Some(Words::AiAgentModeAskFirst),
+        None,
+        icons::QUESTION,
+        Role::Ask,
+    ),
+    (
+        "agent-muse",
+        "promptUnmatched",
+        Some(Words::AiAgentModeAuto),
+        None,
+        icons::SPARKLE,
+        Role::Auto,
+    ),
+    (
+        "agent-muse",
+        "allowAll",
+        Some(Words::AiAgentModeFullAccess),
+        Some(Words::AiAgentModeFullAccessHelp),
+        icons::WARNING,
+        Role::Full,
+    ),
+    (
+        "agent-muse",
+        "denyUnmatched",
+        None,
+        None,
+        icons::FADERS,
+        Role::Other,
+    ),
 ];
 
 /// **What a mode is for**, as far as a new chat's default needs to know:

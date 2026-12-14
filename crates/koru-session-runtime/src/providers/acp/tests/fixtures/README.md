@@ -9,10 +9,13 @@ OpenCode1.18.27 (4b7e19e315cca414121ba1d61523fef74bb3ae8b),
 Kimi Code0.42.0 (6954d2c8bf94a5c7fc29cc6ae35b15d042cc4dcb),
 and installed Grok1.0.25 (f7e67d6988e2 stable).
 
-Antigravity's ACP server 1.2.1 prints no version, so its folder holds
-`digest.txt` (the executable's SHA-256) instead of `version.txt`; unlike the
-others its fixtures were reduced from observed frames, including the
-signed-out refusal. See `antigravity-1.2.1/README.md`.
+Antigravity CLI 1.5.30 (`agy acp --stdio`) was reduced from observed frames,
+including `version.txt`, `initialize.json` and `new-session.json` with `model`,
+`thought_level` and `mode` config options. See `antigravity-1.5.30/README.md`.
+
+GitHub Copilot CLI 1.0.121 (`copilot --acp`), Qwen Code 0.27.2 (`qwen --acp`),
+and Muse Code 1.4.28 (`muse acp`) were reduced from observed `initialize` and
+`session/new` handshakes on Windows x64 (2026-12-13).
 
 Devin CLI 3000.10.48 (`devin 3000.10.48 (fcf7ba39)`, the copy in Devin's
 desktop app) was reduced from observed frames too, including a signed-in

@@ -69,12 +69,20 @@ pub(crate) enum Lookup {
     Pending,
     /// Page metadata arrived.
     Ready(Preview),
-    /// Public page fetch failed: keep the reserved icon slot and show the
-    /// default globe icon instead of jumping the link back.
+    /// Public page fetch failed. Keep the original link without an icon.
     Failed,
     /// Not fetched (non-web, local/private address, or uncached under test):
     /// leave the link as written.
     Skipped,
+}
+
+impl Lookup {
+    fn reserves_icon(&self) -> bool {
+        matches!(
+            self,
+            Self::Pending | Self::Ready(Preview { icon: Some(_), .. })
+        )
+    }
 }
 
 enum Entry {
@@ -562,16 +570,42 @@ fn clean(text: &str, limit: usize) -> String {
 
 // ------------------------------------------------------------ the rewrite
 
-/// **A finished reply's Markdown with its web links titled.** A bare
-/// address whose page has a title becomes a link reading as that title; a
-/// link already written in words (or as `<…>`) keeps them; each public web
-/// link reserves [`LEAD`], the room its icon (or loading placeholder /
-/// fallback globe) is drawn in, as soon as the fetch starts so text does
-/// not shift when the icon loads. Code and skipped addresses are left alone.
-pub(crate) fn project<'a>(
+/// Only reserve space where an icon can be painted. Tables draw cell text
+/// separately from chat's inline decorations. A failed download belongs
+/// to this chat's image cache, while page titles are shared across chats.
+pub(super) fn for_display<'a>(
     markdown: &'a str,
-    lookup: &mut dyn FnMut(&str) -> Lookup,
+    images: &HashMap<String, super::ImageLoad>,
 ) -> Cow<'a, str> {
+    let mut table = None;
+    project(markdown, &mut |url| {
+        let status = lookup_status(url);
+        if !status.reserves_icon() {
+            return status;
+        }
+        let table = *table.get_or_insert_with(|| {
+            markdown.contains('|')
+                && matches!(
+                    koru_import_markdown::parse(markdown).first(),
+                    Some(koru_import_markdown::Block::Table(_))
+                )
+        });
+        match status {
+            Lookup::Pending if table => Lookup::Skipped,
+            Lookup::Ready(mut preview) => {
+                preview.icon = preview.icon.filter(|icon| {
+                    !table && is_web(icon) && !images.get(icon).is_some_and(|image| image.failed)
+                });
+                Lookup::Ready(preview)
+            }
+            other => other,
+        }
+    })
+}
+
+/// A finished reply's Markdown with its web links titled. Code and skipped
+/// addresses are left alone. Only loading and available icons need a lead.
+fn project<'a>(markdown: &'a str, lookup: &mut dyn FnMut(&str) -> Lookup) -> Cow<'a, str> {
     if !markdown.contains("http://") && !markdown.contains("https://") {
         return Cow::Borrowed(markdown);
     }
@@ -642,7 +676,7 @@ fn project_prose(text: &str, lookup: &mut dyn FnMut(&str) -> Lookup, out: &mut S
                 && is_web(url)
                 && !words.trim_start().starts_with("![")
                 && !words.starts_with(LEAD)
-                && !matches!(lookup(url), Lookup::Skipped)
+                && lookup(url).reserves_icon()
             {
                 out.push_str(&text[copied..at]);
                 out.push('[');
@@ -660,18 +694,11 @@ fn project_prose(text: &str, lookup: &mut dyn FnMut(&str) -> Lookup, out: &mut S
             && !rest[1..end].contains(char::is_whitespace)
         {
             let url = &rest[1..end];
-            match lookup(url) {
-                Lookup::Ready(preview) => {
-                    out.push_str(&text[copied..at]);
-                    push_link(out, preview.title.as_deref().unwrap_or(url), url);
-                    copied = at + end + 1;
-                }
-                Lookup::Pending | Lookup::Failed => {
-                    out.push_str(&text[copied..at]);
-                    push_link(out, url, url);
-                    copied = at + end + 1;
-                }
-                Lookup::Skipped => {}
+            let status = lookup(url);
+            if matches!(status, Lookup::Ready(_) | Lookup::Pending) {
+                out.push_str(&text[copied..at]);
+                push_link(out, &status, url);
+                copied = at + end + 1;
             }
             at += end + 1;
             continue;
@@ -687,22 +714,11 @@ fn project_prose(text: &str, lookup: &mut dyn FnMut(&str) -> Lookup, out: &mut S
             && found.range.start == 0
         {
             let len = found.range.end;
-            match lookup(&found.url) {
-                Lookup::Ready(preview) => {
-                    out.push_str(&text[copied..at]);
-                    push_link(
-                        out,
-                        preview.title.as_deref().unwrap_or(&found.url),
-                        &found.url,
-                    );
-                    copied = at + len;
-                }
-                Lookup::Pending | Lookup::Failed => {
-                    out.push_str(&text[copied..at]);
-                    push_link(out, &found.url, &found.url);
-                    copied = at + len;
-                }
-                Lookup::Skipped => {}
+            let status = lookup(&found.url);
+            if matches!(status, Lookup::Ready(_) | Lookup::Pending) {
+                out.push_str(&text[copied..at]);
+                push_link(out, &status, &found.url);
+                copied = at + len;
             }
             at += len;
             continue;
@@ -763,10 +779,16 @@ fn written_link(text: &str) -> Option<(&str, &str, usize)> {
     Some((&text[1..close], url, close + 1 + 1 + end + 1))
 }
 
-/// `[LEAD title](url)`, the title's Markdown escaped.
-fn push_link(out: &mut String, title: &str, url: &str) {
+/// A titled link, escaping Markdown in the page title.
+fn push_link(out: &mut String, status: &Lookup, url: &str) {
+    let title = match status {
+        Lookup::Ready(preview) => preview.title.as_deref().unwrap_or(url),
+        _ => url,
+    };
     out.push('[');
-    out.push_str(LEAD);
+    if status.reserves_icon() {
+        out.push_str(LEAD);
+    }
     for ch in title.chars() {
         if "\\`*_[]<>#|~".contains(ch) {
             out.push('\\');

@@ -183,7 +183,7 @@ const STYLE_SLOT: Metric = Metric::new("NEW_BOT_STYLE_SLOT", 170.0);
 
 /// **Every style by name, and the page it starts on**: Initial Face, then
 /// DiceBear's in their frozen order. What the style list offers.
-fn style_pages() -> Vec<(&'static str, u8)> {
+pub(super) fn style_pages() -> Vec<(&'static str, u8)> {
     std::iter::once(("Initial Face", 0))
         .chain(
             styles::STYLES
@@ -195,7 +195,7 @@ fn style_pages() -> Vec<(&'static str, u8)> {
 }
 
 /// Which of [`style_pages`] page `set` belongs to.
-fn style_of_page(set: u8) -> usize {
+pub(super) fn style_of_page(set: u8) -> usize {
     usize::from(set.saturating_sub(1))
 }
 
@@ -223,36 +223,6 @@ impl koru_ui::MenuItem for StyleOption {
     }
     fn height(&self) -> f32 {
         STYLE_ROW_FACE + 10.0
-    }
-}
-
-/// **The style's field**: the shared dropdown showing the style the grid
-/// shows, a press away from the list of all of them (Steven, 2026-11-23:
-/// "a dropdown so I can quickly switch style").
-struct StyleField {
-    label: &'static str,
-    width: f32,
-    open: bool,
-    focused: bool,
-}
-
-impl Leaf for StyleField {
-    fn measure(&self, _width: Option<f32>) -> (f32, f32) {
-        (self.width, koru_ui::Dropdown::H)
-    }
-
-    fn paint(
-        &self,
-        scene: &mut Scene,
-        root: Affine,
-        engine: &mut TextEngine,
-        at: Rect,
-        _cx: &FrameCx,
-        state: ElState,
-    ) {
-        koru_ui::Dropdown::new(self.label)
-            .open(self.open)
-            .draw_focused(scene, root, engine, at, state.hovered, self.focused, 1.0);
     }
 }
 
@@ -313,19 +283,20 @@ static SEGMENT_STATES: StateRecipe = StateRecipe {
 /// preview and is published as pressed, so the ring is never the only sign.
 /// The picked tile is also the only one that moves: `pose` is the window
 /// clock's for it and [`FacePose::STILL`] for every other.
-struct TileLeaf {
-    face: u8,
-    name: String,
-    pose: FacePose,
+pub(super) struct TileLeaf {
+    pub(super) face: u8,
+    pub(super) name: String,
+    pub(super) pose: FacePose,
+    pub(super) side: Metric,
 }
 
 impl Leaf for TileLeaf {
     fn measure(&self, _width: Option<f32>) -> (f32, f32) {
-        (faces::TILE.value, faces::TILE.value)
+        (self.side.value, self.side.value)
     }
 
     fn hit_region(&self, at: Rect) -> Rect {
-        faces::centred(at, faces::TILE.value)
+        faces::centred(at, self.side.value)
     }
 
     fn paint(
@@ -338,7 +309,7 @@ impl Leaf for TileLeaf {
         state: ElState,
     ) {
         let palette = cx.palette();
-        let plate = faces::centred(at, faces::TILE.value);
+        let plate = faces::centred(at, self.side.value);
         let inset = (faces::TILE.value - faces::TILE_FACE.value) * 0.5;
         let face = faces::centred(at, (plate.w - inset * 2.0).max(0.0));
         Face::new(self.face, &self.name)
@@ -761,8 +732,8 @@ impl NewBotDialog {
             .child(
                 leaf(
                     "New bot style",
-                    StyleField {
-                        label,
+                    super::controls::DropdownLeaf {
+                        label: label.into(),
                         width,
                         open: self.style_menu.is_some(),
                         focused: self.focus == STYLE,
@@ -840,6 +811,7 @@ impl NewBotDialog {
                             face,
                             name: name.clone(),
                             pose: self.pose_of(face, now),
+                            side: faces::TILE,
                         },
                     )
                     .semantic()
@@ -870,107 +842,14 @@ impl NewBotDialog {
     /// built. It wears the struck cloud and the hint ink, and the sentence
     /// under the track says so in words.
     fn runs(&self) -> El {
-        let segment = |name: &'static str, key: Key, glyph: char, words: Words, ink: Ink| {
-            row(name)
-                .id(key)
-                .fill()
-                .min_h(metrics::BUTTON_MIN)
-                .gap(Space::S1_5)
-                .items_center()
-                .radius(Radius::M)
-                .states(&SEGMENT_STATES)
-                .child(spacer())
-                .child(icon(glyph, IconSize::S).decorative().ink(ink))
-                .child(
-                    text(self.words(words))
-                        .named("New bot segment label")
-                        .ink(ink),
-                )
-                .child(spacer())
-        };
-        col("New bot runs")
-            .gap(Space::S2)
-            .child(
-                row("New bot runs track")
-                    .id(RUNS)
-                    .bg(Surface::Chip)
-                    .radius(Radius::L)
-                    .pad(Space::S0_5)
-                    .gap(Space::S0_5)
-                    .semantics(Role::Group)
-                    .name(Words::BotsNewBotRunsWhere)
-                    .child(
-                        segment(
-                            "New bot this device",
-                            THIS_DEVICE,
-                            icons::DESKTOP,
-                            Words::BotsNewBotThisDevice,
-                            Ink::Primary,
-                        )
-                        .hit()
-                        .focusable()
-                        .selected(true)
-                        .action(Action::Click)
-                        .action(Action::Focus)
-                        .semantics(Role::Button)
-                        .name(Words::BotsNewBotThisDevice),
-                    )
-                    .child(
-                        segment(
-                            "New bot cloud",
-                            CLOUD,
-                            icons::CLOUD_SLASH,
-                            Words::BotsNewBotCloud,
-                            // Readable though not offered (Steven,
-                            // 2026-12-03: "increase the contrast").
-                            Ink::Secondary,
-                        )
-                        .disabled(true)
-                        .selected(false)
-                        .semantics(Role::Button)
-                        .name(Words::BotsNewBotCloudUnavailable),
-                    ),
-            )
+        device_track(self.lang, true)
             .child(Self::sentence(
                 "New bot local note",
                 LOCAL_NOTE,
                 self.words(Words::BotsNewBotLocalNote),
                 Ink::Secondary,
             ))
-            .child(
-                // **Cloud is not here yet; its waitlist is** (Steven,
-                // 2026-12-03): the note, then the site's Bot page.
-                row("New bot cloud line")
-                    .items_center()
-                    .gap(Space::S1)
-                    .child(
-                        text(self.words(Words::BotsNewBotCloudNote))
-                            .named("New bot cloud note")
-                            .id(CLOUD_NOTE)
-                            .role(roles::META)
-                            .ink(Ink::Secondary)
-                            .semantics(Role::Group)
-                            .name(Words::BotsNewBotCloudNote),
-                    )
-                    .child(
-                        text(self.words(Words::BotsNewBotJoinWaitlist))
-                            .named("New bot join waitlist")
-                            .id(JOIN_WAITLIST)
-                            .role(roles::META)
-                            .ink(Ink::Accent)
-                            .pad_x(Space::S1)
-                            .pad_y(Space::S0_5)
-                            .radius(Radius::S)
-                            .states(&QUIET_STATES)
-                            .hit()
-                            .focusable()
-                            .action(Action::Click)
-                            .action(Action::Focus)
-                            .semantics(Role::Button)
-                            .name(Words::BotsNewBotJoinWaitlist),
-                    )
-                    .child(spacer()),
-            )
+            .child(cloud_note(self.lang))
     }
 
     /// The dialog as elements.
@@ -1844,3 +1723,101 @@ impl NewBotDialog {
 
 #[cfg(test)]
 mod tests;
+
+pub(super) fn device_track(lang: Lang, interactive: bool) -> El {
+    let segment = |name: &'static str, key: Key, glyph: char, words: Words, ink: Ink| {
+        row(name)
+            .id(key)
+            .fill()
+            .min_h(metrics::BUTTON_MIN)
+            .gap(Space::S1_5)
+            .items_center()
+            .radius(Radius::M)
+            .states(&SEGMENT_STATES)
+            .child(spacer())
+            .child(icon(glyph, IconSize::S).decorative().ink(ink))
+            .child(
+                text(t(lang, words).to_owned())
+                    .named("New bot segment label")
+                    .ink(ink),
+            )
+            .child(spacer())
+    };
+    let device = segment(
+        "New bot this device",
+        THIS_DEVICE,
+        icons::DESKTOP,
+        Words::BotsNewBotThisDevice,
+        Ink::Primary,
+    )
+    .selected(true)
+    .semantics(Role::Button)
+    .name(Words::BotsNewBotThisDevice);
+    let device = if interactive {
+        device
+            .hit()
+            .focusable()
+            .action(Action::Click)
+            .action(Action::Focus)
+    } else {
+        device.semantics(Role::Group)
+    };
+    col("New bot runs").gap(Space::S2).child(
+        row("New bot runs track")
+            .id(RUNS)
+            .bg(Surface::Chip)
+            .radius(Radius::L)
+            .pad(Space::S0_5)
+            .gap(Space::S0_5)
+            .semantics(Role::Group)
+            .name(Words::BotsNewBotRunsWhere)
+            .child(device)
+            .child(
+                segment(
+                    "New bot cloud",
+                    CLOUD,
+                    icons::CLOUD_SLASH,
+                    Words::BotsNewBotCloud,
+                    // Readable though not offered (Steven,
+                    // 2026-12-03: "increase the contrast").
+                    Ink::Secondary,
+                )
+                .disabled(true)
+                .selected(false)
+                .semantics(Role::Button)
+                .name(Words::BotsNewBotCloudUnavailable),
+            ),
+    )
+}
+pub(super) fn cloud_note(lang: Lang) -> El {
+    row("New bot cloud line")
+        .items_center()
+        .gap(Space::S1)
+        .child(
+            text(t(lang, Words::BotsNewBotCloudNote).to_owned())
+                .named("New bot cloud note")
+                .id(CLOUD_NOTE)
+                .role(roles::META)
+                .ink(Ink::Secondary)
+                .semantics(Role::Group)
+                .name(Words::BotsNewBotCloudNote),
+        )
+        .child(
+            text(t(lang, Words::BotsNewBotJoinWaitlist).to_owned())
+                .named("New bot join waitlist")
+                .id(JOIN_WAITLIST)
+                .role(roles::META)
+                .ink(Ink::Accent)
+                .pad_x(Space::S1)
+                .pad_y(Space::S0_5)
+                .radius(Radius::S)
+                .states(&QUIET_STATES)
+                .hit()
+                .focusable()
+                .action(Action::Click)
+                .action(Action::Focus)
+                .semantics(Role::Button)
+                .name(Words::BotsNewBotJoinWaitlist),
+        )
+        .child(spacer())
+}

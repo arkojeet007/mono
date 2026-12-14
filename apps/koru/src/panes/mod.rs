@@ -126,6 +126,8 @@ pub enum Outcome {
     /// container asks for a name and sends the typed create verb — the pane
     /// holds no project truth (ADR-264).
     NewAgentProject,
+    /// A Code project row's trailing `+`: create a new Git worktree in that project.
+    NewWorktree(ProjectId),
     /// A chat row in the **Chats** navigator was chosen. The container
     /// focuses the tab already showing that chat, or opens one on it
     /// (`open_ai_chat_tab_for`).
@@ -161,6 +163,18 @@ pub enum Outcome {
     /// boundary [`Outcome::NodeMenu`] keeps.
     AgentTreeMenu {
         project: Option<ProjectId>,
+        at: (f32, f32),
+    },
+    /// A press on a Koru Code worktree row: open its agent chat (or start it).
+    OpenWorktree {
+        project: ProjectId,
+        path: String,
+    },
+    /// A right-click on a Koru Code worktree row: Start agent, Open terminal,
+    /// Remove worktree….
+    WorktreeMenu {
+        project: ProjectId,
+        path: String,
         at: (f32, f32),
     },
     /// A right-click on a **session** row in the Agents navigator. The

@@ -72,7 +72,7 @@ fn a_font_the_build_does_not_offer_reads_as_follow_settings() {
 
 #[test]
 fn the_menu_offers_theme_and_font_on_a_session_tab_only() {
-    let with = context_menu::tab_items_for(false, false, false, false, None, true);
+    let with = context_menu::tab_items_for(false, false, false, false, None, true, None);
     let theme = with.iter().position(|a| *a == MenuAction::TerminalTheme);
     let font = with.iter().position(|a| *a == MenuAction::TerminalFont);
     assert!(theme.is_some() && font == theme.map(|i| i + 1), "{with:?}");
@@ -81,7 +81,7 @@ fn the_menu_offers_theme_and_font_on_a_session_tab_only() {
         Some(&MenuAction::PopOut),
         "the window verb stays last"
     );
-    let without = context_menu::tab_items_for(true, false, false, false, None, false);
+    let without = context_menu::tab_items_for(true, false, false, false, None, false, None);
     assert!(!without.contains(&MenuAction::TerminalTheme));
     assert!(!without.contains(&MenuAction::TerminalFont));
     assert!(with.contains(&MenuAction::SessionTerminate));

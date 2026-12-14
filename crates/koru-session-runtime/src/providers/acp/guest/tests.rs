@@ -25,7 +25,8 @@ fn session_probe_classifies_only_matching_nonempty_sessions_or_typed_errors() {
 #[test]
 fn every_desktop_managed_route_is_accounted_for() {
     for entry in koru_session_profiles::MANAGED_PROVIDER_REGISTRATIONS {
-        if entry.kind == "codex" {
+        if matches!(entry.kind, "codex" | "copilot" | "qwen" | "muse") {
+            assert!(route(entry.kind).is_none() && guest_acp_version(entry.kind).is_none());
             continue;
         }
         assert!(guest_acp_version(entry.kind).is_some());

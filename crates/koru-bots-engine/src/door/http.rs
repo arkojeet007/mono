@@ -38,6 +38,9 @@ impl Registry {
             .strip_prefix("Bearer ")
             .ok_or(Error::Unauthenticated)?;
         let secret = Secret::parse(secret.to_owned())?;
+        self.by_secret(&secret)
+    }
+    pub(crate) fn by_secret(&self, secret: &Secret) -> Result<Arc<Door>, Error> {
         let key: [u8; 32] = Sha256::digest(secret.expose().as_bytes()).into();
         self.0
             .lock()

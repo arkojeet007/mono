@@ -341,9 +341,9 @@ pub(crate) const REPLY_ENVELOPE_BYTES: usize = 100;
 #[cfg(test)]
 pub(crate) const VIEW_TOOLS_BUDGET: usize = 1_650;
 
-/// The complete Bot-default catalog (40 tools: 14 native workspace/chat reads +
-/// 2 narrowed native page writes + 5 scoped native task/list writes + 18 engine
-/// tools + `read_bot_memory`, including `operation_id` on narrowed native page
+/// The complete Bot-default catalog (43 tools: 14 native workspace/chat reads +
+/// 2 narrowed native page writes + 5 scoped native task/list writes + 20 engine
+/// tools + 2 gateway tools, including `operation_id` on narrowed native page
 /// writes). Updated 2026-12-06 for standalone task and task-list tools (+~10%
 /// headroom).
 #[cfg(test)]

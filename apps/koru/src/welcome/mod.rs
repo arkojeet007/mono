@@ -67,11 +67,77 @@ use rows::Section;
 // `docs/product/INITIATIVES.md`. Every string the page draws is here.
 
 const CUSTOMIZE_TITLE: &str = "Customize Koru";
-const CUSTOMIZE_HINT: &str = "Theme, fonts, caret color and the default page width.";
-const CUSTOMIZE_BUTTON: &str = "Customize\u{2026}";
+const CUSTOMIZE_HINT: &str = "Pick the basics here; everything else is in Settings.";
+const CUSTOMIZE_BUTTON: &str = "All settings\u{2026}";
+/// The quick choices' line labels, in the order they are drawn.
+const QUICK_THEME: &str = "Theme";
+const QUICK_ACCENT: &str = "Accent";
+const QUICK_FONT: &str = "Font";
+const QUICK_SIZE: &str = "Size";
 
 const FIRST_MINUTES_LABEL: &str = "Your first five minutes";
 const DEVICES_LABEL: &str = "Connect your devices";
+const AGENTS_LABEL: &str = "Set up your agents";
+const BOTS_LABEL: &str = "Work with bots";
+
+const CLOUD_TITLE: &str = "Sync with Koru Cloud";
+const CLOUD_HINT: &str =
+    "Create a free account \u{2014} 1 GB of storage, and your workspaces on every device.";
+const CLOUD_BUTTON: &str = "Create free account";
+
+const ASSISTANTS_TITLE: &str = "Access your workspace from Claude, ChatGPT, Grok and others";
+const ASSISTANTS_BEFORE: &str = "Add Koru as a custom MCP connector, or ";
+const ASSISTANTS_PLUGIN: &str = "download the plugin";
+const ASSISTANTS_AFTER: &str =
+    ". Needs Koru Cloud: an assistant reaches only the Cloud workspaces you approve.";
+/// Koru's hosted MCP server: what a custom connector is pointed at.
+pub(crate) const CLOUD_MCP_SERVER: &str = "https://mcp.koru.do/mcp";
+/// The plugin's releases: the packaged plugin, and how each assistant installs it.
+const PLUGIN_RELEASES_URL: &str = "https://github.com/koruworks/koru-plugin/releases/latest";
+
+/// An assistant with a connectors page of its own to open. Any other client
+/// takes [`CLOUD_MCP_SERVER`] by hand, or the plugin.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Assistant {
+    Claude,
+    ChatGpt,
+    Grok,
+}
+
+impl Assistant {
+    pub(crate) const ALL: [Self; 3] = [Self::Claude, Self::ChatGpt, Self::Grok];
+
+    /// The product's own name, which is not translated.
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude",
+            Self::ChatGpt => "ChatGPT",
+            Self::Grok => "Grok",
+        }
+    }
+
+    /// Where a connector is added — the addresses koru.do/connect opens.
+    /// Claude's takes the name and the server with it; the other two open
+    /// their connectors page, where the copied address is pasted.
+    pub(crate) const fn url(self) -> &'static str {
+        match self {
+            Self::Claude => {
+                "https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Koru&connectorUrl=https%3A%2F%2Fmcp.koru.do%2Fmcp"
+            }
+            Self::ChatGpt => "https://chatgpt.com/#settings/Connectors",
+            Self::Grok => "https://grok.com/connectors",
+        }
+    }
+}
+
+const RUNTIMES_TITLE: &str = "Set up your agent runtimes";
+const RUNTIMES_BEFORE: &str =
+    "Koru runs coding agents such as Claude Code and Codex on this computer. ";
+const RUNTIMES_LINK: &str = "Manage runtimes";
+
+const FIRST_BOT_TITLE: &str = "Create your first bot";
+const FIRST_BOT_HINT: &str = "A bot with a name and a job that helps you with day-to-day work.";
+const FIRST_BOT_BUTTON: &str = "New bot\u{2026}";
 const FURTHER_LABEL: &str = "When you're ready to go further";
 /// `{n} of {m} done`.
 const PROGRESS: &str = "{n} of {m} done";
@@ -126,6 +192,9 @@ const CLOUD_PRICING_URL: &str = "https://koru.do/pricing";
 pub(crate) fn cloud_pricing_url() -> &'static str {
     CLOUD_PRICING_URL
 }
+pub(crate) fn plugin_releases_url() -> &'static str {
+    PLUGIN_RELEASES_URL
+}
 const MCP_HINT: &str = "Let your coding agent read and write this workspace. Pick it, then run the command in a terminal.";
 const MCP_COPY: &str = "Copy";
 const AGENT_TITLE: &str = "Run an agent in a terminal";
@@ -164,7 +233,7 @@ pub enum WelcomeWant {
     /// *Make your first document* — a new tab with a page to type on, no name
     /// asked first.
     NewDocument,
-    /// *set up your mic* — Settings, scrolled to Voice.
+    /// *set up your mic* — voice set-up: the model download, or "ready".
     VoiceSettings,
     /// *turn on text recognition* — Settings, scrolled to that section.
     ReaderSettings,
@@ -195,6 +264,145 @@ pub enum WelcomeWant {
     /// *Add Koru to your app menu* — Linux's desktop entry, written by the
     /// container, which ticks the row once it is there.
     AddToAppMenu,
+    /// *Create free account* — Manage → Koru Cloud, where the account is made.
+    CloudSignup,
+    /// *Manage runtimes* — Settings → Agent runtimes.
+    AgentRuntimes,
+    /// *Create your first bot* — the New bot dialog.
+    FirstBot,
+    /// An assistant's chip — its connectors page, in the browser.
+    OpenAssistant(Assistant),
+    /// *Copy* beside the hosted server's address.
+    CopyCloudMcpUrl,
+    /// *download the plugin* — the plugin's releases page.
+    DownloadPlugin,
+}
+
+/// Whether this computer syncs through Koru Cloud — which decides whether
+/// *Connect your devices* is on the page at all, and whether it offers the
+/// free account. Pushed by the container from the Agent's account stage.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum WelcomeCloud {
+    /// The build has no Koru Cloud: the device section as it always was.
+    #[default]
+    NotConfigured,
+    /// Cloud exists and this computer is not signed in to it: the device
+    /// section, led by the free account.
+    Offline,
+    /// Signed in: Cloud keeps devices in step, so the section is not shown.
+    Connected,
+}
+
+/// The quick choices in the Customize card. Each line's options are fixed
+/// lists, indexed by the `u8` a [`Target`] carries.
+pub(crate) mod quick {
+    use koru_draw::theme::{self, FontChoice, ThemePreference};
+
+    pub const THEMES: [(ThemePreference, &str); 3] = [
+        (ThemePreference::System, "System"),
+        (ThemePreference::Light, "Light"),
+        (ThemePreference::Dark, "Dark"),
+    ];
+    /// The platform's own face first: it is the default on a Mac and on
+    /// Windows, then the three sans faces Koru ships that read best in chrome.
+    pub const FONTS: [FontChoice; 4] = [
+        FontChoice::System,
+        FontChoice::Inter,
+        FontChoice::SourceSans3,
+        FontChoice::IbmPlexSans,
+    ];
+    pub const SIZES: [u8; 5] = koru_settings::AppTextSize::ALL;
+    /// The theme's own accent, then the six Settings offers.
+    pub const ACCENTS: usize = 1 + theme::ACCENT_CHOICES_LIGHT.len();
+
+    pub fn theme_now() -> usize {
+        let now = theme::theme_preference();
+        THEMES
+            .iter()
+            .position(|(pref, _)| *pref == now)
+            .unwrap_or(0)
+    }
+
+    pub fn font_now() -> Option<usize> {
+        let now = theme::chosen_font(theme::FontSlot::Ui);
+        FONTS.iter().position(|font| *font == now)
+    }
+
+    pub fn size_now() -> Option<usize> {
+        let now = theme::app_text_size().round() as u8;
+        SIZES.iter().position(|px| *px == now)
+    }
+
+    /// The accent chosen, by the light theme's choice: a quick pick sets the
+    /// light and dark accents as one pair, so either names the pair.
+    pub fn accent_now() -> Option<usize> {
+        match theme::accent_color(false) {
+            None => Some(0),
+            Some(rgb) => theme::ACCENT_CHOICES_LIGHT
+                .iter()
+                .position(|choice| *choice == rgb)
+                .map(|i| i + 1),
+        }
+    }
+
+    /// The colour each accent dot is drawn in, for the theme on screen.
+    pub fn accent_color(index: usize) -> vello::peniko::Color {
+        let dark = theme::is_dark();
+        match index {
+            0 => {
+                if dark {
+                    theme::DARK.accent
+                } else {
+                    theme::LIGHT.accent
+                }
+            }
+            i => {
+                let choices = if dark {
+                    theme::ACCENT_CHOICES_DARK
+                } else {
+                    theme::ACCENT_CHOICES_LIGHT
+                };
+                theme::rgb_hex(choices[i - 1])
+            }
+        }
+    }
+
+    /// Apply a choice. Live, like Settings' own controls: the host reads
+    /// the globals back after the press and saves them.
+    pub fn apply(target: super::Target) {
+        match target {
+            super::Target::QuickTheme(i) => {
+                if let Some((pref, _)) = THEMES.get(usize::from(i)) {
+                    theme::set_theme_preference(*pref);
+                }
+            }
+            super::Target::QuickFont(i) => {
+                if let Some(font) = FONTS.get(usize::from(i)) {
+                    theme::set_ui_font(*font);
+                }
+            }
+            super::Target::QuickSize(i) => {
+                if let Some(px) = SIZES.get(usize::from(i)) {
+                    theme::set_app_text_size(Some(*px));
+                }
+            }
+            super::Target::QuickAccent(0) => {
+                theme::set_accent_color(false, None);
+                theme::set_accent_color(true, None);
+            }
+            super::Target::QuickAccent(i) => {
+                let i = usize::from(i) - 1;
+                if let (Some(light), Some(dark)) = (
+                    theme::ACCENT_CHOICES_LIGHT.get(i),
+                    theme::ACCENT_CHOICES_DARK.get(i),
+                ) {
+                    theme::set_accent_color(false, Some(*light));
+                    theme::set_accent_color(true, Some(*dark));
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Who the page greets and whose page it is.
@@ -213,6 +421,24 @@ pub struct WelcomeIdentity {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Target {
     Customize,
+    /// One option on one of the Customize card's quick lines, by index into
+    /// that line's list in [`quick`].
+    QuickTheme(u8),
+    QuickAccent(u8),
+    QuickFont(u8),
+    QuickSize(u8),
+    /// *Create free account* on the Cloud row.
+    CloudSignup,
+    /// *Manage runtimes*, in the runtimes row.
+    RuntimesLink,
+    /// *New bot…* on the first-bot row.
+    NewBot,
+    /// One assistant's chip on the assistants row.
+    Assistant(Assistant),
+    /// The hosted server's address and the *Copy* beside it.
+    CopyCloudUrl,
+    /// *download the plugin*, in the assistants row.
+    PluginLink,
     /// A row whose whole surface is the action.
     Row(RowId),
     MicLink,
@@ -268,6 +494,8 @@ pub struct WelcomeView {
     /// How far the MCP row's agent chips are scrolled sideways. They keep to
     /// one line, which is wider than the row; the measure clamps this.
     agents_scroll: f32,
+    /// Whether Koru Cloud keeps this computer's devices in step.
+    cloud: WelcomeCloud,
 }
 
 impl Default for WelcomeView {
@@ -294,7 +522,42 @@ impl WelcomeView {
             mcp_agent: mcp::Agent::ClaudeCode,
             mcp_command: mcp::command(mcp::Agent::ClaudeCode),
             agents_scroll: 0.0,
+            cloud: WelcomeCloud::default(),
         }
+    }
+
+    /// Whether this computer syncs through Koru Cloud — pushed by the
+    /// container, which reads the Agent's account stage.
+    pub fn set_cloud(&mut self, cloud: WelcomeCloud) {
+        if cloud != self.cloud {
+            self.cloud = cloud;
+            self.laid = None;
+        }
+    }
+
+    /// Whether `row` is on the page as things stand: in this build, and —
+    /// for the rows that depend on it — in this computer's Cloud state.
+    pub(crate) fn row_shown(&self, row: RowId) -> bool {
+        if !row.shown_in_product() {
+            return false;
+        }
+        match (row, self.cloud) {
+            (RowId::Cloud, cloud) => cloud == WelcomeCloud::Offline,
+            // The hosted server is Koru Cloud's: a build with none has
+            // nothing for an assistant to connect to.
+            (RowId::Assistants, cloud) => cloud != WelcomeCloud::NotConfigured,
+            (RowId::Phone | RowId::Computer | RowId::Watch, WelcomeCloud::Connected) => false,
+            _ => true,
+        }
+    }
+
+    /// A section's rows on the page now; empty for a section not shown.
+    pub(crate) fn rows_of(&self, section: Section) -> Vec<RowId> {
+        section
+            .rows()
+            .into_iter()
+            .filter(|row| self.row_shown(*row))
+            .collect()
     }
 
     /// The page right after onboarding: greets `owner` and names `workspace`.
@@ -310,6 +573,11 @@ impl WelcomeView {
     #[cfg(test)]
     pub fn identity(&self) -> &WelcomeIdentity {
         &self.identity
+    }
+
+    #[cfg(test)]
+    pub(crate) fn focused_target(&self) -> Option<Target> {
+        self.focus
     }
 
     /// Who the page greets — pushed by the container, which owns the answer.
@@ -357,10 +625,9 @@ impl WelcomeView {
 
     /// `(done, of)` for a section's counted rows.
     pub(crate) fn progress_of(&self, section: Section) -> (usize, usize) {
-        let counted: Vec<RowId> = section
-            .rows()
-            .iter()
-            .copied()
+        let counted: Vec<RowId> = self
+            .rows_of(section)
+            .into_iter()
             .filter(|row| row.counted())
             .collect();
         let done = counted.iter().filter(|row| self.done.contains(row)).count();
@@ -427,6 +694,39 @@ impl WelcomeView {
     fn activate(&mut self, target: Target) {
         match target {
             Target::Customize => self.wants.push(WelcomeWant::Settings),
+            Target::QuickTheme(_)
+            | Target::QuickAccent(_)
+            | Target::QuickFont(_)
+            | Target::QuickSize(_) => {
+                quick::apply(target);
+                // The chosen option moves, and a font or size moves every
+                // measurement on the page.
+                self.laid = None;
+            }
+            Target::CloudSignup => {
+                self.wants.push(WelcomeWant::CloudSignup);
+                self.tick(RowId::Cloud);
+            }
+            Target::RuntimesLink => {
+                self.wants.push(WelcomeWant::AgentRuntimes);
+                self.tick(RowId::Runtimes);
+            }
+            Target::NewBot => {
+                self.wants.push(WelcomeWant::FirstBot);
+                self.tick(RowId::FirstBot);
+            }
+            Target::Assistant(assistant) => {
+                self.wants.push(WelcomeWant::OpenAssistant(assistant));
+                self.tick(RowId::Assistants);
+            }
+            Target::CopyCloudUrl => {
+                self.wants.push(WelcomeWant::CopyCloudMcpUrl);
+                self.tick(RowId::Assistants);
+            }
+            Target::PluginLink => {
+                self.wants.push(WelcomeWant::DownloadPlugin);
+                self.tick(RowId::Assistants);
+            }
             Target::MicLink => self.wants.push(WelcomeWant::VoiceSettings),
             Target::ReaderLink => self.wants.push(WelcomeWant::ReaderSettings),
             Target::TerminalSettings => self.wants.push(WelcomeWant::TerminalSettings),
@@ -491,6 +791,14 @@ impl WelcomeView {
                     self.wants.push(WelcomeWant::Agents);
                     self.tick(row);
                 }
+                RowId::Cloud => {
+                    self.wants.push(WelcomeWant::CloudSignup);
+                    self.tick(row);
+                }
+                RowId::FirstBot => {
+                    self.wants.push(WelcomeWant::FirstBot);
+                    self.tick(row);
+                }
                 // Rows that act only through their links, chips and buttons,
                 // and drawn rows with nothing behind them yet; never a target.
                 RowId::Documents
@@ -499,6 +807,8 @@ impl WelcomeView {
                 | RowId::Feedback
                 | RowId::Watch
                 | RowId::Mcp
+                | RowId::Runtimes
+                | RowId::Assistants
                 | RowId::OwnApps => {}
             },
         }

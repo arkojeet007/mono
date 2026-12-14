@@ -18,6 +18,7 @@
 //! owner stays the only publisher of a frame.
 
 mod attachments;
+mod code;
 mod handover;
 mod models;
 mod providers;
@@ -46,6 +47,7 @@ use koru_session_view::{
 };
 use koru_session_wire::{CreateSession, EnvironmentSpec, SubscriptionUpdate};
 
+pub use code::{CodeRequest, CodeResponse, code_call_blocking};
 pub use sink::{BackendEvent, BackendSink};
 
 const COMMAND_CAPACITY: usize = 256;
@@ -96,6 +98,14 @@ impl InteractionSender {
         self.try_command(BackendCommand::RefreshProvider { kind });
     }
 
+    /// Dispatch a Koru Code worktree request off-thread, stamped with `request_id`.
+    pub fn code_request(&self, request_id: u64, request: CodeRequest) -> bool {
+        self.try_command(BackendCommand::Code {
+            request_id,
+            request,
+        })
+    }
+
     pub fn launch(
         &self,
         profile: LaunchProfile,
@@ -130,6 +140,8 @@ impl InteractionSender {
             project_id,
             working_directory,
             resume: false,
+            resume_session_id: None,
+            resume_config_dir: None,
         });
     }
 
@@ -144,6 +156,32 @@ impl InteractionSender {
         project_id: Option<ProjectId>,
         working_directory: PathBuf,
     ) {
+        self.launch_resumed_session(
+            profile,
+            display_name,
+            size,
+            project_id,
+            working_directory,
+            None,
+            None,
+        );
+    }
+
+    /// Continue a specific external agent conversation/session id in
+    /// `working_directory` (e.g. `claude --resume <id>`, `codex resume <id>`,
+    /// `agy --resume <id>`). When `resume_session_id` is `None`, resumes the
+    /// agent's most recent conversation.
+    #[allow(clippy::too_many_arguments)]
+    pub fn launch_resumed_session(
+        &self,
+        profile: LaunchProfile,
+        display_name: String,
+        size: GridSize,
+        project_id: Option<ProjectId>,
+        working_directory: PathBuf,
+        resume_session_id: Option<String>,
+        resume_config_dir: Option<PathBuf>,
+    ) {
         self.try_command(BackendCommand::Launch {
             profile,
             display_name,
@@ -152,6 +190,8 @@ impl InteractionSender {
             project_id,
             working_directory: Some(working_directory),
             resume: true,
+            resume_session_id,
+            resume_config_dir,
         });
     }
 
@@ -178,6 +218,13 @@ impl InteractionSender {
 
     pub fn rename_project(&self, project_id: ProjectId, name: String) {
         self.try_command(BackendCommand::RenameProject { project_id, name });
+    }
+
+    pub fn rename_session(&self, session_id: SessionId, display_name: String) {
+        self.try_command(BackendCommand::RenameSession {
+            session_id,
+            display_name,
+        });
     }
 
     pub fn set_project_root(&self, project_id: ProjectId, root_directory: Option<String>) {
@@ -363,6 +410,10 @@ pub enum BackendCommand {
         provider: koru_session_protocol::ProviderKind,
         working_directory: PathBuf,
     },
+    Code {
+        request_id: u64,
+        request: CodeRequest,
+    },
     ModelsDiscovered {
         generation: u64,
         request: IdempotencyKey,
@@ -392,6 +443,10 @@ pub enum BackendCommand {
         /// Continue the agent's most recent conversation in that directory
         /// ([`InteractionSender::launch_resumed`]); raw agents only.
         resume: bool,
+        /// Optional explicit external session/conversation id to resume.
+        resume_session_id: Option<String>,
+        /// Optional agent config/home dir where `resume_session_id` lives.
+        resume_config_dir: Option<PathBuf>,
     },
     Select {
         session_id: SessionId,
@@ -405,6 +460,10 @@ pub enum BackendCommand {
     RenameProject {
         project_id: ProjectId,
         name: String,
+    },
+    RenameSession {
+        session_id: SessionId,
+        display_name: String,
     },
     SetProjectRoot {
         project_id: ProjectId,
@@ -503,6 +562,8 @@ struct LaunchRequest {
     project_id: Option<ProjectId>,
     working_directory: Option<PathBuf>,
     resume: bool,
+    resume_session_id: Option<String>,
+    resume_config_dir: Option<PathBuf>,
     readiness: Vec<koru_session_protocol::ProviderReadiness>,
 }
 
@@ -510,6 +571,7 @@ impl BackendCommand {
     fn operation(&self) -> &'static str {
         match self {
             Self::DiscoverProviderModels { .. } => "discover_provider_models",
+            Self::Code { .. } => "code",
             Self::ModelsDiscovered { .. } => "models_discovered",
             Self::RefreshProvider { .. } => "refresh_provider",
             Self::ProviderChanged { .. } => "provider_changed",
@@ -518,6 +580,7 @@ impl BackendCommand {
             Self::Select { .. } => "attach",
             Self::CreateProject { .. } => "create_project",
             Self::RenameProject { .. } => "rename_project",
+            Self::RenameSession { .. } => "rename_session",
             Self::SetProjectRoot { .. } => "set_project_root",
             Self::SetProjectScope { .. } => "set_project_scope",
             Self::DeleteProject { .. } => "delete_project",
@@ -542,6 +605,7 @@ impl BackendCommand {
     fn session_id(&self, active: &Option<Active>) -> Option<SessionId> {
         match self {
             Self::DiscoverProviderModels { .. }
+            | Self::Code { .. }
             | Self::ModelsDiscovered { .. }
             | Self::RefreshProvider { .. }
             | Self::ProviderChanged { .. }
@@ -556,6 +620,7 @@ impl BackendCommand {
             | Self::SetProjectScope { .. }
             | Self::DeleteProject { .. } => None,
             Self::Select { session_id, .. }
+            | Self::RenameSession { session_id, .. }
             | Self::AssignProject { session_id, .. }
             | Self::Observe { session_id }
             | Self::RequestControl { session_id, .. } => Some(*session_id),
@@ -592,6 +657,7 @@ impl<S: BackendSink> Copy for AttachContext<'_, S> {}
 struct Connection {
     providers: providers::Catalog,
     model_worker: models::Worker,
+    code_worker: code::Worker,
     client: Arc<SessionClient>,
     attachment_worker: attachments::Worker,
 }
@@ -633,6 +699,7 @@ fn establish<S: BackendSink>(
     let providers = providers::subscribe(&client, generation, sink, internal);
     Connection {
         model_worker: models::Worker::spawn(endpoint.clone(), generation, internal.clone()),
+        code_worker: code::Worker::spawn(endpoint.clone(), sink.clone()),
         providers,
         client,
         attachment_worker,
@@ -682,6 +749,16 @@ fn run<S: BackendSink>(
                         result: Err(ErrorCode::HostUnavailable),
                     },
                 );
+            }
+            if let BackendCommand::Code { request_id, .. } = &command {
+                send(
+                    &sink,
+                    BackendEvent::Code {
+                        request_id: *request_id,
+                        result: Err(failure(ErrorCode::HostUnavailable)),
+                    },
+                );
+                return;
             }
             report_failure(
                 &sink,
@@ -772,6 +849,21 @@ fn run<S: BackendSink>(
                 }
                 Ok(())
             }
+            BackendCommand::Code {
+                request_id,
+                request,
+            } => {
+                if !connection.code_worker.submit(request_id, request) {
+                    send(
+                        &sink,
+                        BackendEvent::Code {
+                            request_id,
+                            result: Err(failure(ErrorCode::Backpressure)),
+                        },
+                    );
+                }
+                Ok(())
+            }
             BackendCommand::ModelsDiscovered {
                 generation: observed,
                 request,
@@ -812,6 +904,8 @@ fn run<S: BackendSink>(
                 project_id,
                 working_directory,
                 resume,
+                resume_session_id,
+                resume_config_dir,
             } => launch(
                 &connection.client,
                 AttachContext {
@@ -831,6 +925,8 @@ fn run<S: BackendSink>(
                     project_id,
                     working_directory,
                     resume,
+                    resume_session_id,
+                    resume_config_dir,
                     readiness: connection.providers.snapshot(),
                 },
             ),
@@ -852,6 +948,17 @@ fn run<S: BackendSink>(
                 .rename_project(project_id, name)
                 .map(|_| ())
                 .and_then(|()| publish_projects(&connection.client, &sink)),
+            BackendCommand::RenameSession {
+                session_id,
+                display_name,
+            } => connection
+                .client
+                .rename_session(session_id, display_name)
+                .map(|_| ())
+                .and_then(|()| {
+                    send(&sink, BackendEvent::Sessions(connection.client.list()?));
+                    Ok(())
+                }),
             BackendCommand::SetProjectRoot {
                 project_id,
                 root_directory,
@@ -868,10 +975,12 @@ fn run<S: BackendSink>(
                 .set_project_scope(project_id, workspace_scope)
                 .map(|_| ())
                 .and_then(|()| publish_projects(&connection.client, &sink)),
-            BackendCommand::DeleteProject { project_id } => connection
-                .client
-                .delete_project(project_id)
-                .and_then(|()| publish_projects(&connection.client, &sink)),
+            BackendCommand::DeleteProject { project_id } => {
+                connection.client.delete_project(project_id).and_then(|()| {
+                    send(&sink, BackendEvent::Sessions(connection.client.list()?));
+                    publish_projects(&connection.client, &sink)
+                })
+            }
             BackendCommand::AssignProject {
                 session_id,
                 project_id,
@@ -1146,6 +1255,15 @@ fn recover<S: BackendSink>(
                         },
                     );
                 }
+                Ok(BackendCommand::Code { request_id, .. }) => {
+                    send(
+                        sink,
+                        BackendEvent::Code {
+                            request_id,
+                            result: Err(failure(ErrorCode::HostUnavailable)),
+                        },
+                    );
+                }
                 Ok(command) => report_failure(
                     sink,
                     command.operation(),
@@ -1243,12 +1361,15 @@ fn launch<S: BackendSink>(
     if request.resume {
         // A continuation is a raw agent in a folder. Report its failure to
         // the caller, which owns the fresh-session retry and its user notice.
-        let summary = client.create_profile_resumed(
+        let summary = client.create_profile_resumed_session(
             IdempotencyKey::mint(),
             request.profile.id.clone(),
             project_id,
             working_directory,
             request.size,
+            request.resume_session_id,
+            request.resume_config_dir,
+            Some(request.display_name).filter(|s| !s.trim().is_empty()),
         )?;
         send(context.sink, BackendEvent::Sessions(client.list()?));
         return attach(
@@ -2557,6 +2678,8 @@ pub fn protocol_offer() -> ProtocolOffer {
         // negotiate it — `capability_not_negotiated`, the failure a window
         // that forgot to offer it shows as `Session failed`.
         capability::LAUNCH_RESUME,
+        // **Koru Code worktrees** (v25, TECHNICAL.final §8).
+        capability::CODE,
     ]
     .into_iter()
     .map(|name| CapabilityName::from_str(name).expect("built-in capability"));

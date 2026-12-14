@@ -27,9 +27,7 @@ pub(super) fn caption(bot: &RosterBot, lang: koru_i18n::Lang) -> String {
         .unwrap_or_default()
 }
 
-/// A Bot's name over its last message, both at the UI's 14 px; the name
-/// Bold (Steven, 2026-12-02: "font should be 14px … sub title as is 14px
-/// too"; then "Use bold … semibold doesn't look good").
+/// A semibold Bot name above its last message, both at the UI's 14 px.
 pub(super) fn labels(bot: &RosterBot, selected: bool, lang: koru_i18n::Lang) -> El {
     let mut labels = col("Bot labels").fill().gap(Space::S1).child(
         text(&bot.name)
@@ -40,7 +38,7 @@ pub(super) fn labels(bot: &RosterBot, selected: bool, lang: koru_i18n::Lang) -> 
             } else {
                 Ink::Secondary
             })
-            .weight(koru_draw::theme::FontWeight::Bold)
+            .weight(koru_draw::theme::FontWeight::SemiBold)
             .truncate(),
     );
     let preview = caption(bot, lang);

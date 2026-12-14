@@ -1,48 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! **A Bot's settings region** (Bots P1.8 S5): the Bot tab's *Settings*,
-//! opened from its header, in the conversation's place.
-//!
-//! ```text
-//! scroll_y  Bot settings                     the region, the shared scrollbar
-//!   col  Bot settings content                NAV_PAD at the sides, S3 above and below, S4 between
-//!     Bot settings notice                    changed elsewhere, or a refusal's sentence
-//!     Bot settings delivering                which change is still being delivered
-//!     col  Bot settings card  (Bot)          on the raised plate, S3 inside, S3 between rows
-//!       row  Bot name row                    *Name*, the field, *Save* or *Saving…*
-//!       row  Bot role row                    *Standing role*, *Open role page*
-//!     Bot settings title  (Access)
-//!     col  Bot settings card  (Access)
-//!       Bot access summary                   what the shown choice allows, naming the home
-//!       row  Bot access row                  the two approved choices
-//!       Bot pages title                      *Selected pages*
-//!       row  Bot selected page               a page's title, *Remove {page}*
-//!       row  Bot access actions              *Add a page…*, *Save* or *Saving…*
-//!     Bot settings title  (Working folder)
-//!     col  Bot settings card  (Working folder)
-//!       Bot runs here                        *Runs on this computer*
-//!       Bot folder path                      the folder the owner holds
-//!       row  Bot folder actions              *Change…*, or the sentence that it is fixed
-//!     col  Bot settings card  (Pause)
-//!       row  Bot pause row                   the paused notice, *Pause bot* / *Resume bot* or *…ing*
-//!     col  Bot disclosures                   runs on this computer using the Bot's agent;
-//!                                            what Koru's access covers
-//! ```
-//!
-//! **Every control is a shared component** — `TextInput`, `ActionButton`,
-//! `Segmented` — hosted as a leaf the frame places ([`super::controls`]); every
-//! padding and gap is a token. One frame gives paint, the pointer, the
-//! keyboard's order, the accessibility tree and F12 their geometry.
-//!
-//! **What is absent, deliberately.** The lifecycle actions and the
-//! conversation list, which are the tab's own (its header's ⋯, its column).
-//! An unbuilt control is absent, not disabled.
-//!
-//! **The create form is made of these cards** (S8, [`super::create`]): the
-//! access card, the *Agent and model* card, the keyboard's walk, the
-//! accessibility tree and the press routing here serve it too, reading the
-//! create form's draft where it is one ([`BotView::access_shown`],
-//! [`BotView::agent_draft`]).
+//! Settings and creation share controls, input routing and accessibility.
+//! The settings pages and their fixed footer are composed in `page`.
+
+mod page;
+#[cfg(test)]
+pub(crate) use page::{ACCESS, CHANGE_AVATAR, DISCARD, GENERAL, LIBRARY, USE_AVATAR};
+pub(crate) use page::{AVATAR_PANEL, AvatarDialog, PAGE, Page};
+pub(super) use page::{heading, icon_action};
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -136,7 +101,7 @@ pub(crate) fn page_key(page: &BotPage) -> Key {
     Key::model(page.document.as_uuid().as_u128(), PAGE_PART)
 }
 
-fn identity_face_key(face: u8) -> Key {
+pub(crate) fn identity_face_key(face: u8) -> Key {
     Key::model(u128::from(face), "bot-avatar-choice")
 }
 
@@ -154,9 +119,11 @@ pub(crate) enum Act {
     Memory(super::memory::Action),
     Library(super::library::Action),
     ToggleSettings,
+    SettingsAction(Key),
     /// The header's *Conversations*, while the tab is compact: the list in
     /// the conversation's place, or back.
     ToggleConversations,
+    Assignment(Key),
     SaveName,
     Avatar(u8),
     OpenRole,
@@ -349,137 +316,6 @@ impl BotView {
         .name_text(label)
     }
 
-    /// The header's *Settings*: the one control the header has. Selected
-    /// while the region is open.
-    fn settings_back_button(&self, engine: &mut TextEngine) -> El {
-        self.button(
-            engine,
-            "Back from Bot settings",
-            SETTINGS_BUTTON,
-            self.words(Words::Back),
-            ActionStyle::Ghost,
-            false,
-        )
-    }
-
-    /// **The region as elements.** Its cards only once the tab knows the
-    /// Bot as the owner holds it; before that, the header's notice says the
-    /// Bot is being read.
-    pub(super) fn region(&self, engine: &mut TextEngine) -> El {
-        // **As wide as the conversation** (Steven, 2026-12-03: "a max width
-        // so it uses more or less the same width as the chat surface"),
-        // centred in a wider tab.
-        let mut content = col("Bot settings content")
-            .fill()
-            .max_w(SETTINGS_W)
-            .pad_x(alias::NAV_PAD)
-            .pad_y(Space::S3)
-            .gap(Space::S4)
-            .child(self.settings_back_button(engine));
-        let settings = &self.settings;
-        if let Some(words) = settings.notice_words() {
-            content = content.child(line(
-                "Bot settings notice",
-                SETTINGS_NOTICE,
-                // An agent that cannot run is named in its sentence.
-                self.create_notice_words(words),
-                Ink::Accent,
-            ));
-        }
-        // A change still being delivered to what runs the Bot: which one,
-        // and why the controls that would be refused are inert.
-        if let Some(words) = settings.delivering_line() {
-            content = content.child(line(
-                "Bot settings delivering",
-                SETTINGS_DELIVERING,
-                self.words(words),
-                Ink::Secondary,
-            ));
-        }
-        if let Some(bot) = settings.bot() {
-            content = content
-                .child(self.about_card(engine))
-                .child(card_title(t(self.lang, Words::BotsLibrary)))
-                .child(self.library_card(engine))
-                .child(card_title(t(self.lang, Words::BotsAgent)))
-                .child(self.agent_card(engine))
-                .child(card_title(t(self.lang, Words::BotsAccess)))
-                .child(self.access_card(
-                    engine,
-                    settings.is_pending(Change::Access),
-                    Some(settings.can_save_access()),
-                ))
-                .child(card_title(t(self.lang, Words::BotsFolder)))
-                .child(self.folder_card(engine, &bot.config.working_folder))
-                .child(self.pause_card(engine, bot.paused))
-                .child(self.disclosures());
-        }
-        scroll_y("Bot settings")
-            .id(SETTINGS)
-            .offset(self.scroll)
-            .scrollbar()
-            .fill()
-            .semantics(Role::Group)
-            .name(Words::BotsSettings)
-            .child(
-                // The margins share only what the capped column leaves: a
-                // narrow tab gives the settings all of its width.
-                row("Bot settings measure")
-                    .child(spacer().fill_weight(MARGIN_WEIGHT))
-                    .child(content)
-                    .child(spacer().fill_weight(MARGIN_WEIGHT)),
-            )
-    }
-
-    fn about_card(&self, engine: &mut TextEngine) -> El {
-        let input = self.name_input_with(engine);
-        let name = row("Bot name row")
-            .gap(Space::S2)
-            .items_center()
-            .child(
-                text(self.words(Words::BotsName))
-                    .named("Bot name label")
-                    .role(roles::UI)
-                    .ink(Ink::Secondary),
-            )
-            .child(
-                leaf(
-                    "Bot name field",
-                    FieldLeaf {
-                        input,
-                        placeholder: self.words(Words::BotsName),
-                        focused: self.focus == Some(NAME_FIELD),
-                    },
-                )
-                .semantic()
-                .fill()
-                .id(NAME_FIELD)
-                .hit()
-                .focusable()
-                .name(Words::BotsName),
-            )
-            .child(if self.settings.is_pending(Change::Name) {
-                line(
-                    "Bot name pending",
-                    NAME_PENDING,
-                    self.words(Words::BotsSaving),
-                    Ink::Hint,
-                )
-            } else {
-                self.button(
-                    engine,
-                    "Bot save name",
-                    SAVE_NAME,
-                    self.words(Words::BotsSave),
-                    ActionStyle::Primary,
-                    !self.settings.can_save_name(),
-                )
-            });
-        card(ABOUT_CARD, Words::BotsSettings)
-            .child(name)
-            .child(self.identity_faces())
-    }
-
     /// **Open the Bot's Role page** (the settings' *Open role page*, and
     /// the roster's *Edit role*, 2026-12-01): it opens as an ordinary page
     /// tab. Nothing more is needed for the Bot to follow it: every turn
@@ -495,60 +331,11 @@ impl BotView {
 
     pub(crate) fn edit_identity(&mut self) {
         self.set_settings_open(true);
+        self.settings_page = Page::General;
         self.scroll = 0.0;
         self.focus = Some(NAME_FIELD);
     }
 
-    fn identity_faces(&self) -> El {
-        let mut grid = col("Bot avatar choices")
-            .id(IDENTITY_FACES)
-            .gap(Space::S1)
-            .semantics(Role::Group)
-            .name(Words::BotsNewBotAvatar);
-        for chunk in (0..koru_draw::face::FACE_COUNT)
-            .collect::<Vec<_>>()
-            .chunks(6)
-        {
-            let mut choices = row("Bot avatar row").gap(Space::S1);
-            for &face in chunk {
-                choices = choices.child(
-                    leaf(
-                        "Bot avatar",
-                        crate::bots::faces::FaceLeaf::still(
-                            face,
-                            self.settings.name_shown(),
-                            crate::bots::faces::ROW_FACE,
-                        ),
-                    )
-                    .semantic()
-                    .id(identity_face_key(face))
-                    .hit()
-                    .focusable()
-                    .action(koru_draw::el::Action::Click)
-                    .action(koru_draw::el::Action::Focus)
-                    .semantics(Role::Button)
-                    .name_text(koru_i18n::fill(
-                        &self.words(Words::BotsNewBotFace),
-                        &[&(face + 1).to_string()],
-                    ))
-                    .selected(face == self.settings.avatar_shown())
-                    .disabled(
-                        self.settings.bot().is_none()
-                            || self.settings.delivering()
-                            || self.settings.is_pending(Change::Name),
-                    )
-                    .pad(Space::S1)
-                    .radius(koru_draw::theme::Radius::M)
-                    .states(&crate::panes::sidebar::rail_elements::RAIL_SQUARE_STATES),
-                );
-            }
-            grid = grid.child(choices);
-        }
-        grid
-    }
-
-    /// **What the access choice shows**: the settings' draft over what the
-    /// owner holds, or — in create mode (S8) — the new Bot's draft.
     pub(super) fn access_shown(&self) -> BotAccess {
         match self.create.as_deref() {
             Some(create) => create.form.access_shown(),
@@ -582,14 +369,7 @@ impl BotView {
     /// **The access card** — the summary, the two approved choices, the
     /// selected pages with *Add a page…* — for the settings and, the same
     /// card, for the create form (S8). `save` is the settings' *Save*
-    /// (whether it can send); the create form has none, its access going
-    /// with *Create bot*. `pending` holds every control still.
-    pub(super) fn access_card(
-        &self,
-        engine: &mut TextEngine,
-        pending: bool,
-        save: Option<bool>,
-    ) -> El {
+    pub(super) fn access_card(&self, engine: &mut TextEngine, pending: bool) -> El {
         let summary = self.access_summary();
         let selected = CHOICES
             .iter()
@@ -641,12 +421,7 @@ impl BotView {
                     )),
             );
         }
-        // *May ask other bots* (M6, contract 7.6): the settings' own; a new
-        // Bot may ask by default, so the create form has no switch.
-        if save.is_some() {
-            card = self.may_ask_rows(card, pending);
-        }
-        let mut actions = row("Bot access actions")
+        let actions = row("Bot access actions")
             .gap(Space::S2)
             .items_center()
             .child(self.button(
@@ -658,23 +433,6 @@ impl BotView {
                 pending,
             ))
             .child(spacer());
-        actions = match save {
-            None => actions,
-            Some(_) if pending => actions.child(line(
-                "Bot access pending",
-                ACCESS_PENDING,
-                self.words(Words::BotsSaving),
-                Ink::Hint,
-            )),
-            Some(can_save) => actions.child(self.button(
-                engine,
-                "Bot save access",
-                SAVE_ACCESS,
-                self.words(Words::BotsSave),
-                ActionStyle::Primary,
-                !can_save,
-            )),
-        };
         card.child(actions)
     }
 
@@ -694,8 +452,8 @@ impl BotView {
                     .child(
                         text(self.words(Words::BotsMayAsk))
                             .named("Bot may ask label")
-                            .role(roles::UI)
-                            .ink(Ink::Secondary)
+                            .role(roles::POPOVER_HEADING)
+                            .weight(koru_draw::theme::FontWeight::SemiBold)
                             .fill()
                             .wrap(),
                     )
@@ -729,69 +487,6 @@ impl BotView {
         card
     }
 
-    fn folder_card(&self, engine: &mut TextEngine, folder: &str) -> El {
-        let settings = &self.settings;
-        let mut actions = row("Bot folder actions").gap(Space::S2).items_center();
-        actions = if settings.is_pending(Change::Folder) {
-            actions.child(line(
-                "Bot folder pending",
-                FOLDER_PENDING,
-                self.folder_pending_words(),
-                Ink::Hint,
-            ))
-        } else {
-            // Inert, not hidden, while a change of the Bot is still being
-            // delivered: the owner would refuse it. Once the folder is fixed
-            // the same button moves the Bot (2026-12-01).
-            actions.child(self.button(
-                engine,
-                "Bot change folder",
-                CHANGE_FOLDER,
-                self.words(Words::BotsChangeFolder),
-                ActionStyle::Secondary,
-                !settings.can_choose_folder(),
-            ))
-        };
-        if !settings.folder_changeable() {
-            actions = actions.child(
-                line(
-                    "Bot folder move hint",
-                    FOLDER_MOVE_HINT,
-                    self.words(Words::BotsFolderMoveHint),
-                    Ink::Hint,
-                )
-                .fill(),
-            );
-        }
-        let note = self.folder_move_words().map(|words| {
-            line(
-                "Bot folder move note",
-                FOLDER_MOVE_NOTE,
-                words,
-                Ink::Secondary,
-            )
-        });
-        card(FOLDER_CARD, Words::BotsFolder)
-            .child(
-                text(self.words(Words::BotsRunsOnThisComputer))
-                    .named("Bot runs here")
-                    .id(RUNS_HERE)
-                    .role(roles::UI)
-                    .ink(Ink::Primary),
-            )
-            .child(line(
-                "Bot folder path",
-                FOLDER_PATH,
-                folder.to_owned(),
-                Ink::Secondary,
-            ))
-            .child(actions)
-            .children(note)
-    }
-
-    /// What the folder card says while its change is on its way: *Saving…*
-    /// for a folder chosen before the first task; *Moving…*, or that the
-    /// Bot is working and the move waits, for a move.
     fn folder_pending_words(&self) -> String {
         if self.settings.folder_changeable() {
             return self.words(Words::BotsSaving);
@@ -856,69 +551,12 @@ impl BotView {
         true
     }
 
-    fn pause_card(&self, engine: &mut TextEngine, paused: bool) -> El {
-        let settings = &self.settings;
-        let mut pause = row("Bot pause row").gap(Space::S2).items_center();
-        pause = if paused {
-            pause.child(
-                line(
-                    "Bot paused notice",
-                    PAUSED_NOTICE,
-                    self.words(Words::BotsPausedNotice),
-                    Ink::Secondary,
-                )
-                .fill(),
-            )
-        } else {
-            pause.child(spacer())
-        };
-        let waiting = if settings.is_pending(Change::Pause) {
-            Some(Words::BotsPausing)
-        } else if settings.is_pending(Change::Resume) {
-            Some(Words::BotsResuming)
-        } else {
-            None
-        };
-        pause = match waiting {
-            Some(words) => pause.child(line(
-                "Bot pause pending",
-                PAUSE_PENDING,
-                self.words(words),
-                Ink::Hint,
-            )),
-            None => pause.child(self.button(
-                engine,
-                "Bot pause",
-                PAUSE,
-                self.words(if paused {
-                    Words::BotsResume
-                } else {
-                    Words::BotsPause
-                }),
-                ActionStyle::Secondary,
-                // Inert while a change of the Bot is still being delivered.
-                !settings.can_toggle_pause(),
-            )),
-        };
-        card(PAUSE_CARD, Words::BotsPause).child(pause)
-    }
-
-    /// **The *Agent and model* card** (S7): the model's chip — the agent,
-    /// the model and its level, as the chat's chip reads them — which opens
-    /// the model picker; the mode's chip, which opens the approval-mode
-    /// list; what the choice applies to (QUESTIONS O23); the agent's
-    /// readiness when it is not ready; *Save*, or *Saving…* while the owner
-    /// has not answered.
-    ///
-    /// **The create form has the same card** (S8) less its *Save* and its
-    /// note: the choice goes with *Create bot*, and the card says instead
-    /// that the agent is chosen once (QUESTIONS O42).
+    /// Creation still uses its original single card with a configurable provider.
     pub(super) fn agent_card(&self, engine: &mut TextEngine) -> El {
-        let creating = self.create.as_deref();
-        let pending = match creating {
-            Some(create) => !create.form.editable(),
-            None => self.settings.is_pending(Change::Model),
+        let Some(create) = self.create.as_deref() else {
+            return self.defaults_section(engine);
         };
+        let pending = !create.form.editable();
         let model = row("Bot model row").gap(Space::S2).items_center().child(
             self.button(
                 engine,
@@ -974,55 +612,15 @@ impl BotView {
                 Ink::Accent,
             ));
         }
-        if creating.is_some() {
-            return card.child(line(
-                "Bot agent fixed",
-                super::create::AGENT_FIXED_NOTE,
-                self.words(Words::BotsAgentFixed),
-                Ink::Secondary,
-            ));
-        }
-        let save = row("Bot model save row")
-            .gap(Space::S2)
-            .items_center()
-            .child(
-                line(
-                    "Bot model note",
-                    MODEL_NOTE,
-                    self.words(Words::BotsAppliesToNewConversations),
-                    Ink::Secondary,
-                )
-                .fill(),
-            )
-            .child(if pending {
-                line(
-                    "Bot model pending",
-                    MODEL_PENDING,
-                    self.words(Words::BotsSaving),
-                    Ink::Hint,
-                )
-            } else if self.settings.model_saved() {
-                // Saved, and nothing chosen since: said where *Save* stood.
-                line(
-                    "Bot model saved",
-                    MODEL_SAVED,
-                    self.words(Words::BotsSaved),
-                    Ink::Hint,
-                )
-            } else {
-                self.button(
-                    engine,
-                    "Bot save model",
-                    SAVE_MODEL,
-                    self.words(Words::BotsSave),
-                    ActionStyle::Primary,
-                    !self.settings.can_save_model(),
-                )
-            });
-        card.child(save)
+        card.child(line(
+            "Bot agent fixed",
+            super::create::AGENT_FIXED_NOTE,
+            self.words(Words::BotsAgentFixed),
+            Ink::Secondary,
+        ))
     }
 
-    /// The agent's name as the catalog has it, else its id's word.
+    /// Provider name for both the model button and the catalog.
     pub(super) fn agent_label(&self) -> String {
         self.agent_provider()
             .and_then(|provider| {
@@ -1191,8 +789,12 @@ impl BotView {
 
     /// What pressing `key` asks for, if anything.
     pub(super) fn act_for(&self, key: Key) -> Option<Act> {
-        if let Some(face) =
-            (0..koru_draw::face::FACE_COUNT).find(|face| identity_face_key(*face) == key)
+        if self.settings_open && self.page_action(key) {
+            return Some(Act::SettingsAction(key));
+        }
+        if key.part == "bot-avatar-choice"
+            && let Some(face) =
+                (0..koru_draw::face::ALL_FACES).find(|face| identity_face_key(*face) == key)
         {
             return Some(Act::Avatar(face));
         }
@@ -1208,6 +810,7 @@ impl BotView {
         let act = match key {
             k if k == SETTINGS_BUTTON => Act::ToggleSettings,
             k if k == super::list::CONVERSATIONS_BUTTON => Act::ToggleConversations,
+            k if super::assignment::BUTTONS.contains(&k) => Act::Assignment(k),
             k if k == SAVE_NAME => Act::SaveName,
             k if k == OPEN_ROLE => Act::OpenRole,
             k if k == ADD_PAGE => Act::AddPage,
@@ -1247,6 +850,7 @@ impl BotView {
             return self.perform_create(act);
         }
         let command = match act {
+            Act::SettingsAction(key) => return self.perform_page_action(key),
             Act::Memory(action) => return self.perform_memory(action),
             Act::Library(action) => return self.perform_library(action),
             Act::ToggleSettings => {
@@ -1254,6 +858,7 @@ impl BotView {
                 return true;
             }
             Act::ToggleConversations => return self.toggle_conversation_list(),
+            Act::Assignment(key) => return self.activate_assignment(key),
             Act::OpenRole => return self.open_role(),
             Act::AddPage => {
                 if self.settings.is_pending(Change::Access) || self.settings.bot().is_none() {
@@ -1300,12 +905,15 @@ impl BotView {
                 return true;
             }
             Act::Avatar(face) => {
-                self.settings.edit_avatar(face);
+                if let Some(dialog) = &mut self.avatar_dialog {
+                    dialog.face = face;
+                } else {
+                    self.settings.edit_avatar(face);
+                }
                 return true;
             }
-            Act::SaveName => self.settings.save_name(),
+            Act::SaveName | Act::SaveModel => self.settings.save_general(),
             Act::SaveAccess => self.settings.save_access(),
-            Act::SaveModel => self.settings.save_model(),
             Act::TogglePause => self.settings.toggle_pause(),
             // Only the create form offers these.
             Act::Create
@@ -1340,6 +948,11 @@ impl BotView {
     /// Open settings from the Bot's navigator menu, reading its configuration
     /// if necessary. Back and Escape close the region and return to chat.
     pub(crate) fn set_settings_open(&mut self, open: bool) {
+        self.avatar_dialog = None;
+        if open && !self.settings_open {
+            self.scroll = 0.;
+            self.settings_page = Page::General;
+        }
         self.settings_open = open;
         if open {
             self.library.owe_read();
@@ -1416,6 +1029,9 @@ impl BotView {
         };
         let reveal = self.with_frame(|_, frame| {
             let viewport = frame.node(SETTINGS)?.viewport?;
+            if self.create.is_none() && self.avatar_dialog.is_none() && self.fixed_control(key) {
+                return None;
+            }
             let rect = frame.node(key)?.rect;
             Some((viewport, rect))
         });
@@ -1467,6 +1083,16 @@ impl BotView {
             return Some(self.step_focus(mods.shift_key()));
         }
         if let WinitKey::Named(NamedKey::Escape) = key {
+            if self
+                .avatar_dialog
+                .as_ref()
+                .is_some_and(|dialog| dialog.styles)
+            {
+                return Some(self.perform_page_action(super::new_bot::STYLE));
+            }
+            if self.avatar_dialog.is_some() {
+                return Some(self.dismiss_avatar(false));
+            }
             if self.settings_open {
                 self.set_settings_open(false);
             } else {
@@ -1534,6 +1160,11 @@ impl BotView {
     /// **A press on the tab's own controls**, in the tab's coordinates.
     /// `None` when the press is not on one.
     pub(super) fn region_press(&mut self, x: f32, y: f32) -> Option<bool> {
+        if self.avatar_dialog.is_some()
+            && self.with_frame(|_, f| f.node(AVATAR_PANEL).is_some_and(|n| !n.rect.contains(x, y)))
+        {
+            return Some(self.dismiss_avatar(false));
+        }
         let hit = self.with_frame(|_, frame| {
             let key = frame.hit_at(x, y)?;
             Some((key, frame.node(key).map(|node| node.rect)))
@@ -1781,14 +1412,21 @@ impl BotView {
                     && key != super::list::NEW_CONVERSATION
                     && key != super::list::MORE_CONVERSATIONS
                     && key != super::list::TRASH_NOTICE
+                    && key != super::assignment::NOTICE
+                    && !super::assignment::BUTTONS.contains(&key)
                     && !Self::is_lifecycle_control(key)
                 {
                     continue;
                 }
                 let role = if key == NAME_FIELD || super::create::FIELDS.contains(&key) {
                     ControlRole::TextInput
-                } else if key == MAY_ASK {
-                    // On or off: a switch, its state its pressed one.
+                } else if key == MAY_ASK
+                    || (node.role == Some(Role::Button)
+                        && node.selected.is_some()
+                        && !node.disabled
+                        && self.settings_open)
+                {
+                    // Expose the active tab and avatar as pressed buttons.
                     ControlRole::Toggle
                 } else if key == ACCESS_CHOICE || key == super::create::ROLE_CHOICE {
                     ControlRole::Group
@@ -1945,6 +1583,9 @@ impl BotView {
 
     /// The words of a sentence in the region, by its key.
     fn line_words(&self, key: Key) -> Option<String> {
+        if key == super::assignment::NOTICE {
+            return self.assignment_header().map(|a| a.words(self.lang));
+        }
         if let Some(words) = self.library_line(key) {
             return Some(words);
         }
@@ -1964,7 +1605,7 @@ impl BotView {
             k if k == SELECTED_PAGES_TITLE => self.words(Words::BotsSelectedPages),
             k if k == MAY_ASK_HELP => self.words(Words::BotsMayAskHelp),
             k if k == MAY_ASK_NOT_YET => self.words(Words::BotsMayAskNotYet),
-            k if k == RUNS_HERE => self.words(Words::BotsRunsOnThisComputer),
+            k if k == RUNS_HERE => self.words(Words::BotsNewBotLocalNote),
             k if k == MODEL_NOTE => self.words(Words::BotsAppliesToNewConversations),
             k if k == AGENT_READINESS => return self.agent_readiness_words(),
             k if k == MODEL_SAVED => self.words(Words::BotsSaved),
@@ -1981,7 +1622,11 @@ impl BotView {
             }),
             k if k == FOLDER_PATH => bot.config.working_folder.clone(),
             k if k == FOLDER_FIXED => self.words(Words::BotsFolderFixed),
-            k if k == PAUSED_NOTICE => self.words(Words::BotsPausedNotice),
+            k if k == PAUSED_NOTICE => self.words(if bot.paused {
+                Words::BotsPaused
+            } else {
+                Words::MetricsRunning
+            }),
             k if k == RUNS_ON => {
                 koru_i18n::fill(t(self.lang, Words::BotsRunsOn), &[agent.as_str()])
             }

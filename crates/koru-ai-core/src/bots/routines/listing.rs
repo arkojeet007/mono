@@ -153,6 +153,58 @@ pub struct RunTokens {
     pub model: Option<String>,
 }
 
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct CanonicalTokens {
+    pub total: u64,
+    pub uncached_input: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub output_non_reasoning: u64,
+    pub reasoning: u64,
+    pub unsplit_input: u64,
+    pub unsplit_output: u64,
+    pub cache_split_known: bool,
+    pub reasoning_split_known: bool,
+}
+
+/// All seven disjoint segments sum to the Routine report total. Preserve an
+/// unsplit side if the agent didn't explain the relationship of its counters.
+pub fn canonical_token_accounting(t: &RunTokens) -> Option<CanonicalTokens> {
+    t.input.or(t.output)?;
+    let read = t.cache_read.unwrap_or_default();
+    let write = t.cache_write.unwrap_or_default();
+    let cache = read.saturating_add(write);
+    let separate = t.cache_read_in_input == Some(false);
+    let input = t
+        .input
+        .unwrap_or_default()
+        .saturating_add(if separate { cache } else { 0 });
+    let out = t.output.unwrap_or_default();
+    let mut n = CanonicalTokens {
+        total: input.saturating_add(out),
+        ..Default::default()
+    };
+    let input = n.total - out;
+    if t.cache_read.is_some()
+        && read.checked_add(write).is_some_and(|c| c <= input)
+        && (t.cache_read_in_input == Some(true) || separate && (t.input.is_some() || input == 0))
+    {
+        n.cache_split_known = true;
+        n.cache_read = read;
+        n.cache_write = write;
+        n.uncached_input = input - cache;
+    } else {
+        n.unsplit_input = input;
+    }
+    if let Some(r) = t.reasoning.filter(|r| *r <= out) {
+        n.reasoning_split_known = true;
+        n.reasoning = r;
+        n.output_non_reasoning = out - r;
+    } else {
+        n.unsplit_output = out;
+    }
+    Some(n)
+}
 /// One tool call of a run: the agent's words for it, its kind, how long it
 /// ran and whether it worked.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

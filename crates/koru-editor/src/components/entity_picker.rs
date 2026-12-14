@@ -108,6 +108,34 @@ pub enum Stage {
     Documents,
     /// Headings of one document, entered by typing `#`.
     Headings(Headings),
+    BotThreads(BotThreads),
+}
+
+/// The host supplies this role only on assignment-capable surfaces. Chat's
+/// ordinary Bot mentions continue to commit a mention, with no drill-down.
+pub const ASSIGN_BOT: &str = "assign-bot";
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct BotThreads {
+    pub anchor: ExtraChoice,
+    anchor_row: usize,
+    all: Vec<ExtraChoice>,
+    pub shown: Vec<ExtraChoice>,
+    pub loading: bool,
+    pub error: Option<String>,
+    requested: bool,
+}
+
+impl BotThreads {
+    fn filter(&mut self, query: &str) {
+        let needle = query.trim().to_lowercase();
+        self.shown = self
+            .all
+            .iter()
+            .filter(|c| c.title.to_lowercase().contains(&needle))
+            .cloned()
+            .collect();
+    }
 }
 
 /// The heading stage's own state.
@@ -306,7 +334,7 @@ impl EntityPicker {
     pub fn lead(&self) -> usize {
         match self.stage {
             Stage::Documents => self.extra_shown.len(),
-            Stage::Headings(_) => 0,
+            Stage::Headings(_) | Stage::BotThreads(_) => 0,
         }
     }
 
@@ -498,6 +526,7 @@ impl EntityPicker {
             // says so, and choosing it commits the document-level pill. That
             // is what keeps the empty case out of the key handling entirely.
             Stage::Headings(headings) => headings.shown.len().max(1),
+            Stage::BotThreads(threads) => threads.shown.len().max(1),
             // A create row remains available even with no matches.
             Stage::Documents => self.lead() + self.hits.len() + usize::from(self.has_create_row()),
         }
@@ -567,7 +596,7 @@ impl EntityPicker {
     }
 
     pub fn widen_scope(&mut self) -> bool {
-        if self.widened_scope || self.headings().is_some() {
+        if self.widened_scope || !matches!(self.stage, Stage::Documents) {
             return false;
         }
         self.widened_scope = true;
@@ -607,6 +636,34 @@ impl EntityPicker {
 
     /// Switch to — or filter within — the headings of the highlighted document.
     fn enter_headings(&mut self, documents: &str, filter: &str) {
+        if let Stage::BotThreads(threads) = &mut self.stage
+            && self.document_query == documents
+        {
+            threads.filter(filter);
+            self.first = 0;
+            self.sel = 0;
+            return;
+        }
+        if matches!(self.stage, Stage::Documents)
+            && !documents.is_empty()
+            && self.extras.role == ASSIGN_BOT
+            && self.document_query == documents
+            && let Some(anchor) = self.extra_shown.get(self.sel).cloned()
+        {
+            self.stage = Stage::BotThreads(BotThreads {
+                anchor,
+                anchor_row: self.sel,
+                all: Vec::new(),
+                shown: Vec::new(),
+                requested: false,
+                loading: true,
+                error: None,
+            });
+            self.headings_dirty = None;
+            self.sel = 0;
+            self.first = 0;
+            return;
+        }
         if let Stage::Headings(headings) = &mut self.stage
             && self.document_query == documents
         {
@@ -656,6 +713,16 @@ impl EntityPicker {
     fn leave_headings(&mut self, query: &str) {
         let was = std::mem::replace(&mut self.stage, Stage::Documents);
         self.set_document_query(query);
+        if let Stage::BotThreads(ref threads) = was {
+            self.sel = self
+                .extra_shown
+                .iter()
+                .position(|c| c.id == threads.anchor.id)
+                .unwrap_or_else(|| threads.anchor_row.min(self.total_count().saturating_sub(1)));
+            self.first = 0;
+            self.ensure_selected_visible();
+            return;
+        }
         if let Stage::Headings(headings) = was {
             // Put the highlight back where the person left it, by identity
             // rather than by index: the hits may have been replaced while the
@@ -692,6 +759,39 @@ impl EntityPicker {
     /// The document whose outline is owed, if any.
     pub fn take_heading_request(&mut self) -> Option<DocumentId> {
         self.headings_dirty.take()
+    }
+
+    pub fn take_bot_thread_request(&mut self) -> Option<String> {
+        let Stage::BotThreads(threads) = &mut self.stage else {
+            return None;
+        };
+        if std::mem::replace(&mut threads.requested, true) {
+            return None;
+        }
+        Some(threads.anchor.id.clone())
+    }
+
+    pub fn set_bot_threads(&mut self, bot: &str, result: Result<Vec<ExtraChoice>, String>) -> bool {
+        let Stage::BotThreads(threads) = &mut self.stage else {
+            return false;
+        };
+        if threads.anchor.id != bot || !threads.loading {
+            return false;
+        }
+        threads.loading = false;
+        match result {
+            Ok(rows) => threads.all = rows,
+            Err(error) => threads.error = Some(error),
+        }
+        threads.filter(
+            self.query
+                .split_once('#')
+                .map(|(_, q)| q)
+                .unwrap_or_default(),
+        );
+        self.sel = 0;
+        self.first = 0;
+        true
     }
 
     /// File an outline. Ignored unless it is the one the stage is waiting for:
@@ -803,6 +903,20 @@ impl EntityPicker {
     }
 
     fn choose(&mut self, i: usize) -> Outcome {
+        if let Stage::BotThreads(threads) = &self.stage {
+            let Some(row) = threads.shown.get(i) else {
+                return Outcome::Consumed;
+            };
+            let mut label = format!("{}#{}", threads.anchor.title, row.title);
+            label.truncate(label.floor_char_boundary(96));
+            return Outcome::Commit(PillSpec::mention(
+                label,
+                MentionTarget {
+                    role: koru_core::attributes::ROLE_BOT_ASSIGNMENT.into(),
+                    id: row.id.clone(),
+                },
+            ));
+        }
         if let Stage::Headings(headings) = &self.stage {
             let Some(heading) = headings.shown.get(i) else {
                 // The "no headings" row. An ordinary document pill is the
@@ -849,6 +963,9 @@ impl EntityPicker {
     }
 
     pub fn scope_label(&self) -> String {
+        if let Stage::BotThreads(threads) = &self.stage {
+            return threads.anchor.title.clone();
+        }
         let single_workspace = self.selected_workspaces.len() == 1 && self.workspaces.len() <= 1;
         if (self.widened_scope || self.link_mode) && !single_workspace {
             koru_i18n::t(koru_i18n::current(), koru_i18n::Key::EntityScopeAll).into()
@@ -873,6 +990,7 @@ impl EntityPicker {
     fn scroll_len(&self) -> usize {
         match &self.stage {
             Stage::Headings(headings) => headings.shown.len(),
+            Stage::BotThreads(threads) => threads.shown.len(),
             Stage::Documents => self.lead() + self.hits.len(),
         }
     }
@@ -880,7 +998,7 @@ impl EntityPicker {
     fn visible_scroll_rows(&self) -> usize {
         let capacity = match self.stage {
             // Neither list pins a row beneath it.
-            Stage::Headings(_) => MAX_ROWS,
+            Stage::Headings(_) | Stage::BotThreads(_) => MAX_ROWS,
             // Add new page is pinned below the scrolling result rows.
             Stage::Documents => self.doc_capacity(),
         };
@@ -953,6 +1071,10 @@ impl EntityPicker {
     /// Map a physical panel row to the stable selection index. The add action
     /// is pinned after the visible hits, even while the hits themselves scroll.
     pub(super) fn visible_item(&self, row: usize) -> Option<usize> {
+        if let Stage::BotThreads(threads) = &self.stage {
+            return (row < MAX_ROWS && self.first + row < threads.shown.len())
+                .then_some(self.first + row);
+        }
         if let Stage::Headings(headings) = &self.stage {
             let visible = headings
                 .shown
@@ -994,7 +1116,7 @@ impl EntityPicker {
 
     fn ensure_selected_visible(&mut self) {
         let visible = match self.stage {
-            Stage::Headings(_) => MAX_ROWS,
+            Stage::Headings(_) | Stage::BotThreads(_) => MAX_ROWS,
             Stage::Documents => self.doc_capacity(),
         };
         let listed = self.lead() + self.hits.len();
@@ -2123,6 +2245,42 @@ mod tests {
         assert!(!linking.set_extras(section()));
         assert_eq!(linking.lead(), 0);
         assert!(linking.extras.choices.is_empty());
+    }
+
+    #[test]
+    fn assignment_pick_requests_a_composer_and_hash_commits_only_the_link() {
+        let mut picker = mention_picker();
+        picker.set_extras(ExtraSection {
+            role: ASSIGN_BOT.into(),
+            ..section()
+        });
+        picker.refilter(Trigger::at_start(), "cf");
+        let Outcome::Commit(spec) = picker.key(Some(NamedKey::Enter)) else {
+            panic!()
+        };
+        assert_eq!(spec.mention.unwrap().role, ASSIGN_BOT);
+        picker.refilter(Trigger::at_start(), "cf#");
+        assert!(matches!(picker.stage, Stage::BotThreads(_)));
+        assert_eq!(picker.take_bot_thread_request().as_deref(), Some("id-cfo"));
+        assert!(picker.take_bot_thread_request().is_none());
+        assert!(!picker.set_bot_threads("id-legal", Ok(Vec::new())));
+        assert!(picker.set_bot_threads(
+            "id-cfo",
+            Ok(vec![
+                extra("first", "Plans", None),
+                extra("second", "Budget", None)
+            ])
+        ));
+        picker.refilter(Trigger::at_start(), "cf#bud");
+        let Outcome::Commit(spec) = picker.key(Some(NamedKey::Enter)) else {
+            panic!()
+        };
+        let mention = spec.mention.unwrap();
+        assert_eq!(mention.role, koru_core::attributes::ROLE_BOT_ASSIGNMENT);
+        assert_eq!(mention.id, "second");
+        picker.refilter(Trigger::at_start(), "cf");
+        assert!(matches!(picker.stage, Stage::Documents));
+        assert_eq!(picker.extra_shown[picker.sel].id, "id-cfo");
     }
 
     /// `#` looks inside the highlighted document. A choice of the section

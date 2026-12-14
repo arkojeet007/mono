@@ -42,7 +42,7 @@ fn discovery_uses_captured_grant_and_revocation_is_not_cached() {
             + koru_mcp_server::native::NATIVE_WRITE_TOOLS.len()
             + koru_mcp_server::native::NATIVE_TASK_WRITE_TOOLS.len()
             + koru_mcp_server::bot_tools::ENGINE_TOOLS.len()
-            + 1 // read_bot_memory (composite bots_workspace handler)
+            + 2 // read_bot_memory and publish_artifact (gateway)
     );
     for tool in tools.as_array().unwrap() {
         let write = matches!(
@@ -238,7 +238,7 @@ fn generated_bot_catalog_passes_door_and_session_launch_codec() {
         .as_array()
         .unwrap()
         .clone();
-    assert_eq!(combined.len(), 40);
+    assert_eq!(combined.len(), 43);
 
     struct StaticDoorPort(Vec<Value>);
     impl Port for StaticDoorPort {
@@ -260,9 +260,13 @@ fn generated_bot_catalog_passes_door_and_session_launch_codec() {
         secret.clone(),
         std::sync::Arc::new(StaticDoorPort(combined)),
     )
-    .expect("door accepts the complete 40-tool Bot catalog");
+    .expect("door accepts the complete 43-tool Bot catalog");
     let listed = door.catalog().unwrap();
-    assert_eq!(listed.len(), 40);
+    assert_eq!(listed.len(), 43);
+    for name in ["handoff_in_room", "suggest_participant"] {
+        assert!(listed.iter().any(|t| t["name"] == name));
+    }
+    assert!(listed.iter().any(|t| t["name"] == "publish_artifact"));
 
     for disallowed in [
         "create_bot",
@@ -289,8 +293,8 @@ fn generated_bot_catalog_passes_door_and_session_launch_codec() {
                 .expect("valid MCP tool name")
         })
         .collect();
-    let allowlist = McpToolAllowlist::new(names).expect("40 tools pass MAX_MCP_TOOLS");
-    assert_eq!(allowlist.len(), 40);
+    let allowlist = McpToolAllowlist::new(names).expect("43 tools pass MAX_MCP_TOOLS");
+    assert_eq!(allowlist.len(), 43);
 
     let launch = DelegationLaunch {
         model: None,
@@ -322,6 +326,7 @@ fn engine_handles_and_shared_bounds_match_registry_contract() {
     );
     assert!(!koru_bots_engine::own_tools::handles("create_bot"));
     assert!(!koru_bots_engine::own_tools::handles("read_bot_memory"));
+    assert!(!koru_bots_engine::own_tools::handles("publish_artifact"));
     assert!(!koru_bots_engine::own_tools::handles("read_document"));
     assert!(!koru_bots_engine::own_tools::handles("unknown_tool"));
 

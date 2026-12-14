@@ -318,7 +318,7 @@ mod tests {
     }
 
     #[test]
-    fn following_a_pill_keeps_the_schedule_selected_after_document_refresh() {
+    fn following_a_pill_does_not_select_an_absent_code_row() {
         let (mut view, workspace) = crate::mainview::harness::on_document();
         let schedule = ScheduleId::mint();
         view.explore.set_agent_schedules(
@@ -327,19 +327,18 @@ mod tests {
         );
 
         assert!(view.reveal_schedule(schedule));
-        let node = view.explore.agent_schedule_node(schedule).unwrap();
+        // Code deliberately omits the old Agents schedule section.
+        assert!(view.explore.agent_schedule_node(schedule).is_none());
         assert!(view.sidebar.is_open());
         assert_eq!(
             view.explore.navigator_mode(),
-            crate::panes::explore::NavigatorMode::Agents
+            crate::panes::explore::NavigatorMode::Code
         );
-        assert_eq!(view.explore.selection_nodes(), vec![node]);
-
         view.refresh_explore(&workspace.ws, true);
+        assert!(view.explore.agent_schedule_node(schedule).is_none());
         assert_eq!(
-            view.explore.selection_nodes(),
-            vec![node],
-            "the open document must not erase the schedule the pill picked"
+            view.explore.navigator_mode(),
+            crate::panes::explore::NavigatorMode::Code
         );
     }
 
@@ -380,7 +379,7 @@ mod tests {
         view.adopt(&workspace.ws);
         assert_ne!(
             view.explore.navigator_mode(),
-            crate::panes::explore::NavigatorMode::Agents
+            crate::panes::explore::NavigatorMode::Code
         );
 
         assert!(view.start_schedule_rename(schedule));

@@ -69,7 +69,9 @@ pub(crate) struct Routines {
     epoch: u64,
     asking: Option<(u64, u64)>,
     owed: bool,
-    after: Option<koru_delegate_core::ScheduleId>,
+    // Assemble bounded reads off-screen. Only a complete list replaces the
+    // previous one, so counts, next-run order and open details stay coherent.
+    pending_list: Option<BotRoutineListPage>,
     opening: Option<(u64, ChatId)>,
     opened: Option<ChatId>,
     /// The Bot's seen lists, read with the list (2026-11-25).
@@ -98,6 +100,7 @@ impl Routines {
             return false;
         }
         self.visible = visible;
+        self.pending_list = None;
         if visible {
             self.startup.reopen();
         }
@@ -112,7 +115,6 @@ impl Routines {
         self.opened = None;
         if visible {
             self.owed = true;
-            self.after = None;
         }
         self.changed();
         true
@@ -128,6 +130,7 @@ impl Routines {
         self.detail = self.detail.retired();
         self.controls = self.controls.retired(true);
         self.held = None;
+        self.pending_list = None;
         self.expanded = None;
         self.opening = None;
         self.opened = None;
@@ -153,7 +156,7 @@ impl Routines {
         Some(Command::ReadRoutines {
             seq: self.seq,
             bot: self.bot?,
-            after: self.after,
+            after: self.pending_list.as_ref().and_then(|p| p.next_schedule),
         })
     }
     /// The seen lists' read, once the list's is on its way.
@@ -179,22 +182,16 @@ impl Routines {
     pub fn unsent(&mut self) {
         tracing::warn!(target: "koru::bots", event = "routines.read_unsent");
         self.asking = None;
+        self.pending_list = None;
         self.notice = Some(Words::BotsRoutinesUnavailable);
         self.held = None;
         self.changed();
     }
-    pub fn refresh(&mut self, next: bool) -> bool {
+    pub fn refresh(&mut self) -> bool {
         if self.loading() || !self.visible {
             return false;
         }
-        self.after = if next {
-            self.held.as_ref().and_then(|p| p.next_schedule)
-        } else {
-            None
-        };
-        if next && self.after.is_none() {
-            return false;
-        }
+        self.pending_list = None;
         self.owed = true;
         self.expanded = None;
         self.detail = self.detail.retired();
@@ -213,9 +210,9 @@ impl Routines {
         self.asking = None;
         self.owed = false;
         self.startup.reopen();
-        if !self.refresh(false) {
+        if !self.refresh() {
             self.owed = true;
-            self.after = None;
+            self.pending_list = None;
             self.changed();
         }
     }
@@ -230,6 +227,38 @@ impl Routines {
         }
         let (_, epoch) = self.asking.take().unwrap();
         if !self.visible || epoch != self.epoch {
+            return true;
+        }
+        let pending = self.pending_list.take();
+        let result = result.and_then(|page| {
+            let invalid = ReadFailure::Other(Failure::Unanswered);
+            if page.bot_id != bot
+                || page.next_schedule.is_some_and(|cursor| {
+                    page.items.last().map(|item| item.schedule_id) != Some(cursor)
+                })
+            {
+                return Err(invalid);
+            }
+            let Some(mut list) = pending else {
+                return Ok(page);
+            };
+            let after = list.next_schedule.expect("pending list has a cursor");
+            if list.bot_revision != page.bot_revision
+                || list.effective_model != page.effective_model
+                || page
+                    .items
+                    .iter()
+                    .any(|item| item.schedule_id.as_uuid() <= after.as_uuid())
+            {
+                return Err(invalid);
+            }
+            list.items.extend(page.items);
+            list.next_schedule = page.next_schedule;
+            Ok(list)
+        });
+        if matches!(&result, Ok(page) if page.next_schedule.is_some()) {
+            self.pending_list = result.ok();
+            self.owed = true;
             return true;
         }
         self.opening = None;

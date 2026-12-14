@@ -178,6 +178,35 @@ fn ctrl_f_finds_in_the_chat_steps_and_closes() {
     assert!(surface.find.matches.is_empty());
 }
 
+#[test]
+fn reopening_chat_find_selects_previous_query_for_stepping_or_overwriting() {
+    let mut surface = reply_surface(&[REPLY]);
+    let f = Key::Character("f".into());
+    assert!(surface.key(&f, Some("f"), primary()));
+    type_text(&mut surface, "workspace");
+    assert_eq!(surface.find.matches.len(), 2);
+
+    assert!(surface.key(&Key::Named(NamedKey::Escape), None, ModifiersState::empty()));
+    assert!(!surface.find.open);
+
+    // Reopen: the previous query starts selected so Enter steps through it.
+    assert!(surface.key(&f, Some("f"), primary()));
+    assert!(surface.find.open && surface.find.focused);
+    assert_eq!(surface.find.query.raw_text(), "workspace");
+    assert!(surface.find.query.has_selection());
+    assert_eq!(surface.find.current, Some(0));
+    assert!(surface.key(&Key::Named(NamedKey::Enter), None, ModifiersState::empty()));
+    assert_eq!(surface.find.current, Some(1));
+
+    // Reopen again and start typing: the previous query is overwritten.
+    assert!(surface.key(&Key::Named(NamedKey::Escape), None, ModifiersState::empty()));
+    assert!(surface.key(&f, Some("f"), primary()));
+    assert!(surface.find.query.has_selection());
+    type_text(&mut surface, "store");
+    assert_eq!(surface.find.query.raw_text(), "store");
+    assert_eq!(surface.find.matches.len(), 1);
+}
+
 /// **Text in a reply's table is selected as text is** (Steven, 2026-11-27:
 /// "I'm not able to select text inside a table"): a drag from one cell to
 /// another selects what lies between, read cell by cell — a tab between

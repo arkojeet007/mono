@@ -416,6 +416,7 @@ fn m8_ai_copies_migration_failure_at_any_point_or_a_failing_guard_leaves_27_and_
         let before = snapshot(&c);
         let steps = Box::leak(
             vec![Migration {
+                rebuild_tables: false,
                 to: 28,
                 name: "028_failure_fixture.sql",
                 sql: Box::leak(sql.into_boxed_str()),

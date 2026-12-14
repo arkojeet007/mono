@@ -29,13 +29,91 @@ pub(super) fn bot(c: &Connection, who: &Person, key: Uuid) -> Result<Bot, Error>
         main_thread: id(row.11)?,
     })
 }
+// Read only after thread authorization. Removed speakers retain their
+// label and avatar but never grant membership.
+fn room(c: &Connection, key: Uuid) -> Result<Option<crate::references::RoomInfo>, Error> {
+    use crate::references::{ReferenceParticipant, RoomInfo};
+    let Some((workspace,lead,last,hop_count,hop_limit,paused_reason,removed))=c.prepare_cached(
+        "SELECT workspace_id,lead_bot,last_active_bot,hop_count,hop_limit,paused_reason,removed_participants_json
+         FROM room_floor WHERE thread=?1")?.query_row([key.to_string()],|r|Ok((
+            r.get(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,Option<String>>(2)?,
+            r.get(3)?,r.get(4)?,r.get::<_,Option<String>>(5)?,r.get::<_,Vec<u8>>(6)?
+        ))).optional()? else{return Ok(None)};
+    let mut participants = c
+        .prepare_cached(
+            "SELECT b.id,b.name,b.avatar,b.lifecycle='active' FROM participants p JOIN bots b ON b.id=p.participant
+        WHERE p.kind='bot' AND p.thread=?1 ORDER BY b.id=?2 DESC,b.id LIMIT 8",
+        )?
+        .query_map(params![key.to_string(), lead], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?
+        .map(|row| {
+            let (bot, name, avatar, active) = row?;
+            Ok(ReferenceParticipant {
+                bot_id: id(bot)?,
+                name,
+                avatar,
+                active,
+                deleted:false,
+            })
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
+    participants.extend(
+        decode::<Vec<ReferenceParticipant>>(&removed)?
+            .into_iter()
+            .map(|mut p| {
+                p.deleted = true;
+                p.active = false;
+                p
+            }),
+    );
+    let queue_target = messages::room::queue_target(c, key)?;
+    let pause_target = queue_target.filter(|_| paused_reason.as_deref() == Some("hop_limit"));
+    Ok(Some(RoomInfo {
+        workspace_id: id(workspace)?,
+        lead_bot: lead.map(id).transpose()?,
+        last_active_bot: last.map(id).transpose()?,
+        hop_count,
+        hop_limit,
+        paused_reason,
+        pause_target,
+        queue_target,
+        participants,
+    }))
+}
+
+fn history(c: &Connection, thread: Uuid, rows: Vec<messages::Message>) -> Result<Value, Error> {
+    let Some(room) = room(c, thread)? else {
+        return value(rows);
+    };
+    let by_id = room
+        .participants
+        .into_iter()
+        .map(|p| (p.bot_id.to_string(), p))
+        .collect::<std::collections::HashMap<_, _>>();
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        let sender = by_id.get(&row.sender);
+        let mut item = value(row)?;
+        if let Some(sender) = sender {
+            item["sender_info"] = value(sender)?;
+        }
+        items.push(item);
+    }
+    Ok(Value::Array(items))
+}
+
 pub(super) fn thread(c: &Connection, who: &Person, key: Uuid) -> Result<Thread, Error> {
     messages::authorize_thread(c, who, key)?;
-    let row=c.query_row("SELECT bot,title,kind,lifecycle,revision,origin_thread,origin_message,lifecycle_holder,created_at_ms,updated_at_ms FROM threads WHERE id=?1",[key.to_string()],|r|Ok((r.get::<_,String>(0)?,r.get(1)?,r.get(2)?,r.get::<_,String>(3)?,r.get(4)?,r.get::<_,Option<String>>(5)?,r.get::<_,Option<String>>(6)?,r.get::<_,Option<Vec<u8>>>(7)?,r.get(8)?,r.get(9)?)))?;
-    let settings = crate::configuration::conversation(c, id(row.0.clone())?, key)?;
+    let row=c.query_row("SELECT bot,title,kind,lifecycle,revision,origin_thread,origin_message,lifecycle_holder,created_at_ms,updated_at_ms FROM threads WHERE id=?1",[key.to_string()],|r|Ok((r.get::<_,Option<String>>(0)?,r.get(1)?,r.get(2)?,r.get::<_,String>(3)?,r.get(4)?,r.get::<_,Option<String>>(5)?,r.get::<_,Option<String>>(6)?,r.get::<_,Option<Vec<u8>>>(7)?,r.get(8)?,r.get(9)?)))?;
+    let bot = row.0.map(id).transpose()?;
+    let settings = bot
+        .map(|id| crate::configuration::conversation(c, id, key))
+        .transpose()?;
     Ok(Thread {
         id: key,
-        bot: id(row.0)?,
+        bot,
+        room: room(c, key)?,
         title: row.1,
         kind: row.2,
         lifecycle: lifecycle(row.3)?,
@@ -48,6 +126,30 @@ pub(super) fn thread(c: &Connection, who: &Person, key: Uuid) -> Result<Thread, 
         settings,
     })
 }
+/// Side conversations can start entirely outside a chat window. Give old
+/// and new ones the same display title without renaming anything on disk.
+pub(super) fn display_thread(c: &Connection, who: &Person, key: Uuid) -> Result<Thread, Error> {
+    let mut item = thread(c, who, key)?;
+    let title = item.title.trim();
+    if title.is_empty() || title == koru_ai_core::NEW_CHAT_TITLE {
+        // One indexed lookup after authorization. Never search the transcript
+        // or fall through to a later reply, attachment or internal setup note.
+        let first: Option<String> = c
+            .query_row(
+                "SELECT substr(json_extract(CAST(payload AS TEXT),'$.body'),1,512)
+             FROM messages WHERE thread=?1 AND sequence=1 AND kind='words' AND state='accepted'",
+                [key.to_string()],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten();
+        if let Some(title) = first.as_deref().and_then(koru_ai_core::title_from_message) {
+            item.title = title;
+        }
+    }
+    Ok(item)
+}
+
 pub(super) fn team(c: &Connection, who: &Person) -> Result<Team, Error> {
     Ok(c.query_row(
         "SELECT paused,revision FROM team WHERE owner=?1",
@@ -97,6 +199,26 @@ fn page<T: Serialize>(
 pub(super) fn query(db: &Database, who: &Person, query: Query) -> Result<Value, Error> {
     let c = &db.connection;
     match query {
+        // Only the worker's independent WAL reader serves these. Never fall
+        // back to scanning history on the writer if that reader is absent.
+        Query::MetricsOverview(_)
+        | Query::MetricsLive(_)
+        | Query::MetricsBotsPage(_)
+        | Query::MetricsRoutinesPage(_) => Err(Error::EngineUnavailable),
+        Query::AssignmentOrigins {
+            workspace_id,
+            document_id,
+            after,
+        } => messages::assignment::origins(c, who, workspace_id, document_id, after),
+        Query::AssignmentReceipt { request } => {
+            value(messages::assignment::receipt(c, who, &request)?)
+        }
+        Query::ReferenceSummaries { targets } => value(db.reference_summaries(who, &targets)?),
+        Query::ThreadArtifacts {
+            thread,
+            before,
+            limit,
+        } => db.thread_artifacts(who, thread, before, limit),
         Query::SeenLists { bot } => value(db.seen_lists(who, bot)?),
         Query::SeenItems { bot, list } => value(db.seen_items(who, bot, &list)?),
         Query::SeenPage {
@@ -109,7 +231,12 @@ pub(super) fn query(db: &Database, who: &Person, query: Query) -> Result<Value, 
             bot,
             before,
             routine,
-        } => value(db.routine_reviews_of(who, bot, before, routine)?),
+            thread,
+        } => match thread {
+            Some(_) if before.is_some() || routine.is_some() => Err(Error::InvalidRequest),
+            Some(thread) => value(db.assignment_reviews(who, bot, thread)?),
+            None => value(db.routine_reviews_of(who, bot, before, routine)?),
+        },
         Query::RoutineReview {
             bot,
             occurrence,
@@ -151,6 +278,7 @@ pub(super) fn query(db: &Database, who: &Person, query: Query) -> Result<Value, 
             };
             value(ControlReceipt { request, bot, kind })
         }
+        Query::PurgeReceipt { purge } => value(purge.receipt(c, who)?),
         Query::ChangeReceipt { id, action } => {
             change::authorize(c, who, &action)?;
             let digest = messages::receipts::digest("person-change", &action)?;
@@ -180,14 +308,25 @@ pub(super) fn query(db: &Database, who: &Person, query: Query) -> Result<Value, 
             lifecycle,
         } => {
             owner(c, who, bot)?;
-            let keys=c.prepare("SELECT t.id FROM threads t JOIN participants p ON p.thread=t.id WHERE t.bot=?1 AND p.kind='person' AND p.participant=?2 AND t.lifecycle=?3 AND (?4 IS NULL OR t.id>?4) ORDER BY t.id LIMIT 65")?.query_map(params![bot.to_string(),who.sender,lifecycle.token(),after.map(|x|x.to_string())],|r|r.get(0))?.collect::<Result<Vec<String>,_>>()?;
+            let keys=c.prepare("SELECT t.id FROM threads t JOIN participants p ON p.thread=t.id WHERE t.bot=?1 AND NOT EXISTS(SELECT 1 FROM thread_assignments a WHERE a.thread=t.id AND a.draft=1) AND p.kind='person' AND p.participant=?2 AND t.lifecycle=?3 AND (?4 IS NULL OR t.id>?4) ORDER BY t.id LIMIT 65")?.query_map(params![bot.to_string(),who.sender,lifecycle.token(),after.map(|x|x.to_string())],|r|r.get(0))?.collect::<Result<Vec<String>,_>>()?;
             page(keys, |key| thread(c, who, key))
         }
         Query::Thread { thread: key } => {
-            let thread = thread(c, who, key)?;
-            // Terminal history lives in messages. Only current attention/work
-            // is projected here, bounded separately from the transcript.
-            let turns=c.prepare("SELECT id,bot,state,generation,session,worker_incarnation,details,reply_message,created_at_ms FROM turns t WHERE thread=?1 AND state IN ('running','needs_you','parked','interrupted') AND NOT EXISTS(SELECT 1 FROM turns newer WHERE newer.thread=t.thread AND newer.bot=t.bot AND newer.generation>t.generation) ORDER BY created_at_ms,id LIMIT 64")?.query_map([key.to_string()],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,u64>(3)?,r.get::<_,Option<String>>(4)?,r.get::<_,Option<String>>(5)?,r.get::<_,Vec<u8>>(6)?,r.get::<_,Option<String>>(7)?,r.get::<_,i64>(8)?)))?.map(|row|{let row=row?; Ok(ActiveTurn {id:id(row.0)?,bot:id(row.1)?,state:row.2,generation:row.3,session:row.4.map(id).transpose()?,worker:row.5.map(id).transpose()?,details:decode::<Value>(&row.6)?,reply_message:row.7.map(id).transpose()?,created_at_ms:row.8})}).collect::<Result<Vec<_>,Error>>()?;
+            let thread = display_thread(c, who, key)?;
+            // Include the current stopped assignment for explicit retry.
+            // Other terminal history stays in the transcript.
+            let turns = c.prepare(
+                "SELECT id,bot,state,generation,session,worker_incarnation,details,reply_message,created_at_ms
+                 FROM turns t WHERE thread=?1
+                   AND (state IN ('running','needs_you','parked','interrupted')
+                     OR (state='stopped' AND EXISTS(SELECT 1 FROM thread_assignments a
+                                                    WHERE a.thread=t.thread AND a.draft=0)))
+                   AND NOT EXISTS(SELECT 1 FROM turns newer WHERE newer.thread=t.thread
+                                  AND newer.bot=t.bot AND newer.generation>t.generation)
+                 ORDER BY created_at_ms,id LIMIT 64",
+            )?
+            .query_map([key.to_string()],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,u64>(3)?,r.get::<_,Option<String>>(4)?,r.get::<_,Option<String>>(5)?,r.get::<_,Vec<u8>>(6)?,r.get::<_,Option<String>>(7)?,r.get::<_,i64>(8)?)))?
+            .map(|row|{let row=row?; Ok(ActiveTurn {id:id(row.0)?,bot:id(row.1)?,state:row.2,generation:row.3,session:row.4.map(id).transpose()?,worker:row.5.map(id).transpose()?,details:decode::<Value>(&row.6)?,reply_message:row.7.map(id).transpose()?,created_at_ms:row.8})}).collect::<Result<Vec<_>,Error>>()?;
             let waiting: u64 = c.query_row(
                 "SELECT count(*) FROM inbox i JOIN obligations o ON o.id=i.id WHERE i.thread=?1 AND o.state='owed'",
                 [key.to_string()],
@@ -203,7 +342,7 @@ pub(super) fn query(db: &Database, who: &Person, query: Query) -> Result<Value, 
                     "SELECT json_extract(CAST(details AS TEXT), '$.run_stats.context_usage') \
                      FROM turns WHERE thread=?1 AND bot=?2 AND state='answered' \
                      ORDER BY generation DESC, created_at_ms DESC LIMIT 1",
-                    params![key.to_string(), thread.bot.to_string()],
+                    params![key.to_string(), thread.bot.map(|id| id.to_string())],
                     |r| r.get::<_, Option<String>>(0),
                 )
                 .optional()?
@@ -213,19 +352,23 @@ pub(super) fn query(db: &Database, who: &Person, query: Query) -> Result<Value, 
             value(ThreadView {
                 origin: thread.origin_thread.map(|origin| {
                     let origin= self::thread(c,who,origin)?;
-                    let bot=self::bot(c,who,origin.bot)?;
-                    Ok::<_,Error>(Origin{thread:origin.id,bot:bot.id,name:bot.definition.name,title:origin.title,main:origin.kind=="main"})
-                }).transpose()?,
+                    let Some(bot)=origin.bot else {return Ok(None)};
+                    let bot=self::bot(c,who,bot)?;
+                    Ok::<_,Error>(Some(Origin{thread:origin.id,bot:bot.id,name:bot.definition.name,title:origin.title,main:origin.kind=="main"}))
+                }).transpose()?.flatten(),
                 joined: c.query_row("SELECT EXISTS(SELECT 1 FROM participants WHERE thread=?1 AND participant=?2 AND kind='person')",params![key.to_string(),who.sender],|r|r.get(0))?,
                 // The Bots in it, then any Bot deleted for good whose words
                 // stay here (2026-11-24): a sender that is a Bot's id and no
                 // Bot now. A person's or the engine's sender is no Bot id.
-                participants: c.prepare("SELECT b.id,b.name,0 FROM participants p JOIN bots b ON b.id=p.participant WHERE p.thread=?1 AND p.kind='bot'
+                participants: if let Some(room)=&thread.room {
+                    room.participants.iter().map(|p|Participant{bot:p.bot_id,name:p.name.clone(),
+                        deleted:p.deleted}).collect()
+                } else {c.prepare("SELECT b.id,b.name,0 FROM participants p JOIN bots b ON b.id=p.participant WHERE p.thread=?1 AND p.kind='bot'
                     UNION SELECT DISTINCT m.sender,'',1 FROM messages m WHERE m.thread=?1 AND m.kind='words'
                         AND m.sender NOT IN (SELECT id FROM bots) AND m.sender NOT IN (SELECT participant FROM participants WHERE thread=?1)
                     ORDER BY 1")?.query_map([key.to_string()],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,bool>(2)?)))?
                     .filter_map(|row|match row{Ok((bot,name,deleted))=>Uuid::parse_str(&bot).ok().map(|bot|Ok(Participant{bot,name,deleted})),Err(e)=>Some(Err(e.into()))})
-                    .collect::<Result<_,Error>>()?,
+                    .collect::<Result<_,Error>>()?},
                 thread,
                 turns,
                 waiting_messages: waiting,
@@ -233,9 +376,11 @@ pub(super) fn query(db: &Database, who: &Person, query: Query) -> Result<Value, 
                 context_usage,
             })
         }
-        Query::History { thread, after } => value(db.read_messages(who, thread, after)?),
+        Query::History { thread, after } => {
+            history(c, thread, db.read_messages(who, thread, after)?)
+        }
         Query::RecentHistory { thread, before } => {
-            value(db.read_recent_messages(who, thread, before)?)
+            history(c, thread, db.read_recent_messages(who, thread, before)?)
         }
         Query::Questions { thread } => value(db.read_questions(who, thread)?),
         Query::OperationAttention { thread, after } => {
@@ -270,6 +415,11 @@ pub(super) fn query(db: &Database, who: &Person, query: Query) -> Result<Value, 
         Query::Conversations { bot, after, limit } => {
             lists::conversations(c, who, bot, after, limit)
         }
+        Query::WorkspaceRooms {
+            workspace,
+            after,
+            limit,
+        } => lists::rooms(c, who, workspace, after, limit),
         Query::TrashedConversations {
             workspace,
             after,

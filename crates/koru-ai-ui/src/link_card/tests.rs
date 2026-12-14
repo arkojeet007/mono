@@ -510,11 +510,9 @@ fn clicking_the_link_between_an_open_og_preview_and_url_bar_opens_it() {
     assert_eq!(opened().last().map(String::as_str), Some(url));
 }
 
-/// Web links reserve their icon slot immediately while loading (showing a
-/// same-size placeholder instead of jumping or flashing a globe) and fall back
-/// to the default globe icon once the site has no usable icon.
+/// A placeholder can become a favicon or give its space back to the label.
 #[test]
-fn link_icon_slot_shows_placeholder_while_loading_and_globe_when_unavailable() {
+fn link_icon_slot_shows_placeholder_only_while_loading_and_collapses_on_failure() {
     use crate::link_preview::{
         LEAD, Preview, insert_failed_for_test, insert_for_test, insert_pending_for_test,
     };
@@ -525,7 +523,7 @@ fn link_icon_slot_shows_placeholder_while_loading_and_globe_when_unavailable() {
 
     // 1. Head fetch in flight: written link reserves icon room and shows placeholder.
     insert_pending_for_test(pending_url);
-    let surface = surface_with(&format!("See [Showcase]({pending_url})."));
+    let mut surface = surface_with(&format!("See [Showcase]({pending_url}) and {pending_url}."));
     let text = &surface.message_layouts[0].blocks[0].text;
     assert!(
         text.contains(&format!("{LEAD}Showcase")),
@@ -546,35 +544,42 @@ fn link_icon_slot_shows_placeholder_while_loading_and_globe_when_unavailable() {
             ..Preview::default()
         },
     );
-    let mut images = std::collections::HashMap::new();
-    images.insert(
+    let result = std::sync::Arc::new(std::sync::Mutex::new(None));
+    surface.images.insert(
         icon_url.to_owned(),
         crate::ImageLoad {
-            pending: Some(std::sync::Arc::new(std::sync::Mutex::new(None))),
+            link_icon: false,
+            pending: Some(result.clone()),
             ready: None,
             failed: false,
         },
     );
+    surface.maintain_link_previews(Instant::now());
+    let width = surface.conversation_rect().w;
+    surface.rebuild_messages(width);
+    assert!(surface.images[icon_url].link_icon);
     assert!(matches!(
-        crate::link_icon_slot(pending_url, &images),
+        crate::link_icon_slot(pending_url, &surface.images),
         crate::IconSlot::Loading
     ));
 
-    // 3. Favicon download failed -> fall back to default globe icon.
-    images.insert(
-        icon_url.to_owned(),
-        crate::ImageLoad {
-            pending: None,
-            ready: None,
-            failed: true,
-        },
-    );
+    // 3. The failed image invalidates layout even though the page title did not change.
+    *result.lock().unwrap() = Some(Err("no image".into()));
+    assert!(surface.maintain_images());
+    assert!(surface.messages_dirty);
+    surface.rebuild_messages(width);
+    let block = &surface.message_layouts[0].blocks[0];
+    assert_eq!(block.text, "See Showcase and Showcase.");
+    assert_eq!(block.links.len(), 2);
+    assert!(block.links.iter().all(|link| link.url == pending_url));
+    point_on(&surface, pending_url);
+    assert!(!surface.maintain_images());
     assert!(matches!(
-        crate::link_icon_slot(pending_url, &images),
-        crate::IconSlot::Fallback
+        crate::link_icon_slot(pending_url, &surface.images),
+        crate::IconSlot::Hidden
     ));
 
-    // 4. Site has no icon URL -> fall back to default globe icon.
+    // 4. A title still replaces the bare URL when there is no icon.
     insert_for_test(
         no_icon_url,
         Preview {
@@ -585,20 +590,95 @@ fn link_icon_slot_shows_placeholder_while_loading_and_globe_when_unavailable() {
         },
     );
     assert!(matches!(
-        crate::link_icon_slot(no_icon_url, &images),
-        crate::IconSlot::Fallback
+        crate::link_icon_slot(no_icon_url, &surface.images),
+        crate::IconSlot::Hidden
     ));
+    assert_eq!(
+        surface_with(no_icon_url).message_layouts[0].blocks[0].text,
+        "Plain"
+    );
 
-    // 5. Head fetch failed -> keeps icon room (no layout jump) and shows default globe icon.
+    // 5. A failed page lookup leaves the written label clickable.
     insert_failed_for_test(failed_url);
     let failed_surface = surface_with(&format!("See [Broken]({failed_url})."));
     let failed_text = &failed_surface.message_layouts[0].blocks[0].text;
-    assert!(
-        failed_text.contains(&format!("{LEAD}Broken")),
-        "failed link keeps icon room to avoid shifting text back: {failed_text:?}"
-    );
+    assert_eq!(failed_text, "See Broken.");
+    point_on(&failed_surface, failed_url);
     assert!(matches!(
-        crate::link_icon_slot(failed_url, &images),
-        crate::IconSlot::Fallback
+        crate::link_icon_slot(failed_url, &surface.images),
+        crate::IconSlot::Hidden
     ));
+}
+
+#[test]
+fn a_decoded_icon_replaces_the_placeholder_without_reflow() {
+    use crate::link_preview::{LEAD, Preview, insert_for_test};
+    let url = "https://loaded-icon.test/page";
+    let icon = "https://loaded-icon.test/icon.png";
+    insert_for_test(
+        url,
+        Preview {
+            icon: Some(icon.into()),
+            ..Preview::default()
+        },
+    );
+    let mut surface = surface_with(&format!("[Guide]({url})"));
+    let png = koru_clipboard::png(1, 1, &[255; 4]).unwrap();
+    let result = crate::decode_image(&png);
+    surface.images.insert(
+        icon.into(),
+        crate::ImageLoad {
+            link_icon: true,
+            pending: Some(std::sync::Arc::new(std::sync::Mutex::new(Some(result)))),
+            ready: None,
+            failed: false,
+        },
+    );
+    assert!(surface.maintain_images());
+    assert!(!surface.messages_dirty);
+    assert!(matches!(
+        crate::link_icon_slot(url, &surface.images),
+        crate::IconSlot::Ready(_)
+    ));
+    assert_eq!(
+        surface.message_layouts[0].blocks[0].text,
+        format!("{LEAD}Guide")
+    );
+}
+
+#[test]
+fn table_links_start_at_the_cell_edge_and_keep_their_targets_without_icons() {
+    use crate::link_preview::{LEAD, Preview, insert_failed_for_test, insert_for_test};
+    let failed = "https://table-icons.test/failed";
+    let iconless = "https://table-icons.test/iconless";
+    let titled = "https://table-icons.test/title";
+    insert_failed_for_test(failed);
+    insert_for_test(iconless, Preview::default());
+    insert_for_test(
+        titled,
+        Preview {
+            title: Some("libkrun".into()),
+            icon: Some("https://table-icons.test/favicon.ico".into()),
+            ..Preview::default()
+        },
+    );
+    let surface = surface_with(&format!(
+        "| MicroVM | Best fit |\n| --- | --- |\n| [Firecracker]({failed}) | Cloud |\n| [OpenVMM]({iconless}) | Desktop |\n| {titled} | Embedded |"
+    ));
+    let grid = surface.message_layouts[0].blocks[0].table.as_ref().unwrap();
+    assert!(!grid.reading_text().contains(LEAD));
+    for (index, (name, url)) in [
+        ("Firecracker", failed),
+        ("OpenVMM", iconless),
+        ("libkrun", titled),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(grid.parsed.rows[index][0].text, name);
+        let link = &grid.links[index + 1][0][0];
+        assert_eq!(link.range, 0..name.len());
+        assert_eq!(link.url, url);
+        point_on(&surface, url);
+    }
 }

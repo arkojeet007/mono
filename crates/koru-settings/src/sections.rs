@@ -987,6 +987,10 @@ pub struct TerminalSettings {
     /// The default only. Whether the composer is open in a window that already
     /// exists is furniture, and stays that window's `input_area` row.
     pub composer_default: bool,
+    /// Built-in shell profile key to launch for new terminals (`powershell`,
+    /// `bash`, …), or `None` for the OS's own platform shell (`platform-shell`).
+    #[serde(default)]
+    pub default_shell: Option<String>,
 }
 
 impl Default for TerminalSettings {
@@ -1010,6 +1014,7 @@ impl Default for TerminalSettings {
             // holds nothing must blink alike.
             cursor_blink: TerminalCursorBlink::On,
             composer_default: true,
+            default_shell: None,
         }
     }
 }
@@ -1034,6 +1039,8 @@ pub struct TerminalPatch {
     pub cursor_blink: Option<TerminalCursorBlink>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub composer_default: Option<bool>,
+    #[serde(default, skip_serializing_if = "Field::is_unchanged")]
+    pub default_shell: Field<String>,
 }
 
 impl TerminalPatch {
@@ -1070,6 +1077,14 @@ impl TerminalPatch {
                 "a terminal font is monospaced: jetbrainsmono, sourcecodepro or mono",
             ));
         }
+        if let Field::Set(key) = &self.default_shell
+            && !is_agent_key(key)
+        {
+            return Err(Invalid::new(
+                "default_shell",
+                "a shell is named by its lowercase profile key, or null for system",
+            ));
+        }
         Ok(())
     }
 
@@ -1091,6 +1106,7 @@ impl TerminalPatch {
         if let Some(zoom) = self.zoom.and_then(Zoom::new) {
             current.zoom = zoom;
         }
+        self.default_shell.apply(&mut current.default_shell);
     }
 }
 

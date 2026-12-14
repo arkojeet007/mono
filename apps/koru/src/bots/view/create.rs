@@ -424,7 +424,7 @@ impl BotView {
             .child(self.agent_card(engine))
             .child(card_title(t(self.lang, Words::BotsAccess)))
             .child(if create.access_open {
-                self.access_card(engine, locked, None)
+                self.access_card(engine, locked)
             } else {
                 card(ACCESS_CARD, Words::BotsAccess)
                     .child(line(

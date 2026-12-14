@@ -19,7 +19,9 @@ impl MainView {
         let tab = self.tabs().active_tab();
         match &tab.view {
             TabView::Bot(view) => {
-                let data = if self.context_view.section() == Section::Routines {
+                let data = if self.context_view.section() == Section::Threads {
+                    view.context_threads(tab.id)
+                } else if self.context_view.section() == Section::Routines {
                     let mut data = view.context_subject(tab.id)?;
                     data.section = Section::Routines;
                     // What the window already knows of the Bot's work now:
@@ -60,9 +62,14 @@ impl MainView {
             _ => None,
         }
     }
+    // Check the subject without building the Bot's rows just to test availability.
+    fn has_bot_context(&self) -> bool {
+        let tab = self.tabs().active_tab();
+        matches!(&tab.view, TabView::Bot(view) if view.context_subject(tab.id).is_some())
+    }
     pub(super) fn context_sections(&self) -> Vec<Section> {
-        if self.active_context_library().is_some() {
-            vec![Section::Artifacts, Section::Routines]
+        if self.has_bot_context() {
+            vec![Section::Threads, Section::Routines, Section::Artifacts]
         } else if self.snapshot_target_agrees() {
             Section::visible()
         } else {
@@ -70,7 +77,7 @@ impl MainView {
         }
     }
     pub(super) fn context_has_sections(&self) -> bool {
-        !self.context_sections().is_empty()
+        self.snapshot_target_agrees() || self.has_bot_context()
     }
     pub(super) fn bot_context_stands(&self) -> bool {
         self.context.is_open() && self.active_context_library().is_some()
@@ -107,15 +114,20 @@ impl MainView {
         if data.is_some() {
             if !matches!(
                 self.context_view.section(),
-                Section::Artifacts | Section::Routines
+                Section::Threads | Section::Artifacts | Section::Routines
             ) {
                 self.context_document_section = self.context_view.section();
                 self.context_view.select(Section::Artifacts);
             }
-        } else if matches!(
-            self.context_view.section(),
-            Section::Artifacts | Section::Routines
-        ) {
+        } else if !matches!(&self.tabs().active_tab().view, TabView::Bot(view) if view.bot().is_some())
+            && matches!(
+                self.context_view.section(),
+                Section::Threads | Section::Artifacts | Section::Routines
+            )
+        {
+            // A new conversation tab knows its Bot before its settings arrive.
+            // Clear the previous tab's rows below, but keep the section until
+            // we actually leave the Bot tabs.
             self.context_view.select(self.context_document_section);
         }
         let visible = self.context.is_open();
@@ -134,6 +146,7 @@ impl MainView {
             .as_ref()
             .map(|d| (d.tab, d.instance, d.bot, d.section));
         let active_shown = match &self.tabs().active_tab().view {
+            TabView::Bot(_) if section == Section::Threads => true,
             TabView::Bot(view) if section == Section::Routines => view.routines.visible(),
             TabView::Bot(view) => view.context_library_shown(),
             _ => false,
@@ -143,6 +156,9 @@ impl MainView {
                 TabView::Bot(view) => {
                     let visible = active.is_some()
                         && view.context_subject(tab.id).map(|d| (d.tab, d.instance)) == active;
+                    if visible && section == Section::Threads {
+                        view.conversation_list_moved();
+                    }
                     let changed =
                         view.show_context_library(visible && section == Section::Artifacts);
                     let bot = view.bot();
@@ -325,7 +341,10 @@ impl MainView {
             self.dismiss_bot_context();
             return true;
         }
-        let dismiss = matches!(action, Action::Open(_));
+        if let Action::Routine(crate::bots::view::context_routines::Action::Metrics(id)) = &action {
+            return self.open_metrics(koru_ai_core::bots::MetricsScope::Routine(*id));
+        }
+        let dismiss = matches!(action, Action::Open(_) | Action::Thread(_));
         let changed = match self.active_view() {
             TabView::Bot(view) => match action {
                 Action::Routine(action) => view.perform_context_routine(action),
@@ -503,24 +522,15 @@ impl MainView {
             return None;
         }
         let cleared = self.explore.clear_hover() | self.context_view.clear_hover();
-        // A run's row says what it took and spent instead of its own words,
-        // which it shows already (2026-11-26).
-        let run = hot.and_then(|key| match self.active_view() {
-            TabView::Bot(view) => view.run_tooltip(key),
-            _ => None,
-        });
+        // Only run usage adds information. Row labels are for accessibility.
         let tooltip = hot.and_then(|key| {
+            let TabView::Bot(view) = self.active_view() else {
+                return None;
+            };
+            let words = view.run_tooltip(key)?;
             self.bot_context
                 .with_frame(|frame| {
                     let node = frame.node(key)?;
-                    let words = match (run.clone(), node.label.as_ref()) {
-                        (Some(run), _) => run,
-                        (None, Some(koru_draw::el::Name::Text(words))) => words.clone(),
-                        (None, Some(koru_draw::el::Name::Key(words))) => {
-                            koru_i18n::t(crate::format::lang(), *words).into()
-                        }
-                        (None, None) => return None,
-                    };
                     // **It wraps** (2026-11-26): a run's whole result as one
                     // line ran across the window and was cut off.
                     Some(
@@ -567,9 +577,10 @@ impl MainView {
             .with_frame(|frame| {
                 let mut nodes: Vec<_> = frame.nodes.iter().filter(|node| node.focusable).collect();
                 nodes.sort_by_key(|node| match node.key {
-                    Some(crate::bots::view::context_library::ROUTINES_SECTION) => 0,
-                    Some(crate::bots::view::context_library::ARTIFACTS_SECTION) => 1,
-                    _ => 2,
+                    Some(crate::bots::view::context_library::THREADS_SECTION) => 0,
+                    Some(crate::bots::view::context_library::ROUTINES_SECTION) => 1,
+                    Some(crate::bots::view::context_library::ARTIFACTS_SECTION) => 2,
+                    _ => 3,
                 });
                 nodes
                     .into_iter()
@@ -618,7 +629,9 @@ impl MainView {
             .unwrap_or_default();
         let mut label = koru_i18n::t(
             data.lang,
-            if data.section == Section::Routines {
+            if data.section == Section::Threads {
+                koru_i18n::Key::BotThreads
+            } else if data.section == Section::Routines {
                 koru_i18n::Key::BotsRoutines
             } else {
                 koru_i18n::Key::BotsLibrary

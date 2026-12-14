@@ -632,7 +632,13 @@ impl MainView {
         });
         self.record_jump();
         let Some((path, index)) = showing else {
-            let tab = self.bot_tab_on(&bot, chat, None);
+            let tab = if let Some(surface) = self.assignment_slot.take_draft(chat) {
+                let mut view = BotView::opened_assignment(&bot, chat, surface);
+                view.set_home_name(self.workspace_name(bot.home));
+                Tab::bot(view)
+            } else {
+                self.bot_tab_on(&bot, chat, None)
+            };
             self.tabs_mut().push(tab);
             self.mark_tab_widths_stale();
             return true;
@@ -688,6 +694,15 @@ impl MainView {
     /// instructions open as a note, as the Routines panel's *Instructions*
     /// open them.
     pub(super) fn open_pending_routine_edit(&mut self) -> bool {
+        if let Some(id) = self
+            .active_view()
+            .chat_view_mut()
+            .and_then(|v| v.take_routine_metrics_request())
+        {
+            return self.open_metrics(koru_ai_core::bots::MetricsScope::Routine(
+                koru_delegate_core::ScheduleId::from_uuid(id),
+            ));
+        }
         let request = self
             .active_view()
             .chat_view_mut()
@@ -849,6 +864,15 @@ impl MainView {
         true
     }
 
+    /// Leave the Bot tab and its unsaved drafts in place while managing providers.
+    pub(super) fn open_pending_bot_providers(&mut self) -> bool {
+        let TabView::Bot(view) = self.active_view() else {
+            return false;
+        };
+        view.take_manage_providers()
+            && self.open_settings_page(koru_settings_ui::PageId::AgentProviders)
+    }
+
     /// **The create tab in front asked to abandon its creation** (S8): the
     /// window asks first, saying nothing is deleted. `true` when it asked.
     pub(super) fn drain_bot_create_asks(&mut self) -> bool {
@@ -862,6 +886,60 @@ impl MainView {
             return false;
         };
         self.ask_abandon_creation(name, super::trash::AbandonFrom::Tab(draft))
+    }
+
+    /// Pills and Main timeline references both lead to an interactive Bot
+    /// conversation. Preserve the source tab and honor split/background
+    /// dispositions. The normal asynchronous label reader handles a click
+    /// that beats the first authorized summaries read.
+    pub(super) fn drain_assignment_open(&mut self) -> bool {
+        if self.drain_assignment_artifact() {
+            return true;
+        }
+        let Some((thread, where_)) = self.take_wants_assignment_open() else {
+            return false;
+        };
+        if matches!(
+            where_,
+            koru_editor::OpenWhere::SameTab | koru_editor::OpenWhere::Reuse
+        ) {
+            return self.open_assignment_pane(koru_ai_core::ChatId::from_uuid(thread));
+        }
+        self.open_assignment_thread(thread, where_)
+    }
+
+    pub(super) fn open_assignment_thread(
+        &mut self,
+        thread: uuid::Uuid,
+        where_: koru_editor::OpenWhere,
+    ) -> bool {
+        use koru_editor::OpenWhere;
+        if !crate::bots::shown() {
+            return false;
+        }
+        let chat = koru_ai_ui::ChatId::from_uuid(thread);
+        let known = self.known_chat(chat);
+        if matches!(known, Some(Known::Ordinary)) {
+            return false;
+        }
+        let where_ = match where_ {
+            OpenWhere::Split(_) | OpenWhere::BackgroundTab => where_,
+            _ => {
+                if let Some(Known::Bot { bot, .. }) = known
+                    && let Some(row) = self.roster_bot(bot)
+                {
+                    return self.open_bot_conversation(row, chat);
+                }
+                OpenWhere::NewTab
+            }
+        };
+        self.open_chat_where(
+            koru_editor::ChatTarget {
+                chat: thread,
+                block: None,
+            },
+            where_,
+        )
     }
 
     /// **A link in the band over a Bot's conversation** (M6, contract 7.5):

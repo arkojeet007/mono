@@ -1,4 +1,4 @@
-# winit 0.30.13: native IME lifetime boundaries
+# winit 0.30.13 window geometry and native IME lifetime boundaries
 
 `winit.patch` changes the published 0.30.13 crate, under its Apache-2.0 license.
 The public event/window API and dependency version are unchanged. The archive's
@@ -6,7 +6,22 @@ SHA-256 is `a6755fa58a9f8350bd1e472d4c3fcc25f824ec358933bba33306d0b63df5978d`;
 the archive and patch pins are in [fetch.manifest](../fetch.manifest).
 Source is fetched into the ignored `third-party/crates/winit`, never vendored.
 
-## Why the host needs this
+## Windows shadow geometry
+
+For an undecorated window with the classic shadow, `WM_NCCALCSIZE` reserves
+one physical row at the top and leaves the bottom at the window edge. Upstream
+moves both edges down, extending the client past the window and causing vertical
+resampling on DX12. The inverse calculation in `WindowFlags::adjust_rect` adds
+the row back to the outer height for client requests, size limits and DPI changes.
+Maximized windows take the monitor work area directly. Decorated, fullscreen
+and shadowless windows need no inset.
+
+Set the shadow flag at creation. To check presentation, compare alternating
+black and white pixel rows against the desktop after resizing, maximizing,
+restoring and snapping to each half. The rows should stay distinct throughout.
+See the [window guide](../../guide/contributing/deps/WINIT.md).
+
+## Why the host needs IME lifetime boundaries
 
 Public `Ime` events do not identify the editor or selection that owned their
 native composition. Disabling and immediately enabling input for a replacement
@@ -110,11 +125,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/checks/winit-native-
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/checks/winit-native-input.ps1 -CheckTarget aarch64-apple-darwin
 ```
 
-The Windows run executes 16 pure tests: five existing event/error tests and
-eleven regressions in these modules:
+The Windows run executes 18 pure tests, including five existing event/error
+tests and thirteen regressions in these modules.
 
 | Module | Regression tests |
 | --- | --- |
+| `platform_impl::windows::window_state::shadow_tests` | `shadow_client_fits_the_window_on_either_monitor`, `no_shadow_row_for_plain_decorated_or_fullscreen_windows` |
 | `platform_impl::ime_lifetime::tests` | `retiring_rejects_queued_enabled_and_commit_without_waiting_for_disabled`, `reset_from_clear_preedit_callback_retires_the_rest_of_that_batch`, `windows_and_seats_have_independent_lifetimes`, `wayland_accepts_old_but_current_serial_and_rejects_previous_enable`, `wayland_serial_wrap_keeps_context_boundaries` |
 | `platform_impl::windows::event_loop::runner::tests` | `buffered_ime_cannot_claim_a_replacement_target`, `reentrant_clear_preedit_reset_discards_buffered_commit` |
 | `platform_impl::windows::ime::tests` | `inline_enable_overtaking_posted_disable_resets_before_reuse`, `idle_reset_does_not_depend_on_a_disabled_callback`, `reset_failure_detaches_and_retries_before_enabling`, `native_reentry_cannot_apply_old_completion_to_a_new_epoch` |
@@ -128,7 +144,7 @@ Validation performed for this patch:
 | Check | Result |
 | --- | --- |
 | Production library, Windows / Linux X11+Wayland / macOS | All three compile checks passed without warnings |
-| Windows fetched-source unit tests | 16 passed |
+| Windows fetched-source unit tests | 18 passed |
 | Linux / macOS fetched-source test code | Both cross compile checks passed; tests not executed there |
 | Verified published archive plus patch | Clean application reproduced all 224 fetched files byte-for-byte |
 | Native desktop IME sessions | Not performed; acceptance remains open |

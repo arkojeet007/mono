@@ -37,6 +37,8 @@ pub enum Error {
     LeaseMismatch,
     OutcomeConflict,
     RecoveryPending,
+    NeedsLead,
+    QueueFull,
 }
 
 impl std::fmt::Display for Error {
@@ -70,6 +72,8 @@ impl std::fmt::Display for Error {
             Self::LeaseMismatch => "lease_mismatch",
             Self::OutcomeConflict => "outcome_conflict",
             Self::RecoveryPending => "recovery_pending",
+            Self::NeedsLead => "needs_lead",
+            Self::QueueFull => "queue_full",
         })
     }
 }

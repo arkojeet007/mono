@@ -8,6 +8,8 @@ mod registration;
 use crate::{Error, bot_worker::Bootstrap};
 use koru_agent_worker::machine::{RestartBudget, State};
 use koru_agent_worker::supervisor::{self, LaunchPlan, Priority, WorkerHandle, WorkerSpec};
+#[cfg(test)]
+pub(crate) use registration::tests::RegisteredWorker;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{
@@ -139,7 +141,16 @@ impl Launcher {
         requests: mpsc::SyncSender<crate::carrier::Request>,
         host: Host,
     ) -> Result<Self, Error> {
-        if host.local() && !cfg!(windows) {
+        // **Where containment is qualified, and nowhere else.** Windows has the
+        // engine's Job Object. A Mac has the supervisor's process group: every
+        // worker leads its own from spawn, and stop, kill and parent loss take
+        // the whole group (`koru-agent-worker`, macOS CATCHUP M24 — the same
+        // containment the delegate and gateway workers already run under
+        // there). Linux shares that code but no one has qualified it, so it
+        // stays refused rather than silently claimed. Before 2026-12-12 a Mac
+        // was refused too, and the engine crash-looped on `engine_unavailable`
+        // until the Agent's restart budget ran out — no Bot could run at all.
+        if host.local() && !cfg!(any(windows, target_os = "macos")) {
             return Err(Error::EngineUnavailable);
         }
         let listener = koru_ipc::Listener::bind(crate::bot_worker::endpoint(&root, &segment)?)

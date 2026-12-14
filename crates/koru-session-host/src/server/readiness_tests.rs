@@ -44,6 +44,11 @@ impl CompatibilityProbe for Probe {
     }
 }
 
+struct DiscardLifecycle;
+impl koru_session_runtime::SessionLifecycleSink for DiscardLifecycle {
+    fn publish(&self, _event: koru_events::Draft) {}
+}
+
 fn host(registry: ManagedProviderRegistry) -> Arc<HostState> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("unused-test-root");
     let paths = koru_session_paths::SessionPaths::from_resolved_directory(root.clone());
@@ -64,6 +69,11 @@ fn host(registry: ManagedProviderRegistry) -> Arc<HostState> {
         ),
         catalog,
         projects: ProjectRegistry::in_memory(&paths),
+        lifecycle: Arc::new(DiscardLifecycle),
+        code: crate::code::CodeService::new(
+            crate::code::process_runner::ProcessGitRunner::new(),
+            crate::code::process_runner::OsCodeFs,
+        ),
         attachments: Arc::new(
             koru_session_attachments::AttachmentStore::new(
                 paths,
@@ -85,6 +95,7 @@ fn host(registry: ManagedProviderRegistry) -> Arc<HostState> {
         next_subscription: AtomicU64::new(1),
         control_slots: Arc::new(Semaphore::new(16)),
         model_asks: Arc::new(Semaphore::new(MODEL_ASKS)),
+        code_asks: Arc::new(Semaphore::new(8)),
         create_replays: Mutex::new(VecDeque::new()),
         stop: Notify::new(),
         bridge: None,

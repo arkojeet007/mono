@@ -57,10 +57,10 @@ pub const TERMINAL_PROGRAMS: &[&str] = &[
     "devin",
 ];
 
-/// The 18 Bot-domain tools executed directly by `koru-bots-engine::own_tools`.
+/// The Bot-domain tools executed directly by `koru-bots-engine::own_tools`.
 /// Excludes `create_bot` (Person-only) and `read_bot_memory` (composite
 /// engine + Store read routed through `bots_workspace` for Bots and the
-/// gateway adapter for Persons).
+/// gateway adapter for Persons), and gateway-backed `publish_artifact`.
 pub const ENGINE_TOOLS: &[&str] = &[
     "list_routines",
     "create_routine",
@@ -76,6 +76,8 @@ pub const ENGINE_TOOLS: &[&str] = &[
     "forget_seen",
     "list_bots",
     "message_bot",
+    "handoff_in_room",
+    "suggest_participant",
     "list_conversations",
     "read_conversation",
     "read_older_messages",
@@ -112,7 +114,7 @@ pub trait BotTools: Send + Sync {
 /// required fields and compacted input schemas, without filtering by host
 /// capability or toolset — callers filter through [`registry::is_eligible`]).
 pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
-    let mut tools = Vec::with_capacity(20);
+    let mut tools = Vec::with_capacity(23);
 
     let push = |tools: &mut Vec<WorkspaceTool>,
                 name: &str,
@@ -482,7 +484,7 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
                 "List active Bots in a workspace (including paused ones), paged by Bot ID. Pass next as after for another page."
             }
             CallerKind::Bot => {
-                "List active Bots in your workspace for message_bot. Optional workspace_id must equal your home workspace. Pass next as after for another page."
+                "List other active Bots in your home workspace. Only room_member=true IDs can receive handoff_in_room in this Room. Pass next as after for another page."
             }
         },
         match caller {
@@ -533,7 +535,7 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
                 "Send a durable message to an owned Bot without waiting. Omit thread for its main conversation. Read replies with read_conversation. Reuse id and identical arguments after uncertainty."
             }
             CallerKind::Bot => {
-                "Send another Bot a message without waiting. Omit thread to open a side thread whose answer continues your originating conversation; source_message must name work offered to this turn. Never claim a reply from acceptance alone; see get_documentation section native-bot-tools. Reuse id and identical arguments after uncertainty."
+                "Outside assignments and Rooms, send another Bot a message. Omit thread to open a side thread whose answer continues your conversation. source_message must name work offered to this turn. Never claim a reply from acceptance alone. Reuse id and identical arguments after uncertainty."
             }
         },
         match caller {
@@ -563,6 +565,32 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
                 "additionalProperties": false
             }),
         },
+    );
+
+    push(
+        &mut tools,
+        "handoff_in_room",
+        "Hand off in Room",
+        "Queue work for another current Room member. Reuse request_id for retries. Prose alone never hands off.",
+        json!({
+            "type":"object", "properties":{
+                "request_id":{"type":"string","format":"uuid"},
+                "to":{"type":"string","format":"uuid"},
+                "body":{"type":"string","minLength":1}
+            }, "required":["request_id","to","body"], "additionalProperties":false
+        }),
+    );
+    push(
+        &mut tools,
+        "suggest_participant",
+        "Suggest a participant",
+        "Ask the person to add a Bot. Grants no access. Reuse request_id for retries.",
+        json!({
+            "type":"object","properties":{
+                "request_id":{"type":"string","format":"uuid"},
+                "to":{"type":"string","format":"uuid"}
+            }, "required":["request_id","to"], "additionalProperties":false
+        }),
     );
 
     let conversation_cursor_union = json!({
@@ -640,6 +668,23 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
                 "after": {"type": "integer", "minimum": 0}
             },
             "additionalProperties": false
+        }),
+    );
+
+    push(
+        &mut tools,
+        "publish_artifact",
+        "Publish artifact",
+        "Publish a small generated file or picture to this thread. Send standard base64 in bytes, never a path. Keep the complete tool call under 1 MiB. Reuse the request_id only to retry the identical file.",
+        json!({
+            "type":"object","additionalProperties":false,
+            "required":["request_id","file_name","mime_type","bytes"],
+            "properties":{
+                "request_id":{"type":"string","format":"uuid"},
+                "file_name":{"type":"string","description":"File name with extension, e.g. report.csv"},
+                "mime_type":{"type":"string","description":"Must match the content and extension, e.g. text/csv"},
+                "bytes":{"type":"string","contentEncoding":"base64"}
+            }
         }),
     );
 

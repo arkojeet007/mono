@@ -465,7 +465,7 @@ impl TasksView {
         let on_row = matches!(
             self.hover,
             Some(
-                Hit::Row(j) | Hit::Complete(j) | Hit::Dots(j) | Hit::ListChip(j) | Hit::ValueChip(j, _)
+                Hit::Row(j) | Hit::Complete(j) | Hit::Dots(j) | Hit::ListChip(j) | Hit::ValueChip(j, _) | Hit::Assignment(j,_)
             ) if j == idx
         );
         // **Selected outranks hovered**, which is the table's own rule — one

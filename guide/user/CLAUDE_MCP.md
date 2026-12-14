@@ -45,6 +45,9 @@ reconnect with `/mcp`, to get the rebuilt one.
 
 ## Isolated Windows development stacks
 
+The same verbs exist as `./koru.sh root`, `root-open` and `root-stop` on macOS
+and Linux, with the same arguments and registration name.
+
 `koru.bat root [path]` always builds `koru`, `koru-agent` and `koru-mcp`
 together before launching. Runtime chats use that sibling bridge. Add `--mcp`
 to also register it with external Claude Code, Codex and Gemini clients on PATH:

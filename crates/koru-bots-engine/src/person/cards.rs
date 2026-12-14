@@ -144,7 +144,7 @@ pub(super) fn read(
             super::lists::NOT_OWN_PAGE
         ))?
         .query_map(
-            params![&thread_key, &after_key, current.kind, current.bot.to_string()],
+            params![&thread_key, &after_key, current.kind, current.bot.map(|b|b.to_string())],
             |r| {
                 Ok(RawCardRow {
                     key: r.get(0)?,
@@ -175,9 +175,10 @@ pub(super) fn read(
             card_keys.push(row.key.clone());
             if !target_threads.contains_key(target_key) {
                 let target = read::thread(c, who, id(target_key.clone())?)?;
-                if !target_bots.contains_key(&target.bot) {
-                    let bot = read::bot(c, who, target.bot)?;
-                    target_bots.insert(target.bot, bot);
+                if let Some(bot) = target.bot
+                    && !target_bots.contains_key(&bot)
+                {
+                    target_bots.insert(bot, read::bot(c, who, bot)?);
                 }
                 unique_targets.push(target.id.to_string());
                 target_threads.insert(target_key.clone(), target);
@@ -309,10 +310,11 @@ pub(super) fn read(
         if let Some(target_key) = row.target {
             let target = &target_threads[&target_key];
             let target_id_key = target.id.to_string();
-            let bot = &target_bots[&target.bot];
             card["thread"] = json!(target.id);
             card["bot"] = json!(target.bot);
-            card["bot_name"] = json!(bot.definition.name);
+            if let Some(bot) = target.bot {
+                card["bot_name"] = json!(target_bots[&bot].definition.name);
+            }
             card["title"] = json!(target.title);
             if card["title"] == "" {
                 let title = match blank_titles.get(&target.id) {

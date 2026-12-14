@@ -156,6 +156,7 @@ pub(super) fn tree(face: &RowFace<'_>, table: Table) -> El {
         leaf(
             TAG,
             TagLeaf {
+                assignment: chip.and_then(|c| c.assignment),
                 kind: chip.map_or(chip::ChipKind::Tag, |c| c.kind),
                 label: chip.map(|c| c.label.clone()),
                 accent: chip.and_then(|c| c.accent.clone()),
@@ -444,10 +445,15 @@ impl Leaf for TitleLeaf {
 /// One attribute chip — a reading of the row, never a control of its own:
 /// the list chip's press is the page's `hit_at`, against this rectangle.
 struct TagLeaf {
+    assignment: Option<(koru_draw::pill::PillKind, bool, bool)>,
     kind: chip::ChipKind,
     /// `None` on a layout read only for its geometry.
     label: Option<String>,
     accent: Option<String>,
+}
+
+pub(super) fn assignment_style() -> koru_draw::pill::PillTextStyle {
+    koru_draw::pill::PillTextStyle::new(theme::role::meta().metrics.size, chip::CHIP_H)
 }
 
 impl Leaf for TagLeaf {
@@ -465,6 +471,30 @@ impl Leaf for TagLeaf {
         _state: ElState,
     ) {
         if let Some(label) = &self.label {
+            if let Some((kind, focused, artifact)) = self.assignment {
+                let style = assignment_style();
+                engine.measure_pill_with_style(kind, label, None, style);
+                if let Some(visual) = engine.pills.get_with_style(kind, label, None, style) {
+                    koru_draw::pill::draw(
+                        scene, root, kind, false, false, visual, at.x, at.y, false, focused,
+                        focused,
+                    );
+                    if focused && let Some(part) = visual.artifact_rect(at) {
+                        let (x, w) = if artifact {
+                            (part.x, part.w)
+                        } else {
+                            (at.x, part.x - at.x)
+                        };
+                        koru_draw::scene::fill(
+                            scene,
+                            root,
+                            theme::p().accent,
+                            &koru_draw::scene::rect(x, at.y + at.h - 1., w, 1.),
+                        );
+                    }
+                }
+                return;
+            }
             koru_ui::LabelChip::attribute(self.kind, label, self.accent.as_deref()).draw(
                 scene,
                 root,

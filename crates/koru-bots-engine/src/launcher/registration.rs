@@ -26,7 +26,10 @@ pub(super) fn serve(
                 let requests = requests.clone();
                 let _ = std::thread::Builder::new()
                     .name("koru-bot connection".into())
-                    .spawn(move || connection(stream, registry, events, requests, permit));
+                    .spawn(move || {
+                        koru_ipc::set_timeouts(&stream, Some(TIMEOUT));
+                        connection(stream, registry, events, requests, permit)
+                    });
             }
         })
         .map(|_| ())
@@ -46,13 +49,12 @@ impl Drop for Connected {
 }
 
 fn connection(
-    mut stream: koru_ipc::Stream,
+    mut stream: impl std::io::Read + std::io::Write,
     registry: Registry,
     events: mpsc::Sender<Event>,
     requests: mpsc::SyncSender<crate::carrier::Request>,
     permit: Permit,
 ) {
-    koru_ipc::set_timeouts(&stream, Some(TIMEOUT));
     let Ok((VERSION, request)) = koru_ipc::frame::read_frame::<_, Registration>(&mut stream) else {
         return;
     };
@@ -132,4 +134,4 @@ fn claim(gate: &Gate, request: &Registration, now: Instant) -> bool {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

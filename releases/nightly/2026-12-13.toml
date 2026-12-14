@@ -1,0 +1,16 @@
+title = "Sharper text and photos on Windows"
+
+summary = [
+  "Text and photos stay sharp when you restore, resize, or snap Koru on Windows.",
+  "DirectX 12 and Vulkan now use the same default text settings in light mode.",
+]
+
+body = """
+## Windows
+
+Restoring a maximized window could make letters look uneven and photos look softer. Koru now leaves room for the window shadow without squeezing the contents by a pixel. You can switch between window sizes without adjusting your text settings.
+
+In light mode, DirectX 12 (including Auto) and Vulkan now default to font hinting on, Area antialiasing, zero text offset, gamma 1.25, and a 0% faint edge cutoff. Your saved choices and dark mode defaults stay the same.
+
+To try the new defaults if you previously customized them, open Settings, choose Appearance, and select **Restore defaults** under **Text rendering** while in light mode. This resets only the current renderer and theme.
+"""

@@ -11,12 +11,15 @@ setup, and launching a development build. Rust is pinned in
 [`rust-toolchain.toml`](../../rust-toolchain.toml); the workspace's minimum Rust
 version is declared in [`Cargo.toml`](../../Cargo.toml).
 
-On Windows, `koru.bat root` builds and starts an isolated development root at
-`.dev-data\root-mode`. Rebuilding stops this checkout's debug windows and services
-across all roots so Windows can replace the shared executables. To run a second
+`koru.bat root` (`./koru.sh root` on macOS and Linux) builds and starts an
+isolated development root at `.dev-data/root-mode`. On Windows, rebuilding stops
+this checkout's debug windows and services across all roots so Windows can
+replace the shared executables; on macOS and Linux it stops this checkout's debug
+windows and that root's services, and leaves other roots running. To run a second
 root alongside it, use `koru.bat root-open .dev-data\root-b`: this uses the built
 binaries and leaves other roots running. An explicit path may be supplied to
 either command. `koru.bat root-stop <path>` stops only that root's services.
+`koru.sh` takes the same three verbs and arguments.
 
 On a provisioned Windows development checkout, run `koru.bat root` to
 enable the [local VM preview](TESTING.md#windows-bot-chat-placement-preview).
@@ -79,6 +82,17 @@ fixed release, then confirm with `cargo metadata --locked` and
 `cargo deny check`. Prefer that to `cargo update -p <crate>`, which also
 re-resolves unrelated entries the lockfile holds on purpose. An advisory that
 does not apply gets an `ignore` entry in `deny.toml` with the reason.
+
+A dependency fix must also compile in the feature sets CI checks. For example,
+`owned_ttf_parser` 0.25.3 makes `PreParsedSubtables::face` private;
+`ab_glyph` 0.2.33 uses the new accessors and must accompany that update.
+The incompatible pair can pass `cargo test --workspace` because ordinary tests
+exclude recognition. After changes to this dependency chain, run CI's check
+with the platform's ONNX Runtime `ORT_LIB_PATH` configured:
+
+```sh
+cargo check -p koru-read-worker -p koru-read-paddle -p koru-read-bench --features koru-read-worker/recognition,koru-read-paddle/runtime,koru-read-bench/recognition --all-targets --locked
+```
 
 Some primers retain ADR and plan identifiers as provenance for past experiments.
 Maintainers keep those original records in the private documentation repository;

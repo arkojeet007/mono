@@ -3,6 +3,8 @@ use super::*;
 use rusqlite::{OptionalExtension, params};
 use std::collections::BTreeSet;
 
+pub(crate) mod floor;
+
 /// Thread, Bot, state, generation, worker incarnation and session. The
 /// session is absent on a setup failure recorded before one was granted.
 type TurnRow = (String, String, String, u64, String, Option<String>);
@@ -58,21 +60,52 @@ impl Database {
         budget: usize,
         now: i64,
     ) -> Result<Option<Delivery>, Error> {
+        self.claim_with_provenance(bot, thread, worker, session, resume, budget, now, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn claim_with_provenance(
+        &mut self,
+        bot: Uuid,
+        thread: Uuid,
+        worker: Uuid,
+        session: Uuid,
+        resume: Resume,
+        budget: usize,
+        now: i64,
+        provenance: Option<&crate::carrier::LaunchProvenance>,
+    ) -> Result<Option<Delivery>, Error> {
         // A caller that left no room for ordinary framing has a context/config
         // error. It must not turn valid user work into a terminal refusal.
         if budget < 1024 {
             return Err(Error::InputTooSmall);
         }
         let mut limit = DELIVERY_LIMIT;
+        // A placed Bot uses separate sessions for owner instructions and
+        // peer messages. Never combine them in one claimed delivery. The
+        // worker already holds the shared placement lock for this turn.
+        #[cfg(all(windows, feature = "cloud-bot-preview", not(test)))]
+        if matches!(
+            provenance.map(|p| &p.account),
+            Some(crate::carrier::LaunchAccount::Unknown)
+        ) && crate::bot_worker::runtime::preview::placement(bot)
+            .map_err(|_| Error::EngineUnavailable)?
+            .ticket
+            .is_some()
+        {
+            limit = 1;
+        }
         loop {
-            match self.claim_bounded(bot, thread, worker, session, &resume, budget, now, limit) {
+            match self.claim_bounded(
+                bot, thread, worker, session, &resume, budget, now, limit, provenance,
+            ) {
                 Err(Error::InputTooSmall) if limit > 1 => limit /= 2,
                 result => return result,
             }
         }
     }
 
-    fn claim_bounded(
+    pub(super) fn claim_bounded(
         &mut self,
         bot: Uuid,
         thread: Uuid,
@@ -82,6 +115,7 @@ impl Database {
         budget: usize,
         now: i64,
         limit: usize,
+        provenance: Option<&crate::carrier::LaunchProvenance>,
     ) -> Result<Option<Delivery>, Error> {
         if worker.is_nil() || session.is_nil() {
             return Err(Error::InvalidRequest);
@@ -91,14 +125,27 @@ impl Database {
         if !allowed {
             return Ok(None);
         }
-        let busy:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM turns WHERE bot=?1 AND thread=?2 AND state IN ('running','needs_you','parked')) OR EXISTS(SELECT 1 FROM operations WHERE bot=?1 AND thread=?2 AND (state='leased' OR (state='unresolved' AND json_extract(CAST(recovery AS TEXT),'$.continued_by') IS NULL)))",params![bot.to_string(),thread.to_string()],|r|r.get(0))?;
-        if busy {
+        let room = floor::is_room(&tx, thread)?;
+        let free: bool = tx.query_row(
+            concat!("SELECT ", floor::free!("?2", "?1", "?3")),
+            params![bot.to_string(), thread.to_string(), room],
+            |r| r.get(0),
+        )?;
+        if !free {
             return Ok(None);
         }
         expire(&tx, now)?;
-        let owed:Vec<(String,String)>=tx.prepare("SELECT o.id,o.message FROM obligations o JOIN inbox i ON i.id=o.id JOIN messages m ON m.id=o.message WHERE o.bot=?1 AND o.thread=?2 AND o.state IN ('owed','delivered') AND (o.state='delivered' OR json_extract(CAST(m.payload AS TEXT),'$.deadline_ms') IS NULL OR json_extract(CAST(m.payload AS TEXT),'$.deadline_ms')>=?3) AND NOT EXISTS(SELECT 1 FROM routine_occurrences ro WHERE ro.message=m.id AND ro.state='queued' AND ro.deadline_ms<=?3) ORDER BY m.sequence,o.id LIMIT ?4")?.query_map(params![bot.to_string(),thread.to_string(),now,limit as u64],|r|Ok((r.get(0)?,r.get(1)?)))?.collect::<Result<_,_>>()?;
+        let owed = if room {
+            floor::prefix(&tx, thread, bot, now, limit)?
+        } else {
+            tx.prepare("SELECT o.id,o.message FROM obligations o JOIN inbox i ON i.id=o.id JOIN messages m ON m.id=o.message WHERE o.bot=?1 AND o.thread=?2 AND o.state IN ('owed','delivered') AND (o.state='delivered' OR json_extract(CAST(m.payload AS TEXT),'$.deadline_ms') IS NULL OR json_extract(CAST(m.payload AS TEXT),'$.deadline_ms')>=?3) AND NOT EXISTS(SELECT 1 FROM routine_occurrences ro WHERE ro.message=m.id AND ro.state='queued' AND ro.deadline_ms<=?3) ORDER BY m.sequence,o.id LIMIT ?4")?.query_map(params![bot.to_string(),thread.to_string(),now,limit as u64],|r|Ok((r.get(0)?,r.get(1)?)))?.collect::<Result<_,_>>()?
+        };
         if owed.is_empty() {
+            let paused = room && floor::pause_if_exhausted(&tx, &thread.to_string(), now)?;
             tx.commit()?;
+            if paused {
+                tracing::info!(target:"koru_bots::assign", %thread, "Room paused at handoff limit");
+            }
             return Ok(None);
         }
         let generation: u64 = tx.query_row(
@@ -114,7 +161,8 @@ impl Database {
         };
         tx.execute("UPDATE questions SET state='cancelled',delivery_state='sent' WHERE state='open' AND turn IN (SELECT id FROM turns WHERE bot=?1 AND thread=?2)",params![bot.to_string(),thread.to_string()])?;
         let grant = crate::routines::grant(&tx, bot, thread)?;
-        tx.execute("INSERT INTO turns(id,thread,bot,session,grant,state,generation,worker_incarnation,details,created_at_ms,reply_message) VALUES (?1,?2,?3,?4,?5,'running',?6,?7,x'7b7d',?8,?9)",params![turn.id.to_string(),thread.to_string(),bot.to_string(),session.to_string(),grant,generation,worker.to_string(),now,Uuid::new_v4().to_string()])?;
+        let details = crate::carrier::turn_details(provenance, None)?;
+        tx.execute("INSERT INTO turns(id,thread,bot,session,grant,state,generation,worker_incarnation,details,created_at_ms,reply_message) VALUES (?1,?2,?3,?4,?5,'running',?6,?7,?8,?9,?10)",params![turn.id.to_string(),thread.to_string(),bot.to_string(),session.to_string(),grant,generation,worker.to_string(),details,now,Uuid::new_v4().to_string()])?;
         let boundary: u64 = tx.query_row(
             "SELECT COALESCE(MAX(sequence),0) FROM messages WHERE thread=?1",
             [thread.to_string()],
@@ -145,7 +193,21 @@ impl Database {
             delivery.continuation |= previous.is_some();
             // Join the small proof set rather than loading every historical
             // delivery payload again on each resume.
-            let proven_ids:Vec<String>=tx.prepare("SELECT x.delivery FROM delivery_obligations x JOIN json_each(CAST(?2 AS TEXT)) f ON f.value=x.delivery WHERE x.obligation=?1")?.query_map(params![obligation,encode(&found)?],|r|r.get(0))?.collect::<Result<_,_>>()?;
+            // A recovered delivery proves that the provider already saw
+            // this input, except when the person explicitly requested a new
+            // attempt after that delivery was stopped.
+            let proven_ids: Vec<String> = tx
+                .prepare(
+                    "SELECT x.delivery FROM delivery_obligations x
+                     JOIN json_each(CAST(?2 AS TEXT)) f ON f.value=x.delivery
+                     JOIN deliveries d ON d.id=x.delivery JOIN turns t ON t.id=d.turn
+                     WHERE x.obligation=?1 AND d.state<>'rejected' AND NOT EXISTS(
+                        SELECT 1 FROM turns retry WHERE retry.thread=t.thread AND retry.bot=t.bot
+                        AND retry.generation>=t.generation
+                        AND json_extract(CAST(retry.details AS TEXT),'$.assignment_retried')=1)",
+                )?
+                .query_map(params![obligation, encode(&found)?], |r| r.get(0))?
+                .collect::<Result<_, _>>()?;
             let proven = !proven_ids.is_empty();
             for prior in proven_ids {
                 delivery.resume_accepted.push(id(prior)?);
@@ -227,7 +289,7 @@ impl Database {
             return Err(error);
         }
         if matches!(resume, Resume::Rebuilt) {
-            tx.execute("UPDATE deliveries SET state='superseded' WHERE turn IN (SELECT id FROM turns WHERE bot=?1 AND thread=?2 AND id<>?3) AND state<>'superseded' AND EXISTS(SELECT 1 FROM delivery_obligations x JOIN obligations o ON o.id=x.obligation WHERE x.delivery=deliveries.id AND o.state IN ('owed','delivered'))",params![bot.to_string(),thread.to_string(),turn.id.to_string()])?;
+            tx.execute("UPDATE deliveries SET state='superseded' WHERE turn IN (SELECT id FROM turns WHERE bot=?1 AND thread=?2 AND id<>?3) AND state NOT IN ('superseded','rejected') AND EXISTS(SELECT 1 FROM delivery_obligations x JOIN obligations o ON o.id=x.obligation WHERE x.delivery=deliveries.id AND o.state IN ('owed','delivered'))",params![bot.to_string(),thread.to_string(),turn.id.to_string()])?;
         }
         if !carried.is_empty() {
             let carried_id = Uuid::new_v4();
@@ -303,22 +365,7 @@ impl Database {
     /// cannot interrupt another conversation or a replacement generation.
     pub fn interrupt_turn(&mut self, turn: Turn) -> Result<(), Error> {
         let tx = self.connection.transaction()?;
-        let row = turn_row(&tx, turn)?;
-        tx.execute(
-            "UPDATE credentials SET revoked=1 WHERE session=?1 AND worker_incarnation=?2",
-            params![turn.session.to_string(), turn.worker.to_string()],
-        )?;
-        if row.2 == "running" {
-            tx.execute(
-                "UPDATE deliveries SET state='unknown' WHERE turn=?1 AND state='offered'",
-                [turn.id.to_string()],
-            )?;
-            tx.execute(
-                "UPDATE turns SET state='interrupted' WHERE id=?1",
-                [turn.id.to_string()],
-            )?;
-        }
-        crate::questions::recover(&tx, Some(turn.worker))?;
+        interrupt_turn_in_tx(&tx, turn)?;
         tx.commit()?;
         Ok(())
     }
@@ -344,6 +391,29 @@ impl Database {
     }
 }
 
+pub(crate) fn interrupt_turn_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    turn: Turn,
+) -> Result<(), Error> {
+    let row = turn_row(tx, turn)?;
+    tx.execute(
+        "UPDATE credentials SET revoked=1 WHERE session=?1 AND worker_incarnation=?2",
+        params![turn.session.to_string(), turn.worker.to_string()],
+    )?;
+    if row.2 == "running" {
+        tx.execute(
+            "UPDATE deliveries SET state='unknown' WHERE turn=?1 AND state='offered'",
+            [turn.id.to_string()],
+        )?;
+        tx.execute(
+            "UPDATE turns SET state='interrupted' WHERE id=?1",
+            [turn.id.to_string()],
+        )?;
+    }
+    crate::questions::recover(tx, Some(turn.worker))?;
+    Ok(())
+}
+
 fn expire(connection: &rusqlite::Connection, now: i64) -> Result<usize, Error> {
     // A bounded batch; claim independently excludes expired work even if an
     // older backlog still awaits this maintenance pass.
@@ -364,7 +434,7 @@ fn reconcile_deliveries(
     let proof = encode(found)?;
     connection.execute(
         "UPDATE deliveries SET state=CASE WHEN id IN (SELECT value FROM json_each(CAST(?3 AS TEXT))) THEN 'accepted' ELSE 'unknown' END
-         WHERE turn IN (SELECT id FROM turns WHERE bot=?1 AND thread=?2) AND EXISTS(
+         WHERE state<>'rejected' AND turn IN (SELECT id FROM turns WHERE bot=?1 AND thread=?2) AND EXISTS(
            SELECT 1 FROM delivery_obligations x JOIN obligations o ON o.id=x.obligation
            WHERE x.delivery=deliveries.id AND o.state IN ('owed','delivered'))",
         params![bot.to_string(),thread.to_string(),proof],
@@ -372,7 +442,7 @@ fn reconcile_deliveries(
     connection.execute(
         "UPDATE participants SET read_sequence=MAX(read_sequence,COALESCE((
            SELECT MAX(d.history_boundary) FROM deliveries d JOIN turns t ON t.id=d.turn
-           WHERE t.bot=?1 AND t.thread=?2 AND d.id IN (SELECT value FROM json_each(CAST(?3 AS TEXT)))
+           WHERE t.bot=?1 AND t.thread=?2 AND d.state<>'rejected' AND d.id IN (SELECT value FROM json_each(CAST(?3 AS TEXT)))
          ),0)) WHERE thread=?2 AND participant=?1 AND kind='bot'",
         params![bot.to_string(),thread.to_string(),proof],
     )?;

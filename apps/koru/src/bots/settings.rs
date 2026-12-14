@@ -385,20 +385,6 @@ impl Settings {
         self.name_draft = (owners != Some(text)).then(|| text.to_owned());
     }
 
-    /// Whether *Save* can send the name: an edit, a name the owner takes,
-    /// and no name already on its way.
-    pub(crate) fn can_save_name(&self) -> bool {
-        self.bot.is_some()
-            && !self.is_pending(Change::Name)
-            && !self.delivering()
-            && !self.name_shown().trim().is_empty()
-            && self.name_shown().trim().len() <= NAME_MAX_BYTES
-            && (self.avatar_draft.is_some()
-                || self.name_draft.as_deref().is_some_and(|name| {
-                    Some(name.trim()) != self.bot.as_ref().map(|bot| bot.config.name.as_str())
-                }))
-    }
-
     pub(crate) fn avatar_shown(&self) -> u8 {
         self.avatar_draft
             .or_else(|| self.bot.as_ref().map(|bot| bot.avatar()))
@@ -410,20 +396,71 @@ impl Settings {
         self.avatar_draft = (held != Some(avatar)).then_some(avatar);
     }
 
-    /// *Save* on the name: an `Update` of the configuration the tab read,
-    /// with the new name.
-    pub(crate) fn save_name(&mut self) -> Option<Command> {
-        if !self.can_save_name() {
+    pub(crate) fn identity_dirty(&self) -> bool {
+        self.avatar_draft.is_some() || self.name_draft.is_some()
+    }
+
+    pub(crate) fn general_dirty(&self) -> bool {
+        self.identity_dirty() || self.model_draft.is_some()
+    }
+
+    pub(crate) fn general_pending(&self) -> bool {
+        self.is_pending(Change::Name) || self.is_pending(Change::Model)
+    }
+
+    pub(crate) fn can_save_general(&self) -> bool {
+        let Some(bot) = self.bot.as_ref() else {
+            return false;
+        };
+        let name = self.name_shown().trim();
+        !self.general_pending()
+            && !self.delivering()
+            && !name.is_empty()
+            && name.len() <= NAME_MAX_BYTES
+            && (self.avatar_draft.is_some()
+                || self.model_draft.is_some()
+                || name != bot.config.name)
+    }
+
+    pub(crate) fn discard_general(&mut self) {
+        if !self.general_pending() {
+            self.name_draft = None;
+            self.avatar_draft = None;
+            self.model_draft = None;
+            self.model_saved = false;
+        }
+    }
+
+    pub(crate) fn discard_access(&mut self) {
+        if !self.is_pending(Change::Access) {
+            self.access_draft = None;
+        }
+    }
+
+    /// Identity and conversation defaults are fields of the same revision.
+    /// Send them together so the second edit cannot overwrite the first.
+    pub(crate) fn save_general(&mut self) -> Option<Command> {
+        if !self.can_save_general() {
             return None;
         }
+        let change = if self.identity_dirty() {
+            Change::Name
+        } else {
+            Change::Model
+        };
         let bot = self.bot.as_ref()?;
         let mut config = bot.config.clone();
         config.name = self.name_shown().trim().to_owned();
         if let Some(avatar) = self.avatar_draft {
             config.avatar = Some(avatar);
         }
+        if let Some(draft) = &self.model_draft {
+            config.model = draft.model.clone();
+            config.mode = draft.mode.clone();
+            config.fast = draft.fast;
+        }
         let (bot_id, revision) = (bot.id, bot.revision);
-        Some(self.send(Change::Name, |request| BotCommand::Update {
+        Some(self.send(change, |request| BotCommand::Update {
             request_id: request,
             bot_id,
             expected_revision: revision,
@@ -451,7 +488,7 @@ impl Settings {
     /// control. An edit back to what the owner holds is no edit; nothing
     /// changes while a save is on its way.
     pub(crate) fn edit_model(&mut self, draft: ModelDraft) {
-        if self.is_pending(Change::Model) {
+        if self.general_pending() {
             return;
         }
         self.model_saved = false;
@@ -459,34 +496,6 @@ impl Settings {
             return;
         };
         self.model_draft = (draft != ModelDraft::held(bot)).then_some(draft);
-    }
-
-    pub(crate) fn can_save_model(&self) -> bool {
-        self.bot.is_some()
-            && self.model_draft.is_some()
-            && !self.is_pending(Change::Model)
-            && !self.delivering()
-    }
-
-    /// *Save* on the card: an `Update` of the configuration the tab read,
-    /// with the chosen model, mode and Fast.
-    pub(crate) fn save_model(&mut self) -> Option<Command> {
-        if !self.can_save_model() {
-            return None;
-        }
-        let bot = self.bot.as_ref()?;
-        let draft = self.model_draft.clone()?;
-        let mut config = bot.config.clone();
-        config.model = draft.model;
-        config.mode = draft.mode;
-        config.fast = draft.fast;
-        let (bot_id, revision) = (bot.id, bot.revision);
-        Some(self.send(Change::Model, |request| BotCommand::Update {
-            request_id: request,
-            bot_id,
-            expected_revision: revision,
-            config: config.clone(),
-        }))
     }
 
     // ----------------------------------------------------------- folder
@@ -570,8 +579,7 @@ impl Settings {
         }
     }
 
-    /// Whether the access choice is an unsaved edit. Test only.
-    #[cfg(test)]
+    /// Whether this tab holds a page or collaboration policy draft.
     pub(crate) fn access_edited(&self) -> bool {
         self.access_draft.is_some()
     }
@@ -864,6 +872,12 @@ impl Settings {
                 }
                 self.unanswered = None;
                 self.notice = None;
+                // An acknowledged name is normalized. Keep any newer keystrokes.
+                if saved.change == Change::Name
+                    && self.name_draft.as_deref().map(str::trim) == Some(bot.config.name.as_str())
+                {
+                    self.name_draft = None;
+                }
                 self.know(bot.clone());
                 // **The agent card says it was saved**: a mode or a model
                 // chosen shows on its chip before *Save*, so the save itself

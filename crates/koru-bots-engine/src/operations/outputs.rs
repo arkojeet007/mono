@@ -85,5 +85,29 @@ pub(super) fn record_output(connection: &Connection, record: &Record) -> Result<
         params![notice.to_string(),record.key.thread.to_string(),crate::messages::next_sequence(connection,record.key.thread)?,record.key.bot.to_string(),encode(&content)?,evidence.confirmed_at_ms])?;
     connection.execute("INSERT INTO outputs(id,message,operation,scope,bot,thread,kind,reference) VALUES (?1,?2,?3,?4,?5,?6,'page',?7)",
         params![output.id.to_string(),published.unwrap_or(notice).to_string(),record.key.operation.to_string(),record.key.scope,record.key.bot.to_string(),record.key.thread.to_string(),encode(&output.reference)?])?;
+    let changed = connection.execute(
+        "INSERT INTO thread_artifacts(id,thread,owner,bot,bot_name_snapshot,kind,stable_key,
+            workspace_id,document_id,operation_id,title_snapshot,created_at_ms,updated_at_ms)
+         SELECT ?1,?2,b.owner,b.id,b.name,'document','doc:' || ?3 || ':' || ?4,
+            ?3,?4,?5,?6,?7,?7 FROM bots b WHERE b.id=?8 AND b.owner=?9
+         ON CONFLICT(thread,stable_key) DO UPDATE SET
+            updated_at_ms=excluded.updated_at_ms, operation_id=excluded.operation_id,
+            bot=excluded.bot, bot_name_snapshot=excluded.bot_name_snapshot,
+            title_snapshot=excluded.title_snapshot",
+        params![
+            output.id.to_string(),
+            record.key.thread.to_string(),
+            evidence.workspace.to_string(),
+            evidence.document.to_string(),
+            record.key.operation.to_string(),
+            evidence.title.trim(),
+            evidence.confirmed_at_ms,
+            record.key.bot.to_string(),
+            record.key.scope,
+        ],
+    )?;
+    if changed != 1 {
+        return Err(Error::StorageUnavailable);
+    }
     Ok(())
 }

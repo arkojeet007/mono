@@ -195,6 +195,7 @@ impl Gateway {
                 bot,
                 before,
                 routine,
+                thread,
             } => {
                 let page: native::review::Page = self.routine_read(
                     owner,
@@ -205,6 +206,7 @@ impl Gateway {
                             id: v.id,
                         }),
                         routine,
+                        thread: thread.map(|id| id.as_uuid()),
                     },
                 )?;
                 Ok(wire::Response::Reviews {

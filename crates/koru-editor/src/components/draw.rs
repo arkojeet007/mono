@@ -929,6 +929,57 @@ fn draw_entity_panel(
 
     let rows_y = py + band + theme::PANEL_PAD;
     draw_entity_footer(scene, root, engine, picker, px, py, pw);
+    if let super::entity_picker::Stage::BotThreads(threads) = &picker.stage {
+        for (i, thread) in threads
+            .shown
+            .iter()
+            .skip(picker.first)
+            .take(MAX_ROWS)
+            .enumerate()
+        {
+            let index = picker.first + i;
+            let ry = rows_y + i as f32 * theme::ROW_H;
+            draw_row_bg(
+                scene,
+                root,
+                px,
+                ry,
+                pw,
+                index == sel || hovered_row == Some(index),
+            );
+            let fitted = engine.elided(
+                &thread.title,
+                theme::role::ui(),
+                pw - 2.0 * theme::PANEL_PAD,
+            );
+            let row = engine.simple_layout(&fitted, theme::role::ui());
+            draw_layout(
+                scene,
+                root,
+                &row,
+                px + theme::PANEL_PAD,
+                ry + (theme::ROW_H - row.height()) / 2.0,
+                Some(theme::p().text),
+            );
+        }
+        if threads.shown.is_empty() {
+            let text = threads.error.as_deref().unwrap_or_else(|| {
+                koru_i18n::t(
+                    koru_i18n::current(),
+                    if threads.loading {
+                        koru_i18n::Key::AssignLoading
+                    } else {
+                        koru_i18n::Key::AssignNoThreads
+                    },
+                )
+            });
+            draw_entity_status(scene, root, engine, px, rows_y, pw, text);
+        }
+        if let Some(thumb) = scrollbar {
+            draw_entity_scrollbar(scene, root, px, py, thumb);
+        }
+        return;
+    }
     if let Some(headings) = picker.headings() {
         let headings = headings.clone();
         let first = picker.first;
@@ -1212,7 +1263,10 @@ fn draw_entity_footer(
         koru_i18n::t(lang, koru_i18n::Key::EntitySearchingIn),
         &[&scope],
     );
-    if !picker.widened_scope && !picker.link_mode && picker.headings().is_none() {
+    if !picker.widened_scope
+        && !picker.link_mode
+        && matches!(picker.stage, super::entity_picker::Stage::Documents)
+    {
         if let Some(chord) = koru_keys::show_hint(
             koru_keys::ShortcutId::WidenEntityScope,
             koru_keys::Section::Heading,

@@ -65,6 +65,16 @@ pub fn cursor() -> TerminalCursorPreferences {
         .map_or_else(TerminalCursorPreferences::default, cursor_of)
 }
 
+/// The preferred shell profile key (`powershell`, `bash`, …) from Terminal
+/// settings, or `None` for the OS platform shell (`platform-shell`).
+pub fn default_shell() -> Option<String> {
+    CURRENT
+        .lock()
+        .unwrap_or_else(|held| held.into_inner())
+        .as_ref()
+        .and_then(|section| section.default_shell.clone())
+}
+
 /// The key a profile's look is filed under: a built-in's own token, or
 /// `custom:<id>`.
 pub fn agent_key(profile: &koru_session_protocol::SessionProfileKey) -> String {

@@ -9,6 +9,86 @@ use koru_draw::theme;
 use koru_ui::menu::{MAX_W, MIN_W, PAD, ROW_PAD_X, measure_width};
 
 #[test]
+fn bots_menu_keeps_the_archive_check_and_team_control_in_their_own_groups() {
+    use MenuAction::*;
+    use koru_i18n::Key;
+    use koru_ui::MenuItem as _;
+
+    let mut engine = TextEngine::new();
+    let mut widths = Vec::new();
+    for on in [false, true] {
+        let items = bots_menu_items(on, Some(Key::BotsTeamPauseAll));
+        assert_eq!(
+            items,
+            [
+                BotMetrics,
+                BotRooms,
+                Divider,
+                BotArchived(on),
+                OpenTrash,
+                Divider,
+                BotTeamPause(Key::BotsTeamPauseAll)
+            ]
+        );
+        assert_eq!(items[3].checked(), Some(on));
+        assert_eq!(items[3].label(), BotArchived(!on).label());
+        assert!(!OpenTrash.destructive());
+        assert_eq!(items[6].icon(), Some(koru_draw::icons::PAUSE));
+        let mut menu = ContextMenu::aligned(
+            &mut engine,
+            MenuSubject::BotRoster { bot: None },
+            (0.0, 0.0),
+            items,
+            Anchor::Cursor,
+        );
+        let panel = menu.panel((1000.0, 800.0));
+        assert!(panel.w >= 208.0);
+        widths.push(panel.w);
+        for index in [0, 1, 3, 4, 6, 0] {
+            menu.step(&[true; 7], 1);
+            assert_eq!(menu.hover, Some(index));
+        }
+    }
+    assert_eq!(widths[0], widths[1]);
+    assert_eq!(bots_menu_items(false, None).last(), Some(&OpenTrash));
+    assert_eq!(
+        BotTeamPause(Key::BotsTeamResumeAll).icon(),
+        Some(koru_draw::icons::PLAY)
+    );
+}
+
+#[test]
+fn bot_actions_group_settings_and_metrics_and_isolate_move_to_trash() {
+    use MenuAction::*;
+    use koru_ui::MenuItem as _;
+
+    for (archived, paused, run, archive) in [
+        (false, false, PauseBot, ArchiveBot),
+        (false, true, ResumeBot, ArchiveBot),
+        (true, true, PauseBot, UnarchiveBot),
+    ] {
+        let items = bot_action_items(archived, paused);
+        assert_eq!(
+            items,
+            [
+                BotSettings,
+                BotMetrics,
+                Divider,
+                run,
+                archive,
+                Divider,
+                TrashBot
+            ]
+        );
+        for action in items.into_iter().filter(|a| a.selectable()) {
+            assert!(action.icon().is_some());
+            assert_eq!(action.height(), koru_ui::menu::ActionRow::height());
+            assert_eq!(action.destructive(), action == TrashBot);
+        }
+    }
+}
+
+#[test]
 fn schedule_menu_tracks_lifecycle_and_keeps_irreversible_delete_last() {
     let owner = koru_delegate_core::DeviceId::new();
     assert_eq!(

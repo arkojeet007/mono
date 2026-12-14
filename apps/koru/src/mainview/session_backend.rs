@@ -237,6 +237,33 @@ impl MainView {
         self.open_session_tab_where(index, project, None)
     }
 
+    /// Launch a built-in shell or agent profile inside an explicit working
+    /// directory (used by Koru Code worktree context menus).
+    pub(super) fn open_session_tab_for_profile_in(
+        &mut self,
+        index: usize,
+        project: Option<ProjectId>,
+        working_directory: Option<std::path::PathBuf>,
+    ) -> bool {
+        let Some(profile) = built_in_profiles().into_iter().nth(index) else {
+            return false;
+        };
+        if profile.kind == ProfileKind::Agent && !koru_features::agents() {
+            return false;
+        }
+        if let Some(dir) = working_directory.as_deref()
+            && !dir.is_dir()
+        {
+            return false;
+        }
+        if let Some(key) = profile.label.agent_key() {
+            self.offer_agent_cli_update(key);
+        }
+        self.open_launch_tab_in(profile, project, None, working_directory);
+        self.sync_code_surfaces();
+        true
+    }
+
     /// …in a new tab, or with `split`, in a new pane on that side of the
     /// focused one — the New… launcher's Alt answer.
     pub(super) fn open_session_tab_where(
@@ -303,7 +330,57 @@ impl MainView {
         split: Option<koru_editor::SplitSide>,
         working_directory: Option<std::path::PathBuf>,
     ) -> u64 {
-        let label = profile.fallback_display_name().to_owned();
+        self.open_session_launch_tab(
+            profile,
+            None,
+            project,
+            working_directory,
+            false,
+            None,
+            None,
+            split,
+        )
+    }
+
+    /// Open a raw terminal tab resuming a specific external CLI conversation
+    /// (e.g. `claude --resume <id>`, `codex resume <id>`, `agy --resume <id>`).
+    pub(super) fn open_resumed_session_tab_in(
+        &mut self,
+        profile: koru_session_profiles::LaunchProfile,
+        tab_label: Option<String>,
+        project: Option<ProjectId>,
+        working_directory: std::path::PathBuf,
+        session_id: String,
+        config_dir: Option<std::path::PathBuf>,
+    ) -> u64 {
+        self.open_session_launch_tab(
+            profile,
+            tab_label,
+            project,
+            Some(working_directory),
+            true,
+            Some(session_id),
+            config_dir,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn open_session_launch_tab(
+        &mut self,
+        profile: koru_session_profiles::LaunchProfile,
+        tab_label: Option<String>,
+        project: Option<ProjectId>,
+        working_directory: Option<std::path::PathBuf>,
+        resume: bool,
+        resume_session_id: Option<String>,
+        resume_config_dir: Option<std::path::PathBuf>,
+        split: Option<koru_editor::SplitSide>,
+    ) -> u64 {
+        let custom_name = tab_label.filter(|s| !s.trim().is_empty());
+        let label = custom_name
+            .clone()
+            .unwrap_or_else(|| profile.fallback_display_name().to_owned());
         let backend = self.ensure_session_backend();
         let sender = backend.map(|backend| backend.sender.clone());
         let view = match &sender {
@@ -311,10 +388,13 @@ impl MainView {
                 &SessionSender(sender.clone()),
                 Some(PendingLaunch {
                     profile,
-                    raw_fallback: false,
+                    raw_fallback: resume,
                     project,
-                    working_directory: working_directory.clone(),
-                    resume: false,
+                    working_directory,
+                    resume,
+                    resume_session_id,
+                    resume_config_dir,
+                    display_name: custom_name.clone(),
                 }),
             ),
             // No backend (no event loop yet, or a test). The tab still opens
@@ -325,10 +405,13 @@ impl MainView {
                     &SessionSender(sender),
                     Some(PendingLaunch {
                         profile,
-                        raw_fallback: false,
+                        raw_fallback: resume,
                         project,
                         working_directory,
-                        resume: false,
+                        resume,
+                        resume_session_id,
+                        resume_config_dir,
+                        display_name: custom_name,
                     }),
                 );
                 view.surface.status = PaneStatus::AgentUnavailable;
@@ -761,6 +844,9 @@ impl MainView {
             project: recovery.project,
             working_directory: recovery.working_directory.map(std::path::PathBuf::from),
             resume,
+            resume_session_id: None,
+            resume_config_dir: None,
+            display_name: None,
         };
         let mut fresh = SessionView::new(&SessionSender(sender), Some(launch));
         fresh.surface.bounds = view.surface.bounds;
@@ -789,6 +875,9 @@ impl MainView {
             return false;
         };
         launch.resume = false;
+        launch.resume_session_id = None;
+        launch.resume_config_dir = None;
+        view.resumed_external = None;
         view.pending_launch = Some(launch);
         view.surface.clear_raw_switch();
         self.session_attaching = None;
@@ -1033,21 +1122,30 @@ impl MainView {
                     .begin_switch(opens_raw, false, opens_raw.then_some(size));
                 view.surface.status = PaneStatus::Starting;
                 view.surface.notice = None;
-                let display_name = launch.profile.fallback_display_name().to_owned();
+                let display_name = launch
+                    .display_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.chars().take(200).collect::<String>())
+                    .unwrap_or_else(|| launch.profile.fallback_display_name().to_owned());
                 self.session_attached = None;
                 self.session_attaching = Some(tab_id);
                 // The placement rides the creation request (ADR-264): the
                 // project the tab was opened into, or `None` for the bucket.
                 // The directory was resolved above, before this borrow.
                 match (launch.resume, working_directory) {
-                    // A continuation: the agent's own *continue* form, as a raw
-                    // terminal, in the folder the lost session was in.
-                    (true, Some(directory)) => sender.launch_resumed(
+                    // A continuation: the agent's own *continue* form (or
+                    // explicit external session id), as a raw terminal in the
+                    // worktree/folder.
+                    (true, Some(directory)) => sender.launch_resumed_session(
                         launch.profile,
                         display_name,
                         size,
                         launch.project,
                         directory,
+                        launch.resume_session_id,
+                        launch.resume_config_dir,
                     ),
                     (_, directory) => sender.launch_in(
                         launch.profile,
@@ -1277,6 +1375,12 @@ impl MainView {
                                     view.surface.status = status;
                                     changed = true;
                                 }
+                                if !summary.display_name.is_empty()
+                                    && tab.label != summary.display_name
+                                {
+                                    tab.label = summary.display_name.clone();
+                                    changed = true;
+                                }
                                 if view.surface.managed_state != summary.managed {
                                     view.surface.managed_state = summary.managed;
                                     changed = true;
@@ -1292,12 +1396,24 @@ impl MainView {
                         }
                     }
                 }
-                changed | self.close_gone_session_tabs(&gone)
+                let closed = self.close_gone_session_tabs(&gone);
+                self.on_code_sessions_updated(&sessions);
+                changed | closed
             }
-            // The project registry, for the Agents navigator's groups. Names
+            // The project registry, for the Code navigator's groups. Names
             // only reach the screen; every mutation verb stays with the
             // session host (Q-E4).
-            BackendEvent::Projects(projects) => self.explore.set_agent_projects(projects),
+            BackendEvent::Projects(projects) => {
+                let mut changed = self.explore.set_agent_projects(projects);
+                if self.sync_code_project_github_icons() {
+                    changed = true;
+                }
+                self.trigger_code_refresh();
+                changed
+            }
+            BackendEvent::Code { request_id, result } => {
+                self.handle_code_backend_event(request_id, result)
+            }
             BackendEvent::Attached {
                 session_id,
                 mode,
@@ -1827,6 +1943,7 @@ impl MainView {
         let Some(view) = self.session_view_by_tab(tab) else {
             return false;
         };
+        let resumed_external = view.resumed_external.clone();
         if view.session.is_none() {
             view.session = Some(session_id);
         }
@@ -1839,6 +1956,11 @@ impl MainView {
             let size = view.surface.begin_raw_attachment(session_id, epoch);
             if let Some(sender) = sender {
                 sender.resize(size);
+            }
+            if let Some((profile, external_id)) = resumed_external {
+                self.code
+                    .resumed_external_sessions
+                    .insert(session_id, (profile, external_id));
             }
             return false;
         }
@@ -1860,6 +1982,11 @@ impl MainView {
         let size = view.surface.grid_size();
         let managed = view.surface.session_is_managed;
         let _ = view.surface.resize_view(managed, size);
+        if let Some((profile, external_id)) = resumed_external {
+            self.code
+                .resumed_external_sessions
+                .insert(session_id, (profile, external_id));
+        }
         self.session_attached = self.session_attaching.take();
         // A Terminate that was waiting for this window to hold the controller
         // now can confirm (Q-E7 P8).

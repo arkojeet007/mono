@@ -278,6 +278,11 @@ impl Stack {
     }
     pub fn send(&self, envelope: koru_bots_engine::messages::Envelope) -> Value {
         self.thread(koru_ai_wire::bot_threads::Command::Send {
+            mentions: envelope
+                .mentions
+                .into_iter()
+                .map(koru_ai_core::bots::BotId::from_uuid)
+                .collect(),
             id: envelope.id,
             bot: koru_ai_core::bots::BotId::from_uuid(envelope.to),
             thread: koru_ai_core::ChatId::from_uuid(envelope.thread.unwrap()),

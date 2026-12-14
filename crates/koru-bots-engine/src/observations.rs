@@ -25,6 +25,8 @@ pub struct Entry {
 #[derive(Serialize, Deserialize)]
 pub struct Page {
     pub boot: Uuid,
+    #[serde(default)]
+    pub assign_summary_rev: u64,
     pub cursor: u64,
     pub gap: bool,
     pub entries: Vec<Entry>,
@@ -46,6 +48,10 @@ impl Default for LiveEvents {
     }
 }
 impl LiveEvents {
+    pub(crate) fn boot(&self) -> Uuid {
+        self.boot
+    }
+
     pub(crate) fn push(&mut self, observation: Observation) -> Result<(), Error> {
         let bytes = serde_json::to_vec(&observation)
             .map_err(|_| Error::InvalidRequest)?
@@ -106,6 +112,7 @@ impl LiveEvents {
         }
         Ok(Page {
             boot: self.boot,
+            assign_summary_rev: db.assign_summary_rev(),
             cursor,
             gap,
             entries,

@@ -133,6 +133,7 @@ impl<H: Host> App<H> {
         {
             attrs = attrs.with_position(winit::dpi::PhysicalPosition::new(x, y));
         }
+        let attrs = frame::with_shadow(attrs);
         let window = Arc::new(event_loop.create_window(attrs).map_err(|e| e.to_string())?);
         let access = self.seat_accessibility(event_loop, &window);
         window.set_theme(window_theme_for_pref());
@@ -526,6 +527,7 @@ impl<H: Host> OnboardingApp<H> {
         {
             attrs = attrs.with_position(winit::dpi::PhysicalPosition::new(x, y));
         }
+        let attrs = frame::with_shadow(attrs);
         let window = Arc::new(event_loop.create_window(attrs).map_err(|e| e.to_string())?);
         let access = self.seat_accessibility(event_loop, &window);
         window.set_theme(window_theme_for_pref());

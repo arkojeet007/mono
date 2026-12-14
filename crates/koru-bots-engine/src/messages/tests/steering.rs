@@ -115,6 +115,36 @@ fn rejected_steer_stays_owed_and_is_not_reoffered_to_the_same_turn() {
     );
 }
 #[test]
+fn a_definite_rejection_survives_both_resume_paths_and_is_sent_as_fresh_work() {
+    for rebuilt in [false, true] {
+        let (mut f, first) = running();
+        let message = f.send("next turn");
+        let steer = f.db.offer_steer(first.turn, 64 * 1024, 3).unwrap().unwrap();
+        f.db.reject_steer(first.turn, steer.id).unwrap();
+        f.db.publish_reply(&reply(&first), 4).unwrap();
+        let next = f.claim(if rebuilt {
+            Resume::Rebuilt
+        } else {
+            Resume::Resumed {
+                found_deliveries: vec![steer.id],
+            }
+        });
+        let state: String =
+            f.db.connection
+                .query_row(
+                    "SELECT state FROM deliveries WHERE id=?1",
+                    [steer.id.to_string()],
+                    |row| row.get(0),
+                )
+                .unwrap();
+        assert_eq!(state, "rejected");
+        assert!(next.resume_accepted.is_empty());
+        assert_eq!(next.work.len(), 1);
+        assert_eq!(next.work[0].id, message.message);
+    }
+}
+
+#[test]
 fn stop_and_replacement_fence_steering_and_offer_rolls_back_as_one_unit() {
     let (mut f, first) = running();
     f.send("later");

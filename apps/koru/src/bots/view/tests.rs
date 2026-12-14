@@ -5,6 +5,95 @@ use std::sync::mpsc::{Receiver, SyncSender};
 use super::*;
 use crate::bots::tests::bot;
 
+#[test]
+fn assignment_header_keyboard_pointer_accessibility_and_narrow_bounds_share_one_layout() {
+    use super::assignment::{BUTTONS, Header, NOTICE, Request};
+    use koru_workspace_host::runpill::AssignmentPill;
+    let thread = ChatId::new();
+    let mut f = listed(&[(thread, koru_ai_core::bots::BotChatPurpose::Additional)]);
+    assert!(f.view.show_conversation(thread));
+    let source = AssignmentPill {
+        remove: None,
+        thread: thread.as_uuid(),
+        workspace: koru_core::WorkspaceId::new(),
+        document: koru_core::DocumentId::new(),
+        node: koru_core::NodeId::new(),
+        label: "@Scout".into(),
+    };
+    let [open, repair, retry] = BUTTONS;
+    assert!(!f.view.set_assignment_header(None));
+    assert!(f.view.assignment.is_none());
+    for lang in Lang::ALL {
+        f.view.lang = lang;
+        f.view.set_viewport(320.0, 480.0);
+        let mut header = Header {
+            thread,
+            title: "Research this · البحث في هذا الموضوع".into(),
+            notice: Some(Words::AssignmentOriginUnlinked),
+            source: Some(source.clone()),
+            repair: true,
+            retry: Some((
+                koru_ai_core::bots::references::ReferenceStatus::Stopped,
+                uuid::Uuid::new_v4(),
+            )),
+        };
+        assert!(f.view.set_assignment_header(Some(header.clone())));
+        let allocation = std::ptr::from_ref(f.view.assignment.as_deref().unwrap());
+        assert!(std::sync::Arc::ptr_eq(
+            &header.title,
+            &f.view.assignment_title(&header.title),
+        ));
+        assert!(!f.view.set_assignment_header(Some(header.clone())));
+        let controls = f.view.controls();
+        for key in [NOTICE, repair, retry] {
+            let control = controls
+                .iter()
+                .find(|c| c.key == key)
+                .expect("accessible header");
+            assert!(!control.label.is_empty());
+            let rect = control.rect;
+            assert!(
+                rect.w > 0.0 && rect.h > 0.0 && rect.x >= 0.0 && rect.x + rect.w <= 320.5,
+                "{lang:?} {key:?} {rect:?}"
+            );
+            f.view.with_frame(|_, frame| {
+                assert_eq!(frame.node(key).unwrap().rect, rect);
+                assert!(f.view.conversation_area(frame).y >= rect.y + rect.h - 0.5);
+            });
+        }
+        assert!(f.view.focus_header());
+        assert_eq!(f.view.focus, Some(repair));
+        assert_eq!(
+            f.view.region_key(
+                &named(winit::keyboard::NamedKey::Enter),
+                None,
+                ModifiersState::empty()
+            ),
+            Some(true)
+        );
+        assert!(
+            matches!(f.view.take_assignment_request(), Some(Request::Repair(pill)) if pill == source)
+        );
+        header.notice = None;
+        header.repair = false;
+        assert!(f.view.set_assignment_header(Some(header)));
+        assert_eq!(
+            allocation,
+            std::ptr::from_ref(f.view.assignment.as_deref().unwrap())
+        );
+        assert!(f.view.focus.is_none());
+        let rect = f.view.with_frame(|_, frame| frame.node(open).unwrap().rect);
+        assert_eq!(
+            f.view
+                .region_press(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0),
+            Some(true)
+        );
+        assert!(
+            matches!(f.view.take_assignment_request(), Some(Request::Open(pill)) if pill == source)
+        );
+    }
+}
+
 struct Fixture {
     view: BotView,
     commands: Receiver<Command>,
@@ -512,76 +601,101 @@ fn pending(
 /// inside it, every card lies inside the region, and the region sits below
 /// the header in the conversation's place.
 #[test]
-fn the_settings_region_is_an_element_tree_whose_rows_nest_under_their_card() {
-    let f = Fixture::opened(unpaused());
-    f.view.with_frame(|_, frame| {
-        let region = frame.node(SETTINGS).expect("the region").rect;
-        let header = frame.node(HEADER).expect("the header").rect;
-        assert!(region.y >= header.y + header.h - 0.5, "below the header");
-        assert!(
-            frame.node(CONVERSATION).is_none(),
-            "in the conversation's place"
-        );
-        let cards: Vec<usize> = frame
-            .nodes
-            .iter()
-            .enumerate()
-            .filter(|(_, node)| node.name == "Bot settings card")
-            .map(|(index, _)| index)
-            .collect();
-        assert_eq!(
-            cards.len(),
-            6,
-            "about, Library, agent and model, access, folder, pause"
-        );
-        for &card in &cards {
-            let rect = frame.nodes[card].rect;
-            assert!(rect.x >= region.x - 0.5 && rect.x + rect.w <= region.x + region.w + 0.5);
-        }
-        for row in [
-            "Bot name row",
-            "Bot avatar choices",
-            "Library standing role",
-            "Bot model row",
-            "Bot model save row",
-            "Bot access row",
-            "Bot access actions",
-            "Bot folder actions",
-            "Bot pause row",
-        ] {
-            let (index, node) = frame
-                .nodes
-                .iter()
-                .enumerate()
-                .find(|(_, node)| node.name == row)
-                .unwrap_or_else(|| panic!("{row} is laid out"));
-            let mut parent = frame.nodes[index].parent;
-            let mut card = None;
-            while let Some(at) = parent {
-                if cards.contains(&at) {
-                    card = Some(at);
-                    break;
-                }
-                parent = frame.nodes[at].parent;
-            }
-            let card = frame.nodes[card.unwrap_or_else(|| panic!("{row} is under a card"))].rect;
+fn settings_pages_share_a_fixed_footer_and_hide_inactive_controls() {
+    let mut f = Fixture::opened(unpaused());
+    for (tab, visible, rows) in [
+        (
+            GENERAL,
+            ABOUT_CARD,
+            &["Bot name row", "Bot avatar choices"][..],
+        ),
+        (
+            LIBRARY,
+            super::library::CARD,
+            &["Library standing role", "Knowledge heading"][..],
+        ),
+        (
+            ACCESS,
+            ACCESS_CARD,
+            &["Bot access row", "Bot may ask row"][..],
+        ),
+    ] {
+        assert!(f.press(tab));
+        f.view.with_frame(|_, frame| {
+            let viewport = frame.node(SETTINGS).unwrap().rect;
+            let footer = frame.rect_of("Settings footer").unwrap();
             assert!(
-                node.rect.x >= card.x - 0.5
-                    && node.rect.y >= card.y - 0.5
-                    && node.rect.x + node.rect.w <= card.x + card.w + 0.5
-                    && node.rect.y + node.rect.h <= card.y + card.h + 0.5,
-                "{row} lies inside its card"
+                viewport.y + viewport.h <= footer.y + 0.5,
+                "{viewport:?} {footer:?}"
             );
-        }
-        assert!(frame.diagnostics.is_empty(), "{:?}", frame.diagnostics);
-    });
+            assert!(frame.node(CONVERSATION).is_none());
+            assert!(frame.node(tab).unwrap().selected == Some(true));
+            for card in [ABOUT_CARD, super::library::CARD, ACCESS_CARD] {
+                assert_eq!(frame.contains(card), card == visible);
+            }
+            let panel = frame.node(visible).unwrap().rect;
+            for name in rows {
+                let row = frame.rect_of(name).unwrap();
+                assert!(
+                    row.x >= panel.x - 0.5
+                        && row.x + row.w <= panel.x + panel.w + 0.5
+                        && row.y >= panel.y - 0.5
+                        && row.y + row.h <= panel.y + panel.h + 0.5,
+                    "{name} {row:?} {panel:?}"
+                );
+            }
+            assert!(frame.diagnostics.is_empty(), "{:?}", frame.diagnostics);
+        });
+    }
 }
 
-/// **Exactly the two approved access choices**, and a press on a segment
-/// chooses it — as an unsaved choice: nothing is sent until *Save*.
+#[test]
+fn avatar_confirmation_is_a_draft_and_discard_only_affects_the_current_page() {
+    let mut f = Fixture::opened(unpaused());
+    let original = f.view.settings.avatar_shown();
+    let other = (original + 1) % 6;
+    assert!(f.press(CHANGE_AVATAR));
+    assert!(!f.keys().contains(&NAME_FIELD));
+    assert!(f.press(region::identity_face_key(other)));
+    assert_eq!(f.view.settings.avatar_shown(), original);
+    assert!(key(
+        &mut f.view,
+        named(winit::keyboard::NamedKey::Escape),
+        None
+    ));
+    assert_eq!(f.view.settings.avatar_shown(), original);
+    assert!(f.press(CHANGE_AVATAR));
+    assert!(f.press(new_bot::OTHERS));
+    assert!(f.press(new_bot::STYLE));
+    assert!(key(
+        &mut f.view,
+        named(winit::keyboard::NamedKey::Escape),
+        None
+    ));
+    assert!(f.keys().contains(&USE_AVATAR));
+    assert!(!f.keys().contains(&Key::model(2, "avatar-style")));
+    assert!(f.press(new_bot::STYLE));
+    assert!(f.press(Key::model(2, "avatar-style")));
+    let styled = new_bot::SET * 2;
+    assert!(f.press(region::identity_face_key(styled)));
+    assert!(f.press(USE_AVATAR));
+    assert_eq!(f.view.settings.avatar_shown(), styled);
+    assert!(f.press(ACCESS));
+    assert!(f.press(MAY_ASK));
+    assert!(f.press(GENERAL));
+    assert!(f.press(DISCARD));
+    assert_eq!(f.view.settings.avatar_shown(), original);
+    assert!(f.view.settings.access_edited());
+    assert!(f.press(ACCESS));
+    assert!(f.press(DISCARD));
+    assert!(!f.view.settings.access_edited());
+    assert!(f.commands.try_recv().is_err());
+}
+
 #[test]
 fn the_access_choice_has_exactly_two_segments_and_a_press_drafts_it() {
     let mut f = Fixture::opened(unpaused());
+    assert!(f.press(ACCESS));
     let choice = f
         .view
         .controls()
@@ -621,6 +735,7 @@ fn the_access_choice_has_exactly_two_segments_and_a_press_drafts_it() {
 #[test]
 fn an_assistive_click_on_an_access_segment_does_nothing_while_its_save_is_on_its_way() {
     let mut f = Fixture::opened(unpaused());
+    assert!(f.press(ACCESS));
     f.view.perform(Act::Choose(BotAccess::Workspace));
     assert!(f.press(SAVE_ACCESS));
     let _ = f.wrote();
@@ -645,6 +760,7 @@ fn an_assistive_click_on_an_access_segment_does_nothing_while_its_save_is_on_its
 #[test]
 fn access_pause_and_folder_show_pending_until_the_owner_answers() {
     let mut f = Fixture::opened(unpaused());
+    assert!(f.press(ACCESS));
     f.view.perform(Act::Choose(BotAccess::Workspace));
     assert!(f.press(SAVE_ACCESS));
     let (access, _) = f.wrote();
@@ -678,6 +794,7 @@ fn access_pause_and_folder_show_pending_until_the_owner_answers() {
     };
     assert!(f.view.folder_chosen(std::path::Path::new(folder)));
     let (moved, _) = f.wrote();
+    assert!(f.press(GENERAL));
     assert!(f.keys().contains(&FOLDER_PENDING) && !f.keys().contains(&CHANGE_FOLDER));
 
     f.reply(
@@ -689,7 +806,9 @@ fn access_pause_and_folder_show_pending_until_the_owner_answers() {
             BotOperationStatus::Accepted,
         )),
     );
+    assert!(f.press(ACCESS));
     assert!(!f.keys().contains(&ACCESS_PENDING));
+    assert!(f.press(GENERAL));
     let mut answered = bot.clone();
     answered.config.working_folder = folder.to_owned();
     answered.revision += 1;
@@ -782,28 +901,18 @@ fn the_controls_publish_names_in_the_keyboards_order() {
         1,
         "settings is one region, with no duplicate header controls"
     );
-    assert_eq!(roots[0].key, SETTINGS);
-    assert_eq!(roots[0].label, t(lang, Words::BotsSettings));
+    assert_eq!(roots[0].key, PAGE);
+    assert_eq!(roots[0].label, t(lang, Words::BotsSettingsTitle));
     assert_eq!(roots[0].children[0].key, SETTINGS_BUTTON);
-    assert_eq!(roots[0].children[0].label, t(lang, Words::Back));
-    let cards: Vec<Key> = roots[0]
-        .children
-        .iter()
-        .filter(|c| c.role == ControlRole::Group)
-        .map(|c| c.key)
-        .collect();
-    assert_eq!(
-        cards,
-        [
-            ABOUT_CARD,
-            super::library::CARD,
-            AGENT_CARD,
-            ACCESS_CARD,
-            FOLDER_CARD,
-            PAUSE_CARD
-        ]
-    );
-
+    assert_eq!(roots[0].children[0].label, "Back to Scout");
+    for key in [PAUSE_CARD, ABOUT_CARD, AGENT_CARD, FOLDER_CARD] {
+        assert!(
+            roots[0]
+                .children
+                .iter()
+                .any(|c| c.key == key && c.role == ControlRole::Group)
+        );
+    }
     fn walk(controls: &[Control], out: &mut Vec<Control>) {
         for control in controls {
             out.push(control.clone());
@@ -935,6 +1044,7 @@ fn a_hidden_tab_sends_nothing_and_reads_once_when_shown_again() {
 fn selected_pages_are_added_through_the_picker_and_removed_by_their_row() {
     use koru_editor::components::entity_picker::{DocumentChoice, WorkspaceChoice};
     let mut f = Fixture::opened(unpaused());
+    assert!(f.press(ACCESS));
     assert!(f.view.perform(Act::AddPage));
     assert!(f.view.page_picker_open());
     let home = koru_core::WorkspaceId::from_uuid(f.bot.home_workspace.as_uuid());
@@ -1150,6 +1260,34 @@ fn listed(rows: &[(ChatId, koru_ai_core::bots::BotChatPurpose)]) -> Fixture {
         .unwrap();
     assert!(f.view.poll());
     f
+}
+
+#[test]
+fn threads_open_only_listed_conversations_and_leave_main_in_place() {
+    use super::context_library::{Action, Surface};
+    let other = ChatId::new();
+    let mut f = listed(&[(other, koru_ai_core::bots::BotChatPurpose::Additional)]);
+    let mut panel = Surface::default();
+    panel.update(
+        f.view.context_threads(1),
+        Rect::new(0., 0., 360., 480.),
+        false,
+    );
+    let action = panel.action(super::list::conversation_key(other)).unwrap();
+    assert_eq!(action, Action::Thread(other));
+    assert!(
+        !f.view
+            .perform_context_library(Action::Thread(ChatId::new()))
+    );
+    assert!(
+        !f.view
+            .perform_context_library(Action::Thread(f.bot.main_chat))
+    );
+    assert!(f.view.pending_conversation_open.is_none());
+    assert!(f.view.perform_context_library(action));
+    let target = f.view.pending_conversation_open.unwrap();
+    assert_eq!((target.bot, target.chat), (f.bot.id, other));
+    assert_eq!(f.view.chat, f.bot.main_chat);
 }
 
 /// **A Bot's conversations sit beside the one shown, open only**: read
@@ -1641,11 +1779,12 @@ fn node_of(view: &BotView, part: &str) -> Option<koru_workspace_host::accessibil
 #[test]
 fn controls_are_published_with_their_actions_and_states() {
     use accesskit::{Action, Role, Toggled};
-    let f = Fixture::opened(unpaused());
+    let mut f = Fixture::opened(unpaused());
     let settings = node_of(&f.view, region::SETTINGS_BUTTON.part).expect("Settings");
     assert_eq!(settings.role, Role::Button);
     assert!(settings.actions.contains(&Action::Click), "pressable");
     assert_eq!(settings.selected, None, "no selection on a button");
+    assert!(f.press(ACCESS));
     let segments: Vec<_> = region::ACCESS_SEGMENTS
         .iter()
         .map(|key| node_of(&f.view, key.part).expect("a segment"))
@@ -1657,13 +1796,19 @@ fn controls_are_published_with_their_actions_and_states() {
     }
     assert_eq!(segments[0].toggled, Some(Toggled::True), "the chosen one");
     assert_eq!(segments[1].toggled, Some(Toggled::False));
+    assert!(f.press(GENERAL));
     let name = node_of(&f.view, region::NAME_FIELD.part).expect("the name");
     assert!(name.actions.contains(&Action::SetValue));
     // The two lines drawn and once not published.
     for (part, words) in [
         (region::SELECTED_PAGES_TITLE.part, Words::BotsSelectedPages),
-        (region::RUNS_HERE.part, Words::BotsRunsOnThisComputer),
+        (region::RUNS_HERE.part, Words::BotsNewBotLocalNote),
     ] {
+        assert!(f.press(if part == SELECTED_PAGES_TITLE.part {
+            ACCESS
+        } else {
+            GENERAL
+        }));
         let line = node_of(&f.view, part).unwrap_or_else(|| panic!("{part} published"));
         assert_eq!(line.role, Role::Label);
         assert_eq!(line.label.as_deref(), Some(t(Lang::En, words)));

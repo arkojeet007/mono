@@ -8,6 +8,7 @@
 //! summary-only registry.
 
 mod catalog_store;
+pub mod code;
 mod lifecycle;
 pub mod projects;
 mod server;
@@ -114,6 +115,7 @@ pub fn protocol_offer() -> koru_session_protocol::ProtocolOffer {
         capability::PATH_REFERENCES,
         capability::CONDITIONAL_TURN_STEERING,
         capability::BEGIN_PENDING_INPUT,
+        capability::CODE,
     ]
     .into_iter()
     .map(|name| CapabilityName::from_str(name).expect("built-in capability"));

@@ -36,6 +36,7 @@
 /// technology's request to select text means in bytes. No platform, no
 /// identity, no editing — see the module's own doc.
 pub mod accessibility;
+pub mod assignments;
 pub mod body;
 pub mod browser;
 pub mod chips;
@@ -49,8 +50,7 @@ pub mod dictation;
 pub mod draw;
 pub mod editor;
 pub mod input;
-/// The words of a row, as an objective — shared by the two delegation gestures
-/// a document raises.
+/// A row's plain words for the assignment composer.
 pub mod objective;
 pub mod paragraph;
 pub mod pending_image;
@@ -76,8 +76,8 @@ pub use objective::row_words;
 pub use paragraph::{Paragraph, TaskRow};
 pub use policy::Policy;
 pub use view_state::{
-    ChatTarget, DelegateRequest, DragRow, Embedded, Hover, OpenWhere, PasteBatch, PasteReplacement,
-    Reference, SaveDiagramAs, SearchHighlight, SplitSide, ViewState,
+    ChatTarget, DragRow, Embedded, Hover, OpenWhere, PasteBatch, PasteReplacement, Reference,
+    SaveDiagramAs, SearchHighlight, SplitSide, ViewState,
 };
 pub mod emoji;
 

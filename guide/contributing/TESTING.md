@@ -774,6 +774,33 @@ Bot’s Chromium profile may already be signed in and page content can be
 sent to Grok. Other objectives can use quota every minute. Pause them
 individually before ending a test.
 
+### Bot messages and cloud Routines
+
+Use two active test Bots in the same workspace with messaging enabled.
+Keep Koru running for both directions. Each Bot reply may use quota.
+
+1. From the local Bot, ask it to say hi to the cloud Bot. Select the Bot
+   mention. Open the side conversation and check for an answer. A sent
+   receipt alone only confirms that the engine accepted the request.
+2. In the cloud Bot’s main chat, enter `Can you say hi to @Scout?` or
+   `Message @Scout: What is 2 + 2?`. Replace Scout with the local Bot.
+   Select its mention to disambiguate names. Check the side conversation
+   for one message and an answer, then send a normal chat to each Bot.
+3. In the cloud Bot’s main chat, send `Create a routine every minute to
+   Koru clock check`. Confirm one enabled Routine. Repeat the instruction
+   and check that the schedule is not duplicated. Pause it after testing.
+   For a live test, `Can you create a routine that runs every 5 mins to
+   fetch top US news?` uses quota on each firing until paused.
+4. Ask Grok to open https://example.com/ with Playwright and click
+   Learn more. Check the IANA destination and heading. Automation uses
+   a separate browser context from the tabs you open manually.
+
+The Windows Agent checks explicit outgoing commands against the active
+turn’s Koru tools. Incoming Bot text is handled in a fresh guest session
+without the owner's history, browser tools or Routine commands. Only
+plain text is supported. Routines can continue while Koru is closed.
+Bot messaging still depends on the Windows Agent.
+
 **Move local** stops the VM after active work completes. The VM keeps
 its own files and schedule definitions. Enabled cloud Routines resume
 on the next move. The Windows Agent retains the main chat ledger. Local

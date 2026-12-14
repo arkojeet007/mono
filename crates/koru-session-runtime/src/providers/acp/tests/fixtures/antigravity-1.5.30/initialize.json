@@ -1,0 +1,51 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "protocolVersion": 1,
+    "agentCapabilities": {
+      "loadSession": true,
+      "load_session": true,
+      "promptCapabilities": {
+        "image": true,
+        "audio": true,
+        "embeddedContext": true
+      },
+      "sessionCapabilities": {
+        "resume": {},
+        "close": {},
+        "load": {},
+        "list": {},
+        "additionalDirectories": {},
+        "fork": {}
+      },
+      "mcpCapabilities": {
+        "http": true
+      },
+      "auth": {
+        "logout": {}
+      }
+    },
+    "authMethods": [
+      {
+        "id": "<login-method-1>",
+        "name": "<login>",
+        "description": "<login-description>"
+      },
+      {
+        "id": "<login-method-2>",
+        "name": "<login>",
+        "description": "<login-description>"
+      },
+      {
+        "id": "<login-method-3>",
+        "name": "<login>",
+        "description": "<login-description>"
+      }
+    ],
+    "agentInfo": {
+      "name": "Antigravity ACP Server",
+      "version": "1.5.30"
+    }
+  }
+}

@@ -152,15 +152,15 @@ fn invalid_parameters_are_rejected_and_bad_file_values_keep_defaults() {
 }
 
 #[test]
-fn backend_defaults_and_overrides_are_independent_per_backend() {
+fn shared_light_defaults_keep_backend_overrides_independent() {
     #[cfg(target_os = "windows")]
     {
         let dx12_light = TextRendering::defaults_for(TextRenderingBackend::Dx12, false);
         assert!(dx12_light.hinting);
         assert_eq!(dx12_light.antialiasing, TextAntialiasing::Area);
         assert_eq!(dx12_light.offset, 0.0);
-        assert_eq!(dx12_light.gamma, 1.0);
-        assert_eq!(dx12_light.cutoff, 0.05);
+        assert_eq!(dx12_light.gamma, 1.25);
+        assert_eq!(dx12_light.cutoff, 0.0);
 
         let dx12_dark = TextRendering::defaults_for(TextRenderingBackend::Dx12, true);
         assert!(dx12_dark.hinting);
@@ -170,9 +170,7 @@ fn backend_defaults_and_overrides_are_independent_per_backend() {
         assert_eq!(dx12_dark.cutoff, 0.0);
 
         let vulkan_light = TextRendering::defaults_for(TextRenderingBackend::Vulkan, false);
-        assert_eq!(vulkan_light.antialiasing, TextAntialiasing::Msaa16);
-        assert_eq!(vulkan_light.gamma, 1.75);
-        assert_eq!(vulkan_light.cutoff, 0.05);
+        assert_eq!(vulkan_light, dx12_light);
 
         let vulkan_dark = TextRendering::defaults_for(TextRenderingBackend::Vulkan, true);
         assert_eq!(vulkan_dark.antialiasing, TextAntialiasing::Msaa16);
@@ -183,7 +181,7 @@ fn backend_defaults_and_overrides_are_independent_per_backend() {
     let mut backends = TextRenderingBackends::default();
     let dx12_custom = TextRenderingPreferences {
         light: TextRendering {
-            gamma: 1.25,
+            gamma: 1.5,
             ..TextRendering::defaults_for(TextRenderingBackend::Dx12, false)
         },
         dark: TextRendering::defaults_for(TextRenderingBackend::Dx12, true),

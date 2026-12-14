@@ -277,6 +277,7 @@ fn decision_migration_runs10_precommit_fk_failure_rolls_back_schema_rows_and_sta
         MIGRATIONS[9].sql
     );
     let steps = [Migration {
+        rebuild_tables: false,
         to: 10,
         name: "029_fk_failure_fixture.sql",
         sql: Box::leak(sql.into_boxed_str()),

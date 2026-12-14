@@ -3,6 +3,45 @@
 use super::*;
 use crate::mainview::harness::container;
 
+#[test]
+fn a_hidden_working_assignment_owns_no_timer_and_becomes_active_again() {
+    use crate::bots::{roster::RosterBot, view::assignment::Header};
+    let (mut v, _) = container();
+    v.reduced_motion = false;
+    let bot = RosterBot::from(crate::bots::tests::bot(
+        koru_ai_core::bots::BotId::mint(),
+        koru_store_core::ids::WorkspaceId::new(),
+        "Scout",
+        false,
+    ));
+    let thread = ChatId::new();
+    assert!(v.open_bot_conversation(bot, thread));
+    let index = v.tabs().active();
+    let TabView::Bot(tab) = v.active_view() else {
+        panic!("assigned conversation")
+    };
+    tab.set_assignment_header(Some(Header {
+        thread,
+        title: "Origin".into(),
+        source: None,
+        notice: None,
+        repair: false,
+        retry: None,
+    }));
+    tab.conversation_mut()
+        .unwrap()
+        .set_status(ChatStatus::Working, false);
+    assert!(v.chat_status_deadline().is_some());
+    assert!(v.open_ai_chat_tab_for(ChatId::new()));
+    assert_eq!(
+        v.chat_status_deadline(),
+        None,
+        "parked assignment has no animation or poll deadline"
+    );
+    v.select(index);
+    assert!(v.chat_status_deadline().is_some(), "visible again");
+}
+
 fn tab_status(v: &MainView, chat: ChatId) -> ChatStatus {
     v.tabs()
         .iter()

@@ -9,7 +9,7 @@ fn activity_reader_reaches_requests_after_two_hundred_and_rejects_repeating_curs
     use koru_ai_core::bots::{BotActivity, BotActivityCursor, BotActivityState};
     let bot = BotId::mint();
     let cursor = BotActivityCursor {
-        bot: bot.as_uuid(),
+        bot: Some(bot.as_uuid()),
         thread: uuid::Uuid::from_u128(200),
     };
     let mut calls = 0;
@@ -22,6 +22,7 @@ fn activity_reader_reaches_requests_after_two_hundred_and_rejects_repeating_curs
             (201, 205, None)
         };
         Ok(BotActivityPage {
+            rooms: vec![],
             entries: (start..=end)
                 .map(|n| BotActivity {
                     bot_id: bot,
@@ -47,6 +48,7 @@ fn activity_reader_reaches_requests_after_two_hundred_and_rejects_repeating_curs
         activity_pages(|_| {
             calls += 1;
             Ok(BotActivityPage {
+                rooms: vec![],
                 entries: vec![],
                 truncated: true,
                 next_cursor: Some(cursor),
@@ -247,6 +249,7 @@ fn a_listing_that_stops_at_its_page_limit_says_more_are_left() {
         let chat = ChatId::new();
         Ok(BotResponse::TrashedChats {
             page: BotTrashedChatPage {
+                rooms: vec![],
                 chats: vec![crate::bots::tests::trashed_chat(
                     BotId::mint(),
                     "Writer",

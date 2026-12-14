@@ -1323,6 +1323,16 @@ fn the_serialization_vectors_are_current() {
             .build(&ctx, fixed_event_id(), FIXED_TIME),
         ),
         (
+            "terminal.code.operation",
+            Draft::from(crate::TerminalCodeOperation {
+                operation: crate::TerminalCodeOp::Create,
+                outcome: crate::TerminalCodeOutcome::Ok,
+                duration_ms_bucket: bucket(42),
+                refusal_reason: crate::TerminalCodeRefusalReason::None,
+            })
+            .build(&ctx, fixed_event_id(), FIXED_TIME),
+        ),
+        (
             "settings.mini_app_pins_changed",
             Draft::from(crate::SettingsMiniAppPinsChanged).build(
                 &ctx,

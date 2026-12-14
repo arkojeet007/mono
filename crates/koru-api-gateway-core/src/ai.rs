@@ -84,7 +84,7 @@ pub const ROUTES: &[AiRoute] = &[
         method: "POST",
         path: "/v1/ai/bots/engine",
         scope: AiScope::ManageBots,
-        summary: "Read or change engine-owned Bots and conversations",
+        summary: "Read or change engine-owned Bots and conversations and inspect workspace Metrics",
         returns: "An owner-scoped read, revision-checked durable receipt, or explicit live-feed gap. Available only when the supervised Bots engine is composed; no legacy data is read.",
         handler: || {
             post(crate::bots_engine::command).layer(DefaultBodyLimit::max(
@@ -101,7 +101,7 @@ pub const ROUTES: &[AiRoute] = &[
         method: "POST",
         path: "/v1/ai/bots",
         scope: AiScope::ManageBots,
-        summary: "Create or configure an engine-owned Bot, manage its Library and Routines, pause, archive, trash or restore it, and list its conversations and activity",
+        summary: "Manage an engine-owned Bot, its Library and Routines, list conversations and activity, and inspect workspace Metrics",
         returns: "Native engine configuration, revision-checked receipts, Library page bindings, Routine observations and controls, conversation references or lifecycle progress. New Routines are enabled by default. Library pages provide context without granting edit permission. Conversation history and messages use the Bot thread API; ordinary AI chats and Runs do not execute Bot work.",
         handler: || post(bot_command),
         request: AiBody::Json(|g| g.subschema_for::<koru_ai_wire::BotCommand>()),
@@ -881,6 +881,13 @@ pub fn extend_openapi(document: &mut serde_json::Value) {
                 "schema": {"type": "string", "format": "uuid"}
             }));
         }
+        if route.operation_id == "ai_read_attachment" {
+            parameters.push(json!({
+                "name": "artifact", "in": "query", "required": false,
+                "description": "Require a Bot artifact bound to published evidence in this thread.",
+                "schema": {"type":"boolean","default":false}
+            }));
+        }
         if route.operation_id == "ai_put_attachment" {
             parameters.push(json!({
                 "name": "name", "in": "query", "required": true,
@@ -1122,8 +1129,8 @@ async fn cancel_ollama_pull(
     answer(call(move || client.cancel_ollama_pull(context)).await)
 }
 
-async fn bot_command(
-    State(state): State<Arc<GatewayState>>,
+pub(crate) async fn bot_command(
+    State(state): State<crate::bots_engine::BotInput>,
     Extension(principal): Extension<GatewayPrincipal>,
     payload: Result<Json<koru_ai_wire::BotCommand>, JsonRejection>,
 ) -> Response {
@@ -1926,10 +1933,17 @@ async fn restage_attachment(
     answer(call(move || client.restage_attachment(context, chat, attachment, request)).await)
 }
 
+#[derive(serde::Deserialize)]
+struct DownloadQuery {
+    #[serde(default)]
+    artifact: bool,
+}
+
 async fn read_attachment(
     State(state): State<Arc<GatewayState>>,
     Extension(principal): Extension<GatewayPrincipal>,
     Path((chat, attachment)): Path<(String, String)>,
+    Query(query): Query<DownloadQuery>,
 ) -> Response {
     let Some(chat) = ChatId::parse(&chat) else {
         return invalid_identity("chat");
@@ -1945,9 +1959,13 @@ async fn read_attachment(
         &state,
         &principal,
         chat,
-        crate::bots_engine::attachments::Operation::Read {
-            id: attachment,
-            thumbnail: false,
+        if query.artifact {
+            crate::bots_engine::attachments::Operation::ReadArtifact(attachment)
+        } else {
+            crate::bots_engine::attachments::Operation::Read {
+                id: attachment,
+                thumbnail: false,
+            }
         },
     )
     .await

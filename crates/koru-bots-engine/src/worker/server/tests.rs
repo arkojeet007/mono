@@ -6,6 +6,7 @@ use super::*;
 fn connected_guest_only_accepts_its_own_text_envelopes() {
     let bot = Uuid::new_v4();
     let mut envelope = crate::messages::Envelope {
+        mentions: vec![],
         id: Uuid::new_v4(),
         to: bot,
         thread: None,
@@ -33,6 +34,9 @@ fn connected_guest_only_accepts_its_own_text_envelopes() {
     envelope.to = Uuid::new_v4();
     assert!(!allowed("fixture", &envelope));
     envelope.to = bot;
+    envelope.mentions.push(Uuid::new_v4());
+    assert!(!allowed("fixture", &envelope));
+    envelope.mentions.clear();
     envelope
         .references
         .push(serde_json::json!({"page":"forbidden"}));

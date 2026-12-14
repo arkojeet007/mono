@@ -142,7 +142,7 @@ fn one(ws: &WorkspaceDoc, id: NodeId, depth: usize) -> Result<ProjectedNode, Str
         // Set by the caller, which is the only place that knows: the answer is
         // a fact about where this node sits in the walk, not about the node.
         in_trash: false,
-        attrs: attrs(&node.content),
+        attrs: attrs(&node.content, &runs),
         runs: runs.iter().map(run).collect(),
     })
 }
@@ -178,10 +178,27 @@ fn run(r: &TextRun) -> ProjectedRun {
     }
 }
 
-fn attrs(content: &Content) -> Vec<ProjectedAttr> {
+fn attrs(content: &Content, runs: &[TextRun]) -> Vec<ProjectedAttr> {
+    // A generic whole-text edit can remove the inline mark without deleting
+    // its record. Task queries have no runs to distinguish that residue from
+    // a live assignment. Blobs intentionally carry unanchored attributes.
+    let anchors = (content.as_text().is_some()
+        && content
+            .attrs()
+            .iter()
+            .any(|attr| attr.role == koru_core::attributes::ROLE_BOT_ASSIGNMENT))
+    .then(|| {
+        runs.iter()
+            .filter_map(|run| run.pill)
+            .collect::<std::collections::HashSet<_>>()
+    });
     content
         .attrs()
         .iter()
+        .filter(|a| {
+            a.role != koru_core::attributes::ROLE_BOT_ASSIGNMENT
+                || anchors.as_ref().is_none_or(|ids| ids.contains(&a.id))
+        })
         .map(|a| {
             // **The tag and the value, apart.** A consumer asking "every due
             // date this month" must not have to parse every string and hope; it

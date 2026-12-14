@@ -8,13 +8,12 @@ fn routes() -> Vec<(AcpRoute, &'static str)> {
         (AcpRoute::opencode(), "1.18.27"),
         (AcpRoute::kimi(), "0.42.0"),
         (AcpRoute::grok(), "grok 1.0.25 (f7e67d6988e2) [stable]"),
-        // No printed version: the carrier is the executable's SHA-256.
-        (
-            AcpRoute::antigravity(),
-            "04fd51b5c6dfb6d11e649c2cfc61a64ca31d9a4a58a9a3e5c93db934cd7a9695",
-        ),
+        (AcpRoute::antigravity(), "1.5.30"),
         // The floor's print is not recorded yet; the commit is a stand-in.
         (AcpRoute::devin(), "devin 3000.11.1 (0123abcd)"),
+        (AcpRoute::copilot(), "GitHub Copilot CLI 1.0.121."),
+        (AcpRoute::qwen(), "0.27.2"),
+        (AcpRoute::muse(), "Muse Code 1.4.28 (1.4.28-R10562.1)"),
     ]
 }
 
@@ -134,7 +133,21 @@ fn a_release_above_the_pin_is_admitted_and_one_below_it_is_not() {
         AcpRoute::grok().parse_version("1.0.40").is_err(),
         "not grok's print"
     );
-    assert!(AcpRoute::antigravity().parse_version("1.2.2").is_err());
+    assert_eq!(
+        AcpRoute::antigravity()
+            .parse_version("1.5.30\r\n")
+            .unwrap()
+            .as_str(),
+        "1.5.30"
+    );
+    assert_eq!(
+        AcpRoute::antigravity()
+            .parse_version("1.6.0")
+            .unwrap()
+            .as_str(),
+        "1.6.0"
+    );
+    assert!(AcpRoute::antigravity().parse_version("1.5.29").is_err());
     // Devin's own print, `devin <version> (<commit>)`, floor 3000.11.1.
     // Both copies the acceptance machine had are below it: the standalone
     // CLI, 3000.10.21, and the desktop app's, 3000.10.48.
@@ -346,10 +359,10 @@ fn recorded_routes() -> Vec<(
         ),
         (
             AcpRoute::antigravity(),
-            include_str!("fixtures/antigravity-1.2.1/digest.txt"),
-            include_str!("fixtures/antigravity-1.2.1/initialize.json"),
-            include_str!("fixtures/antigravity-1.2.1/new-session.json"),
-            include_str!("fixtures/antigravity-1.2.1/auth-required.json"),
+            include_str!("fixtures/antigravity-1.5.30/version.txt"),
+            include_str!("fixtures/antigravity-1.5.30/initialize.json"),
+            include_str!("fixtures/antigravity-1.5.30/new-session.json"),
+            include_str!("fixtures/antigravity-1.5.30/auth-required.json"),
         ),
         // 3000.10.48's frames, run under the floor's version: the recorded
         // print is below the floor now, and 3000.11.x's are not captured.
@@ -359,6 +372,27 @@ fn recorded_routes() -> Vec<(
             include_str!("fixtures/devin-3000.10.48/initialize.json"),
             include_str!("fixtures/devin-3000.10.48/new-session.json"),
             include_str!("fixtures/devin-3000.10.48/auth-required.json"),
+        ),
+        (
+            AcpRoute::copilot(),
+            include_str!("fixtures/copilot-1.0.121/version.txt"),
+            include_str!("fixtures/copilot-1.0.121/initialize.json"),
+            include_str!("fixtures/copilot-1.0.121/new-session.json"),
+            include_str!("fixtures/copilot-1.0.121/auth-required.json"),
+        ),
+        (
+            AcpRoute::qwen(),
+            include_str!("fixtures/qwen-0.27.2/version.txt"),
+            include_str!("fixtures/qwen-0.27.2/initialize.json"),
+            include_str!("fixtures/qwen-0.27.2/new-session.json"),
+            include_str!("fixtures/qwen-0.27.2/auth-required.json"),
+        ),
+        (
+            AcpRoute::muse(),
+            include_str!("fixtures/muse-1.4.28/version.txt"),
+            include_str!("fixtures/muse-1.4.28/initialize.json"),
+            include_str!("fixtures/muse-1.4.28/new-session.json"),
+            include_str!("fixtures/muse-1.4.28/auth-required.json"),
         ),
     ]
 }
@@ -608,10 +642,21 @@ fn a_refused_print_names_both_versions_and_a_crash_did_not_start() {
             }
         ));
     }
-    // A digest-identified route has a reviewed list, not a floor.
     assert_eq!(
         AcpRoute::antigravity().need(),
-        Some(VersionNeed::Reviewed("1.2.1".into()))
+        Some(VersionNeed::AtLeast("1.5.30".into()))
+    );
+    assert_eq!(
+        AcpRoute::copilot().need(),
+        Some(VersionNeed::AtLeast("1.0.121".into()))
+    );
+    assert_eq!(
+        AcpRoute::qwen().need(),
+        Some(VersionNeed::AtLeast("0.27.2".into()))
+    );
+    assert_eq!(
+        AcpRoute::muse().need(),
+        Some(VersionNeed::AtLeast("1.4.28".into()))
     );
 }
 

@@ -298,17 +298,7 @@ impl BotView {
             // A row chosen from the list: open in its own tab (or focus the tab
             // already showing it), leaving the Bot's main tab on its main chat.
             changed |= self.close_compact_list();
-            if chat != self.chat
-                && let Some(bot) = self.bot
-            {
-                self.pending_conversation_open = Some(super::ConversationTarget {
-                    bot,
-                    name: self.bot_display_name(),
-                    chat,
-                    result: None,
-                });
-                changed = true;
-            }
+            changed |= self.request_conversation_open(chat);
         }
         // **A rename the owner refused says why under the list** (the
         // fourth window run: refused in silence, the reason only in a
@@ -418,6 +408,22 @@ impl BotView {
         if !self.send_list(command) {
             self.conversations.create_unsent();
         }
+        true
+    }
+
+    pub(super) fn request_conversation_open(&mut self, chat: ChatId) -> bool {
+        let Some(bot) = self.bot else {
+            return false;
+        };
+        if self.chat == chat {
+            return false;
+        }
+        self.pending_conversation_open = Some(super::ConversationTarget {
+            bot,
+            name: self.bot_display_name(),
+            chat,
+            result: None,
+        });
         true
     }
 

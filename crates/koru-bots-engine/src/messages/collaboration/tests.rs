@@ -3,6 +3,7 @@ use super::*;
 use crate::{authority::Binding, person};
 mod branches;
 mod returns;
+mod rooms;
 
 struct Fixture {
     db: Database,
@@ -62,6 +63,7 @@ impl Fixture {
             .accept_message(
                 &self.person,
                 &Envelope {
+                    mentions: Vec::new(),
                     id: Uuid::new_v4(),
                     to: self.bots[0].0,
                     thread: Some(self.bots[0].1),
@@ -170,6 +172,58 @@ fn side_answer_continues_origin_without_holding_asking_turn_or_reply_loop() {
     assert_eq!(f.count("SELECT count(*) FROM inbox"), 1);
     f.publish(&continuation);
     assert_eq!(f.count("SELECT count(*) FROM inbox"), 0);
+    assert_eq!(f.count("SELECT count(*) FROM bot_dispatches"), 1);
+}
+
+#[cfg(all(windows, feature = "cloud-bot-preview"))]
+#[test]
+fn vm_accepts_both_sides_of_real_dispatch_and_subsequent_owner_chat() {
+    use crate::bot_worker::runtime::preview::{peers::packet, project};
+    let mut f = Fixture::new(0);
+    let owner = Uuid::new_v4();
+    f.person.sender = format!("person:{owner}");
+    f.add();
+    f.add();
+    let a = f.bots[0];
+    let b = f.bots[1];
+    f.send("private owner instructions".into());
+    let first = f.claim(a.0, a.1);
+    assert!(packet(&first, a.0, a.1).is_none());
+    let (_, sent) = f.ask(&first, a, b.0);
+    let side = serde_json::from_value(sent["thread"].clone()).unwrap();
+    f.publish(&first);
+    let ask = f.claim(b.0, side);
+    let frame = packet(&ask, b.0, side).unwrap();
+    assert_eq!(
+        frame,
+        json!({"peer":true,"turn":ask.turn.id,"text":"Synthetic request","history":[]})
+    );
+    assert!(project(&ask, b.0, owner, side).is_none());
+    f.publish(&ask);
+    // The owner types while a reply from the side thread is queued.
+    f.send("next".into());
+    let answer =
+        f.db.claim_bounded(
+            a.0,
+            a.1,
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            &Resume::Rebuilt,
+            65536,
+            6,
+            1,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+    f.db.delivery_accepted(answer.turn, answer.id).unwrap();
+    assert_eq!(
+        packet(&answer, a.0, a.1).unwrap(),
+        json!({"peer":true,"turn":answer.turn.id,"text":"Synthetic answer","history":[]})
+    );
+    f.publish(&answer);
+    let next = f.claim(a.0, a.1);
+    assert_eq!(project(&next, a.0, owner, a.1).unwrap()["text"], "next");
     assert_eq!(f.count("SELECT count(*) FROM bot_dispatches"), 1);
 }
 
@@ -544,9 +598,25 @@ fn delete_forever_of_one_conversation_leaves_the_bot() {
     let (_, sent) = f.ask(&first, a, b.0);
     let side: Uuid = serde_json::from_value(sent["thread"].clone()).unwrap();
     f.publish(&first);
-    let main = person::purge::thread(&mut f.db, &f.person, Uuid::new_v4(), a.0, a.1, 7);
+    let main = person::purge::thread(
+        &mut f.db,
+        &f.person,
+        Uuid::new_v4(),
+        Some(a.0),
+        a.1,
+        None,
+        7,
+    );
     assert_eq!(main.err(), Some(Error::NotAllowed), "never the main one");
-    let active = person::purge::thread(&mut f.db, &f.person, Uuid::new_v4(), a.0, side, 7);
+    let active = person::purge::thread(
+        &mut f.db,
+        &f.person,
+        Uuid::new_v4(),
+        Some(a.0),
+        side,
+        None,
+        7,
+    );
     assert_eq!(active.err(), Some(Error::NotAllowed), "only from Trash");
     f.db.connection
         .execute(
@@ -554,9 +624,17 @@ fn delete_forever_of_one_conversation_leaves_the_bot() {
             [side.to_string()],
         )
         .unwrap();
-    let purged = person::purge::thread(&mut f.db, &f.person, Uuid::new_v4(), a.0, side, 7)
-        .unwrap()
-        .answer;
+    let purged = person::purge::thread(
+        &mut f.db,
+        &f.person,
+        Uuid::new_v4(),
+        Some(a.0),
+        side,
+        None,
+        7,
+    )
+    .unwrap()
+    .answer;
     assert!(!purged.whole);
     assert_eq!(purged.threads, vec![side]);
     assert_eq!(

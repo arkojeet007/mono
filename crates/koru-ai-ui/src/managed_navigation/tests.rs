@@ -1,6 +1,166 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
 
+#[test]
+fn room_transcript_keeps_host_guest_and_permanently_removed_faces_distinct() {
+    let (mut view, _, _) = surface();
+    let state = view.managed.as_mut().unwrap();
+    let host = state.snapshot.conversation.label.bot_id.as_uuid();
+    let ids = [host, Uuid::new_v4(), Uuid::new_v4()];
+    let mut room = crate::managed_surface::tests::fixture_room(&ids);
+    room.participants[1].active = false; // archived, not deleted
+    room.participants[2].active = false;
+    room.participants[2].deleted = true;
+    for (index, bot) in ids.iter().enumerate() {
+        let mut message = managed::tests::message(index as u64 + 1, Uuid::new_v4());
+        message.sender = bot.to_string();
+        let mut old = room.participants[index].clone();
+        old.deleted = false; // an older history page
+        message.sender_info = Some(old);
+        state.ingest(message);
+    }
+    state.snapshot.room = Some(room);
+    view.rebuild_managed_navigation(248.);
+    let rows = &view.navigation().rows;
+    assert_eq!(rows.len(), 3);
+    for (index, row) in rows.iter().enumerate() {
+        assert!(row.height > 0. && row.action.is_none());
+        assert_eq!(row.targets[0].avatar, Some(index as u8));
+        assert_eq!(row.targets[0].bot.as_uuid(), ids[index]);
+        assert_eq!(row.targets[0].name.contains("removed"), index == 2);
+        assert!(row.targets[0].name.contains(&format!("Specialist {index}")));
+    }
+    view.place_managed_navigation(None, 0.);
+    view.conversation_hit_rect = Rect::new(0., 0., 248., 440.);
+    let accessible = view.attention_card_semantics().unwrap();
+    assert!(
+        accessible
+            .details
+            .contains("Specialist 2 · removed\nSaved reply")
+    );
+    assert!(accessible.controls.is_empty());
+}
+
+#[test]
+fn typed_suggestions_require_a_visible_invitation_and_an_explicit_person_click() {
+    let (mut view, jobs, _) = surface();
+    let state = view.managed.as_mut().unwrap();
+    let thread = state.thread();
+    let host = state.snapshot.conversation.label.bot_id.as_uuid();
+    let new = Uuid::new_v4();
+    state.snapshot.room = Some(crate::managed_surface::tests::fixture_room(&[
+        host,
+        Uuid::new_v4(),
+    ]));
+    let mut note = managed::tests::message(1, Uuid::new_v4());
+    note.sender = host.to_string();
+    note.content
+        .references
+        .push(serde_json::json!({"kind":"suggest_participant","bot":new}));
+    state.ingest(note.clone()); // arbitrary prose cannot offer membership
+    view.set_mention_names(&HashMap::from([(new, "Comms".into())]));
+    view.rebuild_managed_navigation(280.);
+    assert!(view.navigation().room_actions.is_empty());
+    note.id = Uuid::new_v4();
+    note.sequence = 2;
+    note.kind = "setup_note".into();
+    note.content.body.clear();
+    view.managed.as_mut().unwrap().ingest(note);
+    view.rebuild_managed_navigation(280.);
+    view.place_managed_navigation(None, 0.);
+    view.conversation_hit_rect = Rect::new(0., 0., 280., 400.);
+    let controls = view.attention_card_semantics().unwrap().controls;
+    assert_eq!(controls.len(), 1);
+    assert!(controls[0].name.contains("Add @Comms"));
+    assert!(jobs.try_recv().is_err());
+    let key = controls[0].key;
+    assert!(view.attention_card_activate(key));
+    assert!(!view.attention_card_activate(key));
+    let Command::Engine {
+        command:
+            wire::Command::AddParticipant {
+                id,
+                thread: called,
+                bot,
+            },
+        ..
+    } = jobs.try_recv().unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!((called, bot.as_uuid()), (thread, new));
+    view.managed_reply(
+        thread,
+        wire::Response::Changed {
+            request: id,
+            replayed: false,
+        },
+    );
+    assert!(
+        !view.attention_card_activate(key),
+        "already accepted, refresh not here yet"
+    );
+    view.managed.as_mut().unwrap().snapshot.room =
+        Some(crate::managed_surface::tests::fixture_room(&[host, new]));
+    assert!(
+        !view.attention_card_activate(key),
+        "old rendered actions revalidate membership"
+    );
+    view.rebuild_managed_navigation(280.);
+    assert!(view.navigation().room_actions.is_empty());
+    assert!(jobs.try_recv().is_err());
+}
+
+#[test]
+fn keyboard_can_open_a_lone_pause_even_after_back_to_thread() {
+    let (mut view, jobs, _) = surface();
+    let state = view.managed.as_mut().unwrap();
+    let thread = state.thread();
+    let host = state.snapshot.conversation.label.bot_id.as_uuid();
+    let mut room = crate::managed_surface::tests::fixture_room(&[host, Uuid::new_v4()]);
+    room.pause_target = Some(Uuid::new_v4());
+    room.hop_count = 4;
+    room.paused_reason = Some("hop_limit".into());
+    state.snapshot.room = Some(room);
+    state.snapshot.conversation.label.purpose = koru_ai_core::bots::BotChatPurpose::Additional;
+    view.rebuild_managed_navigation(320.);
+    view.place_managed_navigation(None, 0.);
+    for _ in 0..2 {
+        assert!(view.focus_managed_navigation(false));
+        assert_eq!(
+            view.managed_navigation_key(&Key::Named(NamedKey::Enter), ModifiersState::empty()),
+            Some(true)
+        );
+        assert!(view.assignment_attention_open());
+        assert!(
+            matches!(jobs.try_recv().unwrap(),Command::RoutineReview{command:koru_ai_wire::bot_routines::Command::Reviews{thread:Some(id),..},..} if id==thread)
+        );
+        assert!(view.dismiss_assignment_attention());
+    }
+}
+
+#[test]
+fn published_artifact_evidence_is_neither_prose_nor_a_handoff() {
+    let (mut view, _, _) = crate::managed_surface::tests::surface();
+    let mut message = crate::managed::tests::message(1, Uuid::new_v4());
+    let id = message.id;
+    let attachment = Uuid::new_v4();
+    message.kind = "setup_note".into();
+    message.content.body.clear();
+    message.content.attachments.push(serde_json::json!({
+        "id": attachment, "file_name": "report.txt", "mime_type": "text/plain", "byte_count": 7
+    }));
+    message.content.references.push(serde_json::json!({
+        "notice": "artifact_published", "turn": Uuid::new_v4(), "artifact": Uuid::new_v4(),
+        "attachment": attachment, "file_name": "report.txt", "kind": "file"
+    }));
+    assert!(!crate::managed::is_visible_message(&message));
+    assert!(super::handoff::card(&message.content.references[0], koru_i18n::Lang::En).is_none());
+    view.managed.as_mut().unwrap().ingest(message);
+    view.rebuild_managed_navigation(420.0);
+    assert!(!view.navigation().rows.iter().any(|r| r.id == id));
+}
+
 /// **A Bot's own words carry no name in its own conversations**: the tab
 /// says whose chat it is (2026-11-23, replacing the single-Bot-main-only
 /// rule). A Bot that joined is still named on each of its messages.
@@ -626,7 +786,8 @@ fn outputs_open_native_document_and_partial_pages_keep_the_complete_view() {
     assert!(!state.ingest(Page {
         items: vec![],
         next: Some(Uuid::new_v4()),
-        after: None
+        after: None,
+        ..Default::default()
     }));
     assert_eq!(state.items.len(), 1);
     surface.rebuild_managed_navigation(420.0);
@@ -1756,8 +1917,8 @@ fn timeline_card_reply_links_project_previews_and_open_og_card() {
     let row = &view.managed.as_ref().unwrap().navigation.rows[0];
     let block = &row.replies[0].blocks[0];
     assert!(
-        block.text.contains(crate::link_preview::LEAD),
-        "timeline card link must keep preview icon room: {:?}",
+        !block.text.contains(crate::link_preview::LEAD),
+        "a timeline link without an icon must start with its label: {:?}",
         block.text
     );
     assert!(

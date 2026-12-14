@@ -193,14 +193,16 @@ impl Database {
         if current.provider != saved.provider {
             return Err(Error::InvalidRequest);
         }
-        // The newest turn, interrupted by the person's *Start new*.
+        // The newest turn, interrupted by the person's *Start new*, or
+        // explicitly retried after Stop revoked its provider credential.
         saved.fresh_session = self.connection.query_row(
-            "SELECT COALESCE((SELECT state='interrupted' AND json_extract(CAST(details AS TEXT),'$.fresh_session')=1 FROM turns WHERE bot=?1 AND thread=?2 ORDER BY generation DESC LIMIT 1),0)",
+            "SELECT COALESCE((SELECT state IN ('interrupted','stopped') AND json_extract(CAST(details AS TEXT),'$.fresh_session')=1 FROM turns WHERE bot=?1 AND thread=?2 ORDER BY generation DESC LIMIT 1),0)",
             [who.bot.to_string(), thread.to_string()],
             |r| r.get(0),
         )?;
         Ok(saved)
     }
+    #[cfg(test)]
     pub(crate) fn setup_failure(
         &mut self,
         who: Worker,
@@ -209,6 +211,20 @@ impl Database {
         session: Option<uuid::Uuid>,
         code: SetupFailure,
         now: i64,
+    ) -> Result<(), Error> {
+        self.setup_failure_at_launch(who, assignment, thread, session, code, now, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn setup_failure_at_launch(
+        &mut self,
+        who: Worker,
+        assignment: uuid::Uuid,
+        thread: uuid::Uuid,
+        session: Option<uuid::Uuid>,
+        code: SetupFailure,
+        now: i64,
+        provenance: Option<&crate::carrier::LaunchProvenance>,
     ) -> Result<(), Error> {
         use rusqlite::{OptionalExtension, params};
         let tx = self.connection.transaction()?;
@@ -225,13 +241,21 @@ impl Database {
         }) {
             return Ok(());
         }
+        if crate::messages::turns::floor::is_room(&tx, thread)? {
+            let current = match &existing {
+                Some((_, state)) => state == "running",
+                None => crate::messages::turns::floor::may_fail_start(&tx, thread, who.bot, now)?,
+            };
+            if !current {
+                return Err(Error::StaleTurn);
+            }
+        }
         let turn = if let Some((turn, _)) = existing {
             tx.execute("UPDATE turns SET state='needs_you',details=CAST(json_set(CAST(details AS TEXT),'$.setup_failure',?2) AS BLOB) WHERE id=?1",params![turn,serde_json::to_value(code).map_err(|_|Error::InvalidRequest)?.as_str()])?;
             turn
         } else {
             let turn = uuid::Uuid::new_v4().to_string();
-            let details = serde_json::to_vec(&serde_json::json!({"setup_failure":code}))
-                .map_err(|_| Error::InvalidRequest)?;
+            let details = crate::carrier::turn_details(provenance, Some(code))?;
             let grant = crate::routines::grant(&tx, who.bot, thread)?;
             tx.execute("INSERT INTO turns(id,thread,bot,session,grant,state,generation,worker_incarnation,details,created_at_ms) SELECT ?1,?2,id,?3,?8,'needs_you',(SELECT COALESCE(MAX(generation),0)+1 FROM turns WHERE bot=?4 AND thread=?2),?5,?6,?7 FROM bots WHERE id=?4",params![turn,thread.to_string(),session.map(|id|id.to_string()),who.bot.to_string(),who.incarnation.to_string(),details,now,grant])?;
             turn

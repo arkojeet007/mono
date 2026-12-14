@@ -20,11 +20,14 @@ pub(super) fn auth_status(params: &Value) -> WrapperAuth {
     }
 }
 
-pub(super) fn validate_handshake(initialized: &Value) -> Result<(), ProviderFailure> {
+pub(super) fn validate_handshake(
+    initialized: &Value,
+    expected_version: &ProviderVersion,
+) -> Result<(), ProviderFailure> {
     if initialized
         .pointer("/agentInfo/version")
         .and_then(Value::as_str)
-        != Some(koru_session_profiles::CLAUDE_ADAPTER_VERSION)
+        != Some(expected_version.as_str())
         || !initialized
             .pointer("/agentCapabilities/_meta/authStatus")
             .is_some_and(Value::is_object)

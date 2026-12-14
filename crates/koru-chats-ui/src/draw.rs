@@ -113,7 +113,7 @@ impl ChatsSurface {
             // *Pinned*, in the dim small label the navigator's other
             // section headings wear (Home's *Recent*, Agents' *Projects*).
             Row::PinnedHeading => {
-                let layout = engine.simple_layout(t(lang, Key::ChatsPinned), theme::role::hint());
+                let layout = engine.simple_layout(t(lang, Key::ChatsPinned), theme::role::ui());
                 self.work.layouts += 1;
                 scene::draw_layout_first_line(
                     scene,
@@ -157,9 +157,9 @@ impl ChatsSurface {
                 // An unread chat's title is semibold until it is opened
                 // (D83), in the ink its treatment gives every title.
                 let style = if status == crate::ChatStatus::Unread {
-                    theme::role::row().with_weight(theme::FontWeight::SemiBold)
+                    theme::role::ui().with_weight(theme::FontWeight::SemiBold)
                 } else {
-                    theme::role::row()
+                    theme::role::ui()
                 };
                 let ink = if treatment == "Card" {
                     p.text

@@ -16,6 +16,9 @@ pub(super) enum AcpDialect {
     Grok,
     Antigravity,
     Devin,
+    Copilot,
+    Qwen,
+    Muse,
 }
 
 impl AcpDialect {
@@ -28,15 +31,10 @@ impl AcpDialect {
             Self::Grok => profiles::GROK_REGISTRATION,
             Self::Antigravity => profiles::ANTIGRAVITY_REGISTRATION,
             Self::Devin => profiles::DEVIN_REGISTRATION,
+            Self::Copilot => profiles::COPILOT_REGISTRATION,
+            Self::Qwen => profiles::QWEN_REGISTRATION,
+            Self::Muse => profiles::MUSE_REGISTRATION,
         })
-    }
-
-    /// Google's `agy_acp_server.exe` has no `--version` flag (absl rejects
-    /// it), so the executable is identified by its SHA-256 instead: the
-    /// "printed" half of each pin is that digest. Its `initialize` names the
-    /// version too, and the handshake checks the two agree.
-    pub(super) fn identified_by_digest(self) -> bool {
-        self == Self::Antigravity
     }
 
     /// OpenCode's list comes from its catalog commands, because the
@@ -48,41 +46,21 @@ impl AcpDialect {
         match self {
             Self::OpenCode => CatalogSource::Listing,
             Self::Generic => CatalogSource::OnDemand,
-            Self::Claude | Self::Kimi | Self::Grok | Self::Antigravity | Self::Devin => {
-                CatalogSource::Probe
-            }
+            Self::Claude
+            | Self::Kimi
+            | Self::Grok
+            | Self::Antigravity
+            | Self::Devin
+            | Self::Copilot
+            | Self::Qwen
+            | Self::Muse => CatalogSource::Probe,
         }
     }
 
-    /// Whether closing stdin ends the process. Antigravity's server was
-    /// measured still running 60 s after EOF, with or without a session, so
-    /// its shutdown is the owned tree's termination, not an EOF wait.
-    pub(super) fn exits_on_eof(self) -> bool {
-        self != Self::Antigravity
-    }
-
-    /// Whether each launch unpacks itself into the temp folder. Antigravity's
-    /// one-file bundle writes a 312 MB `_MEI*` folder there per launch and
-    /// deletes it only on an orderly exit — which, never exiting on EOF, it
-    /// does not get — so each launch gets a private TMP the owner removes.
-    pub(super) fn unpacks_into_temp(self) -> bool {
-        self == Self::Antigravity
-    }
-
-    /// The shortest request budget the route can start under. Antigravity's
-    /// server is a one-file bundle that unpacks itself on every launch: its
-    /// `initialize` answered in 7.0-8.5 s on the acceptance machine, over the
-    /// 5 s readiness budget every other route fits in.
-    pub(super) fn request_timeout_floor(self) -> Duration {
-        match self {
-            Self::Antigravity => Duration::from_secs(20),
-            _ => Duration::ZERO,
-        }
-    }
     /// The version number in a `--version` print that is not one of the
     /// pinned ones: the whole print for the CLIs that print a bare number,
-    /// the word after `grok` for Grok, nothing for a digest-identified
-    /// route. The caller checks it against the pin.
+    /// the word after `grok` for Grok, nothing for a generic route. The
+    /// caller checks it against the pin.
     pub(super) fn printed_version(self, printed: &str) -> Option<&str> {
         fn bare(text: &str) -> Option<&str> {
             let text = text.strip_prefix('v').unwrap_or(text);
@@ -93,8 +71,26 @@ impl AcpDialect {
             .then_some(text)
         }
         match self {
-            Self::Generic | Self::Antigravity => None,
-            Self::Claude | Self::Kimi => bare(printed),
+            Self::Generic => None,
+            Self::Claude | Self::Kimi | Self::Antigravity | Self::Qwen => bare(printed),
+            // `GitHub Copilot CLI <version>.` (optionally followed by a second
+            // line naming `copilot update`).
+            Self::Copilot => {
+                let first = printed.lines().next().unwrap_or("").trim();
+                match first.split_ascii_whitespace().collect::<Vec<_>>()[..] {
+                    ["GitHub", "Copilot", "CLI", version] => bare(version.trim_end_matches('.')),
+                    _ => None,
+                }
+            }
+            // `Muse Code <version> (<build>)`, that shape and no other.
+            Self::Muse => match printed.split_ascii_whitespace().collect::<Vec<_>>()[..] {
+                ["Muse", "Code", version, build]
+                    if build.starts_with('(') && build.ends_with(')') =>
+                {
+                    bare(version)
+                }
+                _ => None,
+            },
             // OpenCode 1 printed the bare number; OpenCode 2 prints
             // `opencode v2.4.1` (seen 2026-11-23). Those two shapes only.
             Self::OpenCode => match printed.split_ascii_whitespace().collect::<Vec<_>>()[..] {
@@ -129,12 +125,20 @@ impl AcpDialect {
     }
 
     /// Whether a release newer than the pin is admitted: the CLIs that
-    /// print a version number are; a digest-identified route and a route
-    /// built by hand with its own list (the Generic dialect) are not.
+    /// print a version number are; a route built by hand with its own list
+    /// (the Generic dialect) is not.
     pub(super) fn admits_newer_releases(self) -> bool {
         matches!(
             self,
-            Self::Claude | Self::OpenCode | Self::Kimi | Self::Grok | Self::Devin
+            Self::Claude
+                | Self::OpenCode
+                | Self::Kimi
+                | Self::Grok
+                | Self::Antigravity
+                | Self::Devin
+                | Self::Copilot
+                | Self::Qwen
+                | Self::Muse
         )
     }
 
@@ -193,12 +197,8 @@ impl AcpDialect {
                 ("grok 1.0.60 (01a8e1c591c0) [stable]", "1.0.60"),
                 ("grok 1.0.70 (f50904eaee6c) [stable]", "1.0.70"),
             ],
-            // SHA-256 of `agy_acp_server.exe` from Google's
-            // agy-acp-server-1.2.1-windows-x86_64.zip (AGENTUX I9, 2026-09-26).
-            Self::Antigravity => &[(
-                "04fd51b5c6dfb6d11e649c2cfc61a64ca31d9a4a58a9a3e5c93db934cd7a9695",
-                "1.2.1",
-            )],
+            // `agy acp --stdio` (built into the `agy` CLI, verified on 1.5.30).
+            Self::Antigravity => &[("1.5.30", "1.5.30")],
             // 3000.11.1 is the floor because Devin's changelog says it is
             // the release where the MCP servers sent in `session/new` reach
             // the agent and model, thinking effort and speed come through
@@ -207,6 +207,12 @@ impl AcpDialect {
             // 3000.10.48's (`devin-3000.10.48`) — so the print's commit is a
             // stand-in; the commit is never read (`printed_version`).
             Self::Devin => &[("devin 3000.11.1 (unrecorded)", "3000.11.1")],
+            // `copilot --acp` (GitHub Copilot CLI, verified on 1.0.121).
+            Self::Copilot => &[("GitHub Copilot CLI 1.0.121.", "1.0.121")],
+            // `qwen --acp` (Qwen Code CLI, verified on 0.27.2).
+            Self::Qwen => &[("0.27.2", "0.27.2")],
+            // `muse acp` (Meta Muse Code CLI, verified on 1.4.28).
+            Self::Muse => &[("Muse Code 1.4.28 (1.4.28-R10562.1)", "1.4.28")],
         }
     }
 }
@@ -255,9 +261,9 @@ impl AcpRoute {
         route.authenticate_meta = Some(json!({"headless":true}));
         route
     }
-    /// Google's official ACP server for Antigravity. No `authenticate` call:
-    /// its OAuth methods open a browser when no credential is cached, so the
-    /// server's own `settings.json` choice is what a session starts under,
+    /// Google's Antigravity CLI as an ACP server (`agy acp --stdio`). No
+    /// `authenticate` call: its OAuth methods open a browser when no
+    /// credential is cached, so `agy`'s own sign-in (`agy login`) applies,
     /// and a missing sign-in is `session/new`'s -32000. Child sessions stay
     /// uncontrolled — nothing proves how it spawns sub-agents — which keeps
     /// the route out of delegation; a chat does not delegate.
@@ -275,8 +281,25 @@ impl AcpRoute {
         Self::named(AcpDialect::Devin)
     }
 
-    pub(super) fn is_antigravity(&self) -> bool {
-        self.dialect == AcpDialect::Antigravity
+    /// GitHub Copilot CLI as `copilot --acp`. No `authenticate` call:
+    /// Copilot uses its own OAuth login (`copilot login`). Child sessions
+    /// stay uncontrolled, so the route serves chats only.
+    pub fn copilot() -> Self {
+        Self::named(AcpDialect::Copilot)
+    }
+
+    /// Qwen Code CLI as `qwen --acp`. No `authenticate` call: Qwen uses
+    /// `/auth` or `OPENAI_API_KEY`, and a missing sign-in returns `-32000`.
+    /// Child sessions stay uncontrolled, so the route serves chats only.
+    pub fn qwen() -> Self {
+        Self::named(AcpDialect::Qwen)
+    }
+
+    /// Meta's Muse Code CLI as `muse acp`. No `authenticate` call: Muse
+    /// uses `muse login` or `META_API_KEY`. Child sessions stay uncontrolled,
+    /// so the route serves chats only.
+    pub fn muse() -> Self {
+        Self::named(AcpDialect::Muse)
     }
 
     pub(super) fn is_grok(&self) -> bool {

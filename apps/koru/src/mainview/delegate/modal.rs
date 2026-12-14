@@ -346,12 +346,7 @@ pub(crate) struct Delegation {
 }
 
 impl Delegation {
-    /// **The one constructor.** Every gesture reaches the modal through here,
-    /// which is what makes "one code path" a fact rather than a convention.
-    ///
-    /// It takes no origin, deliberately: everything a gesture knew is already
-    /// in `world`, and a surface that also remembered *which* gesture made it
-    /// would be a place for the four to start differing.
+    /// Test entry using the same constructor as re-runs and schedule edits.
     #[cfg(test)]
     pub(crate) fn open(engine: &mut TextEngine, world: World) -> Self {
         Self::open_with_environment(

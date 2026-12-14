@@ -1,0 +1,63 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "result": {
+    "sessionId": "<private-session>",
+    "modes": {
+      "currentModeId": "default",
+      "availableModes": [
+        {"id": "default", "name": "Default", "description": "Ask before edits and commands, per your permission settings."},
+        {"id": "accept-edits", "name": "Accept edits", "description": "Approve file edits in the workspace without asking."},
+        {"id": "auto", "name": "Auto", "description": "Approve edits and safe commands; ask before irreversible actions."},
+        {"id": "plan", "name": "Plan", "description": "Plan carefully before executing a task."}
+      ]
+    },
+    "configOptions": [
+      {
+        "currentValue": "model-a",
+        "options": [
+          {"value": "model-a", "name": "<label>"},
+          {"value": "model-b", "name": "<label>"},
+          {"value": "model-c", "name": "<label>"}
+        ],
+        "id": "model",
+        "name": "<label>",
+        "category": "model",
+        "type": "select"
+      },
+      {
+        "currentValue": "high",
+        "options": [
+          {"value": "low", "name": "Low"},
+          {"value": "medium", "name": "Medium"},
+          {"value": "high", "name": "High"}
+        ],
+        "id": "thought_level",
+        "name": "Thought level",
+        "category": "thought_level",
+        "type": "select"
+      },
+      {
+        "currentValue": "default",
+        "options": [
+          {"value": "default", "name": "Default", "description": "Ask before edits and commands, per your permission settings."},
+          {"value": "accept-edits", "name": "Accept edits", "description": "Approve file edits in the workspace without asking."},
+          {"value": "auto", "name": "Auto", "description": "Approve edits and safe commands; ask before irreversible actions."},
+          {"value": "plan", "name": "Plan", "description": "Plan carefully before executing a task."}
+        ],
+        "id": "mode",
+        "name": "Mode",
+        "category": "mode",
+        "type": "select"
+      }
+    ],
+    "models": {
+      "availableModels": [
+        {"modelId": "model-a", "name": "<label>"},
+        {"modelId": "model-b", "name": "<label>"},
+        {"modelId": "model-c", "name": "<label>"}
+      ],
+      "currentModelId": "model-a"
+    }
+  }
+}

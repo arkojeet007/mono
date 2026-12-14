@@ -133,6 +133,7 @@ pub(super) enum Hit {
     /// pressing it opens the list's own page. Resolved ahead of the row it
     /// sits in, as the tick and the `…` are.
     ListChip(usize),
+    Assignment(usize, uuid::Uuid),
     /// **A value chip on a row** — its due, its priority or its colour —
     /// which opens that value's picker at the pointer. The row and the kind.
     ValueChip(usize, ChipKind),
@@ -444,6 +445,12 @@ pub struct TasksView {
     /// on a chip is resolved from the widths, and a hit test holds no
     /// `&mut TextEngine` to measure with.
     pub(super) row_chip_ws: Vec<Vec<f32>>,
+    assignment_rows: Vec<usize>,
+    assignment_captions: std::collections::HashMap<uuid::Uuid, koru_editor::assignments::Caption>,
+    assignment_open: Option<uuid::Uuid>,
+    artifact_open: Option<koru_editor::assignments::Split>,
+    artifact_focus: bool,
+    assignment_focus: Option<(NodeId, usize, uuid::Uuid)>,
     /// The overflow menu while it is open. **The view's own**, because every row
     /// of it changes this page's query and nothing else — and because it is a
     /// *setting* menu, which stays open when a row is chosen.
@@ -563,6 +570,12 @@ impl TasksView {
             capture: None,
             filters: Filters::default(),
             row_chip_ws: Vec::new(),
+            assignment_rows: Vec::new(),
+            assignment_captions: Default::default(),
+            assignment_open: None,
+            artifact_open: None,
+            artifact_focus: false,
+            assignment_focus: None,
             overflow: None,
             picker: None,
             panel_instance: 0,
@@ -1213,11 +1226,25 @@ impl TasksView {
     /// second vocabulary).
     pub(super) fn row_chips(&self, row: &TaskEntry) -> Vec<RowChip> {
         let mut chips = Vec::new();
+        for (index, (thread, fallback)) in row.assignments.iter().enumerate() {
+            use koru_draw::pill::{AssignmentMark, PillKind};
+            let live = self.assignment_captions.get(thread);
+            let label = live.map_or(fallback.as_str(), |caption| caption.on(row.node));
+            let kind = live.map_or(PillKind::Assignment(0.into(), AssignmentMark::None), |c| {
+                PillKind::Assignment(c.avatar, c.mark)
+            });
+            let focused = self.assignment_focus == Some((row.node, index, *thread));
+            chips.push(RowChip {
+                assignment: Some((kind, focused, focused && self.artifact_focus)),
+                ..RowChip::tag(label.to_owned(), None)
+            });
+        }
         if row.trashed {
             chips.push(RowChip::tag("In trash".to_owned(), None));
         }
         if let Some(face) = row.list.and_then(|id| self.list_face(id)) {
             chips.push(RowChip {
+                assignment: None,
                 kind: ChipKind::Tag,
                 label: face.label(),
                 accent: face.color.clone(),
@@ -1229,6 +1256,7 @@ impl TasksView {
         // the chip reads as *no date* rather than pushing anybody to schedule.
         if row.due.is_some() || !row.completed {
             chips.push(RowChip {
+                assignment: None,
                 kind: ChipKind::Due,
                 label: due_label(row.due, self.today),
                 accent: row.overdue.then(|| super::row::WARM.to_owned()),
@@ -1239,6 +1267,7 @@ impl TasksView {
             && let Some(level) = koru_core::attributes::Priority::parse(priority)
         {
             chips.push(RowChip {
+                assignment: None,
                 kind: ChipKind::Priority,
                 label: koru_editor::chips::priority_label(level).to_owned(),
                 // Its level's colour, the document chip's own.
@@ -1250,6 +1279,7 @@ impl TasksView {
         // the same task's chips, so a task coloured red there is red here.
         if let Some(token) = &row.color {
             chips.push(RowChip {
+                assignment: None,
                 kind: ChipKind::Swatch,
                 label: String::new(),
                 accent: Some(token.clone()),
@@ -1273,13 +1303,19 @@ impl TasksView {
     /// wherever the rows can have changed, and from `set_lists`, since the
     /// list chip's word is the table's.
     pub(super) fn remeasure_row_chips(&mut self) {
+        self.assignment_rows = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, row)| (!row.assignments.is_empty()).then_some(i))
+            .collect();
         let specs: Vec<Vec<RowChip>> = self.rows.iter().map(|row| self.row_chips(row)).collect();
         self.row_chip_ws = specs
             .iter()
             .map(|chips| {
                 chips
                     .iter()
-                    .map(|chip| chip.label_chip().width(&mut self.engine))
+                    .map(|chip| chip.width(&mut self.engine))
                     .collect()
             })
             .collect();
@@ -1295,6 +1331,173 @@ impl TasksView {
         match self.row_chip_ws.get(idx) {
             Some(widths) => super::row::chip_rects(r, widths),
             None => Vec::new(),
+        }
+    }
+
+    pub(crate) fn assignment_menu_target(
+        &self,
+        point: Option<(f32, f32)>,
+    ) -> Option<(&TaskEntry, usize, (f32, f32))> {
+        if self.overflow.is_some() || self.picker.is_some() {
+            return None;
+        }
+        let (i, thread) = match point {
+            Some((x, y)) => {
+                let Hit::Assignment(i, thread) = self.hit_at(x, y)? else {
+                    return None;
+                };
+                (i, thread)
+            }
+            None => (self.selected_row()?, self.assignment_focus?.2),
+        };
+        let row = self.rows.get(i)?;
+        let line = self.lines.iter().position(|l| l == &Line::Task(i))?;
+        let rects = self.row_chip_rects(self.table().row_rect(&self.bands(), line), i);
+        let index = match point {
+            Some((x, y)) => rects.iter().position(|r| r.contains(x, y))?,
+            None => {
+                let (node, index, _) = self.assignment_focus?;
+                (node == row.node).then_some(index)?
+            }
+        };
+        let r = rects.get(index)?;
+        (row.assignments.get(index)?.0 == thread).then_some((
+            row,
+            index,
+            point.unwrap_or((r.x, r.y + r.h)),
+        ))
+    }
+
+    pub(crate) fn assignment_threads(&self) -> impl Iterator<Item = uuid::Uuid> + '_ {
+        self.assignment_rows
+            .iter()
+            .filter_map(|&i| self.rows.get(i))
+            .flat_map(|row| row.assignments.iter().map(|(thread, _)| *thread))
+    }
+
+    pub(crate) fn assignment_sources(
+        &self,
+    ) -> Vec<(koru_core::WorkspaceId, koru_core::DocumentId, uuid::Uuid)> {
+        self.assignment_rows
+            .iter()
+            .filter_map(|&i| self.rows.get(i))
+            .flat_map(|row| {
+                row.assignments
+                    .iter()
+                    .map(|(thread, _)| (row.workspace, row.document, *thread))
+            })
+            .collect()
+    }
+
+    pub(crate) fn set_assignment_captions(
+        &mut self,
+        captions: &std::collections::HashMap<uuid::Uuid, koru_editor::assignments::Caption>,
+    ) -> bool {
+        if self.assignment_captions == *captions {
+            return false;
+        }
+        let old = std::mem::replace(&mut self.assignment_captions, captions.clone());
+        let mut changed = false;
+        for &i in &self.assignment_rows {
+            let Some(row) = self.rows.get(i) else {
+                continue;
+            };
+            if row
+                .assignments
+                .iter()
+                .any(|(thread, _)| old.get(thread) != captions.get(thread))
+            {
+                let chips = self.row_chips(row);
+                self.row_chip_ws[i] = chips
+                    .iter()
+                    .map(|chip| chip.width(&mut self.engine))
+                    .collect();
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    pub(crate) fn take_assignment_open(&mut self) -> Option<uuid::Uuid> {
+        self.assignment_open.take()
+    }
+
+    pub(crate) fn take_artifact_open(&mut self) -> Option<koru_editor::assignments::Split> {
+        self.artifact_open.take()
+    }
+
+    /// The child editor is inset within its band. Its own hit tests take
+    /// editor-local coordinates, the host menu takes Tasks coordinates.
+    pub(crate) fn assignment_note(&self) -> Option<(&Leaf, Rect, (f32, f32), bool)> {
+        let body = self.body.as_ref()?;
+        (body.band.h > 0.).then(|| (body.leaf(), body.band, body.origin, body.focused))
+    }
+
+    pub(crate) fn assignment_controls(&self) -> Vec<koru_editor::assignments::AssignmentControl> {
+        let mut controls = Vec::new();
+        self.visit_assignments(|row, i, thread, label, rect, focus, split| {
+            let Some(attr) = row.assignment_attrs.get(i).copied().flatten() else {
+                return;
+            };
+            controls.push(koru_editor::assignments::AssignmentControl {
+                attr,
+                thread,
+                label: label.to_owned(),
+                bot: split.map_or(rect, |s| s.bot),
+                split,
+                focus: focus.map(|a| a && split.is_some()),
+            });
+        });
+        controls
+    }
+
+    pub(crate) fn assignment_splits(&self) -> Vec<koru_editor::assignments::Split> {
+        let mut splits = Vec::new();
+        self.visit_assignments(|_, _, _, _, _, _, split| splits.extend(split));
+        splits
+    }
+
+    fn visit_assignments(
+        &self,
+        mut visit: impl FnMut(
+            &TaskEntry,
+            usize,
+            uuid::Uuid,
+            &str,
+            Rect,
+            Option<bool>,
+            Option<koru_editor::assignments::Split>,
+        ),
+    ) {
+        use koru_editor::assignments::Split;
+        if self.assignment_rows.is_empty() {
+            return;
+        }
+        let table = self.table();
+        let bands = self.bands();
+        for line in table.visible(&bands) {
+            let Some(Line::Task(index)) = self.lines.get(line) else {
+                continue;
+            };
+            let Some(row) = self.rows.get(*index).filter(|r| !r.assignments.is_empty()) else {
+                continue;
+            };
+            let rects = self.row_chip_rects(table.row_rect(&bands, line), *index);
+            for (i, ((thread, fallback), rect)) in row.assignments.iter().zip(rects).enumerate() {
+                let focus = (self.assignment_focus == Some((row.node, i, *thread)))
+                    .then_some(self.artifact_focus);
+                let Some(c) = self.assignment_captions.get(thread) else {
+                    visit(row, i, *thread, fallback, rect, focus, None);
+                    continue;
+                };
+                let kind = koru_draw::pill::PillKind::Assignment(c.avatar, c.mark);
+                let split = self
+                    .engine
+                    .pills
+                    .get_with_style(kind, c.on(row.node), None, super::row::assignment_style())
+                    .and_then(|visual| Split::measured(*thread, rect, visual, focus));
+                visit(row, i, *thread, c.on(row.node), rect, focus, split);
+            }
         }
     }
 
@@ -1779,12 +1982,14 @@ impl TasksView {
     }
 
     pub(super) fn select_row(&mut self, i: usize) {
+        self.assignment_focus = None;
         self.selected = self.rows.get(i).map(|row| (row.document, row.node));
         self.also.clear();
     }
 
     /// No row selected.
     fn clear_selection(&mut self) {
+        self.assignment_focus = None;
         self.selected = None;
         self.also.clear();
     }
@@ -2219,6 +2424,14 @@ impl TasksView {
                 // and a list chip on its own list's page stay labels.
                 if let Some(entry) = self.rows.get(*row) {
                     let rects = self.row_chip_rects(r, *row);
+                    if let Some((thread, _)) = entry
+                        .assignments
+                        .iter()
+                        .zip(&rects)
+                        .find_map(|(assignment, rect)| rect.contains(x, y).then_some(assignment))
+                    {
+                        return Some(Hit::Assignment(*row, *thread));
+                    }
                     let under = self
                         .row_chips(entry)
                         .into_iter()
@@ -3369,6 +3582,18 @@ impl TasksView {
             // names a page, and a name you can see and cannot follow is the
             // dead end the rail's rows never are.
             Some(Hit::ListChip(i)) => self.press_list_chip(i, Some((x, y))),
+            Some(Hit::Assignment(_, thread)) => {
+                if let Some(split) = self
+                    .assignment_splits()
+                    .into_iter()
+                    .find(|s| s.thread == thread && s.artifact.contains(x, y))
+                {
+                    self.artifact_open = Some(split);
+                } else {
+                    self.assignment_open = Some(thread);
+                }
+                true
+            }
             Some(Hit::ValueChip(i, kind)) => self.press_value_chip(i, kind, (x, y)),
             // **A click selects, and that is all it does.** The design's
             // sentence was *a whole-row click opens the node*, and it is the
@@ -3446,6 +3671,7 @@ impl TasksView {
 /// so nothing here is pressable and the remove `×` is never inked.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(super) struct RowChip {
+    pub assignment: Option<(koru_draw::pill::PillKind, bool, bool)>,
     pub kind: ChipKind,
     pub label: String,
     pub accent: Option<String>,
@@ -3457,6 +3683,21 @@ pub(super) struct RowChip {
 }
 
 impl RowChip {
+    fn width(&self, engine: &mut TextEngine) -> f32 {
+        match self.assignment {
+            Some((kind, _, _)) => {
+                engine
+                    .measure_pill_with_style(
+                        kind,
+                        &self.label,
+                        None,
+                        super::row::assignment_style(),
+                    )
+                    .0
+            }
+            None => self.label_chip().width(engine),
+        }
+    }
     /// This chip as **the one chip component**: compact, in its accent's
     /// tone, and **with no remove lane** — a chip on this page is a reading
     /// of the row, and the control that changes it is the row's menu. It
@@ -3468,6 +3709,7 @@ impl RowChip {
 
     fn tag(label: String, accent: Option<String>) -> Self {
         Self {
+            assignment: None,
             kind: ChipKind::Tag,
             label,
             accent,
@@ -3746,6 +3988,75 @@ impl View for TasksView {
         // plain navigation keys a list owns while it has the keyboard, not
         // shortcuts, which is why the Trash tab registers none either.
         match key {
+            Key::Named(NamedKey::ArrowRight) if mods.is_empty() => {
+                let Some(i) = self.selected_row() else {
+                    return false;
+                };
+                if self.assignment_focus.is_some()
+                    && self
+                        .assignment_splits()
+                        .iter()
+                        .any(|s| s.focus == Some(false))
+                {
+                    self.artifact_focus = true;
+                    return true;
+                }
+                let row = &self.rows[i];
+                let index = self
+                    .assignment_focus
+                    .filter(|(node, _, _)| *node == row.node)
+                    .map_or(0, |(_, index, _)| index + 1);
+                let Some((thread, _)) = row.assignments.get(index) else {
+                    return false;
+                };
+                self.assignment_focus = Some((row.node, index, *thread));
+                self.artifact_focus = false;
+                true
+            }
+            Key::Named(NamedKey::ArrowLeft)
+                if mods.is_empty() && self.assignment_focus.is_some() =>
+            {
+                if self.artifact_focus {
+                    self.artifact_focus = false;
+                    return true;
+                }
+                self.assignment_focus = self.assignment_focus.and_then(|(node, index, _)| {
+                    let row = self.rows.get(self.selected_row()?)?;
+                    let previous = index.checked_sub(1)?;
+                    let (thread, _) = row.assignments.get(previous)?;
+                    (node == row.node).then_some((node, previous, *thread))
+                });
+                self.artifact_focus = self.assignment_splits().iter().any(|s| s.focus.is_some());
+                true
+            }
+            Key::Named(NamedKey::Escape) if self.assignment_focus.is_some() => {
+                self.assignment_focus = None;
+                true
+            }
+            Key::Named(NamedKey::Enter) if self.assignment_focus.is_some() => {
+                if let Some((node, index, thread)) = self.assignment_focus
+                    && let Some(i) = self.selected_row()
+                    && self.rows[i].node == node
+                    && self.rows[i]
+                        .assignments
+                        .get(index)
+                        .is_some_and(|a| a.0 == thread)
+                {
+                    if self.artifact_focus
+                        && let Some(split) = self
+                            .assignment_splits()
+                            .into_iter()
+                            .find(|s| s.focus == Some(true))
+                    {
+                        self.artifact_open = Some(split);
+                    } else {
+                        self.assignment_open = Some(thread);
+                    }
+                } else {
+                    self.assignment_focus = None;
+                }
+                true
+            }
             Key::Named(NamedKey::ArrowDown) => self.step(1),
             // **Up from the first row lands in the capture line.** It is the
             // list's own first row — `Line::Capture` says so in as many words —
@@ -3785,6 +4096,7 @@ impl View for TasksView {
     }
 
     fn mouse_down(&mut self, ws: &mut WorkspaceDoc, x: f32, y: f32, ctrl: bool) -> bool {
+        self.assignment_focus = None;
         self.pointer = (x, y);
         // The picker is above everything on the page: a press in it is its
         // own, a press anywhere else closes it and is not acted on.
@@ -4084,7 +4396,12 @@ impl View for TasksView {
             return body.context_menu(ws, x, y);
         }
         let Some(
-            Hit::Row(i) | Hit::Complete(i) | Hit::Dots(i) | Hit::ListChip(i) | Hit::ValueChip(i, _),
+            Hit::Row(i)
+            | Hit::Complete(i)
+            | Hit::Dots(i)
+            | Hit::ListChip(i)
+            | Hit::ValueChip(i, _)
+            | Hit::Assignment(i, _),
         ) = self.hit_at(x, y)
         else {
             return false;
@@ -4165,6 +4482,7 @@ impl View for TasksView {
                 | Hit::Dots(_)
                 | Hit::Row(_)
                 | Hit::ListChip(_)
+                | Hit::Assignment(..)
                 | Hit::ValueChip(..)
                 | Hit::Capture
                 | Hit::DismissFromSearch

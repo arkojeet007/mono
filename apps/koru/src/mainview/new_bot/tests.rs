@@ -641,6 +641,32 @@ fn only_the_connected_bot_offers_move_local_until_confirmed_shutdown() {
     assert!(v.chat_move_enabled(bot, MenuAction::RouteGrokChat));
 }
 
+#[test]
+fn the_bots_menu_exposes_show_archived_as_a_single_checked_item() {
+    let (mut v, _) = on_bots();
+    for on in [false, true, false] {
+        v.explore.bots_mut().request_menu((40.0, 60.0));
+        assert!(v.maintain_bot_roster_actions());
+        let nodes = all_nodes(&v);
+        let mut toggles = nodes.iter().filter(|n| n.role == Role::MenuItemCheckBox);
+        let item = toggles.next().expect("Show archived");
+        assert!(toggles.next().is_none());
+        assert_eq!(
+            item.toggled,
+            Some(if on {
+                accesskit::Toggled::True
+            } else {
+                accesskit::Toggled::False
+            })
+        );
+        assert_eq!(
+            item.label.as_deref(),
+            Some(MenuAction::BotArchived(on).label().as_ref())
+        );
+        assert!(v.choose_bot_roster_action(None, MenuAction::BotArchived(on)));
+    }
+}
+
 /// **The Bots header `…` menu opens the Trash**, where trashed Bots are listed
 /// with their Restore, and no Trash row is pinned at the foot of the Bots
 /// column.
@@ -667,6 +693,11 @@ fn the_bots_menu_opens_the_trash_from_the_bots_column() {
         v.explore.bots_mut().request_menu(anchor);
         v.maintain_bot_roster_actions();
         let menu = v.menu.as_ref().expect("the Bots header menu is open");
+        assert!(menu.items().contains(&MenuAction::BotRooms));
+        assert!(
+            v.item_is_enabled(menu, MenuAction::BotRooms),
+            "Rooms are reachable with an empty roster too"
+        );
         assert!(
             menu.items().contains(&MenuAction::OpenTrash),
             "Trash is offered in the Bots menu (empty roster: {empty})"

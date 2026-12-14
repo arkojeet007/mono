@@ -23,7 +23,6 @@
 //! older build preserves the record and re-exports it byte for byte.
 
 use koru_core::node::{Attr, AttrValue};
-use koru_core::schema::WorkspaceDoc;
 use koru_core::{DocumentId, DocumentReference, NodeId};
 use koru_workspace::tasks::Landed;
 
@@ -57,6 +56,102 @@ impl RunPill {
     }
 }
 
+/// The final selected paragraph (or the whole selected blob) captured by the
+/// gesture. Switching tabs while Assign completes cannot retarget the write.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct AssignmentPill {
+    /// Only a projected Tasks row uses this path to remove an existing
+    /// reference. An open editor deletes locally through its undo stack.
+    pub remove: Option<koru_core::AttrId>,
+    pub workspace: koru_core::WorkspaceId,
+    pub document: DocumentId,
+    pub node: NodeId,
+    pub thread: uuid::Uuid,
+    pub label: String,
+}
+
+/// Check the manifest on the worker before touching a source. A missing
+/// catalog entry is not proof of a deletion. Trash is inherited from a parent.
+pub fn assignment_document(
+    client: &koru_api_client::Client,
+    workspace: koru_core::WorkspaceId,
+    document: DocumentId,
+) -> Result<bool, koru_store_core::Error> {
+    use koru_store_core::ids::{DocumentId, WorkspaceId};
+    let entries = client
+        .store()
+        .documents(WorkspaceId::from_uuid(workspace.as_uuid()))?;
+    assignment_live(&entries, DocumentId::from_uuid(document.as_uuid()))
+}
+
+fn assignment_live(
+    entries: &[koru_store_core::model::DocumentEntry],
+    mut document: koru_store_core::ids::DocumentId,
+) -> Result<bool, koru_store_core::Error> {
+    let rows: std::collections::HashMap<_, _> = entries.iter().map(|e| (e.id, e)).collect();
+    for _ in 0..rows.len() {
+        let Some(row) = rows.get(&document) else {
+            break;
+        };
+        if row.trashed_at.is_some() {
+            return Ok(false);
+        }
+        let Some(parent) = row.parent else {
+            return Ok(true);
+        };
+        document = parent;
+    }
+    Err(koru_store_core::Error::new(
+        koru_store_core::Code::DocumentNotFound,
+        "assignment document unavailable",
+    ))
+}
+
+impl AssignmentPill {
+    /// Keep the write on its own replica. The only success signal is a durable
+    /// Store acknowledgement (or a snapshot already containing the anchor).
+    pub(crate) fn publish(
+        &self,
+        factory: koru_workspace::store::ClientFactory,
+    ) -> Result<(), koru_store_core::Error> {
+        if !assignment_document(&factory()?, self.workspace, self.document)? {
+            return Err(koru_store_core::Error::new(
+                koru_store_core::Code::DocumentNotFound,
+                "assignment origin in trash",
+            ));
+        }
+        koru_workspace::edit_foreign_document(factory, self.workspace, self.document, |doc| {
+            self.apply(doc).map_err(|_| {
+                koru_store_core::Error::new(
+                    koru_store_core::Code::CrdtRejected,
+                    "assignment origin unavailable",
+                )
+            })
+        })
+    }
+
+    fn apply(&self, doc: &mut koru_core::WorkspaceDoc) -> Result<(), koru_core::StoreError> {
+        if let Some(attr) = self.remove {
+            return doc.remove_assignment(self.node, attr, self.thread);
+        }
+        self.insert(doc)
+    }
+
+    fn insert(&self, doc: &mut koru_core::WorkspaceDoc) -> Result<(), koru_core::StoreError> {
+        if !doc.compatibility().writable() || doc.in_trash(self.node) {
+            return Err(koru_core::StoreError::Malformed(
+                "assignment origin is not writable",
+            ));
+        }
+        append(
+            doc,
+            self.node,
+            koru_core::attributes::bot_assignment(self.thread, &self.label),
+            |attr| koru_core::attributes::assignment_thread(attr) == Some(self.thread),
+        )
+    }
+}
+
 /// Write the pill, wherever its document is, and publish.
 ///
 /// The row's own text decides how: a paragraph, a heading or a task gets an
@@ -70,44 +165,46 @@ impl RunPill {
 /// already carries this run's pill is left exactly as it is, so a retry, a
 /// replayed answer or two windows racing produce one mark.
 pub fn serve(workspace: &mut koru_workspace::Workspace, pill: &RunPill) -> Result<Landed, String> {
-    let attr = pill.attr();
-    let run = pill.run;
-    let node = pill.node;
     workspace
-        .edit_document(pill.document, move |doc| {
-            if already_there(doc, node, run)? {
-                return Ok(());
-            }
-            let read = doc.read(node)?;
-            let Some(text) = read.content.as_text().map(str::to_owned) else {
-                // No text to anchor in: the record goes on the node itself.
-                doc.set_attr(node, &attr)?;
-                return Ok(());
-            };
-            let mut at = text.len();
-            if !text.is_empty() && !text.ends_with(char::is_whitespace) {
-                doc.insert_text(node, at, " ")?;
-                at += 1;
-            }
-            doc.insert_pill(node, at, &attr)?;
-            Ok(())
+        .edit_document(pill.document, |doc| {
+            append(doc, pill.node, pill.attr(), |attr| {
+                attr.role == koru_core::attributes::ROLE_RUN
+                    && attr
+                        .as_document_reference()
+                        .is_some_and(|reference| reference.document == pill.run)
+            })
         })
         .map(|(_, landed)| landed)
         .map_err(|error| error.to_string())
 }
 
-/// Whether this row already names this run.
-fn already_there(
-    doc: &WorkspaceDoc,
+fn append(
+    doc: &mut koru_core::WorkspaceDoc,
     node: NodeId,
-    run: DocumentId,
-) -> Result<bool, koru_core::StoreError> {
-    Ok(doc.read(node)?.content.attrs().iter().any(|attr| {
-        attr.role == koru_core::attributes::ROLE_RUN
-            && attr
-                .as_document_reference()
-                .is_some_and(|reference| reference.document == run)
-    }))
+    attr: Attr,
+    matches: impl Fn(&Attr) -> bool,
+) -> Result<(), koru_core::StoreError> {
+    let read = doc.read(node)?;
+    let runs = doc.runs(node)?;
+    if read.content.attrs().iter().any(|attr| {
+        matches(attr)
+            && (read.content.as_text().is_none()
+                || runs.iter().any(|run| run.pill == Some(attr.id)))
+    }) {
+        return Ok(());
+    }
+    let Some(text) = read.content.as_text().map(str::to_owned) else {
+        // No text to anchor in: the record goes on the node itself.
+        doc.set_attr(node, &attr)?;
+        return Ok(());
+    };
+    let mut at = text.len();
+    if !text.is_empty() && !text.ends_with(char::is_whitespace) {
+        doc.insert_text(node, at, " ")?;
+        at += 1;
+    }
+    doc.insert_pill(node, at, &attr)?;
+    Ok(())
 }
 
 #[cfg(test)]

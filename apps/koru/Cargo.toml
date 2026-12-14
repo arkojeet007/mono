@@ -136,6 +136,7 @@ koru-workspaces-ui = { path = "../../crates/koru-workspaces-ui" }
 # connection — asking for the controller, giving it back, opening the tab.
 koru-runs-ui = { path = "../../crates/koru-runs-ui" }
 koru-ai-provider = { path = "../../crates/koru-ai-provider" }
+koru-ai-wire = { path = "../../crates/koru-ai-wire" }
 koru-ai-ui = { path = "../../crates/koru-ai-ui" }
 # Several logins per coding agent, and how much of each plan is left
 # (docs/features/agent-accounts). `usage` is the HTTP reading.
@@ -143,6 +144,7 @@ koru-agent-accounts = { path = "../../crates/koru-agent-accounts", features = ["
 koru-socials-ui = { path = "../../crates/koru-socials-ui" }
 koru-session-profiles = { path = "../../crates/koru-session-profiles" }
 koru-session-protocol = { path = "../../crates/koru-session-protocol" }
+koru-git = { path = "../../crates/koru-git" }
 # The coding-agent CLIs' npm packages, read by *Agent providers*' *Install*
 # so the package it installs is the one the update check reads. Its weight —
 # reqwest, semver, serde — is already linked here.
@@ -198,6 +200,9 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 # The Help popover's release list, read from GitHub's releases API.
 serde.workspace = true
 serde_json.workspace = true
+# Read-only discovery of local external CLI agent sessions (Codex / Antigravity)
+# for Koru Code's worktree session picker.
+rusqlite.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", features = [

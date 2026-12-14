@@ -365,6 +365,7 @@ impl Capture {
         let mut chips = Vec::new();
         if let Some(due) = self.typed_due() {
             chips.push(RowChip {
+                assignment: None,
                 kind: ChipKind::Due,
                 label: koru_editor::chips::due_label(&due, today),
                 accent: None,
@@ -373,6 +374,7 @@ impl Capture {
         }
         if let Some(level) = self.priority {
             chips.push(RowChip {
+                assignment: None,
                 kind: ChipKind::Priority,
                 label: koru_editor::chips::priority_label(level).to_owned(),
                 accent: None,
@@ -384,6 +386,7 @@ impl Capture {
             .and_then(|id| lists.iter().find(|face| face.id == id))
         {
             chips.push(RowChip {
+                assignment: None,
                 kind: ChipKind::Tag,
                 label: face.label(),
                 accent: face.color.clone(),

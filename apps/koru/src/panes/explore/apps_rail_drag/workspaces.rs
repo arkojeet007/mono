@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! Workspace drag shares the rail's carry, swap and easing geometry.
-//! Only release publishes a Store order; a click switches on release.
+//! Only release publishes a Store order; a pinned square switches on release
+//! so the same press can start a drag, while a visiting square outside the
+//! pinned run cannot be carried and switches on press.
 //!
 //! **The run is the pinned workspaces in their saved order**, the open one
 //! among them where it stands. It used to be lifted to the top, so every
-//! switch reshuffled the squares; now only a drag moves one. An open
-//! workspace that is not pinned is drawn after the run and is not carried:
-//! it is not part of the saved order, and a drop could not keep it there.
+//! switch reshuffled the squares; now only a drag moves one. A visiting or
+//! open workspace that is not among the rail's pins is drawn after the run
+//! and is not carried: it is not part of the saved order, and a drop could
+//! not keep it there.
 
 use super::*;
 use crate::panes::{Outcome, explore::DRAG_ARM_PX};
@@ -100,20 +103,43 @@ impl ExploreView {
         }
     }
 
+    /// A press on a workspace square on the rail.
+    ///
+    /// A pinned square may be carried to reorder the run, so its switch waits
+    /// for a release that never armed a drag. A square drawn after the pinned
+    /// run — the visiting unpinned workspace, or a pinned workspace past
+    /// `RAIL_PINS` — is not carried, so a press on it switches straight away
+    /// unless it is already open.
+    pub(crate) fn press_workspace_square(
+        &mut self,
+        id: WorkspaceId,
+        rects: &apps_rail::Rects,
+        y: f32,
+    ) -> Outcome {
+        if self.begin_workspace_drag(id, rects, y) {
+            return Outcome::Consumed;
+        }
+        if self.current == Some(id) {
+            Outcome::Consumed
+        } else {
+            Outcome::SwitchWorkspace(id)
+        }
+    }
+
     pub(crate) fn begin_workspace_drag(
         &mut self,
         id: WorkspaceId,
         rects: &apps_rail::Rects,
         y: f32,
-    ) {
-        // Only a pinned square is carried. The one square that is not — the
-        // open workspace drawn after the run — has nothing to switch to
-        // either, so a press on it starts nothing at all.
+    ) -> bool {
+        // Only a square in the pinned run is carried; anything drawn after the
+        // run is not part of the saved order, and a drop could not keep it
+        // there.
         if !self.pinned_workspace_run().contains(&id) {
-            return;
+            return false;
         }
         let Some((_, square)) = rects.workspaces.iter().find(|(wid, _)| *wid == Some(id)) else {
-            return;
+            return false;
         };
         let original = self.saved_workspace_run();
         self.workspace_drag = Some(WorkspaceDrag {
@@ -125,6 +151,7 @@ impl ExploreView {
             grab: y - square.y,
             armed: false,
         });
+        true
     }
 
     /// The pinned squares' rects, which bound a carry and are its slots.
@@ -215,8 +242,8 @@ impl ExploreView {
             return Some(Outcome::Consumed);
         }
         let at = drag.preview.iter().position(|id| *id == drag.id)?;
-        // The next *pinned* square, so an open workspace drawn after the run
-        // cannot become an anchor the saved order does not hold.
+        // The next *pinned* square, so a visiting or unpinned workspace drawn
+        // after the run cannot become an anchor the saved order does not hold.
         let pinned = self.pinned_workspace_run().len();
         Some(Outcome::ReorderWorkspace {
             workspace: drag.id,

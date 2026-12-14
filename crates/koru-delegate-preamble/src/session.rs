@@ -29,6 +29,15 @@ impl Configuration {
             None => bundled(),
         }
     }
+
+    /// Assigned threads supplement the shared session text. A host without
+    /// file sources reads neither the installation nor the repository.
+    pub fn resolve_assigned(&self) -> Resolved {
+        match &self.0 {
+            Some((installation, _)) => crate::resolve_assigned(installation),
+            None => crate::bundled(crate::ASSIGNED_BUNDLED, None),
+        }
+    }
 }
 
 /// A default snapshot for a host with no configured file source. No disk read.

@@ -1512,6 +1512,98 @@ fn search_returns_one_highlighted_best_block_per_finalized_response() {
 }
 
 #[test]
+fn search_finds_chats_by_title_and_avoids_duplicating_body_hits() {
+    let mut repository = Repository::in_memory().unwrap();
+    let worktree_chat = ChatId::new();
+    let both_chat = ChatId::new();
+    let private_chat = ChatId::new();
+    let empty_chat = ChatId::new();
+
+    let mut first = chat(worktree_chat, 0);
+    first.title = "sliechti/bots".into();
+    repository.create_chat(&first).unwrap();
+    complete_turn(&mut repository, worktree_chat, 0, "hello world", 1);
+
+    let mut second = chat(both_chat, 10);
+    second.title = "sliechti/code".into();
+    repository.create_chat(&second).unwrap();
+    complete_turn(
+        &mut repository,
+        both_chat,
+        0,
+        "Investigating sliechti branch build",
+        11,
+    );
+
+    let mut hidden = chat(private_chat, 20);
+    hidden.title = "sliechti/private".into();
+    repository.create_chat(&hidden).unwrap();
+    complete_turn(&mut repository, private_chat, 0, "secret notes", 21);
+    repository.set_chat_private(private_chat, true).unwrap();
+
+    // A 0-message empty chat must not clutter search results even if its title matches.
+    let mut empty = chat(empty_chat, 30);
+    empty.title = "sliechti/empty".into();
+    repository.create_chat(&empty).unwrap();
+
+    // User surface sees the three non-empty chats (never the 0-message empty
+    // chat), with one hit per chat (no duplicate for `both_chat`).
+    let user_page = repository
+        .search(&AiSearchQuery {
+            text: "sliechti".into(),
+            limit: 50,
+            cursor: None,
+            visibility: ChatAccessLens::UserSurface,
+            profile: None,
+            removed_profiles: Vec::new(),
+        })
+        .unwrap();
+    assert_eq!(user_page.hits.len(), 3);
+    assert!(
+        user_page.hits.iter().all(|hit| hit.chat_id != empty_chat),
+        "empty 0-message chats must be skipped by search"
+    );
+    let worktree_hit = user_page
+        .hits
+        .iter()
+        .find(|hit| hit.chat_id == worktree_chat)
+        .expect("title-only project chat hit");
+    assert_eq!(worktree_hit.chat_title, "sliechti/bots");
+    assert_eq!(worktree_hit.snippet, "sliechti/bots");
+    assert!(worktree_hit.block_id.as_uuid().is_nil());
+    assert_eq!(worktree_hit.spans.len(), 1);
+    assert_eq!(
+        &worktree_hit.snippet[worktree_hit.spans[0].start..worktree_hit.spans[0].end],
+        "sliechti"
+    );
+
+    let both_hits: Vec<_> = user_page
+        .hits
+        .iter()
+        .filter(|hit| hit.chat_id == both_chat)
+        .collect();
+    assert_eq!(both_hits.len(), 1);
+    assert!(!both_hits[0].block_id.as_uuid().is_nil());
+
+    // Tool surface hides the private chat's title match.
+    let tool_page = repository
+        .search(&AiSearchQuery {
+            text: "sliechti".into(),
+            limit: 50,
+            cursor: None,
+            visibility: ChatAccessLens::ToolSurface { calling_chat: None },
+            profile: None,
+            removed_profiles: Vec::new(),
+        })
+        .unwrap();
+    assert!(
+        tool_page.hits.iter().all(|hit| hit.chat_id != private_chat),
+        "private chat title must not leak on tool surface"
+    );
+    assert_eq!(tool_page.hits.len(), 2);
+}
+
+#[test]
 fn chat_tools_apply_one_privacy_lens_to_list_search_and_read() {
     let mut repository = Repository::in_memory().unwrap();
     let public_id = ChatId::new();

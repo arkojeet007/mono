@@ -61,7 +61,7 @@ pub(super) struct PageBody {
     pub band: Rect,
     /// Where the leaf's own origin is inside the band, so the text column
     /// starts at the page's padding rather than the leaf's.
-    origin: (f32, f32),
+    pub(super) origin: (f32, f32),
     /// The leaf has to be laid out again before it is drawn.
     dirty: bool,
     /// Built and not yet fed the container's caches — entity titles, the

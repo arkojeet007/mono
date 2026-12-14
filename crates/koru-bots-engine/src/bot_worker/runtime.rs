@@ -9,7 +9,7 @@ pub(crate) mod preview;
 use super::*;
 use crate::{
     capacity::Reservation,
-    carrier::{Command, Reply as ControlReply},
+    carrier::{Command, LaunchAccount, LaunchProvenance, Reply as ControlReply},
     configuration::SetupFailure,
     door, sessions,
 };
@@ -81,7 +81,7 @@ impl ManagedProviderFactory for Factory {
 struct Entry {
     reservation: Reservation,
     port: Option<Arc<ports::Port>>,
-    account_id: Option<String>,
+    provenance: Option<LaunchProvenance>,
     finished: Option<(Option<SetupFailure>, bool)>,
     failure_recorded: bool,
     retry: Instant,
@@ -107,6 +107,7 @@ fn retire(
         match call(Command::SetupFailed {
             reservation: entry.reservation,
             code,
+            provenance: entry.provenance.clone(),
         })? {
             ControlReply::Done => entry.failure_recorded = true,
             ControlReply::Refused(Error::StaleTurn) if confirmed => entry.failure_recorded = true,
@@ -127,10 +128,34 @@ fn retire(
         call(Command::Retired {
             reservation: entry.reservation,
             turn: entry.port.as_ref().and_then(|port| port.turn()),
+            stats: entry.port.as_ref().and_then(|port| port.final_stats()),
         })?,
         ControlReply::Done | ControlReply::Refused(Error::StaleTurn)
     ))
 }
+/// The first Poll can arrive after a reservation has already been stopped.
+/// Only the absence of any local provider on the thread proves it never ran.
+fn stop_reservation(
+    stop: Reservation,
+    entry: Option<&Entry>,
+    mut cancel: impl FnMut(Uuid),
+    mut call: impl FnMut(Command) -> Result<ControlReply, Error>,
+) -> Result<(), Error> {
+    match entry {
+        Some(entry) if entry.reservation == stop => cancel(stop.key.thread),
+        Some(_) => {}
+        None => {
+            // A failed commit leaves the exact reservation in the next Poll.
+            call(Command::Retired {
+                reservation: stop,
+                turn: None,
+                stats: None,
+            })?;
+        }
+    }
+    Ok(())
+}
+
 fn exchange(stream: &mut koru_ipc::Stream, command: &Command) -> Result<ControlReply, Error> {
     koru_ipc::frame::write_frame(stream, VERSION, command).map_err(|_| Error::EngineUnavailable)?;
     let (version, reply) = koru_ipc::frame::read_frame::<_, super::Reply>(stream)
@@ -244,7 +269,8 @@ pub(super) fn run(
                 if let Some(entry) = entries.get_mut(&finished.thread) {
                     let mapped = finished.result.as_ref().err().map(failure);
                     if matches!(mapped, Some(SetupFailure::AuthenticationRequired))
-                        && let Some(id) = entry.account_id.as_deref()
+                        && let Some(LaunchAccount::Managed { id }) =
+                            entry.provenance.as_ref().map(|p| &p.account)
                     {
                         let _ = koru_agent_accounts::Accounts::in_root(&bootstrap.root)
                             .mark_needs_sign_in(id);
@@ -272,22 +298,25 @@ pub(super) fn run(
                     return Err(Error::InvalidRequest);
                 };
                 for stop in stops {
-                    if entries
-                        .get(&stop.key.thread)
-                        .is_some_and(|e| e.reservation == stop)
-                    {
-                        pool.stop(stop.key.thread);
-                    }
+                    stop_reservation(
+                        stop,
+                        entries.get(&stop.key.thread),
+                        |thread| {
+                            pool.stop(thread);
+                        },
+                        |command| exchange(&mut stream, &command),
+                    )?;
                 }
                 for reservation in starts {
                     if entries.contains_key(&reservation.key.thread) {
                         continue;
                     }
-                    let configuration = match exchange(
+                    let (configuration, assigned) = match exchange(
                         &mut stream,
                         &Command::Configuration { reservation },
                     )? {
-                        ControlReply::Configuration(configuration) => configuration,
+                        ControlReply::Configuration(configuration) => (configuration, false),
+                        ControlReply::AssignedConfiguration(configuration) => (configuration, true),
                         ControlReply::Refused(Error::InvalidRequest) => {
                             tracing::warn!(target: "koru::bots", event = "turn.configuration_refused", thread = %reservation.key.thread);
                             entries.insert(
@@ -295,7 +324,7 @@ pub(super) fn run(
                                 Entry {
                                     reservation,
                                     port: None,
-                                    account_id: None,
+                                    provenance: None,
                                     finished: Some((Some(SetupFailure::Configuration), true)),
                                     failure_recorded: false,
                                     retry: now,
@@ -313,7 +342,16 @@ pub(super) fn run(
                     // every turn, so a switch reaches the Bot at its next
                     // run. An account that cannot run stops the turn; it
                     // never falls back to another login (D12).
-                    let account = if connected {
+                    let provider = configuration.provider.as_str();
+                    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+                    let guard = preview::placement(bootstrap.bot);
+                    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+                    let remote = !matches!(&guard, Ok(p) if p.ticket.is_none());
+                    #[cfg(not(all(windows, feature = "cloud-bot-preview")))]
+                    let remote = false;
+                    let account = if remote {
+                        None
+                    } else if connected {
                         if configuration.provider.as_str() != "codex"
                             || configuration
                                 .selection
@@ -333,10 +371,10 @@ pub(super) fn run(
                         let accounts = koru_agent_accounts::Accounts::in_root(&bootstrap.root);
                         let bot = bootstrap.bot.hyphenated().to_string();
                         let holder = koru_agent_accounts::Holder::Bot(&bot);
-                        let provider = configuration.provider.as_str();
-                        if let Err(error) = accounts.hold(provider, holder) {
+                        let held = accounts.hold(provider, holder).unwrap_or_else(|error| {
                             tracing::warn!(target: "koru::bots", event = "turn.account_unrecorded", %error);
-                        }
+                            None
+                        });
                         match accounts.launch_env_for(provider, Some(holder)) {
                             Ok(account) => account,
                             Err(refusal) => {
@@ -354,7 +392,12 @@ pub(super) fn run(
                                     Entry {
                                         reservation,
                                         port: None,
-                                        account_id: None,
+                                        provenance: Some(LaunchProvenance {
+                                            provider: provider.to_owned(),
+                                            account: held.map_or(LaunchAccount::Unknown, |id| {
+                                                LaunchAccount::Managed { id }
+                                            }),
+                                        }),
                                         finished: Some((Some(code), true)),
                                         failure_recorded: false,
                                         retry: now,
@@ -370,6 +413,20 @@ pub(super) fn run(
                     ) {
                         continue;
                     }
+                    let provenance = LaunchProvenance {
+                        provider: provider.to_owned(),
+                        account: if remote || connected {
+                            LaunchAccount::Unknown
+                        } else {
+                            account
+                                .as_ref()
+                                .map_or(LaunchAccount::SystemDefault, |env| {
+                                    LaunchAccount::Managed {
+                                        id: env.account.clone(),
+                                    }
+                                })
+                        },
+                    };
                     let port = Arc::new(
                         ports::Port::new(
                             client.clone(),
@@ -380,10 +437,10 @@ pub(super) fn run(
                             pool.journal_database(),
                             paths.clone(),
                         )
-                        .with_instructions(instructions.clone())
+                        .with_instructions(instructions.clone(), assigned)
+                        .with_provenance(provenance.clone())
                         .with_guest_policy(connected),
                     );
-                    let account_id = account.as_ref().map(|env| env.account.clone());
                     let request = ManagedProviderRequest {
                         provider: configuration.provider,
                         executable: Default::default(),
@@ -430,8 +487,16 @@ pub(super) fn run(
                     );
                     let session_factory = Arc::clone(&factory);
                     #[cfg(all(windows, feature = "cloud-bot-preview"))]
-                    let session_factory =
-                        preview::wrap(session_factory, bootstrap.bot, reservation.key.thread);
+                    let session_factory = {
+                        let port = port.clone();
+                        preview::wrap(
+                            session_factory,
+                            bootstrap.bot,
+                            reservation.key.thread,
+                            guard,
+                            Some(Arc::new(move |raw| port.peer_call(raw))),
+                        )
+                    };
                     let started = pool.admit(sessions::Start {
                         thread: reservation.key.thread,
                         worker: bootstrap.incarnation,
@@ -449,7 +514,7 @@ pub(super) fn run(
                         Entry {
                             reservation,
                             port: Some(port),
-                            account_id,
+                            provenance: Some(provenance),
                             finished: started.err().map(|_| (Some(SetupFailure::Provider), true)),
                             failure_recorded: false,
                             retry: now,

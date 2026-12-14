@@ -95,6 +95,78 @@ fn text_history_only_from_the_selected_owner_and_bot() {
     assert!(project(&d, bot, owner, thread).is_none());
 }
 #[test]
+fn owner_command_resolves_a_mention_and_requires_an_accepted_receipt() {
+    let bot = Uuid::new_v4();
+    let other = Uuid::new_v4();
+    let owner = Uuid::new_v4();
+    let thread = Uuid::new_v4();
+    let mut d = Delivery {
+        id: Uuid::new_v4(),
+        turn: Turn {
+            id: Uuid::new_v4(),
+            session: Uuid::new_v4(),
+            worker: Uuid::new_v4(),
+            generation: 1,
+        },
+        context: vec![],
+        work: vec![message(
+            format!("person:{owner}"),
+            1,
+            &format!("Can you say hi to [[koru://bot/{other}#Grok%20Test]]?"),
+        )],
+        history_boundary: 0,
+        older_history_available: false,
+        uncertain: false,
+        continuation: false,
+        resume_accepted: vec![],
+    };
+    let source = d.work[0].id;
+    let fake = |accepted: bool| -> peers::Call {
+        Arc::new(move |raw| {
+            let req: serde_json::Value = serde_json::from_slice(raw).unwrap();
+            let args = &req["arguments"];
+            match req["name"].as_str()? {
+                "list_bots" if args.get("after").is_none() => Some(json!({
+                    "items":[{"name":"Grok Test","id":owner}],"next":owner})),
+                "list_bots" => {
+                    assert_eq!(args["after"], json!(owner));
+                    Some(json!({"items":[{"name":"Grok Test","id":other}],"next":null}))
+                }
+                "message_bot" => {
+                    assert_eq!(
+                        *args,
+                        json!({"id":Uuid::new_v5(&source,b"koru/message_bot"),
+                        "source_message":source,"to":other,"body":"Hi!"})
+                    );
+                    Some(if accepted {
+                        json!({"status":"accepted","thread":Uuid::new_v4(),"message":Uuid::new_v4()})
+                    } else {
+                        json!({"status":"refused","code":"bot_chain_limit"})
+                    })
+                }
+                _ => panic!(),
+            }
+        })
+    };
+    assert!(project(&d, bot, owner, thread).is_some());
+    let send = peers::SendRequest::parse(&d).unwrap();
+    assert!(send.send(&fake(true), bot).0);
+    assert!(!send.send(&fake(false), bot).0);
+    d.work[0].content.body = "Message Grok Test: hi".into();
+    assert!(
+        !peers::SendRequest::parse(&d)
+            .unwrap()
+            .send(&fake(true), bot)
+            .0
+    );
+    d.work
+        .push(message(other.to_string(), 2, "say hi to Grok Test"));
+    assert!(project(&d, bot, owner, thread).is_none());
+    assert!(peers::packet(&d, bot, thread).is_none());
+    assert!(peers::SendRequest::parse(&d).is_none());
+}
+
+#[test]
 fn stream_needs_a_matching_completion() {
     let mut reply = String::new();
     let id = Uuid::new_v4().to_string().parse().unwrap();

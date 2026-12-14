@@ -249,6 +249,7 @@ impl CodexControl {
             // item's `error` is read for whether it is there and never for
             // what it says.
             let failure = normalize::item_failure(item);
+            let text = normalize::item_output(item);
             self.queue(AgentEvent::ToolCompleted {
                 turn_id,
                 tool_call_id,
@@ -256,19 +257,28 @@ impl CodexControl {
                 tool: Some(tool),
                 detail: failure.and_then(|_| normalize::item_failure_detail(item)),
                 failure,
-                output: normalize::item_output(item),
-            })
+                output: text
+                    .as_deref()
+                    .and_then(crate::providers::tool_output::bound_tool_output),
+            })?;
+            self.events.mark_tool_size(text.map(|s| s.len() as u64));
+            Ok(())
         } else {
             let tool_call_id = ToolCallId::mint();
             self.tools
                 .insert((turn_id, native_id.to_owned()), tool_call_id);
+            let text = normalize::item_input(item);
             self.queue(AgentEvent::ToolStarted {
                 turn_id,
                 tool_call_id,
                 label: label.to_owned(),
-                input: normalize::item_input(item),
+                input: text
+                    .as_deref()
+                    .and_then(koru_session_protocol::bound_tool_content),
                 parent: None,
-            })
+            })?;
+            self.events.mark_tool_size(text.map(|s| s.len() as u64));
+            Ok(())
         }
     }
 
@@ -357,13 +367,17 @@ impl CodexControl {
             Some(tool_call_id) => tool_call_id,
             None => {
                 let tool_call_id = ToolCallId::mint();
+                let text = normalize::item_input(item);
                 self.queue(AgentEvent::ToolStarted {
                     turn_id,
                     tool_call_id,
                     label: LABEL.to_owned(),
-                    input: normalize::item_input(item),
+                    input: text
+                        .as_deref()
+                        .and_then(koru_session_protocol::bound_tool_content),
                     parent: None,
                 })?;
+                self.events.mark_tool_size(text.map(|s| s.len() as u64));
                 if !completed {
                     self.tools.insert(key, tool_call_id);
                     return Ok(());

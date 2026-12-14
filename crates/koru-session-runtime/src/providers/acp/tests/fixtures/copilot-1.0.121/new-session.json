@@ -1,0 +1,59 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "result": {
+    "sessionId": "<private-session>",
+    "modes": {
+      "currentModeId": "https://agentclientprotocol.com/protocol/session-modes#agent",
+      "availableModes": [
+        {"id": "https://agentclientprotocol.com/protocol/session-modes#agent", "name": "Agent"},
+        {"id": "https://agentclientprotocol.com/protocol/session-modes#plan", "name": "Plan"},
+        {"id": "https://agentclientprotocol.com/protocol/session-modes#autopilot", "name": "Autopilot"}
+      ]
+    },
+    "configOptions": [
+      {
+        "id": "mode",
+        "name": "Mode",
+        "category": "mode",
+        "type": "select",
+        "currentValue": "https://agentclientprotocol.com/protocol/session-modes#agent",
+        "options": [
+          {"value": "https://agentclientprotocol.com/protocol/session-modes#agent", "name": "Agent"},
+          {"value": "https://agentclientprotocol.com/protocol/session-modes#plan", "name": "Plan"},
+          {"value": "https://agentclientprotocol.com/protocol/session-modes#autopilot", "name": "Autopilot"}
+        ]
+      },
+      {
+        "id": "model",
+        "name": "Model",
+        "category": "model",
+        "type": "select",
+        "currentValue": "model-a",
+        "options": [
+          {"value": "model-a", "name": "<label>"},
+          {"value": "model-b", "name": "<label>"}
+        ]
+      },
+      {
+        "id": "reasoning_effort",
+        "name": "Reasoning effort",
+        "category": "thought_level",
+        "type": "select",
+        "currentValue": "medium",
+        "options": [
+          {"value": "low", "name": "Low"},
+          {"value": "medium", "name": "Medium"},
+          {"value": "high", "name": "High"}
+        ]
+      }
+    ],
+    "models": {
+      "availableModels": [
+        {"modelId": "model-a", "name": "<label>"},
+        {"modelId": "model-b", "name": "<label>"}
+      ],
+      "currentModelId": "model-a"
+    }
+  }
+}

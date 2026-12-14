@@ -36,6 +36,12 @@ use koru_chats_ui::{ChatStatus, SeenBook};
 use super::TabView;
 use super::{MainView, epoch_millis};
 
+/// Assignment activity is supplied by the active surface's status reader.
+/// Its parked full tab owns neither a second poll nor an animation clock.
+fn parked_assignment(tab: &TabView, active: bool) -> bool {
+    matches!(tab, TabView::Bot(view) if view.assignment_hidden(active))
+}
+
 /// **The process's book**, and its session line as last rendered. One book,
 /// because every window of the process shows the same chats to the same
 /// person; the line is kept because the session is captured far oftener
@@ -149,11 +155,14 @@ impl MainView {
             for (index, tab) in group.tabs_mut().iter_mut().enumerate() {
                 let conversation_visible =
                     !matches!(&tab.view, TabView::Bot(view) if !view.conversation_visible());
+                let parked = parked_assignment(&tab.view, index == active);
                 let Some(view) = tab.view.chat_view_mut() else {
                     continue;
                 };
                 view.set_window_focused(self.window_focused);
-                if !(path == focused && index == active) {
+                if parked {
+                    changed |= view.drain_queued_updates();
+                } else if !(path == focused && index == active) {
                     changed |= view.drain_in_background();
                 }
                 let Some(chat) = view.chat_id() else {
@@ -271,7 +280,9 @@ impl MainView {
 
         let mut turning = false;
         for (_, group) in self.panes.iter_groups_mut() {
-            for tab in group.tabs_mut().iter_mut() {
+            let active = group.active();
+            for (index, tab) in group.tabs_mut().iter_mut().enumerate() {
+                let still = reduced || parked_assignment(&tab.view, index == active);
                 if let Some(view) = tab.view.chat_view_mut() {
                     // Opened on what is new, or the divider of a look
                     // before put away.
@@ -282,8 +293,8 @@ impl MainView {
                         .chat_id()
                         .and_then(|chat| statuses.get(&chat).copied())
                         .unwrap_or_default();
-                    changed |= view.set_status(status, reduced);
-                    turning |= status.animating(reduced);
+                    changed |= view.set_status(status, still);
+                    turning |= status.animating(still);
                 }
             }
         }
@@ -335,6 +346,9 @@ impl MainView {
         for (path, group) in self.panes.iter_groups() {
             let active = group.active();
             for (index, tab) in group.tabs().iter().enumerate() {
+                if parked_assignment(&tab.view, index == active) {
+                    continue;
+                }
                 let Some(view) = tab.view.chat_view() else {
                     continue;
                 };

@@ -6181,6 +6181,57 @@
     "title": "PendingInput",
     "type": "object"
   },
+  "PendingTaskResult": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Result of `PendingTask`.",
+    "oneOf": [
+      {
+        "properties": {
+          "kind": {
+            "const": "task",
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "text"
+        ],
+        "type": "object"
+      },
+      {
+        "properties": {
+          "kind": {
+            "const": "none",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
+      {
+        "properties": {
+          "kind": {
+            "const": "unreadable",
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "message"
+        ],
+        "type": "object"
+      }
+    ],
+    "title": "PendingTaskResult"
+  },
   "ProcessState": {
     "$defs": {
       "ErrorCode": {
@@ -6301,6 +6352,38 @@
     ],
     "title": "ProfileKind",
     "type": "string"
+  },
+  "ProjectGitSettings": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Per-project Koru Code Git settings (`koru.*`, §6).",
+    "properties": {
+      "agent": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "branch_prefix": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "setup": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "worktree_folder": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "title": "ProjectGitSettings",
+    "type": "object"
   },
   "ProjectId": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -8200,6 +8283,1251 @@
     ],
     "title": "RawOutputChunk",
     "type": "object"
+  },
+  "RemovalCheck": {
+    "$defs": {
+      "AgentTurnId": {
+        "format": "uuid",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "type": "string"
+      },
+      "AttentionReason": {
+        "enum": [
+          "background_output",
+          "bell",
+          "input_required",
+          "approval_required",
+          "completed",
+          "failed",
+          "exited",
+          "attachment_delivered",
+          "attachment_rejected"
+        ],
+        "type": "string"
+      },
+      "AttentionState": {
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/AttentionReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "requires_user": {
+            "type": "boolean"
+          },
+          "unread_count": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "unread_count",
+          "requires_user"
+        ],
+        "type": "object"
+      },
+      "BuiltInProfileKey": {
+        "description": "Stable built-in launch-profile key (`powershell`).",
+        "type": "string"
+      },
+      "CapabilityName": {
+        "description": "Additive negotiated capability name (`render-deltas`).",
+        "type": "string"
+      },
+      "CapabilitySet": {
+        "description": "Sorted, duplicate-free additive capabilities.",
+        "items": {
+          "$ref": "#/$defs/CapabilityName"
+        },
+        "type": "array",
+        "uniqueItems": true
+      },
+      "ChatOriginId": {
+        "format": "uuid",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "type": "string"
+      },
+      "ControllerState": {
+        "enum": [
+          "detached",
+          "controlled"
+        ],
+        "type": "string"
+      },
+      "ErrorCode": {
+        "description": "Stable error token; unknown values remain errors.",
+        "minLength": 1,
+        "type": "string"
+      },
+      "HandoverState": {
+        "description": "Where a controller handover stands.\n\nRelease, not preemption: nothing takes a lease from its holder. The\nholder is asked, releases at a boundary of its choosing, the requester\nattaches, and gives it back the same way. Each step is a state a reader\ncan see and an event a subscriber receives.",
+        "oneOf": [
+          {
+            "enum": [
+              "idle"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "requested",
+            "description": "Someone asked while a controller was held; the holder has been told.",
+            "type": "string"
+          },
+          {
+            "const": "released",
+            "description": "The holder released its lease for the handover; the next attach takes\nit.",
+            "type": "string"
+          },
+          {
+            "const": "taken",
+            "description": "The lease was granted after a release: a person holds the session.",
+            "type": "string"
+          },
+          {
+            "const": "returned",
+            "description": "The person gave the lease back, or lost it; the next attach reclaims.",
+            "type": "string"
+          }
+        ]
+      },
+      "ManagedState": {
+        "enum": [
+          "idle",
+          "running",
+          "waiting_for_input",
+          "waiting_for_approval",
+          "completed",
+          "cancelled",
+          "failed"
+        ],
+        "type": "string"
+      },
+      "ModelIdentity": {
+        "description": "The model a session asked for and the model the provider says it used.\n\nThey differ — a provider may reroute — and a provider may say nothing,\nwhich is an explicit `None` rather than a copy of the request. Pricing\nneeds the reported one; a comparison across runs needs both.",
+        "properties": {
+          "reported": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ModelName"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "requested": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ModelName"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "type": "object"
+      },
+      "ModelName": {
+        "description": "A provider's model name, as the provider spells it.\n\nBounded and printable, and otherwise opaque: Koru compares it, stores it\nbeside a run's economics and prices it at display, but never interprets\nit. It is not an event attribute — `AttrValue` has no free string, and\nthe bus carries an `Id` reference to retained metadata instead (§17.3).",
+        "type": "string"
+      },
+      "ProcessState": {
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "const": "starting",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "running",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "code": {
+                "format": "int32",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "kind": {
+                "const": "exited",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "error": {
+                "$ref": "#/$defs/SessionFailure"
+              },
+              "kind": {
+                "const": "failed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "error"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ProjectId": {
+        "format": "uuid",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "type": "string"
+      },
+      "ProviderKind": {
+        "description": "Provider category, never a provider-native identity.",
+        "type": "string"
+      },
+      "SessionFailure": {
+        "description": "A content-free developer diagnostic. UI maps `code` to localized copy.",
+        "properties": {
+          "code": {
+            "$ref": "#/$defs/ErrorCode"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "type": "object"
+      },
+      "SessionMode": {
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "const": "raw_pty",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "managed",
+                "type": "string"
+              },
+              "provider": {
+                "$ref": "#/$defs/ProviderKind"
+              }
+            },
+            "required": [
+              "kind",
+              "provider"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "SessionOrigin": {
+        "description": "What created a session. Defaulted to `Manual` on every peer that\npredates it, which is the truth: before v16 only windows created\nsessions without a delegation launch.",
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "const": "manual",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "delegated",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "chat_id": {
+                "$ref": "#/$defs/ChatOriginId"
+              },
+              "kind": {
+                "const": "chat",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "chat_id"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "SessionProfileId": {
+        "format": "uuid",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "type": "string"
+      },
+      "SessionProfileKey": {
+        "description": "Stable identity for a launch profile. Built-ins remain readable across\nmachines; user-created profiles are opaque UUIDs.",
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "const": "built_in",
+                "type": "string"
+              },
+              "value": {
+                "$ref": "#/$defs/BuiltInProfileKey"
+              }
+            },
+            "required": [
+              "kind",
+              "value"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "custom",
+                "type": "string"
+              },
+              "value": {
+                "$ref": "#/$defs/SessionProfileId"
+              }
+            },
+            "required": [
+              "kind",
+              "value"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "SessionSummary": {
+        "properties": {
+          "active_turn_id": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/AgentTurnId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "attention": {
+            "$ref": "#/$defs/AttentionState"
+          },
+          "capabilities": {
+            "$ref": "#/$defs/CapabilitySet",
+            "default": []
+          },
+          "controller": {
+            "$ref": "#/$defs/ControllerState"
+          },
+          "created_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "handover": {
+            "$ref": "#/$defs/HandoverState",
+            "default": "idle",
+            "description": "Protocol v14. Where a controller handover stands. `Idle` from a peer\nthat predates handovers, which is the truth on a host that has none."
+          },
+          "id": {
+            "$ref": "#/$defs/TerminalSessionId"
+          },
+          "managed": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ManagedState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "mode": {
+            "$ref": "#/$defs/SessionMode"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ModelIdentity"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Protocol v14. The model the session asked for and the one last\nreported, for a managed session whose adapter can say. `None` from a\nraw session, an older peer, or an adapter that reports neither."
+          },
+          "origin": {
+            "$ref": "#/$defs/SessionOrigin",
+            "default": {
+              "kind": "manual"
+            },
+            "description": "Protocol v16. What created this session. `Manual` from a peer that\npredates origins, which is the truth for every session a window made.\nA chat's session is never drawn by a window, a tray or a flyout: its\nchat is its view."
+          },
+          "parent_session_id": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TerminalSessionId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pending_attachment_count": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "process": {
+            "$ref": "#/$defs/ProcessState"
+          },
+          "profile": {
+            "$ref": "#/$defs/SessionProfileKey"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ProjectId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The project this session was placed in, if any. Absent from a peer\nthat predates projects, which is why it defaults rather than being\nrequired; absent for a session nobody placed, which the tree draws\nunder its virtual Unassigned bucket rather than a persisted project."
+          },
+          "working_directory": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "profile",
+          "display_name",
+          "mode",
+          "process",
+          "controller",
+          "attention",
+          "pending_attachment_count",
+          "created_at_ms"
+        ],
+        "type": "object"
+      },
+      "TerminalSessionId": {
+        "format": "uuid",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "type": "string"
+      },
+      "UnpublishedCommit": {
+        "description": "A reason removal is refused outright with no override (C8).",
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "const": "detached_head",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "submodule",
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "path"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "detail": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "inspection_failed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "detail"
+            ],
+            "type": "object"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Pre-removal safety inspection (C8, §7).",
+    "properties": {
+      "branch_deletable": {
+        "type": "boolean"
+      },
+      "branch_name": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "ignored": {
+        "description": "Up to ten ignored names for display, with `ignored_total` carrying the full count.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "ignored_total": {
+        "format": "uint32",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "stops": {
+        "items": {
+          "$ref": "#/$defs/SessionSummary"
+        },
+        "type": "array"
+      },
+      "uncommitted": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "unpublished": {
+        "items": {
+          "$ref": "#/$defs/UnpublishedCommit"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "stops",
+      "uncommitted",
+      "ignored",
+      "ignored_total",
+      "unpublished",
+      "branch_deletable"
+    ],
+    "title": "RemovalCheck",
+    "type": "object"
+  },
+  "RemoveWorktreeOutcome": {
+    "$defs": {
+      "AgentTurnId": {
+        "format": "uuid",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "type": "string"
+      },
+      "AttentionReason": {
+        "enum": [
+          "background_output",
+          "bell",
+          "input_required",
+          "approval_required",
+          "completed",
+          "failed",
+          "exited",
+          "attachment_delivered",
+          "attachment_rejected"
+        ],
+        "type": "string"
+      },
+      "AttentionState": {
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/AttentionReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "requires_user": {
+            "type": "boolean"
+          },
+          "unread_count": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "unread_count",
+          "requires_user"
+        ],
+        "type": "object"
+      },
+      "BuiltInProfileKey": {
+        "description": "Stable built-in launch-profile key (`powershell`).",
+        "type": "string"
+      },
+      "CapabilityName": {
+        "description": "Additive negotiated capability name (`render-deltas`).",
+        "type": "string"
+      },
+      "CapabilitySet": {
+        "description": "Sorted, duplicate-free additive capabilities.",
+        "items": {
+          "$ref": "#/$defs/CapabilityName"
+        },
+        "type": "array",
+        "uniqueItems": true
+      },
+      "ChatOriginId": {
+        "format": "uuid",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "type": "string"
+      },
+      "ControllerState": {
+        "enum": [
+          "detached",
+          "controlled"
+        ],
+        "type": "string"
+      },
+      "ErrorCode": {
+        "description": "Stable error token; unknown values remain errors.",
+        "minLength": 1,
+        "type": "string"
+      },
+      "HandoverState": {
+        "description": "Where a controller handover stands.\n\nRelease, not preemption: nothing takes a lease from its holder. The\nholder is asked, releases at a boundary of its choosing, the requester\nattaches, and gives it back the same way. Each step is a state a reader\ncan see and an event a subscriber receives.",
+        "oneOf": [
+          {
+            "enum": [
+              "idle"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "requested",
+            "description": "Someone asked while a controller was held; the holder has been told.",
+            "type": "string"
+          },
+          {
+            "const": "released",
+            "description": "The holder released its lease for the handover; the next attach takes\nit.",
+            "type": "string"
+          },
+          {
+            "const": "taken",
+            "description": "The lease was granted after a release: a person holds the session.",
+            "type": "string"
+          },
+          {
+            "const": "returned",
+            "description": "The person gave the lease back, or lost it; the next attach reclaims.",
+            "type": "string"
+          }
+        ]
+      },
+      "ManagedState": {
+        "enum": [
+          "idle",
+          "running",
+          "waiting_for_input",
+          "waiting_for_approval",
+          "completed",
+          "cancelled",
+          "failed"
+        ],
+        "type": "string"
+      },
+      "ModelIdentity": {
+        "description": "The model a session asked for and the model the provider says it used.\n\nThey differ — a provider may reroute — and a provider may say nothing,\nwhich is an explicit `None` rather than a copy of the request. Pricing\nneeds the reported one; a comparison across runs needs both.",
+        "properties": {
+          "reported": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ModelName"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "requested": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ModelName"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "type": "object"
+      },
+      "ModelName": {
+        "description": "A provider's model name, as the provider spells it.\n\nBounded and printable, and otherwise opaque: Koru compares it, stores it\nbeside a run's economics and prices it at display, but never interprets\nit. It is not an event attribute — `AttrValue` has no free string, and\nthe bus carries an `Id` reference to retained metadata instead (§17.3).",
+        "type": "string"
+      },
+      "ProcessState": {
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "const": "starting",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "running",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "code": {
+                "format": "int32",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "kind": {
+                "const": "exited",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "error": {
+                "$ref": "#/$defs/SessionFailure"
+              },
+              "kind": {
+                "const": "failed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "error"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ProjectId": {
+        "format": "uuid",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "type": "string"
+      },
+      "ProviderKind": {
+        "description": "Provider category, never a provider-native identity.",
+        "type": "string"
+      },
+      "RemovalCheck": {
+        "description": "Pre-removal safety inspection (C8, §7).",
+        "properties": {
+          "branch_deletable": {
+            "type": "boolean"
+          },
+          "branch_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ignored": {
+            "description": "Up to ten ignored names for display, with `ignored_total` carrying the full count.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "ignored_total": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "stops": {
+            "items": {
+              "$ref": "#/$defs/SessionSummary"
+            },
+            "type": "array"
+          },
+          "uncommitted": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "unpublished": {
+            "items": {
+              "$ref": "#/$defs/UnpublishedCommit"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "stops",
+          "uncommitted",
+          "ignored",
+          "ignored_total",
+          "unpublished",
+          "branch_deletable"
+        ],
+        "type": "object"
+      },
+      "SessionFailure": {
+        "description": "A content-free developer diagnostic. UI maps `code` to localized copy.",
+        "properties": {
+          "code": {
+            "$ref": "#/$defs/ErrorCode"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "type": "object"
+      },
+      "SessionMode": {
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "const": "raw_pty",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "managed",
+                "type": "string"
+              },
+              "provider": {
+                "$ref": "#/$defs/ProviderKind"
+              }
+            },
+            "required": [
+              "kind",
+              "provider"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "SessionOrigin": {
+        "description": "What created a session. Defaulted to `Manual` on every peer that\npredates it, which is the truth: before v16 only windows created\nsessions without a delegation launch.",
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "const": "manual",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "delegated",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "chat_id": {
+                "$ref": "#/$defs/ChatOriginId"
+              },
+              "kind": {
+                "const": "chat",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "chat_id"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "SessionProfileId": {
+        "format": "uuid",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "type": "string"
+      },
+      "SessionProfileKey": {
+        "description": "Stable identity for a launch profile. Built-ins remain readable across\nmachines; user-created profiles are opaque UUIDs.",
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "const": "built_in",
+                "type": "string"
+              },
+              "value": {
+                "$ref": "#/$defs/BuiltInProfileKey"
+              }
+            },
+            "required": [
+              "kind",
+              "value"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "custom",
+                "type": "string"
+              },
+              "value": {
+                "$ref": "#/$defs/SessionProfileId"
+              }
+            },
+            "required": [
+              "kind",
+              "value"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "SessionSummary": {
+        "properties": {
+          "active_turn_id": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/AgentTurnId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "attention": {
+            "$ref": "#/$defs/AttentionState"
+          },
+          "capabilities": {
+            "$ref": "#/$defs/CapabilitySet",
+            "default": []
+          },
+          "controller": {
+            "$ref": "#/$defs/ControllerState"
+          },
+          "created_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "handover": {
+            "$ref": "#/$defs/HandoverState",
+            "default": "idle",
+            "description": "Protocol v14. Where a controller handover stands. `Idle` from a peer\nthat predates handovers, which is the truth on a host that has none."
+          },
+          "id": {
+            "$ref": "#/$defs/TerminalSessionId"
+          },
+          "managed": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ManagedState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "mode": {
+            "$ref": "#/$defs/SessionMode"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ModelIdentity"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Protocol v14. The model the session asked for and the one last\nreported, for a managed session whose adapter can say. `None` from a\nraw session, an older peer, or an adapter that reports neither."
+          },
+          "origin": {
+            "$ref": "#/$defs/SessionOrigin",
+            "default": {
+              "kind": "manual"
+            },
+            "description": "Protocol v16. What created this session. `Manual` from a peer that\npredates origins, which is the truth for every session a window made.\nA chat's session is never drawn by a window, a tray or a flyout: its\nchat is its view."
+          },
+          "parent_session_id": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TerminalSessionId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pending_attachment_count": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "process": {
+            "$ref": "#/$defs/ProcessState"
+          },
+          "profile": {
+            "$ref": "#/$defs/SessionProfileKey"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ProjectId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The project this session was placed in, if any. Absent from a peer\nthat predates projects, which is why it defaults rather than being\nrequired; absent for a session nobody placed, which the tree draws\nunder its virtual Unassigned bucket rather than a persisted project."
+          },
+          "working_directory": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "profile",
+          "display_name",
+          "mode",
+          "process",
+          "controller",
+          "attention",
+          "pending_attachment_count",
+          "created_at_ms"
+        ],
+        "type": "object"
+      },
+      "TerminalSessionId": {
+        "format": "uuid",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "type": "string"
+      },
+      "UnpublishedCommit": {
+        "description": "A reason removal is refused outright with no override (C8).",
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "const": "detached_head",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "submodule",
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "path"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "detail": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "inspection_failed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "detail"
+            ],
+            "type": "object"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Result of `RemoveWorktree`.",
+    "oneOf": [
+      {
+        "properties": {
+          "branch_deleted": {
+            "type": "boolean"
+          },
+          "kind": {
+            "const": "removed",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "branch_deleted"
+        ],
+        "type": "object"
+      },
+      {
+        "properties": {
+          "check": {
+            "$ref": "#/$defs/RemovalCheck"
+          },
+          "kind": {
+            "const": "refused",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "check"
+        ],
+        "type": "object"
+      },
+      {
+        "properties": {
+          "files_remain": {
+            "type": "boolean"
+          },
+          "kind": {
+            "const": "failed",
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "message",
+          "files_remain"
+        ],
+        "type": "object"
+      }
+    ],
+    "title": "RemoveWorktreeOutcome"
   },
   "RenderDelta": {
     "$defs": {
@@ -15454,6 +16782,57 @@
     ],
     "title": "ToolKind"
   },
+  "UnpublishedCommit": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "A reason removal is refused outright with no override (C8).",
+    "oneOf": [
+      {
+        "properties": {
+          "kind": {
+            "const": "detached_head",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
+      {
+        "properties": {
+          "kind": {
+            "const": "submodule",
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "path"
+        ],
+        "type": "object"
+      },
+      {
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "kind": {
+            "const": "inspection_failed",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "detail"
+        ],
+        "type": "object"
+      }
+    ],
+    "title": "UnpublishedCommit"
+  },
   "VersionNeed": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "description": "**What a managed route accepts of an agent's version**, said when it\nrefused one. The two policies read differently to a person: under a\nfloor, updating fixes it; under a reviewed list, a release newer than\nthe newest reviewed is refused until it has been reviewed too.",
@@ -15644,5 +17023,1416 @@
     ],
     "title": "WorkspaceScope",
     "type": "object"
+  },
+  "WorktreeBaseInfo": {
+    "$defs": {
+      "WorktreeBaseSource": {
+        "description": "Where a worktree's comparison base came from.",
+        "enum": [
+          "recorded",
+          "remote_default"
+        ],
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Resolved comparison base for `+/−` diff stats.",
+    "properties": {
+      "ref_name": {
+        "type": "string"
+      },
+      "source": {
+        "$ref": "#/$defs/WorktreeBaseSource"
+      }
+    },
+    "required": [
+      "ref_name",
+      "source"
+    ],
+    "title": "WorktreeBaseInfo",
+    "type": "object"
+  },
+  "WorktreeBaseSource": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Where a worktree's comparison base came from.",
+    "enum": [
+      "recorded",
+      "remote_default"
+    ],
+    "title": "WorktreeBaseSource",
+    "type": "string"
+  },
+  "WorktreeChanges": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Line and file counts compared against the merge base of `HEAD` and `base` (C21).",
+    "properties": {
+      "added": {
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "files": {
+        "format": "uint32",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "not_measured": {
+        "format": "uint32",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "removed": {
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "untracked": {
+        "format": "uint32",
+        "minimum": 0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "files",
+      "added",
+      "removed",
+      "untracked",
+      "not_measured"
+    ],
+    "title": "WorktreeChanges",
+    "type": "object"
+  },
+  "WorktreeCreated": {
+    "$defs": {
+      "AgentTurnId": {
+        "format": "uuid",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "type": "string"
+      },
+      "AttentionReason": {
+        "enum": [
+          "background_output",
+          "bell",
+          "input_required",
+          "approval_required",
+          "completed",
+          "failed",
+          "exited",
+          "attachment_delivered",
+          "attachment_rejected"
+        ],
+        "type": "string"
+      },
+      "AttentionState": {
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/AttentionReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "requires_user": {
+            "type": "boolean"
+          },
+          "unread_count": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "unread_count",
+          "requires_user"
+        ],
+        "type": "object"
+      },
+      "BuiltInProfileKey": {
+        "description": "Stable built-in launch-profile key (`powershell`).",
+        "type": "string"
+      },
+      "CapabilityName": {
+        "description": "Additive negotiated capability name (`render-deltas`).",
+        "type": "string"
+      },
+      "CapabilitySet": {
+        "description": "Sorted, duplicate-free additive capabilities.",
+        "items": {
+          "$ref": "#/$defs/CapabilityName"
+        },
+        "type": "array",
+        "uniqueItems": true
+      },
+      "ChatOriginId": {
+        "format": "uuid",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "type": "string"
+      },
+      "ControllerState": {
+        "enum": [
+          "detached",
+          "controlled"
+        ],
+        "type": "string"
+      },
+      "ErrorCode": {
+        "description": "Stable error token; unknown values remain errors.",
+        "minLength": 1,
+        "type": "string"
+      },
+      "HandoverState": {
+        "description": "Where a controller handover stands.\n\nRelease, not preemption: nothing takes a lease from its holder. The\nholder is asked, releases at a boundary of its choosing, the requester\nattaches, and gives it back the same way. Each step is a state a reader\ncan see and an event a subscriber receives.",
+        "oneOf": [
+          {
+            "enum": [
+              "idle"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "requested",
+            "description": "Someone asked while a controller was held; the holder has been told.",
+            "type": "string"
+          },
+          {
+            "const": "released",
+            "description": "The holder released its lease for the handover; the next attach takes\nit.",
+            "type": "string"
+          },
+          {
+            "const": "taken",
+            "description": "The lease was granted after a release: a person holds the session.",
+            "type": "string"
+          },
+          {
+            "const": "returned",
+            "description": "The person gave the lease back, or lost it; the next attach reclaims.",
+            "type": "string"
+          }
+        ]
+      },
+      "ManagedState": {
+        "enum": [
+          "idle",
+          "running",
+          "waiting_for_input",
+          "waiting_for_approval",
+          "completed",
+          "cancelled",
+          "failed"
+        ],
+        "type": "string"
+      },
+      "ModelIdentity": {
+        "description": "The model a session asked for and the model the provider says it used.\n\nThey differ — a provider may reroute — and a provider may say nothing,\nwhich is an explicit `None` rather than a copy of the request. Pricing\nneeds the reported one; a comparison across runs needs both.",
+        "properties": {
+          "reported": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ModelName"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "requested": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ModelName"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "type": "object"
+      },
+      "ModelName": {
+        "description": "A provider's model name, as the provider spells it.\n\nBounded and printable, and otherwise opaque: Koru compares it, stores it\nbeside a run's economics and prices it at display, but never interprets\nit. It is not an event attribute — `AttrValue` has no free string, and\nthe bus carries an `Id` reference to retained metadata instead (§17.3).",
+        "type": "string"
+      },
+      "ProcessState": {
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "const": "starting",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "running",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "code": {
+                "format": "int32",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "kind": {
+                "const": "exited",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "error": {
+                "$ref": "#/$defs/SessionFailure"
+              },
+              "kind": {
+                "const": "failed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "error"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "ProjectId": {
+        "format": "uuid",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "type": "string"
+      },
+      "ProviderKind": {
+        "description": "Provider category, never a provider-native identity.",
+        "type": "string"
+      },
+      "SessionFailure": {
+        "description": "A content-free developer diagnostic. UI maps `code` to localized copy.",
+        "properties": {
+          "code": {
+            "$ref": "#/$defs/ErrorCode"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "type": "object"
+      },
+      "SessionMode": {
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "const": "raw_pty",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "managed",
+                "type": "string"
+              },
+              "provider": {
+                "$ref": "#/$defs/ProviderKind"
+              }
+            },
+            "required": [
+              "kind",
+              "provider"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "SessionOrigin": {
+        "description": "What created a session. Defaulted to `Manual` on every peer that\npredates it, which is the truth: before v16 only windows created\nsessions without a delegation launch.",
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "const": "manual",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "delegated",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "chat_id": {
+                "$ref": "#/$defs/ChatOriginId"
+              },
+              "kind": {
+                "const": "chat",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "chat_id"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "SessionProfileId": {
+        "format": "uuid",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "type": "string"
+      },
+      "SessionProfileKey": {
+        "description": "Stable identity for a launch profile. Built-ins remain readable across\nmachines; user-created profiles are opaque UUIDs.",
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "const": "built_in",
+                "type": "string"
+              },
+              "value": {
+                "$ref": "#/$defs/BuiltInProfileKey"
+              }
+            },
+            "required": [
+              "kind",
+              "value"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "custom",
+                "type": "string"
+              },
+              "value": {
+                "$ref": "#/$defs/SessionProfileId"
+              }
+            },
+            "required": [
+              "kind",
+              "value"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "SessionSummary": {
+        "properties": {
+          "active_turn_id": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/AgentTurnId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "attention": {
+            "$ref": "#/$defs/AttentionState"
+          },
+          "capabilities": {
+            "$ref": "#/$defs/CapabilitySet",
+            "default": []
+          },
+          "controller": {
+            "$ref": "#/$defs/ControllerState"
+          },
+          "created_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "handover": {
+            "$ref": "#/$defs/HandoverState",
+            "default": "idle",
+            "description": "Protocol v14. Where a controller handover stands. `Idle` from a peer\nthat predates handovers, which is the truth on a host that has none."
+          },
+          "id": {
+            "$ref": "#/$defs/TerminalSessionId"
+          },
+          "managed": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ManagedState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "mode": {
+            "$ref": "#/$defs/SessionMode"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ModelIdentity"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Protocol v14. The model the session asked for and the one last\nreported, for a managed session whose adapter can say. `None` from a\nraw session, an older peer, or an adapter that reports neither."
+          },
+          "origin": {
+            "$ref": "#/$defs/SessionOrigin",
+            "default": {
+              "kind": "manual"
+            },
+            "description": "Protocol v16. What created this session. `Manual` from a peer that\npredates origins, which is the truth for every session a window made.\nA chat's session is never drawn by a window, a tray or a flyout: its\nchat is its view."
+          },
+          "parent_session_id": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TerminalSessionId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pending_attachment_count": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "process": {
+            "$ref": "#/$defs/ProcessState"
+          },
+          "profile": {
+            "$ref": "#/$defs/SessionProfileKey"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ProjectId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The project this session was placed in, if any. Absent from a peer\nthat predates projects, which is why it defaults rather than being\nrequired; absent for a session nobody placed, which the tree draws\nunder its virtual Unassigned bucket rather than a persisted project."
+          },
+          "working_directory": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "profile",
+          "display_name",
+          "mode",
+          "process",
+          "controller",
+          "attention",
+          "pending_attachment_count",
+          "created_at_ms"
+        ],
+        "type": "object"
+      },
+      "TerminalSessionId": {
+        "format": "uuid",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "type": "string"
+      },
+      "WorktreeHead": {
+        "description": "Head state of a worktree reported by Git.",
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "const": "branch",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "name"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "detached",
+                "type": "string"
+              },
+              "oid": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "oid"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "unborn",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "WorktreeKoruMeta": {
+        "description": "Koru-owned metadata read from the repository's local Git config (`koruWorktree.<name>.*`).",
+        "properties": {
+          "agent": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "base_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "chat": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "mode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "profile": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "task": {
+            "$ref": "#/$defs/WorktreeTaskState"
+          }
+        },
+        "required": [
+          "task"
+        ],
+        "type": "object"
+      },
+      "WorktreeSummary": {
+        "description": "One worktree row derived from `git worktree list` and Koru's config overlay.",
+        "properties": {
+          "head": {
+            "$ref": "#/$defs/WorktreeHead"
+          },
+          "home": {
+            "type": "boolean"
+          },
+          "koru": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/WorktreeKoruMeta"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "locked": {
+            "type": "boolean"
+          },
+          "missing": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "name",
+          "home",
+          "locked",
+          "missing",
+          "head"
+        ],
+        "type": "object"
+      },
+      "WorktreeTaskState": {
+        "description": "Custody state of the worktree's `koru-task` file (§6).",
+        "enum": [
+          "none",
+          "pending",
+          "unreadable"
+        ],
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Result of `CreateWorktree`.",
+    "properties": {
+      "fetch_failed": {
+        "type": "boolean"
+      },
+      "setup_session": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/SessionSummary"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "worktree": {
+        "$ref": "#/$defs/WorktreeSummary"
+      }
+    },
+    "required": [
+      "worktree",
+      "fetch_failed"
+    ],
+    "title": "WorktreeCreated",
+    "type": "object"
+  },
+  "WorktreeHead": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Head state of a worktree reported by Git.",
+    "oneOf": [
+      {
+        "properties": {
+          "kind": {
+            "const": "branch",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "name"
+        ],
+        "type": "object"
+      },
+      {
+        "properties": {
+          "kind": {
+            "const": "detached",
+            "type": "string"
+          },
+          "oid": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "oid"
+        ],
+        "type": "object"
+      },
+      {
+        "properties": {
+          "kind": {
+            "const": "unborn",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      }
+    ],
+    "title": "WorktreeHead"
+  },
+  "WorktreeKoruMeta": {
+    "$defs": {
+      "WorktreeTaskState": {
+        "description": "Custody state of the worktree's `koru-task` file (§6).",
+        "enum": [
+          "none",
+          "pending",
+          "unreadable"
+        ],
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Koru-owned metadata read from the repository's local Git config (`koruWorktree.<name>.*`).",
+    "properties": {
+      "agent": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "base_ref": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "chat": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "created_ms": {
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "mode": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "model": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "profile": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "task": {
+        "$ref": "#/$defs/WorktreeTaskState"
+      }
+    },
+    "required": [
+      "task"
+    ],
+    "title": "WorktreeKoruMeta",
+    "type": "object"
+  },
+  "WorktreeListOutcome": {
+    "$defs": {
+      "WorktreeHead": {
+        "description": "Head state of a worktree reported by Git.",
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "const": "branch",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "name"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "detached",
+                "type": "string"
+              },
+              "oid": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "oid"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "unborn",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "WorktreeKoruMeta": {
+        "description": "Koru-owned metadata read from the repository's local Git config (`koruWorktree.<name>.*`).",
+        "properties": {
+          "agent": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "base_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "chat": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "mode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "profile": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "task": {
+            "$ref": "#/$defs/WorktreeTaskState"
+          }
+        },
+        "required": [
+          "task"
+        ],
+        "type": "object"
+      },
+      "WorktreeSummary": {
+        "description": "One worktree row derived from `git worktree list` and Koru's config overlay.",
+        "properties": {
+          "head": {
+            "$ref": "#/$defs/WorktreeHead"
+          },
+          "home": {
+            "type": "boolean"
+          },
+          "koru": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/WorktreeKoruMeta"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "locked": {
+            "type": "boolean"
+          },
+          "missing": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "name",
+          "home",
+          "locked",
+          "missing",
+          "head"
+        ],
+        "type": "object"
+      },
+      "WorktreeTaskState": {
+        "description": "Custody state of the worktree's `koru-task` file (§6).",
+        "enum": [
+          "none",
+          "pending",
+          "unreadable"
+        ],
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Answer to `ListWorktrees`.",
+    "oneOf": [
+      {
+        "properties": {
+          "branches": {
+            "default": [],
+            "description": "Candidate base branches (local and remote) for the New worktree dialog.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "default_base": {
+            "description": "Unique remote default branch (e.g. `origin/main`), if exactly one remote declares one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "const": "worktrees",
+            "type": "string"
+          },
+          "worktrees": {
+            "items": {
+              "$ref": "#/$defs/WorktreeSummary"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "kind",
+          "worktrees"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "The project's folder is not inside a Git repository.",
+        "properties": {
+          "kind": {
+            "const": "not_a_repository",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "`git` is not installed or is older than 2.36.",
+        "properties": {
+          "found_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "const": "git_unavailable",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      }
+    ],
+    "title": "WorktreeListOutcome"
+  },
+  "WorktreeStartSpec": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Agent start details supplied when creating a worktree with a task (§7, §8).",
+    "properties": {
+      "agent": {
+        "type": "string"
+      },
+      "chat": {
+        "type": "string"
+      },
+      "mode": {
+        "type": "string"
+      },
+      "model": {
+        "type": "string"
+      },
+      "profile": {
+        "type": "string"
+      },
+      "task": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "chat",
+      "profile",
+      "agent",
+      "model",
+      "mode",
+      "task"
+    ],
+    "title": "WorktreeStartSpec",
+    "type": "object"
+  },
+  "WorktreeStatus": {
+    "$defs": {
+      "WorktreeBaseInfo": {
+        "description": "Resolved comparison base for `+/−` diff stats.",
+        "properties": {
+          "ref_name": {
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/$defs/WorktreeBaseSource"
+          }
+        },
+        "required": [
+          "ref_name",
+          "source"
+        ],
+        "type": "object"
+      },
+      "WorktreeBaseSource": {
+        "description": "Where a worktree's comparison base came from.",
+        "enum": [
+          "recorded",
+          "remote_default"
+        ],
+        "type": "string"
+      },
+      "WorktreeChanges": {
+        "description": "Line and file counts compared against the merge base of `HEAD` and `base` (C21).",
+        "properties": {
+          "added": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "files": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "not_measured": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "removed": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "untracked": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "files",
+          "added",
+          "removed",
+          "untracked",
+          "not_measured"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "On-demand status snapshot for one worktree. `None` means unknown, never zero (C21).",
+    "properties": {
+      "base": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/WorktreeBaseInfo"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "changes": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/WorktreeChanges"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "read_at_ms": {
+        "format": "int64",
+        "type": "integer"
+      },
+      "unpushed": {
+        "format": "uint32",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "read_at_ms"
+    ],
+    "title": "WorktreeStatus",
+    "type": "object"
+  },
+  "WorktreeSummary": {
+    "$defs": {
+      "WorktreeHead": {
+        "description": "Head state of a worktree reported by Git.",
+        "oneOf": [
+          {
+            "properties": {
+              "kind": {
+                "const": "branch",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "name"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "detached",
+                "type": "string"
+              },
+              "oid": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "oid"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "const": "unborn",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "WorktreeKoruMeta": {
+        "description": "Koru-owned metadata read from the repository's local Git config (`koruWorktree.<name>.*`).",
+        "properties": {
+          "agent": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "base_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "chat": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_ms": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "mode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "profile": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "task": {
+            "$ref": "#/$defs/WorktreeTaskState"
+          }
+        },
+        "required": [
+          "task"
+        ],
+        "type": "object"
+      },
+      "WorktreeTaskState": {
+        "description": "Custody state of the worktree's `koru-task` file (§6).",
+        "enum": [
+          "none",
+          "pending",
+          "unreadable"
+        ],
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "One worktree row derived from `git worktree list` and Koru's config overlay.",
+    "properties": {
+      "head": {
+        "$ref": "#/$defs/WorktreeHead"
+      },
+      "home": {
+        "type": "boolean"
+      },
+      "koru": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/WorktreeKoruMeta"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "locked": {
+        "type": "boolean"
+      },
+      "missing": {
+        "type": "boolean"
+      },
+      "name": {
+        "type": "string"
+      },
+      "path": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "path",
+      "name",
+      "home",
+      "locked",
+      "missing",
+      "head"
+    ],
+    "title": "WorktreeSummary",
+    "type": "object"
+  },
+  "WorktreeTaskState": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Custody state of the worktree's `koru-task` file (§6).",
+    "enum": [
+      "none",
+      "pending",
+      "unreadable"
+    ],
+    "title": "WorktreeTaskState",
+    "type": "string"
   }
 }

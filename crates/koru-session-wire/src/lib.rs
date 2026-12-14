@@ -16,12 +16,14 @@ use koru_session_protocol::{
     ApprovalDecision, ApprovalId, Attachment, AttachmentDeliveryPolicy, AttachmentId,
     AttachmentSource, CancelReason, CapabilitySet, CatalogEvent, ControlRequestOutcome,
     ControllerLease, ControllerLeaseToken, CreationLookup, DelegationLaunch, GridSize,
-    IdempotencyKey, ImageDimensions, PendingInput, ProfileKind, ProjectId, ProjectSummary,
-    ProtocolAgreement, ProtocolOffer, ProtocolRefusal, RawOutputChunk, RenderSnapshot,
+    IdempotencyKey, ImageDimensions, PendingInput, PendingTaskResult, ProfileKind,
+    ProjectGitSettings, ProjectId, ProjectSummary, ProtocolAgreement, ProtocolOffer,
+    ProtocolRefusal, RawOutputChunk, RemovalCheck, RemoveWorktreeOutcome, RenderSnapshot,
     RenderUpdate, RowRange, ScrollbackPage, SendPendingInputResult, SequencedAgentEvent,
     SequencedSessionEvent, SessionCatalogGeneration, SessionCommand, SessionFailure, SessionId,
     SessionMode, SessionObservation, SessionProfileKey, SessionSummary, TakeoverUrgency,
-    TerminalGeneration, ViewportGeneration, ViewportRequest, WorkspaceScope,
+    TerminalGeneration, ViewportGeneration, ViewportRequest, WorkspaceScope, WorktreeCreated,
+    WorktreeListOutcome, WorktreeStartSpec, WorktreeStatus,
 };
 use serde::{Deserialize, Serialize};
 
@@ -232,6 +234,21 @@ pub struct CreateProfileSession {
     /// that did not negotiate the capability.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub resume: bool,
+    /// Optional explicit external session/conversation id to resume when
+    /// `resume` is true (e.g. `claude --resume <id>`, `codex resume <id>`,
+    /// `agy --resume <id>`). When `None`, `resume` uses the agent's default
+    /// continue-most-recent form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_session_id: Option<String>,
+    /// Optional agent config/home directory (`CODEX_HOME` / `CLAUDE_CONFIG_DIR`)
+    /// where `resume_session_id` was discovered, so resuming finds the exact
+    /// transcript even when the host inherited a different profile env var.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_config_dir: Option<PathBuf>,
+    /// Optional initial display name (e.g. a resumed conversation's title).
+    /// When absent or blank, the host uses the profile's fallback display name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
     pub working_directory: PathBuf,
     pub size: GridSize,
 }
@@ -493,6 +510,11 @@ pub enum Request {
         project_id: ProjectId,
         name: String,
     },
+    /// Rename a live session's display name shown in the sidebar and tabs.
+    RenameSession {
+        session_id: SessionId,
+        display_name: String,
+    },
     /// Protocol v10. `root_directory: None` clears the folder; a project
     /// whose folder has gone missing refuses to launch rather than falling
     /// back to a directory nobody chose.
@@ -673,6 +695,72 @@ pub enum Request {
         session_id: SessionId,
         lease: ControllerLeaseToken,
     },
+    /// Protocol v25 (`code` capability). List worktrees of a Git project.
+    ListWorktrees {
+        project: ProjectId,
+    },
+    /// Protocol v25 (`code` capability). Compute on-demand `+/−` and unpushed counts.
+    WorktreeStatus {
+        project: ProjectId,
+        path: String,
+    },
+    /// Protocol v25 (`code` capability). Create a worktree, optionally write
+    /// `koru-task` + Koru metadata, and start the project's setup terminal.
+    CreateWorktree {
+        project: ProjectId,
+        name: String,
+        base: String,
+        /// Optional parent directory where `<folder>/<name>` is created.
+        /// Defaults to the repository's configured worktree folder (`.wt` under the root).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<WorktreeStartSpec>,
+    },
+    /// Protocol v25 (`code` capability). Read the pending `koru-task` file for a worktree.
+    PendingTask {
+        project: ProjectId,
+        path: String,
+    },
+    /// Protocol v25 (`code` capability). Delete `koru-task` once the task is in the chat.
+    TaskDelivered {
+        project: ProjectId,
+        path: String,
+    },
+    /// Protocol v25 (`code` capability). Record the first chat + Profile choices for
+    /// a worktree that had none yet; refused when a chat is already recorded.
+    SetWorktreeChat {
+        project: ProjectId,
+        path: String,
+        chat: String,
+        profile: String,
+        agent: String,
+        model: String,
+        mode: String,
+    },
+    /// Protocol v25 (`code` capability). Read-only pre-removal safety check.
+    CheckRemoval {
+        project: ProjectId,
+        path: String,
+    },
+    /// Protocol v25 (`code` capability). Stop Koru sessions, re-check, and run `git worktree remove`.
+    RemoveWorktree {
+        project: ProjectId,
+        path: String,
+        #[serde(default)]
+        anyway: bool,
+        #[serde(default)]
+        delete_branch: bool,
+    },
+    /// Protocol v25 (`code` capability). Read per-project `koru.*` Git config settings.
+    ProjectGitSettings {
+        project: ProjectId,
+    },
+    /// Protocol v25 (`code` capability). Update per-project `koru.*` Git config settings.
+    SetProjectGitSettings {
+        project: ProjectId,
+        settings: ProjectGitSettings,
+    },
     /// Only the Agent supervisor knows this launch-scoped secret.
     StopHost {
         authority: String,
@@ -809,6 +897,34 @@ pub enum Response {
     /// Protocol v14. Whether the lease is free now or the holder was asked.
     ControlRequested {
         outcome: ControlRequestOutcome,
+    },
+    /// Protocol v25 (`code`). Worktree listing for a project.
+    Worktrees {
+        outcome: WorktreeListOutcome,
+    },
+    /// Protocol v25 (`code`). On-demand worktree diff and unpushed status.
+    WorktreeStatus {
+        status: WorktreeStatus,
+    },
+    /// Protocol v25 (`code`). Created worktree, optional setup session, and fetch fallback flag.
+    WorktreeCreated {
+        created: WorktreeCreated,
+    },
+    /// Protocol v25 (`code`). Pending task text, absence, or unreadable error.
+    PendingTask {
+        result: PendingTaskResult,
+    },
+    /// Protocol v25 (`code`). Read-only pre-removal safety findings.
+    RemovalCheck {
+        check: RemovalCheck,
+    },
+    /// Protocol v25 (`code`). Result of removing a worktree.
+    WorktreeRemoved {
+        outcome: RemoveWorktreeOutcome,
+    },
+    /// Protocol v25 (`code`). Per-project Git config settings.
+    ProjectGitSettings {
+        settings: ProjectGitSettings,
     },
     Ok,
 }
@@ -1032,6 +1148,9 @@ mod tests {
                 origin: Default::default(),
                 selection: None,
                 resume,
+                resume_session_id: None,
+                resume_config_dir: None,
+                display_name: None,
                 working_directory: PathBuf::from("/tmp"),
                 size: GridSize {
                     columns: 80,
@@ -1062,6 +1181,9 @@ mod tests {
             origin: Default::default(),
             selection: None,
             resume: false,
+            resume_session_id: None,
+            resume_config_dir: None,
+            display_name: None,
             working_directory: PathBuf::from("/tmp"),
             size: koru_session_protocol::GridSize::new(80, 24).unwrap(),
         })
@@ -1384,6 +1506,9 @@ mod tests {
             origin: Default::default(),
             selection: None,
             resume: false,
+            resume_session_id: None,
+            resume_config_dir: None,
+            display_name: None,
             working_directory: PathBuf::from("/tmp"),
             size: koru_session_protocol::GridSize::new(80, 24).unwrap(),
         };

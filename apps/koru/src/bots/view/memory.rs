@@ -28,53 +28,78 @@ impl BotView {
                 .settings
                 .bot()
                 .is_some_and(|bot| self.library.can_edit(bot));
-        let mut section = col("Memory page")
-            .id(Key::surface(SURFACE, "memory-section"))
+        let title = page
+            .map(|p| self.page_title(p))
+            .unwrap_or_else(|| self.words(Words::BotsSettingsMemoryEmpty));
+        let mut actions = row("Memory page actions")
+            .items_center()
             .gap(Space::S2)
-            .child(super::region::card_title(t(self.lang, Words::BotsMemory)));
-        if let Some(page) = page {
-            section = section.child(
-                text(self.page_title(page))
+            .child(
+                koru_draw::el::icon(koru_draw::icons::NOTE, koru_draw::theme::IconSize::S)
+                    .decorative()
+                    .ink(Ink::Secondary),
+            )
+            .child(
+                text(title.clone())
                     .named("Memory page title")
                     .role(roles::ROW)
-                    .ink(Ink::Primary)
-                    .wrap(),
+                    .fill()
+                    .truncate()
+                    .ink(if page.is_some() {
+                        Ink::Primary
+                    } else {
+                        Ink::Secondary
+                    }),
             );
-        }
-        let mut actions = row("Memory page actions")
-            .gap(Space::S2)
-            .items_center()
-            .child(self.button(
-                engine,
-                "Choose Memory page",
-                CHOOSE,
-                self.words(Words::BotsChooseRolePage),
-                ActionStyle::Secondary,
-                !editable,
-            ));
-        if let Some(page) = page {
+        if page.is_some() {
             actions = actions
-                .child(self.button(
-                    engine,
+                .child(super::region::icon_action(
                     "Open Memory page",
                     OPEN,
+                    koru_draw::icons::POP_OUT,
                     self.words(Words::BotsMemoryOpen),
-                    ActionStyle::Secondary,
                     false,
                 ))
-                .child(self.button(
-                    engine,
+                .child(super::region::icon_action(
                     "Remove Memory page",
                     REMOVE,
-                    koru_i18n::fill(
-                        t(self.lang, Words::BotsRemovePage),
-                        &[&self.page_title(page)],
-                    ),
-                    ActionStyle::Ghost,
+                    koru_draw::icons::WINDOW_CLOSE,
+                    koru_i18n::fill(t(self.lang, Words::BotsRemovePage), &[&title]),
                     !editable,
                 ));
         }
-        section.child(actions)
+        let choose = self.button(
+            engine,
+            "Choose Memory page",
+            CHOOSE,
+            self.words(Words::BotsChooseRolePage),
+            ActionStyle::Secondary,
+            !editable,
+        );
+        let card = if self.size.0 < 475. {
+            col("Memory controls")
+                .gap(Space::S2)
+                .child(actions)
+                .child(row("Select page").child(choose))
+        } else {
+            actions.child(choose)
+        };
+        col("Memory page")
+            .id(Key::surface(SURFACE, "memory-section"))
+            .gap(Space::S3)
+            .child(super::region::heading(self.words(Words::BotsMemory)))
+            .child(
+                text(self.words(Words::BotsSettingsMemoryHint))
+                    .named("Memory behavior")
+                    .role(roles::META)
+                    .ink(Ink::Secondary)
+                    .wrap(),
+            )
+            .child(
+                card.bg(koru_draw::theme::Surface::Ground)
+                    .radius(koru_draw::theme::Radius::M)
+                    .pad(Space::S3),
+            )
     }
 
     pub(super) fn memory_action(&self, key: Key) -> Option<Action> {

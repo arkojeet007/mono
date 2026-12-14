@@ -326,6 +326,7 @@ fn migration_ai23_failure_in_any_step_rolls_back_rows_schema_and_stamp() {
         let keys = foreign_keys(&c);
         let steps = Box::leak(
             vec![Migration {
+                rebuild_tables: false,
                 to: 23,
                 name: "023_failure_fixture.sql",
                 sql: Box::leak(sql.into_boxed_str()),

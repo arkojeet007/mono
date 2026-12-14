@@ -61,6 +61,7 @@ fn approve(stack: &Stack, thread: Uuid) {
 }
 fn send(stack: &Stack, bot: Uuid, thread: Uuid, body: String) {
     stack.send(messages::Envelope {
+        mentions: vec![],
         id: Uuid::new_v4(),
         to: bot,
         thread: Some(thread),

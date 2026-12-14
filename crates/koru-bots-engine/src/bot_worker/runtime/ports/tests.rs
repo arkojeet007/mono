@@ -35,6 +35,19 @@ fn fixture() -> (Port, mpsc::Receiver<Request>, Turn) {
 }
 
 #[test]
+fn assignment_instructions_are_separate_from_the_common_orientation() {
+    let (port, _, _) = fixture();
+    let common = port.instructions();
+    assert!(port.assigned_instructions().is_none());
+    let assigned = port.with_instructions(Default::default(), true);
+    assert_eq!(assigned.instructions().text, common.text);
+    assert_eq!(
+        assigned.assigned_instructions().unwrap().text,
+        koru_delegate_preamble::ASSIGNED_BUNDLED
+    );
+}
+
+#[test]
 fn lost_publish_reply_retries_the_exact_receipt_identity_and_content() {
     let (port, receiver, turn) = fixture();
     let command = Uuid::new_v4();
@@ -73,9 +86,87 @@ fn lost_publish_reply_retries_the_exact_receipt_identity_and_content() {
 }
 
 #[test]
+fn retirement_retries_keep_the_final_stats_and_the_original_launch_account() {
+    use super::super::{Entry, LaunchAccount, retire};
+    let (port, receiver, turn) = fixture();
+    let provenance = LaunchProvenance {
+        provider: "codex".into(),
+        account: LaunchAccount::Managed { id: "first".into() },
+    };
+    let port = Arc::new(port.with_provenance(provenance.clone()));
+    let expected = provenance.clone();
+    let engine = std::thread::spawn(move || {
+        let request = receiver.recv().unwrap();
+        assert!(matches!(request.command, Command::Claim {
+            provenance: Some(p), ..
+        } if p == expected));
+        request.reply.send(Ok(Reply::Delivery(None))).unwrap();
+    });
+    port.claim(
+        port.reservation.key.thread,
+        turn.session,
+        Resume::Rebuilt,
+        65536,
+    )
+    .unwrap();
+    engine.join().unwrap();
+    let stats = RunStats {
+        usage: Some(koru_session_protocol::AgentUsage {
+            input_tokens: Some(25_000),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    port.retired(turn, Some(stats.clone())).unwrap();
+    let mut entry = Entry {
+        reservation: port.reservation,
+        port: Some(port.clone()),
+        provenance: Some(provenance.clone()),
+        finished: Some((Some(crate::configuration::SetupFailure::RunEnded), true)),
+        failure_recorded: false,
+        retry: Instant::now(),
+    };
+    let mut failures = 0;
+    for success in [false, true] {
+        assert_eq!(
+            retire(&mut entry, |command| {
+                match command {
+                    Command::SetupFailed {
+                        provenance: Some(p),
+                        ..
+                    } => {
+                        assert_eq!(p, provenance);
+                        failures += 1;
+                        Ok(Reply::Done)
+                    }
+                    Command::Retired {
+                        reservation,
+                        turn: reported,
+                        stats: report,
+                    } => {
+                        assert_eq!(reservation, port.reservation);
+                        assert_eq!(reported, Some(turn));
+                        assert_eq!(report.as_ref(), Some(&stats));
+                        Ok(if success {
+                            Reply::Done
+                        } else {
+                            Reply::Refused(Error::StorageUnavailable)
+                        })
+                    }
+                    _ => panic!("unexpected command"),
+                }
+            })
+            .unwrap(),
+            success
+        );
+    }
+    assert_eq!(failures, 1);
+}
+
+#[test]
 fn retirement_is_local_until_the_manager_confirms_the_session_thread_ended() {
     let (port, receiver, turn) = fixture();
-    port.retired(turn).unwrap();
+    port.retired(turn, None).unwrap();
     assert_eq!(port.turn(), Some(turn));
     assert!(matches!(
         receiver.try_recv(),

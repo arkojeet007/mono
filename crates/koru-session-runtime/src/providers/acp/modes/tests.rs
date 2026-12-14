@@ -5,7 +5,7 @@ use serde_json::json;
 
 const CLAUDE: &str = include_str!("../tests/fixtures/claude-0.76.0/new-session.sanitized.json");
 const OPENCODE: &str = include_str!("../tests/fixtures/opencode-1.19.5/new-session.json");
-const ANTIGRAVITY: &str = include_str!("../tests/fixtures/antigravity-1.2.1/new-session.json");
+const ANTIGRAVITY: &str = include_str!("../tests/fixtures/antigravity-1.5.30/new-session.json");
 const DEVIN: &str = include_str!("../tests/fixtures/devin-3000.10.48/new-session.json");
 
 fn result(fixture: &str) -> Value {
@@ -72,10 +72,10 @@ fn the_modes_object_alone_is_read_and_has_no_config_id() {
         current(&session).as_ref().map(AgentModeId::as_str),
         Some("ask")
     );
-    // Antigravity 1.2.1's sanitized answer has both, with the same three.
+    // Antigravity 1.5.30's answer has both, with the same four modes.
     assert_eq!(
         read_ids(ANTIGRAVITY).unwrap(),
-        ["<mode-1>", "<mode-2>", "<mode-3>"]
+        ["default", "accept-edits", "auto", "plan"]
     );
 }
 

@@ -13,6 +13,8 @@ pub(super) fn row(
     let chat = card.thread?;
     let target = exchange::Target {
         bot,
+        avatar: None,
+        rtl: lang.is_rtl(),
         name: card.bot_name.clone(),
         owner: bot,
         owner_name: card.bot_name.clone(),

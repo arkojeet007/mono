@@ -63,11 +63,9 @@ fn live_registered_routes_report_sanitized_handshake_outcomes_when_opted_in() {
 
 /// Opt-in: Google's Antigravity ACP server as a chat meets it (AGENTUX I9) —
 /// the readiness probe, the picker's model discovery, and a session started
-/// with the desktop bridge beside it — each followed by the check that
-/// matters for this server: it never exits on EOF, so shutdown must end the
-/// bootloader, its Python child and `localharness_external.exe`, and no
-/// `agy.exe` may be left either. No prompt is sent. Needs the server on PATH
-/// (`scripts/setup/fetch-antigravity-acp.ps1`) and its sign-in (`-SignIn`).
+/// with the desktop bridge beside it — each followed by the check that no
+/// `agy.exe` process outlives shutdown. No prompt is sent. Needs `agy` on
+/// PATH (or in `%LOCALAPPDATA%\agy\bin`) and a cached `agy login`.
 #[cfg(windows)]
 #[test]
 fn live_antigravity_route_starts_lists_models_and_leaves_no_process_when_opted_in() {
@@ -75,54 +73,40 @@ fn live_antigravity_route_starts_lists_models_and_leaves_no_process_when_opted_i
     if !koru_env::switch(koru_env::name::KORU_LIVE_PROVIDER_SMOKE) {
         return;
     }
-    let Ok(executable) = resolve_probe_executable(std::ffi::OsStr::new("agy_acp_server")) else {
-        eprintln!(
-            "antigravity: agy_acp_server is not on PATH; run scripts/setup/fetch-antigravity-acp.ps1"
-        );
+    let Ok(executable) = resolve_probe_executable(std::ffi::OsStr::new("agy")) else {
+        eprintln!("antigravity: agy is not installed");
         return;
     };
     // Process ids by image name; comparing against a snapshot taken first
     // keeps an unrelated `agy` the person has open out of the verdict.
     fn tree() -> BTreeSet<u32> {
         let mut pids = BTreeSet::new();
-        for image in ["agy_acp_server.exe", "localharness_external.exe", "agy.exe"] {
-            let filter = format!("IMAGENAME eq {image}");
-            let output = std::process::Command::new("tasklist")
-                .args(["/FO", "CSV", "/NH", "/FI", &filter])
-                .output()
-                .expect("tasklist");
-            for line in String::from_utf8_lossy(&output.stdout).lines() {
-                if let Some(pid) = line
-                    .split("\",\"")
-                    .nth(1)
-                    .and_then(|pid| pid.trim_matches('"').parse().ok())
-                {
-                    pids.insert(pid);
-                }
+        let output = std::process::Command::new("tasklist")
+            .args(["/FO", "CSV", "/NH", "/FI", "IMAGENAME eq agy.exe"])
+            .output()
+            .expect("tasklist");
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            if let Some(pid) = line
+                .split("\",\"")
+                .nth(1)
+                .and_then(|pid| pid.trim_matches('"').parse().ok())
+            {
+                pids.insert(pid);
             }
         }
         pids
     }
-    // The bundle's unpack folders, and the private temp folders Koru gives it.
-    fn unpacked() -> BTreeSet<String> {
-        std::fs::read_dir(std::env::temp_dir())
-            .unwrap()
-            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-            .filter(|name| name.starts_with("_MEI") || name.starts_with("koru-acp-"))
-            .collect()
-    }
-    fn assert_nothing_left(before: &(BTreeSet<u32>, BTreeSet<String>), stage: &str) {
+    fn assert_nothing_left(before: &BTreeSet<u32>, stage: &str) {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            let processes = tree().difference(&before.0).count();
-            let folders = unpacked().difference(&before.1).count();
-            if processes == 0 && folders == 0 {
-                eprintln!("antigravity: {stage}: no process and no temp folder left");
+            let processes = tree().difference(before).count();
+            if processes == 0 {
+                eprintln!("antigravity: {stage}: no process left");
                 return;
             }
             assert!(
                 Instant::now() < deadline,
-                "antigravity: {stage}: {processes} process(es) and {folders} temp folder(s) outlived shutdown"
+                "antigravity: {stage}: {processes} process(es) outlived shutdown"
             );
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -134,7 +118,7 @@ fn live_antigravity_route_starts_lists_models_and_leaves_no_process_when_opted_i
         .unwrap();
     let parent = tree_root.join("target/generic-factory-probes");
     std::fs::create_dir_all(&parent).unwrap();
-    let before = (tree(), unpacked());
+    let before = tree();
     let factory = AcpFactory::new(
         AcpRoute::antigravity(),
         Arc::new(NoopAttachmentPathResolver),
@@ -162,7 +146,6 @@ fn live_antigravity_route_starts_lists_models_and_leaves_no_process_when_opted_i
         DelegationVerdict::evaluate(&caps.capabilities, &caps.delegation).delegatable(),
         elapsed.as_millis()
     );
-    assert_eq!(caps.executable_version.as_str(), "1.2.1");
     assert!(
         elapsed < ProbeLimits::default().timeout.saturating_mul(4),
         "the host's readiness bound would have cut this probe short"
@@ -199,12 +182,12 @@ fn live_antigravity_route_starts_lists_models_and_leaves_no_process_when_opted_i
 
     // 3. A chat's session: a model chosen from that list (the last one, so
     // not the server's default), the desktop bridge beside it when this tree
-    // has built one, then shutdown with the tree seen running first.
+    // has built one, then orderly EOF shutdown.
     let chosen = models.models().last().unwrap().id.clone();
     let bridge = tree_root.join("target/debug/koru-mcp.exe");
     let cwd = tempfile::tempdir_in(&parent).unwrap();
     let route = AcpRoute::antigravity();
-    let version = route.supported_versions[0].clone();
+    let version = caps.executable_version;
     let mut config = AcpConfig::new(
         route,
         executable,
@@ -234,8 +217,7 @@ fn live_antigravity_route_starts_lists_models_and_leaves_no_process_when_opted_i
     let mut control = AcpControl::new(config);
     let started = Instant::now();
     let result = control.start(AgentStart::fresh(SessionId::mint(), None));
-    let running = tree().difference(&before.0).count();
-    let private = unpacked().difference(&before.1).count();
+    let running = tree().difference(&before).count();
     let shutdown = control.shutdown();
     let caps = result.unwrap_or_else(|error| {
         panic!(
@@ -244,18 +226,16 @@ fn live_antigravity_route_starts_lists_models_and_leaves_no_process_when_opted_i
         )
     });
     eprintln!(
-        "antigravity: session: started, model_selected={}, bridge={}, running_processes={running}, private_temp_folders={private}, elapsed_ms={}",
+        "antigravity: session: started, model_selected={}, bridge={}, running_processes={running}, elapsed_ms={}",
         caps.delegation.economics.model.requested.is_some(),
         bridge.is_file(),
         started.elapsed().as_millis()
     );
-    assert!(running >= 2, "the owned tree was not visible while running");
-    // The unpack went into Koru's private folder, not loose into temp.
-    assert_eq!(
-        private, 1,
-        "exactly the one private temp folder while running"
+    assert!(
+        running >= 1,
+        "the owned process was not visible while running"
     );
-    shutdown.expect("terminating the owned tree reports success");
+    shutdown.expect("orderly EOF shutdown reports success");
     assert_nothing_left(&before, "session shutdown");
 }
 
@@ -798,7 +778,7 @@ fn live_acp_agents_page_through_the_bridge_tool_list() {
         (AcpRoute::kimi(), "kimi"),
         (AcpRoute::grok(), "grok"),
         (AcpRoute::opencode(), "opencode"),
-        (AcpRoute::antigravity(), "agy_acp_server"),
+        (AcpRoute::antigravity(), "agy"),
     ] {
         let kind = route.provider.as_str().to_owned();
         let Ok(resolved) = resolve_probe_executable(std::ffi::OsStr::new(executable)) else {
@@ -823,17 +803,13 @@ fn live_acp_agents_page_through_the_bridge_tool_list() {
             bridge_log_live::bridge_launch(bridge_root.path()).expect("build koru-mcp first");
         let started = Instant::now();
         let outcome = (|| {
-            let version = if route.is_antigravity() {
-                route.supported_versions[0].clone()
-            } else {
-                AcpCompatibilityProbe::new(
-                    route.clone(),
-                    resolved.clone(),
-                    cwd.path().to_owned(),
-                    Arc::new(NoopAttachmentPathResolver),
-                )
-                .version(ProbeLimits::default())?
-            };
+            let version = AcpCompatibilityProbe::new(
+                route.clone(),
+                resolved.clone(),
+                cwd.path().to_owned(),
+                Arc::new(NoopAttachmentPathResolver),
+            )
+            .version(ProbeLimits::default())?;
             let config = AcpConfig::new(
                 route.clone(),
                 resolved.clone(),

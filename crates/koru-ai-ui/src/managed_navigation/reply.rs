@@ -38,16 +38,19 @@ impl Reply {
     }
 }
 
-pub(super) fn prepare(row: &mut Row, engine: &mut TextEngine, width: f32, link_previews: bool) {
+pub(super) fn prepare(
+    row: &mut Row,
+    engine: &mut TextEngine,
+    width: f32,
+    previews: Option<&std::collections::HashMap<String, crate::ImageLoad>>,
+) {
     let width = (width - Space::S3.px(Profile::Desktop) * 2.0).max(1.0);
     for reply in &mut row.replies {
         reply.blocks = koru_ai_core::cut_markdown(&reply.preview.markdown)
             .into_iter()
             .map(|part| {
-                let markdown = if link_previews {
-                    crate::link_preview::project(&part.markdown, &mut |url| {
-                        crate::link_preview::lookup_status(url)
-                    })
+                let markdown = if let Some(images) = previews {
+                    crate::link_preview::for_display(&part.markdown, images)
                 } else {
                     std::borrow::Cow::Borrowed(part.markdown.as_str())
                 };
@@ -185,7 +188,7 @@ impl Leaf for Paragraph {
         &self,
         canvas: &mut Scene,
         root: Affine,
-        engine: &mut TextEngine,
+        _: &mut TextEngine,
         at: Rect,
         _: &FrameCx,
         _: ElState,
@@ -251,12 +254,12 @@ impl Leaf for Paragraph {
                 self.links.pointer,
             );
             if self.links.link_previews {
-                crate::draw_link_icons_with(canvas, root, engine, &self.block, at.x, at.y, |url| {
+                crate::draw_link_icons_with(canvas, root, &self.block, at.x, at.y, |url| {
                     self.links
                         .icons
                         .get(url)
                         .cloned()
-                        .unwrap_or(crate::IconSlot::Fallback)
+                        .unwrap_or(crate::IconSlot::Hidden)
                 });
             }
         }

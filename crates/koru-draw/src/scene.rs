@@ -568,19 +568,69 @@ fn ink_centre_lines(layout: &Layout<Brush>, count: usize) -> Option<(f32, f32)> 
                 skrifa::instance::LocationRef::default(),
             );
             for g in gr.positioned_glyphs() {
-                let Some(b) = metrics.bounds(skrifa::GlyphId::new(g.id as u32)) else {
+                let glyph = skrifa::GlyphId::new(g.id as u32);
+                // An outline's box, or — for a colour bitmap with no outline,
+                // which is every emoji on a Mac — the bitmap's.
+                let Some((x_min, y_min, x_max, y_max)) = metrics
+                    .bounds(glyph)
+                    .map(|b| (b.x_min, b.y_min, b.x_max, b.y_max))
+                    .or_else(|| bitmap_bounds(&font_ref, glyph, run.font_size()))
+                else {
                     continue;
                 };
                 // skrifa measures y **up** from the baseline; the scene's y runs
                 // down. `positioned_glyphs` has already folded in the baseline.
-                x0 = x0.min(g.x + b.x_min);
-                x1 = x1.max(g.x + b.x_max);
-                y0 = y0.min(g.y - b.y_max);
-                y1 = y1.max(g.y - b.y_min);
+                x0 = x0.min(g.x + x_min);
+                x1 = x1.max(g.x + x_max);
+                y0 = y0.min(g.y - y_max);
+                y1 = y1.max(g.y - y_min);
             }
         }
     }
     (x0 <= x1 && y0 <= y1).then(|| ((x0 + x1) * 0.5, (y0 + y1) * 0.5))
+}
+
+/// **Where a bitmap glyph's picture sits**, as `(x_min, y_min, x_max, y_max)`
+/// at `size`, y up from the baseline — what `bounds` answers for an outline.
+///
+/// Apple Color Emoji has no outlines at all: every glyph is a picture in the
+/// `sbix` table, so `bounds` says nothing, [`ink_centre`] fell back to the
+/// line's metrics, and an emoji profile tile sat visibly off-centre on a Mac
+/// (Steven, 2026-12-12: "The apple is not centered"). The picture's origin is
+/// in the table; its size is in the PNG's header. A picture in another format
+/// is taken as the strike's square, which is how these fonts draw them.
+fn bitmap_bounds(
+    font: &skrifa::FontRef<'_>,
+    glyph: skrifa::GlyphId,
+    size: f32,
+) -> Option<(f32, f32, f32, f32)> {
+    use skrifa::raw::TableProvider;
+    let sbix = font.sbix().ok()?;
+    // The largest strike: the finest picture of where the ink is.
+    let strike = sbix
+        .strikes()
+        .iter()
+        .filter_map(Result::ok)
+        .max_by_key(|strike| strike.ppem())?;
+    let ppem = f32::from(strike.ppem());
+    if ppem <= 0.0 {
+        return None;
+    }
+    let data = strike.glyph_data(glyph).ok()??;
+    let png = data.data();
+    // A PNG: the 8-byte signature, the IHDR chunk's length and name, then
+    // its width and height, big-endian.
+    let (w, h) = if png.len() >= 24 && &png[12..16] == b"IHDR" {
+        let w = u32::from_be_bytes(png[16..20].try_into().ok()?);
+        let h = u32::from_be_bytes(png[20..24].try_into().ok()?);
+        (w as f32, h as f32)
+    } else {
+        (ppem, ppem)
+    };
+    let scale = size / ppem;
+    let x = f32::from(data.origin_offset_x()) * scale;
+    let y = f32::from(data.origin_offset_y()) * scale;
+    Some((x, y, x + w * scale, y + h * scale))
 }
 
 /// The same, for a caller that only wants the y — a label whose x is decided by

@@ -93,9 +93,9 @@ fn an_updated_cli_refreshes_the_agent_that_runs_it_and_nothing_else() {
     let targets = refresh_targets(Some(&before), &after);
     assert_eq!(
         kinds(&targets),
-        ["opencode", "kimi"],
+        ["opencode", "kimi", "copilot", "qwen"],
         "an Updated stage and an installed change each name their agent; \
-         claude's route runs its own pinned wrapper, copilot and qwen no route"
+         claude's route runs its own pinned wrapper"
     );
     assert_eq!(targets[0].0, "opencode");
 

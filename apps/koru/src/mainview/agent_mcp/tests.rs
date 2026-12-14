@@ -44,7 +44,7 @@ fn the_command_is_the_agents_own_mcp_add_with_the_bridge_after_the_dashes() {
 
 #[test]
 fn the_menu_row_is_offered_only_where_it_is_asked_for() {
-    let with = context_menu::tab_items_for(false, false, false, false, Some(false), false);
+    let with = context_menu::tab_items_for(false, false, false, false, Some(false), false, None);
     assert!(with.contains(&MenuAction::InstallMcp));
     let at = with
         .iter()
@@ -112,7 +112,7 @@ fn a_right_click_on_a_running_session_in_the_active_flyout_finds_that_session() 
 
 #[test]
 fn a_registered_bridge_offers_remove_in_the_same_place() {
-    let items = context_menu::tab_items_for(false, false, false, false, Some(true), false);
+    let items = context_menu::tab_items_for(false, false, false, false, Some(true), false, None);
     assert!(items.contains(&MenuAction::UninstallMcp));
     assert!(!items.contains(&MenuAction::InstallMcp));
 }

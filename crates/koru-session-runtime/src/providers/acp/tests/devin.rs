@@ -131,16 +131,13 @@ fn only_devin_chooses_a_copy_by_version() {
         (AcpRoute::kimi(), false),
         (AcpRoute::grok(), false),
         (AcpRoute::antigravity(), false),
+        (AcpRoute::copilot(), false),
+        (AcpRoute::qwen(), false),
+        (AcpRoute::muse(), false),
     ] {
         assert_eq!(route.dialect.chooses_by_version(), chooses);
     }
     let route = AcpRoute::devin();
-    assert!(
-        route.dialect.exits_on_eof(),
-        "measured: exits 0.13 s after EOF"
-    );
-    assert!(!route.dialect.unpacks_into_temp());
-    assert_eq!(route.dialect.request_timeout_floor(), Duration::ZERO);
     assert_eq!(route.arguments, [std::ffi::OsString::from("acp")]);
     assert!(route.cached_auth_method.is_none());
 }

@@ -151,32 +151,15 @@ impl TextRendering {
 
     /// Built-in defaults for a specific resolved GPU backend and theme.
     ///
-    /// On Windows, DX12 (which `Auto` resolves to) and Vulkan rasterize glyph
-    /// edge coverage differently, so each keeps its own tuned defaults.
+    /// Windows DX12 (including Auto) and Vulkan share light defaults.
+    /// Dark mode and saved overrides remain specific to each backend.
     pub const fn defaults_for(backend: TextRenderingBackend, dark: bool) -> Self {
         #[cfg(target_os = "windows")]
         {
             match (backend, dark) {
-                (TextRenderingBackend::Dx12, false) => Self {
-                    hinting: true,
-                    antialiasing: TextAntialiasing::Area,
-                    offset: 0.0,
-                    gamma: 1.0,
-                    cutoff: 0.05,
-                },
-                (TextRenderingBackend::Dx12, true) => Self {
-                    hinting: true,
-                    antialiasing: TextAntialiasing::Area,
-                    offset: 0.0,
-                    gamma: 1.0,
-                    cutoff: 0.0,
-                },
-                (TextRenderingBackend::Vulkan, false) => Self {
-                    hinting: true,
-                    antialiasing: TextAntialiasing::Msaa16,
-                    offset: 0.0,
-                    gamma: 1.75,
-                    cutoff: 0.05,
+                (TextRenderingBackend::Dx12 | TextRenderingBackend::Vulkan, false) => Self {
+                    gamma: 1.25,
+                    ..Self::NEUTRAL
                 },
                 (TextRenderingBackend::Vulkan, true) => Self {
                     hinting: true,

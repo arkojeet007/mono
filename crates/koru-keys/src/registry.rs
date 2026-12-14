@@ -139,6 +139,8 @@ pub enum ShortcutId {
     /// grid could swallow would be a pane you cannot open while a shell is
     /// running.
     TerminalToggleExplore,
+    /// Terminate the focused terminal or selected Code session (`Ctrl+Shift+X`).
+    TerminateSession,
     // ---------------------------------------------------------- the container
     NewTab,
     /// The New… launcher: a document, a task, an agent or a shell, each
@@ -648,6 +650,12 @@ pub const REGISTRY: &[Shortcut] = &[
         Layer::Terminal,
         "Explore",
         Chord::new(On::Letter('e'), PRIMARY_SHIFT),
+    ),
+    s(
+        ShortcutId::TerminateSession,
+        Layer::Terminal,
+        "Terminate",
+        Chord::new(On::Letter('x'), PRIMARY_SHIFT),
     ),
     // ---------------------------------------------------------- the container
     s(

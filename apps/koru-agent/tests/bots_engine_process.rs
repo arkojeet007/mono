@@ -107,6 +107,7 @@ fn main() {
         .unwrap();
     assert!(uploaded.status().is_success(), "native attachment upload");
     let message = messages::Envelope {
+        mentions: vec![],
         id: Uuid::new_v4(),
         to: bot,
         thread: Some(thread),
@@ -179,6 +180,7 @@ fn main() {
     );
     println!("PASS public HTTP Send/replay and native attachment delivery/read protection");
     scenarios::branch_output(&stack, bot, thread, attachment);
+    scenarios::assignment(&stack, bot, thread);
     scenarios::run(&mut stack, bot);
     stack.finish();
 }

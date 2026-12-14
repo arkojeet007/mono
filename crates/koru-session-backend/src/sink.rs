@@ -144,6 +144,11 @@ pub enum BackendEvent {
         session_id: SessionId,
         handover: koru_session_protocol::HandoverState,
     },
+    /// Result of a Koru Code worktree request (protocol v25).
+    Code {
+        request_id: u64,
+        result: Result<crate::code::CodeResponse, SessionFailure>,
+    },
     Disconnected,
     /// The connection came back to the **same host instance** — decided from
     /// `HostHello.instance_id` / `supervisor_launch_id`, never inferred from

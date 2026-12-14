@@ -1977,6 +1977,20 @@ impl Workspace {
         self.active
     }
 
+    /// The session's catalog identity, reconnect generation and durable frontier.
+    /// An observed live version is never evidence of a local write's durability.
+    pub fn document_sync(
+        &self,
+        document: koru_core::DocumentId,
+    ) -> Option<(koru_core::WorkspaceId, u64, Option<&loro::VersionVector>)> {
+        let session = self.doc_sessions.get(&document)?;
+        Some((
+            koru_core::WorkspaceId::from_uuid(session.workspace().as_uuid()),
+            session.reconnect_epoch,
+            session.acked(),
+        ))
+    }
+
     /// The workspace that owns the active document.
     ///
     /// This can differ from [`current`](Self::current): tabs are window-scoped,

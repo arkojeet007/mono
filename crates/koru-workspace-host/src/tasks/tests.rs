@@ -1617,6 +1617,65 @@ fn on(s: &str) -> Temporal {
     Temporal::Date(DateOnly::parse(s).unwrap())
 }
 
+#[test]
+fn assignment_task_rename_keeps_anchors_marks_and_undo_without_reviving_a_deleted_link() {
+    let (mut ws, task) = a_task();
+    let node = task.node_id();
+    let assignment = koru_core::attributes::bot_assignment(uuid::Uuid::new_v4(), "CFO");
+    let lost = koru_core::attributes::bot_assignment(uuid::Uuid::new_v4(), "CTO");
+    let link = koru_core::Attr::labelled(
+        "link",
+        koru_core::AttrValue::Url("https://koru.do".into()),
+        "Koru",
+    );
+    ws.set_mark(node, 0..4, koru_core::Mark::Bold, true)
+        .unwrap();
+    ws.insert_pill(node, "post the form".len(), &assignment)
+        .unwrap();
+    ws.insert_pill(node, 5, &link).unwrap();
+    ws.set_attr(node, &lost).unwrap();
+    ws.enable_undo();
+    let (mut w, document) = holding(ws);
+    let (mut host, _) = recorder();
+    let mark = koru_core::ANCHOR;
+    let edit = format!("post {mark}the résumé{mark}");
+    for title in [edit.clone(), "新しい名前".into()] {
+        super::serve_with(
+            &mut w,
+            &TaskCommand::Retitle {
+                document,
+                node,
+                title: title.clone(),
+            },
+            &mut host,
+        )
+        .unwrap();
+        let runs = w.ws.runs(node).unwrap();
+        assert_eq!(
+            runs.iter().filter_map(|r| r.pill).collect::<Vec<_>>(),
+            [link.id, assignment.id]
+        );
+        let read = w.ws.read(node).unwrap();
+        if title == edit {
+            assert!(runs[0].bold);
+            assert_eq!(read.content.as_text(), Some(edit.as_str()));
+        } else {
+            assert_eq!(
+                read.content.as_text().unwrap(),
+                format!("新しい名前 {mark} {mark}")
+            );
+        }
+    }
+    assert!(w.ws.undo().unwrap());
+    assert_eq!(
+        w.ws.read(node).unwrap().content.as_text(),
+        Some(edit.as_str())
+    );
+    let before = w.ws.version();
+    assert!(retitle(&mut w.ws, node, "bad\ntitle").is_err());
+    assert_eq!(w.ws.version(), before);
+}
+
 /// **A due set from the page writes through the canonical command and owes
 /// its activity**, with a receipt naming the document.
 #[test]

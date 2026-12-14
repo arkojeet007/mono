@@ -53,16 +53,15 @@ without a real oblique ([PARLEY.md](PARLEY.md#synthesis-faux-bold-and-faux-itali
 
 ## Glyphs
 
-Windows native windows default to **MSAA16**, hinted glyphs, **zero physical
-pixel offset on both axes**, **coverage gamma 1.75** and **cutoff 5%** in
-light mode. Dark defaults are hinting on, MSAA16, offset 0, gamma 0.75 and
-cutoff 15%. Each resolved theme owns its overrides; System follows the OS.
+On Windows, DX12 (including Auto) and Vulkan share light mode defaults.
+Both use hinted glyphs, **Area** antialiasing, **zero physical pixel offset
+on both axes**, **coverage gamma 1.25** and **cutoff 0%**. In dark mode,
+DX12 changes only gamma to 1. Vulkan uses MSAA16, gamma 0.75 and cutoff 15%.
+Each resolved backend and theme owns its overrides; System follows the OS.
 Appearance's **Text rendering** card lets the user override each parameter and
 restore defaults; overrides use the existing settings authority and preferences
-file, with no database migration. These settings were selected by
-comparing Segoe UI against Quiet.md in Parley's v0.11.1 Vello editor. They are
-an accepted visual tuning choice, not a claim of matching DirectWrite or
-ClearType. Other desktop platforms expose the same controls but default to
+file, with no database migration. Other desktop platforms expose the same
+controls but default to
 hinting on, Area, offset 0, gamma 1 and cutoff 0. Offscreen exports retain their
 separate sampling policy and neutral coverage unless their scene opts in.
 

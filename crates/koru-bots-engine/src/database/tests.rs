@@ -2,11 +2,17 @@
 
 use super::*;
 
+mod assignments;
+mod rooms;
+
 #[test]
 fn fresh_database_has_no_work_and_uses_shared_durable_configuration() {
     let db = Database::in_memory().unwrap();
     assert_eq!(db.status().unwrap(), Status::default());
-    assert_eq!(diagnose(&db.connection).unwrap().schema_version, 6);
+    assert_eq!(
+        diagnose(&db.connection).unwrap().schema_version,
+        SCHEMA.understood
+    );
     for (pragma, expected) in [("synchronous", 2), ("foreign_keys", 1)] {
         let actual: i64 = db
             .connection
@@ -19,10 +25,12 @@ fn fresh_database_has_no_work_and_uses_shared_durable_configuration() {
 #[test]
 fn newer_database_is_refused_before_pragmas_but_diagnosis_still_answers() {
     let mut connection = Connection::open_in_memory().unwrap();
+    let future = SCHEMA.understood + 1;
     connection
-        .execute_batch(
-            "PRAGMA user_version = 7; PRAGMA synchronous = OFF; CREATE TABLE future (value TEXT);",
-        )
+        .pragma_update(None, "user_version", future)
+        .unwrap();
+    connection
+        .execute_batch("PRAGMA synchronous = OFF; CREATE TABLE future (value TEXT);")
         .unwrap();
     assert_eq!(
         Error::from(koru_sqlite::prepare(&SCHEMA, &mut connection).unwrap_err()),
@@ -35,8 +43,8 @@ fn newer_database_is_refused_before_pragmas_but_diagnosis_still_answers() {
     assert_eq!(
         diagnose(&connection).unwrap(),
         Diagnostic {
-            schema_version: 7,
-            supported_version: 6,
+            schema_version: future,
+            supported_version: SCHEMA.understood,
             status: None,
             status_error: Some(Error::SchemaTooNew),
         }

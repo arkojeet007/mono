@@ -315,6 +315,7 @@ fn m6_ai26_migration_failure_at_any_point_leaves_25_and_every_row() {
         let before = snapshot(&c);
         let steps = Box::leak(
             vec![Migration {
+                rebuild_tables: false,
                 to: 26,
                 name: "026_failure_fixture.sql",
                 sql: Box::leak(sql.into_boxed_str()),

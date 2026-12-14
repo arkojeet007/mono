@@ -73,6 +73,8 @@ fn terminal_shortcuts_are_complete_and_do_not_claim_ctrl_tab() {
             // (owner, 2026-09-02: the chord did nothing in the Terminal because
             // no row here claimed it).
             ShortcutId::TerminalToggleExplore,
+            // Explicit kill for a focused terminal or selected session.
+            ShortcutId::TerminateSession,
         ])
     );
     assert!(super::of_layer(Layer::Terminal).all(|entry| {

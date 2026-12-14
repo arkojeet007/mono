@@ -1246,12 +1246,12 @@ fn detail_answer_to(
     .unwrap();
 }
 
-/// **Seen lists, beside the Routines** (2026-11-25): read with the list,
+/// **Seen lists in Routine details**: read with the list,
 /// each shown with its count; a name opens the list as a note, one item per
 /// line. The note's save names only what changed, and what the Bot added
 /// meanwhile comes in at the next quiet read, still *Saved*.
 #[test]
-fn a_seen_list_shows_under_the_routines_and_opens_as_a_note() {
+fn a_seen_list_only_shows_in_routine_details_and_opens_as_a_note() {
     use crate::bots::routine_note::{NoteSource, NoteState, RoutineNoteView};
     use crate::bots::view::context_routines::seen_key;
     use koru_api_client::bot_routines::{Command as Wire, Response, SeenList};
@@ -1259,6 +1259,7 @@ fn a_seen_list_shows_under_the_routines_and_opens_as_a_note() {
     let (mut v, mut w) = on_document();
     let bot = bot();
     let row = routine("Morning reading", true, RoutineNextObservation::Inactive {});
+    let id = row.schedule_id;
     let listed = listing(&bot, vec![row]);
     let (commands, tx) = setup(&mut v, &bot, listed);
     held(&mut v).shown_pass(None);
@@ -1286,6 +1287,10 @@ fn a_seen_list_shows_under_the_routines_and_opens_as_a_note() {
     held(&mut v).shown_pass(None);
     v.sync_bot_context();
     let key = seen_key("reported-handles");
+    assert!(label(&v, key).is_none());
+    assert!(!v.bot_context_action(key));
+    assert!(v.bot_context_action(details_key(id)));
+    v.sync_bot_context();
     assert_eq!(label(&v, key).as_deref(), Some("reported-handles, 2 items"));
     let tabs = v.tabs().len();
     assert!(v.bot_context_action(key));

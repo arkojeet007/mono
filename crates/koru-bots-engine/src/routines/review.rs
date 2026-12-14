@@ -4,6 +4,8 @@ use super::*;
 use crate::limits::{
     MAX_REVIEW_PAGE_ENTRIES, MAX_ROUTINE_EXCERPT_BYTES, MAX_ROUTINE_RESULT_CHUNK_BYTES,
 };
+use crate::references::OriginColumns;
+pub use koru_ai_core::bots::references::ReferenceOrigin as AssignmentOrigin;
 use serde_json::{Value, json};
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -41,6 +43,11 @@ pub struct Item {
     /// `occurrence` is the turn's id and `review` is `"failed_start"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed_start: Option<FailedStart>,
+    /// The submitted assignment behind this conversation question or failed start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignment_origin: Option<AssignmentOrigin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_hop_pause: Option<koru_ai_core::bots::references::RoomHopPause>,
 }
 
 /// An open question or approval waiting on the person.
@@ -135,6 +142,8 @@ fn waiting_questions(c: &Connection, bot: Uuid, routine: Option<Uuid>) -> Result
                 thread_kind: Some("routine".into()),
             }),
             failed_start: None,
+            assignment_origin: None,
+            room_hop_pause: None,
         });
     }
     Ok(items)
@@ -145,6 +154,7 @@ fn waiting_questions(c: &Connection, bot: Uuid, routine: Option<Uuid>) -> Result
 const CONVERSATION_QUESTIONS: &str = "FROM questions q JOIN turns t ON t.id=q.turn
      JOIN threads th ON th.id=t.thread
      JOIN participants pb ON pb.thread=th.id AND pb.kind='bot' AND pb.participant=t.bot
+     LEFT JOIN thread_assignments ta ON ta.thread=th.id AND ta.draft=0 AND ta.owner=?3
      WHERE t.bot=?1 AND th.lifecycle='active' AND th.kind NOT IN ('main','routine')
      AND (th.kind='between_bots' OR EXISTS(SELECT 1 FROM participants p WHERE p.thread=th.id AND p.kind='person' AND p.participant=?2))
      AND q.state='open' AND t.state='needs_you' AND t.stopped=0
@@ -156,23 +166,136 @@ const CONVERSATION_QUESTIONS: &str = "FROM questions q JOIN turns t ON t.id=q.tu
 const CONVERSATION_FAILED_STARTS: &str = "FROM turns t
      JOIN threads th ON th.id=t.thread
      JOIN participants pb ON pb.thread=th.id AND pb.kind='bot' AND pb.participant=t.bot
+     LEFT JOIN thread_assignments ta ON ta.thread=th.id AND ta.draft=0 AND ta.owner=?3
      WHERE t.bot=?1 AND th.lifecycle='active' AND th.kind<>'main'
      AND (th.kind='between_bots' OR EXISTS(SELECT 1 FROM participants p WHERE p.thread=th.id AND p.kind='person' AND p.participant=?2))
      AND t.state='needs_you' AND t.stopped=0
      AND json_extract(CAST(t.details AS TEXT),'$.setup_failure') IS NOT NULL
      AND NOT EXISTS(SELECT 1 FROM turns n WHERE n.thread=t.thread AND n.bot=t.bot AND n.generation>t.generation)";
 
-fn conversation_questions(c: &Connection, who: &Person, bot: Uuid) -> Result<Vec<Item>, Error> {
+/// Keep an indexed equality on turns(thread,bot,generation) for a card
+/// opened from a pill. A global queue page can omit that thread entirely.
+fn conversation_filter(thread: Option<Uuid>) -> &'static str {
+    if thread.is_some() {
+        "AND t.thread=?4 AND ta.thread IS NOT NULL"
+    } else {
+        "AND ?4 IS NULL"
+    }
+}
+
+const ROOM_HOP_PAUSES: &str = "FROM room_floor rf JOIN threads th ON th.id=rf.thread
+    JOIN participants pb ON pb.thread=rf.thread AND pb.kind='bot' AND pb.participant=?1
+    LEFT JOIN thread_assignments ta ON ta.thread=th.id AND ta.draft=0 AND ta.owner=rf.owner
+    WHERE rf.owner=?3 AND th.lifecycle='active' AND rf.paused_reason='hop_limit'
+      AND (?4 IS NULL OR rf.thread=?4)
+      AND EXISTS(SELECT 1 FROM participants p WHERE p.thread=rf.thread AND p.kind='person' AND p.participant=?2)
+      AND EXISTS(SELECT 1 FROM inbox i JOIN obligations o ON o.id=i.id
+                 WHERE i.thread=rf.thread AND i.priority=1 AND o.state='owed')";
+
+fn room_hop_pauses(
+    c: &Connection,
+    who: &Person,
+    bot: Uuid,
+    thread: Option<Uuid>,
+) -> Result<Vec<Item>, Error> {
+    let rows = c
+        .prepare(&format!(
+            "SELECT rf.thread,rf.hop_count,rf.hop_limit,rf.updated_at_ms,substr(th.title,1,256),
+         ta.entity_kind,ta.workspace_id,ta.document_id,ta.node_id,substr(ta.title_snapshot,1,120)
+         {ROOM_HOP_PAUSES} ORDER BY rf.updated_at_ms DESC,rf.thread LIMIT 16"
+        ))?
+        .query_map(
+            params![
+                bot.to_string(),
+                who.sender,
+                who.owner,
+                thread.map(|id| id.to_string())
+            ],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, u64>(1)?,
+                    r.get::<_, u64>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, String>(4)?,
+                    OriginColumns::read(r, 5)?,
+                ))
+            },
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut items = Vec::new();
+    for (thread, hop_count, hop_limit, at, name, origin) in rows {
+        let thread = id(thread)?;
+        let Some(target) = messages::room::pause_target(c, thread)? else {
+            continue;
+        };
+        items.push(Item {
+            occurrence: target,
+            routine: Uuid::nil(),
+            name,
+            card: Uuid::nil(),
+            reply: Uuid::nil(),
+            published_at_ms: at,
+            review: Some("room_hop_pause".into()),
+            preview: String::new(),
+            truncated: false,
+            revision: 0,
+            shown_card: None,
+            question: None,
+            failed_start: None,
+            assignment_origin: origin.map(OriginColumns::resolve).transpose()?,
+            room_hop_pause: Some(koru_ai_core::bots::references::RoomHopPause {
+                thread,
+                target,
+                hop_count,
+                hop_limit,
+            }),
+        });
+    }
+    Ok(items)
+}
+
+fn conversation_count(
+    c: &Connection,
+    who: &Person,
+    bot: Uuid,
+    thread: Option<Uuid>,
+) -> Result<u64, Error> {
+    let filter = conversation_filter(thread);
+    Ok(c.query_row(
+        &format!(
+            "SELECT (SELECT count(*) {CONVERSATION_QUESTIONS} {filter}) +
+                         (SELECT count(*) {CONVERSATION_FAILED_STARTS} {filter}) +
+                         (SELECT count(*) {ROOM_HOP_PAUSES})"
+        ),
+        params![
+            bot.to_string(),
+            who.sender,
+            who.owner,
+            thread.map(|id| id.to_string())
+        ],
+        |r| r.get(0),
+    )?)
+}
+
+fn conversation_questions(
+    c: &Connection,
+    who: &Person,
+    bot: Uuid,
+    thread: Option<Uuid>,
+) -> Result<Vec<Item>, Error> {
+    let filter = conversation_filter(thread);
     let rows = c
         .prepare(&format!(
             "SELECT q.id,t.thread,q.prompt,t.created_at_ms,th.kind,th.title,
              (SELECT ob.name FROM participants op JOIN bots ob ON ob.id=op.participant
               WHERE op.thread=th.id AND op.kind='bot' AND op.participant<>?1
               ORDER BY ob.name LIMIT 1),
-             EXISTS(SELECT 1 FROM credentials k JOIN workers w ON w.incarnation=t.worker_incarnation WHERE k.session=t.session AND k.revoked=0)
-             {CONVERSATION_QUESTIONS} ORDER BY t.created_at_ms DESC,q.id LIMIT 16"
+             EXISTS(SELECT 1 FROM credentials k JOIN workers w ON w.incarnation=t.worker_incarnation WHERE k.session=t.session AND k.revoked=0),
+             ta.entity_kind,ta.workspace_id,ta.document_id,ta.node_id,substr(ta.title_snapshot,1,120)
+             {CONVERSATION_QUESTIONS} {filter} ORDER BY t.created_at_ms DESC,q.id LIMIT 16"
         ))?
-        .query_map(params![bot.to_string(), who.sender], |r| {
+        .query_map(params![bot.to_string(), who.sender, who.owner, thread.map(|id| id.to_string())], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
@@ -182,6 +305,7 @@ fn conversation_questions(c: &Connection, who: &Person, bot: Uuid) -> Result<Vec
                 r.get::<_, String>(5)?,
                 r.get::<_, Option<String>>(6)?,
                 r.get::<_, bool>(7)?,
+                OriginColumns::read(r, 8)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -220,22 +344,31 @@ fn conversation_questions(c: &Connection, who: &Person, bot: Uuid) -> Result<Vec
                 thread_kind: Some(row.4),
             }),
             failed_start: None,
+            assignment_origin: row.8.map(OriginColumns::resolve).transpose()?,
+            room_hop_pause: None,
         });
     }
     Ok(items)
 }
 
-fn conversation_failed_starts(c: &Connection, who: &Person, bot: Uuid) -> Result<Vec<Item>, Error> {
+fn conversation_failed_starts(
+    c: &Connection,
+    who: &Person,
+    bot: Uuid,
+    thread: Option<Uuid>,
+) -> Result<Vec<Item>, Error> {
+    let filter = conversation_filter(thread);
     let rows = c
         .prepare(&format!(
             "SELECT t.id,t.generation,t.worker_incarnation,t.session,t.thread,
              json_extract(CAST(t.details AS TEXT),'$.setup_failure'),t.created_at_ms,th.kind,th.title,
              (SELECT ob.name FROM participants op JOIN bots ob ON ob.id=op.participant
               WHERE op.thread=th.id AND op.kind='bot' AND op.participant<>?1
-              ORDER BY ob.name LIMIT 1)
-             {CONVERSATION_FAILED_STARTS} ORDER BY t.created_at_ms DESC,t.id LIMIT 16"
+              ORDER BY ob.name LIMIT 1),
+             ta.entity_kind,ta.workspace_id,ta.document_id,ta.node_id,substr(ta.title_snapshot,1,120)
+             {CONVERSATION_FAILED_STARTS} {filter} ORDER BY t.created_at_ms DESC,t.id LIMIT 16"
         ))?
-        .query_map(params![bot.to_string(), who.sender], |r| {
+        .query_map(params![bot.to_string(), who.sender, who.owner, thread.map(|id| id.to_string())], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, u64>(1)?,
@@ -247,6 +380,7 @@ fn conversation_failed_starts(c: &Connection, who: &Person, bot: Uuid) -> Result
                 r.get::<_, String>(7)?,
                 r.get::<_, String>(8)?,
                 r.get::<_, Option<String>>(9)?,
+                OriginColumns::read(r, 10)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -282,6 +416,8 @@ fn conversation_failed_starts(c: &Connection, who: &Person, bot: Uuid) -> Result
                 peer,
                 thread_kind: Some(row.7),
             }),
+            assignment_origin: row.10.map(OriginColumns::resolve).transpose()?,
+            room_hop_pause: None,
         });
     }
     Ok(items)
@@ -443,6 +579,8 @@ fn result(c: &Connection, bot: Uuid, key: Uuid) -> Result<(Item, String), Error>
             preview,
             question: None,
             failed_start: None,
+            assignment_origin: None,
+            room_hop_pause: None,
             revision: row.7,
             // A card that no longer reads is left out; the words remain.
             shown_card: row
@@ -455,6 +593,63 @@ fn result(c: &Connection, bot: Uuid, key: Uuid) -> Result<(Item, String), Error>
 }
 
 impl Database {
+    /// Current questions, failed starts and Room pauses for this assignment.
+    /// A conversation upgraded through AddParticipant without an assignment
+    /// exposes only its own pause to participating Bots of the same owner.
+    /// Check the target separately: a settled thread is an authorized empty
+    /// queue, whereas a draft or an inaccessible conversation is refused.
+    pub(crate) fn assignment_reviews(
+        &self,
+        who: &Person,
+        bot: Uuid,
+        thread: Uuid,
+    ) -> Result<Page, Error> {
+        let c = &self.connection;
+        messages::authorize_bot(c, who, bot)?;
+        messages::authorize_thread(c, who, thread)?;
+        let submitted: bool = c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM threads t JOIN thread_assignments a ON a.thread=t.id
+                WHERE t.id=?1 AND t.kind='conversation' AND t.lifecycle='active'
+                AND (t.bot=?2 OR EXISTS(SELECT 1 FROM room_floor rf JOIN participants p ON p.thread=rf.thread
+                    WHERE rf.thread=t.id AND p.kind='bot' AND p.participant=?2))
+                AND a.draft=0 AND a.owner=?3)",
+            params![thread.to_string(), bot.to_string(), who.owner],
+            |r| r.get(0),
+        )?;
+        if !submitted {
+            let upgraded: bool = c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM threads t JOIN room_floor rf ON rf.thread=t.id
+                    JOIN participants p ON p.thread=t.id AND p.kind='bot'
+                    WHERE t.id=?1 AND t.kind='conversation' AND t.lifecycle='active'
+                      AND p.participant=?2 AND rf.owner=?3
+                      AND NOT EXISTS(SELECT 1 FROM thread_assignments a WHERE a.thread=t.id))",
+                params![thread.to_string(), bot.to_string(), who.owner],
+                |r| r.get(0),
+            )?;
+            if !upgraded {
+                return Err(Error::NotAllowed);
+            }
+            let items = room_hop_pauses(c, who, bot, Some(thread))?;
+            return Ok(Page {
+                bot,
+                count: items.len() as u64,
+                items,
+                next: None,
+                routines: Vec::new(),
+            });
+        }
+        let mut items = conversation_questions(c, who, bot, Some(thread))?;
+        items.extend(conversation_failed_starts(c, who, bot, Some(thread))?);
+        items.extend(room_hop_pauses(c, who, bot, Some(thread))?);
+        Ok(Page {
+            bot,
+            count: conversation_count(c, who, bot, Some(thread))?,
+            items,
+            next: None,
+            routines: Vec::new(),
+        })
+    }
+
     pub fn routine_reviews(
         &self,
         who: &Person,
@@ -482,22 +677,12 @@ impl Database {
             params![bot.to_string(), only],
             |r| r.get(0),
         )?;
-        let (other_asked, other_failed): (u64, u64) = if routine.is_none() {
-            let other_asked: u64 = self.connection.query_row(
-                &format!("SELECT count(*) {CONVERSATION_QUESTIONS}"),
-                params![bot.to_string(), who.sender],
-                |r| r.get(0),
-            )?;
-            let other_failed: u64 = self.connection.query_row(
-                &format!("SELECT count(*) {CONVERSATION_FAILED_STARTS}"),
-                params![bot.to_string(), who.sender],
-                |r| r.get(0),
-            )?;
-            (other_asked, other_failed)
+        let conversations = if routine.is_none() {
+            conversation_count(&self.connection, who, bot, None)?
         } else {
-            (0, 0)
+            0
         };
-        let count = results + asked + other_asked + other_failed;
+        let count = results + asked + conversations;
         let keys = self
             .connection
             .prepare(
@@ -522,8 +707,14 @@ impl Database {
         let mut leading = if before.is_none() {
             let mut items = waiting_questions(&self.connection, bot, routine)?;
             if routine.is_none() {
-                items.extend(conversation_questions(&self.connection, who, bot)?);
-                items.extend(conversation_failed_starts(&self.connection, who, bot)?);
+                items.extend(conversation_questions(&self.connection, who, bot, None)?);
+                items.extend(room_hop_pauses(&self.connection, who, bot, None)?);
+                items.extend(conversation_failed_starts(
+                    &self.connection,
+                    who,
+                    bot,
+                    None,
+                )?);
             }
             items
         } else {

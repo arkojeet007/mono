@@ -51,6 +51,10 @@ pub(super) enum Purpose {
     NewAgentProject,
     /// A project row's Rename…, seeded with the registry's current name.
     RenameAgentProject(ProjectId),
+    /// A session row's Rename…, seeded with its current display name.
+    RenameAgentSession(koru_session_protocol::SessionId),
+    /// A worktree row's Rename…, renaming its local Git branch.
+    RenameWorktree(ProjectId),
     /// A note's Rename…, seeded with its resolved title: a page document has
     /// no title row to type into, so its name is asked for here and written
     /// as the page's override.
@@ -90,6 +94,18 @@ impl NewDocument {
         name: &str,
     ) -> Self {
         Self::with_purpose(engine, Purpose::RenameAgentProject(project), name)
+    }
+
+    pub(super) fn rename_agent_session(
+        engine: &mut TextEngine,
+        session: koru_session_protocol::SessionId,
+        name: &str,
+    ) -> Self {
+        Self::with_purpose(engine, Purpose::RenameAgentSession(session), name)
+    }
+
+    pub(super) fn rename_worktree(engine: &mut TextEngine, project: ProjectId, name: &str) -> Self {
+        Self::with_purpose(engine, Purpose::RenameWorktree(project), name)
     }
 
     pub fn rename_page(
@@ -159,6 +175,8 @@ impl NewDocument {
                     self.purpose,
                     Purpose::NewAgentProject
                         | Purpose::RenameAgentProject(_)
+                        | Purpose::RenameAgentSession(_)
+                        | Purpose::RenameWorktree(_)
                         | Purpose::RenamePage(_)
                 ) && spec.label.trim().is_empty() =>
             {
@@ -242,6 +260,8 @@ impl NewDocument {
                         Purpose::Workspace => "workspace",
                         Purpose::NewAgentProject => "new project",
                         Purpose::RenameAgentProject(_) => "rename project",
+                        Purpose::RenameAgentSession(_) => "rename session",
+                        Purpose::RenameWorktree(_) => "rename worktree",
                         Purpose::RenamePage(_) => "rename note",
                     };
                     r.property(
@@ -290,6 +310,16 @@ impl NewDocument {
                     Purpose::RenameAgentProject(_) => (
                         koru_i18n::t(lang, koru_i18n::Key::TerminalRenameProject),
                         koru_i18n::t(lang, koru_i18n::Key::TerminalProjectNamePlaceholder),
+                        "Enter to save · Esc to cancel",
+                    ),
+                    Purpose::RenameAgentSession(_) => (
+                        "Rename session",
+                        "Session name",
+                        "Enter to save · Esc to cancel",
+                    ),
+                    Purpose::RenameWorktree(_) => (
+                        "Rename worktree",
+                        "Branch name",
                         "Enter to save · Esc to cancel",
                     ),
                     Purpose::RenamePage(_) => (

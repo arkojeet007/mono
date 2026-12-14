@@ -15,6 +15,35 @@ use crate::mainview::MainView;
 use crate::mainview::harness::*;
 use crate::mainview::tab::{Tab, TabView};
 
+#[test]
+fn assignment_pill_and_main_reference_focus_the_same_interactive_tab_and_preserve_source() {
+    let (mut view, mut w) = container();
+    let bot = scout();
+    let chat = ChatId::new();
+    view.explore.bots_mut().listed_for_test(vec![bot.clone()]);
+    assert!(view.open_bot_tab(bot.clone()));
+    let page = a_document(&mut w.ws, "Origin");
+    view.open_node(&w.ws, page);
+    let source = view.tabs().active_tab().id;
+    view.bot_labels_mut().learn_bot(chat, bot.id, "Scout");
+    assert!(view.open_assignment_thread(chat.as_uuid(), OpenWhere::SameTab));
+    assert!(
+        view.panes
+            .iter_groups()
+            .any(|(_, group)| group.iter_tabs().any(|tab| tab.id == source))
+    );
+    assert_eq!(on_chat(&view, bot.main_chat), ["bot"]);
+    let TabView::Bot(tab) = &view.tabs().active_tab().view else {
+        panic!("expected Bot tab")
+    };
+    assert_eq!(tab.chat_id(), chat);
+    assert!(tab.conversation().is_some());
+    assert!(view.open_bot_tab(bot.clone()));
+    assert!(view.open_bot_conversation(bot, chat));
+    assert_eq!(on_chat(&view, chat), ["bot"]);
+    assert_eq!(view.tabs().active_tab().view.chat_id(), Some(chat));
+}
+
 fn scout() -> RosterBot {
     RosterBot::from(crate::bots::tests::bot(
         koru_ai_core::bots::BotId::mint(),
@@ -306,17 +335,30 @@ fn a_bot_tabs_settings_are_published_and_answer_a_clients_press() {
     }
     let mut all = Vec::new();
     flatten(&v.semantics(ViewSlot::from_raw(1), Scope::Whole), &mut all);
-    let radios: Vec<&SemanticNode> = all.iter().filter(|n| n.role == Role::RadioButton).collect();
-    assert_eq!(radios.len(), 2, "exactly the two access choices");
+    assert!(!all.iter().any(|n| n.role == Role::RadioButton));
     assert!(
         all.iter().any(|n| n.role == Role::TextInput
             && n.label.as_deref()
                 == Some(koru_i18n::t(
                     crate::format::lang(),
-                    koru_i18n::Key::BotsName
+                    koru_i18n::Key::BotsSettingsName
                 ))),
         "the name field is published by its name"
     );
+    let access = all
+        .iter()
+        .find(|n| n.occurrence.part.name() == crate::bots::view::region::ACCESS.part)
+        .expect("Access tab")
+        .occurrence;
+    assert!(v.accessibility_action(&mut w.ws, access, Action::Click, None));
+    all.clear();
+    flatten(&v.semantics(ViewSlot::from_raw(1), Scope::Whole), &mut all);
+    assert!(
+        !all.iter()
+            .any(|n| n.occurrence.part.name() == crate::bots::view::region::NAME_FIELD.part)
+    );
+    let radios: Vec<&SemanticNode> = all.iter().filter(|n| n.role == Role::RadioButton).collect();
+    assert_eq!(radios.len(), 2, "exactly the two access choices");
     let broader = radios[1].occurrence;
     assert!(v.accessibility_action(&mut w.ws, broader, Action::Click, None));
     let TabView::Bot(view) = v.active_view() else {

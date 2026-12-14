@@ -445,7 +445,7 @@ fn handle_read_conversation(
         Ok(view) => view,
         Err(_) => return ServiceReply::err("storage_unavailable", "invalid conversation view"),
     };
-    let participates = view.thread.bot == bot_id
+    let participates = view.thread.bot == Some(bot_id)
         || view
             .participants
             .iter()
@@ -512,8 +512,8 @@ fn handle_message_bot(
     }
     // 3. Resolve omitted thread to stored main_thread BEFORE Command::Send.
     //    Validate explicit thread belongs to recipient and is active (not retired).
-    let resolved_thread = match thread {
-        None => bot.main_thread,
+    let (resolved_thread, mentions) = match thread {
+        None => (bot.main_thread, Vec::new()),
         Some(explicit) => {
             let thread_raw = match port.execute_person(Command::Read {
                 query: Query::Thread { thread: explicit },
@@ -527,13 +527,24 @@ fn handle_message_bot(
                     return ServiceReply::err("storage_unavailable", "invalid conversation view");
                 }
             };
-            if view.thread.bot != to || view.thread.lifecycle != Lifecycle::Active {
+            // This Person tool always names a recipient. Never let the Room's
+            // last speaker override the explicit destination.
+            let mentions = if view.thread.room.is_some()
+                && view.participants.iter().any(|member| member.bot == to)
+            {
+                vec![to]
+            } else {
+                Vec::new()
+            };
+            if (view.thread.bot != Some(to) && mentions.is_empty())
+                || view.thread.lifecycle != Lifecycle::Active
+            {
                 return ServiceReply::err(
                     "not_allowed",
                     "thread does not belong to the recipient Bot or is not active",
                 );
             }
-            explicit
+            (explicit, mentions)
         }
     };
     // 4. Dispatch durable send (accepts & queues cleanly even if Bot or team is paused).
@@ -553,6 +564,7 @@ fn handle_message_bot(
         }));
     }
     let envelope = Envelope {
+        mentions,
         id,
         to,
         thread: Some(resolved_thread),

@@ -533,8 +533,22 @@ pub(crate) fn is_web(link: &LinkSpan) -> bool {
     lower.starts_with("https://") || lower.starts_with("http://")
 }
 
-pub(crate) const BOT_CHIP_LEAD: &str = "\u{00a0}\u{00a0}\u{00a0}\u{00a0}\u{00a0}\u{00a0}";
-const BOT_CHIP_TAIL: &str = "\u{00a0}\u{00a0}";
+/// Reserve the avatar and its gap to the name. The surrounding sentence
+/// supplies word spacing on both sides of the mention.
+pub(crate) const BOT_CHIP_LEAD: &str = "\u{00a0}\u{00a0}\u{00a0}\u{00a0}\u{00a0}";
+
+/// The picker leaves one space after a chip for the next word. Suppress it
+/// before punctuation or a possessive in the display only.
+fn joins_mention(rest: &str) -> bool {
+    let Some(next) = rest.strip_prefix(' ') else {
+        return false;
+    };
+    next.starts_with([',', '.', '!', '?', ':', ';', ')'])
+        || next
+            .strip_prefix(['\'', '’'])
+            .and_then(|suffix| suffix.strip_prefix('s'))
+            .is_some_and(|tail| !tail.starts_with(char::is_alphanumeric))
+}
 
 fn titled_with_lead(
     markdown: &str,
@@ -570,14 +584,14 @@ fn titled_with_lead(
         let start = text.len();
         text.push_str(if bot_chip { BOT_CHIP_LEAD } else { lead });
         text.push_str(&title);
-        if bot_chip {
-            text.push_str(BOT_CHIP_TAIL);
-        }
         links.push(LinkSpan {
             range: start..text.len(),
             url,
         });
         at = token.range.end;
+        if bot_chip && joins_mention(&markdown[at..]) {
+            at += 1;
+        }
     }
     text.push_str(&markdown[at..]);
     (text, links)
@@ -615,7 +629,7 @@ mod tests {
         let source = format!("Ask [[{}]]", koru_link::bot_link(bot, "Old name"));
         let named = mentions_linked(&source, &HashMap::from([(bot, "Scout".into())]), "Bot");
         let (text, links) = titled_for_message(&named, &HashMap::new(), "Document");
-        assert_eq!(text, format!("Ask {BOT_CHIP_LEAD}Scout{BOT_CHIP_TAIL}"));
+        assert_eq!(text, format!("Ask {BOT_CHIP_LEAD}Scout"));
         assert_eq!(links.len(), 1);
         assert_eq!(
             koru_link::parse(&links[0].url).unwrap(),
@@ -624,6 +638,30 @@ mod tests {
                 name: "Scout".into()
             }
         );
+    }
+
+    #[test]
+    fn bot_mentions_follow_sentence_spacing_and_leave_suffixes_outside_links() {
+        let lead = koru_link::bot_link(uuid::Uuid::new_v4(), "CTO");
+        let engineer = koru_link::bot_link(uuid::Uuid::new_v4(), "Engineer");
+        for (typed, shown) in [
+            (" 's findings", "'s findings"),
+            (" ’s findings", "’s findings"),
+            ("'s findings", "'s findings"),
+            (" , please", ", please"),
+            (" 'said'", " 'said'"),
+            (" findings", " findings"),
+        ] {
+            let markdown = format!("[[{lead}]] what about [[{engineer}]]{typed}?");
+            let (text, links) = titled_for_message(&markdown, &HashMap::new(), "Document");
+            assert_eq!(
+                text,
+                format!("{BOT_CHIP_LEAD}CTO what about {BOT_CHIP_LEAD}Engineer{shown}?")
+            );
+            assert_eq!(links.len(), 2);
+            assert_eq!(links[1].url, engineer);
+            assert_eq!(&text[links[1].range.end..], format!("{shown}?"));
+        }
     }
 
     #[test]

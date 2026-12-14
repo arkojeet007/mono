@@ -4,9 +4,9 @@ version = 4
 
 [[package]]
 name = "ab_glyph"
-version = "0.2.32"
+version = "0.2.33"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "01c0457472c38ea5bd1c3b5ada5e368271cb550be7a4ca4a0b4634e9913f6cc2"
+checksum = "b197ad61b81eb8cd7e6feaab2e6c3bbca6c3a6f0ab37555c193658a7ff2bffe9"
 dependencies = [
  "ab_glyph_rasterizer",
  "owned_ttf_parser",
@@ -5172,6 +5172,7 @@ dependencies = [
  "koru-ai-provider",
  "koru-ai-server",
  "koru-ai-ui",
+ "koru-ai-wire",
  "koru-api-client",
  "koru-app-shell",
  "koru-appearance-ui",
@@ -5198,6 +5199,7 @@ dependencies = [
  "koru-editor",
  "koru-env",
  "koru-features",
+ "koru-git",
  "koru-history",
  "koru-i18n",
  "koru-import-markdown",
@@ -5236,6 +5238,7 @@ dependencies = [
  "qrcode",
  "quick-xml 0.41.0",
  "reqwest 0.12.28",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
@@ -6639,6 +6642,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "koru-git"
+version = "0.0.3"
+
+[[package]]
 name = "koru-history"
 version = "0.0.3"
 dependencies = [
@@ -7449,7 +7456,9 @@ dependencies = [
  "koru-api-client",
  "koru-channel",
  "koru-delegate-preamble",
+ "koru-env",
  "koru-events",
+ "koru-git",
  "koru-ipc",
  "koru-log",
  "koru-session-attachments",
@@ -7460,12 +7469,14 @@ dependencies = [
  "koru-session-runtime",
  "koru-session-wire",
  "koru-settings",
+ "libc",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
  "tracing",
  "uuid",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -10514,9 +10525,9 @@ checksum = "cf211e3776eea6aec988552fa118dd746d70e1b1e5e244058d1c98015f3e5872"
 
 [[package]]
 name = "owned_ttf_parser"
-version = "0.25.1"
+version = "0.25.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "36820e9051aca1014ddc75770aab4d68bc1e9e632f0f5627c4086bc216fb583b"
+checksum = "9940e65afd456f5d960fb31337ddc19f3ab0d29683527145bde9b68d6a1cf17f"
 dependencies = [
  "ttf-parser",
 ]

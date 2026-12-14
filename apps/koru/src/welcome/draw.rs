@@ -125,13 +125,48 @@ impl WelcomeView {
         let p = theme::p();
         let c = &laid.customize;
         let _card = Card::new(None).draw(canvas, root, &mut self.engine, c.card, &[], 1.0);
-        // Light, dark, and the caret: what Customize changes, at a glance.
-        for (rect, color) in c
-            .swatches
-            .iter()
-            .zip([theme::LIGHT.bg, theme::DARK.bg, p.caret])
-        {
-            Swatch::draw(canvas, root, *rect, Some(color), false, false, false, 1.0);
+        // The quick choices: a label, then the options, the one in force
+        // drawn chosen. Words are chips; the accent is its colours.
+        for line in &c.quick {
+            let label = self
+                .engine
+                .simple_layout(line.label, layout::sentence_style());
+            let (lx, ly) = line.label_at;
+            scene::draw_layout(
+                canvas,
+                root,
+                &label,
+                lx,
+                ly + (Chip::H - label.height()) * 0.5,
+                Some(p.text_dim),
+            );
+            for option in &line.options {
+                let hot = ui.hot(option.target);
+                let focused = ui.focused(option.target);
+                match &option.look {
+                    layout::QuickLook::Chip(word) => {
+                        Chip::new(word, option.chosen).draw(
+                            canvas,
+                            root,
+                            &mut self.engine,
+                            option.rect,
+                            hot,
+                            focused,
+                        );
+                    }
+                    layout::QuickLook::Swatch(color) => Swatch::draw(
+                        canvas,
+                        root,
+                        option.rect,
+                        Some(*color),
+                        option.chosen,
+                        hot,
+                        focused,
+                        1.0,
+                    ),
+                }
+                drawn.push((option.target, option.rect));
+            }
         }
         let _row = CardRow::new(super::CUSTOMIZE_TITLE)
             .hint(super::CUSTOMIZE_HINT)
@@ -388,8 +423,8 @@ impl WelcomeView {
                 }
             }
         }
-        for (format, label, rect) in &row.chips {
-            let target = Target::Import(format);
+        for (target, label, rect) in &row.chips {
+            let target = *target;
             Chip::new(label, false).draw(
                 canvas,
                 root,
@@ -440,8 +475,9 @@ impl WelcomeView {
             canvas.pop_layer();
         }
         if let Some((text, rect)) = &row.code {
-            self.draw_code(canvas, root, text, *rect, ui, Target::CopyMcp);
-            drawn.push((Target::CopyMcp, *rect));
+            let target = layout::code_target(row.id);
+            self.draw_code(canvas, root, text, *rect, ui, target);
+            drawn.push((target, *rect));
         }
         if !row.hints.is_empty() {
             let first = row.hints[0].y;

@@ -203,6 +203,12 @@ impl Boundary {
             .input_files(&grant)
     }
     pub fn execute(&self, request: workspace::Request) -> workspace::Reply {
+        if request.tool == "publish_artifact" {
+            return self
+                .publish_artifact(request)
+                .map(workspace::Reply::Result)
+                .unwrap_or_else(workspace::Reply::Refused);
+        }
         if matches!(request.tool.as_str(), "create_document" | "edit_document") {
             return self
                 .write(request)
@@ -237,6 +243,18 @@ impl Boundary {
         .map(workspace::Reply::Result)
         .unwrap_or_else(workspace::Reply::Refused)
     }
+    fn publish_artifact(&self, request: workspace::Request) -> Result<Value, Error> {
+        let call = request.call()?;
+        let resolved = self
+            .engine
+            .resolve(&request.secret, request.binding, &call)?;
+        self.store_authority(read_authority(resolved.clone())?)?;
+        self.attachments
+            .as_ref()
+            .ok_or(Error::EngineUnavailable)?
+            .publish_artifact(request.secret, resolved, &call)
+    }
+
     fn task_write(&self, request: workspace::Request) -> Result<Value, Error> {
         let call = request.call()?;
         if !koru_mcp_server::native::NATIVE_TASK_WRITE_TOOLS.contains(&call.tool()) {

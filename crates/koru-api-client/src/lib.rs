@@ -37,7 +37,7 @@ use koru_ai_wire::{
 pub use koru_ai_wire::{bot_routines, bot_threads};
 use koru_store_core::errors::{Code, Error, Result};
 
-pub use koru_api_wire::WorkspaceLifecycleAction;
+pub use koru_api_wire::{BOTS_METRICS_CAPABILITY, GatewayStatus, WorkspaceLifecycleAction};
 #[cfg(feature = "ai")]
 pub use koru_api_wire::{
     FederatedSearchHit, FederatedSearchPage, FederatedSearchRequest, FederatedSearchResponse,
@@ -641,6 +641,40 @@ impl Client {
         path: &str,
         body: Option<Bytes>,
     ) -> Result<T> {
+        self.gateway_request(method, path, body, StatusProbe::None)
+    }
+
+    /// Opt in only while a surface displaying assignment summaries is visible.
+    #[cfg(feature = "ai")]
+    pub fn assignment_status(&self) -> Result<Option<(String, u64)>> {
+        let status: koru_api_wire::GatewayStatus = self.gateway_request(
+            reqwest::Method::GET,
+            "/v1/status",
+            None,
+            StatusProbe::Assignments,
+        )?;
+        Ok(status.engine_boot.zip(status.assign_summary_rev))
+    }
+
+    /// Checks workspace access even when neither revision has moved.
+    /// Call from the background worker for the visible Metrics tab.
+    #[cfg(feature = "ai")]
+    pub fn metrics_status(&self, workspace: koru_ai_core::WorkspaceId) -> Result<GatewayStatus> {
+        self.gateway_request(
+            reqwest::Method::GET,
+            "/v1/status",
+            None,
+            StatusProbe::Metrics(workspace),
+        )
+    }
+
+    fn gateway_request<T: serde::de::DeserializeOwned>(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<Bytes>,
+        probe: StatusProbe,
+    ) -> Result<T> {
         let session = self.gateway.as_ref().ok_or_else(|| {
             Error::new(
                 Code::StoreUnreachable,
@@ -656,6 +690,18 @@ impl Client {
             let mut request = http
                 .request(method.clone(), format!("{}{}", current.api_endpoint, path))
                 .bearer_auth(current.session.expose());
+            request = match probe {
+                StatusProbe::None => request,
+                #[cfg(feature = "ai")]
+                StatusProbe::Assignments => request.header("X-Koru-Assignment-Status", "1"),
+                #[cfg(feature = "ai")]
+                StatusProbe::Metrics(workspace) => request
+                    .header(koru_api_wire::METRICS_STATUS_HEADER, "1")
+                    .header(
+                        koru_api_wire::METRICS_WORKSPACE_HEADER,
+                        workspace.as_uuid().to_string(),
+                    ),
+            };
             if let Some(body) = &body {
                 request = request
                     .header(reqwest::header::CONTENT_TYPE, "application/json")
@@ -723,6 +769,15 @@ impl Client {
             )),
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum StatusProbe {
+    None,
+    #[cfg(feature = "ai")]
+    Assignments,
+    #[cfg(feature = "ai")]
+    Metrics(koru_ai_core::WorkspaceId),
 }
 
 pub struct StoreClient<'a> {
@@ -1452,6 +1507,18 @@ impl AiClient<'_> {
         attachment: koru_ai_core::ChatAttachmentId,
     ) -> AiResult<Vec<u8>> {
         self.bytes(format!("/v1/ai/chats/{chat}/attachments/{attachment}"))
+    }
+
+    /// An original published by a Bot. The gateway verifies membership in
+    /// this thread's deliverables before returning the attachment bytes.
+    pub fn artifact_bytes(
+        &self,
+        thread: ChatId,
+        attachment: koru_ai_core::ChatAttachmentId,
+    ) -> AiResult<Vec<u8>> {
+        self.bytes(format!(
+            "/v1/ai/chats/{thread}/attachments/{attachment}?artifact=true"
+        ))
     }
 
     /// A picture attachment's PNG thumbnail, at most 512 px on its long edge.

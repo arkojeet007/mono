@@ -17,10 +17,12 @@ use base64::Engine as _;
 use koru_session_protocol::{
     AgentEventObservation, AgentTurnId, ApprovalDecision, ApprovalId, Attachment, AttachmentId,
     AttachmentSource, ControllerLease, ControllerLeaseToken, ErrorCode, GridSize, IdempotencyKey,
-    ImageDimensions, PendingInput, ProjectId, ProjectSummary, ProtocolOffer, RenderSnapshot,
-    RowRange, ScrollbackPage, SendPendingInputResult, SessionCommand, SessionFailure, SessionId,
-    SessionMode, SessionObservation, SessionProfileKey, SessionSummary, TerminalGeneration,
-    ViewportGeneration, ViewportRequest, WorkspaceScope,
+    ImageDimensions, PendingInput, PendingTaskResult, ProjectGitSettings, ProjectId,
+    ProjectSummary, ProtocolOffer, RemovalCheck, RemoveWorktreeOutcome, RenderSnapshot, RowRange,
+    ScrollbackPage, SendPendingInputResult, SessionCommand, SessionFailure, SessionId, SessionMode,
+    SessionObservation, SessionProfileKey, SessionSummary, TerminalGeneration, ViewportGeneration,
+    ViewportRequest, WorkspaceScope, WorktreeCreated, WorktreeListOutcome, WorktreeStartSpec,
+    WorktreeStatus,
 };
 use koru_session_wire::{
     AttachmentUpload, ClientHello, CreateProfileSession, CreateProject, CreateSession,
@@ -391,6 +393,9 @@ impl SessionClient {
                 origin: Default::default(),
                 selection: None,
                 resume: false,
+                resume_session_id: None,
+                resume_config_dir: None,
+                display_name: None,
                 working_directory,
                 size,
             },
@@ -421,6 +426,30 @@ impl SessionClient {
         working_directory: PathBuf,
         size: GridSize,
     ) -> Result<SessionSummary, ClientError> {
+        self.create_profile_resumed_session(
+            idempotency_key,
+            profile,
+            project_id,
+            working_directory,
+            size,
+            None,
+            None,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_profile_resumed_session(
+        &self,
+        idempotency_key: IdempotencyKey,
+        profile: SessionProfileKey,
+        project_id: Option<ProjectId>,
+        working_directory: PathBuf,
+        size: GridSize,
+        resume_session_id: Option<String>,
+        resume_config_dir: Option<PathBuf>,
+        display_name: Option<String>,
+    ) -> Result<SessionSummary, ClientError> {
         if !self.supports_launch_resume() {
             return Err(ClientError::Session(failure(
                 ErrorCode::CapabilityNotNegotiated,
@@ -437,6 +466,9 @@ impl SessionClient {
                 origin: Default::default(),
                 selection: None,
                 resume: true,
+                resume_session_id,
+                resume_config_dir,
+                display_name,
                 working_directory,
                 size,
             },
@@ -481,6 +513,20 @@ impl SessionClient {
             project_id,
             name: name.into(),
         })
+    }
+
+    pub fn rename_session(
+        &self,
+        session_id: SessionId,
+        display_name: impl Into<String>,
+    ) -> Result<(), ClientError> {
+        match self.request(Request::RenameSession {
+            session_id,
+            display_name: display_name.into(),
+        })? {
+            Response::Ok => Ok(()),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
     }
 
     /// Set or clear a project's folder. `None` clears it.
@@ -1164,6 +1210,9 @@ impl SessionClient {
                 origin,
                 selection,
                 resume: false,
+                resume_session_id: None,
+                resume_config_dir: None,
+                display_name: None,
                 working_directory,
                 size,
             },
@@ -1253,6 +1302,9 @@ impl SessionClient {
                 origin: Default::default(),
                 selection,
                 resume: false,
+                resume_session_id: None,
+                resume_config_dir: None,
+                display_name: None,
                 working_directory,
                 size,
             },
@@ -1292,6 +1344,9 @@ impl SessionClient {
                 origin: Default::default(),
                 selection: None,
                 resume: false,
+                resume_session_id: None,
+                resume_config_dir: None,
+                display_name: None,
                 working_directory,
                 size,
             },
@@ -1668,6 +1723,172 @@ impl SessionClient {
 
     pub fn stop_host(&self, authority: String) -> Result<(), ClientError> {
         expect_ok(self.request(Request::StopHost { authority })?)
+    }
+
+    /// Whether this connection negotiated the v25 `code` capability.
+    pub fn supports_code(&self) -> bool {
+        self.host.agreement.version >= koru_session_protocol::CODE_PROTOCOL_VERSION
+            && self
+                .host
+                .agreement
+                .capabilities
+                .supports(koru_session_protocol::capability::CODE)
+    }
+
+    fn require_code(&self) -> Result<(), ClientError> {
+        if self.supports_code() {
+            Ok(())
+        } else {
+            Err(ClientError::Session(failure(
+                ErrorCode::CapabilityNotNegotiated,
+            )))
+        }
+    }
+
+    pub fn list_worktrees(&self, project: ProjectId) -> Result<WorktreeListOutcome, ClientError> {
+        self.require_code()?;
+        match self
+            .request_with_timeout(Request::ListWorktrees { project }, Duration::from_secs(20))?
+        {
+            Response::Worktrees { outcome } => Ok(outcome),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
+    }
+
+    pub fn worktree_status(
+        &self,
+        project: ProjectId,
+        path: String,
+    ) -> Result<WorktreeStatus, ClientError> {
+        self.require_code()?;
+        match self.request_with_timeout(
+            Request::WorktreeStatus { project, path },
+            Duration::from_secs(25),
+        )? {
+            Response::WorktreeStatus { status } => Ok(status),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
+    }
+
+    pub fn create_worktree(
+        &self,
+        project: ProjectId,
+        name: String,
+        base: String,
+        folder: Option<String>,
+        start: Option<WorktreeStartSpec>,
+    ) -> Result<WorktreeCreated, ClientError> {
+        self.require_code()?;
+        match self.request_with_timeout(
+            Request::CreateWorktree {
+                project,
+                name,
+                base,
+                folder,
+                start,
+            },
+            Duration::from_secs(150),
+        )? {
+            Response::WorktreeCreated { created } => Ok(created),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
+    }
+
+    pub fn pending_task(
+        &self,
+        project: ProjectId,
+        path: String,
+    ) -> Result<PendingTaskResult, ClientError> {
+        self.require_code()?;
+        match self.request(Request::PendingTask { project, path })? {
+            Response::PendingTask { result } => Ok(result),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
+    }
+
+    pub fn task_delivered(&self, project: ProjectId, path: String) -> Result<(), ClientError> {
+        self.require_code()?;
+        expect_ok(self.request(Request::TaskDelivered { project, path })?)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_worktree_chat(
+        &self,
+        project: ProjectId,
+        path: String,
+        chat: String,
+        profile: String,
+        agent: String,
+        model: String,
+        mode: String,
+    ) -> Result<(), ClientError> {
+        self.require_code()?;
+        expect_ok(self.request(Request::SetWorktreeChat {
+            project,
+            path,
+            chat,
+            profile,
+            agent,
+            model,
+            mode,
+        })?)
+    }
+
+    pub fn check_removal(
+        &self,
+        project: ProjectId,
+        path: String,
+    ) -> Result<RemovalCheck, ClientError> {
+        self.require_code()?;
+        match self.request_with_timeout(
+            Request::CheckRemoval { project, path },
+            Duration::from_secs(30),
+        )? {
+            Response::RemovalCheck { check } => Ok(check),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
+    }
+
+    pub fn remove_worktree(
+        &self,
+        project: ProjectId,
+        path: String,
+        anyway: bool,
+        delete_branch: bool,
+    ) -> Result<RemoveWorktreeOutcome, ClientError> {
+        self.require_code()?;
+        match self.request_with_timeout(
+            Request::RemoveWorktree {
+                project,
+                path,
+                anyway,
+                delete_branch,
+            },
+            Duration::from_secs(160),
+        )? {
+            Response::WorktreeRemoved { outcome } => Ok(outcome),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
+    }
+
+    pub fn project_git_settings(
+        &self,
+        project: ProjectId,
+    ) -> Result<ProjectGitSettings, ClientError> {
+        self.require_code()?;
+        match self.request(Request::ProjectGitSettings { project })? {
+            Response::ProjectGitSettings { settings } => Ok(settings),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
+    }
+
+    pub fn set_project_git_settings(
+        &self,
+        project: ProjectId,
+        settings: ProjectGitSettings,
+    ) -> Result<(), ClientError> {
+        self.require_code()?;
+        expect_ok(self.request(Request::SetProjectGitSettings { project, settings })?)
     }
 
     pub fn controller(&self) -> Option<(SessionId, ControllerLease)> {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
 impl Gateway {
-    pub(super) fn discard_attachment_files(&self, thread: Uuid, id: Uuid) {
+    pub(in crate::bots_engine) fn discard_attachment_files(&self, thread: Uuid, id: Uuid) {
         if files::discard(self.files.as_ref(), &self.root, thread, id).is_err() {
             tracing::warn!(target: "koru_bots::attachments", "attachment cleanup deferred to the next start");
         }
@@ -36,6 +36,9 @@ impl Gateway {
                 self.discard_attachment_files(thread, id);
             }
             let Some(next) = page.next else {
+                if page.more_drafts {
+                    continue;
+                }
                 break;
             };
             if after.is_some_and(|prior| next <= prior) {
@@ -56,8 +59,8 @@ impl Gateway {
                     Reply::Collect(allowed) => Ok(allowed),
                     _ => Err(Error::EngineUnavailable),
                 },
-                None => match call(Control::Probe { thread })? {
-                    Reply::Thread(allowed) => Ok(allowed),
+                None => match call(Control::CollectStaging { thread })? {
+                    Reply::Collect(allowed) => Ok(allowed),
                     _ => Err(Error::EngineUnavailable),
                 },
             },

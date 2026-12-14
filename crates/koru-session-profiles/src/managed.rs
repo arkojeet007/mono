@@ -43,8 +43,8 @@ pub const CODEX_REGISTRATION: ManagedProviderRegistration = ManagedProviderRegis
     arguments: &["app-server", "--stdio"],
     launch_policy: ManagedLaunchPolicy::PreferManaged,
     minimum_host_capability: capability::MANAGED_SESSIONS,
-    update_command: None,
-    sign_in_command: None,
+    update_command: Some("codex update"),
+    sign_in_command: Some("codex login"),
     desktop_app: None,
 };
 
@@ -85,7 +85,7 @@ pub const KIMI_REGISTRATION: ManagedProviderRegistration = ManagedProviderRegist
     arguments: &["acp"],
     launch_policy: ManagedLaunchPolicy::Raw,
     minimum_host_capability: capability::MANAGED_SESSIONS,
-    update_command: None,
+    update_command: Some("kimi update -y"),
     // A device code to enter in the browser (`kimi login --help`, 2.6.0).
     sign_in_command: Some("kimi login"),
     desktop_app: None,
@@ -96,23 +96,23 @@ pub const GROK_REGISTRATION: ManagedProviderRegistration = ManagedProviderRegist
     arguments: &["agent", "stdio"],
     launch_policy: ManagedLaunchPolicy::Raw,
     minimum_host_capability: capability::MANAGED_SESSIONS,
-    update_command: None,
+    update_command: Some("grok update"),
     sign_in_command: None,
     desktop_app: None,
 };
 
-/// Google's official Antigravity ACP server (AGENTUX I9). It is a separate
-/// download from the raw `agy` CLI, so, like Claude's wrapper, the managed
-/// executable is not the raw profile's program. `scripts/setup/fetch-antigravity-acp.ps1`
-/// places it and puts its folder on the user PATH.
+/// Google's Antigravity CLI as an ACP server over stdio (`agy acp --stdio`).
+/// The same program the raw tab runs, found on `PATH` or where its installer
+/// puts it (`resolve_executable`'s known locations). `agy` keeps its own
+/// sign-in (`agy login`); Koru never reads its credentials.
 pub const ANTIGRAVITY_REGISTRATION: ManagedProviderRegistration = ManagedProviderRegistration {
     kind: "antigravity",
-    executable: "agy_acp_server",
-    arguments: &[],
+    executable: "agy",
+    arguments: &["acp", "--stdio"],
     launch_policy: ManagedLaunchPolicy::Raw,
     minimum_host_capability: capability::MANAGED_SESSIONS,
-    update_command: None,
-    sign_in_command: None,
+    update_command: Some("agy update"),
+    sign_in_command: Some("agy login"),
     desktop_app: None,
 };
 
@@ -133,6 +133,45 @@ pub const DEVIN_REGISTRATION: ManagedProviderRegistration = ManagedProviderRegis
     desktop_app: Some("Devin"),
 };
 
+/// GitHub Copilot CLI as an ACP server over stdio (`copilot --acp`). The same
+/// program the raw tab runs; Copilot keeps its own OAuth sign-in (`copilot login`).
+pub const COPILOT_REGISTRATION: ManagedProviderRegistration = ManagedProviderRegistration {
+    kind: "copilot",
+    executable: "copilot",
+    arguments: &["--acp"],
+    launch_policy: ManagedLaunchPolicy::Raw,
+    minimum_host_capability: capability::MANAGED_SESSIONS,
+    update_command: Some("copilot update"),
+    sign_in_command: Some("copilot login"),
+    desktop_app: None,
+};
+
+/// Qwen Code CLI as an ACP server over stdio (`qwen --acp`). The same program
+/// the raw tab runs; Qwen signs in through its own CLI (`/auth` or `OPENAI_API_KEY`).
+pub const QWEN_REGISTRATION: ManagedProviderRegistration = ManagedProviderRegistration {
+    kind: "qwen",
+    executable: "qwen",
+    arguments: &["--acp"],
+    launch_policy: ManagedLaunchPolicy::Raw,
+    minimum_host_capability: capability::MANAGED_SESSIONS,
+    update_command: None,
+    sign_in_command: None,
+    desktop_app: None,
+};
+
+/// Meta's Muse Code CLI as an ACP server over stdio (`muse acp`). The same
+/// program the raw tab runs; Muse signs in with `muse login`.
+pub const MUSE_REGISTRATION: ManagedProviderRegistration = ManagedProviderRegistration {
+    kind: "muse",
+    executable: "muse",
+    arguments: &["acp"],
+    launch_policy: ManagedLaunchPolicy::Raw,
+    minimum_host_capability: capability::MANAGED_SESSIONS,
+    update_command: None,
+    sign_in_command: Some("muse login"),
+    desktop_app: None,
+};
+
 /// Registration grants neither managed readiness nor delegation's live verdict.
 pub const MANAGED_PROVIDER_REGISTRATIONS: &[ManagedProviderRegistration] = &[
     CODEX_REGISTRATION,
@@ -142,6 +181,9 @@ pub const MANAGED_PROVIDER_REGISTRATIONS: &[ManagedProviderRegistration] = &[
     GROK_REGISTRATION,
     ANTIGRAVITY_REGISTRATION,
     DEVIN_REGISTRATION,
+    COPILOT_REGISTRATION,
+    QWEN_REGISTRATION,
+    MUSE_REGISTRATION,
 ];
 
 pub fn managed_provider(kind: &ProviderKind) -> Option<&'static ManagedProviderRegistration> {

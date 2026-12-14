@@ -69,6 +69,7 @@ use super::MainView;
 use super::tab::TabView;
 use crate::panes::explore::accessibility::Context as ExploreContext;
 
+mod attention_card;
 mod bot_work;
 mod chrome;
 mod commands;
@@ -127,6 +128,7 @@ pub(crate) mod parts {
     /// The Koru AI column. Named, and empty: its contents are `koru-ai-ui`'s
     /// surface, and this plan neither owns nor verifies them.
     pub const AI: ControlPart = ControlPart::new("ai");
+    pub const EMPTY_CONTEXT: ControlPart = ControlPart::new("empty-context");
     /// A surface that owns everything beneath it. Used only as the fall-back
     /// keyword; a standing blocker's part is the kind it *is*
     /// (`#confirm`, `#rename`) — see `menus::blocker_keyword`.
@@ -263,6 +265,13 @@ impl MainView {
         }
         let mut out = Vec::new();
         out.extend(self.bot_context_semantics(cx));
+        if let Some(area) = self.empty_context_rect() {
+            out.push(
+                SemanticNode::new(cx.surface(SHELL, parts::EMPTY_CONTEXT), Role::Label)
+                    .with_label(t(cx.lang, Key::ContextPaneEmpty))
+                    .with_bounds(area),
+            );
+        }
         out.push(self.explore.semantics(&self.explore_context(cx)));
         out.push(self.tabs_semantics(cx));
         out.extend(self.caption_semantics(cx));
@@ -277,13 +286,26 @@ impl MainView {
         // anything, and somebody walking the chrome on their way into the
         // document passes both before they arrive. See `reminders.rs`.
         out.extend(self.reminder_semantics(cx));
-        out.push(self.content_semantics(cx, scope));
-        out.extend(self.bot_work_anchor_semantics(cx));
+        let mut content = self.content_semantics(cx, scope);
+        // A full-page card replaces the transcript, including the reply
+        // anchors behind it. The tab header remains a separate focus stop.
+        if let Some(card) = self.main_attention_card_semantics(cx) {
+            content.children.push(card);
+            out.push(content);
+        } else {
+            out.push(content);
+            out.extend(self.bot_work_anchor_semantics(cx));
+        }
         out.extend(commands::semantics(self, cx));
+        out.extend(self.assignment_half_semantics(cx));
         // Named and empty, so that "the keyboard is in the AI composer" can be
         // published as somewhere that exists. Describing what is in it is
         // `koru-ai-ui`'s surface and another plan's.
-        if self.ai_visible() {
+        if self.ai_visible()
+            && let Some(pane) = self.assignment_pane_semantics(cx)
+        {
+            out.push(pane);
+        } else if self.ai_visible() {
             out.push(
                 SemanticNode::new(cx.surface(SHELL, parts::AI), Role::Group)
                     .with_label(t(cx.lang, Key::A11yAiPane))
@@ -370,7 +392,13 @@ impl MainView {
         // the same place `MainView::key` routes it and the same pair
         // `editable_target` asks.
         if self.ai_visible() && self.ai_focused {
+            if let Some(focus) = self.assignment_pane_focus(&cx) {
+                return Some(focus);
+            }
             return Some(cx.surface(SHELL, parts::AI));
+        }
+        if let Some(half) = self.assignment_half_focus(&cx) {
+            return Some(half);
         }
         if (self.sidebar.is_open() || self.explore_preview || self.explore.popover_open())
             && let Some(occurrence) = self.explore.accessible_focus(&self.explore_context(&cx))
@@ -429,6 +457,11 @@ impl MainView {
             return Some(occurrence);
         }
         // …or the Manage tab, which answers for its nav.
+        if let TabView::BotMetrics(page) = &self.tabs().active_tab().view
+            && let Some(id) = page.focused_id()
+        {
+            return Some(cx.instance("bot-metrics", id, ControlPart::ROOT));
+        }
         if let Some(occurrence) = self.manage_focus(&cx) {
             return Some(occurrence);
         }
@@ -481,6 +514,13 @@ impl MainView {
     fn revise_chrome(&self, rev: &mut Revision) {
         if let Some(surface) = self.bot_work_surface() {
             rev.u64(surface.bot_work_revision());
+            // A split can move the pane without changing any local bounds.
+            let card = surface.attention_card_revision();
+            rev.u64(card);
+            if card != 0 {
+                let area = self.focused_view_rect();
+                rev.f32(area.x).f32(area.y);
+            }
         }
         self.revise_bot_context(rev);
         self.revise_pin_menu(rev);
@@ -511,9 +551,13 @@ impl MainView {
         rev.u64(self.profile_wait.revision);
         self.revise_first_bot(rev);
         self.revise_routine_creation(rev);
+        self.revise_assignment(rev);
         rev.bool(self.sidebar.is_open());
         rev.bool(self.explore_preview);
         rev.bool(self.ai_visible()).bool(self.ai_focused);
+        rev.bool(self.empty_context_rect().is_some());
+        self.revise_assignment_pane(rev);
+        self.revise_artifacts(rev);
         self.explore.revise(rev);
         rev.u64(self.tabs().len() as u64);
         rev.u64(self.tabs().active() as u64);
@@ -595,6 +639,9 @@ impl MainView {
         self.revise_canvas(rev);
         self.revise_manage(rev);
         self.revise_bot(rev);
+        if let TabView::BotMetrics(page) = &self.tabs().active_tab().view {
+            page.revise(rev);
+        }
         if let TabView::Ocr(page) = &self.tabs().active_tab().view {
             page.revise(rev);
         }
@@ -624,7 +671,17 @@ impl MainView {
         if blocking && !menus::is_blocker_target(self, target) {
             return false;
         }
-        if self.routine_creation_action(target, action, data) {
+        if !blocking
+            && let Some(id) = instance_of(target, "bot-metrics")
+            && let TabView::BotMetrics(page) = self.active_view()
+        {
+            return page.accessible_action(id, action);
+        }
+        if self.artifact_action(target, action)
+            || self.assignment_pane_action(target, action)
+            || self.assignment_accessible_action(target, action, data)
+            || self.routine_creation_action(target, action, data)
+        {
             return true;
         }
         if !blocking && self.bot_context_accessible_action(target, action) {
@@ -936,7 +993,7 @@ impl MainView {
     // frame — the one its paint and its pointer read — and moved into the
     // window's coordinates. It is words, not controls: a group named by the
     // Bot, its lines as labels. The conversation under it publishes what the
-    // shared chat publishes, which today is nothing of its own.
+    // shared chat publishes, including its full-page attention card.
 
     /// The Bot's header under the content region, when a Bot tab is in front.
     fn bot_semantics(&self, cx: &Shell) -> Option<SemanticNode> {
@@ -1111,6 +1168,31 @@ impl MainView {
                     node = node.with_children(vec![page]);
                 } else if let Some(canvas) = self.canvas_semantics(cx) {
                     node = node.with_children(vec![canvas]);
+                } else if let TabView::BotMetrics(page) = &self.tabs().active_tab().view {
+                    let area = self
+                        .panes
+                        .view_rect_for(self.content(), self.panes.focused_path())
+                        .unwrap_or_else(|| self.content());
+                    let children = page
+                        .controls()
+                        .into_iter()
+                        .map(|(id, label, mut rect, button)| {
+                            rect.x += area.x;
+                            rect.y += area.y;
+                            let control = SemanticNode::new(
+                                cx.instance("bot-metrics", id, ControlPart::ROOT),
+                                if button { Role::Button } else { Role::Label },
+                            )
+                            .with_bounds(rect)
+                            .with_label(label);
+                            if button {
+                                control.with_actions(vec![Action::Focus, Action::Click])
+                            } else {
+                                control
+                            }
+                        })
+                        .collect();
+                    node = node.with_children(children);
                 } else if let Some(bot) = self.bot_semantics(cx) {
                     node = node.with_children(vec![bot]);
                 }
@@ -1269,7 +1351,7 @@ fn bot_occurrence(cx: &Shell, key: koru_draw::el::Key) -> Occurrence {
     let part = ControlPart::new(key.part);
     match key.object {
         Object::Model(id) => Occurrence::model(cx.window, cx.view, uuid::Uuid::from_u128(id), part),
-        _ => Occurrence::surface(cx.window, cx.view, crate::bots::view::SURFACE, part),
+        Object::Surface(name) => Occurrence::surface(cx.window, cx.view, name, part),
     }
 }
 
@@ -1277,11 +1359,25 @@ fn bot_key(target: Occurrence) -> Option<koru_draw::el::Key> {
     use koru_workspace_host::accessibility::ObjectKey;
     let part = target.part.name();
     match target.object {
-        ObjectKey::Surface(name) if name == crate::bots::view::SURFACE => Some(
-            koru_draw::el::Key::surface(crate::bots::view::SURFACE, part),
-        ),
+        ObjectKey::Surface(name)
+            if matches!(
+                name,
+                crate::bots::view::SURFACE | crate::bots::view::new_bot::SURFACE
+            ) =>
+        {
+            Some(koru_draw::el::Key::surface(name, part))
+        }
         ObjectKey::Model(id)
             if part == crate::bots::view::region::REMOVE_PART
+                || matches!(
+                    part,
+                    "bot-avatar-choice"
+                        | "avatar-style"
+                        | "knowledge-open"
+                        | "knowledge-up"
+                        | "knowledge-down"
+                        | "knowledge-remove"
+                )
                 || part == crate::bots::view::region::PAGE_PART
                 || part == crate::bots::view::list::CONVERSATION_PART
                 || crate::bots::view::agent::MODEL_PARTS.contains(&part) =>

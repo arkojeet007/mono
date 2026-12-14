@@ -1137,9 +1137,13 @@ fn a_bot_conversation_is_renamed_in_its_row_as_a_chat_is() {
     );
     assert_eq!(
         menu.items(),
-        [MenuAction::RenameAiChat, MenuAction::TrashBotConversation]
+        [
+            MenuAction::RenameAiChat,
+            MenuAction::ViewMetrics,
+            MenuAction::TrashBotConversation
+        ]
     );
-    assert_eq!(v.enabled_items(menu), [true, true]);
+    assert_eq!(v.enabled_items(menu), [true, true, true]);
 
     // Enter on *Rename…*: the field over the row, the title selected.
     assert!(press(&mut v, ws, NamedKey::Enter));
@@ -1196,7 +1200,28 @@ fn a_bot_conversation_is_renamed_in_its_row_as_a_chat_is() {
 }
 
 #[test]
-fn the_main_conversation_menu_only_offers_rename() {
+fn conversation_metrics_opens_by_keyboard_without_changing_the_bots_main_chat() {
+    use winit::keyboard::NamedKey;
+    let (mut v, mut workspace, bot, other, tab) = renaming_window();
+    let (x, y) = row_centre(&mut v, other);
+    assert!(koru_workspace_host::View::context_menu(
+        &mut v,
+        &mut workspace.ws,
+        x,
+        y
+    ));
+    assert!(press(&mut v, &mut workspace.ws, NamedKey::ArrowDown));
+    v.window_focused = false;
+    assert!(press(&mut v, &mut workspace.ws, NamedKey::Enter));
+    assert!(matches!(v.tabs().active_tab().view, TabView::BotMetrics(_)));
+    assert_eq!(
+        v.asking_bot_tab(tab, bot.id).unwrap().chat_id(),
+        bot.main_chat
+    );
+}
+
+#[test]
+fn the_main_conversation_menu_offers_rename_and_metrics_without_trash() {
     let (mut v, mut workspace, bot, _other, tab) = renaming_window();
     let (x, y) = row_centre(&mut v, bot.main_chat);
     assert!(koru_workspace_host::View::context_menu(
@@ -1205,7 +1230,10 @@ fn the_main_conversation_menu_only_offers_rename() {
         x,
         y
     ));
-    assert_eq!(v.menu.as_ref().unwrap().items(), [MenuAction::RenameAiChat]);
+    assert_eq!(
+        v.menu.as_ref().unwrap().items(),
+        [MenuAction::RenameAiChat, MenuAction::ViewMetrics]
+    );
     v.menu = None;
     assert!(!v.ask_trash_bot_conversation(bot.id, tab, bot.main_chat));
     assert!(v.confirm.is_none());
@@ -1230,7 +1258,11 @@ fn a_rename_the_owner_would_refuse_is_not_offered_and_says_why() {
     let (x, y) = row_centre(&mut v, other);
     assert!(koru_workspace_host::View::context_menu(&mut v, ws, x, y));
     let menu = v.menu.as_ref().expect("the row's menu");
-    assert_eq!(v.enabled_items(menu), [false, false], "both wait");
+    assert_eq!(
+        v.enabled_items(menu),
+        [false, true, false],
+        "only reads stay available"
+    );
     assert!(press(&mut v, ws, NamedKey::Escape));
     koru_workspace_host::View::mouse_move(&mut v, x, y);
     assert!(press(&mut v, ws, NamedKey::F2));

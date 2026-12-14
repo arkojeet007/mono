@@ -9,6 +9,140 @@ use uuid::Uuid;
 #[path = "scenarios/collaboration.rs"]
 mod collaboration;
 
+/// Explicit disposable-root synthetic provider only. The source is synthetic
+/// and the harness has no editor, so the origin link must remain pending.
+pub fn assignment(stack: &Stack, bot: Uuid, main: Uuid) {
+    use koru_ai_wire::bot_threads::{EntityOrigin, ReferenceTarget};
+    let id = Uuid::new_v4();
+    let assignees = vec![koru_ai_core::bots::BotId::from_uuid(bot)];
+    let entity = EntityOrigin {
+        entity_kind: "paragraph".into(),
+        workspace_id: stack.workspace.as_uuid(),
+        document_id: stack.role,
+        node_id: Some(Uuid::new_v4()),
+        title_snapshot: "Synthetic source".into(),
+        excerpt_snapshot: "Review the supplied file".into(),
+    };
+    let reserved = stack.thread(Command::PrepareAssignment {
+        id,
+        assignees: assignees.clone(),
+        entity: entity.clone(),
+    });
+    let thread: ChatId = serde_json::from_value(reserved["thread"].clone()).unwrap();
+    let file = Uuid::new_v4();
+    let upload = stack
+        .http()
+        .put(format!(
+            "{}/v1/ai/chats/{}/attachments/{file}",
+            stack.endpoint,
+            thread.as_uuid()
+        ))
+        .bearer_auth(&stack.bearer)
+        .query(&[("name", "assignment.txt"), ("source", "drop")])
+        .body("SYNTHETIC FILE")
+        .send()
+        .unwrap();
+    assert!(upload.status().is_success(), "prepared assignment upload");
+    let assign = Command::Assign {
+        mentions: vec![],
+        id,
+        thread: Some(thread),
+        assignees,
+        entity,
+        instructions: "SYNTHETIC ASSIGNMENT".into(),
+        supplied_context: vec![],
+        attachments: vec![file],
+    };
+    let accepted = stack.thread(assign.clone());
+    let replay = stack.thread(assign);
+    assert_eq!(replay["replayed"], true);
+    assert_eq!(replay["message"], accepted["message"]);
+    assert_eq!(replay["thread"], json!(thread));
+    until(
+        "assignment reaches provider and saves a page",
+        Duration::from_secs(90),
+        || {
+            let page = stack.thread(Command::ReferenceSummaries {
+                targets: vec![ReferenceTarget::Conversation { thread }],
+            });
+            let row = &page["items"][0];
+            if row["status"] != "replied" {
+                return false;
+            }
+            assert_eq!(row["artifact_count"], 2);
+            assert_eq!(row["primary_artifact"]["title"], "Synthetic engine result");
+            assert_eq!(row["link_state"], "pending");
+            assert_eq!(row["origin"]["document_id"], json!(stack.role));
+            true
+        },
+    );
+    let page = stack.thread(Command::ThreadArtifacts {
+        thread,
+        before: None,
+        limit: 32,
+    });
+    let artifacts = page["items"].as_array().unwrap();
+    assert_eq!(artifacts.len(), 2);
+    assert_eq!(artifacts[0]["kind"], "document");
+    assert_eq!(artifacts[1]["kind"], "file");
+    assert_eq!(artifacts[1]["title"], "answer.csv");
+    let attachment = artifacts[1]["attachment_id"].as_str().unwrap();
+    let download = |id: &str| {
+        stack
+            .http()
+            .get(format!(
+                "{}/v1/ai/chats/{thread}/attachments/{id}?artifact=true",
+                stack.endpoint
+            ))
+            .bearer_auth(&stack.bearer)
+            .send()
+            .unwrap()
+    };
+    assert_eq!(download(&file.to_string()).status().as_u16(), 403);
+    assert_eq!(
+        download(attachment)
+            .error_for_status()
+            .unwrap()
+            .bytes()
+            .unwrap()
+            .as_ref(),
+        b"answer\n42\n"
+    );
+    let rows = history(stack, thread.as_uuid());
+    let rows = rows.as_array().unwrap();
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r["kind"] == "setup_note"
+                && r["content"]["references"][0]["artifact"] == artifacts[1]["id"])
+            .count(),
+        1
+    );
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r["id"] == accepted["message"])
+            .count(),
+        1
+    );
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r["content"]["body"] == "SYNTHETIC COMPLETE")
+            .count(),
+        1
+    );
+    assert_eq!(
+        history(stack, main)
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["content"]["references"][0]["thread"] == json!(thread))
+            .count(),
+        1
+    );
+    println!(
+        "PASS synthetic assignment upload, tool retry, page and CSV publication, authorized download and Main reference"
+    );
+}
+
 fn conversation(stack: &Stack, bot: Uuid) -> Uuid {
     let answer = stack.person(person::Command::Change {
         id: Uuid::new_v4(),
@@ -91,6 +225,7 @@ pub fn branch_output(stack: &Stack, bot: Uuid, thread: Uuid, attachment: Uuid) {
 }
 fn send(stack: &Stack, bot: Uuid, thread: Uuid, body: &str) {
     stack.send(messages::Envelope {
+        mentions: vec![],
         id: Uuid::new_v4(),
         to: bot,
         thread: Some(thread),

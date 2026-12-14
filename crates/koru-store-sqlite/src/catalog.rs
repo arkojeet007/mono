@@ -63,6 +63,7 @@ pub use root_catalog::inspection::{
 /// Catalog 14 follows that conversion through `AFTER_ROOT_MIGRATIONS`.
 pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
+        rebuild_tables: false,
         to: 1,
         name: "catalog: profiles and workspaces",
         columns: &[],
@@ -121,6 +122,7 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     ",
     },
     Migration {
+        rebuild_tables: false,
         to: 2,
         name: "workspaces: icon and color",
         // How a workspace appears in a switcher. Columns rather than a JSON blob:
@@ -145,12 +147,14 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         ],
     },
     Migration {
+        rebuild_tables: false,
         to: 3,
         name: "workspaces: deleted_at",
         sql: "",
         columns: &[("workspaces", "deleted_at", "INTEGER")],
     },
     Migration {
+        rebuild_tables: false,
         to: 4,
         name: "workspaces: position",
         // Seed from the old sort key, so upgrading changes no visible order.
@@ -161,6 +165,7 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         columns: &[],
     },
     Migration {
+        rebuild_tables: false,
         to: 5,
         name: "profile_crdts",
         sql: "
@@ -172,6 +177,7 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         columns: &[],
     },
     Migration {
+        rebuild_tables: false,
         to: 6,
         name: "sync_document_digests",
         sql: "
@@ -186,24 +192,28 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         columns: &[],
     },
     Migration {
+        rebuild_tables: false,
         to: 7,
         name: "catalog step 7",
         sql: include_str!("../migrations/007_catalog_profile_appearance_migration.sql"),
         columns: &[],
     },
     Migration {
+        rebuild_tables: false,
         to: 8,
         name: "catalog step 8",
         sql: include_str!("../migrations/008_catalog_sync_state_events_migration.sql"),
         columns: &[],
     },
     Migration {
+        rebuild_tables: false,
         to: 9,
         name: "catalog step 9",
         sql: include_str!("../migrations/009_catalog_local_profile_removal_migration.sql"),
         columns: &[],
     },
     Migration {
+        rebuild_tables: false,
         to: 10,
         name: "profiles: removed_at and kind",
         sql: include_str!("../migrations/015_catalog_profile_lineage_reconcile_migration.sql"),
@@ -215,12 +225,14 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         ],
     },
     Migration {
+        rebuild_tables: false,
         to: 11,
         name: "018_catalog_profile_units_migration.sql",
         sql: include_str!("../migrations/018_catalog_profile_units_migration.sql"),
         columns: &[],
     },
     Migration {
+        rebuild_tables: false,
         to: 12,
         name: "024_catalog_transport_modes_migration.sql",
         sql: include_str!("../migrations/024_catalog_transport_modes_migration.sql"),
@@ -232,6 +244,7 @@ pub struct SqliteCatalog {
     connection: Connection,
 }
 const AFTER_ROOT_MIGRATIONS: &[Migration] = &[Migration {
+    rebuild_tables: false,
     to: 14,
     name: "026_catalog_native_effect_fences_migration.sql",
     sql: include_str!("../migrations/026_catalog_native_effect_fences_migration.sql"),

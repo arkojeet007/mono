@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
+mod retained;
 use crate::bots_engine::window::readiness::Refusal;
 use koru_ai_wire::bot_threads::{Command as C, Response as R};
 
@@ -81,6 +82,7 @@ fn typed_chat_uses_actual_message_identity_receipts_and_history() {
         .bot
         .unwrap();
     let command = C::Send {
+        mentions: Vec::new(),
         id: Uuid::new_v4(),
         bot: bot.id,
         thread: bot.main_chat,
@@ -160,6 +162,7 @@ fn typed_chat_uses_actual_message_identity_receipts_and_history() {
         cursor,
         gap,
         entries,
+        assign_summary_rev,
     } = request(
         &f,
         C::Observe {
@@ -173,17 +176,24 @@ fn typed_chat_uses_actual_message_identity_receipts_and_history() {
     };
     assert!(gap);
     assert!(entries.is_empty());
-    let R::Observed { gap, .. } = request(
+    assert!(assign_summary_rev > 0);
+    let R::Observed {
+        gap,
+        assign_summary_rev: unchanged,
+        ..
+    } = request(
         &f,
         C::Observe {
             thread: bot.main_chat,
             boot: Some(boot),
             after: cursor,
         },
-    ) else {
+    )
+    else {
         panic!()
     };
     assert!(!gap);
+    assert_eq!(unchanged, assign_summary_rev);
     let R::Attention { items, next } = request(
         &f,
         C::Attention {
@@ -480,6 +490,7 @@ fn another_agents_model_hands_the_conversation_off_with_a_file() {
     request(
         &f,
         C::Send {
+            mentions: Vec::new(),
             id: Uuid::new_v4(),
             bot: bot.id,
             thread: bot.main_chat,

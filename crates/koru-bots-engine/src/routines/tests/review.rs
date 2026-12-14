@@ -231,35 +231,16 @@ fn pages_keep_total_count_and_equal_time_cursors_and_chunks_are_exact() {
 
 #[test]
 fn v2_migration_preserves_history_without_pending_backfill() {
-    use koru_sqlite::{Migration, Schema};
-    static MIGRATIONS: [Migration; 3] = [
-        Migration {
-            to: 1,
-            name: "001_engine.sql",
-            sql: include_str!("../../../migrations/001_engine.sql"),
-            columns: &[],
-        },
-        Migration {
-            to: 2,
-            name: "002_routines.sql",
-            sql: include_str!("../../../migrations/002_routines.sql"),
-            columns: &[],
-        },
-        Migration {
-            to: 3,
-            name: "003_routine_review.sql",
-            sql: include_str!("../../../migrations/003_routine_review.sql"),
-            columns: &[],
-        },
-    ];
+    use crate::database::SCHEMA;
+    use koru_sqlite::Schema;
     let old = Schema {
-        database: "engine.db",
+        database: SCHEMA.database,
         understood: 2,
-        migrations: &MIGRATIONS[..2],
+        migrations: &SCHEMA.migrations[..2],
     };
-    let mut f = Fixture::with_db(Database {
-        connection: koru_sqlite::open_in_memory(&old).unwrap(),
-    });
+    let mut f = Fixture::with_db(
+        Database::from_connection(koru_sqlite::open_in_memory(&old).unwrap()).unwrap(),
+    );
     // Today's code reads v4's `deleted_at_ms` (2026-11-24), which its
     // migration adds only when missing: given here, as a database that
     // received it early, so the v2 rows are written by the code that reads them.
@@ -286,11 +267,22 @@ fn v2_migration_preserves_history_without_pending_backfill() {
     }
     f.db.connection.execute("INSERT INTO routine_occurrences(id,routine,definition_revision,occurrence_ms,manual,state,reply,card,recorded_at_ms,updated_at_ms) VALUES (?1,?2,1,10,1,'answered',?3,?4,10,10)",params![occurrence.to_string(),routine.id.to_string(),reply.to_string(),card.to_string()]).unwrap();
     let schema = Schema {
-        database: "engine.db",
+        database: SCHEMA.database,
         understood: 3,
-        migrations: &MIGRATIONS,
+        migrations: &SCHEMA.migrations[..3],
     };
     koru_sqlite::prepare(&schema, &mut f.db.connection).unwrap();
+    let review: Option<String> =
+        f.db.connection
+            .query_row(
+                "SELECT review FROM routine_occurrences WHERE id=?1",
+                [occurrence.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+    assert_eq!(review, None);
+    // Current readers include the assignment join introduced after v3.
+    koru_sqlite::prepare(&SCHEMA, &mut f.db.connection).unwrap();
     assert_eq!(f.db.routine_reviews(&f.who, f.bot, None).unwrap().count, 0);
     let result = f.db.routine_review(&f.who, f.bot, occurrence, 0).unwrap();
     assert_eq!(result.text, content.body);
@@ -491,6 +483,7 @@ fn review_queue_surfaces_between_bots_approvals_and_failed_starts() {
         .iter()
         .find(|i| i.occurrence == question_id)
         .expect("approval item");
+    assert!(q_item.assignment_origin.is_none());
     assert_eq!(q_item.review.as_deref(), Some("question"));
     assert!(q_item.routine.is_nil());
     let q = q_item.question.as_ref().unwrap();
@@ -502,6 +495,7 @@ fn review_queue_surfaces_between_bots_approvals_and_failed_starts() {
         .iter()
         .find(|i| i.occurrence == failed_turn)
         .expect("failed start item");
+    assert!(f_item.assignment_origin.is_none());
     assert_eq!(f_item.review.as_deref(), Some("failed_start"));
     assert!(f_item.routine.is_nil());
     let fs = f_item.failed_start.as_ref().unwrap();
@@ -516,4 +510,14 @@ fn review_queue_surfaces_between_bots_approvals_and_failed_starts() {
             .unwrap();
     assert_eq!(filtered.count, 0);
     assert!(filtered.items.is_empty());
+
+    // Even a newer Routine result follows the blocked conversation items.
+    let (key, delivery) = start(&mut f, &routine);
+    f.publish(&delivery, 300);
+    let combined = f.db.routine_reviews(&f.who, f.bot, None).unwrap();
+    assert_eq!(combined.count, 3);
+    assert_eq!(combined.items[0].occurrence, question_id);
+    assert_eq!(combined.items[1].occurrence, failed_turn);
+    assert_eq!(combined.items[2].occurrence, key);
+    assert!(combined.items[2].assignment_origin.is_none());
 }

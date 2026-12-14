@@ -49,6 +49,9 @@
 //! undetermined, which is not the same as English — and never as a way to make
 //! a required field quiet.
 
+/// Local durable document sequence paired with a snapshot or incremental update.
+pub const DOCUMENT_SEQ_HEADER: &str = "x-koru-document-seq";
+
 pub mod attributes;
 mod availability;
 pub use availability::*;

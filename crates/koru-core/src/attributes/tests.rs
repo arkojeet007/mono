@@ -18,6 +18,38 @@ fn date(s: &str) -> AttrValue {
     AttrValue::Date(DateOnly::parse(s).unwrap())
 }
 
+#[test]
+fn assignment_survives_an_open_role_reader_editing_its_neighbors() {
+    let (mut ws, node) = one_node();
+    let thread = uuid::Uuid::new_v4();
+    let label = "📆財務".repeat(12);
+    let attr = bot_assignment(thread, &label);
+    assert_eq!(attr.label.as_ref().unwrap().len(), 94);
+    assert!(system_definition(&attr.role).is_none());
+    ws.insert_pill(node, 6, &attr).unwrap();
+    // This path uses only the old unregistered role / generic text codec.
+    let mut old = WorkspaceDoc::from_snapshot(&ws.export_snapshot().unwrap()).unwrap();
+    old.insert_text(node, 6, "→").unwrap();
+    old.insert_text(node, 6 + "→".len() + crate::text::ANCHOR_LEN, "←")
+        .unwrap();
+    let new = WorkspaceDoc::from_snapshot(&old.export_snapshot().unwrap()).unwrap();
+    let row = new.read(node).unwrap();
+    let restored = row
+        .content
+        .attrs()
+        .iter()
+        .find(|a| a.id == attr.id)
+        .unwrap();
+    assert_eq!(restored, &attr);
+    assert_eq!(assignment_thread(restored), Some(thread));
+    assert!(
+        new.runs(node)
+            .unwrap()
+            .iter()
+            .any(|r| r.pill == Some(attr.id))
+    );
+}
+
 fn on(s: &str) -> Temporal {
     Temporal::Date(DateOnly::parse(s).unwrap())
 }

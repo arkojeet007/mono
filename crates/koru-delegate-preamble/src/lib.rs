@@ -4,8 +4,9 @@
 //! comes from.
 //!
 //! [`session`] provides the separate common orientation with a root-scoped
-//! user override. Both files share bounded reads and objective validation;
-//! the artifact resolver and its existing editor keep their original scope.
+//! user override. [`resolve_assigned`] supplies assigned-thread guidance.
+//! All three files share bounded reads and objective validation.
+//! The artifact resolver and its existing editor keep their original scope.
 //!
 //! D20 makes the preamble a Markdown file under `docs/prompts/`, shipped as
 //! a release asset **so that a person may edit it**. Editability is the whole
@@ -105,9 +106,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod assigned;
 mod notice;
 pub mod session;
 
+pub use assigned::{
+    ASSIGNED_BUNDLED, ASSIGNED_RELATIVE_PATH, ASSIGNED_SOURCE_PATH, resolve_assigned,
+};
 pub use notice::Notice;
 
 /// Where the file lives, relative to the installation's data directory —
@@ -211,7 +216,7 @@ fn resolve_within(installation_dir: &Path, repository_file: Option<&Path>) -> Re
     )
 }
 
-/// The precedence and fallback rule shared by the two independent files.
+/// The precedence and fallback rule shared by the independent files.
 /// A reader is injected so callers' precedence tests need no filesystem.
 fn resolve_candidates(
     paths: impl IntoIterator<Item = PathBuf>,

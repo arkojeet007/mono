@@ -363,7 +363,7 @@ pub enum AgentAttention {
     /// and see why, and not to update.
     WontStart { program: String },
     /// The agent is installed but the program a chat runs it through is
-    /// not — Claude's `claude-agent-acp`, Antigravity's `agy_acp_server`.
+    /// not — Claude's `claude-agent-acp`.
     AdapterMissing { program: String },
 }
 

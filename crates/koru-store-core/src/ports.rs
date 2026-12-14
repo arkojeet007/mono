@@ -1240,6 +1240,10 @@ pub trait WorkspaceRepo {
     /// the checkpoint exists to avoid.
     fn journal_since(&self, id: DocumentId, after: Option<u64>) -> Result<JournalSince>;
 
+    /// Highest durable sequence including the checkpoint, even after pruning.
+    /// This is a point read. Do not sum journal bytes just to get the head.
+    fn journal_head(&self, id: DocumentId) -> Result<u64>;
+
     /// **One transaction.** Returns the highest sequence written.
     fn commit_updates(&mut self, batch: &UpdateBatch) -> Result<u64>;
 

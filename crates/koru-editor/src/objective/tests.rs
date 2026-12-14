@@ -21,8 +21,7 @@ fn a_rows_words_are_its_text_trimmed() {
     assert_eq!(row_words(&ws, node), "Write the release notes");
 }
 
-/// An empty row is an empty objective, not a refusal: `/delegate` typed alone
-/// on a blank line opens the same empty box it always did.
+/// A blank row provides no quotation to the assignment composer.
 #[test]
 fn an_empty_row_is_an_empty_objective() {
     let (ws, node) = a_row("");

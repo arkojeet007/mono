@@ -278,14 +278,18 @@ impl ExploreView {
         y: f32,
     ) -> Option<(Rect, String, Option<koru_keys::ShortcutId>)> {
         self.with_page(area, viewport, |frame| {
-            if let Some(rect) = self.profiles.iter().find_map(|profile| {
+            if let Some((rect, id)) = self.profiles.iter().find_map(|profile| {
                 let rect = frame.node(profiles::manage(profile.id))?.rect;
-                rect.contains(x, y).then_some(rect)
+                rect.contains(x, y).then_some((rect, profile.id))
             }) {
+                let words = if Some(id) == self.current_profile {
+                    koru_i18n::Key::ManageProfile
+                } else {
+                    koru_i18n::Key::ProfileOpenNewWindow
+                };
                 return Some((
                     rect,
-                    koru_i18n::t(crate::format::lang(), koru_i18n::Key::ProfileOpenNewWindow)
-                        .to_owned(),
+                    koru_i18n::t(crate::format::lang(), words).to_owned(),
                     None,
                 ));
             }

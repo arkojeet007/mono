@@ -18,6 +18,8 @@ pub fn handles(name: &str) -> bool {
             "read_routine_result"
                 | "read_older_messages"
                 | "message_bot"
+                | "handoff_in_room"
+                | "suggest_participant"
                 | "list_conversations"
                 | "read_conversation"
                 | "list_bots"
@@ -40,6 +42,9 @@ pub(crate) fn execute(
         return crate::seen::execute(db, &identity, call, now);
     }
     match call.tool() {
+        "handoff_in_room" | "suggest_participant" => {
+            crate::messages::room::tool(db, &identity, call.tool(), call.arguments(), now)
+        }
         "read_routine_result" => {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
@@ -108,8 +113,19 @@ pub(crate) fn execute(
                     return Err(Error::NotAllowed);
                 }
             }
-            let mut items: Vec<Value> = db.connection.prepare("SELECT b.id,b.name FROM bots a JOIN bots b ON b.owner=a.owner WHERE a.id=?1 AND b.lifecycle='active' AND b.id<>a.id AND b.id>?2 AND json_extract(CAST(a.access AS TEXT),'$.workspace')=json_extract(CAST(b.access AS TEXT),'$.workspace') ORDER BY b.id LIMIT 65")?
-                .query_map(rusqlite::params![identity.bot.to_string(), args.after.map(|id| id.to_string()).unwrap_or_default()], |r| Ok(json!({"id":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?})))?.collect::<Result<_,_>>()?;
+            let mut items: Vec<Value> = db.connection.prepare(
+                "SELECT b.id,b.name, EXISTS(
+                    SELECT 1 FROM room_floor rf JOIN participants p ON p.thread=rf.thread
+                    WHERE rf.thread=?3 AND p.kind='bot' AND p.participant=b.id)
+                 FROM bots a JOIN bots b ON b.owner=a.owner
+                 WHERE a.id=?1 AND b.lifecycle='active' AND b.id<>a.id AND b.id>?2
+                    AND json_extract(CAST(a.access AS TEXT),'$.workspace')=json_extract(CAST(b.access AS TEXT),'$.workspace')
+                 ORDER BY b.id LIMIT 65")?
+                .query_map(rusqlite::params![identity.bot.to_string(), args.after.map(|id| id.to_string()).unwrap_or_default(),identity.thread.to_string()], |r| {
+                    let mut item=json!({"id":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?});
+                    if r.get::<_,bool>(2)? { item["room_member"]=json!(true); }
+                    Ok(item)
+                })?.collect::<Result<_,_>>()?;
             let more = items.len() > 64;
             items.truncate(64);
             let next = if more {
@@ -154,6 +170,7 @@ pub(crate) fn execute(
                    (SELECT group_concat(b.name, ', ') FROM participants p JOIN bots b ON b.id=p.participant WHERE p.thread=t.id AND p.kind='bot' AND p.participant<>?1)
                  FROM threads t JOIN participants me ON me.thread=t.id AND me.participant=?1 AND me.kind='bot'
                  WHERE t.lifecycle='active' AND t.id<>?2
+                   AND NOT EXISTS(SELECT 1 FROM thread_assignments a WHERE a.thread=t.id AND a.draft=1)
                    AND (?3 IS NULL OR t.updated_at_ms<?3 OR (t.updated_at_ms=?3 AND t.id<?4))
                  ORDER BY t.updated_at_ms DESC,t.id DESC LIMIT 33",
             )?

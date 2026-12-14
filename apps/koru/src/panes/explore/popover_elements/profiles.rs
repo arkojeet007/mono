@@ -303,11 +303,29 @@ impl ExploreView {
                     ),
             );
         if current {
+            // **The tick at rest, the settings sliders while the row is lit**
+            // — the workspace rows' trailing lane, which is the same promise:
+            // where you are, and the way into its settings. Pressed, it opens
+            // this Profile's settings (`Outcome::ManageProfile`).
             plate = plate.child(
-                icon(icons::CHECK, IconSize::M)
-                    .decorative()
-                    .w(metrics::ROW_MIN)
-                    .align_self(Align::Centre),
+                leaf(
+                    super::GEAR,
+                    super::TrailingAdapter {
+                        current: true,
+                        key: trailing,
+                    },
+                )
+                .semantic()
+                .id(trailing)
+                .activity([primary])
+                .hit()
+                .focusable()
+                .action(Action::Click)
+                .action(Action::Focus)
+                .semantics(Role::MenuItem)
+                .name(Words::ManageProfile)
+                .w(metrics::ROW_MIN)
+                .align_self(Align::Stretch),
             );
         } else {
             plate = plate.child(

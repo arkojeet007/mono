@@ -149,8 +149,8 @@ pub struct Route {
     /// generic call that cannot run in a `const`. A non-capturing closure
     /// coerces to this `fn` pointer, so a row stays a literal.
     pub handler: fn() -> MethodRouter<Arc<AppState>>,
-    /// The body this accepts. `None` for a route with no body, and for the two
-    /// that take raw bytes — a blob and a `.koru` bundle cross as
+    /// The JSON body this accepts. `None` for a route with no body, and for
+    /// raw bytes. Blobs, version vectors and `.koru` bundles cross as
     /// `application/octet-stream`, which has no schema to give.
     pub request: Option<SchemaFor>,
     /// The body this answers with, under the same rule. Also `None` for
@@ -194,6 +194,9 @@ pub const QUERY_PARAMETERS: &[QueryParameter] = &[
         description: "Optional canonical entity reference; omission clears the profile",
     },
 ];
+
+const SNAPSHOT: &str = "/v1/workspaces/{id}/snapshot/{document}";
+const UPDATES_SINCE: &str = "/v1/workspaces/{id}/updates-since/{document}";
 
 /// Every route the store serves.
 ///
@@ -1177,13 +1180,24 @@ pub const ROUTES: &[Route] = &[
     Route {
         method: "POST",
         audience: Audience::Public,
-        path: "/v1/workspaces/{id}/snapshot/{document}",
+        path: SNAPSHOT,
         handler: || post(routes::workspaces::snapshot),
         request: None,
         response: None,
         scope: Some(Scope::ReadDocuments),
         summary: "A document's whole state, for a client that has none",
-        returns: "application/octet-stream — a Loro snapshot, ready to import",
+        returns: "application/octet-stream — a Loro snapshot, ready to import. X-Koru-Document-Seq identifies the local journal position when the replica matches durable storage.",
+    },
+    Route {
+        method: "POST",
+        audience: Audience::Public,
+        path: UPDATES_SINCE,
+        handler: || post(routes::workspaces::updates_since),
+        request: None,
+        response: None,
+        scope: Some(Scope::ReadDocuments),
+        summary: "Catch up a document from a binary Loro version vector",
+        returns: "Send a Loro version vector as application/octet-stream. Returns binary Loro updates or an empty body when current, with the local journal position in X-Koru-Document-Seq.",
     },
     Route {
         method: "GET",
@@ -1959,6 +1973,24 @@ pub fn openapi(audience: Audience, api_version: u32) -> serde_json::Value {
         if let Some(response) = route.response {
             operation["responses"]["200"]["content"] =
                 json!({ "application/json": { "schema": response(&mut schemas) } });
+        }
+        if matches!(route.path, SNAPSHOT | UPDATES_SINCE) {
+            let binary = json!({ "application/octet-stream": { "schema": { "type": "string", "format": "binary" } } });
+            if route.path == UPDATES_SINCE {
+                operation["requestBody"] = json!({
+                    "required": true,
+                    "description": "Encoded Loro VersionVector",
+                    "content": binary,
+                });
+            }
+            operation["responses"]["200"]["content"] = binary;
+            operation["responses"]["200"]["headers"] = json!({
+                "X-Koru-Document-Seq": {
+                    "description": "Local durable document journal sequence",
+                    "required": route.path == UPDATES_SINCE,
+                    "schema": { "type": "integer", "minimum": 0 }
+                }
+            });
         }
         if is_reminder_route(route) {
             for (status, description) in reminder_error_responses(route) {

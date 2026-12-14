@@ -452,7 +452,7 @@ fn cold_managed_menu_uses_readiness_without_creating_a_session() {
 
 #[test]
 fn open_delegate_picker_accepts_readiness_updates_and_retries_without_launching() {
-    use crate::mainview::delegate::{DelegationOrigin, Hit, Outcome};
+    use crate::mainview::delegate::{Hit, Outcome};
     use koru_session_protocol::{
         ExecutableAvailability as Availability, ProviderReadiness, capability,
     };
@@ -468,7 +468,7 @@ fn open_delegate_picker_accepts_readiness_updates_and_retries_without_launching(
         capabilities: Default::default(),
         failure: None,
     };
-    assert!(view.begin_delegation(DelegationOrigin::Blank));
+    assert!(view.begin_test_rerun());
     view.delegation
         .as_mut()
         .unwrap()

@@ -2054,6 +2054,21 @@ pub fn frame(
         lists,
         reminder_chips,
     );
+    if let Some((row, id)) = view.selected_pill
+        && let Some(split) = crate::assignments::split(body, view, row, id)
+    {
+        let part = if view.artifact_selected {
+            split.artifact
+        } else {
+            split.bot
+        };
+        koru_draw::scene::fill(
+            scene,
+            content_root,
+            koru_draw::theme::p().accent,
+            &koru_draw::scene::rect(part.x - view.content_x, part.y + part.h - 1., part.w, 1.),
+        );
+    }
     draw_drag_feedback(scene, content_root, body, view);
     // Images still loading, in the room the rows were positioned around.
     crate::pending_image::draw(

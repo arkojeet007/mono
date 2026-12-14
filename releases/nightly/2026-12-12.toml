@@ -1,0 +1,28 @@
+title = "Bots on Mac and a more useful Welcome page"
+
+summary = [
+  "Bots can now run on Mac, and the first Koru Cloud connection no longer stalls behind a broken connection.",
+  "The Welcome page offers appearance choices, voice and text-recognition setup, and links for connecting your AI assistants.",
+  "Copied nested lists keep their indentation, and clicking a visiting workspace in the rail switches back to it.",
+]
+
+body = """
+## Welcome
+
+- Choose the theme, accent, font, and text size directly on the Welcome page, with changes applied as you choose.
+- Set up your microphone and turn on text recognition from the page. New sections lead to agent runtime setup and creating your first Bot.
+- Connect Claude, ChatGPT, Grok, or another MCP client to your Cloud workspaces through the new assistant links, copyable server address, and plugin download link. Assistants reach only the Cloud workspaces you approve at sign-in.
+- When this computer is not signed in to Cloud, the page offers a free Koru Cloud account and the existing device connection options.
+
+## Mac
+
+- Bots can start and run on macOS. Their launcher previously refused to start on a Mac even after the app had permission to manage them. Linux Bot execution remains unavailable.
+- The first Koru Cloud connection no longer waits on a bridge that silently disconnected after ten seconds, which could leave the Profile connecting for up to fifteen minutes.
+- The first-run window uses the same titlebar treatment as a workspace window, removing the extra header. Profile emoji avatars use their bitmap bounds for centering.
+
+## Editing and navigation
+
+- Copying and pasting a nested bullet list preserves its hierarchy inside Koru and in the HTML and plain-text clipboard formats used by other apps. Copying only the sub-bullets rebases them correctly. Markdown file export is unchanged.
+- Clicking the rail square for an unpinned visiting workspace now switches back to it.
+- The current Profile's check mark becomes a settings control on hover or keyboard focus, opening that Profile's settings.
+"""

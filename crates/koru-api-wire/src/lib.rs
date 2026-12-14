@@ -12,6 +12,9 @@ use koru_store_wire::search::{RecentQuery, SearchFacets, SearchHit, SearchQuery}
 
 pub const API_VERSION: u32 = 1;
 pub const ASYNC_API_VERSION: &str = "1.0.0";
+pub const BOTS_METRICS_CAPABILITY: &str = "bots_metrics";
+pub const METRICS_STATUS_HEADER: &str = "x-koru-metrics-status";
+pub const METRICS_WORKSPACE_HEADER: &str = "x-koru-metrics-workspace";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -35,6 +38,19 @@ pub struct GatewayStatus {
     pub gateway: DomainReadiness,
     pub store: DomainReadiness,
     pub ai: DomainReadiness,
+    /// Supplied on authorized first-party assignment and Metrics probes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_boot: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assign_summary_rev: Option<u64>,
+    /// A successful probe of an older engine returns Some(false). An
+    /// unreachable engine fails the probe so clients can retry it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metrics_supported: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metrics_rev: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metrics_live_rev: Option<u64>,
 }
 
 // ---------------------------------------------------- the workspace lifecycle

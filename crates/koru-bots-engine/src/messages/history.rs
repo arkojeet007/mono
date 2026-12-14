@@ -216,7 +216,10 @@ impl Database {
         thread: Uuid,
         after: u64,
     ) -> Result<Vec<Message>, Error> {
-        let allowed:bool=self.connection.query_row("SELECT EXISTS(SELECT 1 FROM participants WHERE thread=?1 AND participant=?2 AND kind='bot')",rusqlite::params![thread.to_string(),bot.to_string()],|r|r.get(0))?;
+        let allowed:bool=self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM participants WHERE thread=?1 AND participant=?2 AND kind='bot'
+             AND NOT EXISTS(SELECT 1 FROM thread_assignments a WHERE a.thread=?1 AND a.draft=1))",
+            rusqlite::params![thread.to_string(),bot.to_string()],|r|r.get(0))?;
         if !allowed {
             return Err(Error::NotAllowed);
         }

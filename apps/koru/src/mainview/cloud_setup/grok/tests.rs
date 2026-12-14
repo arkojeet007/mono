@@ -57,6 +57,7 @@ fn fixture() -> (Bot, Uuid, thread::Snapshot) {
         bot,
         profile.as_uuid(),
         thread::Snapshot {
+            room: None,
             conversation,
             revision: 1,
             settings_revision: 2,

@@ -285,6 +285,7 @@ fn native_streamed_prose_and_actual_tools_use_the_same_bot_disclosure() {
             messages: vec![],
             after: 0,
             feed: crate::managed::Feed {
+                summary_rev: 0,
                 boot: uuid::Uuid::new_v4(),
                 cursor: 3,
                 gap: false,
@@ -416,6 +417,7 @@ fn two_responders() -> (ChatSurface, MessageId, MessageId, uuid::Uuid) {
             messages: vec![],
             after: 0,
             feed: crate::managed::Feed {
+                summary_rev: 0,
                 boot: uuid::Uuid::new_v4(),
                 cursor: 0,
                 gap: false,

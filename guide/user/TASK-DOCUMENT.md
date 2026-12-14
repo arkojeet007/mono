@@ -87,8 +87,9 @@ opens after validation; changing its list, completing tasks, searching and
 editing then work locally without more model calls.
 
 Managed AI chats use Koru's installed MCP tools to create and refine mini apps:
-Codex, Claude, OpenCode, Kimi, Grok, Antigravity and Devin use their registered
-managed routes. Antigravity uses its ACP server, rather than a raw `agy` terminal.
+Codex, Claude, OpenCode, Kimi, Grok, Antigravity, Devin, GitHub Copilot, Qwen
+Code and Muse use their registered managed routes. Antigravity uses
+`agy acp --stdio`, rather than a raw `agy` terminal.
 The agent's supported runtime and the installed desktop bridge must be available.
 Tool-capable direct providers are also supported. If the
 required tools are unavailable or opening is interrupted, chat says so;

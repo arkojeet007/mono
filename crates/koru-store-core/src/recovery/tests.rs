@@ -145,6 +145,14 @@ impl WorkspaceRepo for FakeRepo {
     fn update_count(&self, id: DocumentId) -> Result<u64> {
         Ok(self.updates.get(&id).map(|v| v.len() as u64).unwrap_or(0))
     }
+    fn journal_head(&self, id: DocumentId) -> Result<u64> {
+        let checkpoint = self.document(id)?.and_then(|row| row.latest_checkpoint_seq);
+        Ok(self
+            .journal_since(id, checkpoint)?
+            .head
+            .or(checkpoint)
+            .unwrap_or(0))
+    }
     fn journal_since(
         &self,
         id: DocumentId,

@@ -11,6 +11,7 @@ const SCHEMA: Schema = Schema {
     database: "bot.db",
     understood: 1,
     migrations: &[Migration {
+        rebuild_tables: false,
         to: 1,
         name: "001_bot.sql",
         sql: include_str!("../migrations/001_bot.sql"),

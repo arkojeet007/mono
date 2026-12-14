@@ -5,9 +5,9 @@ use crate::{
     authority::{Binding, Call, Mint, Secret},
     bot_database::{BotDatabase, JournalEntry},
     capacity::Reservation,
-    carrier::{Command, Reply},
+    carrier::{Command, LaunchProvenance, Reply},
     door,
-    messages::{Delivery, Resume, Turn},
+    messages::{Delivery, Resume, RunStats, Turn},
     sessions, workspace,
 };
 use koru_session_protocol::{AgentEvent, DelegationLaunch};
@@ -24,6 +24,8 @@ mod tests;
 pub(super) struct Port {
     restricted: bool,
     instructions: koru_delegate_preamble::session::Configuration,
+    assigned: bool,
+    provenance: Option<LaunchProvenance>,
     paths: Arc<super::paths::Paths>,
     pub client: Client,
     pub reservation: Reservation,
@@ -37,8 +39,15 @@ pub(super) struct Port {
 struct State {
     secret: Option<Secret>,
     turn: Option<Turn>,
+    final_stats: Option<RunStats>,
 }
 impl Port {
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    pub(super) fn peer_call(&self, raw: &[u8]) -> Option<Value> {
+        // Drop the state lock before the normal Door binds and journals the call.
+        let secret = self.state.lock().ok()?.secret.clone()?;
+        self.registry.by_secret(&secret).ok()?.call(raw).ok()
+    }
     pub fn new(
         client: Client,
         reservation: Reservation,
@@ -51,6 +60,8 @@ impl Port {
         Self {
             restricted: false,
             instructions: Default::default(),
+            assigned: false,
+            provenance: None,
             paths,
             client,
             reservation,
@@ -68,12 +79,21 @@ impl Port {
     pub fn with_instructions(
         mut self,
         configuration: koru_delegate_preamble::session::Configuration,
+        assigned: bool,
     ) -> Self {
         self.instructions = configuration;
+        self.assigned = assigned;
+        self
+    }
+    pub fn with_provenance(mut self, provenance: LaunchProvenance) -> Self {
+        self.provenance = Some(provenance);
         self
     }
     pub fn turn(&self) -> Option<Turn> {
         self.state.lock().ok().and_then(|s| s.turn)
+    }
+    pub fn final_stats(&self) -> Option<RunStats> {
+        self.state.lock().ok().and_then(|s| s.final_stats.clone())
     }
     fn thread(&self, thread: Uuid) -> Result<(), Error> {
         if self.reservation.key.thread == thread {
@@ -98,6 +118,9 @@ impl Drop for Port {
 impl sessions::Port for Port {
     fn instructions(&self) -> koru_delegate_preamble::Resolved {
         self.instructions.resolve()
+    }
+    fn assigned_instructions(&self) -> Option<koru_delegate_preamble::Resolved> {
+        self.assigned.then(|| self.instructions.resolve_assigned())
     }
     fn input(&self, delivery: &Delivery) -> Result<workspace::input::Prepared, Error> {
         if delivery
@@ -254,6 +277,7 @@ impl sessions::Port for Port {
             session,
             resume,
             budget,
+            provenance: self.provenance.clone(),
         })?
         else {
             return Err(Error::InvalidRequest);
@@ -348,15 +372,14 @@ impl sessions::Port for Port {
         }
         Err(Error::EngineUnavailable)
     }
-    fn retired(&self, turn: Turn) -> Result<(), Error> {
+    fn retired(&self, turn: Turn, final_stats: Option<RunStats>) -> Result<(), Error> {
         self.paths.remove(turn.session);
         // The worker manager releases the assignment only after Pool::finished
         // confirms this session thread itself has returned. It also handles
         // failed starts and lost Claim replies whose turn was never received.
-        self.state
-            .lock()
-            .map_err(|_| Error::StorageUnavailable)?
-            .turn = Some(turn);
+        let mut state = self.state.lock().map_err(|_| Error::StorageUnavailable)?;
+        state.turn = Some(turn);
+        state.final_stats = final_stats;
         Ok(())
     }
 }

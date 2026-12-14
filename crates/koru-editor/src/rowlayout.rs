@@ -67,6 +67,12 @@ pub(crate) fn text_right(row: &Paragraph, viewport_w: f32) -> f32 {
 /// that two shapings never share a number, which `fetch_add` gives on its own.
 static SHAPINGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+#[cfg(test)]
+thread_local! {
+    // Per test thread: other simultaneous layouts must not inflate the count.
+    pub(crate) static WORK: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0,0)) };
+}
+
 /// How many rows have been shaped in this process. See [`SHAPINGS`].
 pub fn shapings() -> u64 {
     SHAPINGS.load(std::sync::atomic::Ordering::Relaxed)
@@ -79,6 +85,8 @@ fn next_shaping() -> u64 {
 
 /// Rebuild one row's parley layout.
 pub fn build_row(engine: &mut TextEngine, row: &mut Paragraph, viewport_w: f32) {
+    #[cfg(test)]
+    WORK.with(|work| work.set((work.get().0 + 1, work.get().1)));
     // Stamped before the early returns, not after the shaping: an image row and
     // a divider are *laid out* by this call even though neither shapes text,
     // and a projection cache keyed on the stamp has to see them change too.
@@ -106,7 +114,11 @@ pub fn build_row(engine: &mut TextEngine, row: &mut Paragraph, viewport_w: f32) 
         row.lang_chip_w = engine.simple_layout(label, theme::role::hint()).width() + 6.0;
     }
     let line_box = step.size * step.line_height;
-    let pill_style = PillTextStyle::new(step.size, line_box).with_stack(row.font_choice().stack());
+    let avail = text_available_width(row, viewport_w);
+    row.assignment_width = avail;
+    let pill_style = PillTextStyle::new(step.size, line_box)
+        .with_stack(row.font_choice().stack())
+        .with_assignment_width(avail);
     let tab_width = row
         .text
         .contains('\t')
@@ -130,7 +142,6 @@ pub fn build_row(engine: &mut TextEngine, row: &mut Paragraph, viewport_w: f32) 
     // left edge and nothing widened the right.
     // A code block keeps a right gutter for the copy icon and language chip
     // so the first line wraps before them instead of running under them.
-    let avail = text_available_width(row, viewport_w);
     let font_cx = &mut engine.font_cx;
     let layout_cx = &mut engine.layout_cx;
 
@@ -502,6 +513,8 @@ pub(crate) fn reflow_all(
 /// a dirty text row (not yet in the shape band) uses an estimate so the scroll
 /// position and shape band stay approximately right. Cheap — no shaping here.
 fn position_rows(outline: &mut Body, viewport_w: f32, top_inset: f32, pills: &PillCache) {
+    #[cfg(test)]
+    WORK.with(|work| work.set((work.get().0, work.get().1 + 1)));
     // How many callout boxes begin and end at each row. A box's tinted panel
     // is painted around its rows, so the first row needs room above it and
     // the last room below, or the panel paints into the paragraph beside it.
@@ -1405,7 +1418,8 @@ pub fn visit_pills(
 ) {
     let step = row.type_step();
     let style = PillTextStyle::new(step.size, step.size * step.line_height)
-        .with_stack(row.font_choice().stack());
+        .with_stack(row.font_choice().stack())
+        .with_assignment_width(row.assignment_width);
     for line in row.layout.lines() {
         let baseline = line.metrics().baseline;
         for item in line.items() {

@@ -72,6 +72,7 @@ use crate::db::{self, Migration, sql_failed};
 
 const MIGRATIONS: &[Migration] = &[
     Migration {
+        rebuild_tables: false,
         to: 1,
         name: "workspace: loro_documents and documents",
         columns: &[],
@@ -128,6 +129,7 @@ const MIGRATIONS: &[Migration] = &[
     ",
     },
     Migration {
+        rebuild_tables: false,
         to: 2,
         name: "documents: trashed_at",
         // **Columns, and no backfill.** `documents` is a projection of the
@@ -141,6 +143,7 @@ const MIGRATIONS: &[Migration] = &[
         columns: &[("documents", "trashed_at", "INTEGER")],
     },
     Migration {
+        rebuild_tables: false,
         to: 3,
         name: "documents: trashed_by",
         // **`trashed_by` again, because it was added to migration 2 after that
@@ -158,6 +161,7 @@ const MIGRATIONS: &[Migration] = &[
         columns: &[("documents", "trashed_by", "TEXT")],
     },
     Migration {
+        rebuild_tables: false,
         to: 4,
         name: "document_versions",
         columns: &[],
@@ -191,6 +195,7 @@ const MIGRATIONS: &[Migration] = &[
     ",
     },
     Migration {
+        rebuild_tables: false,
         to: 5,
         name: "document_creations",
         columns: &[],
@@ -209,6 +214,7 @@ const MIGRATIONS: &[Migration] = &[
     ",
     },
     Migration {
+        rebuild_tables: false,
         to: 6,
         name: "loro_updates: origin_json",
         // Existing rows retain `from_client` and decode through the fallback
@@ -217,6 +223,7 @@ const MIGRATIONS: &[Migration] = &[
         columns: &[("loro_updates", "origin_json", "BLOB")],
     },
     Migration {
+        rebuild_tables: false,
         to: 7,
         name: "documents: mime",
         // Derived listing metadata. Existing rows safely read as unknown until
@@ -225,6 +232,7 @@ const MIGRATIONS: &[Migration] = &[
         columns: &[("documents", "mime", "TEXT")],
     },
     Migration {
+        rebuild_tables: false,
         to: 8,
         name: "origin_json and mime, for the databases that missed them",
         // Two development branches briefly gave schema versions 6 and 7
@@ -239,6 +247,7 @@ const MIGRATIONS: &[Migration] = &[
         ],
     },
     Migration {
+        rebuild_tables: false,
         to: 9,
         name: "blobs: attributes",
         // A blob's typed attribute map as JSON (origin device today, the
@@ -251,6 +260,7 @@ const MIGRATIONS: &[Migration] = &[
         columns: &[("blobs", "attributes", "TEXT")],
     },
     Migration {
+        rebuild_tables: false,
         to: 10,
         name: "blob origins",
         // Durable provenance learned from peer advertisements, so a freshly
@@ -260,6 +270,7 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../migrations/010_workspace_blob_origins_migration.sql"),
     },
     Migration {
+        rebuild_tables: false,
         to: 11,
         name: "documents: note_doc",
         // The derived projection of a file's attached note. Same shape as the
@@ -271,6 +282,7 @@ const MIGRATIONS: &[Migration] = &[
         columns: &[("documents", "note_doc", "TEXT")],
     },
     Migration {
+        rebuild_tables: false,
         to: 12,
         name: "Cloud origin fence",
         // D172: existing origin_json stores Cloud provenance. No columns or
@@ -279,6 +291,7 @@ const MIGRATIONS: &[Migration] = &[
         columns: &[],
     },
     Migration {
+        rebuild_tables: false,
         to: 13,
         name: "durable document creation origins",
         columns: &[],
@@ -655,6 +668,10 @@ impl WorkspaceRepo for SqliteWorkspace {
             )
             .map_err(sql_failed)?;
         Ok(n.max(0) as u64)
+    }
+
+    fn journal_head(&self, id: DocumentId) -> Result<u64> {
+        Self::head(&self.connection, id)
     }
 
     fn journal_since(&self, id: DocumentId, after: Option<u64>) -> Result<JournalSince> {

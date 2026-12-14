@@ -34,6 +34,7 @@ fn result(body: &str) -> (Fixture, review::Item) {
 }
 fn envelope(f: &Fixture, item: &review::Item) -> Envelope {
     Envelope {
+        mentions: Vec::new(),
         id: Uuid::new_v4(),
         to: f.bot,
         thread: Some(f.main),

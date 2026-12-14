@@ -45,6 +45,7 @@ fn completed(start: &wire::Event, cursor: u64, output: &str) -> wire::Event {
 }
 fn feed(boot: Uuid, entries: Vec<wire::Event>) -> Feed {
     Feed {
+        summary_rev: 0,
         boot,
         cursor: entries.last().map_or(0, |event| event.cursor),
         gap: false,

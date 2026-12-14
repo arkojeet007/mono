@@ -90,6 +90,7 @@ fn one_answer_can_return_to_same_bot_in_two_origin_conversations() {
     f.db.accept_message(
         &f.person,
         &Envelope {
+            mentions: Vec::new(),
             id: Uuid::new_v4(),
             to: a.0,
             thread: Some(side),

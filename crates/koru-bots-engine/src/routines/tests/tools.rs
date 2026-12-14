@@ -7,6 +7,7 @@ fn session(f: &mut Fixture) -> (Worker, Secret, messages::Turn) {
     f.db.accept_message(
         &f.who,
         &messages::Envelope {
+            mentions: Vec::new(),
             id: Uuid::new_v4(),
             to: f.bot,
             thread: Some(f.main),

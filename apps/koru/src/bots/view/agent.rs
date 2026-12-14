@@ -14,7 +14,7 @@
 //! says the defaults apply to new conversations (QUESTIONS O23). **The
 //! agent is fixed after creation** ([`AGENT_FIXED_AFTER_CREATION`], O42):
 //! the control is told only the Bot's agent may be offered, so it shows it
-//! and hides the rail.
+//! and its own favorites, hiding the rail when there are none.
 //!
 //! **The create form hosts the same control** (S8) over the new Bot's
 //! draft, with no agent fixed: every registered agent runtime is on the
@@ -84,6 +84,19 @@ fn inputs<'a>(
         .map_or_else(FooterOffer::default, |listing| {
             listing.footer(&draft.model.requested_model, draft.fast)
         });
+    let mut agents = catalog.control_agents(settings);
+    // The picker hides its rail when 'allowed' is set. For a fixed Bot
+    // with starred models, offer just its catalog and the Favorites rail.
+    // Keep the full preference list so starring does not erase other agents.
+    if let Some(only) = allowed {
+        agents.retain(|agent| &agent.id == only);
+    }
+    let has_favorites = agents.iter().any(|agent| {
+        !agent.hidden
+            && agent
+                .key
+                .is_some_and(|key| settings.favorites.iter().any(|f| f.agent == key))
+    });
     Inputs {
         report: None,
         // **The Bot's own account** at the popover's foot (agent-accounts,
@@ -91,7 +104,7 @@ fn inputs<'a>(
         // alone, from its next run.
         accounts,
         lang,
-        agents: catalog.control_agents(settings),
+        agents,
         builtin: None,
         current: Some(Current {
             provider: &draft.model.provider,
@@ -99,14 +112,12 @@ fn inputs<'a>(
             effort: agent_catalog::effort(draft.model.default_reasoning),
         }),
         applies: Applies::NextTask,
-        allowed,
+        allowed: allowed.filter(|_| !has_favorites),
         handoff: false,
         switch: None,
         preferred: None,
         favorites: &settings.favorites,
-        // *Manage agent providers* is not routed from a Bot tab yet: the
-        // row that would open it is not offered, and the agent's readiness
-        // still says what is wrong.
+        // General has its own Manage agent providers action.
         manage: false,
         footer,
         place,

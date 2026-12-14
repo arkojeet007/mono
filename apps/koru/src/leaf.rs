@@ -224,10 +224,19 @@ impl Leaf {
 
     /// Whether the document's own menu — a right-click's, the page menu — is
     /// open.
-    #[cfg(test)]
     pub fn menu_open(&self) -> bool {
         let Self::Document(d) = self;
         d.menu_open()
+    }
+
+    pub fn assignment_flyout(&mut self, ws: &WorkspaceDoc) -> Option<(Rect, Rect)> {
+        let Self::Document(d) = self;
+        d.assignment_flyout(ws)
+    }
+
+    pub fn finish_assignment_flyout(&mut self) {
+        let Self::Document(d) = self;
+        d.finish_assignment_flyout();
     }
 
     /// Draw the document's own open menu, for a host that embeds the leaf
@@ -531,10 +540,6 @@ impl Leaf {
 
     pub fn take_reminder_request(&mut self) -> Option<koru_editor::reminders::Request> {
         Editing::take_reminder_request(self)
-    }
-
-    pub fn take_delegate_request(&mut self) -> Option<koru_editor::DelegateRequest> {
-        Editing::take_delegate_request(self)
     }
 
     pub fn reminder_submitted(

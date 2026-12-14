@@ -903,14 +903,13 @@ fn the_profiles_page_puts_each_gear_beside_its_profile_and_lists_fixed_actions()
         .pop()
         .unwrap();
     assert_eq!(menu.role, AkRole::Menu);
-    assert_eq!(menu.size_of_set, Some(9));
+    assert_eq!(menu.size_of_set, Some(10));
     v.with_page(a, VIEW, |frame| {
         for profile in &v.profiles {
             assert!(frame.node(profiles::primary(profile.id)).is_some());
-            assert_eq!(
-                frame.node(profiles::manage(profile.id)).is_none(),
-                Some(profile.id) == v.current_profile
-            );
+            let manage = frame.node(profiles::manage(profile.id)).unwrap();
+            let (x, y) = manage.rect.centre();
+            assert_eq!(frame.hit_at(x, y), Some(profiles::manage(profile.id)));
         }
         for action in [
             profiles::MenuAction::New,

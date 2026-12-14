@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Windows test build only. A local operator may place a single Grok main
-//! thread on the companion's pinned guest. Keep the normal engine journal,
+//! Windows test build only. A local operator may place a single Grok Bot
+//! and its peer conversations on the companion's pinned guest. Keep the normal engine journal,
 //! claims, observation stream, cancellation and Publish transaction.
 use crate::messages::Delivery;
 use hmac::{Hmac, Mac};
@@ -16,7 +16,7 @@ use std::{
     fs,
     io::{ErrorKind, Read, Write},
     net::{Ipv4Addr, Shutdown, SocketAddrV4, TcpStream},
-    sync::{Arc, OnceLock},
+    sync::Arc,
     time::{Duration, Instant},
 };
 use uuid::Uuid;
@@ -26,18 +26,22 @@ use uuid::Uuid;
 #[path = "preview/tests.rs"]
 mod tests;
 
+#[path = "preview/peers.rs"]
+pub(crate) mod peers;
+
 struct Router {
     local: Arc<dyn ManagedProviderFactory>,
     bot: Uuid,
     thread: Uuid,
     // Hold the shared lock across resume fallback, submit and shutdown.
-    placement: OnceLock<Result<Placement, ()>>,
+    placement: Result<Placement, ()>,
+    call: Option<peers::Call>,
 }
 pub(crate) struct Placement {
     _guard: fs::File,
     pub(crate) ticket: Option<Ticket>,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Ticket {
     pub(crate) bot: Uuid,
@@ -52,12 +56,15 @@ pub(super) fn wrap(
     local: Arc<dyn ManagedProviderFactory>,
     bot: Uuid,
     thread: Uuid,
+    placement: Result<Placement, ()>,
+    call: Option<peers::Call>,
 ) -> Arc<dyn ManagedProviderFactory> {
     Arc::new(Router {
         local,
         bot,
         thread,
-        placement: OnceLock::new(),
+        placement,
+        call,
     })
 }
 
@@ -100,11 +107,7 @@ pub(crate) fn placement(bot: Uuid) -> Result<Placement, ()> {
 
 impl ManagedProviderFactory for Router {
     fn create(&self, request: ManagedProviderRequest) -> Result<ManagedProvider, ProviderFailure> {
-        let placement = self
-            .placement
-            .get_or_init(|| placement(self.bot))
-            .as_ref()
-            .map_err(|_| failure())?;
+        let placement = self.placement.as_ref().map_err(|_| failure())?;
         let Some(ticket) = &placement.ticket else {
             return self.local.create(request);
         };
@@ -114,9 +117,10 @@ impl ManagedProviderFactory for Router {
             .and_then(|s| s.model.as_ref())
             .map_or("default", |m| m.as_str());
         if ticket.bot != self.bot
-            || ticket.thread != self.thread
             || request.provider.as_str() != "grok"
-            || ticket.model != model
+            // Side threads seed their own defaults. They use the pinned guest
+            // session model and must pass the peer-only projection below.
+            || (ticket.thread == self.thread && ticket.model != model)
             || ticket.key.len() != 64
             || ticket.port == 0
             || ticket.owner.is_nil()
@@ -128,11 +132,13 @@ impl ManagedProviderFactory for Router {
             return Err(failure());
         }
         // Never forward the launch request, account environment or delegation.
-        let socket = authenticate(ticket, b"worker").map_err(|_| failure())?;
         Ok(ManagedProvider {
             control: Box::new(Guest {
-                socket,
-                owner: ticket.owner,
+                socket: None,
+                ticket: ticket.clone(),
+                call: self.call.clone(),
+                outbound: None,
+                announced: false,
                 bot: self.bot,
                 thread: self.thread,
                 caps: None,
@@ -187,8 +193,11 @@ pub(crate) fn authenticate(ticket: &Ticket, purpose: &[u8]) -> std::io::Result<T
 }
 
 struct Guest {
-    socket: TcpStream,
-    owner: Uuid,
+    socket: Option<TcpStream>,
+    ticket: Ticket,
+    call: Option<peers::Call>,
+    outbound: Option<peers::SendRequest>,
+    announced: bool,
     bot: Uuid,
     thread: Uuid,
     caps: Option<AgentCapabilities>,
@@ -202,7 +211,12 @@ struct Guest {
 
 // Use only the two participants' plain text. The outer session input also
 // carries page contents, instructions and file paths that must stay local.
-fn project(delivery: &Delivery, bot: Uuid, owner: Uuid, thread: Uuid) -> Option<serde_json::Value> {
+pub(crate) fn project(
+    delivery: &Delivery,
+    bot: Uuid,
+    owner: Uuid,
+    thread: Uuid,
+) -> Option<serde_json::Value> {
     let first = delivery.work.first()?;
     let sender = format!("person:{owner}");
     if delivery.work.iter().any(|m| m.sender != sender)
@@ -218,6 +232,9 @@ fn project(delivery: &Delivery, bot: Uuid, owner: Uuid, thread: Uuid) -> Option<
     let mut pending = Vec::new();
     for (index, message) in delivery.context.iter().chain(&delivery.work).enumerate() {
         let context = index < delivery.context.len();
+        if context && peers::skip_context(message, bot, thread) {
+            continue;
+        }
         // The engine interleaves tool receipts and setup failures with
         // ordinary history. These empty Bot notices have no text to send.
         // Never drop a work item or serialize a notice or page reference.
@@ -330,11 +347,31 @@ impl AgentControl for Guest {
         if data.delivery.turn.id.to_string() != input.turn_id.to_string() {
             return Err(failure());
         }
-        let value =
-            project(&data.delivery, self.bot, self.owner, self.thread).ok_or_else(failure)?;
+        let d = &data.delivery;
         self.turn = Some(input.turn_id);
-        self.deadline = Instant::now() + Duration::from_secs(105);
-        writeln!(self.socket, "{value}").map_err(|_| failure())
+        self.deadline = Instant::now() + Duration::from_secs(195);
+        let value = if let Some(packet) = peers::packet(d, self.bot, self.thread) {
+            packet
+        } else {
+            if self.thread != self.ticket.thread {
+                return Err(failure());
+            }
+            let value = project(d, self.bot, self.ticket.owner, self.thread).ok_or_else(failure)?;
+            if self.call.is_some()
+                && let Some(request) = peers::SendRequest::parse(d)
+            {
+                // A stale ticket cannot authorize a send. Release the probe
+                // before the local Door can wake another Bot.
+                drop(authenticate(&self.ticket, b"worker").map_err(|_| failure())?);
+                self.outbound = Some(request);
+                return Ok(());
+            }
+            value
+        };
+        let mut socket = authenticate(&self.ticket, b"worker").map_err(|_| failure())?;
+        writeln!(socket, "{value}").map_err(|_| failure())?;
+        self.socket = Some(socket);
+        Ok(())
     }
     fn next_event(&mut self, timeout: Duration) -> Result<Option<AgentEvent>, ProviderFailure> {
         let turn = self.turn.ok_or_else(failure)?;
@@ -347,12 +384,41 @@ impl AgentControl for Guest {
             self.started = true;
             return Ok(Some(AgentEvent::TurnStarted { turn_id: turn }));
         }
+        if self.outbound.is_some() {
+            let tool_call_id = turn.to_string().parse().map_err(|_| failure())?;
+            if !self.announced {
+                self.announced = true;
+                return Ok(Some(AgentEvent::ToolStarted {
+                    turn_id: turn,
+                    tool_call_id,
+                    label: "message_bot".into(),
+                    input: None,
+                    parent: None,
+                }));
+            }
+            let request = self.outbound.take().ok_or_else(failure)?;
+            let (succeeded, answer) =
+                request.send(self.call.as_ref().ok_or_else(failure)?, self.bot);
+            for frame in [json!({"delta":answer}), json!({"complete":answer})] {
+                writeln!(self.partial, "{frame}").map_err(|_| failure())?;
+            }
+            return Ok(Some(AgentEvent::ToolCompleted {
+                turn_id: turn,
+                tool_call_id,
+                succeeded,
+                tool: None,
+                failure: None,
+                detail: None,
+                output: None,
+            }));
+        }
         if !self.partial.contains(&b'\n') {
-            self.socket
+            let socket = self.socket.as_mut().ok_or_else(failure)?;
+            socket
                 .set_read_timeout(Some(timeout))
                 .map_err(|_| failure())?;
             let mut buf = [0; 8192];
-            match self.socket.read(&mut buf) {
+            match socket.read(&mut buf) {
                 Ok(0) => return Err(failure()),
                 Ok(n) => self.partial.extend_from_slice(&buf[..n]),
                 Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
@@ -387,7 +453,9 @@ impl AgentControl for Guest {
         Default::default()
     }
     fn shutdown(&mut self) -> Result<(), ProviderFailure> {
-        let _ = self.socket.shutdown(Shutdown::Both);
+        if let Some(socket) = self.socket.take() {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
         Ok(())
     }
 }

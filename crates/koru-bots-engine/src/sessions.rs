@@ -46,6 +46,10 @@ pub trait Port: Send + Sync + 'static {
     fn instructions(&self) -> koru_delegate_preamble::Resolved {
         koru_delegate_preamble::session::bundled()
     }
+    /// Only the engine's launch configuration can select assigned work.
+    fn assigned_instructions(&self) -> Option<koru_delegate_preamble::Resolved> {
+        None
+    }
     fn context(&self, thread: Uuid) -> Result<Context, Error>;
     /// A new mint command for each attempt, including failed-resume fallback.
     /// The engine selects the session incarnation. Secrets stay in this return
@@ -94,7 +98,11 @@ pub trait Port: Send + Sync + 'static {
     ) -> Result<(), Error>;
     /// Called only after confirmed provider shutdown. Preserve an already
     /// published answer; an unfinished turn remains recoverable.
-    fn retired(&self, turn: Turn) -> Result<(), Error>;
+    fn retired(
+        &self,
+        turn: Turn,
+        final_stats: Option<crate::messages::RunStats>,
+    ) -> Result<(), Error>;
 }
 
 pub struct Start {

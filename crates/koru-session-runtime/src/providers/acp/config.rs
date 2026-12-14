@@ -137,7 +137,7 @@ impl AcpConfig {
         let executable = executable.into();
         let (executable, arguments) = route.launch(&executable, false)?;
         route.arguments = arguments;
-        let request_timeout = Duration::from_secs(10).max(route.dialect.request_timeout_floor());
+        let request_timeout = Duration::from_secs(10);
         Ok(Self {
             route,
             executable,
@@ -234,10 +234,7 @@ impl AcpConfig {
 
     pub fn with_limits(mut self, limits: ProbeLimits) -> Result<Self, ProviderFailure> {
         limits.validate()?;
-        // A caller's budget never undercuts what the route needs to start.
-        self.request_timeout = limits
-            .timeout
-            .max(self.route.dialect.request_timeout_floor());
+        self.request_timeout = limits.timeout;
         self.shutdown_timeout = limits.timeout;
         self.maximum_inbound_frame_bytes = limits.maximum_output_bytes;
         Ok(self)

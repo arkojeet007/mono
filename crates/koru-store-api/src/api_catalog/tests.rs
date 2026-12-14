@@ -188,6 +188,7 @@ fn a_mutation_never_requires_only_a_read_scope() {
             // Named individually rather than by widening the rule: the next
             // read-scoped POST should have to argue for itself here.
             _ if route.path.contains("/snapshot/") => {}
+            _ if route.path == UPDATES_SINCE => {}
             _ if route.path.ends_with("/snapshot") => {}
             _ if route.path.ends_with("/export") => {}
             // **`/v1/search` is a POST for privacy, not for mutation.** The
@@ -362,8 +363,34 @@ fn every_row_builds_and_the_paths_are_grouped() {
     // many documents in one call (`…/documents/import`) is one more public
     // row over one more path. Which files this device holds
     // (`…/file-locality`) is one more public row over one more path.
-    assert_eq!(ROUTES.len(), 138, "a row was added or removed");
-    assert_eq!(paths.len(), 114, "a path was added or removed");
+    // Incremental document reads add one public path.
+    assert_eq!(ROUTES.len(), 139, "a row was added or removed");
+    assert_eq!(paths.len(), 115, "a path was added or removed");
+}
+
+#[test]
+fn sequenced_document_reads_describe_the_binary_transport() {
+    let api = openapi(Audience::Public, 1);
+    for path in [SNAPSHOT, UPDATES_SINCE] {
+        let op = &api["paths"][path]["post"];
+        assert_eq!(
+            op["security"][0]["bearerAuth"][0],
+            Scope::ReadDocuments.as_str()
+        );
+        let success = &op["responses"]["200"];
+        assert_eq!(
+            success["content"]["application/octet-stream"]["schema"]["format"],
+            "binary"
+        );
+        assert_eq!(
+            success["headers"]["X-Koru-Document-Seq"]["schema"]["type"],
+            "integer"
+        );
+        assert_eq!(
+            op["requestBody"]["content"]["application/octet-stream"].is_object(),
+            path == UPDATES_SINCE
+        );
+    }
 }
 
 #[test]

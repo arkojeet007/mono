@@ -1095,6 +1095,31 @@ impl View for ManagerView {
         }
     }
 
+    fn assignment_written(
+        &mut self,
+        workspace: koru_core::WorkspaceId,
+        document: koru_core::DocumentId,
+        thread: uuid::Uuid,
+        result: Result<(), koru_store_core::Code>,
+    ) {
+        if let Self::Container(view) = self {
+            view.assignment_written(workspace, document, thread, result);
+        }
+    }
+
+    fn maintain_assignments(
+        &mut self,
+        workspace: &koru_workspace::Workspace,
+        now: std::time::Instant,
+        visible: bool,
+        focused: bool,
+    ) -> bool {
+        match self {
+            Self::Container(view) => view.maintain_assignments(workspace, now, visible, focused),
+            Self::Document(_) => false,
+        }
+    }
+
     fn background_maintain(&mut self, now: std::time::Instant, app_hidden: bool) -> bool {
         match self {
             Self::Container(view) => view.background_maintain(now, app_hidden),
@@ -2721,6 +2746,7 @@ impl View for ManagerView {
         fn on_workspace_switched(&mut self, ws: &Workspace, settings: &Settings);
         fn recording_path_chosen(&mut self, chosen: std::path::PathBuf) -> bool;
         fn ai_chat_folder_chosen(&mut self, chosen: std::path::PathBuf) -> bool;
+        fn project_folder_chosen(&mut self, chosen: std::path::PathBuf) -> bool;
         fn ai_computer_path_chosen(&mut self, chosen: std::path::PathBuf) -> bool;
         fn ai_workspace_file_imported(
             &mut self,
@@ -2733,6 +2759,7 @@ impl View for ManagerView {
         fn set_remote_files(&mut self, remote: Vec<koru_core::DocumentId>) -> bool;
         fn show_notice_open_another_profile(&mut self, message: String) -> bool;
         fn take_wants_run_pills(&mut self) -> Vec<koru_workspace_host::runpill::RunPill>;
+        fn take_wants_assignment_pills(&mut self) -> Vec<koru_workspace_host::runpill::AssignmentPill>;
         fn take_wants_schedule_pills(&mut self) -> Vec<koru_workspace_host::schedulepill::SchedulePill>;
         // A canvas tab claims the zoom gestures from the display zoom (CANVAS
         // P1.4); a popped-out page has none of its own, and declines by default.

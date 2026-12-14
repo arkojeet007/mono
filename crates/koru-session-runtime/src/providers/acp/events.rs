@@ -283,6 +283,7 @@ impl AcpControl {
                     ready: false,
                     title: None,
                     input: None,
+                    input_bytes: None,
                     diff: None,
                     text: None,
                     raw_output: None,
@@ -322,7 +323,9 @@ impl AcpControl {
             let id = tool.id;
             let kind = tool.kind;
             let failed = status == Some("failed");
-            let output = tool_output(tool);
+            let text = tool_output(tool);
+            let output = text.as_deref().and_then(bound_tool_output);
+            let bytes = text.as_ref().map(|s| s.len() as u64);
             self.queue(AgentEvent::ToolCompleted {
                 turn_id,
                 tool_call_id: id,
@@ -332,6 +335,7 @@ impl AcpControl {
                 detail: failed.then(|| failure_detail(update)).flatten(),
                 output,
             })?;
+            self.events.mark_tool_size(bytes);
         }
         Ok(())
     }
@@ -578,9 +582,11 @@ fn refine_tool(tool: &mut Tool, update: &Value) {
         tool.title = Some(title.chars().take(TOOL_LABEL_CHARS).collect());
     }
     if let Some(input) = update.get("rawInput").filter(|input| !empty_input(input))
-        && let Some(text) = value_text(input).and_then(|text| bound_tool_content(&text))
+        && let Some(text) = value_text(input)
+        && let Some(bounded) = bound_tool_content(&text)
     {
-        tool.input = Some(text);
+        tool.input_bytes = Some(text.len() as u64);
+        tool.input = Some(bounded);
     }
     if let Some(blocks) = update["content"].as_array() {
         if let Some(diff) = diff_text(blocks, update["locations"].as_array()) {
@@ -598,8 +604,7 @@ fn refine_tool(tool: &mut Tool, update: &Value) {
 }
 
 /// What the tool produced (UC17): its diffs and its result text, else its
-/// `rawOutput`. Bounded by the protocol's `TOOL_CONTENT_CHARS`; a JSON result
-/// too long for it is summarized ([`bound_tool_output`]).
+/// `rawOutput`. Measure the full text before bounding it for display.
 fn tool_output(tool: &mut Tool) -> Option<String> {
     let produced = [tool.diff.take(), tool.text.take()]
         .into_iter()
@@ -611,7 +616,7 @@ fn tool_output(tool: &mut Tool) -> Option<String> {
     } else {
         produced
     };
-    bound_tool_output(&text)
+    Some(text)
 }
 
 /// A content array's text blocks, joined; `None` when it has none.

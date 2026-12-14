@@ -351,8 +351,8 @@ pub const RELEASE_AUXILIARY: &[&str] = if cfg!(target_os = "macos") {
 ///
 /// **The path is the contract, not just the name.** Each has one runtime
 /// reader that looks for exactly this relative path: `koru-mcp-server`'s
-/// `MODEL_DOCUMENT_PATH` for the model contract, and the two
-/// `koru-delegate-preamble` paths for artifact and common session instructions.
+/// `MODEL_DOCUMENT_PATH` for the model contract, and the three
+/// `koru-delegate-preamble` paths for artifact, common and assigned instructions.
 /// A missing instruction file resolves to its compiled-in copy. The package
 /// keeps this `docs/` layout
 /// rather than flattening it. The sources are elsewhere in the repository —
@@ -368,6 +368,7 @@ pub const RELEASE_DOCUMENTS: &[&str] = &[
     "docs/mcp/README.md",
     "docs/prompts/delegated-agent.md",
     "docs/prompts/session.md",
+    "docs/prompts/assigned-bot.md",
 ];
 
 /// **The license notices every package carries**, as paths under the
@@ -516,7 +517,7 @@ mod tests {
         }
     }
 
-    /// **The two runtime documents, pinned by name.** Each is read at a fixed
+    /// **The runtime documents, pinned by name.** Each is read at a fixed
     /// relative path by exactly one runtime reader, so a renamed or dropped
     /// entry here is a reader that finds nothing — silently, in the preamble's
     /// case, because it falls back to its compiled-in copy.
@@ -528,6 +529,7 @@ mod tests {
                 "docs/mcp/README.md",
                 "docs/prompts/delegated-agent.md",
                 "docs/prompts/session.md",
+                "docs/prompts/assigned-bot.md",
             ]
         );
         assert!(

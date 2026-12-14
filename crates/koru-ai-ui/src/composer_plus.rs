@@ -128,6 +128,11 @@ impl ChatSurface {
     /// section — the default — is the picker with pages only. `true` when
     /// what is drawn changed.
     pub fn set_mention_choices(&mut self, section: &crate::ExtraSection) -> bool {
+        // A Room owns its recipient list. The host's broader list includes
+        // non-members and can omit the Bot that owns the tab.
+        if self.room_info().is_some() {
+            return false;
+        }
         self.composer.set_extras(section)
     }
 

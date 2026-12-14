@@ -3482,6 +3482,52 @@ pub const REGISTRY: &[EventSpec] = &[
               closes; selecting a tab that already exists does not, because \
               nothing was opened.",
     },
+    EventSpec {
+        name: "terminal.code.operation",
+        version: 1,
+        class: EventClass::Instrumentation,
+        telemetry: TelemetryPolicy::AnonymousUsage,
+        attrs: &[
+            token_attr(
+                "operation",
+                &[
+                    "list",
+                    "status",
+                    "create",
+                    "remove",
+                    "check_removal",
+                    "settings",
+                ],
+                "Which Koru Code Git operation ran on the session host.",
+            ),
+            token_attr(
+                "outcome",
+                &["ok", "refused", "failed"],
+                "Whether the operation succeeded, was refused by a safety check, or failed.",
+            ),
+            bucket_attr(
+                "duration_ms_bucket",
+                "Wall-clock duration of the operation in milliseconds, bucketed on the host.",
+            ),
+            token_attr(
+                "refusal_reason",
+                &[
+                    "none",
+                    "unpublished",
+                    "uncommitted",
+                    "locked",
+                    "session_stuck",
+                    "conflict",
+                    "git_unavailable",
+                    "other",
+                ],
+                "Closed refusal reason when outcome is refused or failed, or none on success.",
+            ),
+        ],
+        doc: "A Koru Code Git worktree operation finished on the session host. \
+              Carries only closed tokens and a duration bucket: paths, branch \
+              names, task text and repository names have no field.",
+    },
 ];
 
 /// The entry for a name, when it has one.

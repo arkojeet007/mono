@@ -251,6 +251,8 @@ pub(super) const RECORDS: &[Entry] = &[
         DESKTOP_ONLY,
         &[
             painter("koru::mainview::delegate::paint::draw"),
+            painter("koru::mainview::MainView::draw_assignment"),
+            support("koru::mainview::assignment::Composer"),
             support("koru::mainview::delegate::modal::Delegation"),
             support_with(
                 "koru::mainview::delegate::modal::Phase",

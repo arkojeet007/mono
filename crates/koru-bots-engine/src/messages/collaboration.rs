@@ -82,18 +82,41 @@ pub(crate) fn wake(
     expired: bool,
     now: i64,
 ) -> Result<(), Error> {
+    enqueue_recipient(c, thread, message, bot, expired, now, Order::Person(0))
+}
+
+pub(super) enum Order {
+    Person(usize),
+    Handoff,
+}
+
+pub(super) fn enqueue_recipient(
+    c: &Connection,
+    thread: Uuid,
+    message: Uuid,
+    bot: Uuid,
+    expired: bool,
+    now: i64,
+    order: Order,
+) -> Result<(), Error> {
+    let (priority, ordinal) = match order {
+        Order::Person(ordinal) => (0, ordinal),
+        Order::Handoff => (1, 0),
+    };
     let obligation = Uuid::new_v4();
     c.execute("INSERT INTO obligations(id,thread,message,bot,state,accepted_at_ms) VALUES (?1,?2,?3,?4,?5,?6)",
         params![obligation.to_string(),thread.to_string(),message.to_string(),bot.to_string(),if expired {"expired"} else {"owed"},now])?;
     if !expired {
         c.execute(
-            "INSERT INTO inbox(id,thread,message,bot,accepted_at_ms) VALUES (?1,?2,?3,?4,?5)",
+            "INSERT INTO inbox(id,thread,message,bot,accepted_at_ms,priority,recipient_ordinal) VALUES (?1,?2,?3,?4,?5,?6,?7)",
             params![
                 obligation.to_string(),
                 thread.to_string(),
                 message.to_string(),
                 bot.to_string(),
-                now
+                now,
+                priority,
+                ordinal
             ],
         )?;
     }
@@ -104,6 +127,12 @@ pub(crate) fn wake(
     Ok(())
 }
 
+pub(crate) enum Pointer {
+    Conversation,
+    Assignment,
+    Routine { occurrence: Uuid, reply: Uuid },
+}
+
 pub(crate) fn reference(
     c: &Connection,
     thread: Uuid,
@@ -111,24 +140,56 @@ pub(crate) fn reference(
     sender: Uuid,
     now: i64,
 ) -> Result<(), Error> {
-    if thread == child {
-        return Ok(());
-    }
-    let exists: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM messages WHERE thread=?1 AND kind='thread_reference' AND json_extract(CAST(payload AS TEXT),'$.references[0].thread')=?2)",
-        params![thread.to_string(),child.to_string()], |r| r.get(0))?;
-    if !exists {
-        let content = Content {
-            body: String::new(),
-            attachments: vec![],
-            references: vec![json!({"thread":child})],
-            in_reply_to: None,
-            deadline_ms: None,
-            reply_to: ReplyTo::Thread,
-        };
-        c.execute("INSERT INTO messages(id,thread,sequence,sender,kind,payload,state,accepted_at_ms) VALUES (?1,?2,?3,?4,'thread_reference',?5,'published',?6)",
-            params![Uuid::new_v4().to_string(),thread.to_string(),next_sequence(c,thread)?,sender.to_string(),encode(&content)?,now])?;
+    if thread != child {
+        pointer(c, thread, child, sender, Pointer::Conversation, now)?;
     }
     Ok(())
+}
+
+pub(crate) fn pointer(
+    c: &Connection,
+    thread: Uuid,
+    child: Uuid,
+    sender: Uuid,
+    pointer: Pointer,
+    now: i64,
+) -> Result<Uuid, Error> {
+    if thread == child {
+        return Err(Error::InvalidRequest);
+    }
+    let item = match pointer {
+        Pointer::Conversation => json!({"thread":child}),
+        Pointer::Assignment => json!({"thread":child,"ref_kind":"assignment"}),
+        Pointer::Routine { occurrence, reply } => json!({
+            "thread":child,"ref_kind":"routine","occurrence":occurrence,"reply":reply,"kind":"routine_result"
+        }),
+    };
+    // Older Routine cards have an occurrence and no ref_kind. A reference
+    // to another run of the same thread must never absorb this one.
+    let existing:Option<String> = c.query_row(
+        "SELECT id FROM messages WHERE thread=?1 AND kind='thread_reference'
+         AND json_extract(CAST(payload AS TEXT),'$.references[0].thread')=?2
+         AND json_extract(CAST(payload AS TEXT),'$.references[0].occurrence') IS ?3
+         AND (?3 IS NOT NULL OR json_extract(CAST(payload AS TEXT),'$.references[0].ref_kind') IS ?4)
+         LIMIT 1",
+        params![thread.to_string(),child.to_string(),item["occurrence"].as_str(),item["ref_kind"].as_str()],
+        |r| r.get(0),
+    ).optional()?;
+    if let Some(key) = existing {
+        return id(key);
+    }
+    let card = Uuid::new_v4();
+    let content = Content {
+        body: String::new(),
+        attachments: vec![],
+        references: vec![item],
+        in_reply_to: None,
+        deadline_ms: None,
+        reply_to: ReplyTo::Thread,
+    };
+    c.execute("INSERT INTO messages(id,thread,sequence,sender,kind,payload,state,accepted_at_ms) VALUES (?1,?2,?3,?4,'thread_reference',?5,'published',?6)",
+            params![card.to_string(),thread.to_string(),next_sequence(c,thread)?,sender.to_string(),encode(&content)?,now])?;
+    Ok(card)
 }
 
 pub(crate) fn ask(
@@ -159,6 +220,16 @@ pub(crate) fn ask(
     }
     if let Some(answer) = receipts::find::<Value>(&tx, &subject, request.id, &digest)? {
         return Ok(answer);
+    }
+    // A legacy direct ask can create participants or open a side thread.
+    // Neither is a valid substitute for the person's Room membership decision.
+    if tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM room_floor WHERE thread=?1)
+              OR EXISTS(SELECT 1 FROM thread_assignments WHERE thread=?1)",
+        [identity.thread.to_string()],
+        |r| r.get::<_, bool>(0),
+    )? {
+        return Err(Error::NotAllowed);
     }
     permitted(&tx, identity.bot, request.to)?;
     let may_ask: bool = tx.query_row(
@@ -313,7 +384,15 @@ pub(crate) fn published(
             [asker.to_string()],
             |r| r.get(0),
         )?;
-        if active {
+        // A side conversation may have been requested before an upgrade.
+        // Its reply remains readable through the original pointer. A Room
+        // accepts autonomous work only through an explicit member handoff.
+        let upgraded: bool = c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM room_floor WHERE thread=?1)",
+            [origin.to_string()],
+            |r| r.get(0),
+        )?;
+        if active && !upgraded {
             wake(c, origin, message, asker, false, now)?;
         }
     }

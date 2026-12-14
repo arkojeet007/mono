@@ -18,6 +18,7 @@ fn native_notice_is_bounded_exact_turn_scoped_and_not_reply_prose() {
     let mut stale = make(&state, 1);
     stale.observation.turn.session = Uuid::new_v4();
     state.observe(Feed {
+        summary_rev: 0,
         boot,
         cursor: 1,
         gap: false,
@@ -26,6 +27,7 @@ fn native_notice_is_bounded_exact_turn_scoped_and_not_reply_prose() {
     assert!(state.notice.is_none());
     let exact = make(&state, 2);
     state.observe(Feed {
+        summary_rev: 0,
         boot,
         cursor: 2,
         gap: false,
@@ -34,6 +36,7 @@ fn native_notice_is_bounded_exact_turn_scoped_and_not_reply_prose() {
     assert_eq!(state.notice.take().unwrap().len(), 2048);
     assert!(state.live.values().all(|live| live.text.is_empty()));
     state.observe(Feed {
+        summary_rev: 0,
         boot,
         cursor: 2,
         gap: false,
@@ -81,6 +84,7 @@ pub(crate) fn opened() -> Opened {
     Opened {
         navigation: Default::default(),
         snapshot: wire::Snapshot {
+            room: None,
             joined: true,
             participants: vec![],
             origin: None,
@@ -160,6 +164,7 @@ pub(crate) fn event(state: &State, cursor: u64, text: Option<&str>) -> wire::Eve
 
 pub(crate) fn message(sequence: u64, id: Uuid) -> wire::Message {
     wire::Message {
+        sender_info: None,
         id,
         sequence,
         sender: Uuid::new_v4().to_string(),
@@ -182,6 +187,7 @@ fn live_gap_never_displays_a_suffix_as_the_whole_answer() {
     let boot = Uuid::new_v4();
     let events = vec![event(&state, 1, None), event(&state, 2, Some("start "))];
     assert!(state.observe(Feed {
+        summary_rev: 0,
         boot,
         cursor: 2,
         gap: false,
@@ -190,6 +196,7 @@ fn live_gap_never_displays_a_suffix_as_the_whole_answer() {
     assert_eq!(state.live.values().next().unwrap().text, "start ");
     let events = vec![event(&state, 4, Some("suffix"))];
     state.observe(Feed {
+        summary_rev: 0,
         boot,
         cursor: 4,
         gap: true,
@@ -199,6 +206,7 @@ fn live_gap_never_displays_a_suffix_as_the_whole_answer() {
     assert!(state.live.values().all(|live| live.text.is_empty()));
     let events = vec![event(&state, 5, Some("more suffix"))];
     state.observe(Feed {
+        summary_rev: 0,
         boot,
         cursor: 5,
         gap: false,
@@ -213,12 +221,14 @@ fn repeated_events_and_foreign_turns_cannot_duplicate_or_pollute_live_reply() {
     let boot = Uuid::new_v4();
     let events = vec![event(&state, 1, None), event(&state, 2, Some("hello"))];
     state.observe(Feed {
+        summary_rev: 0,
         boot,
         cursor: 2,
         gap: false,
         entries: events.clone(),
     });
     assert!(!state.observe(Feed {
+        summary_rev: 0,
         boot,
         cursor: 2,
         gap: false,
@@ -227,6 +237,7 @@ fn repeated_events_and_foreign_turns_cannot_duplicate_or_pollute_live_reply() {
     let mut stale = event(&state, 3, Some("wrong session"));
     stale.observation.turn.session = Uuid::new_v4();
     state.observe(Feed {
+        summary_rev: 0,
         boot,
         cursor: 3,
         gap: false,
@@ -246,6 +257,7 @@ fn native_activity_stops_typing_at_tools_and_forgets_it_after_a_feed_gap() {
     let boot = Uuid::new_v4();
     let entries = vec![event(&state, 1, None), event(&state, 2, Some("hello"))];
     state.observe(Feed {
+        summary_rev: 0,
         boot,
         cursor: 2,
         gap: false,
@@ -264,6 +276,7 @@ fn native_activity_stops_typing_at_tools_and_forgets_it_after_a_feed_gap() {
         parent: None,
     };
     state.observe(Feed {
+        summary_rev: 0,
         boot,
         cursor: 3,
         gap: false,
@@ -275,6 +288,7 @@ fn native_activity_stops_typing_at_tools_and_forgets_it_after_a_feed_gap() {
     );
     let entries = vec![event(&state, 4, Some("answer"))];
     state.observe(Feed {
+        summary_rev: 0,
         boot,
         cursor: 4,
         gap: false,
@@ -285,6 +299,7 @@ fn native_activity_stops_typing_at_tools_and_forgets_it_after_a_feed_gap() {
         Progress::Typing
     );
     state.observe(Feed {
+        summary_rev: 0,
         boot,
         cursor: 5,
         gap: true,
@@ -302,6 +317,7 @@ fn publish_replaces_live_identity_and_preserves_real_history_facts() {
     let boot = Uuid::new_v4();
     let events = vec![event(&state, 1, None), event(&state, 2, Some("draft"))];
     state.observe(Feed {
+        summary_rev: 0,
         boot,
         cursor: 2,
         gap: false,
@@ -320,6 +336,7 @@ fn publish_replaces_live_identity_and_preserves_real_history_facts() {
             questions: vec![],
             after: 4,
             feed: Feed {
+                summary_rev: 0,
                 boot,
                 cursor: 2,
                 gap: false,
@@ -356,6 +373,7 @@ fn poll_backpressure_and_old_settings_snapshot_are_safe() {
             questions: vec![],
             after: 0,
             feed: Feed {
+                summary_rev: 0,
                 boot: Uuid::new_v4(),
                 cursor: 0,
                 gap: false,
@@ -404,6 +422,7 @@ fn managed_thread_tracks_context_usage_from_snapshot_and_live_events() {
     };
     let boot = Uuid::new_v4();
     assert!(state.observe(Feed {
+        summary_rev: 0,
         boot,
         cursor: 1,
         gap: false,
@@ -431,6 +450,7 @@ fn managed_thread_tracks_context_usage_from_snapshot_and_live_events() {
         messages: vec![],
         after: 0,
         feed: Feed {
+            summary_rev: 0,
             boot,
             cursor: 1,
             gap: false,
@@ -460,6 +480,7 @@ fn managed_thread_tracks_context_usage_from_snapshot_and_live_events() {
             messages: vec![],
             after: 0,
             feed: Feed {
+                summary_rev: 0,
                 boot,
                 cursor: 1,
                 gap: false,
@@ -487,6 +508,7 @@ fn managed_thread_tracks_context_usage_from_snapshot_and_live_events() {
             messages: vec![],
             after: 0,
             feed: Feed {
+                summary_rev: 0,
                 boot,
                 cursor: 1,
                 gap: false,
@@ -508,6 +530,7 @@ fn managed_thread_tracks_context_usage_from_snapshot_and_live_events() {
             messages: vec![],
             after: 0,
             feed: Feed {
+                summary_rev: 0,
                 boot,
                 cursor: 1,
                 gap: false,
@@ -556,6 +579,7 @@ fn running_bot_thread_uses_fast_observe_polls_between_full_refreshes() {
             questions: vec![],
             after: 0,
             feed: Feed {
+                summary_rev: 0,
                 boot: Uuid::new_v4(),
                 cursor: 0,
                 gap: false,
@@ -579,6 +603,7 @@ fn running_bot_thread_uses_fast_observe_polls_between_full_refreshes() {
     let thread = state.thread().as_uuid();
     assert!(state.observe_fast(
         Feed {
+            summary_rev: 0,
             boot,
             cursor: 1,
             gap: false,
@@ -646,6 +671,7 @@ fn idle_polling_backs_off_to_two_seconds_and_resets_on_activity() {
         questions: vec![],
         after: 0,
         feed: Feed {
+            summary_rev: 0,
             boot,
             cursor: 0,
             gap: false,
@@ -732,6 +758,7 @@ fn background_running_bot_tab_polls_slowly_and_stops_once_settled() {
             questions: vec![],
             after: 0,
             feed: Feed {
+                summary_rev: 0,
                 boot: Uuid::new_v4(),
                 cursor: 0,
                 gap: false,

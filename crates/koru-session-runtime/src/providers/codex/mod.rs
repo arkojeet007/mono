@@ -20,7 +20,7 @@ pub(super) use restricted::ProviderGroup;
 #[cfg(target_os = "linux")]
 pub use restricted::RestrictedCodex;
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 
@@ -92,7 +92,7 @@ pub struct CodexControl {
     /// different one starts a new paragraph.
     speaking: BTreeMap<AgentTurnId, String>,
     attachment_paths: BTreeMap<(AgentTurnId, String), AttachmentId>,
-    events: VecDeque<AgentEvent>,
+    events: super::event_queue::AdapterEvents,
     diagnostics: ProviderDiagnostics,
     /// The thread's cumulative usage as last reported. An ephemeral thread
     /// starts at zero, which is what makes the first turn's baseline true.
@@ -192,7 +192,7 @@ impl CodexControl {
             streamed_messages: BTreeSet::new(),
             speaking: BTreeMap::new(),
             attachment_paths: BTreeMap::new(),
-            events: VecDeque::new(),
+            events: Default::default(),
             diagnostics: ProviderDiagnostics::default(),
             thread_usage: normalize::UsageTotals::ZERO,
             context_usage: None,
@@ -959,6 +959,10 @@ impl AgentControl for CodexControl {
             }
         }
         Ok(None)
+    }
+
+    fn last_tool_text_bytes(&self) -> Option<u64> {
+        self.events.last_tool_bytes
     }
 
     fn diagnostics(&self) -> ProviderDiagnostics {

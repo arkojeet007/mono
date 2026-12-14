@@ -9,11 +9,13 @@ use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use uuid::Uuid;
+mod metrics;
 
 struct Authority {
     owner: BotOwner,
     home: WorkspaceId,
     page_live: AtomicBool,
+    workspace_revoked: AtomicBool,
     owner_moved: AtomicBool,
     reads: AtomicUsize,
 }
@@ -23,7 +25,7 @@ impl BotAuthority for Authority {
         Ok(self.owner)
     }
     fn workspace(&self, workspace: WorkspaceId) -> Result<ProfileId, BotError> {
-        if workspace == self.home {
+        if workspace == self.home && !self.workspace_revoked.load(Ordering::Relaxed) {
             Ok(ProfileId::from_uuid(Uuid::new_v4()))
         } else {
             Err(BotError::Forbidden)
@@ -75,6 +77,7 @@ impl Fixture {
             },
             home,
             page_live: AtomicBool::new(true),
+            workspace_revoked: AtomicBool::new(false),
             owner_moved: AtomicBool::new(false),
             reads: AtomicUsize::new(0),
         });
@@ -84,6 +87,8 @@ impl Fixture {
         let retained = receipt.clone();
         let scope = authority.owner.user_scope.to_storage();
         let gateway = Gateway {
+            engine_status: Arc::new(|| None),
+            metrics_permits: Arc::new(tokio::sync::Semaphore::new(4)),
             attachments: Arc::new(|_| Err(Error::EngineUnavailable)),
             files: Arc::new(attachments::files::Native),
             capacity: capacity::Refresh::new(Arc::new(|| Ok(()))),
@@ -154,6 +159,83 @@ impl Fixture {
         }
     }
 }
+#[tokio::test]
+async fn status_probes_only_for_visible_references_from_a_bots_manager() {
+    use axum::{Router, body::Body, http::Request, routing::get};
+    use koru_api_wire::{DomainReadiness, GatewayStatus};
+    use tower::ServiceExt;
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let boot = Uuid::new_v4();
+    let mut gateway = Fixture::new().gateway;
+    gateway.engine_status = Arc::new(move || {
+        counter.fetch_add(1, Ordering::Relaxed);
+        Some(EngineStatus {
+            boot: boot.to_string(),
+            assignment: 37,
+            metrics: Some((11, 12)),
+        })
+    });
+    let input = crate::StatusInput {
+        ready: Some(GatewayStatus {
+            api_version: koru_api_wire::API_VERSION,
+            capabilities: vec![],
+            channel: "test".into(),
+            started_at: 0,
+            gateway: DomainReadiness::Ready,
+            store: DomainReadiness::Ready,
+            ai: DomainReadiness::Ready,
+            engine_boot: None,
+            assign_summary_rev: None,
+            metrics_supported: None,
+            metrics_rev: None,
+            metrics_live_rev: None,
+        }),
+        bots: Some(Arc::new(gateway)),
+    };
+    let app = Router::new()
+        .route("/v1/status", get(crate::status))
+        .with_state(input);
+    for (manage, opted) in [(true, false), (false, false), (false, true), (true, true)] {
+        let mut principal = Fixture::principal();
+        if !manage {
+            principal.scopes = vec!["bots.read".into()];
+        }
+        let mut req = Request::get("/v1/status").extension(principal);
+        if opted {
+            req = req.header("X-Koru-Assignment-Status", "1");
+        }
+        let response = app
+            .clone()
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        if opted && !manage {
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            assert_eq!(calls.load(Ordering::Relaxed), 0);
+            let bytes = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            let error: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(error["code"], "forbidden");
+            continue;
+        }
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let status: GatewayStatus = serde_json::from_slice(&bytes).unwrap();
+        let expected = manage && opted;
+        assert_eq!(status.engine_boot, expected.then(|| boot.to_string()));
+        assert_eq!(status.assign_summary_rev, expected.then_some(37));
+        assert_eq!(status.metrics_supported, None);
+        assert_eq!(status.metrics_rev, None);
+        assert_eq!(status.metrics_live_rev, None);
+        assert_eq!(calls.load(Ordering::Relaxed), usize::from(expected));
+    }
+}
+
 #[test]
 fn read_run_and_unvouched_callers_cannot_reach_the_owner_carrier() {
     let f = Fixture::new();

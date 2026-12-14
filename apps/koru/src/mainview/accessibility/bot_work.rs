@@ -5,7 +5,7 @@ use crate::mainview::tab_rules::KoruTabs;
 use koru_ai_ui::BotWorkControl;
 use koru_draw::el::{Key as ElKey, Object};
 
-fn occurrence(cx: &Shell, key: ElKey) -> Occurrence {
+pub(super) fn occurrence(cx: &Shell, key: ElKey) -> Occurrence {
     let part = ControlPart::new(key.part);
     match key.object {
         Object::Model(id) => Occurrence::model(cx.window, cx.view, uuid::Uuid::from_u128(id), part),
@@ -13,7 +13,7 @@ fn occurrence(cx: &Shell, key: ElKey) -> Occurrence {
     }
 }
 
-fn control(cx: &Shell, control: BotWorkControl) -> SemanticNode {
+pub(super) fn control(cx: &Shell, control: BotWorkControl) -> SemanticNode {
     SemanticNode::new(occurrence(cx, control.key), Role::Button)
         .with_label(control.name)
         .with_bounds(control.bounds)
@@ -47,6 +47,16 @@ impl MainView {
 
     pub(super) fn bot_work_focus(&self, cx: &Shell) -> Option<Occurrence> {
         let surface = self.bot_work_surface()?;
+        if !surface.bot_work_open()
+            && let Some(card) = self.visible_chat_surface()?.attention_card_semantics()
+        {
+            // Header focus is handled by the tab. Composer focus falls back
+            // to the content region, never to a hidden transcript anchor.
+            if self.tab_holds_keyboard() {
+                return None;
+            }
+            return super::attention_card::focus(cx, &card);
+        }
         surface
             .bot_work_semantics()
             .map(|shown| shown.focus)
@@ -55,7 +65,7 @@ impl MainView {
     }
 
     pub(super) fn bot_work_anchor_semantics(&self, cx: &Shell) -> Vec<SemanticNode> {
-        let Some(surface) = self.bot_work_surface() else {
+        let Some(surface) = self.visible_chat_surface() else {
             return Vec::new();
         };
         let offset = self
@@ -93,6 +103,14 @@ impl MainView {
             return false;
         };
         let open = surface.bot_work_open();
+        if !open {
+            let Some(visible) = self.visible_chat_surface() else {
+                return false;
+            };
+            if let Some(card) = visible.attention_card_semantics() {
+                return self.main_attention_card_action(&cx, &card, target, action);
+            }
+        }
         let controls = if open {
             surface
                 .bot_work_semantics()

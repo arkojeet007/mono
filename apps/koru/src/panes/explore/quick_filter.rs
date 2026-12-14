@@ -129,6 +129,7 @@ impl ExploreView {
                 | NavigatorMode::Canvases
                 | NavigatorMode::Tasks
                 | NavigatorMode::Chats
+                | NavigatorMode::Code
         )
     }
 
@@ -219,7 +220,7 @@ impl ExploreView {
             }
             self.quick_input = Some(koru_ui::text_input::TextInput::new(
                 engine,
-                theme::role::row(),
+                theme::role::ui(),
             ));
         }
         let Some(input) = self.quick_input.as_mut() else {
@@ -304,7 +305,9 @@ impl ExploreView {
                 .then(|| self.quick.clone().unwrap_or_default()),
         );
         self.quick_stale = true;
-        if self.mode.kind().is_some() && !self.manifest_entries.is_empty() {
+        if self.mode == NavigatorMode::Code {
+            self.rebuild_agent_rows();
+        } else if self.mode.kind().is_some() && !self.manifest_entries.is_empty() {
             self.rebuild_manifest_rows();
         }
         // **The keyboard goes to the first answer**, so Enter opens it and
@@ -336,13 +339,25 @@ impl ExploreView {
         self.quick_dim.clear();
         self.quick_matches = 0;
         let typed = self.quick_words();
-        if typed.is_empty() || self.mode.kind().is_none() {
+        if typed.is_empty() || (self.mode.kind().is_none() && self.mode != NavigatorMode::Code) {
             return;
         }
         let facts: Vec<(u16, bool)> = self
             .rows
             .iter()
-            .map(|row| (row.depth, spans(&row.label, &typed).is_some()))
+            .map(|row| {
+                let is_code_heading = self.mode == NavigatorMode::Code
+                    && (row.node == Self::agent_projects_header_node()
+                        || row.node == Self::agent_runs_header_node()
+                        || row.node == Self::agent_schedules_header_node());
+                let matched = !is_code_heading
+                    && (spans(&row.label, &typed).is_some()
+                        || self
+                            .code_worktree_chat_titles
+                            .get(&row.node)
+                            .is_some_and(|title| spans(title, &typed).is_some()));
+                (row.depth, matched)
+            })
             .collect();
         let (keep, dim) = keep_with_ancestors(&facts);
         self.quick_matches = facts.iter().filter(|(_, matches)| *matches).count();
@@ -480,7 +495,7 @@ impl ExploreView {
                 root,
                 engine,
                 text_rect,
-                koru_ui::text_input::InputStyle::bare(theme::role::row()),
+                koru_ui::text_input::InputStyle::bare(theme::role::ui()),
                 None,
                 typing,
             );
@@ -489,7 +504,7 @@ impl ExploreView {
         // Nothing matched: say so, and offer the search that looks inside.
         if self.quick_match_count() == 0 {
             let inner = self.content_area(area);
-            let none = engine.simple_layout("No matches", theme::role::row());
+            let none = engine.simple_layout("No matches", theme::role::ui());
             scene::draw_layout_first_line(
                 scene,
                 root,
@@ -501,10 +516,10 @@ impl ExploreView {
             let link = self.quick_search_rect(area);
             let words = engine.elided(
                 &format!("Search everywhere for \u{201c}{typed}\u{201d}"),
-                theme::role::row(),
+                theme::role::ui(),
                 (link.w - 8.0).max(0.0),
             );
-            let offer = engine.simple_layout(&words, theme::role::row());
+            let offer = engine.simple_layout(&words, theme::role::ui());
             scene::draw_layout_first_line(
                 scene,
                 root,

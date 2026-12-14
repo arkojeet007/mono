@@ -554,7 +554,7 @@ impl MainView {
         }
     }
 
-    /// The alternative answer. See [`ConfirmSubject::TrashRun`].
+    /// The alternative answer. See [`ConfirmSubject::TrashRuns`].
     fn settle_confirm_alternative(&mut self) -> bool {
         match self.confirm.take() {
             Some((_, ConfirmSubject::TrashRuns(runs))) => {

@@ -87,14 +87,7 @@ pub(crate) struct ContextRow {
     pub(crate) block: bool,
 }
 
-/// **Where the crumb goes** when the delegation is accepted (D7's *"leave a
-/// crumb behind"*, D8): the document the gesture happened in, and the row it
-/// happened on.
-///
-/// Carried as a value like everything else in [`World`], rather than by
-/// keeping the origin around: the modal must not know which of the four
-/// gestures made it, or the four start differing. What each gesture chose is
-/// [`super::DelegationOrigin::pill_anchor`]'s to say, once.
+/// Destination of a run link carried by an outstanding job.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub(crate) struct PillAnchor {
     pub(crate) document: koru_core::DocumentId,
@@ -120,10 +113,9 @@ pub(crate) struct World {
     ///
     /// `None` when no tab is showing a document.
     pub(crate) attachable: Option<ContextRow>,
-    /// The objective's first line, when the gesture knew one — a task's title.
+    /// Editable objective from the prior run or schedule.
     pub(crate) objective: String,
-    /// Where the run's pill lands (D8). `None` for the `+` menu, which names
-    /// no document — see [`super::DelegationOrigin::pill_anchor`].
+    /// Existing jobs may carry a run link. Re-runs leave the source untouched.
     pub(crate) pill_anchor: Option<PillAnchor>,
     /// **The folder Koru makes a temporary run's own directory inside**
     /// (ADR-365), already resolved: the one a person chose, or this machine's

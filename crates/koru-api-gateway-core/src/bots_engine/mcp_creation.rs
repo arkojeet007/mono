@@ -433,6 +433,7 @@ impl Gateway {
         }
         let scope = owner.user_scope.to_storage();
         let envelope = koru_bots_engine::messages::Envelope {
+            mentions: Vec::new(),
             id: deterministic_opening_message_id(owner, idempotency_key),
             to: bot_id,
             thread: Some(main_thread),

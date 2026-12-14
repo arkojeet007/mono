@@ -4,7 +4,159 @@
 //! (a drag, a double click, `Ctrl+C`, `Ctrl+L`), and the reply actions a
 //! chat reply has — copy the whole result, save it as a document.
 use super::*;
+use koru_draw::el::Key as Control;
 use parley::editing::Selection;
+
+impl ChatSurface {
+    fn attention_key(&self, part: Part) -> Control {
+        // The same choice index in a replacement prompt is a different
+        // action, even when the label and bounds happen to be identical.
+        Control::model(
+            self.review.token.as_u128() ^ u128::from(part.code()),
+            part.name(),
+        )
+    }
+
+    /// Native controls are projected from the same measured button targets
+    /// the pointer uses. The composer remains a sibling and keeps input focus.
+    pub fn attention_card_semantics(&self) -> Option<BotWorkSemantics> {
+        if !self.review.open {
+            return self.room_controls();
+        }
+        if !self.assignment_item() {
+            return None;
+        }
+        let detail = self.review_displayed()?;
+        let bounds = self.review.panel?;
+        let actions = self.review_actions();
+        let controls = self
+            .review
+            .targets
+            .iter()
+            .filter_map(|&(part, bounds, enabled)| {
+                if !enabled
+                    || bounds.w <= 0.
+                    || bounds.h <= 0.
+                    || self.review.menu != matches!(part, Part::Show(_))
+                    || (self.review.answer.is_some() && part != Part::Close)
+                {
+                    return None;
+                }
+                let name = match part {
+                    Part::Close => self.review_back_label().to_owned(),
+                    Part::Previous => t(self.lang, Words::BotsReviewPrevious).into(),
+                    Part::Next => t(self.lang, Words::BotsReviewNext).into(),
+                    Part::Count => koru_i18n::fill(
+                        t(self.lang, Words::AiFindCount),
+                        &[
+                            &self.number(self.review_position()? as u64 + 1),
+                            &self.number(self.review_total()),
+                        ],
+                    ),
+                    Part::Show(i) => {
+                        review_item_title(self.lang, self.review.items.get(usize::from(i))?)
+                    }
+                    Part::Copy => t(self.lang, Words::AiReplyCopy).into(),
+                    Part::Save => t(self.lang, Words::AiReplySave).into(),
+                    _ => actions.iter().find(|a| a.0 == part)?.1.clone(),
+                };
+                Some(BotWorkControl {
+                    key: self.attention_key(part),
+                    bounds,
+                    name,
+                })
+            })
+            .collect();
+        Some(BotWorkSemantics {
+            bounds,
+            name: format!(
+                "{} · {}",
+                t(self.lang, Words::AssignmentNeedsYou),
+                review_item_title(self.lang, &detail.item)
+            ),
+            details: format!("{}\n{}", self.review_words().0, detail.text),
+            focus: if self.focus == Focus::RoutineReview {
+                self.attention_key(self.review.cursor)
+            } else {
+                Control::model(self.review.token.as_u128(), "review-composer")
+            },
+            controls,
+        })
+    }
+
+    pub fn attention_card_revision(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        if !self.review.open {
+            let Some(room) = self.room_controls() else {
+                return 0;
+            };
+            let mut hash = std::collections::hash_map::DefaultHasher::new();
+            room.focus.hash(&mut hash);
+            room.name.hash(&mut hash);
+            room.details.hash(&mut hash);
+            for c in room.controls {
+                c.key.hash(&mut hash);
+                c.name.hash(&mut hash);
+                [c.bounds.x, c.bounds.y, c.bounds.w, c.bounds.h]
+                    .map(f32::to_bits)
+                    .hash(&mut hash);
+            }
+            return hash.finish();
+        }
+        if !self.assignment_item() {
+            return 0;
+        }
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        self.review.token.hash(&mut hash);
+        self.review.cursor.code().hash(&mut hash);
+        (self.focus == Focus::RoutineReview).hash(&mut hash);
+        self.review.menu.hash(&mut hash);
+        self.review.count.hash(&mut hash);
+        self.review.answer.hash(&mut hash);
+        for &(part, bounds, enabled) in &self.review.targets {
+            part.code().hash(&mut hash);
+            enabled.hash(&mut hash);
+            [bounds.x, bounds.y, bounds.w, bounds.h]
+                .map(f32::to_bits)
+                .hash(&mut hash);
+        }
+        hash.finish()
+    }
+
+    pub fn attention_card_focus(&mut self, target: Control) -> bool {
+        if !self.review.open {
+            return self.room_focus(target, false);
+        }
+        if !self
+            .attention_card_semantics()
+            .is_some_and(|s| s.controls.iter().any(|c| c.key == target))
+        {
+            return false;
+        }
+        let Some(part) = self
+            .review
+            .targets
+            .iter()
+            .find(|(part, _, _)| self.attention_key(*part) == target)
+            .map(|t| t.0)
+        else {
+            return false;
+        };
+        self.review.cursor = part;
+        self.focus = Focus::RoutineReview;
+        true
+    }
+
+    pub fn attention_card_activate(&mut self, target: Control) -> bool {
+        if !self.review.open {
+            return self.room_focus(target, true);
+        }
+        if !self.attention_card_focus(target) {
+            return false;
+        }
+        self.review_action(self.review.cursor)
+    }
+}
 
 /// One block of the result, laid out as a chat reply's block is.
 pub(crate) struct CardBlock {
@@ -38,7 +190,13 @@ pub(crate) struct WordsLayout {
 }
 
 impl WordsLayout {
-    fn new(engine: &mut TextEngine, source: &str, width: f32, link_previews: bool) -> Self {
+    fn new(
+        engine: &mut TextEngine,
+        source: &str,
+        width: f32,
+        previews: Option<&std::collections::HashMap<String, crate::ImageLoad>>,
+    ) -> Self {
+        let link_previews = previews.is_some();
         let previews_seen = crate::link_preview::generation();
         let mut text = String::new();
         let mut top = 0.0;
@@ -47,10 +205,8 @@ impl WordsLayout {
             if let Some(previous) = blocks.last() {
                 top += previous.block.gap_after();
             }
-            let markdown = if link_previews {
-                crate::link_preview::project(&block.markdown, &mut |url| {
-                    crate::link_preview::lookup_status(url)
-                })
+            let markdown = if let Some(images) = previews {
+                crate::link_preview::for_display(&block.markdown, images)
             } else {
                 std::borrow::Cow::Borrowed(block.markdown.as_str())
             };
@@ -146,7 +302,7 @@ impl ChatSurface {
                 &mut self.engine,
                 source,
                 width,
-                self.link_previews,
+                self.link_previews.then_some(&self.images),
             ));
             let blocks = self.review.words.as_ref().unwrap().blocks.clone();
             self.ensure_block_link_icons(blocks.iter().map(|card| &card.block));
@@ -427,6 +583,7 @@ impl ChatSurface {
             Part::Close => (Words::ViewerClose, None),
             Part::Expand => (Words::BotsReviewFullView, None),
             Part::Collapse => (Words::BotsReviewLeaveFullView, None),
+            Part::RoutineMetrics => (Words::MetricsView, None),
             Part::EditRoutine => (Words::BotsRoutineInstructions, None),
             Part::Copy => (Words::AiReplyCopy, None),
             Part::Save => (Words::AiReplySave, None),

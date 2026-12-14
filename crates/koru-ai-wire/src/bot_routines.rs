@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Native Routine occurrences retain their own identities, never Run IDs.
+pub use koru_ai_core::bots::references::ReferenceOrigin as AssignmentOrigin;
 use koru_ai_core::{
     ChatId,
     bots::{BotId, BotPage, BotRoutineControl, BotRoutineDetail},
@@ -7,6 +8,9 @@ use koru_ai_core::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+#[cfg(test)]
+mod tests;
 
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -42,6 +46,10 @@ pub enum Command {
         /// Only what this Routine left in the queue (2026-11-24).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         routine: Option<Uuid>,
+        /// Only this assignment's blocked items. Cannot be combined with a
+        /// Routine filter or a result cursor.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<ChatId>,
     },
     /// **Clear what waits** (2026-11-24): the waiting results of the Bot,
     /// or of one of its Routines, that reached the queue by `through_ms`
@@ -294,6 +302,12 @@ pub struct ReviewItem {
     /// `"failed_start"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed_start: Option<FailedStart>,
+    /// The same source pointer as the assignment pill, when this conversation
+    /// question or failed start belongs to a submitted assignment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignment_origin: Option<AssignmentOrigin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_hop_pause: Option<koru_ai_core::bots::references::RoomHopPause>,
 }
 
 /// An open question or approval in a Routine run or another conversation.

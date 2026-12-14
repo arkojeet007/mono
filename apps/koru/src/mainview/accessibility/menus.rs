@@ -89,7 +89,10 @@ impl MainView {
     /// The blocking surface, alone.
     pub(super) fn blocker_semantics(&self, cx: &Shell, blockers: Blockers) -> SemanticNode {
         if blockers == Blockers::Prompt(koru_workspace_host::routing::PromptKind::Delegate)
-            && let Some(node) = self.routine_creation_semantics(cx)
+            && let Some(node) = self
+                .assignment_semantics(cx)
+                .or_else(|| self.artifact_semantics(cx, true))
+                .or_else(|| self.routine_creation_semantics(cx))
         {
             return node;
         }
@@ -213,7 +216,10 @@ impl MainView {
     /// drawn from — rather than a second idea of focus.
     pub(super) fn blocker_focus(&self, cx: &Shell, blockers: Blockers) -> Occurrence {
         if blockers == Blockers::Prompt(koru_workspace_host::routing::PromptKind::Delegate)
-            && let Some(node) = self.routine_creation_focus(cx)
+            && let Some(node) = self
+                .assignment_focus(cx)
+                .or_else(|| self.artifact_focus(cx, true))
+                .or_else(|| self.routine_creation_focus(cx))
         {
             return node;
         }
@@ -361,15 +367,23 @@ impl MainView {
             .enumerate()
             .filter(|(_, action)| action.selectable())
             .map(|(i, action)| {
-                let node = SemanticNode::new(
+                let checked = action.checked();
+                let mut node = SemanticNode::new(
                     cx.instance(MENU, menu.row_instance(i), ITEM),
-                    Role::MenuItem,
+                    if checked.is_some() {
+                        Role::MenuItemCheckBox
+                    } else {
+                        Role::MenuItem
+                    },
                 )
                 .with_label(action.label().to_string())
                 .with_bounds(menu.item_rect(cx.viewport, i))
                 .with_actions([Action::Click, Action::Focus])
                 .disabled(!enabled.get(i).copied().unwrap_or(true))
                 .with_position(index);
+                if let Some(on) = checked {
+                    node = node.with_toggled(on);
+                }
                 index += 1;
                 node
             })
@@ -549,7 +563,10 @@ fn prompt_keyword(kind: koru_workspace_host::routing::PromptKind) -> &'static st
 /// id from before the menu opened, and performing it would be the shell acting
 /// on a control the keyboard cannot currently reach.
 pub(super) fn is_blocker_target(view: &MainView, target: Occurrence) -> bool {
-    if view.routine_creation_is_target(target) {
+    if view.assignment_is_target(target)
+        || view.routine_creation_is_target(target)
+        || view.artifact_is_target(target)
+    {
         return true;
     }
     if confirm_answer_of(view, target).is_some() {

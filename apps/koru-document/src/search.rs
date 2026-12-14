@@ -303,19 +303,15 @@ impl LocalSearch {
     }
 
     pub fn open(&mut self, editor: &mut Editor, replace: bool) {
-        let selected = editor.body.focused().and_then(|row| {
+        if let Some(selected) = editor.body.focused().and_then(|row| {
             let range = row.range();
             (!range.is_empty()).then(|| row.text[range].to_owned())
-        });
-        let seeded_from_selection = selected.is_some();
-        if let Some(selected) = selected {
+        }) {
             self.query.set_text(&mut editor.view.engine, &selected);
         }
-        if seeded_from_selection {
-            self.query.select_all(&mut editor.view.engine);
-        } else {
-            self.query.move_to_end(&mut editor.view.engine);
-        }
+        // Start with any seeded or remembered query selected so the user can
+        // step through it immediately or type to replace it.
+        self.query.select_all(&mut editor.view.engine);
         self.open = true;
         self.subpanel = if replace {
             Subpanel::Replace
@@ -2017,21 +2013,62 @@ mod tests {
     }
 
     #[test]
-    fn find_copy_and_reopen_state_are_plain_ascii_and_collapse_old_selection() {
-        let (ws, mut editor, mut search, _) = document_editor(&[Node::paragraph("work").unwrap()]);
+    fn find_copy_is_plain_ascii_and_reopen_selects_the_remembered_query() {
+        let (mut ws, mut editor, mut search, _) =
+            document_editor(&[Node::paragraph("work play work").unwrap()]);
         assert_eq!(query_placeholder(Subpanel::None), "Find");
         assert_eq!(query_placeholder(Subpanel::Options), "Find");
         assert_eq!(query_placeholder(Subpanel::Replace), "Find or replace...");
 
+        // First open with no query and no document selection leaves nothing selected.
+        search.open(&mut editor, false);
+        assert!(!search.query.has_selection());
+        search.close(&ws, &mut editor, false);
+
+        // Search once, close without leaving a document selection, then reopen with Ctrl+F.
         search.query.set_text(&mut editor.view.engine, "work");
         search.open(&mut editor, false);
-        search.query.select_all(&mut editor.view.engine);
         search.close(&ws, &mut editor, false);
-        search.open(&mut editor, false);
+
+        let f = Key::Character("f".into());
+        assert!(search.key(&mut ws, &mut editor, &f, Some("f"), koru_keys::PRIMARY));
+        assert_eq!(search.query.raw_text(), "work");
         assert!(
-            search.query.caret_at_end(),
-            "reopening a remembered query must not retain its old selection"
+            search.query.has_selection(),
+            "reopening with Ctrl+F must select the remembered query"
         );
+        assert_eq!(search.matches.len(), 3, "title plus two body occurrences");
+        let first = search.active;
+
+        // Pressing Enter uses the remembered query immediately.
+        assert!(search.key(
+            &mut ws,
+            &mut editor,
+            &Key::Named(NamedKey::Enter),
+            None,
+            ModifiersState::empty(),
+        ));
+        assert_ne!(search.active, first);
+
+        // Closing and reopening again lets typing overwrite the previous query.
+        search.close(&ws, &mut editor, false);
+        assert!(search.key(&mut ws, &mut editor, &f, Some("f"), koru_keys::PRIMARY));
+        assert!(search.query.has_selection());
+        for letter in ["p", "l", "a", "y"] {
+            assert!(search.key(
+                &mut ws,
+                &mut editor,
+                &Key::Character(letter.into()),
+                Some(letter),
+                ModifiersState::empty(),
+            ));
+        }
+        assert_eq!(
+            search.query.raw_text(),
+            "play",
+            "typing after reopen must replace the selected previous query, not append to it"
+        );
+        assert_eq!(search.matches.len(), 1);
     }
 
     #[test]

@@ -497,9 +497,15 @@ fn v10_managed_and_presented_capabilities_are_explicit() {
     // view simply reads it as one more event.
     // **v25 is strict conditional text steering** and **v26 is initial-only
     // managed input with retained replay**: both are managed-turn verbs a
-    // terminal view never sends; this backend advertises the current protocol
-    // maximum without offering capabilities it does not use.
-    assert_eq!(offer.versions.max, 26);
+    // terminal view never sends.
+    // **v27 is Koru Code** (`code`): project-scoped Git worktree management
+    // routed through the backend's off-thread two-lane worker.
+    assert_eq!(offer.versions.max, 27);
+    assert!(
+        offer
+            .capabilities
+            .supports(koru_session_protocol::capability::CODE)
+    );
     assert!(
         !offer
             .capabilities
@@ -933,6 +939,7 @@ fn event_label(event: &BackendEvent) -> &'static str {
         BackendEvent::Recovered { .. } => "Recovered",
         BackendEvent::SessionsLost { .. } => "SessionsLost",
         BackendEvent::Backpressure => "Backpressure",
+        BackendEvent::Code { .. } => "Code",
     }
 }
 

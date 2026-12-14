@@ -344,16 +344,16 @@ pub fn built_in_profiles() -> Vec<LaunchProfile> {
         // safe to add for a tool most machines do not have.
         raw_agent(built_in_profile::COPILOT, ProfileLabel::Copilot, "copilot"),
         raw_agent(built_in_profile::QWEN, ProfileLabel::QwenCode, "qwen"),
-        // Antigravity installs itself as `agy` (AGENTUX I9, D1-8). The tab
-        // stays raw; a chat's managed session is Google's separate ACP server,
-        // `ANTIGRAVITY_REGISTRATION`.
+        // Antigravity installs itself as `agy`. The tab runs it raw; a chat
+        // runs `agy acp --stdio`, `ANTIGRAVITY_REGISTRATION`.
         raw_agent(
             built_in_profile::ANTIGRAVITY,
             ProfileLabel::Antigravity,
             "agy",
         ),
         // Meta's Muse Code installs itself as `muse` (a `muse.cmd` launcher on
-        // Windows). Raw only: its structured `muse serve` (MSP) has no adapter.
+        // Windows). The tab runs it raw; a chat runs `muse acp`,
+        // `MUSE_REGISTRATION`.
         raw_agent(built_in_profile::MUSE, ProfileLabel::Muse, "muse"),
         // Cognition's Devin CLI installs itself as `devin`, usually off PATH:
         // `resolve_executable` also looks where its installers put it
@@ -491,6 +491,8 @@ fn installed_copies(program: &str) -> impl Iterator<Item = PathBuf> {
 /// - **`claude-agent-acp`**, the adapter a Claude chat runs, is an npm
 ///   package, so it is looked for in npm's global bin: `%APPDATA%\npm` (its
 ///   `.cmd` shim) on Windows, Homebrew's and the system's `bin` on a Mac.
+/// - **Antigravity (`agy`)**: its Windows installer places `agy.exe` under
+///   `%LOCALAPPDATA%\agy\bin`, and on Unix `~/.local/bin/agy`.
 ///
 /// Every other program is found on `PATH` or not at all.
 pub fn known_locations(program: &str, var: impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {
@@ -560,6 +562,34 @@ pub fn known_locations(program: &str, var: impl Fn(&str) -> Option<OsString>) ->
             under(var("APPDATA"), &[&["npm", "claude-agent-acp.cmd"]])
         }
         "claude-agent-acp" => npm_global("claude-agent-acp"),
+        "agy" if cfg!(windows) => under(var("LOCALAPPDATA"), &[&["agy", "bin", "agy.exe"]]),
+        "agy" => under(var("HOME"), &[&[".local", "bin", "agy"]]),
+        "grok" if cfg!(windows) => under(var("USERPROFILE"), &[&[".grok", "bin", "grok.exe"]]),
+        "grok" => under(var("HOME"), &[&[".grok", "bin", "grok"]]),
+        "kimi" if cfg!(windows) => under(var("USERPROFILE"), &[&[".kimi-code", "bin", "kimi.exe"]]),
+        "kimi" => under(var("HOME"), &[&[".local", "bin", "kimi"]]),
+        "muse" if cfg!(windows) => under(var("LOCALAPPDATA"), &[&["Programs", "muse", "muse.cmd"]]),
+        "muse" => under(var("HOME"), &[&[".local", "bin", "muse"]]),
+        "qwen" if cfg!(windows) => [
+            under(var("LOCALAPPDATA"), &[&["qwen-code", "bin", "qwen.exe"]]),
+            under(var("APPDATA"), &[&["npm", "qwen.cmd"]]),
+        ]
+        .concat(),
+        "qwen" => npm_global("qwen"),
+        "copilot" if cfg!(windows) => under(var("APPDATA"), &[&["npm", "copilot.cmd"]]),
+        "copilot" => npm_global("copilot"),
+        "codex" if cfg!(windows) => under(var("APPDATA"), &[&["npm", "codex.cmd"]]),
+        "codex" => [
+            under(var("HOME"), &[&[".local", "bin", "codex"]]),
+            npm_global("codex"),
+        ]
+        .concat(),
+        "opencode" if cfg!(windows) => under(var("APPDATA"), &[&["npm", "opencode.cmd"]]),
+        "opencode" => [
+            under(var("HOME"), &[&[".opencode", "bin", "opencode"]]),
+            npm_global("opencode"),
+        ]
+        .concat(),
         _ => Vec::new(),
     }
 }
@@ -632,6 +662,36 @@ pub fn resume_arguments(label: ProfileLabel) -> Option<&'static [&'static str]> 
         | ProfileLabel::Gemini
         | ProfileLabel::Muse
         | ProfileLabel::Custom => None,
+    }
+}
+
+/// Validate an external CLI session/conversation identifier before passing it
+/// to an agent's resume command. Accepts non-empty ASCII identifiers without
+/// leading dashes or whitespace so it cannot inject extra flags.
+pub fn is_valid_resume_session_id(session_id: &str) -> bool {
+    !session_id.is_empty()
+        && session_id.len() <= 128
+        && !session_id.starts_with('-')
+        && session_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+/// CLI arguments to resume a specific external session/conversation id in the
+/// session's working directory.
+pub fn resume_session_arguments(label: ProfileLabel, session_id: &str) -> Option<Vec<String>> {
+    if !is_valid_resume_session_id(session_id) {
+        return None;
+    }
+    match label {
+        ProfileLabel::Claude | ProfileLabel::Antigravity => {
+            Some(vec!["--resume".to_owned(), session_id.to_owned()])
+        }
+        ProfileLabel::CodexEmbedded | ProfileLabel::CodexCli => {
+            Some(vec!["resume".to_owned(), session_id.to_owned()])
+        }
+        ProfileLabel::OpenCode => Some(vec!["--session".to_owned(), session_id.to_owned()]),
+        _ => None,
     }
 }
 
@@ -965,7 +1025,7 @@ mod tests {
         } else {
             assert_eq!(found, [PathBuf::from("/home/x/.local/bin/devin")]);
         }
-        for program in ["grok", "Devin", "devin.exe", "bash", "Claude", "claude.exe"] {
+        for program in ["Devin", "devin.exe", "bash", "Claude", "claude.exe"] {
             assert!(known_locations(program, var).is_empty(), "{program}");
         }
         assert!(
@@ -976,6 +1036,29 @@ mod tests {
             known_locations("devin", |_| Some(OsString::new())).is_empty(),
             "an empty root is no root"
         );
+    }
+
+    /// **Antigravity (`agy`) is looked for where its installer puts it** —
+    /// `%LOCALAPPDATA%\agy\bin\agy.exe` on Windows, `~/.local/bin/agy`
+    /// elsewhere — when `PATH` does not yet hold it.
+    #[test]
+    fn agy_has_known_location() {
+        let var = |name: &str| match name {
+            "LOCALAPPDATA" => Some(OsString::from(r"C:\Users\x\AppData\Local")),
+            "HOME" => Some(OsString::from("/home/x")),
+            _ => None,
+        };
+        let found = known_locations("agy", var);
+        if cfg!(windows) {
+            assert_eq!(
+                found,
+                [PathBuf::from(r"C:\Users\x\AppData\Local\agy\bin\agy.exe")]
+            );
+        } else {
+            assert_eq!(found, [PathBuf::from("/home/x/.local/bin/agy")]);
+        }
+        assert!(known_locations("agy", |_| None).is_empty());
+        assert!(known_locations("agy", |_| Some(OsString::new())).is_empty());
     }
 
     /// **Claude Code is looked for where its installers put it** — the

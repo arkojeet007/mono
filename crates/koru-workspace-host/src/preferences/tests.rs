@@ -20,15 +20,26 @@ fn heading_weight_round_trips_without_overwriting_raster_choices() {
     assert!(patch(&changed, &other).is_empty());
 }
 
-use koru_settings::{DensityChoice, FamilyName, FontFamily, TerminalCursorWidth};
+use koru_settings::{
+    DensityChoice, FamilyName, FontFamily, TerminalCursorWidth, TextRenderingBackend,
+    TextRenderingPreferences,
+};
 
 #[test]
 fn text_rendering_adopts_and_patches_only_the_changed_parameter() {
+    let backend = koru_window::renderer::resolved_text_backend();
     let section = GlobalSettings::default();
     let mut settings = Settings::default();
-    settings.text_rendering.light.gamma = 1.25;
+    settings.text_rendering.light.gamma = 1.5;
     let sent = patch(&section, &settings);
-    assert_eq!(sent.text_gamma, Some(1.25));
+    let saved = sent.text_rendering_backends.unwrap().get(backend).unwrap();
+    assert_eq!(saved.light, Some(settings.text_rendering.light));
+    assert_eq!(saved.dark, None);
+    // Only the platform default also mirrors its changes to legacy keys.
+    assert_eq!(
+        sent.text_gamma,
+        (backend == TextRenderingBackend::platform_default()).then_some(1.5)
+    );
     assert!(sent.text_offset.is_none());
     assert!(sent.text_hinting.is_none());
     assert!(sent.text_antialiasing.is_none());
@@ -42,17 +53,24 @@ fn text_rendering_adopts_and_patches_only_the_changed_parameter() {
     assert!(adopt(&section, &mut other_window));
     assert_eq!(
         other_window.text_rendering,
-        koru_settings::TextRenderingPreferences::default()
+        TextRenderingPreferences::defaults_for(backend)
     );
 }
 
 #[test]
 fn dark_rendering_patch_does_not_write_light_values() {
+    let backend = koru_window::renderer::resolved_text_backend();
     let section = GlobalSettings::default();
     let mut settings = Settings::default();
     settings.text_rendering.dark.gamma = 2.5;
     let sent = patch(&section, &settings);
-    assert_eq!(sent.text_gamma_dark, Some(2.5));
+    let saved = sent.text_rendering_backends.unwrap().get(backend).unwrap();
+    assert_eq!(saved.dark, Some(settings.text_rendering.dark));
+    assert_eq!(saved.light, None);
+    assert_eq!(
+        sent.text_gamma_dark,
+        (backend == TextRenderingBackend::platform_default()).then_some(2.5)
+    );
     assert!(sent.text_gamma.is_none());
     assert!(sent.text_offset_dark.is_none());
     let mut stored = section;

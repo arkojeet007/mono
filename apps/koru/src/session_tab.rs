@@ -89,6 +89,14 @@ pub struct PendingLaunch {
     /// Continue the agent's most recent conversation in that folder rather
     /// than start a fresh one (`launch-resume`). Raw agents only.
     pub resume: bool,
+    /// Optional explicit external session/conversation id to resume (e.g.
+    /// `claude --resume <id>`, `codex resume <id>`, `agy --resume <id>`).
+    pub resume_session_id: Option<String>,
+    /// Optional agent config/home dir where `resume_session_id` was discovered.
+    pub resume_config_dir: Option<std::path::PathBuf>,
+    /// Optional custom initial display name (e.g. a resumed conversation's title)
+    /// sent to the session host instead of the generic profile name.
+    pub display_name: Option<String>,
 }
 
 pub struct SessionView {
@@ -106,6 +114,10 @@ pub struct SessionView {
     /// One fresh attempt if a resume launch fails before attachment. Taken
     /// when retried and cleared on attachment, so a later exit never restarts.
     pub resume_fallback: Option<PendingLaunch>,
+    /// External CLI `(profile, session_id)` resumed by this tab, preserved
+    /// after `pending_launch` is taken so the worktree session picker can hide
+    /// sessions that are already running in Koru.
+    pub resumed_external: Option<(koru_session_profiles::ProfileLabel, String)>,
     /// What this tab was when it was saved — its folder, its project, whether
     /// it was a raw terminal — kept from a restore until the Agent's first
     /// catalog says the session is still alive (then it is dropped) or is not
@@ -135,6 +147,22 @@ pub struct SessionView {
     pointer: (f32, f32),
     /// Whether a press is held, so `mouse_move` can be a drag.
     pressed: bool,
+    /// Full tab viewport before carving out the optional Koru Code header & Files pane.
+    viewport: (f32, f32),
+    /// Session header shown when this terminal belongs to a Koru Code project (Frame 4).
+    code_header: crate::code::header::WorktreeHeader,
+    code_header_data: Option<crate::code::header::WorktreeHeaderData>,
+    pending_header_action: Option<crate::code::header::HeaderAction>,
+    /// Right-hand Files explorer pane (Frame 4).
+    files_pane: crate::code::files_pane::FilesPane,
+    files_pane_width: f32,
+    resizing_files_pane: bool,
+    hover_files_divider: bool,
+    pending_files_pane_width: Option<f32>,
+    pending_files_action: Option<crate::code::files_pane::FilesPaneAction>,
+    /// Project + folder remembered from `pending_launch` so the Code session
+    /// header never flickers away while the launch IPC is in flight.
+    pub code_project: Option<(ProjectId, String)>,
 }
 
 impl SessionView {
@@ -163,6 +191,21 @@ impl SessionView {
             .set_appearance(crate::terminal_prefs::appearance_for(
                 pending_launch.as_ref().map(|launch| &launch.profile.id),
             ));
+        let code_project = pending_launch.as_ref().and_then(|launch| {
+            let pid = launch.project?;
+            let folder = launch
+                .working_directory
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned())
+                .filter(|s| !s.is_empty())?;
+            Some((pid, folder))
+        });
+        let resumed_external = pending_launch.as_ref().and_then(|launch| {
+            launch
+                .resume_session_id
+                .as_ref()
+                .map(|id| (launch.profile.label, id.clone()))
+        });
         Self {
             surface,
             session: None,
@@ -172,6 +215,7 @@ impl SessionView {
                 .map(|launch| launch.profile.id.clone()),
             pending_launch,
             resume_fallback: None,
+            resumed_external,
             recovery: None,
             offer: None,
             offer_auto_start: false,
@@ -179,7 +223,142 @@ impl SessionView {
             engine: TextEngine::new(),
             pointer: (0.0, 0.0),
             pressed: false,
+            viewport: (0.0, 0.0),
+            code_header: Default::default(),
+            code_header_data: None,
+            pending_header_action: None,
+            files_pane: Default::default(),
+            files_pane_width: crate::code::files_pane::FILES_PANE_WIDTH,
+            resizing_files_pane: false,
+            hover_files_divider: false,
+            pending_files_pane_width: None,
+            pending_files_action: None,
+            code_project,
         }
+    }
+
+    pub fn is_resizing_files_pane(&self) -> bool {
+        self.resizing_files_pane
+    }
+
+    /// The external CLI `(profile, session_id)` this tab is currently running
+    /// or launching, if any. Returns `None` once the session exits, fails, or
+    /// falls back to a recovery offer.
+    pub fn running_external_session(&self) -> Option<(koru_session_profiles::ProfileLabel, &str)> {
+        if self.offer.is_some()
+            || matches!(
+                self.surface.status,
+                koru_agents_ui::PaneStatus::Exited
+                    | koru_agents_ui::PaneStatus::Failed
+                    | koru_agents_ui::PaneStatus::AgentUnavailable
+            )
+        {
+            return None;
+        }
+        if let Some((profile, id)) = self.resumed_external.as_ref() {
+            return Some((*profile, id.as_str()));
+        }
+        self.pending_launch.as_ref().and_then(|launch| {
+            launch
+                .resume_session_id
+                .as_deref()
+                .map(|id| (launch.profile.label, id))
+        })
+    }
+
+    pub fn set_files_pane_width(&mut self, width: f32) -> bool {
+        let clamped = width.clamp(
+            crate::code::files_pane::FILES_PANE_MIN_WIDTH,
+            crate::code::files_pane::FILES_PANE_MAX_WIDTH,
+        );
+        if (self.files_pane_width - clamped).abs() < 0.5 || self.resizing_files_pane {
+            return false;
+        }
+        self.files_pane_width = clamped;
+        let (w, h) = self.viewport;
+        if w > 0.0 && h > 0.0 {
+            self.apply_surface_bounds(w, h);
+        }
+        true
+    }
+
+    pub fn take_files_pane_width(&mut self) -> Option<f32> {
+        self.pending_files_pane_width.take()
+    }
+
+    pub fn set_files_wake(
+        &mut self,
+        wake: Option<winit::event_loop::EventLoopProxy<koru_workspace_host::app::Wake>>,
+    ) {
+        self.files_pane.set_wake(wake);
+    }
+
+    /// Update the Koru Code session header and Files pane root for this terminal tab.
+    pub fn set_code_header(
+        &mut self,
+        data: Option<crate::code::header::WorktreeHeaderData>,
+    ) -> bool {
+        let folder = data
+            .as_ref()
+            .filter(|d| !d.folder_path.is_empty())
+            .map(|d| std::path::PathBuf::from(&d.folder_path));
+        let root_changed = self.files_pane.set_root(folder);
+        if self.code_header_data == data {
+            return root_changed;
+        }
+        self.code_header_data = data;
+        let (w, h) = self.viewport;
+        if w > 0.0 && h > 0.0 {
+            self.apply_surface_bounds(w, h);
+        }
+        true
+    }
+
+    pub fn take_code_header_action(&mut self) -> Option<crate::code::header::HeaderAction> {
+        self.pending_header_action.take()
+    }
+
+    pub fn take_files_pane_action(&mut self) -> Option<crate::code::files_pane::FilesPaneAction> {
+        self.pending_files_action.take()
+    }
+
+    fn header_height(&self) -> f32 {
+        self.code_header_data
+            .as_ref()
+            .map(crate::code::header::WorktreeHeader::total_height)
+            .unwrap_or(0.0)
+    }
+
+    fn files_pane_width(&self, total_w: f32) -> f32 {
+        let open = self
+            .code_header_data
+            .as_ref()
+            .is_some_and(|d| d.files_pane_open);
+        if !open || total_w < 460.0 {
+            return 0.0;
+        }
+        let max_w = (total_w - 240.0)
+            .max(crate::code::files_pane::FILES_PANE_MIN_WIDTH)
+            .min(crate::code::files_pane::FILES_PANE_MAX_WIDTH);
+        self.files_pane_width
+            .clamp(crate::code::files_pane::FILES_PANE_MIN_WIDTH, max_w)
+            .min((total_w - 240.0).max(0.0))
+    }
+
+    fn on_files_divider(&self, x: f32) -> bool {
+        let files_w = self.files_pane_width(self.viewport.0);
+        if files_w <= 0.0 {
+            return false;
+        }
+        let divider_x = self.viewport.0 - files_w;
+        (x - divider_x).abs() <= crate::code::files_pane::DIVIDER_HIT_HALF_W
+    }
+
+    fn apply_surface_bounds(&mut self, w: f32, h: f32) {
+        let top = self.header_height();
+        let right = self.files_pane_width(w);
+        self.surface.bounds = Rect::new(0.0, top, (w - right).max(0.0), (h - top).max(0.0));
+        let _ = self.surface.renegotiate_grid();
     }
 
     /// Show or hide the pending-input composer — koru.exe's spelling of
@@ -459,6 +638,15 @@ impl View for SessionView {
         text: Option<&str>,
         mods: ModifiersState,
     ) -> bool {
+        if self.files_pane_width(self.viewport.0) > 0.0 && self.files_pane.is_focused() {
+            let (handled, action) = self.files_pane.key(&mut self.engine, key, text, mods);
+            if let Some(act) = action {
+                self.pending_files_action = Some(act);
+            }
+            if handled {
+                return true;
+            }
+        }
         // A recovered tab has no terminal behind it to type into.
         if let Some(offer) = self.offer.as_mut() {
             return offer.key(key);
@@ -528,6 +716,30 @@ impl View for SessionView {
 
     fn mouse_down(&mut self, _ws: &mut WorkspaceDoc, x: f32, y: f32, ctrl: bool) -> bool {
         self.pointer = (x, y);
+        if self.on_files_divider(x) {
+            self.resizing_files_pane = true;
+            self.hover_files_divider = true;
+            return true;
+        }
+        let files_w = self.files_pane_width(self.viewport.0);
+        let main_w = (self.viewport.0 - files_w).max(0.0);
+        if files_w > 0.0 && x >= main_w {
+            let (handled, action) = self.files_pane.pointer_press(&mut self.engine, x, y);
+            if let Some(act) = action {
+                self.pending_files_action = Some(act);
+            }
+            return handled;
+        }
+        self.files_pane.blur();
+        if let Some(data) = &self.code_header_data {
+            let h = crate::code::header::WorktreeHeader::total_height(data);
+            if y < h && x < main_w {
+                if let Some(action) = self.code_header.pointer_press(x, y, data) {
+                    self.pending_header_action = Some(action);
+                }
+                return true;
+            }
+        }
         if let Some(offer) = self.offer.as_mut() {
             return offer.mouse_down(
                 &mut self.engine,
@@ -564,6 +776,29 @@ impl View for SessionView {
 
     fn mouse_move(&mut self, x: f32, y: f32) -> bool {
         self.pointer = (x, y);
+        if self.resizing_files_pane {
+            let max_w = (self.viewport.0 - 240.0)
+                .max(crate::code::files_pane::FILES_PANE_MIN_WIDTH)
+                .min(crate::code::files_pane::FILES_PANE_MAX_WIDTH);
+            let next =
+                (self.viewport.0 - x).clamp(crate::code::files_pane::FILES_PANE_MIN_WIDTH, max_w);
+            if (next - self.files_pane_width).abs() >= 0.5 {
+                self.files_pane_width = next;
+                let (w, h) = self.viewport;
+                self.apply_surface_bounds(w, h);
+                return true;
+            }
+            return false;
+        }
+        let on_div = self.on_files_divider(x);
+        let mut chrome_changed = on_div != self.hover_files_divider;
+        self.hover_files_divider = on_div;
+        if self.code_header_data.is_some() {
+            chrome_changed |= self.code_header.pointer_move(x, y);
+        }
+        if self.files_pane_width(self.viewport.0) > 0.0 {
+            chrome_changed |= self.files_pane.pointer_move(x, y);
+        }
         if let Some(offer) = self.offer.as_mut() {
             return offer.mouse_move(
                 &mut self.engine,
@@ -571,30 +806,35 @@ impl View for SessionView {
                 self.surface.bounds,
                 x,
                 y,
-            );
+            ) || chrome_changed;
         }
         let composer = self.surface.split().1;
         if self.surface.watching().watching() {
-            return self.surface.hover_watch_band(x, y);
+            return self.surface.hover_watch_band(x, y) || chrome_changed;
         }
         if composer.h > 0.0 && composer.contains(x, y) {
-            return self.surface.pending.pointer_moved(composer, x, y);
+            return self.surface.pending.pointer_moved(composer, x, y) || chrome_changed;
         }
         let left_composer = self.surface.pending.pointer_moved(composer, -1.0, -1.0);
         if !self.pressed || self.surface.session_is_managed {
-            return left_composer;
+            return left_composer || chrome_changed;
         }
         let Some(point) = self.cell_at(x, y) else {
-            return left_composer;
+            return left_composer || chrome_changed;
         };
         let outcome = self
             .surface
             .view
             .pointer_drag(point, self.pointer_modifiers(false));
-        outcome.handled || outcome.redraw || left_composer
+        outcome.handled || outcome.redraw || left_composer || chrome_changed
     }
 
     fn mouse_up(&mut self, _ws: &mut WorkspaceDoc) -> bool {
+        if self.resizing_files_pane {
+            self.resizing_files_pane = false;
+            self.pending_files_pane_width = Some(self.files_pane_width);
+            return true;
+        }
         if !std::mem::take(&mut self.pressed) {
             return false;
         }
@@ -623,12 +863,25 @@ impl View for SessionView {
 
     fn mouse_double_click(&mut self, _ws: &WorkspaceDoc, x: f32, y: f32) -> bool {
         self.pointer = (x, y);
+        let files_w = self.files_pane_width(self.viewport.0);
+        if files_w > 0.0 && x >= self.viewport.0 - files_w {
+            if let Some(action) = self.files_pane.pointer_double_click(x, y) {
+                self.pending_files_action = Some(action);
+                return true;
+            }
+            return false;
+        }
         // A double click selects a word; the click count is the container's
         // timing, and the surface must never do it twice.
         self.grid_press(x, y, false, 2)
     }
 
     fn scroll_by(&mut self, delta: MouseScrollDelta) {
+        let files_w = self.files_pane_width(self.viewport.0);
+        if files_w > 0.0 && self.files_pane.contains(self.pointer.0, self.pointer.1) {
+            self.files_pane.scroll_by(delta);
+            return;
+        }
         if self.offer.is_some() {
             return;
         }
@@ -658,14 +911,24 @@ impl View for SessionView {
     }
 
     fn set_viewport(&mut self, w: f32, h: f32) {
-        self.surface.bounds = Rect::new(0.0, 0.0, w, h);
-        // A resize mid-switch retargets the switch rather than resizing the
-        // process still on screen; a live grid renegotiates its viewport. The
-        // surface makes that choice — see `SessionSurface::renegotiate_grid`.
-        let _ = self.surface.renegotiate_grid();
+        self.viewport = (w, h);
+        self.apply_surface_bounds(w, h);
     }
 
     fn cursor_icon(&self) -> CursorIcon {
+        if self.resizing_files_pane || self.hover_files_divider {
+            return CursorIcon::ColResize;
+        }
+        let files_w = self.files_pane_width(self.viewport.0);
+        if files_w > 0.0 && self.files_pane.contains(self.pointer.0, self.pointer.1) {
+            return self.files_pane.cursor_icon();
+        }
+        if let Some(data) = &self.code_header_data {
+            let h = crate::code::header::WorktreeHeader::total_height(data);
+            if self.pointer.1 < h {
+                return self.code_header.cursor_icon();
+            }
+        }
         if let Some(offer) = self.offer.as_ref() {
             return offer.cursor();
         }
@@ -711,7 +974,7 @@ impl View for SessionView {
         _workspace: &Workspace,
         _images: &koru_draw::ImageCache,
         root: Affine,
-        _caret_on: bool,
+        caret_on: bool,
         _pointer: (f32, f32),
     ) {
         // **`scale` is the factor the window appends *after* the scene — and
@@ -733,6 +996,22 @@ impl View for SessionView {
         // (`the_workspace_host_chain_has_no_seams_at_fractional_zoom`).
         let scale = 1.0;
         self.surface.scale = scale;
+
+        let files_w = self.files_pane_width(self.viewport.0);
+        let main_w = (self.viewport.0 - files_w).max(0.0);
+        if let Some(data) = self.code_header_data.clone() {
+            let h = crate::code::header::WorktreeHeader::total_height(&data);
+            if h > 0.0 {
+                self.code_header.draw(
+                    scene,
+                    root,
+                    &mut self.engine,
+                    Rect::new(0.0, 0.0, main_w, h),
+                    &data,
+                );
+            }
+        }
+
         // A recovered tab paints its offer over the terminal's own ground and
         // nothing else: there is no grid, no composer and no status.
         if let Some(offer) = self.offer.as_ref() {
@@ -755,6 +1034,15 @@ impl View for SessionView {
             );
             let runs_end = scene.encoding().resources.glyph_runs.len();
             koru_draw::text_rendering::record_surface_theme(scene, runs_start..runs_end, dark);
+            if files_w > 0.0 {
+                self.files_pane.draw(
+                    scene,
+                    root,
+                    &mut self.engine,
+                    Rect::new(main_w, 0.0, files_w, self.viewport.1),
+                    caret_on,
+                );
+            }
             return;
         }
         let appearance = crate::terminal_prefs::appearance_for(self.profile_key.as_ref());
@@ -827,6 +1115,29 @@ impl View for SessionView {
         // The `View` boundary has no presented hook; a drawn frame is the
         // closest moment to acknowledge the transcript the person saw.
         self.surface.presented_managed();
+        if files_w > 0.0 {
+            self.files_pane.draw(
+                scene,
+                root,
+                &mut self.engine,
+                Rect::new(main_w, 0.0, files_w, self.viewport.1),
+                caret_on,
+            );
+            if self.resizing_files_pane || self.hover_files_divider {
+                let p = theme::p();
+                let color = if self.resizing_files_pane {
+                    p.accent
+                } else {
+                    p.accent.multiply_alpha(0.5)
+                };
+                koru_draw::scene::fill(
+                    scene,
+                    root,
+                    color,
+                    &koru_draw::scene::rect(main_w - 0.5, 0.0, 2.0, self.viewport.1),
+                );
+            }
+        }
     }
 
     fn animating(&self) -> bool {
@@ -853,7 +1164,9 @@ impl View for SessionView {
                 .set_cursor_preferences(crate::terminal_prefs::cursor());
         }
         let eligible = self.surface.blink_eligible();
-        self.surface.maintain_cursor_blink(eligible, now) || restyled
+        let blinked = self.surface.maintain_cursor_blink(eligible, now);
+        let polled = self.files_pane.poll();
+        blinked || restyled || polled
     }
 }
 

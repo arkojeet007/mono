@@ -2168,7 +2168,7 @@ impl TasksRail {
             match super::quick_filter::spans(text, words) {
                 Some(spans) => {
                     let p = theme::p();
-                    let line = engine.simple_layout(text, theme::role::row());
+                    let line = engine.simple_layout(text, theme::role::ui());
                     koru_ui::highlighted_text::draw_highlighted_line(
                         scene,
                         root,
@@ -2178,7 +2178,7 @@ impl TasksRail {
                         rect.x,
                         rect.y + (rect.h - scene::first_line_height(&line)) * 0.5,
                         rect.w,
-                        theme::role::row(),
+                        theme::role::ui(),
                         colour,
                         p.text,
                         p.highlights[0].1,
@@ -2186,7 +2186,7 @@ impl TasksRail {
                     return;
                 }
                 None => {
-                    let label = engine.simple_layout(text, theme::role::row());
+                    let label = engine.simple_layout(text, theme::role::ui());
                     scene.push_clip_layer(
                         vello::peniko::Fill::NonZero,
                         root,
@@ -2205,7 +2205,7 @@ impl TasksRail {
                 }
             }
         }
-        let label = engine.simple_layout(text, theme::role::row());
+        let label = engine.simple_layout(text, theme::role::ui());
         scene.push_clip_layer(
             vello::peniko::Fill::NonZero,
             root,

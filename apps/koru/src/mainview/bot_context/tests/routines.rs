@@ -330,25 +330,42 @@ fn routine_context_reads_only_selected_visible_section() {
 }
 
 #[test]
-fn routine_context_replaces_pages_and_rejects_superseded_replies() {
+fn routine_context_joins_pages_automatically_and_rejects_superseded_replies() {
     let (mut v, _w) = on_document();
     let bot = bot();
     let mut p = page(&bot);
-    p.next_schedule = Some(p.items[0].schedule_id);
-    let (commands, tx) = setup(&mut v, &bot, p.clone());
-    let next = crate::bots::view::context_routines::NEXT;
-    assert!(v.bot_context_action(next));
-    let seq = request(&mut v, &commands);
-    let mut newer = page(&bot);
-    newer.items = (0..16).map(|_| item()).collect();
+    p.items = (0..17).map(|_| item()).collect();
+    p.items.sort_by_key(|row| row.schedule_id.as_uuid());
+    let mut last = page(&bot);
+    last.items = p.items.split_off(16);
+    let first_id = p.items[0].schedule_id;
+    let last_id = last.items[0].schedule_id;
+    if let BotRoutineLiveObservation::Current { next, .. } = &mut last.items[0].live {
+        *next = RoutineNextObservation::Exact { at_ms: 1_000 };
+    }
+    let cursor = p.items[15].schedule_id;
+    p.next_schedule = Some(cursor);
+    let (commands, tx) = setup(&mut v, &bot, p);
+    held(&mut v).shown_pass(None);
+    let seq = commands
+        .try_iter()
+        .find_map(|cmd| match cmd {
+            Command::ReadRoutines {
+                seq,
+                after: Some(id),
+                ..
+            } if id == cursor => Some(seq),
+            _ => None,
+        })
+        .expect("the next batch is requested without a click");
     answer(&mut v, &tx, &bot, seq.wrapping_sub(1), Ok(page(&bot)));
-    assert_eq!(held(&mut v).routines.held.as_ref().unwrap().items.len(), 1);
-    answer(&mut v, &tx, &bot, seq, Ok(newer.clone()));
-    assert_eq!(held(&mut v).routines.held.as_ref().unwrap().items.len(), 16);
-    assert_eq!(
-        held(&mut v).routines.held.as_ref().unwrap().items[0].schedule_id,
-        newer.items[0].schedule_id
-    );
+    assert!(held(&mut v).routines.held.is_none());
+    answer(&mut v, &tx, &bot, seq, Ok(last));
+    let list = held(&mut v).routines.held.as_ref().unwrap();
+    assert_eq!(list.items.len(), 17);
+    assert!(list.next_schedule.is_none());
+    assert!(rect(&v, details_key(last_id)).y < rect(&v, details_key(first_id)).y);
+    assert!(!lines(&v).contains("Next routines"));
     // Same view, same A identity again: the old A answer must not acquire the
     // newer request's identity after the intermediate B reset.
     let b = koru_ai_core::bots::BotId::mint();

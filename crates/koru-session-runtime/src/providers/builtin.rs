@@ -48,6 +48,12 @@ fn builtin_providers_inner(
             AcpRoute::antigravity(),
         ),
         (koru_session_profiles::DEVIN_REGISTRATION, AcpRoute::devin()),
+        (
+            koru_session_profiles::COPILOT_REGISTRATION,
+            AcpRoute::copilot(),
+        ),
+        (koru_session_profiles::QWEN_REGISTRATION, AcpRoute::qwen()),
+        (koru_session_profiles::MUSE_REGISTRATION, AcpRoute::muse()),
     ] {
         let mut factory = AcpFactory::new(route, paths.clone());
         if let Some(accounts) = accounts.clone() {

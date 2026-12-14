@@ -39,6 +39,26 @@ fn seated() -> (MainView, Workspace) {
 }
 
 #[test]
+fn empty_context_is_announced_only_while_the_column_is_open() {
+    let (mut view, _) = seated();
+    assert!(view.open_metrics(koru_ai_core::bots::MetricsScope::Workspace));
+    let message = koru_i18n::t(crate::format::lang(), koru_i18n::Key::ContextPaneEmpty);
+    let announced = |view: &MainView| {
+        by_role(view, Role::Label)
+            .iter()
+            .any(|node| node.label.as_deref() == Some(message))
+    };
+    assert!(!announced(&view));
+    view.context.set_immediately(true);
+    view.relayout();
+    assert!(announced(&view));
+    let shown = view.semantics_revision();
+    assert!(view.toggle_context());
+    assert_ne!(shown, view.semantics_revision());
+    assert!(!announced(&view));
+}
+
+#[test]
 fn f6_and_rail_arrow_focus_moves_invalidate_the_native_projection() {
     koru_features::testing::with(koru_features::Features::ALL_OFF, || {
         let (mut view, mut workspace) = seated();
@@ -66,6 +86,26 @@ fn f6_and_rail_arrow_focus_moves_invalidate_the_native_projection() {
                 .any(|node| Some(node.occurrence.clone()) == view.accessibility_focus(VIEW))
         );
     });
+}
+
+#[test]
+fn bot_settings_controls_keep_their_key_through_accessibility() {
+    use crate::bots::view::{new_bot, region};
+    use koru_draw::el::Key as ElementKey;
+    let (v, _) = seated();
+    let cx = v.shell(VIEW);
+    for key in [
+        region::GENERAL,
+        new_bot::STYLE,
+        new_bot::CLOSE,
+        new_bot::JOIN_WAITLIST,
+        region::identity_face_key(7),
+        ElementKey::model(2, "avatar-style"),
+        ElementKey::model(21, "knowledge-open"),
+        ElementKey::model(21, "knowledge-remove"),
+    ] {
+        assert_eq!(super::bot_key(super::bot_occurrence(&cx, key)), Some(key));
+    }
 }
 
 /// The tree this window would publish right now, flattened for searching.

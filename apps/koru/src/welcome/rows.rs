@@ -33,10 +33,20 @@ pub enum RowId {
     TerminalAgent,
     /// Drawn, with nothing behind it yet.
     OwnApps,
+    /// *Sync with Koru Cloud* — the free account, offered only while this
+    /// computer syncs with no Cloud account (`WelcomeCloud::Offline`).
+    Cloud,
+    /// *Set up your agent runtimes*, through its *Manage runtimes* link.
+    Runtimes,
+    /// *Create your first bot* — the New bot dialog.
+    FirstBot,
+    /// *Access your workspace from Claude, ChatGPT, Grok and others* — the
+    /// hosted MCP server, as a custom connector or through the plugin.
+    Assistants,
 }
 
 impl RowId {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 19] = [
         Self::FirstDocument,
         Self::Documents,
         Self::Files,
@@ -52,6 +62,10 @@ impl RowId {
         Self::Mcp,
         Self::TerminalAgent,
         Self::OwnApps,
+        Self::Cloud,
+        Self::Runtimes,
+        Self::FirstBot,
+        Self::Assistants,
     ];
 
     /// The stable storage key. **Never change one.**
@@ -72,6 +86,10 @@ impl RowId {
             Self::Mcp => "mcp",
             Self::TerminalAgent => "terminal-agent",
             Self::OwnApps => "own-apps",
+            Self::Cloud => "cloud",
+            Self::Runtimes => "runtimes",
+            Self::FirstBot => "first-bot",
+            Self::Assistants => "assistants",
         }
     }
 
@@ -98,7 +116,8 @@ impl RowId {
         match self {
             Self::AppMenu => koru_autostart::app_menu::SUPPORTED,
             Self::Reminder => koru_features::reminders(),
-            Self::TerminalAgent => koru_features::agents(),
+            Self::TerminalAgent | Self::Runtimes => koru_features::agents(),
+            Self::FirstBot => crate::bots::shown(),
             Self::Learn | Self::TaskList | Self::Ai | Self::Phone | Self::Watch | Self::OwnApps => {
                 false
             }
@@ -112,9 +131,14 @@ impl RowId {
     }
 
     /// Whether the row is part of its section's *n of m done*. The device
-    /// rows tick but are not counted — their section has no count.
+    /// rows tick but are not counted — their section has no count — and
+    /// neither do the one-row sections', where *0 of 1* would say nothing.
     pub const fn counted(self) -> bool {
-        self.ticks() && !matches!(self, Self::Phone | Self::Computer)
+        self.ticks()
+            && !matches!(
+                self,
+                Self::Phone | Self::Computer | Self::Cloud | Self::Runtimes | Self::FirstBot
+            )
     }
 
     /// Every id the container asks the Store about.
@@ -127,16 +151,24 @@ impl RowId {
     }
 }
 
-/// The three bordered cards below *Customize*.
+/// The bordered cards below *Customize*.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Section {
     FirstMinutes,
     Devices,
+    Agents,
+    Bots,
     Further,
 }
 
 impl Section {
-    pub const ALL: [Self; 3] = [Self::FirstMinutes, Self::Devices, Self::Further];
+    pub const ALL: [Self; 5] = [
+        Self::FirstMinutes,
+        Self::Devices,
+        Self::Agents,
+        Self::Bots,
+        Self::Further,
+    ];
 
     /// The section's rows this build shows, in order — what is laid out,
     /// counted and targeted. A hidden row ([`RowId::shown_in_product`]) is not
@@ -156,13 +188,16 @@ impl Section {
                 RowId::FirstDocument,
                 RowId::Documents,
                 RowId::Files,
+                RowId::Assistants,
                 RowId::Learn,
                 RowId::AppMenu,
                 RowId::TaskList,
                 RowId::Reminder,
                 RowId::Feedback,
             ],
-            Self::Devices => &[RowId::Phone, RowId::Computer, RowId::Watch],
+            Self::Devices => &[RowId::Cloud, RowId::Phone, RowId::Computer, RowId::Watch],
+            Self::Agents => &[RowId::Runtimes],
+            Self::Bots => &[RowId::FirstBot],
             Self::Further => &[RowId::Ai, RowId::TerminalAgent, RowId::Mcp, RowId::OwnApps],
         }
     }
@@ -178,6 +213,8 @@ impl Section {
         match self {
             Self::FirstMinutes => super::FIRST_MINUTES_LABEL,
             Self::Devices => super::DEVICES_LABEL,
+            Self::Agents => super::AGENTS_LABEL,
+            Self::Bots => super::BOTS_LABEL,
             Self::Further => super::FURTHER_LABEL,
         }
     }

@@ -3778,24 +3778,30 @@ fn the_caret_lane_is_reserved_only_where_a_caret_can_appear() {
         inner_x + theme::NAV_PAD,
         "a files row never draws a caret and never reserves the lane"
     );
-    v.mode = NavigatorMode::Agents;
+    v.mode = NavigatorMode::Code;
     assert_eq!(
         v.row_parts(&leaf, r).icon.x,
         inner_x + theme::NAV_PAD,
-        "an agents leaf"
+        "a Code leaf aligns with a Documents row (no permanent caret lane)"
     );
     let mut parent = leaf.clone();
     parent.has_children = true;
     let parts = v.row_parts(&parent, r);
     assert_eq!(
         parts.icon.x,
-        inner_x + theme::NAV_PAD + theme::NAV_INDENT,
-        "an agents row with children pays for the lane"
+        inner_x + theme::NAV_PAD,
+        "a Code parent aligns its icon with a sibling leaf at the same depth"
     );
     assert_eq!(
-        parts.caret.x,
-        inner_x + theme::NAV_PAD,
-        "and its caret sits in it"
+        parts.caret, parts.icon,
+        "and its chevron takes the icon slot on hover, matching Documents"
+    );
+    let mut child = leaf.clone();
+    child.depth = 1;
+    assert_eq!(
+        v.row_parts(&child, r).icon.x,
+        parts.icon.x + theme::NAV_INDENT,
+        "a depth-1 child sits one full indent right of its parent"
     );
 }
 
@@ -4976,29 +4982,23 @@ fn agents_mode_projects_the_catalog_to_rows() {
             ("Alpha", 0),
             ("one", 1),
             // Case-folded name order, so "beta" sorts beside "Alpha" rather
-            // than after "Zed".
+            // than after "Zed". Unassigned sessions are omitted from Code mode.
             ("beta", 0),
-            // The bucket is last, holding the unplaced and the stray — never
-            // the hidden project's session.
-            ("Unassigned", 0),
-            ("loose", 1),
-            ("stray", 1),
         ]
     );
 }
 
-/// An empty catalog still shows the heading (with its `+`, the way in) over
-/// the bucket — Koru Terminal's rule: the bucket is drawn when it holds
-/// something or when the tree would otherwise be blank.
+/// An empty Code catalog shows only the `Projects` heading row (with `+`);
+/// the dashed "No projects yet" empty card renders beneath it.
 #[test]
-fn an_empty_agents_catalog_shows_the_heading_and_the_bucket() {
+fn an_empty_agents_catalog_shows_the_heading_and_no_unassigned_bucket() {
     let (mut v, _here) = agents_pane();
     v.set_agent_projects(Vec::new());
     v.rebuild_from_entries(&[]);
     assert_eq!(
         agent_labels(&v),
-        vec![("Projects", 0), ("Unassigned", 0)],
-        "a blank pane with nothing under its heading is worse"
+        vec![("Projects", 0)],
+        "no Unassigned or Schedules rows appear in an empty Code catalog"
     );
 }
 
@@ -5338,10 +5338,10 @@ fn a_navigator_showing_documents_does_not_turn_for_a_working_run() {
 #[test]
 fn the_agents_mode_button_is_a_robot() {
     assert_eq!(
-        ExploreView::navigator_mode_icon(NavigatorMode::Agents),
-        koru_draw::icons::ROBOT
+        ExploreView::navigator_mode_icon(NavigatorMode::Code),
+        koru_draw::icons::CODE
     );
-    assert_ne!(koru_draw::icons::ROBOT, koru_draw::icons::TERMINAL);
+    assert_ne!(koru_draw::icons::CODE, koru_draw::icons::TERMINAL);
 }
 
 /// Dragging a session between projects: past the arm threshold the release on
@@ -5359,8 +5359,8 @@ fn dragging_a_session_onto_a_project_reports_the_move() {
     v.set_agent_sessions(vec![one, a_session("loose", None, 2)]);
 
     let a = area();
-    // Rows: [Projects, Alpha, one, Beta, Unassigned, loose].
-    let row_y: Vec<f32> = (0..6).map(|i| row_centre(&v, a, i)).collect();
+    // Rows: [Projects, Alpha, one, Beta].
+    let row_y: Vec<f32> = (0..4).map(|i| row_centre(&v, a, i)).collect();
     let grab_y = row_y[2];
     let drag_to = |v: &mut ExploreView, to: f32| {
         let (_, r) = v.row_rects(a)[2];
@@ -5378,14 +5378,6 @@ fn dragging_a_session_onto_a_project_reports_the_move() {
         "dropped on the Beta group row"
     );
     assert_eq!(
-        drag_to(&mut v, row_y[5]),
-        Outcome::MoveSessionToProject {
-            session,
-            project: None,
-        },
-        "dropped inside the bucket: assigned to no project"
-    );
-    assert_eq!(
         drag_to(&mut v, row_y[1]),
         Outcome::Consumed,
         "dropped where it already is: a no-op, not a verb"
@@ -5398,14 +5390,7 @@ fn dragging_a_session_onto_a_project_reports_the_move() {
     // The cache was never reordered: the catalog's collation stands.
     assert_eq!(
         agent_labels(&v),
-        vec![
-            ("Projects", 0),
-            ("Alpha", 0),
-            ("one", 1),
-            ("Beta", 0),
-            ("Unassigned", 0),
-            ("loose", 1),
-        ]
+        vec![("Projects", 0), ("Alpha", 0), ("one", 1), ("Beta", 0)]
     );
 }
 
@@ -5640,7 +5625,7 @@ fn a_runs_session_is_drawn_under_the_run_and_leaves_the_others_alone() {
     let mine = a_session("Codex (Embedded)", None, 1);
     let other = a_session("Codex (Embedded)", None, 2);
     let inside = a_session("bash", Some(project.id), 3);
-    let (mine_id, other_id) = (mine.id, other.id);
+    let (mine_id, _other_id) = (mine.id, other.id);
     v.set_agent_projects(vec![project]);
     v.set_agent_sessions(vec![mine, other, inside]);
 
@@ -5663,26 +5648,21 @@ fn a_runs_session_is_drawn_under_the_run_and_leaves_the_others_alone() {
             ("Projects", 0),
             ("Alpha", 0),
             ("bash", 1),
-            ("Unassigned", 0),
-            ("Codex (Embedded)", 1),
             ("Runs", 0),
             (run_name(run).as_str(), 1),
             ("Codex (Embedded)", 2),
         ],
-        "the run's session hangs under the run; the other one is still Unassigned"
+        "the run's session hangs under the run; Unassigned is omitted in Code mode"
     );
 
-    // The bucket keeps the session no run claimed, and the nested row is the
-    // one the run named.
-    let nested = v.rows[7].node;
+    // The nested row is the one the run named.
+    let nested = v.rows[5].node;
     assert_eq!(v.agent_session_id(nested), Some(mine_id));
-    let bucket = v.rows[4].node;
-    assert_eq!(v.agent_session_id(bucket), Some(other_id));
 
     // Pressing the nested row asks for that session, exactly as a row in a
     // project does — the tree says which session, never how it is opened.
     let a = area();
-    let (_, r) = v.row_rects(a)[7];
+    let (_, r) = v.row_rects(a)[5];
     assert_eq!(
         v.mouse_down(a, VIEW, on_label(r), r.centre().1, false),
         Outcome::Consumed,
@@ -5693,8 +5673,8 @@ fn a_runs_session_is_drawn_under_the_run_and_leaves_the_others_alone() {
     // The run folds like the group it has become, and its session goes with
     // it. Pressing the caret, not the row: the row itself still opens the
     // run.
-    let (_, run_rect) = v.row_rects(a)[6];
-    let row = v.rows[6].clone();
+    let (_, run_rect) = v.row_rects(a)[4];
+    let row = v.rows[4].clone();
     let (cx, cy) = v.caret_rect(&row, run_rect).centre();
     assert_eq!(v.mouse_down(a, VIEW, cx, cy, false), Outcome::Consumed);
     v.show_documents();
@@ -5707,8 +5687,8 @@ fn a_runs_session_is_drawn_under_the_run_and_leaves_the_others_alone() {
     assert!(v.agent_collapsed.contains(&row.node));
     // Open it again, so the last assertion is about the listing rather than
     // about a fold left behind.
-    let (_, run_rect) = v.row_rects(a)[6];
-    let (cx, cy) = v.caret_rect(&v.rows[6].clone(), run_rect).centre();
+    let (_, run_rect) = v.row_rects(a)[4];
+    let (cx, cy) = v.caret_rect(&v.rows[4].clone(), run_rect).centre();
     assert_eq!(v.mouse_down(a, VIEW, cx, cy, false), Outcome::Consumed);
 
     // A run this device is not driving has no child at all.
@@ -5729,22 +5709,15 @@ fn a_runs_session_is_drawn_under_the_run_and_leaves_the_others_alone() {
             ("Projects", 0),
             ("Alpha", 0),
             ("bash", 1),
-            ("Unassigned", 0),
-            ("Codex (Embedded)", 1),
-            ("Codex (Embedded)", 1),
             ("Runs", 0),
             (run_name(run).as_str(), 1),
         ],
-        "the session the run has let go of is back in the bucket"
+        "the run keeps its row without an Unassigned bucket"
     );
 }
 
-/// **An empty bucket does not survive the runs taking their sessions.**
-///
-/// The maintainers' own case: three delegated runs, three sessions, no projects.
-/// Every session now hangs under its run, and *Unassigned* is drawn only
-/// when it holds something or when the tree would otherwise be blank — with
-/// a *Runs* group below it, it is neither.
+/// Unassigned sessions are omitted in Code mode, and once runs claim their
+/// sessions each session appears under its run.
 #[test]
 fn the_bucket_goes_when_every_session_it_held_is_under_a_run() {
     let (mut v, _here) = agents_pane();
@@ -5756,14 +5729,8 @@ fn the_bucket_goes_when_every_session_it_held_is_under_a_run() {
     v.set_agent_sessions(sessions);
     assert_eq!(
         agent_labels(&v),
-        vec![
-            ("Projects", 0),
-            ("Unassigned", 0),
-            ("Codex (Embedded)", 1),
-            ("Codex (Embedded)", 1),
-            ("Codex (Embedded)", 1),
-        ],
-        "before the runs are known, the bucket is where they are"
+        vec![("Projects", 0)],
+        "Unassigned bucket is omitted in Code mode"
     );
 
     let runs: Vec<_> = ids
@@ -6213,331 +6180,58 @@ fn every_row_of_a_selection_reads_the_same() {
     }
 }
 
-// ------------------------------------------------ scheduled work in Agents
-
-fn a_schedule_row(
-    schedule: koru_delegate_core::ScheduleId,
-    runs: Vec<crate::schedule_index::ScheduleRunRow>,
-) -> crate::schedule_index::ScheduleRow {
-    crate::schedule_index::ScheduleRow {
-        schedule,
-        name: "Daily review".into(),
-        paused: false,
-        rule: "Every weekday at 09:00".into(),
-        next: "Next: Sep 14, 09:00".into(),
-        owner: "Owner: this device".into(),
-        state: "Active".into(),
-        runs,
-        created_at_ms: 10,
-    }
-}
+// ------------------------------------------------ schedules omitted in Code
 
 #[test]
-fn paused_schedule_rows_keep_semantic_icon_state() {
-    let (mut view, _here) = agents_pane();
-    let active = koru_delegate_core::ScheduleId::mint();
-    let paused = koru_delegate_core::ScheduleId::mint();
-    let mut paused_row = a_schedule_row(paused, Vec::new());
-    paused_row.paused = true;
-    view.set_agent_schedules(
-        vec![a_schedule_row(active, Vec::new()), paused_row],
-        crate::schedule_index::CatalogState::Ready,
-    );
-
-    let active_node = view.agent_schedule_node(active).unwrap();
-    let paused_node = view.agent_schedule_node(paused).unwrap();
-    assert!(!view.agent_schedules_paused.contains(&active_node));
-    assert!(view.agent_schedules_paused.contains(&paused_node));
-}
-
-#[test]
-fn ctrl_selected_schedule_parents_report_one_homogeneous_menu_subject() {
-    let (mut view, _here) = agents_pane();
-    let schedules = [
-        koru_delegate_core::ScheduleId::mint(),
-        koru_delegate_core::ScheduleId::mint(),
-        koru_delegate_core::ScheduleId::mint(),
-    ];
-    view.set_agent_schedules(
-        schedules
-            .iter()
-            .copied()
-            .map(|schedule| a_schedule_row(schedule, Vec::new()))
-            .collect(),
-        crate::schedule_index::CatalogState::Ready,
-    );
-    let a = area();
-    for schedule in [schedules[0], schedules[2]] {
-        let node = view.agent_schedule_node(schedule).unwrap();
-        let index = view.rows.iter().position(|row| row.node == node).unwrap();
-        let y = row_centre(&view, a, index);
-        assert_eq!(
-            view.mouse_down(a, VIEW, on_label(a), y, true),
-            Outcome::Consumed
-        );
-    }
-
-    let selected = schedules
-        .iter()
-        .copied()
-        .filter(|schedule| *schedule != schedules[1])
-        .map(|schedule| view.agent_schedule_node(schedule).unwrap())
-        .collect::<HashSet<_>>();
-    assert_eq!(view.selection, selected);
-    let node = view.agent_schedule_node(schedules[2]).unwrap();
-    let index = view.rows.iter().position(|row| row.node == node).unwrap();
-    let y = row_centre(&view, a, index);
-    assert_eq!(
-        view.context_menu(a, on_label(a), y),
-        Outcome::AgentScheduleMenu {
-            schedules: vec![schedules[0], schedules[2]],
-            at: (on_label(a), y),
-        }
-    );
-}
-
-#[test]
-fn shift_selected_schedule_range_contains_only_schedule_parents() {
-    let (mut view, _here) = agents_pane();
-    let schedules = [
-        koru_delegate_core::ScheduleId::mint(),
-        koru_delegate_core::ScheduleId::mint(),
-        koru_delegate_core::ScheduleId::mint(),
-    ];
-    view.set_agent_schedules(
-        schedules
-            .iter()
-            .copied()
-            .map(|schedule| a_schedule_row(schedule, Vec::new()))
-            .collect(),
-        crate::schedule_index::CatalogState::Ready,
-    );
-    let a = area();
-    let first = view.agent_schedule_node(schedules[0]).unwrap();
-    let first_index = view.rows.iter().position(|row| row.node == first).unwrap();
-    assert_eq!(
-        view.mouse_down(
-            a,
-            VIEW,
-            on_label(a),
-            row_centre(&view, a, first_index),
-            true
-        ),
-        Outcome::Consumed
-    );
-
-    let last = view.agent_schedule_node(schedules[2]).unwrap();
-    let last_index = view.rows.iter().position(|row| row.node == last).unwrap();
-    assert_eq!(
-        view.mouse_down_with_modifiers(
-            a,
-            VIEW,
-            on_label(a),
-            row_centre(&view, a, last_index),
-            false,
-            true,
-        ),
-        Outcome::Consumed
-    );
-
-    assert_eq!(
-        view.selection,
-        schedules
-            .iter()
-            .map(|schedule| view.agent_schedule_node(*schedule).unwrap())
-            .collect(),
-        "metadata rows never join a schedule range"
-    );
-}
-
-/// The schedule is its own foldable, fixed-pitch group. A partial listing
-/// remains visible and says that it is partial; hiding usable rows would turn
-/// a recoverable catalog answer into a blank surface.
-#[test]
-fn schedules_are_a_foldable_agents_group_and_partial_rows_stay_visible() {
+fn schedules_are_omitted_from_the_code_sidebar() {
     let (mut view, _here) = agents_pane();
     let schedule = koru_delegate_core::ScheduleId::mint();
     let run = koru_delegate_core::RunId::from_uuid(uuid::Uuid::from_u128(0xa01));
     view.set_agent_schedules(
-        vec![a_schedule_row(
+        vec![crate::schedule_index::ScheduleRow {
             schedule,
-            vec![crate::schedule_index::ScheduleRunRow {
+            name: "Daily review".into(),
+            paused: false,
+            rule: "Every weekday at 09:00".into(),
+            next: "Next: Sep 14, 09:00".into(),
+            owner: "Owner: this device".into(),
+            state: "Active".into(),
+            runs: vec![crate::schedule_index::ScheduleRunRow {
                 run,
                 label: run_name(run),
             }],
-        )],
-        crate::schedule_index::CatalogState::Incomplete,
+            created_at_ms: 10,
+        }],
+        crate::schedule_index::CatalogState::Ready,
     );
 
     let labels = agent_labels(&view);
-    assert!(labels.contains(&("Routines", 0)));
-    assert!(labels.contains(&("Daily review", 1)));
-    assert!(labels.contains(&("Every weekday at 09:00", 2)));
-    assert!(labels.contains(&("Next: Sep 14, 09:00", 2)));
-    assert!(labels.contains(&("Owner: this device", 2)));
-    assert!(labels.contains(&("Active", 2)));
-    assert!(labels.iter().any(|(label, depth)| {
-        *depth == 1
-            && *label
-                == koru_i18n::t(
-                    crate::format::lang(),
-                    koru_i18n::Key::ScheduleNavigatorIncomplete,
-                )
-    }));
-    assert!(
-        view.rows
-            .iter()
-            .any(|row| { view.agent_schedule_run(row.node) == Some(run) && row.depth == 2 })
-    );
-    assert!(
-        view.row_rects(area())
-            .iter()
-            .all(|(_, rect)| rect.h == theme::NAV_ROW_H),
-        "schedule definitions and children keep the navigator's fixed pitch"
-    );
-
-    let schedule_index = view
-        .rows
-        .iter()
-        .position(|row| row.label == "Daily review")
-        .unwrap();
-    let (_, rect) = view.row_rects(area())[schedule_index];
-    let (x, y) = view
-        .caret_rect(&view.rows[schedule_index].clone(), rect)
-        .centre();
     assert_eq!(
-        view.mouse_down(area(), VIEW, x, y, false),
-        Outcome::Consumed
+        labels,
+        vec![("Projects", 0)],
+        "Schedules section is not shown in Koru Code sidebar"
     );
-    // The container's normal rebuild boundary applies the fold.
-    view.show_documents();
-    view.show_agents();
-    assert!(agent_labels(&view).contains(&("Daily review", 1)));
-    assert!(!agent_labels(&view).contains(&("Next: Sep 14, 09:00", 2)));
 }
 
+/// Empty Code sidebar draws the dashed "No projects yet" card cleanly, and
+/// long right-to-left project names are elided into their label lane.
 #[test]
-fn every_schedule_catalog_state_is_named_in_the_agents_tree() {
-    let cases = [
-        (
-            crate::schedule_index::CatalogState::Loading,
-            koru_i18n::Key::ScheduleNavigatorLoading,
-        ),
-        (
-            crate::schedule_index::CatalogState::Ready,
-            koru_i18n::Key::ScheduleNavigatorEmpty,
-        ),
-        (
-            crate::schedule_index::CatalogState::Incomplete,
-            koru_i18n::Key::ScheduleNavigatorIncomplete,
-        ),
-        (
-            crate::schedule_index::CatalogState::Error,
-            koru_i18n::Key::ScheduleNavigatorError,
-        ),
-    ];
-    for (state, key) in cases {
-        let (mut view, _here) = agents_pane();
-        view.set_agent_schedules(Vec::new(), state);
-        let expected = koru_i18n::t(crate::format::lang(), key);
-        assert!(
-            agent_labels(&view).contains(&(expected, 1)),
-            "{state:?} must not look like another catalog state"
-        );
-    }
-}
-
-/// Fired Runs open independently; schedule parents and metadata resolve to the
-/// stable schedule menu without turning a Run child into its parent.
-#[test]
-fn schedule_metadata_is_inert_and_a_fired_run_opens_through_open_run() {
-    let (mut view, _here) = agents_pane();
-    let run = koru_delegate_core::RunId::from_uuid(uuid::Uuid::from_u128(0xa02));
-    let schedule = koru_delegate_core::ScheduleId::mint();
-    view.set_agent_schedules(
-        vec![a_schedule_row(
-            schedule,
-            vec![crate::schedule_index::ScheduleRunRow {
-                run,
-                label: run_name(run),
-            }],
-        )],
-        crate::schedule_index::CatalogState::Ready,
-    );
+fn empty_code_sidebar_and_long_arabic_project_names_stay_inside_the_column() {
+    let (mut view, here) = agents_pane();
     let a = area();
-    let placed: Vec<(usize, Rect)> = view.row_rects(a);
-    let run_index = view
-        .rows
-        .iter()
-        .position(|row| view.agent_schedule_run(row.node) == Some(run))
-        .unwrap();
-    let run_rect = placed.iter().find(|(i, _)| *i == run_index).unwrap().1;
-    assert_eq!(
-        view.mouse_down(a, VIEW, on_label(run_rect), run_rect.centre().1, false),
-        Outcome::OpenRun(run)
-    );
+    // Empty state: only Projects heading row + dashed empty card renders.
+    view.set_agent_projects(Vec::new());
+    assert_eq!(agent_labels(&view), vec![("Projects", 0)]);
+    draw_once(&mut view, a);
 
-    let metadata_index = view
-        .rows
-        .iter()
-        .position(|row| view.agent_schedule_metadata_row(row.node) && row.depth == 2)
-        .unwrap();
-    let metadata_rect = placed.iter().find(|(i, _)| *i == metadata_index).unwrap().1;
-    assert_eq!(
-        view.mouse_down(
-            a,
-            VIEW,
-            on_label(metadata_rect),
-            metadata_rect.centre().1,
-            false,
-        ),
-        Outcome::Consumed
-    );
-    view.mouse_move(
-        a,
-        VIEW,
-        on_label(metadata_rect),
-        metadata_rect.centre().1 + theme::NAV_ROW_H * 3.0,
-    );
-    assert!(!view.drag_armed());
-    assert_eq!(view.mouse_up(), Outcome::Ignored);
-    assert_eq!(
-        view.context_menu(a, on_label(metadata_rect), metadata_rect.centre().1,),
-        Outcome::AgentScheduleMenu {
-            schedules: vec![schedule],
-            at: (on_label(metadata_rect), metadata_rect.centre().1),
-        }
-    );
-    assert_eq!(
-        view.context_menu(a, on_label(run_rect), run_rect.centre().1),
-        Outcome::Consumed
-    );
-    view.focus = Some(view.rows[metadata_index].node);
-    assert_eq!(
-        view.nav_key(a, &Key::Named(NamedKey::Enter)),
-        Some(Outcome::Consumed)
-    );
-}
-
-/// Long right-to-left rule and metadata strings are elided into their label
-/// lane. This exercises the actual fixed-height row renderer, not a surrogate
-/// width calculation.
-#[test]
-fn long_arabic_schedule_words_stay_inside_the_agents_column() {
-    let (mut view, _here) = agents_pane();
+    // Long RTL project name stays inside the label lane.
     let long = "كل يوم اثنين في الساعة التاسعة صباحا حسب توقيت الجهاز الحالي ".repeat(12);
-    let mut schedule = a_schedule_row(koru_delegate_core::ScheduleId::mint(), Vec::new());
-    schedule.rule = long.clone();
-    schedule.next = long.clone();
-    schedule.owner = long.clone();
-    schedule.state = long;
-    view.set_agent_schedules(vec![schedule], crate::schedule_index::CatalogState::Ready);
+    view.set_agent_projects(vec![a_project(&long, Some(here))]);
 
-    let a = area();
     let mut engine = TextEngine::new();
     for (index, rect) in view.row_rects(a) {
         let row = &view.rows[index];
-        if row.depth < 1 || !row.label.starts_with('ك') {
+        if !row.label.starts_with('ك') {
             continue;
         }
         let lane = view.row_parts(row, rect).label;
@@ -6776,7 +6470,7 @@ fn the_chats_mode_is_the_fourth_icon_and_owns_the_column() {
             NavigatorMode::Files,
             NavigatorMode::Tasks,
             NavigatorMode::Chats,
-            NavigatorMode::Agents,
+            NavigatorMode::Code,
             NavigatorMode::Artifacts,
             NavigatorMode::Canvases,
             NavigatorMode::Socials,
@@ -6844,9 +6538,8 @@ fn socials_mode_requests_its_shared_tab_and_has_no_library_footer() {
     assert!(std::rc::Rc::ptr_eq(&shared, &view.ensure_socials(None)));
 }
 
-/// **Agent tabs ship without the views over them** (maintainers,
-/// 2026-10-16): agents on alone keeps Agents and Artifacts hidden, and a
-/// request for either lands on Documents; agent views bring both back.
+/// **Code is hidden on stable (`code: false`) even when agents are on**, and
+/// requires both `agents` and `code`; Artifacts stays behind `agent_views`.
 #[test]
 fn agents_on_alone_keeps_the_agents_and_artifacts_views_hidden() {
     use koru_features::Features;
@@ -6855,23 +6548,46 @@ fn agents_on_alone_keeps_the_agents_and_artifacts_views_hidden() {
         ..Features::ALL_OFF
     };
     koru_features::testing::with(tabs_only, || {
-        assert!(!NavigatorMode::Agents.shown_in_product());
+        assert!(!NavigatorMode::Code.shown_in_product());
         assert!(!NavigatorMode::Artifacts.shown_in_product());
         let mut view = ExploreView::new();
         view.show_agents();
         assert_eq!(view.navigator_mode(), NavigatorMode::Documents);
     });
+    let code_without_agents = Features {
+        code: true,
+        ..Features::ALL_OFF
+    };
+    koru_features::testing::with(code_without_agents, || {
+        assert!(!NavigatorMode::Code.shown_in_product());
+        let mut view = ExploreView::new();
+        view.show_agents();
+        assert_eq!(view.navigator_mode(), NavigatorMode::Documents);
+    });
+    let nightly_code = Features {
+        agents: true,
+        code: true,
+        ..Features::ALL_OFF
+    };
+    koru_features::testing::with(nightly_code, || {
+        assert!(NavigatorMode::Code.shown_in_product());
+        assert!(!NavigatorMode::Artifacts.shown_in_product());
+        let mut view = ExploreView::new();
+        view.show_agents();
+        assert_eq!(view.navigator_mode(), NavigatorMode::Code);
+    });
     let with_views = Features {
         agents: true,
+        code: true,
         agent_views: true,
         ..Features::ALL_OFF
     };
     koru_features::testing::with(with_views, || {
-        assert!(NavigatorMode::Agents.shown_in_product());
+        assert!(NavigatorMode::Code.shown_in_product());
         assert!(NavigatorMode::Artifacts.shown_in_product());
         let mut view = ExploreView::new();
         view.show_agents();
-        assert_eq!(view.navigator_mode(), NavigatorMode::Agents);
+        assert_eq!(view.navigator_mode(), NavigatorMode::Code);
     });
 }
 
@@ -7205,7 +6921,7 @@ fn hidden_modes_have_no_icon_and_cannot_be_shown() {
             NavigatorMode::Home,
             NavigatorMode::Tasks,
             NavigatorMode::Chats,
-            NavigatorMode::Agents,
+            NavigatorMode::Code,
             NavigatorMode::Artifacts,
             NavigatorMode::Canvases,
             NavigatorMode::Socials,
@@ -7547,4 +7263,165 @@ fn switching_between_tasks_and_documents_preserves_each_views_quick_filter() {
     assert!(view.clear_all_quick_filters());
     view.show_tasks();
     assert_eq!(view.quick_filter(), None);
+}
+
+#[test]
+fn code_quick_filter_narrows_projects_worktrees_and_recorded_chat_titles() {
+    use koru_session_protocol::{
+        ProjectId, ProjectSummary, WorktreeHead, WorktreeKoruMeta, WorktreeListOutcome,
+        WorktreeSummary, WorktreeTaskState,
+    };
+    use winit::keyboard::{ModifiersState, NamedKey};
+
+    let project_id = ProjectId::mint();
+    let project_node = NodeId::from_uuid(project_id.as_uuid());
+    let chat_id = koru_chats_ui::ChatId::new();
+    let mut view = ExploreView::new();
+    view.set_navigator_mode(NavigatorMode::Code);
+    view.agent_projects = vec![ProjectSummary {
+        id: project_id,
+        name: "koru-mono".into(),
+        root_directory: Some("D:/projects/koru-mono".into()),
+        workspace_scope: None,
+        created_at_ms: 0,
+    }];
+    view.code_worktrees.insert(
+        project_id,
+        WorktreeListOutcome::Worktrees {
+            worktrees: vec![
+                WorktreeSummary {
+                    path: "D:/projects/koru-mono".into(),
+                    name: "main".into(),
+                    home: true,
+                    locked: false,
+                    missing: false,
+                    head: WorktreeHead::Branch {
+                        name: "main".into(),
+                    },
+                    koru: Some(WorktreeKoruMeta {
+                        created_ms: None,
+                        base_ref: None,
+                        chat: Some(chat_id.to_string()),
+                        profile: None,
+                        agent: None,
+                        model: None,
+                        mode: None,
+                        task: WorktreeTaskState::None,
+                    }),
+                },
+                WorktreeSummary {
+                    path: "D:/projects/orca-workspaces/koru-mono/bots".into(),
+                    name: "sliechti/bots".into(),
+                    home: false,
+                    locked: false,
+                    missing: false,
+                    head: WorktreeHead::Branch {
+                        name: "sliechti/bots".into(),
+                    },
+                    koru: None,
+                },
+            ],
+            branches: vec!["main".into(), "sliechti/bots".into()],
+            default_base: Some("main".into()),
+        },
+    );
+    // Start with the project collapsed to prove quick-filtering peeks inside
+    // collapsed projects and restores the fold when cleared.
+    view.agent_collapsed.insert(project_node);
+    view.rebuild_agent_rows();
+    assert_eq!(labels(&view), ["Projects", "koru-mono"]);
+
+    assert!(view.focus_tree(area()));
+    assert_eq!(
+        view.focus,
+        Some(project_node),
+        "focus lands on the first project rather than the Projects heading"
+    );
+
+    // Typing finds a worktree inside the collapsed project and keeps its
+    // ancestor project visible (dimmed), excluding the Projects header.
+    assert!(typed(&mut view, "bots"));
+    assert_eq!(view.quick_filter(), Some("bots"));
+    assert_eq!(labels(&view), ["koru-mono", "sliechti/bots"]);
+    assert_eq!(view.quick_match_count(), 1);
+    assert!(view.quick_dim.contains(&project_node));
+
+    // Escape clears the filter and restores the original collapsed tree.
+    assert!(pressed(
+        &mut view,
+        NamedKey::Escape,
+        ModifiersState::empty()
+    ));
+    assert_eq!(view.quick_filter(), None);
+    assert_eq!(labels(&view), ["Projects", "koru-mono"]);
+
+    // Recorded chat titles on a worktree are also searchable even when the
+    // worktree's branch name is different.
+    let wt_node = ExploreView::code_worktree_node(project_id, "D:/projects/koru-mono");
+    view.agent_collapsed.remove(&project_node);
+    view.rebuild_agent_rows();
+    view.code_worktree_chat_titles
+        .insert(wt_node, "Investigate login race".into());
+    view.quick = Some("login".into());
+    view.apply_quick_filter();
+    assert_eq!(labels(&view), ["koru-mono", "main"]);
+    assert_eq!(view.quick_match_count(), 1);
+}
+
+#[test]
+fn code_project_row_plus_button_requests_new_worktree_without_folding() {
+    use koru_session_protocol::{
+        ProjectId, ProjectSummary, WorktreeHead, WorktreeListOutcome, WorktreeSummary,
+    };
+
+    let project_id = ProjectId::mint();
+    let project_node = NodeId::from_uuid(project_id.as_uuid());
+    let mut view = ExploreView::new();
+    view.set_navigator_mode(NavigatorMode::Code);
+    view.agent_projects = vec![ProjectSummary {
+        id: project_id,
+        name: "Koru".into(),
+        root_directory: Some("D:/projects/koru-mono".into()),
+        workspace_scope: None,
+        created_at_ms: 0,
+    }];
+    view.code_worktrees.insert(
+        project_id,
+        WorktreeListOutcome::Worktrees {
+            worktrees: vec![WorktreeSummary {
+                path: "D:/projects/koru-mono".into(),
+                name: "main".into(),
+                home: true,
+                locked: false,
+                missing: false,
+                head: WorktreeHead::Branch {
+                    name: "main".into(),
+                },
+                koru: None,
+            }],
+            branches: vec!["main".into()],
+            default_base: Some("main".into()),
+        },
+    );
+    view.rebuild_agent_rows();
+    let a = area();
+    let project_row_idx = view
+        .rows
+        .iter()
+        .position(|r| r.node == project_node)
+        .expect("project row");
+    let (_, r) = view
+        .row_rects(a)
+        .into_iter()
+        .find(|(idx, _)| *idx == project_row_idx)
+        .expect("project rect");
+    let parts = view.row_parts(&view.rows[project_row_idx], r);
+    let (px, py) = parts.dots.centre();
+
+    let out = view.mouse_down(a, (a.w, a.h), px, py, false);
+    assert_eq!(out, Outcome::NewWorktree(project_id));
+    assert!(
+        !view.agent_collapsed.contains(&project_node),
+        "pressing the project row's + must not collapse the project"
+    );
 }

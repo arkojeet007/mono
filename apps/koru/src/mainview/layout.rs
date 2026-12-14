@@ -70,7 +70,7 @@ const GRIP: f32 = 8.0;
 ///
 /// Every other tab's place *is* a file, and that is the manifest path
 /// underneath [`MainView::reveal_tab_in_explore`].
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub(super) enum ColumnPlace {
     /// The queue or list a Tasks page is showing, as the rail names it.
     Task(crate::panes::explore::rail::RailTarget),
@@ -81,6 +81,14 @@ pub(super) enum ColumnPlace {
     /// An AI chat, in the Chats view (AGENTUX I5): `Ctrl+Shift+E` in a chat
     /// tab shows the list with that chat selected and the keyboard on it.
     Chat(koru_ai_ui::ChatId),
+    /// A terminal session or project chat connected to a Koru Code project:
+    /// `Ctrl+Shift+E` switches to the Code view, expands the project/worktree,
+    /// and selects the row in the Code tree.
+    CodeItem {
+        project: koru_session_protocol::ProjectId,
+        worktree_path: Option<String>,
+        session: Option<koru_session_protocol::SessionId>,
+    },
     /// A Bot, in the Bots roster: `Ctrl+Shift+E` in a Bot tab shows the
     /// roster with that Bot selected and the keyboard on it — not the
     /// Chats view its conversation would otherwise name (2026-11-25).
@@ -154,7 +162,7 @@ impl MainView {
         let sidebar_w = self.sidebar_layout_width();
         self.sidebar_layout_w = sidebar_w;
         self.explore.set_floating(!self.sidebar.is_open());
-        let ai_w = self.ai_panel.layout_width();
+        let ai_w = self.ai_panel.layout_width().min(self.viewport.0.max(0.0));
         self.regions = regions::solve(
             self.viewport.0,
             self.viewport.1,
@@ -351,6 +359,7 @@ impl MainView {
     pub(super) fn set_ai_width(&mut self, w: f32) -> bool {
         let moved = self.ai_panel.set_full(w.clamp(AI_MIN_W, AI_MAX_W));
         if moved {
+            self.assignment_slot.resized();
             self.resolve_regions();
         }
         moved
@@ -445,7 +454,10 @@ impl MainView {
     /// left edge.
     pub(super) fn ai_rect(&self) -> Rect {
         let r = self.regions.context;
-        let w = self.ai_panel.drawn_width();
+        let w = self
+            .ai_panel
+            .drawn_width()
+            .min(self.regions.edge.x.max(0.0));
         Rect::new(
             self.regions.edge.x - w + self.ai_panel.slide_offset(),
             r.y,
@@ -554,12 +566,13 @@ impl MainView {
                     Mode::Files => self.explore.show_files(),
                     Mode::Tasks => self.explore.show_tasks(),
                     Mode::Chats => self.explore.show_chats(),
-                    Mode::Agents => self.explore.show_agents(),
+                    Mode::Code => self.explore.show_agents(),
                     Mode::Artifacts => self.explore.show_artifacts(),
                     Mode::Canvases => self.explore.show_canvases(),
                     Mode::Socials => self.explore.show_socials(),
                     Mode::Bots => self.explore.show_bots(),
                 }
+                self.sync_code_visibility();
                 self.explore_stale = true;
             }
             self.open_explore_preview();
@@ -692,6 +705,26 @@ impl MainView {
         )
     }
 
+    /// Only the open, unclaimed column gets a message. The AI pane shares
+    /// its slot, and a document or Bot owns its own section empty states.
+    pub(super) fn empty_context_rect(&self) -> Option<Rect> {
+        let slot = self.regions.context;
+        if !self.context.is_open()
+            || self.ai_panel.is_open()
+            || slot.w <= 0.0
+            || self.context_has_sections()
+        {
+            return None;
+        }
+        // In a cramped window the layout may have given some of the
+        // requested width back to the tab. Keep the notice in its slot.
+        Some(if slot.w < self.context.layout_width() {
+            slot
+        } else {
+            self.context_rect()
+        })
+    }
+
     /// Lay every visible group's active tab out at its view rect.
     pub(super) fn size_visible_groups(&mut self) {
         let content = self.content();
@@ -816,10 +849,10 @@ impl MainView {
             // that is the whole gesture.** There is nothing left for the
             // fall-through to do, and two ways it would do harm: `focus_tree`
             // focuses the *document* tree, which is not what is on screen in
-            // any of these four modes; and the reveal has already put the
+            // any of these modes; and the reveal has already put the
             // keyboard in the column, so the fall-through would find it
             // focused and toggle the pane shut on the press that opened it.
-            if ColumnPlace::of(&self.tabs().active_tab().view).is_some() {
+            if self.column_place(&self.tabs().active_tab().view).is_some() {
                 return self.reveal_tab_in_explore(self.tabs().active());
             }
             let _ = self.reveal_tab_in_explore(self.tabs().active());
@@ -831,6 +864,19 @@ impl MainView {
             return true;
         }
         self.toggle_sidebar()
+    }
+
+    /// Resolve a tab's non-document place in the explore column, preferring
+    /// Koru Code for sessions and chats connected to a project.
+    fn column_place(&self, view: &TabView) -> Option<ColumnPlace> {
+        if let Some((project, worktree_path, session)) = self.code_place_of_tab(view) {
+            return Some(ColumnPlace::CodeItem {
+                project,
+                worktree_path,
+                session,
+            });
+        }
+        ColumnPlace::of(view)
     }
 
     /// Switch to the tab's home workspace (if needed), open Explore, and scroll
@@ -847,8 +893,8 @@ impl MainView {
         // — and refusing them was the whole behaviour this replaced: the one
         // shortcut for *show me where this tab lives in the column* did
         // nothing on exactly the tabs whose place is not a file. See
-        // [`ColumnPlace`] for the four of them and why they are one thing.
-        if let Some(place) = ColumnPlace::of(&tab.view) {
+        // [`ColumnPlace`] for the cases and why they are one thing.
+        if let Some(place) = self.column_place(&tab.view) {
             return self.reveal_in_column(place);
         }
         let Some(document) = tab.document else {
@@ -904,18 +950,28 @@ impl MainView {
     /// — and the keyboard then lands on the column's first row rather than
     /// nowhere, so the pane still answers the arrows.
     pub(super) fn reveal_in_column(&mut self, place: ColumnPlace) -> bool {
-        match place {
+        match &place {
             ColumnPlace::Task(target) => {
                 self.explore.show_tasks();
-                self.explore.rail_mut().set_selected(Some(target));
+                self.explore.rail_mut().set_selected(Some(*target));
             }
             ColumnPlace::Run(run) => {
                 // The Agents row's node id is the run's own uuid — the same
                 // one `rebuild_agent_rows` mints.
                 let node = koru_core::NodeId::from_uuid(run.as_uuid());
                 self.explore.show_agents();
+                self.sync_code_visibility();
                 self.explore.set_selected(Some(node));
                 self.explore.reveal(node);
+            }
+            ColumnPlace::CodeItem {
+                project,
+                worktree_path,
+                session,
+            } => {
+                self.explore
+                    .reveal_code_item(*project, worktree_path.as_deref(), *session);
+                self.sync_code_visibility();
             }
             // The artifacts column and the Chats view select *and* scroll in
             // one call, which is why that happens after the re-cut rather
@@ -947,7 +1003,10 @@ impl MainView {
             }
             // The rail owns its own rows, so `focus_tree` is a no-op on a Tasks
             // column and the selection above is the whole of it.
-            ColumnPlace::Task(_) | ColumnPlace::Run(_) | ColumnPlace::Bot(None) => false,
+            ColumnPlace::Task(_)
+            | ColumnPlace::Run(_)
+            | ColumnPlace::Bot(None)
+            | ColumnPlace::CodeItem { .. } => false,
         };
         if !landed {
             self.explore.focus_tree(self.explore_area());
@@ -1100,12 +1159,25 @@ impl MainView {
     }
 
     pub(super) fn toggle_context(&mut self) -> bool {
+        if self.active_tab_has_code_files_pane() {
+            self.code.files_pane_open = !self.code.files_pane_open;
+            if self.code.files_pane_open {
+                self.context.set_immediately(false);
+                self.ai_panel.set_immediately(false);
+                self.ai_focused = false;
+            }
+            self.sync_code_surfaces();
+            self.relayout();
+            return true;
+        }
         let now = Instant::now();
         let opening = !self.context.is_open();
         if opening && !self.context_has_sections() {
             return false;
         }
         if opening {
+            self.close_assignment_pane();
+            self.context.set_immediately(false);
             self.ai_panel.set_immediately(false);
             self.ai_focused = false;
         }
@@ -1120,6 +1192,9 @@ impl MainView {
     }
 
     pub(super) fn toggle_ai(&mut self) -> bool {
+        if self.close_assignment_pane() {
+            return true;
+        }
         // The one door the pane opens by; a build that hides Koru AI has no
         // pane to open (koru-features).
         if !koru_features::ai() {

@@ -10,6 +10,7 @@ fn input_resolution_is_exactly_delivery_scoped_and_revoked_by_stop() {
     f.db.accept_message(
         &f.person,
         &messages::Envelope {
+            mentions: Vec::new(),
             id: Uuid::new_v4(),
             to: f.worker.bot,
             thread: Some(f.thread),
@@ -129,6 +130,7 @@ impl Fixture {
             .accept_message(
                 &self.person,
                 &messages::Envelope {
+                    mentions: Vec::new(),
                     id: Uuid::new_v4(),
                     to: self.worker.bot,
                     thread: Some(self.thread),

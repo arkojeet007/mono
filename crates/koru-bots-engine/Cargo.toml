@@ -41,7 +41,7 @@ koru-session-profiles = { path = "../koru-session-profiles", optional = true }
 koru-session-runtime = { path = "../koru-session-runtime", optional = true }
 # A Bot's turn starts on the agent's active account.
 koru-agent-accounts = { path = "../koru-agent-accounts", optional = true }
-rusqlite.workspace = true
+rusqlite = { workspace = true, features = ["hooks"] }
 serde.workspace = true
 serde_json.workspace = true
 schemars = { workspace = true, optional = true }

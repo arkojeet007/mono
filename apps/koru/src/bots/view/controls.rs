@@ -22,6 +22,35 @@ use koru_ui::text_input::{InputStyle, TextInput};
 use vello::Scene;
 use vello::kurbo::Affine;
 
+/// Shared dropdown for the model and avatar style fields.
+pub(super) struct DropdownLeaf {
+    pub(super) label: String,
+    pub(super) width: f32,
+    pub(super) open: bool,
+    pub(super) focused: bool,
+}
+
+impl Leaf for DropdownLeaf {
+    fn measure(&self, _width: Option<f32>) -> (f32, f32) {
+        (self.width, koru_ui::Dropdown::H)
+    }
+
+    fn paint(
+        &self,
+        scene: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        at: Rect,
+        _cx: &FrameCx,
+        state: ElState,
+    ) {
+        koru_ui::Dropdown::new(&self.label)
+            .open(self.open)
+            .enabled(!state.disabled)
+            .draw_focused(scene, root, engine, at, state.hovered, self.focused, 1.0);
+    }
+}
+
 /// The name field: the shared `TextInput`, drawn as a form's field.
 pub(crate) struct FieldLeaf {
     pub(crate) input: Rc<RefCell<TextInput>>,
@@ -266,23 +295,23 @@ impl Leaf for IconLeaf {
 /// choices, as wide as it is laid (its words centred in equal segments).
 /// Its segments are found from the same layout the paint uses
 /// ([`segment_at`]).
-pub(crate) struct ChoiceLeaf {
-    pub(crate) labels: [String; 2],
+pub(crate) struct ChoiceLeaf<const N: usize = 2> {
+    pub(crate) labels: [String; N],
     pub(crate) width: f32,
     pub(crate) selected: usize,
     pub(crate) hovered: Option<usize>,
     pub(crate) disabled: bool,
 }
 
-impl ChoiceLeaf {
+impl<const N: usize> ChoiceLeaf<N> {
     pub(crate) fn new(
         engine: &mut TextEngine,
-        labels: [String; 2],
+        labels: [String; N],
         selected: usize,
         hovered: Option<usize>,
         disabled: bool,
     ) -> Self {
-        let width = Segmented::width(engine, &[labels[0].as_str(), labels[1].as_str()]);
+        let width = Segmented::width(engine, &labels.each_ref().map(String::as_str));
         Self {
             labels,
             width,
@@ -293,7 +322,7 @@ impl ChoiceLeaf {
     }
 }
 
-impl Leaf for ChoiceLeaf {
+impl<const N: usize> Leaf for ChoiceLeaf<N> {
     fn measure(&self, _width: Option<f32>) -> (f32, f32) {
         (self.width, Segmented::H)
     }
@@ -307,7 +336,7 @@ impl Leaf for ChoiceLeaf {
         _cx: &FrameCx,
         _state: ElState,
     ) {
-        let labels = [self.labels[0].as_str(), self.labels[1].as_str()];
+        let labels = self.labels.each_ref().map(String::as_str);
         let track = Segmented::layout_in(engine, &labels, at);
         // A choice that cannot change while a change is on its way is the
         // same track, dimmed: nothing moves.
@@ -333,10 +362,14 @@ pub(crate) fn segment_at(
     x: f32,
     y: f32,
 ) -> Option<usize> {
-    Segmented::layout_in(engine, &[labels[0].as_str(), labels[1].as_str()], at).segment_at(x, y)
+    Segmented::layout_in(engine, &labels.each_ref().map(String::as_str), at).segment_at(x, y)
 }
 
 /// Each segment's rect, for the accessibility tree.
-pub(crate) fn segments(engine: &mut TextEngine, labels: &[String; 2], at: Rect) -> Vec<Rect> {
-    Segmented::layout_in(engine, &[labels[0].as_str(), labels[1].as_str()], at).segments
+pub(crate) fn segments<const N: usize>(
+    engine: &mut TextEngine,
+    labels: &[String; N],
+    at: Rect,
+) -> Vec<Rect> {
+    Segmented::layout_in(engine, &labels.each_ref().map(String::as_str), at).segments
 }

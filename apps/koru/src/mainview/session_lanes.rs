@@ -222,6 +222,7 @@ impl MainView {
                     | BackendEvent::ProviderModels { .. }
                     | BackendEvent::Providers(_)
                     | BackendEvent::Projects(_)
+                    | BackendEvent::Code { .. }
                     | BackendEvent::Connected(_)
                     | BackendEvent::Sessions(_)
                     | BackendEvent::Backpressure => {}

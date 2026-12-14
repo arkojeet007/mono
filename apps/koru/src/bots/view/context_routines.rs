@@ -27,7 +27,6 @@ pub(crate) mod detail;
 
 const SURFACE: &str = "bot-context-routines";
 pub(crate) const REFRESH: Key = Key::surface(SURFACE, "refresh");
-pub(crate) const NEXT: Key = Key::surface(SURFACE, "next");
 pub(crate) const ADD: Key = Key::surface(SURFACE, "add");
 pub(crate) const BACK: Key = Key::surface(SURFACE, "back");
 pub(crate) const RETRY_CONTROL: Key = Key::surface(SURFACE, "retry-control");
@@ -55,6 +54,9 @@ pub(crate) fn seen_key(list: &str) -> Key {
         hash = hash.wrapping_mul(0x0000000001000000000000000000013b);
     }
     Key::model(hash, "seen-list")
+}
+pub(crate) fn metrics_key(schedule: ScheduleId) -> Key {
+    Key::model(schedule.as_uuid().as_u128(), "routine-metrics")
 }
 /// A Routine's *Instructions*, on its page: opens them as a note.
 pub(crate) fn instructions_key(schedule: ScheduleId) -> Key {
@@ -109,7 +111,6 @@ pub(crate) enum Action {
     All,
     RetryControl,
     Refresh,
-    Next,
     RefreshDetail,
     Details(ScheduleId),
     Open(ChatId),
@@ -121,6 +122,7 @@ pub(crate) enum Action {
     Delete(ScheduleId),
     /// *Instructions* on its page: the window opens them as a note.
     Instructions(ScheduleId),
+    Metrics(ScheduleId),
     /// Open the conversation whose Run waits for a decision.
     Decide(ChatId),
     EditTiming,
@@ -209,6 +211,7 @@ impl Data {
         }
         if self.expanded == Some(id) && switchable(item).is_some() {
             keys.push(instructions_key(id));
+            keys.push(metrics_key(id));
         }
         if self.expanded == Some(id)
             && switchable(item).is_some()
@@ -231,9 +234,6 @@ impl Data {
             keys.push(RETRY_CONTROL);
         }
         if let Some(page) = &self.page {
-            if page.next_schedule.is_some() {
-                keys.push(NEXT);
-            }
             for item in by_next_run(page) {
                 keys.extend(self.item_keys(item, false));
             }
@@ -273,11 +273,11 @@ impl Data {
                 .collect(),
         }
     }
-    /// The seen lists' keys, shown under the list of Routines.
+    /// Seen lists belong to the Bot and are available in each Routine's details.
     fn seen_keys(&self) -> impl Iterator<Item = Key> + '_ {
         self.seen
             .iter()
-            .filter(|_| self.expanded.is_none())
+            .filter(|_| self.expanded.is_some())
             .map(|(name, _)| seen_key(name))
     }
     /// With what the window knows of the Bot's conversations at work, and
@@ -308,17 +308,8 @@ impl Data {
         }
         keys.extend(detail::keys(self, true));
         keys.extend(self.seen_keys());
-        if !self.loading {
-            if self.refresh_offered() {
-                keys.push(REFRESH);
-            }
-            if self
-                .page
-                .as_ref()
-                .is_some_and(|p| p.next_schedule.is_some())
-            {
-                keys.push(NEXT);
-            }
+        if !self.loading && self.refresh_offered() {
+            keys.push(REFRESH);
         }
         keys
     }
@@ -338,9 +329,6 @@ impl Data {
         if key == REFRESH {
             return Some(Action::Refresh);
         }
-        if key == NEXT {
-            return Some(Action::Next);
-        }
         if let Some((name, _)) = self.seen.iter().find(|(name, _)| seen_key(name) == key) {
             return Some(Action::Seen(name.clone()));
         }
@@ -357,6 +345,9 @@ impl Data {
             }
             if key == delete_key(id) {
                 return Some(Action::Delete(id));
+            }
+            if key == metrics_key(id) {
+                return Some(Action::Metrics(id));
             }
             if key == instructions_key(id) {
                 return Some(Action::Instructions(id));
@@ -478,7 +469,7 @@ impl Data {
         }
         // **What the Routines have already reported** (2026-11-25): each
         // seen list, with how many items it holds; a name opens it.
-        if self.expanded.is_none() && !self.seen.is_empty() {
+        if self.expanded.is_some() && !self.seen.is_empty() {
             let heading = t(lang, Words::BotsSeenLists);
             content = content.child(
                 row("Seen lists heading")
@@ -520,19 +511,6 @@ impl Data {
                 engine,
                 REFRESH,
                 t(lang, Words::BotsRoutinesRefresh).into(),
-                self.loading,
-            )));
-        }
-        if self.expanded.is_none()
-            && self
-                .page
-                .as_ref()
-                .is_some_and(|p| p.next_schedule.is_some())
-        {
-            content = content.child(row("Next routines").child(surface.button(
-                engine,
-                NEXT,
-                t(lang, Words::BotsRoutinesNext).into(),
                 self.loading,
             )));
         }
@@ -827,6 +805,10 @@ impl Data {
         // "Don't display the context of the routine in the context pane").
         // The link opens them in a tab, to read and edit.
         if switchable(item).is_some() {
+            let metrics = t(lang, Words::MetricsView);
+            page = page.child(row("Routine metrics").child(
+                link(metrics_key(id), metrics, false).name_text(format!("{metrics}: {name}")),
+            ));
             let label = t(lang, Words::BotsRoutineInstructions);
             page = page.child(row("Routine instructions").pad_top(Space::S1).child(
                 link(instructions_key(id), label, false).name_text(format!("{label}: {name}")),
@@ -1062,8 +1044,7 @@ impl BotView {
                 let command = self.routines.retry_native();
                 self.send_routine_control(command)
             }
-            Action::Refresh => self.routines.refresh(false),
-            Action::Next => self.routines.refresh(true),
+            Action::Refresh => self.routines.refresh(),
             Action::Details(schedule) => self.routines.toggle(schedule),
             Action::RefreshDetail => self.routines.detail_refresh(false),
             Action::OlderHistory => self.routines.history_older(),
@@ -1075,6 +1056,7 @@ impl BotView {
                 let command = self.routines.test_routine(schedule);
                 self.send_routine_control(command)
             }
+            Action::Metrics(_) => false, // Handled by the window.
             Action::Instructions(schedule) => {
                 let Some(name) = self.routines.name(schedule) else {
                     return false;
@@ -1104,7 +1086,7 @@ impl BotView {
                 let Some(seed) = self.routines.timing_seed() else {
                     return false;
                 };
-                self.routine_timing_request = Some(seed);
+                self.routine_timing_request = Some(Box::new(seed));
                 true
             }
             Action::Review(occurrence) => {
@@ -1171,7 +1153,7 @@ impl BotView {
     /// The Routine whose timing dialog was asked for, taken once: the window
     /// opens it.
     pub(crate) fn take_routine_timing_request(&mut self) -> Option<control::TimingSeed> {
-        self.routine_timing_request.take()
+        self.routine_timing_request.take().map(|seed| *seed)
     }
     /// **Save in the timing dialog**: one command, or the sentence for why
     /// nothing was sent.

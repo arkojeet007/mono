@@ -1453,9 +1453,11 @@ fn activity_pages(
 ) -> Result<BotActivityPage, Failure> {
     let mut cursor = None;
     let mut entries = Vec::new();
+    let mut rooms = Vec::new();
     loop {
         let page = ask(cursor)?;
         entries.extend(page.entries);
+        rooms.extend(page.rooms);
         match page.next_cursor {
             Some(next) => {
                 if cursor.is_some_and(|old: koru_ai_core::bots::BotActivityCursor| {
@@ -1467,6 +1469,7 @@ fn activity_pages(
             }
             None => {
                 return Ok(BotActivityPage {
+                    rooms,
                     entries,
                     truncated: page.truncated,
                     next_cursor: None,
@@ -1514,7 +1517,7 @@ pub(crate) fn read(reply: Result<BotResponse, Said>) -> Result<Bot, Failure> {
 pub(crate) fn connect(root: Option<&std::path::Path>) -> Option<koru_api_client::Client> {
     connect_checked(root).ok()
 }
-fn connect_checked(
+pub(crate) fn connect_checked(
     root: Option<&std::path::Path>,
 ) -> Result<koru_api_client::Client, koru_store_core::Error> {
     let segment = koru_channel::segment();

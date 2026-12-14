@@ -4,6 +4,44 @@ use super::*;
 use koru_draw::inspect;
 
 #[test]
+fn empty_context_follows_metrics_and_disappears_on_return_to_the_document() {
+    let (mut view, workspace) = crate::mainview::harness::on_document();
+    let document = koru_core::DocumentId::new();
+    view.tabs_mut().active_mut().document = Some(document);
+    view.active_document = Some(document);
+    let index = view.tabs().active();
+    view.context.set_immediately(true);
+    view.relayout();
+    let message = |view: &mut MainView| {
+        let root = Affine::IDENTITY;
+        let frame = inspect::Frame::begin(1, root, scene::rect(0.0, 0.0, 1200.0, 700.0));
+        view.draw_frame(
+            &mut Scene::new(),
+            &workspace,
+            &ImageCache::new(),
+            root,
+            false,
+            (-1.0, -1.0),
+        );
+        frame
+            .finish()
+            .records
+            .into_iter()
+            .find(|r| r.name == "Context message")
+    };
+    assert!(message(&mut view).is_none());
+    assert!(view.open_metrics(koru_ai_core::bots::MetricsScope::Workspace));
+    let notice = message(&mut view).expect("Metrics has no context");
+    let pane = view.context_rect();
+    let bounds = notice.visible();
+    assert!(bounds.width() > 0.0 && bounds.height() > 0.0);
+    assert!(bounds.x0 >= pane.x as f64 && bounds.x1 <= (pane.x + pane.w) as f64);
+    view.tabs_mut().select(index);
+    assert!(message(&mut view).is_none());
+    assert!(view.context.is_open());
+}
+
+#[test]
 fn setup_background_draws_the_workspace_without_content_or_commands() {
     let mut view = MainView::new_for_setup();
     assert!(!view.entity_search.has_reader());

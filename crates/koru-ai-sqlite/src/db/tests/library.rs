@@ -156,6 +156,7 @@ fn ai19_parent_rebuild_failure_rolls_back() {
         let mut c = populated_v18();
         let before = snapshot(&c);
         let migration = Migration {
+            rebuild_tables: false,
             to: 19,
             name: "019_failure_fixture.sql",
             sql: Box::leak(sql.into_boxed_str()),

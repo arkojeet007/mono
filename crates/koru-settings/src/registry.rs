@@ -101,7 +101,7 @@ pub const REGISTRY: &[SettingSpec] = &[
         storage: StorageClass::Roaming,
         backing: Backing::PreferencesConf,
         kind: ValueKind::Token,
-        doc: "Native window sampling: area, msaa8 or msaa16. Defaults to area on DX12/Auto and non-Windows (msaa16 on Windows Vulkan). Sampling applies to the whole scene.",
+        doc: "Whole-window sampling accepts area, msaa8 or msaa16. Light theme defaults to area.",
     },
     SettingSpec {
         field: "text_offset",
@@ -117,7 +117,7 @@ pub const REGISTRY: &[SettingSpec] = &[
         storage: StorageClass::Roaming,
         backing: Backing::PreferencesConf,
         kind: ValueKind::Number,
-        doc: "Glyph coverage exponent, 0 to 3. Light theme; Windows DX12/Auto default 1, Vulkan default 1.75, otherwise neutral 1.",
+        doc: "Glyph coverage exponent, 0 to 3. Light theme defaults to 1.25 on Windows DX12/Auto and Vulkan, and 1 elsewhere.",
     },
     SettingSpec {
         field: "text_cutoff",
@@ -125,7 +125,7 @@ pub const REGISTRY: &[SettingSpec] = &[
         storage: StorageClass::Roaming,
         backing: Backing::PreferencesConf,
         kind: ValueKind::Number,
-        doc: "Discard glyph coverage below this fraction, 0 to 0.5. Windows DX12/Auto default 0.05 in light and 0 in dark (Vulkan: 0.05 light, 0.15 dark), otherwise 0.",
+        doc: "Discard glyph coverage below this fraction, 0 to 0.5. Light theme defaults to 0.",
     },
     SettingSpec {
         field: "text_hinting_dark",
@@ -165,7 +165,7 @@ pub const REGISTRY: &[SettingSpec] = &[
         storage: StorageClass::Roaming,
         backing: Backing::PreferencesConf,
         kind: ValueKind::Number,
-        doc: "Discard glyph coverage below this fraction, 0 to 0.5. Windows DX12/Auto default 0.05 in light and 0 in dark (Vulkan: 0.05 light, 0.15 dark), otherwise 0.",
+        doc: "Discard glyph coverage below this fraction, 0 to 0.5. Dark theme defaults to 0.15 on Windows Vulkan and 0 elsewhere.",
     },
     SettingSpec {
         field: "icon_pack",
@@ -752,6 +752,15 @@ pub const REGISTRY: &[SettingSpec] = &[
         doc: "Whether a **new** terminal window opens with its composer \
               showing. Whether an existing window's composer is open is that \
               window's furniture and stays its `input_area` row.",
+    },
+    SettingSpec {
+        field: "default_shell",
+        section: Section::Terminal,
+        storage: StorageClass::Roaming,
+        backing: Backing::TerminalConf,
+        kind: ValueKind::Nullable,
+        doc: "Built-in shell profile key to launch for new terminals \
+              (`powershell`, `bash`, …). `null` uses the OS platform shell.",
     },
     // --------------------------------------------- AI, delegated: ai.db
     SettingSpec {

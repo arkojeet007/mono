@@ -89,12 +89,6 @@ impl AcpCompatibilityProbe {
     }
 
     fn read_version(&self, limits: ProbeLimits) -> Result<ProviderVersion, ProviderFailure> {
-        if self.route.dialect.identified_by_digest() {
-            let version = self
-                .route
-                .parse_version(&antigravity::executable_digest(&self.executable)?)?;
-            return self.route.admit(version);
-        }
         let output = run_probe_command(self.version_command()?, limits)?;
         self.route.read_print(output.success(), output.stdout())
     }
@@ -477,15 +471,6 @@ impl CompatibilityProbe for AcpCompatibilityProbe {
     fn raw_available(&self) -> bool {
         // Wrapper readiness never answers whether a separate raw CLI exists;
         // the host retains raw presence from the raw profile's own probe.
-        // A server with no version flag has nothing to run: its presence is
-        // the file; which build it is stays the version stage's question.
-        if self.route.dialect.identified_by_digest() {
-            return self
-                .executable
-                .to_str()
-                .and_then(koru_session_profiles::resolve_executable)
-                .is_some();
-        }
         self.version_command()
             .and_then(|command| run_probe_command(command, ProbeLimits::default()))
             .is_ok_and(|output| output.success())

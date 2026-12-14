@@ -155,17 +155,17 @@ impl MainView {
             opened |= self.open_subject_menu(MenuSubject::Bot { bot, tab }, items, to_window(at));
         }
         if let Some((chat, at, can_trash)) = row_menu {
-            // **Rename, as the Chats list offers it** for an ordinary chat —
-            // the same entry — and the conversation's Trash.
+            // Main and additional conversations both have history. Only
+            // additional conversations can be moved to Trash.
+            let mut items = vec![MenuAction::RenameAiChat, MenuAction::ViewMetrics];
+            if can_trash {
+                items.push(MenuAction::TrashBotConversation);
+            }
             let mut menu = ContextMenu::new(
                 &mut self.engine,
                 MenuSubject::BotConversation { bot, chat, tab },
                 to_window(at),
-                if can_trash {
-                    vec![MenuAction::RenameAiChat, MenuAction::TrashBotConversation]
-                } else {
-                    vec![MenuAction::RenameAiChat]
-                },
+                items,
             );
             let enabled = self.enabled_items(&menu);
             menu.step(&enabled, 1);

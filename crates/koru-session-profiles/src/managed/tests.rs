@@ -31,7 +31,10 @@ fn registry_keeps_codex_launch_and_raw_profiles_unchanged() {
             KIMI_REGISTRATION,
             GROK_REGISTRATION,
             ANTIGRAVITY_REGISTRATION,
-            DEVIN_REGISTRATION
+            DEVIN_REGISTRATION,
+            COPILOT_REGISTRATION,
+            QWEN_REGISTRATION,
+            MUSE_REGISTRATION,
         ]
     );
     assert_eq!(CODEX_REGISTRATION.arguments, ["app-server", "--stdio"]);
@@ -98,10 +101,12 @@ fn claude_wrapper_registration_does_not_replace_raw_cli_or_profile_policy() {
 }
 
 #[test]
-fn antigravity_server_registration_does_not_replace_the_raw_agy_profile() {
+fn antigravity_registration_runs_the_raw_programs_acp_subcommand() {
     assert_eq!(ANTIGRAVITY_REGISTRATION.kind, "antigravity");
-    assert_eq!(ANTIGRAVITY_REGISTRATION.executable, "agy_acp_server");
-    assert!(ANTIGRAVITY_REGISTRATION.arguments.is_empty());
+    assert_eq!(ANTIGRAVITY_REGISTRATION.executable, "agy");
+    assert_eq!(ANTIGRAVITY_REGISTRATION.arguments, ["acp", "--stdio"]);
+    assert_eq!(ANTIGRAVITY_REGISTRATION.update_command, Some("agy update"));
+    assert_eq!(ANTIGRAVITY_REGISTRATION.sign_in_command, Some("agy login"));
     assert_eq!(
         ANTIGRAVITY_REGISTRATION.launch_policy,
         ManagedLaunchPolicy::Raw
@@ -158,6 +163,34 @@ fn devin_registration_runs_the_raw_programs_acp_subcommand() {
         ),
         Ok(SessionMode::RawPty)
     );
+}
+
+#[test]
+fn copilot_qwen_and_muse_registrations_run_the_raw_programs_acp_mode() {
+    for (registration, kind, exe, args) in [
+        (COPILOT_REGISTRATION, "copilot", "copilot", &["--acp"][..]),
+        (QWEN_REGISTRATION, "qwen", "qwen", &["--acp"][..]),
+        (MUSE_REGISTRATION, "muse", "muse", &["acp"][..]),
+    ] {
+        assert_eq!(registration.kind, kind);
+        assert_eq!(registration.executable, exe);
+        assert_eq!(registration.arguments, args);
+        assert_eq!(registration.launch_policy, ManagedLaunchPolicy::Raw);
+        let raw = crate::built_in_profiles()
+            .into_iter()
+            .find(|p| p.provider.as_ref().is_some_and(|k| k.as_str() == kind))
+            .unwrap();
+        assert_eq!(raw.argv, vec![exe.to_owned()]);
+        assert_eq!(
+            managed_launch_mode(
+                &raw,
+                LaunchIntent::Ordinary,
+                MANAGED_PROVIDER_REGISTRATIONS,
+                None
+            ),
+            Ok(SessionMode::RawPty)
+        );
+    }
 }
 
 fn fixture_profile() -> crate::LaunchProfile {

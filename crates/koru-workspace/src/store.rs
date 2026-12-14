@@ -200,6 +200,7 @@ pub struct StoreSession {
     /// The room needs joining again before the next publish. Set by a
     /// `RejoinSuggested`, which is the one room error that means *recover*.
     rejoin: bool,
+    pub(crate) reconnect_epoch: u64,
     /// This session has given up, and why. Reached by a refused join, a room
     /// error that is not `RejoinSuggested`, or several refused updates in a row.
     stopped: Option<String>,
@@ -346,6 +347,7 @@ impl StoreSession {
             durable: HashSet::new(),
             inflight: std::collections::VecDeque::new(),
             rejoin: false,
+            reconnect_epoch: 0,
             stopped: None,
             refusals: 0,
             outbox: Buffering::Off,
@@ -475,6 +477,7 @@ impl StoreSession {
         // where the replica genuinely holds nothing yet.
         if self.rejoin {
             self.link.join(&self.room, &doc.version())?;
+            self.reconnect_epoch = self.reconnect_epoch.wrapping_add(1);
             self.rejoin = false;
         }
         let now = doc.version();

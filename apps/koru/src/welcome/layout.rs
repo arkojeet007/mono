@@ -14,6 +14,7 @@ use koru_draw::theme;
 use koru_ui::card::CardRow;
 use koru_ui::swatch::Swatch;
 use koru_ui::text_paragraph::KoruTextParagraph;
+use vello::peniko::Color;
 
 use super::rows::{RowId, Section};
 use super::{Target, WelcomeView};
@@ -67,12 +68,37 @@ pub(super) struct Layout {
 
 pub(super) struct CustomizeLayout {
     pub card: Rect,
-    pub swatches: Vec<Rect>,
-    /// The text half of the row, swatches excluded.
+    /// The card's heading row: title, hint and *All settings…*.
     pub row: Rect,
     pub text_w: f32,
     pub button: Rect,
+    /// Theme, accent, font and size, one line each, under the heading.
+    pub quick: Vec<QuickLine>,
 }
+
+/// One line of quick choices: its label at the left, its options after it.
+pub(super) struct QuickLine {
+    pub label: &'static str,
+    /// The label's left and the line's top; the options share its height.
+    pub label_at: (f32, f32),
+    pub options: Vec<QuickOption>,
+}
+
+pub(super) struct QuickOption {
+    pub target: Target,
+    pub rect: Rect,
+    pub chosen: bool,
+    pub look: QuickLook,
+}
+
+pub(super) enum QuickLook {
+    Chip(String),
+    Swatch(Color),
+}
+
+/// The quick lines' label column, and the air between lines.
+const QUICK_LABEL_W: f32 = 72.0;
+const QUICK_LINE_GAP: f32 = 8.0;
 
 pub(super) struct SectionLayout {
     pub section: Section,
@@ -115,7 +141,8 @@ pub(super) struct RowLayout {
     pub title_rect: Rect,
     pub sentence: Vec<Run>,
     pub trailing: Trailing,
-    pub chips: Vec<(&'static str, String, Rect)>,
+    /// A line of chips under the sentence: import formats, or assistants.
+    pub chips: Vec<(Target, String, Rect)>,
     pub hints: Vec<HintLine>,
     /// A command to copy, in a code chip under the sentence: what is drawn,
     /// shortened in the middle when it does not fit.
@@ -215,8 +242,33 @@ fn copy(row: RowId, workspace: &str) -> RowCopy {
         RowId::Mcp => (MCP_TITLE, plain(MCP_HINT)),
         RowId::TerminalAgent => (AGENT_TITLE, plain(AGENT_HINT)),
         RowId::OwnApps => (APPS_TITLE, plain(APPS_HINT)),
+        RowId::Cloud => (CLOUD_TITLE, plain(CLOUD_HINT)),
+        RowId::Runtimes => (
+            RUNTIMES_TITLE,
+            vec![
+                (RUNTIMES_BEFORE.to_owned(), None),
+                (RUNTIMES_LINK.to_owned(), Some(Target::RuntimesLink)),
+            ],
+        ),
+        RowId::FirstBot => (FIRST_BOT_TITLE, plain(FIRST_BOT_HINT)),
+        RowId::Assistants => (
+            ASSISTANTS_TITLE,
+            vec![
+                (ASSISTANTS_BEFORE.to_owned(), None),
+                (ASSISTANTS_PLUGIN.to_owned(), Some(Target::PluginLink)),
+                (ASSISTANTS_AFTER.to_owned(), None),
+            ],
+        ),
     };
     RowCopy { title, sentence }
+}
+
+/// What a row's copyable field, and the *Copy* beside it, copies.
+pub(super) fn code_target(row: RowId) -> Target {
+    match row {
+        RowId::Assistants => Target::CopyCloudUrl,
+        _ => Target::CopyMcp,
+    }
 }
 
 /// Whether the whole row is the row's action.
@@ -231,6 +283,8 @@ pub(super) fn row_is_target(row: RowId) -> bool {
             | RowId::Computer
             | RowId::Ai
             | RowId::TerminalAgent
+            | RowId::Cloud
+            | RowId::FirstBot
     )
 }
 
@@ -337,9 +391,10 @@ pub(super) fn measure(view: &mut WelcomeView) -> Layout {
     let mcp_command = view.mcp_command.clone();
     let mcp_agent = view.mcp_agent;
     let agents_scroll = view.agents_scroll;
-    let progress: Vec<(Section, (usize, usize))> = Section::ALL
+    let progress: Vec<(Section, (usize, usize), Vec<RowId>)> = Section::ALL
         .into_iter()
-        .map(|s| (s, view.progress_of(s)))
+        .map(|s| (s, view.progress_of(s), view.rows_of(s)))
+        .filter(|(_, _, rows)| !rows.is_empty())
         .collect();
     let engine = &mut view.engine;
 
@@ -352,35 +407,37 @@ pub(super) fn measure(view: &mut WelcomeView) -> Layout {
     let mut y = TOP;
 
     // ---------------------------------------------------------- customize
-    let swatch_w = Swatch::row_width(3);
-    let row_x = x + CardRow::PAD_X + swatch_w;
-    let row_w = (w - CardRow::PAD_X - swatch_w).max(0.0);
     let button_w = koru_ui::button::button_width(engine, super::CUSTOMIZE_BUTTON);
-    let customize_text_w = CardRow::text_w(row_w, button_w);
-    let customize_h = CardRow::new(super::CUSTOMIZE_TITLE)
+    let customize_text_w = CardRow::text_w(w, button_w);
+    let heading_h = CardRow::new(super::CUSTOMIZE_TITLE)
         .hint(super::CUSTOMIZE_HINT)
         .height(engine, customize_text_w, koru_ui::button::H);
-    let card = Rect::new(x, y, w, customize_h);
-    let swatches = Swatch::row(
-        x + CardRow::PAD_X,
-        y + (customize_h - Swatch::SIZE) * 0.5,
-        3,
-    );
-    let row = Rect::new(row_x, y, row_w, customize_h);
+    let row = Rect::new(x, y, w, heading_h);
     let button = CardRow::control_slot(row, button_w, koru_ui::button::H);
     hits.push((Target::Customize, button));
+    let quick = measure_quick(
+        engine,
+        x + CardRow::PAD_X,
+        y + heading_h,
+        x + w - CardRow::PAD_X,
+        &mut hits,
+    );
+    let quick_bottom = quick.last().map_or(y + heading_h, |line| {
+        line.label_at.1 + koru_ui::chip::Chip::H
+    }) + CardRow::PAD_Y;
+    let card = Rect::new(x, y, w, quick_bottom - y);
     let customize = CustomizeLayout {
         card,
-        swatches,
         row,
         text_w: customize_text_w,
         button,
+        quick,
     };
-    y += customize_h + SECTION_GAP;
+    y = quick_bottom + SECTION_GAP;
 
     // ----------------------------------------------------------- sections
     let mut sections = Vec::new();
-    for (section, (n, m)) in progress {
+    for (section, (n, m), section_rows) in progress {
         let label_y = y;
         let progress = section.counts().then(|| {
             let text = super::progress(n, m);
@@ -393,15 +450,23 @@ pub(super) fn measure(view: &mut WelcomeView) -> Layout {
         let mut rows = Vec::new();
         let mut dividers = Vec::new();
         let mut qr = None;
-        let rows_w = if section == Section::Devices {
-            (w - QR - CardRow::PAD_X * 2.0).max(120.0)
-        } else {
-            w
+        // The pairing square sits beside the device rows only: the Cloud
+        // row above them keeps the card's whole width for its button.
+        let paired = |id: RowId| {
+            section == Section::Devices
+                && matches!(id, RowId::Phone | RowId::Computer | RowId::Watch)
         };
-        for (i, &id) in section.rows().iter().enumerate() {
+        let mut paired_top: Option<f32> = None;
+        for (i, &id) in section_rows.iter().enumerate() {
             if i > 0 {
                 dividers.push(y);
             }
+            let rows_w = if paired(id) {
+                paired_top.get_or_insert(y);
+                (w - QR - CardRow::PAD_X * 2.0).max(120.0)
+            } else {
+                w
+            };
             let laid = measure_row(
                 engine,
                 id,
@@ -418,8 +483,8 @@ pub(super) fn measure(view: &mut WelcomeView) -> Layout {
                     hits.push((link, run.rect()));
                 }
             }
-            for (format, _, rect) in &laid.chips {
-                hits.push((Target::Import(format), *rect));
+            for (target, _, rect) in &laid.chips {
+                hits.push((*target, *rect));
             }
             if let Some(strip) = laid.agents_strip {
                 for (agent, rect, _) in &laid.agents {
@@ -427,7 +492,7 @@ pub(super) fn measure(view: &mut WelcomeView) -> Layout {
                 }
             }
             if let Some((_, rect)) = &laid.code {
-                hits.push((Target::CopyMcp, *rect));
+                hits.push((code_target(id), *rect));
             }
             if let Trailing::Button(_, target, rect) = &laid.trailing {
                 hits.push((*target, *rect));
@@ -435,14 +500,14 @@ pub(super) fn measure(view: &mut WelcomeView) -> Layout {
             y += laid.rect.h;
             rows.push(laid);
         }
-        if section == Section::Devices {
-            // Centred on the rows, never taller than they are: the card is
-            // as tall as its rows.
-            let rows_h = y - card_top;
+        if let Some(top) = paired_top {
+            // Centred on the device rows, never taller than they are: the
+            // card is as tall as its rows.
+            let rows_h = y - top;
             let size = (rows_h - QR_INSET * 2.0).clamp(0.0, QR);
             let square = Rect::new(
                 x + w - CardRow::PAD_X - size,
-                card_top + (rows_h - size) * 0.5,
+                top + (rows_h - size) * 0.5,
                 size,
                 size,
             );
@@ -493,6 +558,11 @@ fn measure_row(
         RowId::Files => Some(koru_ui::button::button_width(engine, super::FILES_BUTTON)),
         RowId::Learn => Some(CARET_W),
         RowId::TerminalAgent => Some(key_w(engine, super::AGENT_COMMAND)),
+        RowId::Cloud => Some(koru_ui::button::button_width(engine, super::CLOUD_BUTTON)),
+        RowId::FirstBot => Some(koru_ui::button::button_width(
+            engine,
+            super::FIRST_BOT_BUTTON,
+        )),
         _ => None,
     };
     let text_x = at.x + CardRow::PAD_X + TICK + TICK_GAP;
@@ -536,13 +606,39 @@ fn measure_row(
         chips = formats
             .into_iter()
             .zip(rects)
-            .map(|((format, label), rect)| (format, label, rect))
+            .map(|((format, label), rect)| (Target::Import(format), label, rect))
             .collect();
+    }
+    let mut copy_button = None;
+    let mut code = None;
+    if id == RowId::Assistants {
+        // The assistants with a connectors page of their own, then the
+        // server's address for every other client: one line of two controls,
+        // as the MCP row's command is.
+        let rects = koru_ui::chip::wrap(
+            engine,
+            text_x,
+            bottom + CHIPS_GAP,
+            text_x + text_w,
+            super::Assistant::ALL.iter().map(|a| a.label()),
+        );
+        bottom = koru_ui::chip::bottom(&rects, bottom);
+        chips = super::Assistant::ALL
+            .into_iter()
+            .zip(rects)
+            .map(|(a, rect)| (Target::Assistant(a), a.label().to_owned(), rect))
+            .collect();
+        let copy_w = koru_ui::button::button_width(engine, super::MCP_COPY);
+        let line_h = koru_ui::button::H;
+        let y = bottom + CODE_GAP;
+        let field_w = (text_w - copy_w - CODE_GAP).max(40.0);
+        let shown = elide_middle(engine, super::CLOUD_MCP_SERVER, field_w);
+        code = Some((shown, Rect::new(text_x, y, field_w, line_h)));
+        copy_button = Some(Rect::new(text_x + field_w + CODE_GAP, y, copy_w, line_h));
+        bottom = y + line_h;
     }
     let mut agents = Vec::new();
     let mut agents_strip = None;
-    let mut copy_button = None;
-    let mut code = None;
     if id == RowId::Mcp {
         // **Every agent on one line**, never wrapped: a line wider than the
         // row scrolls sideways inside it (the wheel, and Tab to a chip).
@@ -622,7 +718,7 @@ fn measure_row(
     }
     let content_h = (bottom - top).max(TICK);
     let trailing_h = match id {
-        RowId::Files => koru_ui::button::H,
+        RowId::Files | RowId::Cloud | RowId::FirstBot => koru_ui::button::H,
         _ => KEY_H,
     };
     let h = (content_h.max(if trailing_w.is_some() {
@@ -644,10 +740,20 @@ fn measure_row(
             slot(tw, koru_ui::button::H),
         ),
         (RowId::Learn, Some(tw)) => Trailing::Caret(learn_open, slot(tw, KEY_H)),
+        (RowId::Cloud, Some(tw)) => Trailing::Button(
+            super::CLOUD_BUTTON,
+            Target::CloudSignup,
+            slot(tw, koru_ui::button::H),
+        ),
+        (RowId::FirstBot, Some(tw)) => Trailing::Button(
+            super::FIRST_BOT_BUTTON,
+            Target::NewBot,
+            slot(tw, koru_ui::button::H),
+        ),
         (RowId::TerminalAgent, Some(tw)) => Trailing::Code(super::AGENT_COMMAND, slot(tw, KEY_H)),
         // Not in the row's right-hand slot but beside the command it copies.
-        (RowId::Mcp, _) => copy_button.map_or(Trailing::None, |rect| {
-            Trailing::Button(super::MCP_COPY, Target::CopyMcp, rect)
+        (RowId::Mcp | RowId::Assistants, _) => copy_button.map_or(Trailing::None, |rect| {
+            Trailing::Button(super::MCP_COPY, code_target(id), rect)
         }),
         _ => Trailing::None,
     };
@@ -675,4 +781,108 @@ fn measure_row(
         agents,
         agents_strip,
     }
+}
+
+/// The Customize card's quick lines, from `top`: each a label, then its
+/// options on one line — chips for words, swatches for the accent. What is
+/// chosen is read from the live theme, so the page shows what is in force.
+fn measure_quick(
+    engine: &mut TextEngine,
+    left: f32,
+    top: f32,
+    right: f32,
+    hits: &mut Vec<(Target, Rect)>,
+) -> Vec<QuickLine> {
+    use super::quick;
+    let chip_h = koru_ui::chip::Chip::H;
+    let options_x = left + QUICK_LABEL_W;
+    let mut lines = Vec::new();
+    let mut y = top;
+    let chips = |label: &'static str,
+                 y: f32,
+                 words: Vec<String>,
+                 chosen: Option<usize>,
+                 target: fn(u8) -> Target,
+                 engine: &mut TextEngine| {
+        let rects = koru_ui::chip::wrap(
+            engine,
+            options_x,
+            y,
+            right,
+            words.iter().map(String::as_str),
+        );
+        let options = words
+            .into_iter()
+            .zip(rects)
+            .enumerate()
+            .map(|(i, (word, rect))| QuickOption {
+                target: target(i as u8),
+                rect,
+                chosen: chosen == Some(i),
+                look: QuickLook::Chip(word),
+            })
+            .collect::<Vec<_>>();
+        QuickLine {
+            label,
+            label_at: (left, y),
+            options,
+        }
+    };
+
+    let themes = quick::THEMES.iter().map(|(_, w)| (*w).to_owned()).collect();
+    lines.push(chips(
+        super::QUICK_THEME,
+        y,
+        themes,
+        Some(quick::theme_now()),
+        Target::QuickTheme,
+        engine,
+    ));
+    y += chip_h + QUICK_LINE_GAP;
+
+    let accent_now = quick::accent_now();
+    let dots = Swatch::row(options_x, y + (chip_h - Swatch::SIZE) * 0.5, quick::ACCENTS);
+    lines.push(QuickLine {
+        label: super::QUICK_ACCENT,
+        label_at: (left, y),
+        options: dots
+            .into_iter()
+            .enumerate()
+            .map(|(i, rect)| QuickOption {
+                target: Target::QuickAccent(i as u8),
+                rect,
+                chosen: accent_now == Some(i),
+                look: QuickLook::Swatch(quick::accent_color(i)),
+            })
+            .collect(),
+    });
+    y += chip_h + QUICK_LINE_GAP;
+
+    let fonts = quick::FONTS.iter().map(|f| f.label().to_owned()).collect();
+    lines.push(chips(
+        super::QUICK_FONT,
+        y,
+        fonts,
+        quick::font_now(),
+        Target::QuickFont,
+        engine,
+    ));
+    y += chip_h + QUICK_LINE_GAP;
+
+    let sizes = quick::SIZES.iter().map(|px| px.to_string()).collect();
+    lines.push(chips(
+        super::QUICK_SIZE,
+        y,
+        sizes,
+        quick::size_now(),
+        Target::QuickSize,
+        engine,
+    ));
+
+    for line in &lines {
+        for option in &line.options {
+            hits.push((option.target, option.rect));
+        }
+    }
+    lines
 }

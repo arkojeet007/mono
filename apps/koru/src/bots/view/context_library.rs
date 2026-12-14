@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! **The Bot panel: Routines and Artifacts** (Steven, 2026-11-24: "the
+//! **The Bot panel: Threads, Routines and Artifacts** (Steven, 2026-11-24: "the
 //! routines tab and artifacts (not library)"). Artifacts lists what the Bot
 //! has made, newest first, each opening its page; the Library (Role,
 //! Knowledge, Memory) lives in the Bot's settings. BotView keeps the
@@ -27,6 +27,7 @@ pub(crate) const BODY: Key = Key::surface(SURFACE, "body");
 pub(crate) const AVATAR: Key = Key::surface(SURFACE, "avatar");
 pub(crate) const BOT_NAME: Key = Key::surface(SURFACE, "bot-name");
 pub(crate) const RELOAD: Key = Key::surface(SURFACE, "reload");
+pub(crate) const THREADS_SECTION: Key = Key::surface(SURFACE, "section-threads");
 pub(crate) const ARTIFACTS_SECTION: Key = Key::surface(SURFACE, "section-artifacts");
 pub(crate) const ROUTINES_SECTION: Key = Key::surface(SURFACE, "section-routines");
 const SECTIONS: Key = Key::surface(SURFACE, "sections");
@@ -68,6 +69,10 @@ pub(crate) struct Data {
     pub avatar: u8,
     pub lang: Lang,
     pub pages: Vec<Page>,
+    threads: Vec<(koru_ai_core::ChatId, String, koru_chats_ui::ChatStatus)>,
+    current: koru_ai_core::ChatId,
+    more: bool,
+    retry: bool,
     pub notices: Vec<String>,
     pub loading: bool,
     pub section: Section,
@@ -78,6 +83,9 @@ pub(crate) enum Action {
     Section(Section),
     Routine(super::context_routines::Action),
     Open(BotPage),
+    Thread(koru_ai_core::ChatId),
+    MoreThreads,
+    RetryThreads,
     Reload,
     Escape,
 }
@@ -101,11 +109,43 @@ impl BotView {
             avatar: bot.avatar(),
             lang: self.lang,
             pages: Vec::new(),
+            threads: Vec::new(),
+            current: self.chat,
+            more: false,
+            retry: false,
             notices: Vec::new(),
             loading: false,
             section: Section::Artifacts,
             routines: None,
         })
+    }
+    pub(crate) fn context_threads(&self, tab: u64) -> Option<Data> {
+        let mut data = self.context_subject(tab)?;
+        data.section = Section::Threads;
+        let list = &self.conversations;
+        data.threads = list
+            .titles()
+            .into_iter()
+            .zip(list.listed())
+            .map(|((id, mut title), chat)| {
+                if title == t(data.lang, Words::ChatsNew) && chat.created_at.millis() > 0 {
+                    let created =
+                        crate::format::absolute_local(data.lang, chat.created_at.millis());
+                    if !created.is_empty() {
+                        title.push_str(" · ");
+                        title.push_str(&created);
+                    }
+                }
+                (id, title, list.surface.status(id))
+            })
+            .collect();
+        data.more = list.has_more();
+        data.loading = list.load() == super::conversations::Load::Loading;
+        data.retry = list.load() == super::conversations::Load::Unavailable;
+        if let Some(key) = list.notice() {
+            data.notices.push(t(data.lang, key).into());
+        }
+        Some(data)
     }
     pub(crate) fn context_library_shown(&self) -> bool {
         self.context_library_visible
@@ -195,6 +235,17 @@ impl BotView {
         };
         match action {
             Action::Section(_) | Action::Routine(_) => false,
+            Action::Thread(chat) => {
+                if !self.conversations.listed().iter().any(|c| c.id == chat) {
+                    return false;
+                }
+                self.request_conversation_open(chat)
+            }
+            Action::MoreThreads => self.more_conversations(),
+            Action::RetryThreads => {
+                self.conversations.owe_read();
+                true
+            }
             Action::Open(page) => {
                 if !data.pages.iter().any(|p| p.page.as_ref() == Some(&page)) {
                     return false;
@@ -300,7 +351,20 @@ impl Surface {
         let Some(data) = &self.data else {
             return Vec::new();
         };
-        let mut keys = vec![ROUTINES_SECTION, ARTIFACTS_SECTION];
+        let mut keys = vec![THREADS_SECTION, ROUTINES_SECTION, ARTIFACTS_SECTION];
+        if data.section == Section::Threads {
+            keys.extend(
+                data.threads
+                    .iter()
+                    .map(|(id, _, _)| super::list::conversation_key(*id)),
+            );
+            if data.retry {
+                keys.push(RELOAD);
+            } else if data.more && !data.loading {
+                keys.push(super::list::MORE_CONVERSATIONS);
+            }
+            return keys;
+        }
         if let Some(routines) = &data.routines {
             keys.extend(routines.keys());
             return keys;
@@ -322,11 +386,27 @@ impl Surface {
     }
     pub(crate) fn action(&self, key: Key) -> Option<Action> {
         let data = self.data.as_ref()?;
+        if key == THREADS_SECTION {
+            return Some(Action::Section(Section::Threads));
+        }
         if key == ARTIFACTS_SECTION {
             return Some(Action::Section(Section::Artifacts));
         }
         if key == ROUTINES_SECTION {
             return Some(Action::Section(Section::Routines));
+        }
+        if data.section == Section::Threads {
+            if key == RELOAD && data.retry {
+                return Some(Action::RetryThreads);
+            }
+            if key == super::list::MORE_CONVERSATIONS && data.more && !data.loading {
+                return Some(Action::MoreThreads);
+            }
+            return data
+                .threads
+                .iter()
+                .find(|(id, _, _)| super::list::conversation_key(*id) == key)
+                .map(|(id, _, _)| Action::Thread(*id));
         }
         if let Some(routines) = &data.routines {
             return routines.action(key).map(Action::Routine);
@@ -360,6 +440,7 @@ impl Surface {
         style: Option<ActionStyle>,
     ) -> El {
         let selected = self.data.as_ref().is_some_and(|data| match key {
+            THREADS_SECTION => data.section == Section::Threads,
             ARTIFACTS_SECTION => data.section == Section::Artifacts,
             ROUTINES_SECTION => data.section == Section::Routines,
             _ => data.routines.as_ref().is_some_and(|r| r.selected(key)),
@@ -471,24 +552,125 @@ impl Surface {
         }
         content
     }
+    fn threads_content(&self, engine: &mut TextEngine, data: &Data) -> El {
+        use koru_chats_ui::ChatStatus;
+        let mut content = col("Bot threads").pad(Space::S3).gap(Space::S1);
+        for notice in &data.notices {
+            content = content.child(
+                text(notice.clone())
+                    .named("Threads notice")
+                    .role(roles::META)
+                    .ink(Ink::Secondary)
+                    .wrap(),
+            );
+        }
+        for (chat, title, status) in &data.threads {
+            let key = super::list::conversation_key(*chat);
+            let mut line = row("Bot thread")
+                .pad_x(Space::S2)
+                .pad_y(Space::S2)
+                .gap(Space::S2)
+                .radius(koru_draw::theme::Radius::M)
+                .items_center()
+                .id(key)
+                .hit()
+                .focusable()
+                .states(&ROW_STATES)
+                .semantics(Role::Button)
+                .selected(*chat == data.current)
+                .child(
+                    koru_draw::el::icon(
+                        koru_draw::icons::CHAT_CIRCLE,
+                        koru_draw::theme::IconSize::S,
+                    )
+                    .decorative()
+                    .ink(if *status == ChatStatus::Unread {
+                        Ink::Accent
+                    } else {
+                        Ink::Secondary
+                    }),
+                )
+                .child(
+                    text(title.clone())
+                        .named("Thread title")
+                        .role(roles::ROW)
+                        .emphasis(*chat == data.current || *status == ChatStatus::Unread)
+                        .fill()
+                        .truncate(),
+                );
+            let mut name = title.clone();
+            if let Some(note) = match status {
+                ChatStatus::Working => Some(Words::AiAgentWorking),
+                ChatStatus::NeedsYou => Some(Words::AssignmentNeedsYou),
+                _ => None,
+            } {
+                let note = t(data.lang, note);
+                name.push_str(" · ");
+                name.push_str(note);
+                line = line.child(text(note).role(roles::META).ink(Ink::Accent));
+            }
+            content = content.child(line.name_text(name));
+        }
+        if data.retry || data.more {
+            let (key, words) = if data.retry {
+                (RELOAD, Words::BotsRetry)
+            } else {
+                (
+                    super::list::MORE_CONVERSATIONS,
+                    Words::AssignmentArtifactMore,
+                )
+            };
+            content = content.child(row("Thread navigation").child(self.button(
+                engine,
+                key,
+                t(data.lang, words).into(),
+                data.loading,
+            )));
+        }
+        content
+    }
+
     pub(crate) fn layout(&self, engine: &mut TextEngine) -> Option<(El, Frame)> {
         let data = self.data.as_ref()?;
-        let content = if let Some(routines) = &data.routines {
+        let content = if data.section == Section::Threads {
+            self.threads_content(engine, data)
+        } else if let Some(routines) = &data.routines {
             routines.content(self, engine, data.lang)
         } else {
             self.artifacts_content(engine, data)
         };
         let labels = [
+            t(data.lang, Words::BotThreads).to_owned(),
             t(data.lang, Words::BotsRoutines).to_owned(),
             t(data.lang, Words::ArtifactsTitle).to_owned(),
         ];
-        let section_keys = [ROUTINES_SECTION, ARTIFACTS_SECTION];
-        let selected = usize::from(data.section == Section::Artifacts);
+        let section_keys = [THREADS_SECTION, ROUTINES_SECTION, ARTIFACTS_SECTION];
+        // Keep the full accessible names even where a translated label is
+        // wider than its share of the track.
+        let width = self.area.w - 2. * Space::S3.px(koru_draw::theme::Profile::Desktop);
+        let natural =
+            koru_ui::segmented::Segmented::width(engine, &labels.each_ref().map(String::as_str));
+        let visible = if natural > width {
+            let label_width = (width - 2. * koru_ui::segmented::Segmented::INSET) / 3.
+                - 2. * koru_ui::segmented::Segmented::PAD_X;
+            labels.each_ref().map(|label| {
+                engine
+                    .elided(label, koru_draw::theme::role::row(), label_width.max(1.))
+                    .to_owned()
+            })
+        } else {
+            labels.clone()
+        };
+        let selected = match data.section {
+            Section::Threads => 0,
+            Section::Routines => 1,
+            _ => 2,
+        };
         let selector = leaf(
             "Bot context sections",
             super::controls::ChoiceLeaf::new(
                 engine,
-                labels.clone(),
+                visible.clone(),
                 selected,
                 section_keys
                     .iter()
@@ -503,7 +685,9 @@ impl Surface {
             .offset(self.scroll)
             .scrollbar()
             .semantics(Role::Group)
-            .name(if data.section == Section::Routines {
+            .name(if data.section == Section::Threads {
+                Words::BotThreads
+            } else if data.section == Section::Routines {
                 Words::BotsRoutines
             } else {
                 Words::ArtifactsTitle
@@ -563,7 +747,7 @@ impl Surface {
         );
         // The shared Segmented owns its segment rectangles. Publish those
         // internal controls to the host's pointer/keyboard/accessibility frame;
-        // the leaf itself paints and inspects the same two segments.
+        // the leaf itself paints and inspects the same segments.
         if let Some(parent) = frame
             .nodes
             .iter()
@@ -571,7 +755,7 @@ impl Surface {
         {
             let at = frame.nodes[parent].rect;
             let clip = frame.nodes[parent].clip;
-            for (index, rect) in super::controls::segments(engine, &labels, at)
+            for (index, rect) in super::controls::segments(engine, &visible, at)
                 .into_iter()
                 .enumerate()
             {
@@ -646,7 +830,11 @@ impl Surface {
         self.scroll = (self.scroll + dy).clamp(0.0, max);
     }
     pub(crate) fn focus_first(&mut self) -> bool {
-        self.focus = self.keys().first().copied();
+        self.focus = self.data.as_ref().map(|data| match data.section {
+            Section::Threads => THREADS_SECTION,
+            Section::Routines => ROUTINES_SECTION,
+            _ => ARTIFACTS_SECTION,
+        });
         self.reveal();
         self.focus.is_some()
     }

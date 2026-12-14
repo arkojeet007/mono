@@ -90,7 +90,11 @@ pub(super) fn configured(
 }
 
 impl Gateway {
-    fn window_workspace(&self, owner: BotOwner, workspace: WorkspaceId) -> Result<(), Error> {
+    pub(super) fn window_workspace(
+        &self,
+        owner: BotOwner,
+        workspace: WorkspaceId,
+    ) -> Result<(), Error> {
         self.window_profile(owner, workspace).map(|_| ())
     }
     pub(super) fn window_profile(
@@ -107,11 +111,37 @@ impl Gateway {
         }
         snapshot.workspace(workspace).map_err(authority_error)
     }
+    /// Keep both HTTP routes subject to the same workspace inspection and
+    /// IPC input bounds. Thirty chart buckets have at most 31 boundaries.
+    pub(super) fn check_metrics(&self, owner: BotOwner, query: &Query) -> Result<(), Error> {
+        let Some(workspace) = query.metrics_workspace() else {
+            return Ok(());
+        };
+        if workspace.as_uuid().is_nil() {
+            return Err(Error::InvalidRequest);
+        }
+        self.window_workspace(owner, workspace)?;
+        let oversized = match query {
+            Query::MetricsLive(request) => request.visible_bots.len() > 64,
+            Query::MetricsBotsPage(page) | Query::MetricsRoutinesPage(page) => page
+                .expected_snapshot
+                .iter()
+                .chain(page.cursor.iter().map(|cursor| &cursor.snapshot))
+                .any(|snapshot| snapshot.window.edges.len() > 31),
+            _ => false,
+        };
+        if oversized {
+            return Err(Error::InvalidRequest);
+        }
+        Ok(())
+    }
+
     fn person_read<T: serde::de::DeserializeOwned>(
         &self,
         owner: BotOwner,
         query: Query,
     ) -> Result<T, Error> {
+        self.check_metrics(owner, &query)?;
         let scope = owner.user_scope.to_storage();
         let reply = (self.call)(person::Request {
             owner: scope.clone(),
@@ -288,6 +318,18 @@ impl Gateway {
             });
         }
         match command {
+            BotCommand::MetricsOverview(r) => self
+                .person_read(owner, Query::MetricsOverview(r))
+                .map(BotResponse::MetricsOverview),
+            BotCommand::MetricsBotsPage(r) => self
+                .person_read(owner, Query::MetricsBotsPage(r))
+                .map(BotResponse::MetricsBotsPage),
+            BotCommand::MetricsRoutinesPage(r) => self
+                .person_read(owner, Query::MetricsRoutinesPage(r))
+                .map(BotResponse::MetricsRoutinesPage),
+            BotCommand::MetricsLive(r) => self
+                .person_read(owner, Query::MetricsLive(r))
+                .map(BotResponse::MetricsLive),
             BotCommand::CreateBotWithRole {
                 request_id,
                 bot_id,

@@ -2,6 +2,8 @@
 use super::*;
 use crate::managed_surface::tests::surface;
 
+mod assignment;
+
 fn item() -> wire::ReviewItem {
     wire::ReviewItem {
         occurrence: Uuid::new_v4(),
@@ -17,6 +19,8 @@ fn item() -> wire::ReviewItem {
         shown_card: None,
         question: None,
         failed_start: None,
+        assignment_origin: None,
+        room_hop_pause: None,
     }
 }
 
@@ -1457,6 +1461,8 @@ fn between_bots_approval_card_humanizes_koru_tool_and_offers_open_conversation()
             thread_kind: Some("between_bots".into()),
         }),
         failed_start: None,
+        assignment_origin: None,
+        room_hop_pause: None,
     };
     view.review.pending = None;
     view.review.items = vec![approval];
@@ -1543,6 +1549,8 @@ fn failed_start_card_offers_retry_open_conversation_and_stop() {
         revision: 0,
         shown_card: None,
         question: None,
+        assignment_origin: None,
+        room_hop_pause: None,
         failed_start: Some(wire::FailedStart {
             turn,
             generation: 1,
@@ -1605,6 +1613,8 @@ fn run_ended_review_card_says_stopped_unexpectedly_not_could_not_start() {
         revision: 0,
         shown_card: None,
         question: None,
+        assignment_origin: None,
+        room_hop_pause: None,
         failed_start: Some(wire::FailedStart {
             turn,
             generation: 1,
@@ -2376,6 +2386,20 @@ fn the_result_line_says_the_next_run_and_edit_opens_the_routine() {
         .find(|(part, _, _)| *part == Part::EditRoutine)
         .map(|(_, at, _)| *at)
         .expect("Edit is on the result's line");
+    let metrics = view
+        .review
+        .targets
+        .iter()
+        .find(|(part, _, _)| *part == Part::RoutineMetrics)
+        .map(|(_, at, _)| *at)
+        .expect("Metrics is on the same line");
+    assert!(metrics.x + metrics.w <= edit.x);
+    assert_eq!(
+        view.review_press(metrics.x + metrics.w / 2.0, metrics.y + metrics.h / 2.0),
+        Some(true)
+    );
+    assert_eq!(view.take_routine_metrics_request(), Some(first.routine));
+    assert_eq!(view.take_routine_metrics_request(), None);
     let words = view.review.words_at.unwrap();
     assert!(
         (edit.x + edit.w - (words.x + words.w)).abs() < 8.0,
@@ -2981,7 +3005,7 @@ fn review_card_links_project_previews_hover_and_open_og_card() {
     assert!(before.contains(url), "before preview: {before:?}");
 
     // Once the preview lands, maintain_link_previews invalidates the card
-    // words and the next draw projects icon room + OG title like main chat.
+    // words and the next draw projects the title without a missing icon's gap.
     crate::link_preview::insert_for_test(
         url,
         crate::link_preview::Preview {
@@ -2996,8 +3020,8 @@ fn review_card_links_project_previews_hover_and_open_og_card() {
     view.draw_review(&mut Scene::new(), Affine::IDENTITY);
     let after = view.review.words.as_ref().unwrap().text.clone();
     assert!(
-        after.contains(crate::link_preview::LEAD),
-        "projected link must reserve favicon lead: {after:?}"
+        !after.contains(crate::link_preview::LEAD),
+        "an iconless link must start with its label: {after:?}"
     );
     assert!(
         after.contains("Curator Showcase"),

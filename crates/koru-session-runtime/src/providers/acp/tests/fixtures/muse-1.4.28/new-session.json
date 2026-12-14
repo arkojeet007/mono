@@ -1,0 +1,42 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "result": {
+    "sessionId": "<private-session>",
+    "modes": {
+      "currentModeId": "allowAll",
+      "availableModes": [
+        {"id": "allowAll", "name": "Allow all"},
+        {"id": "promptUnmatched", "name": "Prompt unmatched"},
+        {"id": "onRequest", "name": "On request"},
+        {"id": "denyUnmatched", "name": "Deny unmatched"}
+      ]
+    },
+    "configOptions": [
+      {
+        "id": "mode",
+        "name": "Mode",
+        "category": "mode",
+        "type": "select",
+        "currentValue": "allowAll",
+        "options": [
+          {"value": "allowAll", "name": "Allow all"},
+          {"value": "promptUnmatched", "name": "Prompt unmatched"},
+          {"value": "onRequest", "name": "On request"},
+          {"value": "denyUnmatched", "name": "Deny unmatched"}
+        ]
+      },
+      {
+        "id": "model",
+        "name": "Model",
+        "category": "model",
+        "type": "select",
+        "currentValue": "model-a",
+        "options": [
+          {"value": "model-a", "name": "<label>"},
+          {"value": "model-b", "name": "<label>"}
+        ]
+      }
+    ]
+  }
+}

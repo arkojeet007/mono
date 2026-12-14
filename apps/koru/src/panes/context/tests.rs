@@ -8,6 +8,33 @@ fn area() -> Rect {
     Rect::new(900.0, theme::CAPTION_H, theme::CONTEXT_W, 600.0)
 }
 
+#[test]
+fn the_empty_context_message_fits_the_pane_in_every_language() {
+    use koru_i18n::{Key, Lang, t};
+    let mut view = ContextView::new();
+    let mut engine = TextEngine::new();
+    let pane = area();
+    let root = Affine::IDENTITY;
+    for lang in Lang::ALL {
+        let frame =
+            koru_draw::inspect::Frame::begin(1, root, scene::rect(pane.x, pane.y, pane.w, pane.h));
+        view.draw_empty(
+            &mut Scene::new(),
+            root,
+            &mut engine,
+            pane,
+            t(lang, Key::ContextPaneEmpty),
+        );
+        let records = frame.finish().records;
+        let message = records
+            .iter()
+            .find(|r| r.name == "Context message")
+            .unwrap();
+        assert_eq!(message.visible(), message.rect(), "{lang:?}");
+        assert!(message.rect().height() > 0.0);
+    }
+}
+
 fn rows(count: usize) -> Vec<HistoryRow> {
     (0..count)
         .map(|i| HistoryRow {

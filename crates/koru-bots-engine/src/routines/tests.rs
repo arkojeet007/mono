@@ -138,6 +138,7 @@ fn human_message_in_routine_thread_precedes_an_older_scheduled_message() {
     f.db.accept_message(
         &f.who,
         &messages::Envelope {
+            mentions: Vec::new(),
             id: Uuid::new_v4(),
             to: f.bot,
             thread: Some(human.thread),
@@ -899,6 +900,7 @@ fn normal_admission_starts_three_routines_and_prioritizes_human_work() {
     f.db.accept_message(
         &f.who,
         &messages::Envelope {
+            mentions: Vec::new(),
             id: Uuid::new_v4(),
             to: f.bot,
             thread: Some(f.main),
@@ -1014,6 +1016,101 @@ fn a_run_that_could_not_start_fails_and_the_next_firing_runs() {
 }
 
 #[test]
+fn three_scheduled_firings_can_fail_in_a_single_startup_attempt() {
+    let mut f = Fixture::new();
+    let row = f.create();
+    // The scheduler's bounded settlement pass has yet to visit the two
+    // previous scheduled minutes. Both still have outstanding obligations.
+    for minute in [60_000, 120_000, 180_000] {
+        schedule::enqueue(&f.db.connection, &row, minute, false, minute).unwrap();
+    }
+    let worker = Worker {
+        bot: f.bot,
+        incarnation: Uuid::new_v4(),
+    };
+    f.db.connection
+        .execute(
+            "INSERT INTO workers VALUES (?1,?2,0,0)",
+            params![f.bot.to_string(), worker.incarnation.to_string()],
+        )
+        .unwrap();
+    let assignment = Uuid::new_v4();
+    for _ in 0..2 {
+        f.db.setup_failure_at_launch(
+            worker,
+            assignment,
+            row.thread,
+            None,
+            crate::configuration::SetupFailure::Provider,
+            180_001,
+            Some(&crate::carrier::LaunchProvenance {
+                provider: "codex".into(),
+                account: crate::carrier::LaunchAccount::SystemDefault,
+            }),
+        )
+        .unwrap();
+    }
+    let history = f.history(&row);
+    assert_eq!(history.len(), 3);
+    assert!(
+        history
+            .iter()
+            .all(|r| r.state == "failed" && r.reason.as_deref() == Some("setup"))
+    );
+    let (count, details): (u64, Vec<u8>) =
+        f.db.connection
+            .query_row(
+                "SELECT COUNT(*),details FROM turns WHERE thread=?1 AND state='stopped'",
+                [row.thread.to_string()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+    assert_eq!(count, 1);
+    let saved = serde_json::from_slice::<serde_json::Value>(&details).unwrap();
+    assert_eq!(saved["routine"], row.id.to_string());
+    assert_eq!(saved["routine_manual"], false);
+    assert_eq!(saved["account"]["kind"], "system_default");
+    assert!(saved["run_stats"].is_null());
+}
+
+#[test]
+fn only_an_actual_failed_firing_stamps_a_setup_failure_with_its_routine() {
+    for manual in [false, true] {
+        let mut f = Fixture::new();
+        let row = f.create();
+        schedule::enqueue(&f.db.connection, &row, 60_000, manual, 60_000).unwrap();
+        let turn = f.claim(&row, 60_001).turn.id;
+        park_for_retry(&f, turn);
+        let settle = || {
+            schedule::fail_setup(&f.db.connection, row.thread, &turn.to_string(), 60_002).unwrap();
+            let details: Vec<u8> =
+                f.db.connection
+                    .query_row(
+                        "SELECT details FROM turns WHERE id=?1",
+                        [turn.to_string()],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+            serde_json::from_slice::<serde_json::Value>(&details).unwrap()
+        };
+        let details = settle();
+        assert_eq!(details["routine"], row.id.to_string());
+        assert_eq!(details["routine_manual"], manual);
+        assert_eq!(details["setup_failure"], "provider");
+        // The same thread and failure with no eligible occurrence must
+        // remain unlinked instead of manufacturing another Routine attempt.
+        park_for_retry(&f, turn);
+        f.db.connection.execute(
+            "UPDATE turns SET details=CAST(json_remove(CAST(details AS TEXT),'$.routine','$.routine_manual') AS BLOB)",
+            [],
+        ).unwrap();
+        let unlinked = settle();
+        assert!(unlinked["routine"].is_null());
+        assert!(unlinked["routine_manual"].is_null());
+    }
+}
+
+#[test]
 fn a_person_waiting_in_the_routine_thread_keeps_the_retry() {
     let mut f = Fixture::new();
     let a = f.create();
@@ -1023,6 +1120,7 @@ fn a_person_waiting_in_the_routine_thread_keeps_the_retry() {
     f.db.accept_message(
         &f.who,
         &messages::Envelope {
+            mentions: Vec::new(),
             id: Uuid::new_v4(),
             to: f.bot,
             thread: Some(a.thread),
@@ -1170,6 +1268,7 @@ fn a_runs_history_says_what_it_took_and_spent() {
                 kind: "mcp_tool".into(),
                 ms: 4_000,
                 succeeded: true,
+                ..Default::default()
             }],
             tools_more: 0,
             requested_model: Some("model-asked".into()),

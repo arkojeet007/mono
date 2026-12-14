@@ -103,7 +103,10 @@ pub async fn log_request(request: Request, next: Next) -> Response {
             return response;
         }
     }
-    if ok && method == axum::http::Method::GET && status != 101 && !slow {
+    if ok
+        && (document_read(method.as_str(), &path)
+            || (method == axum::http::Method::GET && status != 101 && !slow))
+    {
         // Catalog/status reads are maintenance traffic. They remain available
         // at DEBUG for diagnosis, but logging a line at INFO every two seconds
         // makes mutations and sync milestones disappear in normal console
@@ -147,6 +150,14 @@ pub async fn log_request(request: Request, next: Next) -> Response {
 
 fn log_path(uri: &axum::http::Uri) -> String {
     uri.path().to_owned()
+}
+
+/// Successful observer reads are diagnostic traffic even though they use
+/// POST. Match both concrete request paths and the shapes kept for runs.
+fn document_read(method: &str, path: &str) -> bool {
+    method == "POST"
+        && path.starts_with("/v1/workspaces/")
+        && (path.contains("/snapshot/") || path.contains("/updates-since/"))
 }
 
 /// An answer this slow is written whatever its method.
@@ -195,6 +206,15 @@ struct Ended {
 
 impl Ended {
     fn write(&self) {
+        if document_read(&self.method, &self.shape) {
+            tracing::debug!(
+                method = %self.method, path = %self.shape, caller = %self.caller,
+                more = self.more, took_ms = self.took.as_secs_f64() * 1000.0,
+                over_ms = self.over.as_millis() as u64,
+                "repeated document reads"
+            );
+            return;
+        }
         tracing::info!(
             method = %self.method,
             path = %self.shape,

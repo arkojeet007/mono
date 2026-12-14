@@ -47,6 +47,7 @@ fn completed(
         attention: Default::default(),
         questions: vec![],
         feed: managed::Feed {
+            summary_rev: 0,
             boot: state.boot.unwrap_or_else(Uuid::new_v4),
             cursor: state.cursor,
             gap: false,

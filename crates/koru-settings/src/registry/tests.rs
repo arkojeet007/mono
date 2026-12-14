@@ -144,9 +144,9 @@ fn the_plan_frozen_registry_is_exactly_this_size() {
     );
     assert_eq!(
         count(Section::Terminal, StorageClass::Roaming),
-        8,
+        9,
         "Terminal roams: theme, font, zoom, four cursor values, composer \
-         default"
+         default, and default shell"
     );
     assert_eq!(
         settings_in(Section::Terminal)
@@ -163,7 +163,7 @@ fn the_plan_frozen_registry_is_exactly_this_size() {
         "every AI row is delegated: the authority faces `ai.db` and the vault, \
          it does not own them"
     );
-    assert_eq!(REGISTRY.len(), 76);
+    assert_eq!(REGISTRY.len(), 77);
 }
 
 #[test]

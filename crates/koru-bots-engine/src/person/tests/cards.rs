@@ -31,6 +31,7 @@ fn cards_read_paginates_interleaved_threads_and_outputs_and_resolves_fallback_se
         f.db.accept_message(
             &f.who,
             &messages::Envelope {
+                mentions: Vec::new(),
                 id: Uuid::new_v4(),
                 to: f.bot.id,
                 thread: Some(main),
@@ -50,6 +51,7 @@ fn cards_read_paginates_interleaved_threads_and_outputs_and_resolves_fallback_se
         f.db.accept_message(
             &f.who,
             &messages::Envelope {
+                mentions: Vec::new(),
                 id: Uuid::new_v4(),
                 to: f.bot.id,
                 thread: Some(main),
@@ -107,6 +109,7 @@ fn cards_read_paginates_interleaved_threads_and_outputs_and_resolves_fallback_se
             f.db.accept_message(
                 &f.who,
                 &messages::Envelope {
+                    mentions: Vec::new(),
                     id: Uuid::new_v4(),
                     to: f.bot.id,
                     thread: Some(side.id),

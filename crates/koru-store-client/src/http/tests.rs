@@ -3,6 +3,30 @@
 use super::*;
 
 #[test]
+fn document_seq_requires_one_unambiguous_durable_position() {
+    use koru_store_wire::DOCUMENT_SEQ_HEADER;
+    let mut headers = reqwest::header::HeaderMap::new();
+    assert_eq!(
+        document_seq(&headers).unwrap_err().code,
+        Code::VersionUnavailable
+    );
+    for invalid in ["", "NaN", "-1", "+1", "18446744073709551616", "1,2"] {
+        headers.insert(DOCUMENT_SEQ_HEADER, invalid.parse().unwrap());
+        assert_eq!(
+            document_seq(&headers).unwrap_err().code,
+            Code::VersionUnavailable
+        );
+    }
+    headers.insert(DOCUMENT_SEQ_HEADER, "17".parse().unwrap());
+    assert_eq!(document_seq(&headers).unwrap(), 17);
+    headers.append(DOCUMENT_SEQ_HEADER, "18".parse().unwrap());
+    assert_eq!(
+        document_seq(&headers).unwrap_err().code,
+        Code::VersionUnavailable
+    );
+}
+
+#[test]
 fn an_injected_loopback_endpoint_becomes_internal_connection_config() {
     let found =
         Discovery::from_loopback_endpoint("http://127.0.0.1:51234", "a-session-token", i64::MAX)

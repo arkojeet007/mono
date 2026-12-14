@@ -3,15 +3,15 @@
 //! The Library card composes the settings' existing buttons, icons and scroll.
 use koru_ai_core::bots::library::BOT_KNOWLEDGE_LIMIT;
 use koru_ai_core::bots::{BotLifecycle, BotPage};
-use koru_draw::el::{El, Key, Role, leaf, row, text};
+use koru_draw::el::{El, Key, Role, col, divider, icon, leaf, row, text};
 use koru_draw::icons;
 use koru_draw::text::TextEngine;
-use koru_draw::theme::{Ink, Space, roles};
+use koru_draw::theme::{IconSize, Ink, Line, Radius, Space, Surface, roles};
 use koru_i18n::{Key as Words, fill, t};
 use koru_ui::button::ActionStyle;
 
 use super::controls::IconLeaf;
-use super::region::{card, card_title, line};
+use super::region::line;
 use super::{BotView, SURFACE};
 
 pub(super) const CARD: Key = Key::surface(SURFACE, "library");
@@ -72,18 +72,16 @@ impl BotView {
     pub(super) fn library_card(&self, engine: &mut TextEngine) -> El {
         let bot = self.settings.bot().expect("settings have a Bot");
         let editable = self.library.can_edit(bot) && !self.settings.delivering();
-        let mut content = card(CARD, Words::BotsLibrary)
+        let mut content = col("Bot library")
+            .id(CARD)
+            .semantics(Role::Group)
+            .name(Words::BotsLibrary)
+            .gap(Space::S3)
             .child(
                 row("Library standing role")
                     .gap(Space::S2)
                     .items_center()
-                    .child(
-                        text(self.words(Words::BotsRole))
-                            .named("Library role label")
-                            .role(roles::UI)
-                            .fill()
-                            .truncate(),
-                    )
+                    .child(super::region::heading(self.words(Words::BotsRole)).fill())
                     .child(self.button(
                         engine,
                         "Library open role",
@@ -93,7 +91,50 @@ impl BotView {
                         false,
                     )),
             )
-            .child(card_title(t(self.lang, Words::BotsKnowledge)))
+            .child(
+                text(fill(
+                    t(self.lang, Words::BotsSettingsRoleHint),
+                    &[&bot.config.name],
+                ))
+                .named("Role description")
+                .role(roles::META)
+                .ink(Ink::Secondary)
+                .wrap(),
+            )
+            .child(divider(Line::Divider))
+            .child(
+                row("Knowledge heading")
+                    .items_center()
+                    .gap(Space::S2)
+                    .child(
+                        super::region::heading(if self.library.held().is_none() {
+                            self.words(Words::BotsKnowledge)
+                        } else {
+                            format!(
+                                "{}  {} / {}",
+                                self.words(Words::BotsKnowledge),
+                                self.library.pages().len(),
+                                BOT_KNOWLEDGE_LIMIT
+                            )
+                        })
+                        .fill(),
+                    )
+                    .child(super::region::icon_action(
+                        "Reload Library",
+                        RELOAD,
+                        icons::ARROWS_CLOCKWISE,
+                        self.words(Words::BotsRefreshLibrary),
+                        self.library.loading(),
+                    ))
+                    .child(self.button(
+                        engine,
+                        "Add Knowledge page",
+                        ADD,
+                        self.words(Words::BotsAddPage),
+                        ActionStyle::Secondary,
+                        !editable || self.library.pages().len() >= BOT_KNOWLEDGE_LIMIT,
+                    )),
+            )
             .child(line(
                 "Knowledge explanation",
                 SUMMARY,
@@ -138,6 +179,14 @@ impl BotView {
         for (index, page) in self.library.pages().iter().enumerate() {
             let title = self.page_title(page);
             let mut item = row("Knowledge page")
+                .bg(Surface::Ground)
+                .radius(Radius::M)
+                .pad(Space::S2)
+                .child(
+                    icon(icons::FILE, IconSize::S)
+                        .decorative()
+                        .ink(Ink::Secondary),
+                )
                 .id(page_key(page, "knowledge-row"))
                 .semantics(Role::Group)
                 .name_text(title.clone())
@@ -186,48 +235,9 @@ impl BotView {
             }
             content = content.child(item);
         }
-        content = content.child(row("Knowledge add").child(self.button(
-            engine,
-            "Add Knowledge page",
-            ADD,
-            self.words(Words::BotsAddPage),
-            ActionStyle::Secondary,
-            !editable || self.library.pages().len() >= BOT_KNOWLEDGE_LIMIT,
-        )));
-        let actions = row("Knowledge actions")
-            .gap(Space::S2)
-            .items_center()
-            .child(self.button(
-                engine,
-                "Save Knowledge",
-                SAVE,
-                self.words(if self.library.retrying() {
-                    Words::BotsRetry
-                } else {
-                    Words::BotsSave
-                }),
-                ActionStyle::Primary,
-                !self.library.can_save(bot) || self.settings.delivering(),
-            ))
-            .child(self.button(
-                engine,
-                "Discard Knowledge draft",
-                DISCARD,
-                self.words(Words::BotsDiscardKnowledge),
-                ActionStyle::Ghost,
-                !editable || !self.library.dirty(),
-            ));
-        let content = content
-            .child(actions)
-            .child(row("Library refresh").child(self.button(
-                engine,
-                "Reload Library",
-                RELOAD,
-                self.words(Words::BotsRefreshLibrary),
-                ActionStyle::Ghost,
-                self.library.loading(),
-            )));
-        content.child(self.memory_section(engine))
+        content
+            .child(divider(Line::Divider))
+            .child(self.memory_section(engine))
     }
 
     pub(super) fn library_action(&self, key: Key) -> Option<Action> {

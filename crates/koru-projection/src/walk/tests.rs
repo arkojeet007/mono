@@ -119,6 +119,53 @@ fn attributes_stay_typed() {
     assert_eq!(link.label.as_deref(), Some("Home"));
 }
 
+#[test]
+fn assignment_projection_excludes_only_orphaned_text_links() {
+    let (mut ws, root) = a_document();
+    let task = ws
+        .insert(Parent::Node(root), Node::task("Plan").unwrap())
+        .unwrap();
+    let active = koru_core::attributes::bot_assignment(uuid::Uuid::new_v4(), "CFO");
+    let orphan = koru_core::attributes::bot_assignment(uuid::Uuid::new_v4(), "CTO");
+    ws.set_attr(task, &orphan).unwrap();
+    ws.set_attr(task, &Attr::new("custom", AttrValue::Text("draft".into())))
+        .unwrap();
+    ws.insert_pill(task, 4, &active).unwrap();
+    let before = ws.version();
+    let attrs = one(&ws, task, 1).unwrap().attrs;
+    assert_eq!(attrs.len(), 2);
+    assert!(
+        attrs
+            .iter()
+            .any(|attr| attr.id == active.id.to_storage() && attr.label.as_deref() == Some("CFO"))
+    );
+    assert!(
+        attrs
+            .iter()
+            .any(|attr| attr.role == "custom" && attr.value == "draft")
+    );
+    assert_eq!(before, ws.version());
+    let file = ws
+        .insert(
+            Parent::Node(root),
+            Node::file(
+                "brief.pdf",
+                koru_core::node::BlobHash::new("b3", "abc"),
+                "application/pdf",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    ws.set_attr(file, &orphan).unwrap();
+    assert!(
+        one(&ws, file, 1)
+            .unwrap()
+            .attrs
+            .iter()
+            .any(|attr| attr.id == orphan.id.to_storage())
+    );
+}
+
 /// Marks are carried because a consumer cannot recover them without reopening
 /// the document — which is the whole test for what belongs here.
 #[test]

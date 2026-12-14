@@ -323,6 +323,11 @@ pub const VARS: &[EnvVar] = &[
         "koru.exe",
     ),
     switch_var(
+        name::KORU_CODE_DEBUG,
+        "Log routine Koru Code Git invocations in the session host as argument shapes and durations, without paths, branch names, or task text.",
+        "koru-agent --worker sessions",
+    ),
+    switch_var(
         name::KORU_READ_DEBUG,
         "Reading words out of files and pictures: one line per job the Store's reading coordinator runs or copies — ids, a stage, a page count and an outcome code, never a file's name or a word read from it. The unconditional lines (a reading document that could not be applied, a worker killed for memory, a backlog finished) print without it. In the app it also shows *Save reading to file…* in the right-click menu of a file under Files and of a picture in a page, which writes what was read to a text file you choose.",
         "koru-api-gateway, koru-store-server, koru.exe",
@@ -596,6 +601,11 @@ pub const VARS: &[EnvVar] = &[
     switch_var(
         name::KORU_ENABLE_AGENT_VIEWS,
         "Shows Explore's Agents and Artifacts views, which also need KORU_ENABLE_AGENTS on, and with KORU_ENABLE_AI every way to start Delegate. Off by default; a release bakes it on by setting it for koru-release, and a set value overrides the baked one at run time.",
+        "koru.exe (product surfaces)",
+    ),
+    switch_var(
+        name::KORU_ENABLE_CODE,
+        "Shows Koru Code (the Code rail view, projects, Git worktrees, worktree sessions, worktree headers and the Code files pane), which also needs KORU_ENABLE_AGENTS on. On by default on nightly and local internal/dev builds, off on stable and beta; a release can bake it on or off for koru-release, and a set value overrides the baked one at run time.",
         "koru.exe (product surfaces)",
     ),
     switch_var(
@@ -1031,6 +1041,7 @@ pub mod name {
     pub const KORU_ENABLE_CLOUD_SYNC: &str = "KORU_ENABLE_CLOUD_SYNC";
     pub const KORU_ENABLE_AGENTS: &str = "KORU_ENABLE_AGENTS";
     pub const KORU_ENABLE_AGENT_VIEWS: &str = "KORU_ENABLE_AGENT_VIEWS";
+    pub const KORU_ENABLE_CODE: &str = "KORU_ENABLE_CODE";
     pub const KORU_ENABLE_TASKS: &str = "KORU_ENABLE_TASKS";
     pub const KORU_ENABLE_AI: &str = "KORU_ENABLE_AI";
     pub const KORU_ENABLE_REMINDERS: &str = "KORU_ENABLE_REMINDERS";
@@ -1040,6 +1051,7 @@ pub mod name {
     pub const KORU_RECORDING_DEBUG: &str = "KORU_RECORDING_DEBUG";
     pub const KORU_WORKER_OWNS_GROUP: &str = "KORU_WORKER_OWNS_GROUP";
     pub const KORU_SEARCH_DEBUG: &str = "KORU_SEARCH_DEBUG";
+    pub const KORU_CODE_DEBUG: &str = "KORU_CODE_DEBUG";
     pub const KORU_READ_DEBUG: &str = "KORU_READ_DEBUG";
     pub const KORU_GOOGLE_DEBUG: &str = "KORU_GOOGLE_DEBUG";
     pub const KORU_GOOGLE_DOCS_CLIENT_ID: &str = "KORU_GOOGLE_DOCS_CLIENT_ID";

@@ -33,13 +33,13 @@ koru-session-protocol = { path = "../koru-session-protocol" }
 koru-terminal-emulator = { path = "../koru-terminal-emulator" }
 serde.workspace = true
 serde_json.workspace = true
-# Antigravity's ACP server prints no version; its pin is the executable's
-# SHA-256, the same digest `Get-FileHash` shows a person.
-sha2.workspace = true
 # An agent's edit arrives as old and new text; the chat keeps it as a
 # unified diff, which is what `koru-history` diffs with too.
 similar.workspace = true
 tracing.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+sha2.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
@@ -49,4 +49,5 @@ portable-pty.workspace = true
 windows-sys.workspace = true
 
 [dev-dependencies]
+sha2.workspace = true
 tempfile.workspace = true

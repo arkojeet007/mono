@@ -166,16 +166,24 @@ Two setup options are available separately:
 Ordinary build, test, and run commands do not install agent tooling or change
 Git hooks. Both optional flags can be combined on Windows.
 
-On Windows, `koru.bat root [path]` builds Koru, Agent and the sibling MCP bridge,
-then opens an isolated development stack. The root defaults to `KORU_ROOT`, or
-`.dev-data\root-mode` in this checkout. Add `--mcp` to also register that bridge
-with the agent CLIs on PATH for the same root:
+`koru.bat root [path]` (or `./koru.sh root [path]` on macOS and Linux) builds
+Koru, Agent and the sibling MCP bridge, then opens an isolated development stack.
+The root defaults to `KORU_ROOT`, or `.dev-data\root-mode` in this checkout. Add
+`--mcp` to also register that bridge with the agent CLIs on PATH for the same
+root:
 
 ```bat
 koru.bat root --mcp
 koru.bat root "D:\Koru test" --mcp
 koru.bat root-open "D:\Koru test"
 koru.bat root-stop "D:\Koru test"
+```
+
+```sh
+./koru.sh root --mcp
+./koru.sh root ~/koru-test --mcp
+./koru.sh root-open ~/koru-test
+./koru.sh root-stop ~/koru-test
 ```
 
 `--mcp` can precede the path. Registrations use `koru_<branch>` with punctuation

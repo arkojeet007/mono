@@ -1817,7 +1817,7 @@ index 3243ec47..899bc99c 100644
              Self::ScaleFactorChanged(window_id, scale_factor, new_inner_size) => {
                  let user_new_inner_size = Arc::new(Mutex::new(new_inner_size));
 diff --git a/src/platform_impl/windows/event_loop.rs b/src/platform_impl/windows/event_loop.rs
-index 6d60c1c5..aaa8fb8f 100644
+index 6d60c1c5..811bb304 100644
 --- a/src/platform_impl/windows/event_loop.rs
 +++ b/src/platform_impl/windows/event_loop.rs
 @@ -125,6 +125,26 @@ pub(crate) struct WindowData {
@@ -1847,7 +1847,30 @@ index 6d60c1c5..aaa8fb8f 100644
      fn send_event(&self, event: Event<UserEventPlaceholder>) {
          self.event_loop_runner.send_event(event);
      }
-@@ -1511,65 +1531,50 @@ unsafe fn public_window_callback_inner(
+@@ -1179,20 +1199,8 @@ unsafe fn public_window_callback_inner(
+                 if let Ok(monitor_info) = monitor::get_monitor_info(monitor) {
+                     params.rgrc[0] = monitor_info.monitorInfo.rcWork;
+                 }
+-            } else if window_flags.contains(WindowFlags::MARKER_UNDECORATED_SHADOW) {
+-                // Extend the client area to cover the whole non-client area.
+-                // https://docs.microsoft.com/en-us/windows/win32/winmsg/wm-nccalcsize#remarks
+-                //
+-                // HACK(msiglreith): To add the drop shadow we slightly tweak the non-client area.
+-                // This leads to a small black 1px border on the top. Adding a margin manually
+-                // on all 4 borders would result in the caption getting drawn by the DWM.
+-                //
+-                // Another option would be to allow the DWM to paint inside the client area.
+-                // Unfortunately this results in janky resize behavior, where the compositor is
+-                // ahead of the window surface. Currently, there seems no option to achieve this
+-                // with the Windows API.
+-                params.rgrc[0].top += 1;
+-                params.rgrc[0].bottom += 1;
++            } else {
++                window_flags.inset_shadow(&mut params.rgrc[0]);
+             }
+ 
+             result = ProcResult::Value(0);
+@@ -1511,65 +1519,50 @@ unsafe fn public_window_callback_inner(
          },
  
          WM_IME_STARTCOMPOSITION => {
@@ -1929,7 +1952,7 @@ index 6d60c1c5..aaa8fb8f 100644
                      }
                  }
              }
-@@ -1579,33 +1584,21 @@ unsafe fn public_window_callback_inner(
+@@ -1579,33 +1572,21 @@ unsafe fn public_window_callback_inner(
          },
  
          WM_IME_ENDCOMPOSITION => {
@@ -2273,7 +2296,7 @@ index 228c6f03..ec0d06c7 100644
  
      #[inline]
 diff --git a/src/platform_impl/windows/window_state.rs b/src/platform_impl/windows/window_state.rs
-index 8e24a4f2..d3319679 100644
+index 8e24a4f2..5887f815 100644
 --- a/src/platform_impl/windows/window_state.rs
 +++ b/src/platform_impl/windows/window_state.rs
 @@ -45,6 +45,9 @@ pub(crate) struct WindowState {
@@ -2296,3 +2319,71 @@ index 8e24a4f2..d3319679 100644
  
              is_active: false,
              is_focused: false,
+@@ -425,6 +431,21 @@ impl WindowFlags {
+         }
+     }
+ 
++    // DWM needs a non-client row for the classic shadow. Moving the bottom too
++    // puts the last client row outside the window and scales the whole DX12 frame.
++    fn shadow_top(self) -> i32 {
++        let excluded = WindowFlags::MARKER_DECORATIONS
++            | WindowFlags::MARKER_EXCLUSIVE_FULLSCREEN
++            | WindowFlags::MARKER_BORDERLESS_FULLSCREEN;
++        i32::from(self.contains(WindowFlags::MARKER_UNDECORATED_SHADOW) && !self.intersects(excluded))
++    }
++
++    pub(super) fn inset_shadow(self, rect: &mut RECT) {
++        if rect.top < rect.bottom {
++            rect.top += self.shadow_top();
++        }
++    }
++
+     pub fn adjust_rect(self, hwnd: HWND, mut rect: RECT) -> Result<RECT, io::Error> {
+         unsafe {
+             let mut style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+@@ -434,6 +455,8 @@ impl WindowFlags {
+             // `WM_NCCALCSIZE`.
+             if !self.contains(WindowFlags::MARKER_DECORATIONS) {
+                 style &= !(WS_CAPTION | WS_SIZEBOX);
++                // Invert WM_NCCALCSIZE for requested client sizes and DPI changes.
++                rect.top -= self.shadow_top();
+             }
+ 
+             util::win_to_err({
+@@ -479,6 +502,36 @@ impl WindowFlags {
+     }
+ }
+ 
++#[cfg(test)]
++mod shadow_tests {
++    use super::*;
++
++    #[test]
++    fn shadow_client_fits_the_window_on_either_monitor() {
++        let flags = WindowFlags::MARKER_UNDECORATED_SHADOW;
++        for y in [-1080, 0, 90] {
++            let mut rect = RECT { left: 750, top: y, right: 2200, bottom: y + 1000 };
++            flags.inset_shadow(&mut rect);
++            assert_eq!((rect.left, rect.top, rect.right, rect.bottom), (750, y + 1, 2200, y + 1000));
++        }
++    }
++
++    #[test]
++    fn no_shadow_row_for_plain_decorated_or_fullscreen_windows() {
++        let shadow = WindowFlags::MARKER_UNDECORATED_SHADOW;
++        for flags in [
++            WindowFlags::empty(),
++            shadow | WindowFlags::MARKER_DECORATIONS,
++            shadow | WindowFlags::MARKER_BORDERLESS_FULLSCREEN,
++            shadow | WindowFlags::MARKER_EXCLUSIVE_FULLSCREEN,
++        ] {
++            let mut rect = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
++            flags.inset_shadow(&mut rect);
++            assert_eq!((rect.top, rect.bottom), (0, 1080));
++        }
++    }
++}
++
+ impl CursorFlags {
+     fn refresh_os_cursor(self, window: HWND) -> Result<(), io::Error> {
+         let client_rect = util::WindowArea::Inner.get_rect(window)?;

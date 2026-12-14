@@ -7,12 +7,46 @@ use crate::{
     Database, Error,
     authority::{self, Binding, Descriptor, Issued, Mint, Secret, Worker},
     capacity::{Admission, Reservation},
-    messages::{Delivery, Resume, Turn},
+    messages::{Delivery, Resume, RunStats, Turn},
 };
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use std::sync::mpsc;
 use uuid::Uuid;
+
+/// Only the identity used to launch this attempt crosses the worker channel.
+/// In particular this cannot contain the process environment or credentials.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaunchProvenance {
+    pub provider: String,
+    pub account: LaunchAccount,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LaunchAccount {
+    Managed { id: String },
+    SystemDefault,
+    Unknown,
+}
+
+pub(crate) fn turn_details(
+    provenance: Option<&LaunchProvenance>,
+    failure: Option<crate::configuration::SetupFailure>,
+) -> Result<Vec<u8>, Error> {
+    #[derive(Serialize)]
+    struct Details<'a> {
+        #[serde(flatten)]
+        provenance: Option<&'a LaunchProvenance>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        setup_failure: Option<crate::configuration::SetupFailure>,
+    }
+    serde_json::to_vec(&Details {
+        provenance,
+        setup_failure: failure,
+    })
+    .map_err(|_| Error::InvalidRequest)
+}
 
 #[derive(Serialize, Deserialize)]
 pub enum Command {
@@ -45,6 +79,8 @@ pub enum Command {
     SetupFailed {
         reservation: Reservation,
         code: crate::configuration::SetupFailure,
+        #[serde(default)]
+        provenance: Option<LaunchProvenance>,
     },
     Head {
         reservation: Reservation,
@@ -61,6 +97,8 @@ pub enum Command {
         session: Uuid,
         resume: Resume,
         budget: usize,
+        #[serde(default)]
+        provenance: Option<LaunchProvenance>,
     },
     Catalog {
         reservation: Reservation,
@@ -106,6 +144,8 @@ pub enum Command {
     Retired {
         reservation: Reservation,
         turn: Option<Turn>,
+        #[serde(default)]
+        stats: Option<RunStats>,
     },
 }
 
@@ -130,6 +170,7 @@ pub enum Reply {
     Head(Option<Uuid>),
     Done,
     Refused(Error),
+    AssignedConfiguration(crate::configuration::Configuration),
 }
 
 pub struct Request {
@@ -218,9 +259,20 @@ fn execute(
                 .map(Reply::LoadContext);
         }
         Command::Configuration { .. } => {
-            return db
-                .configuration(who, reservation.key.thread)
-                .map(Reply::Configuration);
+            let thread = reservation.key.thread;
+            let configuration = db.configuration(who, thread)?;
+            // Only an authorized, submitted assignment selects the extra
+            // instructions. A message reference is caller-provided data.
+            let assigned = db.connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM thread_assignments WHERE thread=?1 AND draft=0)",
+                [thread.to_string()],
+                |row| row.get(0),
+            )?;
+            return Ok(if assigned {
+                Reply::AssignedConfiguration(configuration)
+            } else {
+                Reply::Configuration(configuration)
+            });
         }
         Command::Publish { request, .. } => {
             check_turn(db, who, reservation, request.turn)?;
@@ -263,16 +315,26 @@ fn execute(
                 event,
             }));
         }
-        Command::SetupFailed { code, .. } => {
+        Command::SetupFailed {
+            code, provenance, ..
+        } => {
             let session = admission.provider(reservation, who.incarnation)?;
-            db.setup_failure(
+            db.setup_failure_at_launch(
                 who,
                 reservation.assignment,
                 reservation.key.thread,
                 session,
                 code,
                 now,
+                provenance.as_ref(),
             )?;
+            // A failure before Mint has no credential for refresh_stops to
+            // observe. Keep its Room reservation fenced until Retired too.
+            if session.is_none()
+                && crate::messages::turns::floor::is_room(&db.connection, reservation.key.thread)?
+            {
+                admission.stopping(reservation, who.incarnation)?;
+            }
         }
         Command::Head { .. } => {
             return db
@@ -316,6 +378,9 @@ fn execute(
             if request.thread != reservation.key.thread {
                 return Err(Error::NotAllowed);
             }
+            if !admission.may_claim(db, reservation)? {
+                return Err(Error::StaleTurn);
+            }
             let issued = db.mint_session(who, request, now)?;
             if !issued.replayed {
                 admission.bind_provider(reservation, who.incarnation, issued.session)?;
@@ -326,14 +391,23 @@ fn execute(
             session,
             resume,
             budget,
+            provenance,
             ..
         } => {
             if admission.provider(reservation, who.incarnation)? != Some(session) {
                 return Err(Error::StaleTurn);
             }
-            return Ok(Reply::Delivery(
-                db.claim_session_messages(who, session, resume, budget, now)?,
-            ));
+            if !admission.may_claim(db, reservation)? {
+                return Ok(Reply::Delivery(None));
+            }
+            return Ok(Reply::Delivery(db.claim_launched_session(
+                who,
+                session,
+                resume,
+                budget,
+                now,
+                provenance.as_ref(),
+            )?));
         }
         Command::Accepted { turn, delivery, .. } => {
             check_turn(db, who, reservation, turn)?;
@@ -351,47 +425,74 @@ fn execute(
             check_turn(db, who, reservation, turn)?;
             db.mark_delivery_unknown(turn, delivery)?;
         }
-        Command::Retired { turn, .. } => {
-            // Validate the reservation before any durable mutation. Retirement
-            // is allowed after an engine-requested stop, unlike new work.
-            let known = admission
-                .assigned(who.bot, who.incarnation)
-                .contains(&reservation)
-                || admission.owns(reservation, who.incarnation)
-                || admission
-                    .retiring(who.bot, who.incarnation)
-                    .contains(&reservation);
-            if !known {
-                return Err(Error::StaleTurn);
-            }
-            if let Some(turn) = turn {
-                check_turn(db, who, reservation, turn)?;
-            }
-            // A Claim reply may have been lost before the driver learned its
-            // turn ID. Find the engine's own turn for this provider anyway;
-            // worker uncertainty must not strand a running turn forever.
-            if let Some(session) = admission.provider(reservation, who.incarnation)? {
-                let row: Option<(String,u64)> = db.connection.query_row(
-                    "SELECT id,generation FROM turns WHERE bot=?1 AND thread=?2 AND worker_incarnation=?3 AND session=?4 ORDER BY generation DESC LIMIT 1",
-                    rusqlite::params![who.bot.to_string(),reservation.key.thread.to_string(),who.incarnation.to_string(),session.to_string()], |r|Ok((r.get(0)?,r.get(1)?)),
-                ).optional()?;
-                if let Some((id, generation)) = row {
-                    db.interrupt_turn(Turn {
-                        id: Uuid::parse_str(&id).map_err(|_| Error::StorageUnavailable)?,
-                        generation,
-                        worker: who.incarnation,
-                        session,
-                    })?;
-                }
-            }
-            // Failed launch can have minted a credential without opening a
-            // turn. Confirmed retirement must revoke that authority too.
-            db.connection.execute("UPDATE credentials SET revoked=1 WHERE bot=?1 AND thread=?2 AND worker_incarnation=?3",rusqlite::params![who.bot.to_string(),reservation.key.thread.to_string(),who.incarnation.to_string()])?;
-            admission.retired(reservation, who.incarnation)?;
+        Command::Retired { turn, stats, .. } => {
+            retire(db, admission, who, reservation, turn, stats)?;
             answers.prune(db);
         }
     }
     Ok(Reply::Done)
+}
+
+/// Commit all evidence before the admission slot becomes reusable or a
+/// pending purge can wake up. A failed transaction leaves the slot intact.
+fn retire(
+    db: &mut Database,
+    admission: &mut Admission,
+    who: Worker,
+    reservation: Reservation,
+    turn: Option<Turn>,
+    stats: Option<RunStats>,
+) -> Result<(), Error> {
+    // provider checks the full assignment, session and incarnation,
+    // including during Stop. A missing or stale optional turn cannot
+    // prevent the physical reservation from retiring.
+    let provider = admission.provider(reservation, who.incarnation)?;
+    let tx = db.connection.transaction()?;
+    // A Claim reply may have been lost before the driver learned its
+    // turn ID. Find the engine's own turn for this provider anyway;
+    // worker uncertainty must not strand a running turn forever.
+    if let Some(session) = provider {
+        let row: Option<(String,u64)> = tx.query_row(
+            "SELECT id,generation FROM turns WHERE bot=?1 AND thread=?2 AND worker_incarnation=?3 AND session=?4 ORDER BY generation DESC LIMIT 1",
+            rusqlite::params![who.bot.to_string(),reservation.key.thread.to_string(),who.incarnation.to_string(),session.to_string()], |r|Ok((r.get(0)?,r.get(1)?)),
+        ).optional()?;
+        if let Some((id, generation)) = row {
+            let current = Turn {
+                id: Uuid::parse_str(&id).map_err(|_| Error::StorageUnavailable)?,
+                generation,
+                worker: who.incarnation,
+                session,
+            };
+            crate::messages::turns::interrupt_turn_in_tx(&tx, current)?;
+            if turn == Some(current)
+                && let Some(stats) = stats
+            {
+                tx.execute(
+                    "UPDATE turns SET details=CAST(json_set(CAST(details AS TEXT),'$.run_stats',json(?1)) AS BLOB)
+                     WHERE id=?2 AND bot=?3 AND thread=?4 AND generation=?5 AND session=?6
+                     AND worker_incarnation=?7 AND state<>'answered'
+                     AND json_extract(CAST(details AS TEXT),'$.run_stats') IS NULL",
+                    rusqlite::params![
+                        serde_json::to_string(&stats).map_err(|_| Error::InvalidRequest)?,
+                        id, who.bot.to_string(), reservation.key.thread.to_string(),
+                        generation, session.to_string(), who.incarnation.to_string(),
+                    ],
+                )?;
+            }
+        }
+    }
+    // Failed launch can have minted a credential without opening a
+    // turn. Confirmed retirement must revoke that authority too.
+    tx.execute(
+        "UPDATE credentials SET revoked=1 WHERE bot=?1 AND thread=?2 AND worker_incarnation=?3",
+        rusqlite::params![
+            who.bot.to_string(),
+            reservation.key.thread.to_string(),
+            who.incarnation.to_string()
+        ],
+    )?;
+    tx.commit()?;
+    admission.retired(reservation, who.incarnation)
 }
 
 fn check_session(

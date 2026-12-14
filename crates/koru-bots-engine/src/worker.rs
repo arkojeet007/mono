@@ -41,6 +41,7 @@ pub fn endpoint(root: &Path, segment: &str) -> Result<koru_ipc::Endpoint, Error>
 pub enum Command {
     Hello,
     Status,
+    AssignmentStatus,
     Capacity,
     RefreshCapacity,
     ClockChanged,
@@ -90,6 +91,14 @@ pub enum Reply {
         launch_id: Uuid,
     },
     Status(Status),
+    AssignmentStatus {
+        engine_boot: Uuid,
+        assign_summary_rev: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        metrics_rev: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        metrics_live_rev: Option<u64>,
+    },
     Stopping,
     Queued,
     Capacity {

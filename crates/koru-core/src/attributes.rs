@@ -99,6 +99,28 @@ pub fn is_due_key(key: &str) -> bool {
 /// the existing `"ref"` storage token with no content-schema bump.
 pub const ROLE_RUN: &str = "koru.run";
 
+/// An inline assignment or conversation link. Only the thread and compact
+/// fallback caption travel with the document. Status is a local projection.
+pub const ROLE_BOT_ASSIGNMENT: &str = "koru.bot.assignment";
+
+pub fn bot_assignment(thread: uuid::Uuid, label: &str) -> Attr {
+    let label = &label[..label.floor_char_boundary(96)];
+    Attr::labelled(
+        ROLE_BOT_ASSIGNMENT,
+        AttrValue::Text(thread.to_string()),
+        label,
+    )
+}
+
+pub fn assignment_thread(attr: &Attr) -> Option<uuid::Uuid> {
+    match &attr.value {
+        AttrValue::Text(text) if attr.role == ROLE_BOT_ASSIGNMENT => {
+            uuid::Uuid::parse_str(text).ok()
+        }
+        _ => None,
+    }
+}
+
 /// The role a recurring delegation schedule's inline pill is stored under.
 ///
 /// The value is the schedule's stable storage id as text. This is an open

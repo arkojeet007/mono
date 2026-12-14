@@ -171,7 +171,12 @@ impl MainView {
         self.profile_wait.waiting.is_some()
             && !matches!(
                 self.tabs().active_tab().view,
-                TabView::Welcome(_) | TabView::Settings(_) | TabView::Feedback(_)
+                TabView::Welcome(_)
+                    | TabView::Settings(_)
+                    | TabView::Feedback(_)
+                    | TabView::CodeHome(_)
+                    | TabView::CodeWorktree(_)
+                    | TabView::CodeFile(_)
             )
     }
 

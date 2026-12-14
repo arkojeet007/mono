@@ -115,6 +115,74 @@ fn press(v: &mut MainView, ws: &mut koru_core::schema::WorkspaceDoc, key: NamedK
 }
 
 #[test]
+fn threads_tab_uses_its_own_segment_and_keeps_bot_main_open() {
+    use crate::bots::view::context_library::{ROUTINES_SECTION, THREADS_SECTION};
+    let (mut v, mut w) = on_document();
+    let bot = bot();
+    let _link = install(&mut v, &bot, vec![], None);
+    let tab = v.tabs().active_tab().id;
+    let threads = rect(&v, THREADS_SECTION);
+    let routines = rect(&v, ROUTINES_SECTION);
+    assert!(threads.w > 0. && threads.x + threads.w <= routines.x + 0.1);
+    click(&mut v, &mut w.ws, THREADS_SECTION);
+    assert_eq!(v.context_view.section(), Section::Threads);
+    assert_eq!(v.tabs().active_tab().id, tab);
+    click(&mut v, &mut w.ws, ARTIFACTS_SECTION);
+    assert_eq!(v.context_view.section(), Section::Artifacts);
+    assert_eq!(v.bot_context.focus, Some(ARTIFACTS_SECTION));
+    click(&mut v, &mut w.ws, ROUTINES_SECTION);
+    assert_eq!(v.bot_context.focus, Some(ROUTINES_SECTION));
+}
+
+#[test]
+fn threads_stays_selected_while_another_conversation_loads() {
+    use crate::bots::view::context_library::THREADS_SECTION;
+    let (mut v, mut w) = on_document();
+    let initial = v.context_view.section();
+    let bot = bot();
+    let _main = install(&mut v, &bot, vec![], None);
+    click(&mut v, &mut w.ws, THREADS_SECTION);
+    let (link, commands, answers) = BotsLink::test_pair();
+    let chat = koru_ai_core::ChatId::new();
+    v.tabs_mut()
+        .push(Tab::bot(BotView::with_link(bot.id, chat, link)));
+    v.sync_bot_context();
+    assert!(v.bot_context.data.is_none(), "old rows are retired");
+    assert_eq!(v.context_view.section(), Section::Threads);
+    let TabView::Bot(view) = v.active_view() else {
+        panic!()
+    };
+    view.shown_pass(None);
+    let seq = commands
+        .try_iter()
+        .find_map(|cmd| match cmd {
+            Command::Read { seq, .. } => Some(seq),
+            _ => None,
+        })
+        .unwrap();
+    v.sync_bot_context();
+    answers
+        .send(Answer::Read {
+            seq,
+            bot: bot.id,
+            result: Ok(bot),
+        })
+        .unwrap();
+    let TabView::Bot(view) = v.active_view() else {
+        panic!()
+    };
+    view.shown_pass(None);
+    v.sync_bot_context();
+    assert_eq!(
+        v.bot_context.data.as_ref().unwrap().section,
+        Section::Threads
+    );
+    v.tabs_mut().select(1);
+    v.sync_bot_context();
+    assert_eq!(v.context_view.section(), initial);
+}
+
+#[test]
 fn context_library_subject_excludes_creation_trash_and_stale_document() {
     let (mut v, mut w) = on_document();
     let document = koru_core::DocumentId::new();
@@ -125,13 +193,14 @@ fn context_library_subject_excludes_creation_trash_and_stale_document() {
     let _first_link = install(&mut v, &first, vec![page(&first)], None);
     assert_eq!(
         v.context_sections(),
-        [Section::Artifacts, Section::Routines]
+        [Section::Threads, Section::Routines, Section::Artifacts]
     );
     assert!(
         v.history_target().is_none(),
         "last document is not Bot authority"
     );
     assert!(v.bot_context_current());
+    assert!(v.empty_context_rect().is_none());
     let old = v.bot_context.occurrence(ARTIFACTS_SECTION).unwrap();
     let second = bot();
     let _second_link = install(&mut v, &second, vec![], None);
@@ -187,6 +256,19 @@ fn context_library_identifies_the_bot_above_both_sections() {
     clock.set_reduced_motion(true);
     v.explore.bots_mut().set_faces(&clock, &[selected.id]);
     assert_eq!(face.pose(data.avatar), FacePose::STILL);
+}
+
+#[test]
+fn artifact_hover_keeps_the_highlight_without_repeating_the_row_in_a_tooltip() {
+    let (mut v, _) = on_document();
+    let bot = bot();
+    let _link = install(&mut v, &bot, vec![page(&bot)], None);
+    let key = v.bot_context.data.as_ref().unwrap().pages[0].key;
+    let r = rect(&v, key);
+    v.bot_context_hover(r.x + r.w / 2., r.y + r.h / 2.);
+    assert_eq!(v.bot_context.hot, Some(key));
+    assert!(v.tooltip.maintenance_deadline().is_none());
+    assert!(!v.tooltip.is_present());
 }
 
 #[test]
@@ -451,18 +533,23 @@ fn context_library_bound_memory_and_geometry_are_host_fed() {
     let semantic = v.bot_context_semantics(&cx).unwrap();
     assert_eq!(
         semantic.children.len(),
-        4,
-        "two selectors and one row per artifact"
+        5,
+        "three selectors and one row per artifact"
     );
     for (index, key, selected) in [
         (
-            1,
+            2,
             crate::bots::view::context_library::ARTIFACTS_SECTION,
             true,
         ),
         (
-            0,
+            1,
             crate::bots::view::context_library::ROUTINES_SECTION,
+            false,
+        ),
+        (
+            0,
+            crate::bots::view::context_library::THREADS_SECTION,
             false,
         ),
     ] {

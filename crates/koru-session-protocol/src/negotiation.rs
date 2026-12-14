@@ -114,7 +114,11 @@ pub const MIN_PROTOCOL_VERSION: u32 = 1;
 /// v25 adds strict conditional text steering. It can only join the exact
 /// expected active turn; unlike ordinary input it never starts a new turn.
 /// v26 adds initial-only managed input with retained, lease-independent replay.
-pub const MAX_PROTOCOL_VERSION: u32 = 26;
+/// v27 adds the Koru Code worktree verbs behind the `code` capability.
+pub const MAX_PROTOCOL_VERSION: u32 = 27;
+/// The first version that carries the Koru Code worktree verbs behind the
+/// `code` capability (TECHNICAL.final §8).
+pub const CODE_PROTOCOL_VERSION: u32 = 27;
 pub const BEGIN_PENDING_INPUT_PROTOCOL_VERSION: u32 = 26;
 pub const CONDITIONAL_STEERING_PROTOCOL_VERSION: u32 = 25;
 /// The first version whose agent stream can carry current context occupancy.

@@ -20,6 +20,39 @@ use crate::{
 /// conversation's title.
 pub const NEW_CHAT_TITLE: &str = "New chat";
 
+/// Ordinary chats and Bot conversations use the same first meaningful line.
+pub fn title_from_message(markdown: &str) -> Option<String> {
+    const AUTO_TITLE_CHARS: usize = 48;
+    let line = markdown
+        .lines()
+        .map(|line| {
+            line.trim()
+                .trim_start_matches(|c: char| matches!(c, '#' | '>' | '-' | '*' | '`'))
+                .trim()
+        })
+        .find(|line| !line.is_empty())?;
+    let mut title = String::new();
+    for word in line.split_whitespace() {
+        let next = if title.is_empty() {
+            word.to_owned()
+        } else {
+            format!("{title} {word}")
+        };
+        if next.chars().count() > AUTO_TITLE_CHARS {
+            break;
+        }
+        title = next;
+    }
+    if title.is_empty() {
+        title = line.chars().take(AUTO_TITLE_CHARS).collect();
+    }
+    let cut = title.chars().count() < line.chars().count();
+    if cut {
+        title.push('…');
+    }
+    Some(title)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Chat {

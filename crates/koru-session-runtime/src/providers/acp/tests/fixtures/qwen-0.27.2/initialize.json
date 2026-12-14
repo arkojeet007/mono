@@ -1,0 +1,35 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "protocolVersion": 1,
+    "agentInfo": {
+      "name": "qwen-code",
+      "title": "Qwen Code",
+      "version": "0.27.2"
+    },
+    "authMethods": [
+      {
+        "id": "<login-method-1>",
+        "name": "<login>",
+        "description": "<login-description>"
+      }
+    ],
+    "agentCapabilities": {
+      "loadSession": true,
+      "promptCapabilities": {
+        "image": true,
+        "audio": true,
+        "embeddedContext": true
+      },
+      "sessionCapabilities": {
+        "list": {},
+        "resume": {}
+      },
+      "mcpCapabilities": {
+        "sse": true,
+        "http": true
+      }
+    }
+  }
+}

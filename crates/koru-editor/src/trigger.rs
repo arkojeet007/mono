@@ -426,7 +426,7 @@ pub fn open_for_pill(
         PillKind::Skill => Overlay::None,
         // A mention is a choice from the host's list: nothing to edit in
         // place, and Backspace removes it whole.
-        PillKind::Mention | PillKind::Bot(_) => Overlay::None,
+        PillKind::Mention | PillKind::Bot(_) | PillKind::Assignment(..) => Overlay::None,
         // Fall back to today only if the pill somehow has no stored date.
         PillKind::Date => Overlay::Date(DatePicker::for_pill(
             trigger,
@@ -547,9 +547,6 @@ pub fn for_command(engine: &mut TextEngine, trigger: Trigger, cmd: Command) -> O
         // `Dictate` has no sub-picker for a different reason again: it opens no
         // panel at all, ever. It is intercepted with Image and the rest.
         | Command::Dictate
-        // `Delegate` the same: the modal it opens is the container's, not a
-        // panel over the document, and `choose_command` intercepts it.
-        | Command::Delegate
         | Command::Heading(_) => Overlay::None,
     }
 }

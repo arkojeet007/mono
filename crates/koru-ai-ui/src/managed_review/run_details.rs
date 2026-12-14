@@ -66,16 +66,7 @@ pub(super) fn measured(report: &RoutineRunReport) -> bool {
 /// beside its input, so two agents' totals mean the same. Reasoning is not
 /// added: agents count it inside their output.
 pub(super) fn total_tokens(report: &RoutineRunReport) -> Option<u64> {
-    let tokens = report.tokens.as_ref()?;
-    if tokens.input.is_none() && tokens.output.is_none() {
-        return None;
-    }
-    let beside = if tokens.cache_read_in_input == Some(false) {
-        tokens.cache_read.unwrap_or(0) + tokens.cache_write.unwrap_or(0)
-    } else {
-        0
-    };
-    Some(tokens.input.unwrap_or(0) + tokens.output.unwrap_or(0) + beside)
+    koru_ai_core::bots::canonical_token_accounting(report.tokens.as_ref()?).map(|n| n.total)
 }
 
 fn failed(report: &RoutineRunReport) -> usize {

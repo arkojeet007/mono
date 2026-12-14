@@ -302,6 +302,26 @@ fn shared_hydration_http() -> reqwest::blocking::Client {
         .clone()
 }
 
+/// No fallback to zero. A missing header can mean a legacy server or a
+/// recovered replica with no verified durable position.
+fn document_seq(headers: &reqwest::header::HeaderMap) -> Result<u64> {
+    let mut values = headers.get_all(koru_store_wire::DOCUMENT_SEQ_HEADER).iter();
+    let seq = values
+        .next()
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| value.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|value| value.parse().ok());
+    seq.filter(|_| values.next().is_none())
+        .ok_or_else(|| Error::bare(Code::VersionUnavailable))
+}
+
+fn document_body(response: reqwest::blocking::Response) -> Result<Vec<u8>> {
+    response
+        .bytes()
+        .map(|bytes| bytes.to_vec())
+        .map_err(|e| Error::new(Code::StorageFailed, e.to_string()))
+}
+
 impl Client {
     pub fn new(discovery: Discovery) -> Self {
         Self::with_renewal_option(discovery, None)
@@ -2159,21 +2179,69 @@ impl Client {
 
     /// A document's whole state, as bytes ready to `import`.
     pub fn snapshot(&self, workspace: WorkspaceId, document: DocumentId) -> Result<Vec<u8>> {
+        document_body(self.read_document(workspace, document, None)?)
+    }
+
+    /// A cold replica paired with the durable local journal sequence.
+    pub fn snapshot_with_seq(
+        &self,
+        workspace: WorkspaceId,
+        document: DocumentId,
+    ) -> Result<(Vec<u8>, u64)> {
+        self.read_document_with_seq(workspace, document, None)
+    }
+
+    /// Incremental updates after an encoded Loro version vector. An empty
+    /// response means this replica is current and there is nothing to import.
+    pub fn updates_since_with_seq(
+        &self,
+        workspace: WorkspaceId,
+        document: DocumentId,
+        from_vv: &[u8],
+    ) -> Result<(Vec<u8>, u64)> {
+        self.read_document_with_seq(workspace, document, Some(from_vv))
+    }
+
+    fn read_document_with_seq(
+        &self,
+        workspace: WorkspaceId,
+        document: DocumentId,
+        from_vv: Option<&[u8]>,
+    ) -> Result<(Vec<u8>, u64)> {
+        let response = self.read_document(workspace, document, from_vv)?;
+        let seq = document_seq(response.headers())?;
+        Ok((document_body(response)?, seq))
+    }
+
+    fn read_document(
+        &self,
+        workspace: WorkspaceId,
+        document: DocumentId,
+        from_vv: Option<&[u8]>,
+    ) -> Result<reqwest::blocking::Response> {
+        let route = if from_vv.is_some() {
+            "updates-since"
+        } else {
+            "snapshot"
+        };
         let response = self.send_with_retry(|discovery| {
-            self.http
+            let request = self
+                .http
                 .post(format!(
-                    "{}/v1/workspaces/{}/snapshot/{}",
+                    "{}/v1/workspaces/{}/{route}/{}",
                     discovery.base_url(),
                     workspace.to_storage(),
                     document.to_storage()
                 ))
-                .bearer_auth(&discovery.token)
+                .bearer_auth(&discovery.token);
+            match from_vv {
+                Some(bytes) => request
+                    .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+                    .body(bytes.to_vec()),
+                None => request,
+            }
         })?;
-        let response = self.check(response)?;
-        response
-            .bytes()
-            .map(|b| b.to_vec())
-            .map_err(|e| Error::new(Code::StorageFailed, e.to_string()))
+        self.check(response)
     }
 
     pub fn capture_history(

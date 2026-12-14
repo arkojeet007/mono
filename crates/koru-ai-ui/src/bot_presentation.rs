@@ -287,6 +287,30 @@ impl ChatSurface {
         let host = (bot == state.snapshot.conversation.label.bot_id.as_uuid())
             .then_some(self.working_bot.as_ref())
             .flatten();
+        if let Some(speaker) = state
+            .snapshot
+            .room
+            .as_ref()
+            .and_then(|room| room.participants.iter().find(|p| p.bot_id == bot))
+        {
+            return Some(WorkingBot {
+                name: if speaker.deleted {
+                    koru_i18n::t(self.lang, koru_i18n::Key::RoomChatRemoved)
+                        .replace("{name}", &speaker.name)
+                } else {
+                    speaker.name.clone()
+                },
+                face: speaker
+                    .avatar
+                    .or_else(|| self.bot_faces.get(&bot).copied())
+                    .unwrap_or_default(),
+                pose: self
+                    .working_bot
+                    .as_ref()
+                    .map(|host| host.pose)
+                    .unwrap_or_default(),
+            });
+        }
         let name = state
             .snapshot
             .participants

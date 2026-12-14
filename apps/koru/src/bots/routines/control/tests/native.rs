@@ -273,7 +273,7 @@ fn old_enable_receipt_cannot_overwrite_a_newer_pause_observation() {
         panic!()
     };
     pane.native_control_answer(seq, bot, schedule, Err(Refusal::unanswered()));
-    assert!(pane.refresh(false));
+    assert!(pane.refresh());
     let mut newer = row;
     if let BotRoutineLiveObservation::Current {
         definition_revision,

@@ -1242,16 +1242,58 @@ pub async fn snapshot(
     Extension(caller): Extension<Caller>,
     Path((workspace, document)): Path<(String, String)>,
 ) -> ApiResult<axum::response::Response> {
-    use axum::response::IntoResponse;
     caller.require(Scope::ReadDocuments)?;
     let workspace = WorkspaceId::parse(&workspace).ok_or_else(invalid_id)?;
     let document = DocumentId::parse(&document).ok_or_else(invalid_id)?;
-    let bytes = lock(&state)?.snapshot(workspace, document)?;
-    Ok((
-        [(axum::http::header::CONTENT_TYPE, "application/octet-stream")],
-        bytes,
-    )
-        .into_response())
+    let mut store = lock(&state)?;
+    match store.snapshot_with_seq(workspace, document) {
+        Ok((bytes, seq)) => Ok(document_bytes(bytes, Some(seq))),
+        // Keep the existing snapshot available during recovery. An observer
+        // needs proof of the durable position and rejects the absent header.
+        Err(error) if error.code == Code::VersionUnavailable => {
+            Ok(document_bytes(store.snapshot(workspace, document)?, None))
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// The body is a Loro version vector. A malformed vector never means
+/// "from the beginning", which could export the entire history by accident.
+pub async fn updates_since(
+    State(state): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
+    Path((workspace, document)): Path<(String, String)>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> ApiResult<axum::response::Response> {
+    caller.require(Scope::ReadDocuments)?;
+    let workspace = WorkspaceId::parse(&workspace).ok_or_else(invalid_id)?;
+    let document = DocumentId::parse(&document).ok_or_else(invalid_id)?;
+    if !headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|mime| mime.eq_ignore_ascii_case("application/octet-stream"))
+    {
+        return Err(ApiError::new(
+            Code::InvalidRequest,
+            "expected an octet-stream version vector",
+        ));
+    }
+    let from = loro::VersionVector::decode(&body)
+        .map_err(|_| ApiError::new(Code::InvalidRequest, "invalid Loro version vector"))?;
+    let (bytes, seq) = lock(&state)?.updates_since_with_seq(workspace, document, &from)?;
+    Ok(document_bytes(bytes, Some(seq)))
+}
+
+fn document_bytes(bytes: Vec<u8>, seq: Option<u64>) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let mut response = bytes.into_response();
+    if let Some(seq) = seq {
+        response
+            .headers_mut()
+            .insert(koru_store_wire::DOCUMENT_SEQ_HEADER, seq.into());
+    }
+    response
 }
 
 pub async fn capture_history(
@@ -2165,6 +2207,8 @@ mod cloud_status;
 mod cloud_waiting_tests;
 #[cfg(test)]
 mod creation_tests;
+#[cfg(test)]
+mod document_seq_tests;
 #[cfg(test)]
 mod file_locality_tests;
 #[cfg(test)]

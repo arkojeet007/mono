@@ -184,10 +184,11 @@ section: [Creating a complete document](#creating-a-complete-document),
 The creation tool's historical name covers both catalogs. These are native Koru host tools, distinct
 from the browser-based MCP Apps document view described under Views.
 They use the existing desktop stdio bridge in registered managed Koru chats:
-Codex, Claude, OpenCode, Kimi, Grok, Antigravity and Devin. The service's managed
+Codex, Claude, OpenCode, Kimi, Grok, Antigravity, Devin, GitHub Copilot, Qwen
+Code and Muse. The service's managed
 provider registry determines eligibility; an arbitrary `agent-` id does not.
 The installed bridge and a supported managed runtime are required. Antigravity
-uses `agy_acp_server`, not a raw `agy` terminal session.
+uses `agy acp --stdio`, not a raw `agy` terminal session.
 For Codex launches Koru disables the inherited `koru` server entry and supplies
 the same bridge under the reserved, explicitly enabled `koru_desktop` alias.
 This avoids merging an inherited HTTP `koru.url` with stdio command fields.
@@ -436,7 +437,7 @@ group (maintainers, 2026-11-02).
 | `bots` | `list_bots`, `create_bot`, `message_bot`, `list_conversations`, `read_conversation` | 3,201 | 801 | 3,520 |
 | the view tools — listed with `docs`, in no toolset | `show_document`, `read_image`, `watch_document` | 1,583 | 396 | 1,650 |
 | every external toolset on (39 tools) | the whole `tools/list` reply, envelope included | 42,401 | 10,601 | 45,565 |
-| native Bot default catalog (33 tools, including `read_bot_memory`) | `core` (548), `docs` (6,470), `files` (1,377), `tasks` (1,731), `chat` (1,219), `routines` (6,219), `memory` (1,860), `bots` (3,364) | 22,788 | 5,697 | 25,060 |
+| native Bot default catalog (43 tools, including Room handoffs) | `core` (548), `docs` (6,470), `files` (1,377), `tasks` (6,899), `chat` (1,219), `routines` (6,991), `memory` (1,860), `bots` (4,567) | 29,931 | 7,483 | 32,000 |
 
 A toolset's bytes are its tools as published, one separator each; the reply
 adds about 45 bytes of envelope. Tokens are bytes over four. Measured
@@ -446,7 +447,9 @@ registry; existing external group budgets are retained, new group ceilings are
 set at measured +10% (held by `each_toolset_is_within_its_budget` and
 `the_published_tool_list_is_compact_and_within_its_budget`), and the native Bot
 default total is held by `bot_default_catalog_is_within_its_budget`. Raising
-one is a decision recorded here.
+one is a decision recorded here. The native row was remeasured on
+2026-12-11 with file publishing, Room handoffs and participant suggestions,
+within its existing limit.
 
 The legacy external Bot task tools and their `bots.read`, `bots.run` and
 `bots.configure` scopes remain retired (since 2026-11-20). The unified registry
@@ -2226,6 +2229,30 @@ registry in [`registry.rs`](src/registry.rs) and are delivered to Bots in one
 complete catalog over workspace IPC (`bots_workspace.rs`). Arguments are closed;
 unknown fields are refused.
 
+### Publish a generated file or image
+
+Use `publish_artifact` from a Bot turn to keep a small file with the
+conversation. The gateway derives the destination from the authenticated
+turn. Supply a fresh UUID in `request_id`, a `file_name` with its extension,
+the matching `mime_type` and standard base64 in `bytes`. For example, this
+publishes a CSV with one column and one value.
+
+```json
+{
+  "request_id": "a11a326d-60ff-4dd1-8d2b-acc0eaae600e",
+  "file_name": "answer.csv",
+  "mime_type": "text/csv",
+  "bytes": "YW5zd2VyCjQyCg=="
+}
+```
+
+The complete encoded tool call must fit within 1 MiB. The regular file
+and image checks also apply. Wait for the returned `artifact_id` and
+`attachment_id` before reporting success. To recover a lost response,
+use the original request ID and identical input. Generate a new ID for
+a different result. The tool accepts file contents only. Local paths
+cannot supply a file or select a destination.
+
 ### Memory and seen lists
 
 Role, Knowledge and Memory are ordinary workspace pages in the Bot's Library.
@@ -2253,13 +2280,24 @@ facts in Memory, not in seen lists.
 | Tool | Arguments | Result and behavior |
 | --- | --- | --- |
 | `read_older_messages` | `{ after? }`, a nonnegative sequence, default `0` | `{ messages }`, an ordered page from the bound conversation. Use the last sequence as `after` to continue. |
+| `handoff_in_room` | `{ request_id, to, body }` | Bot only. Queue a nonempty message for a different current Room participant. |
+| `suggest_participant` | `{ request_id, to }` | Bot only. Ask the person to add a workspace Bot to this conversation. The suggestion grants no access. |
 | `list_bots` | `{ workspace_id?, after? }`, UUIDs or `null` | `{ team_paused, items: [{ id, name, ... }], next }` (`team_paused` reports whether Pause all Bots is active for the owner; external Person items include `paused`, `lifecycle`, and `main_thread`; Bots omit themselves and `workspace_id` is optional for Bots and must equal their home workspace), at most 64 active Bots with the same owner and workspace. Listing is discovery, not permission to send. |
 | `message_bot` | `{ id, to, source_message, body, thread?, deadline_ms? }` (Bot) / `{ id, to, body, thread?, deadline_ms? }` (Person) | `{ status: "accepted", message, thread, sequence }`, a durable message receipt. Required identities are UUIDs; `body` is nonempty. Omit `thread` to open a side conversation (Bot) or target `main_thread` (Person); if supplied it must be the caller's own active conversation. Messages sent from an outside MCP client carry an `external_sender` attribution derived from the client's MCP `clientInfo.name` and any `--client-name` flag. |
 | `list_conversations` | `{ bot_id?, before? }` | Active conversations, newest activity first for Bots (omitting the current thread, cursor `{ at_ms, id }`) or main-first for Persons (cursor `{ main, updated_at_ms, thread }`). Each entry carries id, kind, title, other Bots, Routine name, message count, and last activity time. Pass `next` as `before` for an older page. |
 | `read_conversation` | `{ bot_id?, conversation, after? }` | Ordered page of messages in a conversation the Bot participates in, each labelled with who sent it. Pass `next` as `after` for another page. Reading changes nothing there; answer the person in the current conversation. |
 | `open_terminal` | `{ directory, program? }` | Opens a terminal tab in an absolute folder on this computer in the person's Koru window (`platform-shell` for Command Prompt on Windows, `powershell`, `bash` for Git Bash, or agent CLIs `claude`, `codex-cli`, `opencode`, `grok`, `kimi`, `copilot`, `qwen`, `antigravity`, `muse`, `devin`). You cannot type into it; tell the person what to run. Opens automatically only in conversations the person is in (`main`, `conversation`, `branch`); elsewhere returns a `koru-terminal:` Markdown link for them to click. |
 
-`source_message` must identify work offered to the current Bot turn. Current
+In an assignment or Room, a Bot cannot use `message_bot` to bring in
+another Bot. Use `list_bots` to find workspace Bot IDs. In a Room,
+`room_member: true` identifies a current participant. Use that ID
+in `to` for a handoff. For someone outside the Room, suggest the
+participant and wait for the person to add them. Both tools take a
+fresh UUID in `request_id`. Retry with identical arguments and the
+same UUID if the response is lost. A successful handoff records the
+request. End your turn to let the next participant respond.
+
+For `message_bot`, `source_message` must identify work offered to the current Bot turn. Current
 collaboration access, the caller's *May ask other bots* setting, and bounded
 conversation accounting are checked by the engine. Reuse `id` and identical
 arguments after an uncertain reply. Acceptance does not mean the recipient has

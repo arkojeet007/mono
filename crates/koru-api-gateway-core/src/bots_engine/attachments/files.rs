@@ -21,6 +21,8 @@ pub(in crate::bots_engine) trait Files: Send + Sync {
     fn modified_ms(&self, path: &Path) -> io::Result<i64>;
     fn remove_file(&self, path: &Path) -> io::Result<()>;
     fn remove_dir(&self, path: &Path) -> io::Result<()>;
+    /// Only a committed purge of an entire Bot or thread grants this.
+    fn remove_tree(&self, path: &Path) -> io::Result<()>;
     fn canonical(&self, path: &Path) -> io::Result<PathBuf>;
     fn directory(&self, path: &Path) -> io::Result<()>;
     fn create(&self, path: &Path, bytes: &[u8]) -> io::Result<()>;
@@ -50,6 +52,9 @@ impl Files for Native {
     }
     fn remove_dir(&self, path: &Path) -> io::Result<()> {
         std::fs::remove_dir(path)
+    }
+    fn remove_tree(&self, path: &Path) -> io::Result<()> {
+        std::fs::remove_dir_all(path)
     }
     fn canonical(&self, path: &Path) -> io::Result<PathBuf> {
         std::fs::canonicalize(path)
@@ -116,7 +121,7 @@ fn checked_read(fs: &dyn Files, path: &Path, limit: usize) -> Result<Vec<u8>, Er
     exact(fs, path)?;
     fs.read(path, limit).map_err(storage)
 }
-fn record(checked: &CheckedAttachment) -> Record {
+pub(super) fn record(checked: &CheckedAttachment) -> Record {
     Record {
         thread: checked.record.chat_id.as_uuid(),
         attachment: checked.record.attachment.clone(),

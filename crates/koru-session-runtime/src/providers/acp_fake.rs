@@ -46,8 +46,6 @@ pub(super) struct FakeAcpConfig {
 pub(super) struct FakeAcpState {
     sent: Vec<Value>,
     pub shutdowns: usize,
-    /// Shutdowns that ended the tree without waiting for an EOF exit.
-    pub terminations: usize,
     pub receives: usize,
     pub prompts: usize,
     pub cancels: usize,
@@ -67,7 +65,6 @@ impl fmt::Debug for FakeAcpState {
         f.debug_struct("FakeAcpState")
             .field("sent_count", &self.sent.len())
             .field("shutdowns", &self.shutdowns)
-            .field("terminations", &self.terminations)
             .field("receives", &self.receives)
             .field("prompts", &self.prompts)
             .field("cancels", &self.cancels)
@@ -318,12 +315,6 @@ impl JsonRpcTransport for FakeAcpPeer {
 
     fn shutdown(&mut self, _timeout: Duration) -> Result<(), ProviderFailure> {
         self.state.lock().unwrap().shutdowns += 1;
-        self.exited = true;
-        self.check_stage(ProviderStage::Shutdown)
-    }
-
-    fn terminate_tree(&mut self) -> Result<(), ProviderFailure> {
-        self.state.lock().unwrap().terminations += 1;
         self.exited = true;
         self.check_stage(ProviderStage::Shutdown)
     }

@@ -2,6 +2,20 @@
 
 use super::*;
 
+#[test]
+fn document_reads_stay_at_debug_including_repeated_requests() {
+    for route in ["snapshot", "updates-since"] {
+        let path = format!(
+            "/v1/workspaces/{}/{route}/{}",
+            uuid::Uuid::new_v4(),
+            uuid::Uuid::new_v4()
+        );
+        assert!(document_read("POST", &path));
+        assert!(document_read("POST", &shape(&path)));
+    }
+    assert!(!document_read("POST", "/v1/workspaces/{id}/documents"));
+}
+
 /// Sizes read at a glance, and an unknown one says so rather than guessing.
 #[test]
 fn a_size_is_readable_and_an_unknown_one_is_a_dash() {

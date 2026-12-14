@@ -195,21 +195,6 @@ pub enum Command {
     /// `ViewState::wants_dictation`) to begin a session — a microphone is no
     /// more a view's to open than a file dialog is.
     Dictate,
-    /// **Hand this work to an agent** (ROADMAP D7, D18). One of the four
-    /// gestures behind the single delegation entry, and the only one that is
-    /// a slash command.
-    ///
-    /// Like `Dictate` it has no panel to become and writes nothing into the
-    /// document: the row removes the typed `/delegate`, leaves the caret where
-    /// it was, and asks the shell (through `ViewState::wants_delegate`) to open
-    /// the modal with this row as the context it starts from. Starting an agent
-    /// is no more a view's to do than opening a microphone is.
-    ///
-    /// **It carries no `Allows` gate**, unlike `Dictate`. Whether this device
-    /// can delegate is the gateway's answer, and a view has no way to ask it
-    /// without waiting on the world; the modal opens and says so in a sentence
-    /// instead, which is the same shape as the empty agent list.
-    Delegate,
 }
 
 impl Command {
@@ -225,14 +210,13 @@ impl Command {
     ///
     /// Image, Code, Divider, the lists and the headings are filtered out by
     /// [`matching`] for views that do not offer them.
-    pub const ALL: [Command; 30] = [
+    pub const ALL: [Command; 29] = [
         Command::Attachment,
         Command::Attr,
         Command::Callout,
         Command::Code,
         Command::Color,
         Command::Complete,
-        Command::Delegate,
         Command::Diagram,
         Command::Dictate,
         Command::Divider,
@@ -297,15 +281,6 @@ impl Command {
             Self::Complete => "Complete",
             Self::Remind => "Reminder",
             Self::Dictate => "Dictate",
-            // **The one localized row**, and deliberately so: it is the
-            // newest, it is the only one the roadmap requires in all eight
-            // languages (standing requirement 2), and `koru_i18n::t`
-            // answers `&'static str` so the signature does not move. The
-            // twenty-one English rows above are a gap this does not widen;
-            // `docs/contributing/techdebt/README.md` carries it.
-            Self::Delegate => koru_i18n::t(koru_i18n::current(), koru_i18n::Key::DelegateCommand),
-            // Localized for the reason `Delegate` is: a new row, and the
-            // standing rule that a new string ships in every language.
             Self::Diagram => koru_i18n::t(koru_i18n::current(), koru_i18n::Key::DiagramCommand),
         }
     }
@@ -350,11 +325,6 @@ impl Command {
             Self::Complete => icons::CHECK,
             Self::Remind => icons::CLOCK,
             Self::Dictate => icons::MICROPHONE,
-            // **The Agents identity glyph**, the one the explore column's
-            // Agents navigator already wears, for the reason `Task` gives
-            // above: the command that hands work to an agent and the column
-            // that lists them are the same mark.
-            Self::Delegate => icons::ROBOT,
         }
     }
 
@@ -399,7 +369,6 @@ impl Command {
             Self::Complete => "completed",
             Self::Remind => "remind",
             Self::Dictate => "dictate",
-            Self::Delegate => "delegate",
         }
     }
 
@@ -468,10 +437,6 @@ impl Command {
             Self::Remind => "",
             // Answered above, before the borrowed table.
             Self::Dictate => "",
-            // **No shorthand.** `Ctrl+Enter` belongs to the modal this row
-            // opens, not to the row: printing it here would teach a chord
-            // that does nothing until the surface is already up.
-            Self::Delegate => "",
         })
     }
 }
@@ -502,12 +467,6 @@ pub fn matching(q: &str, allows: &Allows) -> Vec<Command> {
             // the pill gate and a document's name alike. Its own gate is
             // whether this installation has the feature at all.
             Command::Dictate => allows.voice,
-            // **Delegating is not a block and not a reference.** It writes
-            // nothing into the document, so like Emoji and Dictate it
-            // survives the block gate, the pill gate and a document's name
-            // alike — handing a page's work over from its title is an
-            // ordinary thing to want.
-            Command::Delegate => true,
             Command::Attachment => allows.pills,
             // An attribute is node state, not a block and not a reference —
             // its own gate, so a list item still takes a tag.
@@ -570,8 +529,6 @@ pub fn product_shows(command: Command) -> bool {
             koru_features::tasks()
         }
         Command::Remind => koru_features::reminders(),
-        // Starting Delegate follows the agent views as well as Koru AI.
-        Command::Delegate => koru_features::delegate(),
         _ => true,
     }
 }
@@ -1099,7 +1056,7 @@ mod tests {
     }
 
     /// **The simplified product's `/` menu** (koru-features all off): no
-    /// task-management commands, no reminder, no delegate — and `/due` and the
+    /// task-management commands and no reminder — and `/due` and the
     /// checklist stay, because the first still makes a task and the second is
     /// a document block.
     #[test]
@@ -1112,7 +1069,6 @@ mod tests {
                 Command::Complete,
                 Command::Priority,
                 Command::Remind,
-                Command::Delegate,
             ] {
                 assert!(!all.contains(&hidden), "{hidden:?} is still offered");
             }
@@ -1137,35 +1093,27 @@ mod tests {
             || {
                 let all = matching("", &ALL_ALLOWED);
                 assert!(all.contains(&Command::Task) && all.contains(&Command::Priority));
-                assert!(!all.contains(&Command::Remind) && !all.contains(&Command::Delegate));
+                assert!(!all.contains(&Command::Remind));
             },
         );
     }
 
-    /// **`/delegate` goes with the agent views**, not with Koru AI alone: the
-    /// build that ships chat (AI and agents on, agent views off) offers no
-    /// way to start a delegation, and turning the views on brings it back.
     #[test]
-    fn delegate_is_hidden_with_the_agent_views_while_ai_is_on() {
-        use koru_features::Features;
-        let chat_ships = Features {
-            agent_views: false,
-            ..Features::ALL_ON
-        };
-        koru_features::testing::with(chat_ships, || {
-            assert!(koru_features::ai(), "Koru AI is on");
-            assert!(!product_shows(Command::Delegate));
-            assert!(!matching("", &ALL_ALLOWED).contains(&Command::Delegate));
-            assert!(matching("delegate", &ALL_ALLOWED).is_empty());
-            assert!(!matching("d", &ALL_ALLOWED).contains(&Command::Delegate));
-        });
-        koru_features::testing::with(
-            Features {
-                agent_views: true,
-                ..chat_ships
-            },
-            || assert_eq!(matching("deleg", &ALL_ALLOWED), vec![Command::Delegate]),
-        );
+    fn retired_delegate_is_absent_even_with_every_product_feature_enabled() {
+        for flags in [
+            koru_features::Features::ALL_ON,
+            koru_features::Features::ALL_OFF,
+        ] {
+            koru_features::testing::with(flags, || {
+                assert!(matching("delegate", &ALL_ALLOWED).is_empty());
+                assert!(matching("deleg", &ALL_ALLOWED).is_empty());
+                assert!(
+                    matching("", &ALL_ALLOWED)
+                        .iter()
+                        .all(|c| c.name() != "delegate")
+                );
+            });
+        }
     }
 
     #[test]
@@ -1176,7 +1124,6 @@ mod tests {
             // "List" and "Checklist", and the hyphen is a separator with spaces
             // around it rather than part of a word.
             vec![
-                Command::Delegate,
                 Command::Diagram,
                 Command::Dictate,
                 Command::Divider,
@@ -1207,7 +1154,6 @@ mod tests {
                 Command::Attr,
                 Command::Color,
                 Command::Complete,
-                Command::Delegate,
                 Command::Dictate,
                 Command::Document,
                 Command::Due,
@@ -1256,7 +1202,6 @@ mod tests {
                 Command::Attr,
                 Command::Color,
                 Command::Complete,
-                Command::Delegate,
                 Command::Dictate,
                 Command::Due,
                 Command::Emoji,
@@ -1282,7 +1227,6 @@ mod tests {
                 Command::Attr,
                 Command::Color,
                 Command::Complete,
-                Command::Delegate,
                 Command::Dictate,
                 Command::Due,
                 Command::Emoji,
@@ -1294,8 +1238,7 @@ mod tests {
             ],
             "a name takes an emoji and its own attributes"
         );
-        // With attributes off as well, exactly one row survives — the gate
-        // still cuts, even though no surface currently turns it off.
+        // Only actions that can insert plain text survive with all three gates off.
         assert_eq!(
             matching(
                 "",
@@ -1305,11 +1248,7 @@ mod tests {
                     a.attrs = false;
                 })
             ),
-            // And Dictate, whose only gate is whether this installation has
-            // dictation at all, and Delegate, which has no gate here at all:
-            // the three things you can do to a document's name that are
-            // neither a block nor a reference.
-            vec![Command::Delegate, Command::Dictate, Command::Emoji],
+            vec![Command::Dictate, Command::Emoji],
         );
     }
 
@@ -1848,59 +1787,6 @@ mod tests {
             press(&mut engine, &mut m, NamedKey::Enter),
             Outcome::Become(Command::Image)
         ));
-    }
-
-    /// **`due friday` commits through the command, not into its picker.**
-    /// The typed-argument form (D7): a command name — or an unambiguous
-    /// prefix — a space, and a remainder. The menu hands the pair up as
-    /// [`Outcome::CommandArg`]; what the remainder means (a date, a level)
-    /// is the editor's, which has the clock.
-    #[test]
-    fn delegate_is_one_row_that_opens_no_panel_and_is_offered_everywhere() {
-        // Typed as `/delegate`, listed as the localized word, and reached by a
-        // prefix of either — the same two doors every other row has.
-        let (mut engine, mut m) = menu();
-        typed(&mut engine, &mut m, "deleg");
-        assert_eq!(m.hits, vec![Command::Delegate]);
-        assert!(matches!(
-            press(&mut engine, &mut m, NamedKey::Enter),
-            Outcome::Become(Command::Delegate)
-        ));
-
-        // **No gate of its own.** Whether this device can delegate is the
-        // gateway's answer and a view cannot ask it without waiting on the
-        // world, so the row is always offered and the modal says so instead.
-        for allows in [
-            without(|a| a.blocks = false),
-            without(|a| a.pills = false),
-            without(|a| a.attrs = false),
-            without(|a| a.voice = false),
-        ] {
-            assert!(
-                matching("delegate", &allows).contains(&Command::Delegate),
-                "delegation writes nothing into the document, so no block, \
-                 pill, attribute or dictation gate can hide it"
-            );
-        }
-
-        // It opens no panel: the editor intercepts it and asks the shell.
-        let mut engine = TextEngine::new();
-        assert!(matches!(
-            crate::trigger::for_command(&mut engine, Trigger::at_start(), Command::Delegate),
-            crate::components::Overlay::None
-        ));
-
-        // The typed name is ASCII whatever the language, because it is what
-        // you type; the label is what you read, and it is localized.
-        assert_eq!(Command::Delegate.name(), "delegate");
-        assert_eq!(
-            Command::Delegate.label(),
-            koru_i18n::t(koru_i18n::Lang::En, koru_i18n::Key::DelegateCommand)
-        );
-        assert!(
-            Command::Delegate.hint().is_empty(),
-            "the chord belongs to the modal, not to the row"
-        );
     }
 
     /// `callout blue ⚠️` hands its look to the editor rather than opening a

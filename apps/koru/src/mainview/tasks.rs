@@ -440,7 +440,7 @@ impl MainView {
                         !matches!(
                             item,
                             super::context_menu::MenuAction::TaskCreateDocument
-                                | super::context_menu::MenuAction::TaskDelegate
+                                | super::context_menu::MenuAction::AssignTask
                         )
                     });
                 }

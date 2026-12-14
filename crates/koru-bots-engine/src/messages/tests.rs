@@ -32,6 +32,7 @@ impl Fixture {
     }
     pub(crate) fn envelope(&self, body: &str) -> Envelope {
         Envelope {
+            mentions: Vec::new(),
             id: Uuid::new_v4(),
             to: self.bot,
             thread: Some(self.thread),

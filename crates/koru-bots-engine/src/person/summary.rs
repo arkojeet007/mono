@@ -18,7 +18,8 @@ pub(super) fn page(
          WHERE r.bot=b.id AND o.review='pending'),
         (SELECT count(*) FROM eligible e WHERE e.bot=b.id AND e.needs_you),
         (SELECT count(*) FROM eligible e WHERE e.bot=b.id AND e.failed_start),
-        (SELECT COALESCE(MAX(t.updated_at_ms),0) FROM threads t WHERE t.bot=b.id AND t.lifecycle<>'trashed')
+        (SELECT COALESCE(MAX(t.updated_at_ms),0) FROM threads t WHERE t.bot=b.id AND t.lifecycle<>'trashed'
+          AND NOT EXISTS(SELECT 1 FROM thread_assignments a WHERE a.thread=t.id AND a.draft=1))
         FROM bots b JOIN threads main ON main.bot=b.id AND main.kind='main'
         LEFT JOIN messages m ON m.id=(SELECT id FROM messages
           WHERE thread=main.id AND sender=b.id AND kind='words' AND state='published'

@@ -1,0 +1,13 @@
+[package]
+rust-version.workspace = true
+name = "koru-git"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Pure, host-fed Git command builders and machine-output parsers for Koru Code."
+
+# Leaf crate: no Tokio, no filesystem, no process spawning. The session host
+# implements `GitRunner` and feeds captured bytes here so every parser and
+# command shape is tested without disk or processes.
+[dependencies]

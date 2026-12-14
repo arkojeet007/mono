@@ -54,6 +54,7 @@ pub(super) struct Spec<'a> {
     pub id: Uuid,
     /// The Routine's name; what the card holds while it shows no result.
     pub title: &'a str,
+    pub rtl: bool,
     /// The line under it: the Bot and when the result came.
     pub subtitle: Option<&'a str>,
     /// **When the Routine runs next**, at the line's end beside a clock
@@ -94,6 +95,7 @@ pub(super) struct Spec<'a> {
     /// The footer's labelled actions, in focus order; `true` is primary.
     pub actions: &'a [(Part, String, bool)],
     /// *Edit routine* at the footer's end: its label and accessible name.
+    pub metrics: Option<&'a str>,
     pub edit: Option<(&'a str, &'a str)>,
     pub focused: Option<Part>,
     pub busy: bool,
@@ -261,7 +263,16 @@ impl Chrome {
             keys.push((arrow.part, key, enabled));
             add(
                 &mut controls,
-                icon_button(key, arrow.part, arrow.name, enabled),
+                icon_button(
+                    key,
+                    match (spec.rtl, arrow.part) {
+                        (true, Part::Previous) => Part::Next,
+                        (true, Part::Next) => Part::Previous,
+                        _ => arrow.part,
+                    },
+                    arrow.name,
+                    enabled,
+                ),
                 ICON_BUTTON.value,
             );
         }
@@ -269,7 +280,7 @@ impl Chrome {
             add(&mut controls, el, w);
         }
         if let Some(back) = spec.page {
-            let header = page_header(engine, spec, width, back, controls, &mut keys);
+            let header = page_header(engine, spec, width, back, controls, controls_w, &mut keys);
             let footer = footer(engine, spec, width, &mut keys);
             return Self {
                 header,
@@ -512,42 +523,97 @@ fn page_header(
     spec: &Spec,
     width: f32,
     back: &str,
-    controls: Vec<El>,
+    mut controls: Vec<El>,
+    controls_w: f32,
     keys: &mut Vec<(Part, Key, bool)>,
 ) -> El {
     let edge = Space::S1.px(Profile::Desktop);
     let column = (width - 2.0 * edge).max(1.0);
     let back_key = key(spec.id, Part::Close);
     keys.push((Part::Close, back_key, true));
+    let arrow_w = IconSize::S.px(Profile::Desktop);
+    let label = engine.simple_layout(back, roles::ROW.style()).width();
+    let label_space = 2.0 * edge + arrow_w + Space::S1_5.px(Profile::Desktop);
+    let back_w = (label_space + label).min(column);
+    let arrow = icon(
+        if spec.rtl {
+            icons::ARROW_RIGHT
+        } else {
+            icons::ARROW_LEFT
+        },
+        IconSize::S,
+    )
+    .decorative()
+    .ink(Ink::Hint);
+    let label = text(back)
+        .role(roles::ROW)
+        .ink(Ink::Secondary)
+        .truncate()
+        .w(Length::Runtime(
+            (back_w - label_space).max(1.0),
+            "bounded review back label",
+        ));
     let back = row(BACK)
         .h(ICON_BUTTON)
         .pad_x(Space::S1)
         .gap(Space::S1_5)
         .items_center()
         .radius(Radius::M)
-        .child(
-            icon(icons::ARROW_LEFT, IconSize::S)
-                .decorative()
-                .ink(Ink::Hint),
-        )
-        .child(text(back).role(roles::ROW).ink(Ink::Secondary))
+        .children(if spec.rtl {
+            [label, arrow]
+        } else {
+            [arrow, label]
+        })
         .states(&ICON_STATES)
         .id(back_key)
         .hit()
         .focusable()
         .semantics(Role::Button)
         .name_text(back);
-    let bar = row(PAGE_BAR)
-        .pad_y(Space::S2)
-        .gap(Space::S2)
+    // Keep the pager intact in narrow panes. Split the bar before any
+    // actionable target can collide with the translated Back label.
+    let wrap = back_w + controls_w + Space::S4.px(Profile::Desktop) > width;
+    let own_line = if controls_w > width && spec.needs_you.is_some() {
+        Some(controls.remove(0))
+    } else {
+        None
+    };
+    if spec.rtl {
+        controls.reverse();
+    }
+    let pager = row("Routine review pager")
         .items_center()
-        .child(back)
-        .child(spacer())
-        .child(
-            row("Routine review pager")
-                .items_center()
-                .children(controls),
-        );
+        .children(controls);
+    let bar = if wrap {
+        let start = row("Review back row").items_center().children(if spec.rtl {
+            [spacer(), back]
+        } else {
+            [back, spacer()]
+        });
+        let end = row("Review pager row")
+            .items_center()
+            .children(if spec.rtl {
+                [pager, spacer()]
+            } else {
+                [spacer(), pager]
+            });
+        col(PAGE_BAR)
+            .pad_y(Space::S2)
+            .gap(Space::S1)
+            .child(start)
+            .children(own_line)
+            .child(end)
+    } else {
+        row(PAGE_BAR)
+            .pad_y(Space::S2)
+            .gap(Space::S2)
+            .items_center()
+            .children(if spec.rtl {
+                [pager, spacer(), back]
+            } else {
+                [back, spacer(), pager]
+            })
+    };
 
     let face_w = if spec.face.is_some() {
         FACE + Space::S3.px(Profile::Desktop)
@@ -557,7 +623,11 @@ fn page_header(
     let words_w = (column - face_w).max(0.0);
     let mut heading = row(HEADER)
         .pad_x(Space::S1)
-        .pad_top(Space::S8)
+        .pad_top(if spec.needs_you.is_some() {
+            Space::S5
+        } else {
+            Space::S8
+        })
         .gap(Space::S3)
         .items_center();
     if let Some((face, name)) = spec.face {
@@ -582,28 +652,37 @@ fn page_header(
             .w(Length::Runtime(words_w, "bounded review title")),
     );
     // The line: the Bot, when, next; then *Edit routine*, after a dot.
-    let edit = spec.edit.map(|(label, name)| {
-        let edit_key = key(spec.id, Part::EditRoutine);
-        keys.push((Part::EditRoutine, edit_key, true));
-        let label_w = engine.simple_layout(label, crate::role::meta()).width();
-        let el = row(EDIT)
-            .pad_x(Space::S1)
-            .radius(Radius::S)
-            .items_center()
-            .child(
-                text(label)
-                    .role(roles::META)
-                    .ink(Ink::Secondary)
-                    .w(Length::Runtime(label_w, "measured edit routine")),
-            )
-            .states(&LINK_STATES)
-            .id(edit_key)
-            .hit()
-            .focusable()
-            .semantics(Role::Button)
-            .name_text(name);
-        (el, label_w)
-    });
+    let links = spec
+        .metrics
+        .map(|label| (Part::RoutineMetrics, label, label))
+        .into_iter()
+        .chain(
+            spec.edit
+                .map(|(label, name)| (Part::EditRoutine, label, name)),
+        )
+        .map(|(part, label, name)| {
+            let edit_key = key(spec.id, part);
+            keys.push((part, edit_key, true));
+            let label_w = engine.simple_layout(label, crate::role::meta()).width();
+            let el = row(EDIT)
+                .pad_x(Space::S1)
+                .radius(Radius::S)
+                .items_center()
+                .child(
+                    text(label)
+                        .role(roles::META)
+                        .ink(Ink::Secondary)
+                        .w(Length::Runtime(label_w, "measured edit routine")),
+                )
+                .states(&LINK_STATES)
+                .id(edit_key)
+                .hit()
+                .focusable()
+                .semantics(Role::Button)
+                .name_text(name);
+            (el, label_w)
+        })
+        .collect::<Vec<_>>();
     let line = spec.subtitle.filter(|line| !line.is_empty());
     // **The run's facts** after the line (2026-12-03), opening its details.
     let run = spec.run.as_ref().and_then(|run| {
@@ -612,7 +691,7 @@ fn page_header(
         )
     });
     let next = spec.next.filter(|next| !next.is_empty());
-    if line.is_some() || edit.is_some() || run.is_some() || next.is_some() {
+    if line.is_some() || !links.is_empty() || run.is_some() || next.is_some() {
         let dot = "\u{b7}";
         let dot_w = engine.simple_layout(dot, crate::role::meta()).width();
         let gap = Space::S1_5.px(Profile::Desktop);
@@ -647,8 +726,8 @@ fn page_header(
                 );
             end_w += IconSize::XS.px(Profile::Desktop) + gap + next_w;
         }
-        if let Some((el, w)) = edit {
-            if next.is_some() {
+        for (el, w) in links {
+            if end_w > 0. {
                 end = end.child(dot_el());
                 end_w += dot_room;
             }
@@ -681,7 +760,13 @@ fn page_header(
     }
     heading = heading.child(words);
 
-    let mut block = col(HEADER_BLOCK).pad_bottom(Space::S8).child(bar);
+    let mut block = col(HEADER_BLOCK)
+        .pad_bottom(if spec.needs_you.is_some() {
+            Space::S5
+        } else {
+            Space::S8
+        })
+        .child(bar);
     if let Some(filter) = filter_row(engine, spec, column, Space::S1, keys) {
         block = block.child(filter);
     }
@@ -798,9 +883,18 @@ fn footer(
         ));
     }
     // The page names *Edit routine* in its heading's line instead.
-    if let Some((label, name)) = spec.edit.filter(|_| !page) {
-        let key = key(spec.id, Part::EditRoutine);
-        keys.push((Part::EditRoutine, key, true));
+    for (part, label, name) in spec
+        .metrics
+        .map(|label| (Part::RoutineMetrics, label, label))
+        .into_iter()
+        .chain(
+            spec.edit
+                .map(|(label, name)| (Part::EditRoutine, label, name)),
+        )
+        .filter(|_| !page)
+    {
+        let key = key(spec.id, part);
+        keys.push((part, key, true));
         let words_w = engine.simple_layout(label, crate::role::meta()).width();
         end_w += words_w + 2.0 * small + if end.is_empty() { 0.0 } else { gap };
         end.push(
@@ -1055,7 +1149,7 @@ impl koru_draw::el::Leaf for Words {
         &self,
         canvas: &mut Scene,
         root: Affine,
-        engine: &mut TextEngine,
+        _: &mut TextEngine,
         at: Rect,
         _: &FrameCx,
         _: koru_draw::el::ElState,
@@ -1133,20 +1227,12 @@ impl koru_draw::el::Leaf for Words {
                     pointer,
                 );
                 if self.link_previews {
-                    crate::draw_link_icons_with(
-                        canvas,
-                        root,
-                        engine,
-                        block,
-                        at.x + dx,
-                        y + dy,
-                        |url| {
-                            self.icons
-                                .get(url)
-                                .cloned()
-                                .unwrap_or(crate::IconSlot::Fallback)
-                        },
-                    );
+                    crate::draw_link_icons_with(canvas, root, block, at.x + dx, y + dy, |url| {
+                        self.icons
+                            .get(url)
+                            .cloned()
+                            .unwrap_or(crate::IconSlot::Hidden)
+                    });
                 }
             }
         }

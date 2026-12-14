@@ -238,6 +238,7 @@ fn m5_ai25_migration_failure_rolls_back_every_table_and_the_stamp() {
         let before = snapshot(&c);
         let steps = Box::leak(
             vec![Migration {
+                rebuild_tables: false,
                 to: 25,
                 name: "025_failure_fixture.sql",
                 sql: Box::leak(sql.into_boxed_str()),

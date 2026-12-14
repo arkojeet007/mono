@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
+mod registered;
+pub(crate) use registered::RegisteredWorker;
 fn gate() -> Gate {
     Gate {
         bootstrap: Bootstrap {

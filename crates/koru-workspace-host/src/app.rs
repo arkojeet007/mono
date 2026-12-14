@@ -2919,6 +2919,11 @@ struct App<H: Host> {
     transfer_rx: mpsc::Receiver<TransferResult>,
     selection_move_tx: mpsc::Sender<SelectionMoveJob>,
     selection_move_rx: mpsc::Receiver<SelectionMoveResult>,
+    assignment_tx: mpsc::SyncSender<crate::runpill::AssignmentPill>,
+    assignment_rx: mpsc::Receiver<(
+        crate::runpill::AssignmentPill,
+        Result<(), koru_store_core::Code>,
+    )>,
     profile_cascade_tx: mpsc::Sender<ProfileCascadeCompletion>,
     profile_cascade_rx: mpsc::Receiver<ProfileCascadeCompletion>,
     profile_cascades_in_flight: HashSet<koru_core::ProfileId>,
@@ -4229,9 +4234,24 @@ impl<H: Host> OnboardingApp<H> {
             // keep its 16 px modal gutter reachable without clipping.
             .with_min_inner_size(winit::dpi::LogicalSize::new(720.0, 640.0))
             .with_theme(window_theme_for_pref());
+        // **The workspace window's titlebar, not AppKit's own.** The setup
+        // card sits over a drawing of the workspace (`draw_profile_setup_
+        // background`), caption and all; a standard titled window put AppKit's
+        // 28 px strip, titled "Koru", above that caption — two headers. The
+        // same three attributes as `open_window`'s give one: the scene runs to
+        // the top edge and the traffic lights sit in the lane, placed below.
+        #[cfg(target_os = "macos")]
+        {
+            use winit::platform::macos::WindowAttributesExtMacOS;
+            attributes = attributes
+                .with_title_hidden(true)
+                .with_titlebar_transparent(true)
+                .with_fullsize_content_view(true);
+        }
         if let Some(icon) = self.host.window_icon().or_else(app_icon) {
             attributes = attributes.with_window_icon(Some(icon));
         }
+        let attributes = frame::with_shadow(attributes);
         let window = match event_loop.create_window(attributes) {
             Ok(window) => Arc::new(window),
             Err(error) => {
@@ -4248,6 +4268,7 @@ impl<H: Host> OnboardingApp<H> {
         self.view.set_maximized(window.is_maximized());
         if cfg!(target_os = "macos") {
             frame::apply_caption(&window, theme::p().bg, theme::p().text);
+            koru_window::traffic_lights::place(&window, f64::from(theme::CAPTION_H));
         } else {
             frame::apply(&window, theme::p().panel_border, window.is_maximized());
         }
@@ -5654,6 +5675,9 @@ impl<H: Host> ApplicationHandler<Wake> for OnboardingApp<H> {
                     if self.view.set_maximized(maximized) {
                         frame::apply(&live.window, theme::p().panel_border, maximized);
                     }
+                    // AppKit lays its titlebar out again on every resize; seat
+                    // the lights in the lane again, as the workspace window does.
+                    koru_window::traffic_lights::place(&live.window, f64::from(theme::CAPTION_H));
                     live.window.request_redraw();
                 }
             }
@@ -5749,6 +5773,10 @@ impl<H: Host> ApplicationHandler<Wake> for OnboardingApp<H> {
             WindowEvent::Focused(focused) => {
                 self.focused = focused;
                 self.view.set_window_focused(focused);
+                // A change of key window is another titlebar layout.
+                if let Some(live) = &self.live {
+                    koru_window::traffic_lights::place(&live.window, f64::from(theme::CAPTION_H));
+                }
                 self.request_redraw();
                 if !focused {
                     self.mods = ModifiersState::empty();
@@ -6605,6 +6633,27 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 }
             });
         let (selection_move_tx, selection_move_jobs) = mpsc::channel::<SelectionMoveJob>();
+        let (assignment_tx, assignment_jobs) =
+            mpsc::sync_channel::<crate::runpill::AssignmentPill>(32);
+        let (committed, assignment_rx) = mpsc::channel();
+        let assignment_proxy = wake_proxy.clone();
+        let assignment_root = gateway_root.clone();
+        let segment = koru_workspace::fromstore::segment().to_owned();
+        let _ = std::thread::Builder::new().name("koru-assignment-writer".into())
+            .spawn(move || {
+                let factory: koru_workspace::store::ClientFactory = std::sync::Arc::new(move ||
+                    client_at_segment(&segment, assignment_root.as_deref()));
+                while let Ok(pill) = assignment_jobs.recv() {
+                    let result = pill.publish(factory.clone()).map_err(|error| error.code);
+                    if let Err(code) = result {
+                        // Keep Pending for explicit repair. Never replay this
+                        // gesture in response to later observer notifications.
+                        tracing::warn!(thread = %pill.thread, document = %pill.document, ?code, "assignment link pending repair");
+                    }
+                    if committed.send((pill, result)).is_err() { break; }
+                    let _ = assignment_proxy.send_event(Wake::Store);
+                }
+            });
         let (selection_move_results, selection_move_rx) = mpsc::channel();
         let selection_move_proxy = wake_proxy.clone();
         // Serial like the transfer worker, and for the same reason: completion
@@ -6842,6 +6891,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
             transfers_in_flight: HashSet::new(),
             selection_move_tx,
             selection_move_rx,
+            assignment_tx,
+            assignment_rx,
             profile_cascade_tx,
             profile_cascade_rx,
             profile_cascades_in_flight: HashSet::new(),
@@ -7829,6 +7880,32 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 );
             }
         }
+        let assignments: Vec<_> = self
+            .panes
+            .values_mut()
+            .flat_map(|pane| pane.view.take_wants_assignment_pills())
+            .collect();
+        for pill in assignments {
+            if let Err(error) = self.assignment_tx.try_send(pill) {
+                let (mpsc::TrySendError::Full(pill) | mpsc::TrySendError::Disconnected(pill)) =
+                    error;
+                tracing::warn!(thread = %pill.thread, document = %pill.document, "assignment writer unavailable, link pending repair");
+                for pane in self.panes.values_mut() {
+                    pane.view.assignment_written(
+                        pill.workspace,
+                        pill.document,
+                        pill.thread,
+                        Err(koru_store_core::Code::StorageFailed),
+                    );
+                }
+            }
+        }
+        while let Ok((pill, result)) = self.assignment_rx.try_recv() {
+            for pane in self.panes.values_mut() {
+                pane.view
+                    .assignment_written(pill.workspace, pill.document, pill.thread, result);
+            }
+        }
         let schedule_pills: Vec<crate::schedulepill::SchedulePill> = self
             .panes
             .iter_mut()
@@ -8654,6 +8731,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
         // `maximize_at_reveal`. Remembered on the pane, applied at reveal.
         let maximize_on_reveal =
             maximize_at_reveal(first, self.runtime.settings.maximized, global_search);
+        let attrs = frame::with_shadow(attrs);
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
         // **Here, and before anything can reveal it.** Every window this file
         // opens is created hidden and shown later — by `reveal_pane`, by a
@@ -9064,7 +9142,11 @@ Nothing was written. The store starts on demand, so this usually means it could 
         let mut deadline: Option<Instant> = None;
         let mut changed = Vec::new();
         for (id, pane) in self.panes.iter_mut() {
-            if pane.view.background_maintain(now, app_hidden) {
+            let visible = !app_hidden && !pane.occluded && pane.window.is_minimized() != Some(true);
+            let assignments =
+                pane.view
+                    .maintain_assignments(&self.runtime.workspace, now, visible, pane.focused);
+            if pane.view.background_maintain(now, app_hidden) || assignments {
                 changed.push(*id);
             }
             if let Some(due) = pane.view.background_deadline() {
@@ -10972,6 +11054,17 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     )
                     && let Some(pane) = self.panes.get_mut(&source)
                     && pane.view.ai_chat_folder_chosen(folder)
+                {
+                    pane.window.request_redraw();
+                }
+            }
+            PaneRequest::ChooseProjectFolder { title, start } => {
+                // Unparented for the same reason as `ChooseAiComputer`: rfd has
+                // silently failed on Windows from this event-loop phase when
+                // parented.
+                if let Some(folder) = crate::dialogs::pick_folder(&title, start.as_deref(), None)
+                    && let Some(pane) = self.panes.get_mut(&source)
+                    && pane.view.project_folder_chosen(folder)
                 {
                     pane.window.request_redraw();
                 }
@@ -18430,8 +18523,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
     /// There is no "maximised changed" event — it arrives as a resize like any
     /// other — so the last state is remembered and this only acts on a real
     /// change. Two things depend on it: the caption's maximise button becomes a
-    /// restore button, and [`frame::apply`] squares corners and turns off the
-    /// drop shadow (a mere snap must keep both — see [`Self::sync_flush`] for
+    /// restore button, and [`frame::apply`] squares corners. Windows skips the
+    /// shadow inset while maximized (a snap keeps both — see [`Self::sync_flush`] for
     /// the hairline, which does follow flush edges).
     fn sync_maximized(&mut self, id: WindowId) {
         let border = theme::p().panel_border;
@@ -19848,7 +19941,7 @@ impl<H: Host> App<H> {
             VoiceMessage::Offered(chosen) => match *chosen {
                 Ok(entries) if entries.is_empty() => {
                     self.voice.settle();
-                    self.voice_notice(koru_i18n::Key::VoiceDownloadReady);
+                    self.voice_ready_notice();
                 }
                 Ok(entries) => {
                     let offer = crate::voice_install::VoiceOffer {
@@ -19969,7 +20062,7 @@ impl<H: Host> App<H> {
                 match *done {
                     Ok(()) => {
                         tracing::info!(target: "koru::voice", "a voice model was installed");
-                        self.voice_notice(koru_i18n::Key::VoiceDownloadReady);
+                        self.voice_ready_notice();
                     }
                     Err(error) => {
                         tracing::warn!(
@@ -20133,10 +20226,17 @@ impl<H: Host> App<H> {
         }
     }
 
-    /// One translated sentence, in whichever window will take it.
-    fn voice_notice(&mut self, key: koru_i18n::Key) {
-        let message = koru_i18n::t(crate::voice_install::lang(), key).to_owned();
-        self.notice(message);
+    /// **Ready, and how to use it.** Said when a download finishes and when
+    /// set-up finds every model already installed — both are the moment
+    /// somebody wants the next step, which is the shortcut, in this
+    /// platform's spelling (`⌘⇧D` on a Mac, `Ctrl+Shift+D` elsewhere).
+    fn voice_ready_notice(&mut self) {
+        let template = koru_i18n::t(
+            crate::voice_install::lang(),
+            koru_i18n::Key::VoiceDownloadReady,
+        );
+        let chord = koru_keys::label_of(koru_keys::ShortcutId::Dictate);
+        self.notice(koru_i18n::fill(template, &[&chord]));
     }
 }
 

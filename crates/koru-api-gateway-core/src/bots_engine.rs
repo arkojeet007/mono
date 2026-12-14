@@ -28,8 +28,16 @@ mod capacity;
 mod creation;
 pub(crate) mod mcp_creation;
 pub(crate) mod mcp_service;
+mod probe;
+pub(super) use probe::status;
 mod window;
+struct EngineStatus {
+    boot: String,
+    assignment: u64,
+    metrics: Option<(u64, u64)>,
+}
 pub(crate) struct Gateway {
+    engine_status: Arc<dyn Fn() -> Option<EngineStatus> + Send + Sync>,
     attachments: attachments::Call,
     files: Arc<dyn attachments::files::Files>,
     capacity: Arc<capacity::Refresh>,
@@ -37,8 +45,29 @@ pub(crate) struct Gateway {
     call: Call,
     creation: CreationCall,
     permits: Arc<tokio::sync::Semaphore>,
+    metrics_permits: Arc<tokio::sync::Semaphore>,
     root: std::path::PathBuf,
     folders: Arc<dyn koru_bots_engine::folders::Folders + Send + Sync>,
+}
+impl Gateway {
+    /// All Metrics reads (including the revision probe) share four of the
+    /// engine's sixteen accept slots. Keep the eight control permits free.
+    async fn acquire(&self, metrics: bool) -> Result<tokio::sync::OwnedSemaphorePermit, Error> {
+        if !metrics {
+            return self
+                .permits
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| Error::EngineUnavailable);
+        }
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            self.metrics_permits.clone().acquire_owned(),
+        )
+        .await
+        .map_err(|_| Error::EngineUnavailable)?
+        .map_err(|_| Error::EngineUnavailable)
+    }
 }
 impl GatewayState {
     /// Only the supervised host installs this capability. It is separate from
@@ -52,8 +81,30 @@ impl GatewayState {
         let creation_engine = engine.clone();
         let attachment_engine = engine.clone();
         let capacity_engine = engine.clone();
+        let status_engine = engine.clone();
         self.bots_engine
             .set(Arc::new(Gateway {
+                engine_status: Arc::new(move || {
+                    match worker::request(
+                        &status_engine.endpoint,
+                        status_engine.authority.expose(),
+                        worker::Command::AssignmentStatus,
+                    )
+                    .ok()?
+                    {
+                        worker::Reply::AssignmentStatus {
+                            engine_boot,
+                            assign_summary_rev,
+                            metrics_rev,
+                            metrics_live_rev,
+                        } => Some(EngineStatus {
+                            boot: engine_boot.to_string(),
+                            assignment: assign_summary_rev,
+                            metrics: metrics_rev.zip(metrics_live_rev),
+                        }),
+                        _ => None,
+                    }
+                }),
                 files: Arc::new(attachments::files::Native),
                 attachments: Arc::new(move |request| {
                     match worker::request(
@@ -103,6 +154,7 @@ impl GatewayState {
                     }
                 }),
                 permits: Arc::new(tokio::sync::Semaphore::new(8)),
+                metrics_permits: Arc::new(tokio::sync::Semaphore::new(4)),
             }))
             .is_ok()
     }
@@ -114,7 +166,7 @@ fn authority_error(error: BotError) -> Error {
         _ => Error::StorageUnavailable,
     }
 }
-fn permitted(principal: &GatewayPrincipal) -> bool {
+pub(super) fn permitted(principal: &GatewayPrincipal) -> bool {
     // Management is granted only to an Agent-vouched first-party session.
     // The narrow external task facade has separate read/run projections.
     principal
@@ -203,6 +255,78 @@ impl Gateway {
         let mut pages = vec![];
         let mut accepted_send = None;
         match &command {
+            Command::CancelPreparedAssignment { thread } => {
+                // The worker removes only the caller's empty reservation.
+                // Discard exactly the files it retired, after commit.
+                let files: Vec<uuid::Uuid> = serde_json::from_value(send(command.clone())?)
+                    .map_err(|_| Error::EngineUnavailable)?;
+                for id in files {
+                    self.discard_attachment_files(*thread, id);
+                }
+                return Ok(Value::Null);
+            }
+            Command::PrepareAssignment {
+                assignees, entity, ..
+            }
+            | Command::Assign {
+                request:
+                    koru_bots_engine::messages::assignment::Assignment {
+                        assignees, entity, ..
+                    },
+            } => {
+                if !(1..=8).contains(&assignees.len()) {
+                    return Err(Error::InvalidRequest);
+                }
+                let home = read_bot(assignees[0])?.definition.access.workspace;
+                for &member in &assignees[1..] {
+                    if read_bot(member)?.definition.access.workspace != home {
+                        return Err(Error::NotAllowed);
+                    }
+                }
+                if entity.workspace_id != home.as_uuid() {
+                    return Err(Error::NotAllowed);
+                }
+                workspaces.push(home);
+                pages.push(BotPage {
+                    workspace: home,
+                    document: koru_ai_core::DocumentId::from_uuid(entity.document_id),
+                });
+                if let Command::Assign { request } = &command {
+                    // Check before file validation. A committed retry already
+                    // owns its files and must not try to stage them again.
+                    let receipt = send(Command::Read {
+                        query: Query::AssignmentReceipt {
+                            request: request.clone(),
+                        },
+                    })?;
+                    if !receipt.is_null() {
+                        return Ok(receipt);
+                    }
+                    for page in &request.supplied_context {
+                        if page.workspace_id != home.as_uuid() {
+                            return Err(Error::NotAllowed);
+                        }
+                        pages.push(BotPage {
+                            workspace: home,
+                            document: koru_ai_core::DocumentId::from_uuid(page.document_id),
+                        });
+                    }
+                    if !request.attachments.is_empty() {
+                        self.validate_staged_files(
+                            &scope,
+                            request.thread.ok_or(Error::InvalidRequest)?,
+                            &request.attachments,
+                            home,
+                            &mut pages,
+                        )?;
+                    }
+                }
+            }
+            Command::Read {
+                query: Query::AssignmentOrigins { workspace_id, .. },
+            } => {
+                workspaces.push(koru_ai_core::WorkspaceId::from_uuid(*workspace_id));
+            }
             Command::Routine { action, .. } => {
                 let home = read_bot(action.bot())?.definition.access.workspace;
                 workspaces.push(home);
@@ -380,12 +504,24 @@ impl Gateway {
             } => {
                 workspaces.push(read_bot(*bot)?.definition.access.workspace);
             }
+            Command::Read { query } => self.check_metrics(owner, query)?,
             Command::Send { envelope } => {
                 let home = read_bot(envelope.to)?.definition.access.workspace;
                 if !envelope.attachments.is_empty() {
                     accepted_send = self.send_attachments(&scope, envelope, home, &mut pages)?;
                 }
                 workspaces.push(home);
+            }
+            Command::AddParticipant { bot, .. } | Command::SetRoomLead { bot, .. } => {
+                workspaces.push(read_bot(*bot)?.definition.access.workspace);
+            }
+            Command::ContinueRoom { thread, .. } | Command::StopRoom { thread, .. } => {
+                let view: person::ThreadView = serde_json::from_value(send(Command::Read {
+                    query: Query::Thread { thread: *thread },
+                })?)
+                .map_err(|_| Error::EngineUnavailable)?;
+                let room = view.thread.room.ok_or(Error::NotAllowed)?;
+                workspaces.push(koru_ai_core::WorkspaceId::from_uuid(room.workspace_id));
             }
             _ => {}
         }
@@ -420,7 +556,23 @@ impl Gateway {
         if let Some(receipt) = accepted_send {
             return Ok(receipt);
         }
-        send(command)
+        // An IPC failure can lose a committed reply. Use the exact subject,
+        // request and confirmation once, on a read-only route. A missing
+        // receipt cannot initiate deletion or authorize external cleanup.
+        let purge = command.purge();
+        match (send(command), purge) {
+            (Err(Error::EngineUnavailable), Some(purge)) => {
+                let receipt = send(Command::Read {
+                    query: Query::PurgeReceipt { purge },
+                })?;
+                if receipt.is_null() {
+                    Err(Error::EngineUnavailable)
+                } else {
+                    Ok(receipt)
+                }
+            }
+            (result, _) => result,
+        }
     }
 }
 pub(crate) async fn routine_command(
@@ -482,8 +634,24 @@ pub(crate) async fn thread_command(
         Err(_) => failed(Error::EngineUnavailable),
     }
 }
+/// Only these two services enter the Bot read and management routes. In
+/// particular, neither endpoint needs to open or own a Store connection.
+#[derive(Clone)]
+pub(crate) struct BotInput {
+    gateway: Option<Arc<Gateway>>,
+    client: Option<koru_ai_client::Client>,
+}
+impl axum::extract::FromRef<Arc<GatewayState>> for BotInput {
+    fn from_ref(state: &Arc<GatewayState>) -> Self {
+        Self {
+            gateway: state.bots_engine.get().cloned(),
+            client: state.ai_client(),
+        }
+    }
+}
+
 pub(crate) async fn command(
-    State(state): State<Arc<GatewayState>>,
+    State(input): State<BotInput>,
     Extension(principal): Extension<GatewayPrincipal>,
     payload: Result<Json<Command>, JsonRejection>,
 ) -> Response {
@@ -493,13 +661,15 @@ pub(crate) async fn command(
     let Ok(Json(command)) = payload else {
         return failed(Error::InvalidRequest);
     };
-    let Some(gateway) = state.bots_engine.get().cloned() else {
+    let Some(gateway) = input.gateway else {
         return failed(Error::EngineUnavailable);
     };
-    let Ok(permit) = gateway.permits.clone().try_acquire_owned() else {
+    let metrics =
+        matches!(&command, Command::Read { query } if query.metrics_workspace().is_some());
+    let Ok(permit) = gateway.acquire(metrics).await else {
         return failed(Error::EngineUnavailable);
     };
-    let client = state.ai_client();
+    let client = input.client;
     match tokio::task::spawn_blocking(move || {
         let _permit = permit;
         gateway.validated_execute(&principal, command, |configuration| {
@@ -514,20 +684,20 @@ pub(crate) async fn command(
     }
 }
 pub(crate) async fn window_command(
-    state: Arc<GatewayState>,
+    input: BotInput,
     principal: GatewayPrincipal,
     command: koru_ai_core::bots::BotCommand,
 ) -> Response {
     if !permitted(&principal) {
         return window_failed(Error::NotAllowed);
     }
-    let Some(gateway) = state.bots_engine.get().cloned() else {
+    let Some(gateway) = input.gateway else {
         return window_failed(Error::EngineUnavailable);
     };
-    let Ok(permit) = gateway.permits.clone().try_acquire_owned() else {
+    let Ok(permit) = gateway.acquire(command.metrics_workspace().is_some()).await else {
         return window_failed(Error::EngineUnavailable);
     };
-    let client = state.ai_client();
+    let client = input.client;
     match tokio::task::spawn_blocking(move || {
         let _permit = permit;
         gateway.validated_window_command(command, |configuration| {

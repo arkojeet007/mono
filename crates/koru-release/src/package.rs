@@ -112,7 +112,7 @@ fn validate_pinned_fonts(fonts: &Path) -> Result<(), String> {
 }
 
 // The documents a running Koru reads beside its executables — the MCP model
-// contract and the artifact/session instructions — are `koru_update::RELEASE_DOCUMENTS`,
+// contract and the prompt files — are `koru_update::RELEASE_DOCUMENTS`,
 // not a list here: that is the list `ReleaseFiles::validate` requires, and a
 // second spelling of it would be a package that fails its own validation the
 // day one entry moved. Named rather than globbed for the same reason as
@@ -144,6 +144,10 @@ const RELEASE_DOCUMENT_SOURCES: &[(&str, &str)] = &[
     (
         "docs/prompts/session.md",
         "crates/koru-delegate-preamble/session.md",
+    ),
+    (
+        "docs/prompts/assigned-bot.md",
+        "crates/koru-delegate-preamble/assigned-bot.md",
     ),
 ];
 
@@ -2350,6 +2354,7 @@ mod tests {
                 "docs/mcp/README.md",
                 "docs/prompts/delegated-agent.md",
                 "docs/prompts/session.md",
+                "docs/prompts/assigned-bot.md",
             ]
         );
         // The preamble's reader and the package agree on the path, in the
@@ -2377,6 +2382,10 @@ mod tests {
             release_document_source(koru_delegate_preamble::session::RELATIVE_PATH).unwrap(),
             koru_delegate_preamble::session::SOURCE_PATH,
             "the common orientation is staged from its own compiled source"
+        );
+        assert_eq!(
+            release_document_source(koru_delegate_preamble::ASSIGNED_RELATIVE_PATH).unwrap(),
+            koru_delegate_preamble::ASSIGNED_SOURCE_PATH,
         );
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()

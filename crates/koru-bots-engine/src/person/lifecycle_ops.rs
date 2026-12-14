@@ -16,14 +16,18 @@ pub(super) fn change_thread(
     if prior.kind == "main" {
         return Err(Error::NotAllowed);
     }
-    messages::authorize_bot(c, who, prior.bot)?;
+    if prior.room.is_some() {
+        return change_room(c, who, command, prior, lifecycle, source, now);
+    }
+    let bot = prior.bot.ok_or(Error::NotAllowed)?;
+    messages::authorize_bot(c, who, bot)?;
     let thread = prior.id;
     let (lifecycle, holder) = apply(
         c,
         who,
         LifecycleOperation {
             request: command,
-            bot: prior.bot,
+            bot,
             thread: Some(thread),
             prior: prior.lifecycle,
             lifecycle,
@@ -45,6 +49,96 @@ pub(super) fn change_thread(
         ],
     )?;
     value(read::thread(c, who, thread)?)
+}
+
+// lifecycle_changes requires a Bot FK. A Room can outlive all of its Bots,
+// so keep the exact restore chain in the thread holder. At most two holders
+// exist (Archive, then Trash). The person-change receipt handles retries.
+#[derive(Serialize, Deserialize)]
+struct RoomHolder {
+    #[serde(flatten)]
+    current: LifecycleHolder,
+    prior: Option<LifecycleHolder>,
+}
+fn change_room(
+    c: &Connection,
+    who: &Person,
+    command: Uuid,
+    prior: Thread,
+    lifecycle: Lifecycle,
+    source: Option<Uuid>,
+    now: i64,
+) -> Result<Value, Error> {
+    let key = prior.id.to_string();
+    let (state, next) = if let Some(source) = source {
+        if lifecycle != Lifecycle::Active
+            || prior.held_by.as_ref().map(|h| h.request) != Some(source)
+        {
+            return Err(Error::Conflict);
+        }
+        let held: Vec<u8> = c.query_row(
+            "SELECT lifecycle_holder FROM threads WHERE id=?1",
+            [&key],
+            |r| r.get(0),
+        )?;
+        let held: RoomHolder = decode(&held)?;
+        match held.prior {
+            Some(current) => (
+                current.lifecycle,
+                Some(RoomHolder {
+                    current,
+                    prior: None,
+                }),
+            ),
+            None => (Lifecycle::Active, None),
+        }
+    } else {
+        if lifecycle == Lifecycle::Active
+            || lifecycle == prior.lifecycle
+            || prior.lifecycle == Lifecycle::Trashed
+        {
+            return Err(Error::NotAllowed);
+        }
+        change::retire(c, None, Some(prior.id))?;
+        (
+            lifecycle,
+            Some(RoomHolder {
+                current: LifecycleHolder {
+                    request: command,
+                    lifecycle,
+                    completed_at_ms: now,
+                },
+                prior: prior.held_by.clone(),
+            }),
+        )
+    };
+    // Existing Bot-window lifecycle requests still read their completion
+    // by Bot id. This projection may disappear on Bot purge. The holder
+    // used for restoration above remains independent of that projection.
+    if let Some(bot) = prior.bot {
+        let operation = LifecycleOperation {
+            request: command,
+            bot,
+            thread: Some(prior.id),
+            prior: prior.lifecycle,
+            lifecycle: state,
+            prior_holder: prior.held_by,
+            source,
+            reversed_by: None,
+            completed_at_ms: now,
+        };
+        if let Some(source) = source {
+            c.execute("UPDATE lifecycle_changes SET record=CAST(json_set(CAST(record AS TEXT),'$.reversed_by',?4) AS BLOB)
+                WHERE owner=?1 AND thread=?2 AND request=?3",params![who.owner,key,source.to_string(),command.to_string()])?;
+        }
+        c.execute("INSERT INTO lifecycle_changes(owner,request,bot,thread,record) VALUES (?1,?2,?3,?4,?5)",
+            params![who.owner,command.to_string(),bot.to_string(),key,encode(&operation)?])?;
+    }
+    c.execute(
+        "UPDATE threads SET lifecycle=?2,lifecycle_holder=?3,revision=revision+1 WHERE id=?1",
+        params![key, state.token(), next.as_ref().map(encode).transpose()?],
+    )?;
+    value(read::thread(c, who, prior.id)?)
 }
 
 pub(super) fn read(

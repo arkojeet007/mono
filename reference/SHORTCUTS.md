@@ -30,6 +30,7 @@ Chords are shown as this platform writes them.
 | `Ctrl+Shift+V` | Paste |
 | `Ctrl+,` | Settings |
 | `Ctrl+Shift+E` | Explore |
+| `Ctrl+Shift+X` | Terminate |
 
 ## Tabs and columns
 

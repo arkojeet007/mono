@@ -100,6 +100,37 @@ fn card_with(bot: Bot, modes: &[&str]) -> (Fixture, std::sync::mpsc::Receiver<ca
 }
 
 #[test]
+fn settings_favorites_are_limited_to_the_bots_provider_and_keep_other_stars() {
+    use koru_ai_ui::agent_catalog::config::picker::FavoriteModel;
+    let (mut f, _catalog) = card();
+    let provider = f.bot.config.model.provider.clone();
+    let other = FavoriteModel::new("claude", "opus");
+    f.view.agent_settings.favorites = vec![other.clone(), FavoriteModel::new("codex", "gpt-5")];
+    assert!(f.view.perform(Act::OpenModelPicker));
+    f.view
+        .agent_picker_read(|picker| {
+            assert!(!picker.rail_hidden());
+            assert_eq!(
+                picker.favorites(),
+                vec![(provider.clone(), "gpt-5".to_owned())]
+            );
+            assert!(
+                picker
+                    .rows()
+                    .contains(&Row::Favorite(provider.clone(), "gpt-5".to_owned()))
+            );
+        })
+        .unwrap();
+    f.view
+        .agent_picker_run(|picker| picker.toggle_favorite(&provider, "gpt-5"));
+    assert_eq!(f.view.take_favorite_models_request(), Some(vec![other]));
+    assert_eq!(
+        f.view.settings.model_shown().unwrap().model.provider,
+        provider
+    );
+}
+
+#[test]
 fn the_card_chooses_a_model_and_a_mode_for_new_conversations_and_saves_once() {
     let (mut f, _catalog) = card();
     let lang = f.view.lang;

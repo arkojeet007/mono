@@ -1,14 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! **One entry, four gestures, one modal** (ROADMAP P1.14, D7, D9, D18, D28).
-//!
-//! Four things a person can do reach delegation — the `+` menu, `/delegate`
-//! in the editor's slash menu, a task's right-click menu, and a document
-//! selection's right-click menu — and all four go through [`begin`]. Nothing
-//! else opens the surface, which is what makes "one code path" a property the
-//! tests can assert rather than a convention four call sites happen to follow:
-//! the origins differ only in the pre-fill they arrive with, and
-//! [`modal::Delegation::open`] is the single constructor they all reach.
+//! Historical run links, editable re-runs and schedules.
 //!
 //! ## Why this lives in the container and not in a `koru-delegate-ui` crate
 //!
@@ -23,7 +15,7 @@
 //! every other modal this container owns lives. ADR-350 records the choice and
 //! what would change it.
 //!
-//! ## The four files
+//! ## Components
 //!
 //! - [`world`] — the values the modal is built from, gathered on the window
 //!   thread from what this window already holds. **No disk, no store, no
@@ -33,8 +25,7 @@
 //! - [`paint`] — one geometry, read by the drawing pass and the hit test.
 //! - [`job`] — the only thing that reaches the world: pinning the context and
 //!   creating the run, on a worker thread.
-//! - [`pills`] — what the crumb the gesture leaves behind says afterwards, and
-//!   the worker that reads the Run document to find out.
+//! - [`pills`] — historical run captions and the worker that reads their state.
 
 pub(super) mod job;
 pub(crate) mod modal;
@@ -47,154 +38,17 @@ pub(super) mod world;
 #[cfg(test)]
 mod tests;
 
-use koru_core::{DocumentId, NodeId};
+use koru_core::DocumentId;
 use koru_delegate_context::ContextSource;
-use koru_delegate_core::{BlockNodeId, RunId};
+use koru_delegate_core::RunId;
 
 use super::MainView;
 use super::context_menu::{self, ContextMenu, MenuSubject};
 
 pub(crate) use modal::{Delegation, Hit, Outcome, Phase};
 
-/// **Where a delegation came from** (D7). Four gestures, one modal.
-///
-/// The variants carry only what the gesture knew. Everything else — the
-/// agents, the projects, the workspace and its name — is the window's, and is
-/// resolved once by [`begin`].
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub(crate) enum DelegationOrigin {
-    /// The `+` menu's Delegate row: no subject, so the modal opens empty.
-    Blank,
-    /// `/delegate` in the editor. The row it was typed on becomes the context
-    /// **and what is left of its words becomes the objective** — the command
-    /// itself is erased before the modal opens, so what remains is what the
-    /// person wrote around it. Typed alone on a blank line it carries
-    /// nothing, which is the empty box this gesture always opened.
-    SlashCommand {
-        document: DocumentId,
-        block: Option<NodeId>,
-        objective: String,
-    },
-    /// A task's right-click menu. Its title becomes the objective's first
-    /// line, and the task's own row becomes the context.
-    TaskContextMenu { task: TaskSubject },
-    /// A document selection's right-click menu. The selected row becomes the
-    /// context **and its words become the objective**: somebody who
-    /// right-clicks a line and chooses *Delegate* has written what they want
-    /// done, and an empty box asks them to write it twice.
-    SelectionContextMenu {
-        document: DocumentId,
-        selection: Option<NodeId>,
-        objective: String,
-    },
-    /// **A finished run's *Ask again*** (ADR-366). The fifth gesture, and the
-    /// only one that arrives with the whole request already filled in: the
-    /// objective, the agent, the working folder, what the run was given and
-    /// what it could reach.
-    ///
-    /// It names no document and no row, so it leaves no crumb -- the `+`
-    /// menu's answer, and for the same reason: the gesture happened in a run's
-    /// own view, and writing a mark into whatever document was open would put
-    /// it somewhere nobody pointed at.
-    ///
-    /// **The old run is not in this beyond being read.** Pressing *Delegate*
-    /// makes a new run; nothing is sent to the old one, and cancelling here
-    /// leaves both untouched.
-    ReRun { seed: Box<koru_runs_ui::ReRun> },
-}
-
-/// Which task a delegation came from, and what it is called.
-///
-/// The title travels because the objective's first line is the one thing this
-/// gesture knows that the others do not, and resolving it later would mean
-/// reading a document from a surface that must not.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub(crate) struct TaskSubject {
-    pub(crate) document: DocumentId,
-    pub(crate) node: NodeId,
-    pub(crate) title: String,
-}
-
-impl DelegationOrigin {
-    /// The objective's first line, when the gesture knew one.
-    fn objective(&self) -> String {
-        match self {
-            Self::TaskContextMenu { task } => task.title.clone(),
-            Self::SelectionContextMenu { objective, .. } | Self::SlashCommand { objective, .. } => {
-                objective.clone()
-            }
-            Self::ReRun { seed } => seed.objective.as_str().to_owned(),
-            Self::Blank => String::new(),
-        }
-    }
-
-    /// **Where this gesture's pill lands** (D7, D8).
-    ///
-    /// The row the gesture happened on, in the document it happened in — the
-    /// crumb follows the origin. Four answers, decided once here rather than
-    /// four times at four call sites:
-    ///
-    /// - `/delegate`: the row it was typed on. The typed text is erased before
-    ///   the modal opens, so the pill *follows* what is left rather than
-    ///   replacing anything somebody wrote.
-    /// - A selection's *Delegate…*: the selected row, the same way.
-    /// - A task's *Delegate…*: **the task's own row**. A task is a line a
-    ///   person keeps looking at, so the record of having handed it to an
-    ///   agent belongs on that line and nowhere else — reading the row tells
-    ///   you what was delegated and how it is going, which is the whole point
-    ///   of a crumb.
-    /// - The `+` menu: **nowhere**. It names no document, and writing a
-    ///   durable mark into whatever happened to be on screen would put it in a
-    ///   document the person never pointed at. The run is reached from the
-    ///   Runs surface instead. ADR-357 records this and what would change it.
-    ///
-    /// Deliberately **not** [`subject`](Self::subject): what a run is *given*
-    /// and where its crumb *goes* are different questions. A `/delegate` typed
-    /// on a document's title row pins the whole document as context and still
-    /// leaves its pill on that row.
-    fn pill_anchor(&self) -> Option<(DocumentId, NodeId)> {
-        match self {
-            // Neither names a row a crumb could go on.
-            Self::Blank => None,
-            Self::ReRun { .. } => None,
-            Self::SlashCommand {
-                document, block, ..
-            } => block.map(|node| (*document, node)),
-            Self::TaskContextMenu { task } => Some((task.document, task.node)),
-            Self::SelectionContextMenu {
-                document,
-                selection,
-                ..
-            } => selection.map(|node| (*document, node)),
-        }
-    }
-
-    /// The document and block this gesture would attach, if any.
-    fn subject(&self) -> Option<(DocumentId, Option<NodeId>)> {
-        match self {
-            // A re-run's context is the earlier run's pins, not a row this
-            // window is looking at -- see `MainView::rerun_context`.
-            Self::Blank => None,
-            Self::ReRun { .. } => None,
-            Self::SlashCommand {
-                document, block, ..
-            } => Some((*document, *block)),
-            Self::TaskContextMenu { task } => Some((task.document, Some(task.node))),
-            Self::SelectionContextMenu {
-                document,
-                selection,
-                ..
-            } => Some((*document, *selection)),
-        }
-    }
-}
-
 impl MainView {
-    /// **The single path into delegation.** Every gesture calls this.
-    ///
-    /// Returns whether the surface opened, so a menu row and a drained view
-    /// request both answer "did anything change" the way the rest of the
-    /// container does.
+    /// Re-run opens the historical run editor with an editable seed.
     ///
     /// **Nothing here touches disk, the store or the network.** The agents
     /// come from the compiled-in launch catalog and the host's last accepted
@@ -202,11 +56,7 @@ impl MainView {
     /// backend already pushed; the workspace and its name come from the pane
     /// context. First use subscribes through the backend worker, and explicit
     /// Retry requests a new probe without waiting in this call.
-    pub(crate) fn begin_delegation(&mut self, origin: DelegationOrigin) -> bool {
-        // **The one door into the modal**, so a build that hides Delegate —
-        // Koru AI off, or the agent views off — refuses every gesture here
-        // once: the `+` row, `/delegate`, a task's and a selection's menu, a
-        // run's *Re-run* (koru-features).
+    pub(crate) fn begin_rerun(&mut self, seed: &koru_runs_ui::ReRun) -> bool {
         if !koru_features::delegate() {
             return false;
         }
@@ -260,49 +110,24 @@ impl MainView {
             koru_i18n::t(lang, koru_i18n::Key::DelegateScopeTemporary),
             &temporary_base,
         );
-        let context = match &origin {
-            DelegationOrigin::ReRun { seed } => self.rerun_context(seed),
-            _ => self.prefilled_context(store_workspace, &origin),
-        };
-        let (chosen_agent, chosen_scope, grant, dropped_context) = match &origin {
-            DelegationOrigin::ReRun { seed } => (
-                Some(seed.agent.clone()),
-                Some(seed.scope.clone()),
-                seed.grants.contains(&store_workspace),
-                seed.dropped,
-            ),
-            // Every other gesture takes the surface's own defaults: the first
-            // installed agent, the first folder that can be worked in, and
-            // D28's grant on.
-            _ => (None, None, true, false),
-        };
-
         let world = world::World {
             workspace: store_workspace,
             workspace_name,
             profile: koru_store_core::ProfileId::from_uuid(profile.as_uuid()),
             agents,
             scopes,
-            context,
+            context: self.rerun_context(seed),
             attachable: self.open_document_context(store_workspace),
-            objective: origin.objective(),
-            pill_anchor: origin
-                .pill_anchor()
-                .map(|(document, node)| world::PillAnchor { document, node }),
+            objective: seed.objective.as_str().to_owned(),
+            pill_anchor: None,
             temporary_base,
             base_problem: None,
-            dropped_context,
-            chosen_model: match &origin {
-                DelegationOrigin::ReRun { seed } => seed.requested_model.clone(),
-                _ => None,
-            },
-            chosen_agent,
-            chosen_scope,
-            grant,
+            dropped_context: seed.dropped,
+            chosen_model: seed.requested_model.clone(),
+            chosen_agent: Some(seed.agent.clone()),
+            chosen_scope: Some(seed.scope.clone()),
+            grant: seed.grants.contains(&store_workspace),
         };
-        // **The origin is not carried into the surface.** Everything it knew
-        // is already in `world`; a modal that also remembered which gesture
-        // made it would be a place for the four to start differing.
         self.delegation = Some(Delegation::open_with_environment(
             &mut self.engine,
             world,
@@ -797,48 +622,6 @@ impl MainView {
         }
     }
 
-    /// The context a gesture arrives with — one row, or none.
-    ///
-    /// The label is the document's title as this window already knows it: the
-    /// tab it is open in. A gesture on a document this window has never opened
-    /// carries no title, and the row says so with an empty name rather than
-    /// this surface reading the store to find one.
-    fn prefilled_context(
-        &self,
-        workspace: koru_delegate_core::WorkspaceId,
-        origin: &DelegationOrigin,
-    ) -> Vec<world::ContextRow> {
-        let Some((document, block)) = origin.subject() else {
-            return Vec::new();
-        };
-        // **A row that is the document's own root is the document.** Pinning it
-        // as a block would name a node the run's reader then has to explain,
-        // and it is the same content either way. Filtered here rather than at
-        // the gesture, because the root is the window's to know — and because
-        // the *pill* still belongs on that row even when the context does not
-        // name it.
-        let block =
-            block.filter(|node| Some(*node) != koru_workspace_host::View::document_root(self));
-        let label = self.document_label(document);
-        let store_document = koru_delegate_core::DocumentId::from_uuid(document.as_uuid());
-        let source = match block {
-            Some(node) => ContextSource::Block {
-                workspace,
-                document: store_document,
-                node: BlockNodeId::from_uuid(node.as_uuid()),
-            },
-            None => ContextSource::Document {
-                workspace,
-                document: store_document,
-            },
-        };
-        vec![world::ContextRow {
-            source,
-            label,
-            block: block.is_some(),
-        }]
-    }
-
     /// The document open in the active tab, as a context row.
     ///
     /// `None` on a tab that is not a document — Welcome, Settings, a session,
@@ -875,6 +658,8 @@ impl MainView {
 
     pub(crate) fn delegation_open(&self) -> bool {
         self.delegation.is_some()
+            || self.assignments.open()
+            || self.assignment_slot.artifact_popup()
     }
 
     /// Keys, while the surface stands. It is a blocker, so **every** key is
@@ -885,6 +670,12 @@ impl MainView {
         text: Option<&str>,
         mods: winit::keyboard::ModifiersState,
     ) -> bool {
+        if self.assignment_slot.artifact_popup() {
+            return self.artifact_key(true, key, mods);
+        }
+        if self.assignments.open() {
+            return self.assignment_key(key, text, mods);
+        }
         let Some(modal) = self.delegation.as_mut() else {
             return false;
         };
@@ -895,6 +686,12 @@ impl MainView {
     }
 
     pub(crate) fn delegation_scroll(&mut self, delta: f32) -> bool {
+        if self.assignment_slot.artifact_popup() {
+            return self.artifact_scroll(true, delta);
+        }
+        if self.assignments.open() {
+            return self.assignments.scroll(delta, self.pointer);
+        }
         let viewport = self.viewport;
         let (x, y) = self.pointer;
         let Some(modal) = self.delegation.as_mut() else {
@@ -915,6 +712,12 @@ impl MainView {
     }
 
     pub(crate) fn delegation_mouse_down(&mut self, x: f32, y: f32) -> bool {
+        if self.assignment_slot.artifact_popup() {
+            return self.artifact_press(true, x, y);
+        }
+        if self.assignments.open() {
+            return self.assignment_click(x, y);
+        }
         let viewport = self.viewport;
         let Some(modal) = self.delegation.as_mut() else {
             return false;
@@ -992,6 +795,12 @@ impl MainView {
     }
 
     pub(crate) fn delegation_mouse_move(&mut self, x: f32, y: f32) -> bool {
+        if self.assignment_slot.artifact_popup() {
+            return self.artifact_hover(true, x, y);
+        }
+        if self.assignments.open() {
+            return self.assignment_drag(x, y);
+        }
         let viewport = self.viewport;
         let Some(modal) = self.delegation.as_mut() else {
             return false;
@@ -1045,6 +854,12 @@ impl MainView {
     }
 
     pub(crate) fn delegation_mouse_up(&mut self) -> bool {
+        if self.assignment_slot.artifact_popup() {
+            return true;
+        }
+        if self.assignments.open() {
+            return self.assignment_release();
+        }
         let Some(modal) = self.delegation.as_mut() else {
             return false;
         };
@@ -1130,7 +945,7 @@ impl MainView {
                 true
             }
             Outcome::Delegate(request) => {
-                // `begin_delegation` keeps this unreachable through the UI,
+                // `begin_rerun` keeps this unreachable through the UI,
                 // but the ownership invariant belongs at the assignment too:
                 // no future route may overwrite a receiver that has not been
                 // drained. Retire the impossible second surface and say why.
@@ -1277,6 +1092,8 @@ impl MainView {
         canvas: &mut vello::Scene,
         root: vello::kurbo::Affine,
     ) {
+        self.draw_assignment(canvas, root);
+        self.draw_artifact_popup(canvas, root);
         let viewport = self.viewport;
         if let Some(modal) = self.delegation.as_mut() {
             paint::draw(modal, canvas, root, &mut self.engine, viewport);
@@ -1316,48 +1133,6 @@ fn toast_line(phase: &Phase, edit: bool) -> String {
 /// sentence and only differ in where it is drawn.
 pub(crate) fn run_label(run: RunId) -> String {
     koru_delegate_core::RunName::of(run).to_string()
-}
-
-impl MainView {
-    /// **The editor's half of two of the four gestures.**
-    ///
-    /// `/delegate` and a document selection's *Delegate…* row both leave a
-    /// [`koru_editor::DelegateRequest`] on the active view, because neither
-    /// may open a surface itself. This turns one into an origin and calls the
-    /// single path — which is why the two gestures cannot drift apart from the
-    /// two the container raises directly.
-    pub(crate) fn drain_delegate_request(&mut self) -> bool {
-        let request = match self.active_view() {
-            super::TabView::Leaf(leaf) => leaf.take_delegate_request(),
-            _ => None,
-        };
-        let Some(request) = request else {
-            return false;
-        };
-        let Some(document) = self.active_document else {
-            return false;
-        };
-        // The row the gesture happened on, whatever it is — including the
-        // document's own title row, which is where the pill still belongs.
-        // `prefilled_context` is where a root row stops being a *context*
-        // block; the two questions are answered in the two places that can
-        // answer them.
-        let block = request.node;
-        let origin = if request.from_selection {
-            DelegationOrigin::SelectionContextMenu {
-                document,
-                selection: block,
-                objective: request.objective,
-            }
-        } else {
-            DelegationOrigin::SlashCommand {
-                document,
-                block,
-                objective: request.objective,
-            }
-        };
-        self.begin_delegation(origin)
-    }
 }
 
 impl MainView {
@@ -1599,14 +1374,7 @@ impl MainView {
         self.run_pill_worker.deadline(unsettled)
     }
 
-    /// **Open a run** somebody clicked the pill of.
-    ///
-    /// One call site, deliberately: the run's own views — Overview, Activity,
-    /// Result — are **P1.16**'s, and they are not on this branch. When that
-    /// plan lands, this is where its tab opens; until then a click resolves
-    /// the pill, finds the run, and has nowhere to put it, which is the honest
-    /// state of the branch rather than a placeholder surface.
-    /// Open the run a pill points at (P1.16's views).
+    /// Open the historical run a pill points at.
     ///
     /// The pill names the run's *document*; the views are keyed by `RunId`.
     /// The caption cache already read that run's header to say what the pill
@@ -1660,6 +1428,7 @@ impl MainView {
             self.toggle_sidebar();
         }
         self.explore.show_agents();
+        self.sync_code_visibility();
         let Some(node) = self.explore.agent_schedule_node(schedule) else {
             self.explore_stale = true;
             return true;

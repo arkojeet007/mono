@@ -5026,7 +5026,11 @@ fn ai_display_hit(hit: &koru_ai_core::AiSearchHit) -> SearchHit {
         document_kind: "ai_chat".into(),
         mime: None,
         kind: "ai_chat".into(),
-        field: field::BODY.into(),
+        field: if hit.block_id.as_uuid().is_nil() {
+            field::TITLE.into()
+        } else {
+            field::BODY.into()
+        },
         title: hit.chat_title.clone(),
         breadcrumb: "Koru AI".into(),
         breadcrumb_spans: Vec::new(),

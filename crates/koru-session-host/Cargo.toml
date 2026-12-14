@@ -28,8 +28,10 @@ koru-agent-worker = { path = "../koru-agent-worker" }
 koru-api-client = { path = "../koru-api-client" }
 koru-channel = { path = "../koru-channel" }
 koru-delegate-preamble = { path = "../koru-delegate-preamble" }
+koru-env = { path = "../koru-env" }
 koru-settings = { path = "../koru-settings" }
 koru-events = { path = "../koru-events" }
+koru-git = { path = "../koru-git" }
 koru-ipc = { path = "../koru-ipc", features = ["tokio"] }
 koru-log = { path = "../koru-log" }
 koru-session-attachments = { path = "../koru-session-attachments" }
@@ -46,6 +48,12 @@ serde_json = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
 
 [dev-dependencies]
 # The `image` decoder went to `apps/koru-agent` with `sessions_ipc.rs`, which is

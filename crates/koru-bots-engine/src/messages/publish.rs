@@ -77,6 +77,11 @@ impl Database {
         }
         collaboration::published(&tx, request.turn, message, thread_id, now)?;
         crate::routines::schedule::published(&tx, request.turn, message, now)?;
+        let paused = tx.execute(
+            "UPDATE room_floor SET last_active_bot=?2,updated_at_ms=?3 WHERE thread=?1",
+            params![thread, bot, now],
+        )? == 1
+            && turns::floor::pause_if_exhausted(&tx, &thread, now)?;
         let unfinished:Vec<(String,Vec<u8>)>=tx.prepare("SELECT id,payload FROM deliveries WHERE turn=?1 AND state IN ('offered','unknown')")?.query_map([request.turn.id.to_string()],|r|Ok((r.get(0)?,r.get(1)?)))?.collect::<Result<_,_>>()?;
         for (id, payload) in unfinished {
             let mut delivery: Delivery = decode(&payload)?;
@@ -113,6 +118,41 @@ impl Database {
         let answer = Published { message, answered };
         receipts::save(&tx, &sender, request.command, &digest, &answer, now)?;
         tx.commit()?;
+        if paused {
+            tracing::info!(target:"koru_bots::assign", %thread, "Room paused at handoff limit");
+        }
+        Ok(Receipt {
+            answer,
+            replayed: false,
+        })
+    }
+
+    /// Stop autonomous collaboration even at a hop pause, when there is no
+    /// current turn to address. The receipt and all cancellations commit as one.
+    pub fn stop_room(
+        &mut self,
+        person: &Person,
+        command: Uuid,
+        thread: Uuid,
+        target: Uuid,
+        now: i64,
+    ) -> Result<Receipt<Stopped>, Error> {
+        if command.is_nil() || thread.is_nil() || target.is_nil() {
+            return Err(Error::InvalidRequest);
+        }
+        let digest = receipts::digest("stop-room", &(thread, target))?;
+        let subject = person.receipt_subject();
+        let tx = self.connection.transaction()?;
+        authorize_thread(&tx, person, thread)?;
+        if let Some(answer) = receipts::find(&tx, &subject, command, &digest)? {
+            return Ok(Receipt {
+                answer,
+                replayed: true,
+            });
+        }
+        let answer = stop_room(&tx, thread, target, true, now)?;
+        receipts::save(&tx, &subject, command, &digest, &answer, now)?;
+        tx.commit()?;
         Ok(Receipt {
             answer,
             replayed: false,
@@ -140,8 +180,26 @@ impl Database {
                 replayed: true,
             });
         }
+        if turns::floor::is_room(&tx, id(row.0.clone())?)? {
+            let answer = stop_room(&tx, id(row.0.clone())?, turn.id, false, now)?;
+            receipts::save(&tx, &subject, command, &digest, &answer, now)?;
+            tx.commit()?;
+            return Ok(Receipt {
+                answer,
+                replayed: false,
+            });
+        }
         let newer:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM turns WHERE thread=(SELECT thread FROM turns WHERE id=?1) AND bot=(SELECT bot FROM turns WHERE id=?1) AND generation>?2)",params![turn.id.to_string(),turn.generation],|r|r.get(0))?;
         if newer {
+            return Err(Error::StaleTurn);
+        }
+        // A delayed Stop for the old generation cannot cancel a retry
+        // between requeueing it and the worker's next claim.
+        if tx.query_row(
+            "SELECT json_extract(CAST(details AS TEXT),'$.assignment_retried') IS NOT NULL FROM turns WHERE id=?1",
+            [turn.id.to_string()],
+            |r| r.get::<_,bool>(0),
+        )? {
             return Err(Error::StaleTurn);
         }
         if !matches!(
@@ -161,6 +219,16 @@ impl Database {
         let mut cancelled=tx.execute("UPDATE obligations SET state='cancelled' WHERE state IN ('owed','delivered') AND id IN (SELECT x.obligation FROM delivery_obligations x JOIN deliveries d ON d.id=x.delivery WHERE d.turn=?1)",[turn.id.to_string()])? as u64;
         tx.execute("DELETE FROM inbox WHERE id IN (SELECT x.obligation FROM delivery_obligations x JOIN deliveries d ON d.id=x.delivery WHERE d.turn=?1)",[turn.id.to_string()])?;
         if failed_start {
+            if row.2 != "stopped" {
+                tx.execute(
+                    "UPDATE turns SET details=CAST(json_set(CAST(details AS TEXT),'$.stopped_pending',
+                        (SELECT i.id FROM inbox i JOIN messages m ON m.id=i.message
+                         WHERE i.thread=?1 AND i.bot=?2 AND m.sender=?4 ORDER BY m.sequence LIMIT 1)) AS BLOB)
+                     WHERE id=?3 AND reply_message IS NULL
+                       AND EXISTS(SELECT 1 FROM thread_assignments WHERE thread=?1 AND draft=0)",
+                    params![row.0, row.1, turn.id.to_string(), person.sender],
+                )?;
+            }
             tx.execute("DELETE FROM inbox WHERE thread=?1 AND bot=?2 AND id IN (SELECT id FROM obligations WHERE thread=?1 AND bot=?2 AND state='owed')",params![row.0, row.1])?;
             cancelled += tx.execute("UPDATE obligations SET state='cancelled' WHERE thread=?1 AND bot=?2 AND state='owed'",params![row.0, row.1])? as u64;
         }
@@ -187,6 +255,104 @@ impl Database {
             replayed: false,
         })
     }
+}
+
+fn stop_room(
+    tx: &rusqlite::Connection,
+    room: Uuid,
+    target: Uuid,
+    allow_queue: bool,
+    now: i64,
+) -> Result<Stopped, Error> {
+    let key = room.to_string();
+    let thread = key.as_str();
+    let active = tx
+        .query_row(
+            "SELECT id,bot,worker_incarnation,session,generation FROM turns
+         WHERE thread=?1 AND state IN ('running','needs_you','parked')",
+            [thread],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, u64>(4)?,
+                ))
+            },
+        )
+        .optional()?;
+    let current = match &active {
+        Some(row) => Some(id(row.0.clone())?),
+        // Continue and a new person reply both clear the pause but can leave
+        // the very same owed head. A late click on that old pause is stale.
+        // A delivered head is a separate, already-charged recovery.
+        None if allow_queue => {
+            let paused_or_recovery: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM room_floor rf JOIN obligations o ON o.thread=rf.thread
+                 WHERE rf.thread=?1 AND o.id=?2 AND (rf.paused_reason='hop_limit' OR o.state='delivered'))",
+                params![thread,target.to_string()],|r|r.get(0))?;
+            if !paused_or_recovery {
+                return Err(Error::StaleTurn);
+            }
+            room::queue_target(tx, room)?
+        }
+        None => None,
+    };
+    if current != Some(target) {
+        return Err(Error::StaleTurn);
+    }
+    if tx.execute(
+        "UPDATE room_floor SET paused_reason=NULL,updated_at_ms=?2 WHERE thread=?1
+         AND EXISTS(SELECT 1 FROM threads WHERE id=?1 AND lifecycle='active')",
+        params![thread, now],
+    )? != 1
+    {
+        return Err(Error::NotAllowed);
+    }
+    let mut cancelled = 0;
+    if let Some((key, bot, worker, session, generation)) = active {
+        let turn = Turn {
+            id: id(key.clone())?,
+            worker: id(worker)?,
+            session: session.map(id).transpose()?.unwrap_or_default(),
+            generation,
+        };
+        tx.execute(
+            "UPDATE turns SET state='stopped',stopped=1 WHERE id=?1",
+            [&key],
+        )?;
+        // Only the person work actually served to this speaker is stopped.
+        // Follow-ups waiting behind a failed start remain in the queue.
+        cancelled += tx.execute(
+            "UPDATE obligations SET state='cancelled' WHERE state='delivered'
+             AND id IN (SELECT x.obligation FROM delivery_obligations x JOIN deliveries d
+                        ON d.id=x.delivery WHERE d.turn=?1)",
+            [&key],
+        )? as u64;
+        tx.execute(
+            "UPDATE credentials SET revoked=1 WHERE session=?1",
+            [turn.session.to_string()],
+        )?;
+        tx.execute(
+            "UPDATE questions SET state='cancelled',delivery_state='sent' WHERE turn=?1
+                    AND (state='open' OR delivery_state='pending')",
+            [&key],
+        )?;
+        record_stopped_reply(tx, turn, thread, &bot, now)?;
+    }
+    cancelled += tx.execute(
+        "UPDATE obligations SET state='cancelled' WHERE thread=?1 AND state IN ('owed','delivered')
+         AND id IN (SELECT id FROM inbox WHERE thread=?1 AND priority=1)",
+        [thread],
+    )? as u64;
+    tx.execute(
+        "DELETE FROM inbox WHERE thread=?1 AND id IN
+                (SELECT id FROM obligations WHERE thread=?1 AND state='cancelled')",
+        [thread],
+    )?;
+    turns::floor::invalidate(tx, thread, now)?;
+    Ok(Stopped { cancelled })
 }
 
 /// The reserved reply survives Stop as history, even when no final prose was

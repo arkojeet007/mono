@@ -131,6 +131,7 @@ fn ai20_gate_failure_rolls_back() {
     );
     let steps = Box::leak(
         vec![Migration {
+            rebuild_tables: false,
             to: 20,
             name: "020_fixture.sql",
             sql,

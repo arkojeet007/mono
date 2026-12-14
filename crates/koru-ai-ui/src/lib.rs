@@ -16,7 +16,7 @@ use koru_ai_core::{
     AiErrorClass, AiProviderId, AiSurface, AiUsage, Chat, ChatRole, ContextRef,
     DocumentDestination, DocumentExportId, InferenceAttemptId, MessageState, ModelSelection,
     ReasoningChoice, ReasoningControl, SourceLink, ToolActivity, ToolActivityStatus,
-    ToolInvocationId, ToolMode, UsageReport, WebSearchPhase, WorkspaceId,
+    ToolInvocationId, ToolMode, UsageReport, WebSearchPhase, WorkspaceId, title_from_message,
 };
 
 pub use chats::ChatElsewhere;
@@ -364,8 +364,6 @@ const GREETINGS: [koru_i18n::Key; 20] = [
     koru_i18n::Key::AiGreeting19,
     koru_i18n::Key::AiGreeting20,
 ];
-/// How long a title made from a first message may be, in characters.
-const AUTO_TITLE_CHARS: usize = 48;
 const TOOL_ACTIVITY_MIN_EXPANDED_H: f32 = 60.0;
 const TOOL_ACCESS_WORKSPACE_ROW_H: f32 = 32.0;
 const TOOL_ACCESS_VISIBLE_ROWS: usize = 6;
@@ -460,6 +458,17 @@ pub struct WorkingFolderRequest {
     pub start: Option<std::path::PathBuf>,
 }
 
+/// Initial settings for a stand-in (unmade) chat that stays in memory until
+/// the person sends the first message.
+#[derive(Clone, Debug)]
+pub struct UnmadeChatSeed {
+    pub title: Option<String>,
+    pub model: ModelSelection,
+    pub working_folder: Option<String>,
+    pub agent_mode: Option<String>,
+    pub agent_fast: Option<bool>,
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum SetupProvider {
     Koru,
@@ -514,15 +523,12 @@ struct ImageSpec {
     alt: String,
 }
 
-/// What draws in a web link's reserved icon slot: the decoded favicon once
-/// loaded, a same-size placeholder while the page head or favicon is still in
-/// flight (so the link never shifts or flashes a globe), or the default globe
-/// icon when the site has no usable icon.
+/// A web link keeps its placeholder only until the icon fetch settles.
 #[derive(Clone)]
 pub(crate) enum IconSlot {
     Ready(LoadedImage),
     Loading,
-    Fallback,
+    Hidden,
 }
 
 /// Paint-time link decoration state for Markdown block leaves (`managed_review`
@@ -547,6 +553,8 @@ type ImageResult = Result<LoadedImage, String>;
 /// A picture read and decoded on a `koru-ai-image` thread, then kept: one a
 /// reply links to on the web, or a file a call read (D38).
 struct ImageLoad {
+    /// A missing inline icon changes the link's width. Pictures have a fixed box.
+    link_icon: bool,
     pending: Option<Arc<Mutex<Option<ImageResult>>>>,
     ready: Option<LoadedImage>,
     failed: bool,
@@ -1865,6 +1873,41 @@ impl ChatSurface {
         self.create_chat()
     }
 
+    /// Start a brand-new stand-in (unmade) chat pre-populated with a model,
+    /// title, working folder, and agent settings. Nothing is written to the
+    /// database until the person sends the first message, at which point
+    /// [`make_unmade_chat`] persists it under the returned [`ChatId`].
+    pub fn start_new_chat_seeded(&mut self, seed: UnmadeChatSeed) -> ChatId {
+        self.native_apps.clear();
+        self.suppress_next_document_context = true;
+        self.pending_link_chat = None;
+        let mut chat = unmade_transcript(seed.model);
+        if let Some(title) = seed.title.filter(|t| !t.trim().is_empty()) {
+            chat.chat.title = title;
+        }
+        chat.chat.agent_working_folder = seed.working_folder;
+        chat.chat.agent_mode = seed
+            .agent_mode
+            .filter(|m| !m.trim().is_empty())
+            .or_else(|| self.default_approval_mode(&chat.chat.current_model.provider));
+        chat.chat.agent_fast = seed.agent_fast;
+        self.approval_mode_open = false;
+        let id = chat.chat.id;
+        self.fresh_chat_wanted = false;
+        self.forget_input_walk();
+        self.usage_report = None;
+        self.question_navigation = None;
+        self.question_navigation_anchor = None;
+        self.pending_question_anchor = None;
+        self.scroll_to_pending_question = false;
+        self.scroll_loaded_chat_to_bottom = false;
+        self.transcript = Some(chat);
+        self.prime_skill_list();
+        self.unmade_chat = Some(id);
+        self.messages_dirty = true;
+        id
+    }
+
     /// Open a durable chat link. Calling this before activation makes the
     /// first read target the link directly; calling it later queues a read.
     pub fn open_link(&mut self, chat: ChatId, block: Option<MessageBlockId>) -> bool {
@@ -1982,7 +2025,7 @@ impl ChatSurface {
 
     /// The chat on screen, a stand-in not made yet included, or the one a
     /// link is opening.
-    fn shown_chat_id(&self) -> Option<ChatId> {
+    pub fn shown_chat_id(&self) -> Option<ChatId> {
         self.transcript
             .as_ref()
             .map(|t| t.chat.id)
@@ -2014,8 +2057,11 @@ impl ChatSurface {
     /// managed Bot tab polling on a slow background cadence so its ring stops
     /// once its turn finishes.
     pub fn drain_in_background(&mut self, now: Instant) -> bool {
+        self.review.background = true;
         let changed = self.drain_updates();
-        self.maintain_managed_background(now);
+        if !self.assignment_attention_open() {
+            self.maintain_managed_background(now);
+        }
         changed
     }
 
@@ -2025,7 +2071,7 @@ impl ChatSurface {
         let managed = self
             .managed
             .as_ref()
-            .filter(|_| self.reader.is_some())
+            .filter(|_| self.reader.is_some() && !self.assignment_attention_open())
             .and_then(managed::State::background_deadline);
         match (self.listing_deadline(), managed) {
             (Some(a), Some(b)) => Some(a.min(b)),
@@ -2236,6 +2282,9 @@ impl ChatSurface {
 
     pub fn maintain(&mut self, _now: Instant) -> bool {
         self.last_maintain_at = Some(_now);
+        if std::mem::take(&mut self.review.background) {
+            self.refresh_reviews();
+        }
         // A staged embedded send needs another host frame so the Store has an
         // opportunity to publish and acknowledge the edit that preceded it.
         let mut changed = self.staged_embedded_send.is_some();
@@ -2896,10 +2945,7 @@ impl ChatSurface {
             return self.leave_input_walk();
         }
         if matches!(key, Key::Named(NamedKey::Escape))
-            && self
-                .managed
-                .as_ref()
-                .is_some_and(|s| s.primary_turn().is_some())
+            && self.managed.as_ref().is_some_and(|s| s.can_stop())
         {
             if self.tool_mode_open
                 || self.tool_access_open
@@ -3021,11 +3067,7 @@ impl ChatSurface {
 
     /// Whether a first Escape is still waiting for its second at `now`.
     fn stop_armed(&self, now: Instant) -> bool {
-        (self.attempt.is_some()
-            || self
-                .managed
-                .as_ref()
-                .is_some_and(|s| s.primary_turn().is_some()))
+        (self.attempt.is_some() || self.managed.as_ref().is_some_and(|s| s.can_stop()))
             && self
                 .stop_armed_at
                 .is_some_and(|at| now.saturating_duration_since(at) < STOP_ESCAPE_WINDOW)
@@ -4616,6 +4658,9 @@ impl ChatSurface {
                     | Command::AnswerQuestions(..)
                     | Command::Engine {
                         command: koru_ai_wire::bot_threads::Command::Send { .. }
+                            | koru_ai_wire::bot_threads::Command::AddParticipant { .. }
+                            | koru_ai_wire::bot_threads::Command::ContinueRoom { .. }
+                            | koru_ai_wire::bot_threads::Command::StopRoom { .. }
                             | koru_ai_wire::bot_threads::Command::Join { .. },
                         ..
                     }
@@ -4836,7 +4881,11 @@ impl ChatSurface {
                 // current chat from the boot either — the last one used —
                 // the same rule `HistoryChanged` keeps below. The chat it
                 // asked for is created once the provider validates.
-                let transcript = if self.fresh_chat_wanted {
+                let transcript = if self.chat_unmade() {
+                    // A seeded stand-in chat opened before boot finishes stays
+                    // on screen and is not replaced by the service's last chat.
+                    self.transcript.clone()
+                } else if self.fresh_chat_wanted {
                     None
                 } else {
                     transcript
@@ -4906,6 +4955,12 @@ impl ChatSurface {
                     transcript.chat.private = stand_in.chat.private;
                     transcript.chat.agent_working_folder =
                         stand_in.chat.agent_working_folder.clone();
+                    if transcript.chat.agent_mode.is_none() {
+                        transcript.chat.agent_mode = stand_in.chat.agent_mode.clone();
+                    }
+                    if transcript.chat.agent_fast.is_none() {
+                        transcript.chat.agent_fast = stand_in.chat.agent_fast;
+                    }
                     transcript.tool_policy = stand_in.tool_policy.clone();
                     if transcript.reasoning_control.is_none() {
                         transcript.reasoning_control = stand_in.reasoning_control.clone();
@@ -7638,6 +7693,11 @@ impl ChatSurface {
         rect
     }
 
+    /// The composer's last laid-out bounding box in surface coordinates.
+    pub fn composer_box(&self) -> Rect {
+        self.composer_hit_rect
+    }
+
     /// The composer's text box, padding included: everything above the
     /// toolbar row. The editor insets its words by the same padding
     /// ([`composer`]).
@@ -8636,7 +8696,9 @@ impl ChatSurface {
     }
 
     fn composer_placeholder_key(&self) -> koru_i18n::Key {
-        if !self.chat_is_empty() {
+        if self.room_info().is_some() {
+            koru_i18n::Key::RoomChatPlaceholder
+        } else if !self.chat_is_empty() {
             koru_i18n::Key::AiComposerContinuePlaceholder
         } else if self
             .transcript
@@ -9753,7 +9815,7 @@ impl ChatSurface {
                 }
                 for (_, markdown) in &mut input.blocks {
                     if let std::borrow::Cow::Owned(titled) =
-                        link_preview::project(markdown, &mut |url| link_preview::lookup_status(url))
+                        link_preview::for_display(markdown, &self.images)
                     {
                         *markdown = titled;
                     }
@@ -9946,7 +10008,7 @@ impl ChatSurface {
                 .filter_map(|link| link_preview::lookup(&link.url)?.icon)
                 .collect::<Vec<_>>();
             for icon in icons {
-                self.ensure_remote_image(&icon);
+                self.ensure_link_icon(&icon);
             }
         }
         tracing::debug!(
@@ -10819,7 +10881,6 @@ impl ChatSurface {
                                 draw_link_icons(
                                     canvas,
                                     root,
-                                    &mut self.engine,
                                     &self.images,
                                     block,
                                     card.x + message.padding_x(),
@@ -11894,7 +11955,16 @@ impl ChatSurface {
             .filter_map(|link| link_preview::lookup(&link.url)?.icon)
             .collect();
         for icon in icons {
-            self.ensure_remote_image(&icon);
+            self.ensure_link_icon(&icon);
+        }
+    }
+
+    fn ensure_link_icon(&mut self, url: &str) {
+        if !cfg!(test) {
+            self.ensure_remote_image(url);
+        }
+        if let Some(image) = self.images.get_mut(url) {
+            image.link_icon = true;
         }
     }
 
@@ -11918,6 +11988,7 @@ impl ChatSurface {
             self.images.insert(
                 key,
                 ImageLoad {
+                    link_icon: false,
                     pending: None,
                     ready: None,
                     failed: true,
@@ -11945,11 +12016,16 @@ impl ChatSurface {
                     *slot = Some(loaded);
                 }
             });
+        if let Err(error) = spawned {
+            // Use the same completion path as a failed download.
+            *result.lock().unwrap() = Some(Err(error.to_string()));
+        }
         self.images.insert(
             key,
             ImageLoad {
-                failed: spawned.is_err(),
-                pending: spawned.is_ok().then_some(result),
+                link_icon: false,
+                failed: false,
+                pending: Some(result),
                 ready: None,
             },
         );
@@ -11958,6 +12034,7 @@ impl ChatSurface {
     fn maintain_images(&mut self) -> bool {
         let mut changed = false;
         let mut relayout = false;
+        let mut lost_icon = false;
         for (key, image) in &mut self.images {
             let completed = image
                 .pending
@@ -11967,7 +12044,10 @@ impl ChatSurface {
                 image.pending = None;
                 match completed {
                     Ok(loaded) => image.ready = Some(loaded),
-                    Err(_) => image.failed = true,
+                    Err(_) => {
+                        image.failed = true;
+                        lost_icon |= image.link_icon;
+                    }
                 }
                 changed = true;
                 // A reply's picture has its box already; a call's takes
@@ -11976,7 +12056,10 @@ impl ChatSurface {
                 relayout |= !is_web_url(key);
             }
         }
-        if relayout {
+        if lost_icon {
+            self.invalidate_review_words();
+        }
+        if relayout || lost_icon {
             self.messages_dirty = true;
         }
         changed
@@ -13005,39 +13088,32 @@ fn has_preview_lead(text: &str, link: &koru_markdown::LinkSpan) -> bool {
         && doc_links::is_web(link)
 }
 
-/// Resolve what draws in `url`'s reserved icon slot: a same-size loading
-/// placeholder while metadata or favicon bytes are in flight, the site's
-/// favicon once decoded, or the fallback globe icon when no usable icon exists.
+/// A failed lookup can reach paint before the next layout removes its lead.
 fn link_icon_slot(url: &str, images: &HashMap<String, ImageLoad>) -> IconSlot {
     match link_preview::lookup_status(url) {
         link_preview::Lookup::Pending => IconSlot::Loading,
         link_preview::Lookup::Ready(preview) => match preview.icon {
             Some(icon) if is_web_url(&icon) => match images.get(&icon) {
                 Some(load) if load.ready.is_some() => IconSlot::Ready(load.ready.clone().unwrap()),
-                Some(load) if load.failed => IconSlot::Fallback,
+                Some(load) if load.failed => IconSlot::Hidden,
                 _ => IconSlot::Loading,
             },
-            _ => IconSlot::Fallback,
+            _ => IconSlot::Hidden,
         },
-        link_preview::Lookup::Failed | link_preview::Lookup::Skipped => IconSlot::Fallback,
+        link_preview::Lookup::Failed | link_preview::Lookup::Skipped => IconSlot::Hidden,
     }
 }
 
-/// **A web link's site icon**, over the room its text keeps for it
-/// (2026-11-27): a same-size placeholder while loading so the link neither
-/// shifts nor flashes a globe, the page's icon once it has loaded, and a
-/// globe when the site has no icon that can be drawn. It sits at the room's
-/// start; the rest of the room is the gap before the title.
+/// Paint the site's icon or its loading placeholder at the start of the link.
 fn draw_link_icons(
     canvas: &mut Scene,
     root: Affine,
-    engine: &mut TextEngine,
     images: &HashMap<String, ImageLoad>,
     block: &BlockLayout,
     ox: f32,
     oy: f32,
 ) {
-    draw_link_icons_with(canvas, root, engine, block, ox, oy, |url| {
+    draw_link_icons_with(canvas, root, block, ox, oy, |url| {
         link_icon_slot(url, images)
     });
 }
@@ -13045,7 +13121,6 @@ fn draw_link_icons(
 pub(crate) fn draw_link_icons_with(
     canvas: &mut Scene,
     root: Affine,
-    engine: &mut TextEngine,
     block: &BlockLayout,
     ox: f32,
     oy: f32,
@@ -13082,17 +13157,7 @@ pub(crate) fn draw_link_icons_with(
                 scene::fill(canvas, root, p.code_bg, &placeholder);
                 scene::stroke(canvas, root, p.panel_border, theme::BORDER_W, &placeholder);
             }
-            IconSlot::Fallback => {
-                let globe = engine.icon_layout(icons::GLOBE, side);
-                scene::draw_layout(
-                    canvas,
-                    root,
-                    &globe,
-                    rect.x + (side - globe.width()) * 0.5,
-                    rect.y + (side - globe.height()) * 0.5,
-                    Some(theme::p().accent),
-                );
-            }
+            IconSlot::Hidden => {}
         }
     }
 }
@@ -13134,11 +13199,11 @@ fn draw_user_document_icons(
             }
             drawn = true;
             if let Some((bot, name)) = &bot {
-                let side = ((box_.x1 - box_.x0) as f32 - 8.0)
+                let side = ((box_.x1 - box_.x0) as f32 - 4.0)
                     .min((box_.y1 - box_.y0) as f32 - 4.0)
                     .max(1.0);
                 let avatar = Rect::new(
-                    ox + box_.x0 as f32 + 4.0,
+                    ox + box_.x0 as f32,
                     oy + (box_.y0 + box_.y1) as f32 * 0.5 - side * 0.5,
                     side,
                     side,
@@ -13185,11 +13250,14 @@ fn draw_user_bot_chip_outlines(
                 (box_.x1 - box_.x0) as f32,
                 (box_.y1 - box_.y0) as f32,
             );
+            // Pad only the hover outline. Text layout and the click target
+            // end at the name, even when punctuation immediately follows.
+            let pad = 4.0;
             koru_draw::pill::draw_bot_chip_outline(
                 canvas,
                 root,
                 faces.get(&bot).copied().unwrap_or(0),
-                at,
+                Rect::new(at.x - pad, at.y, at.w + 2.0 * pad, at.h),
                 at.contains(pointer.0, pointer.1),
             );
         });
@@ -14028,41 +14096,6 @@ fn selected_setup_provider(settings: &ProviderSettingsResponse) -> SetupProvider
         Some(provider) if agents::is_agent_provider_str(provider) => SetupProvider::Agents,
         _ => SetupProvider::OpenAi,
     }
-}
-
-/// A chat's name from its first message (the review's note): the first line
-/// that says something, its Markdown marks stripped, cut at a word before
-/// `AUTO_TITLE_CHARS` with an ellipsis. `None` when nothing is left.
-fn title_from_message(markdown: &str) -> Option<String> {
-    let line = markdown
-        .lines()
-        .map(|line| {
-            line.trim()
-                .trim_start_matches(|c: char| matches!(c, '#' | '>' | '-' | '*' | '`'))
-                .trim()
-        })
-        .find(|line| !line.is_empty())?;
-    let words: Vec<&str> = line.split_whitespace().collect();
-    let mut title = String::new();
-    for word in &words {
-        let next = if title.is_empty() {
-            (*word).to_owned()
-        } else {
-            format!("{title} {word}")
-        };
-        if next.chars().count() > AUTO_TITLE_CHARS {
-            break;
-        }
-        title = next;
-    }
-    if title.is_empty() {
-        title = line.chars().take(AUTO_TITLE_CHARS).collect();
-    }
-    let cut = title.chars().count() < line.chars().count();
-    if cut {
-        title.push('…');
-    }
-    Some(title)
 }
 
 fn validation_status_text(status: ProviderValidationStatus) -> &'static str {

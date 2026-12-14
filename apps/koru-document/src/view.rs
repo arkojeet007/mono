@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use koru_core::node::{Attr, AttrValue, BlobHash, Node};
 use koru_core::schema::{Parent, WorkspaceDoc};
-use koru_core::{ListStyle, Mark, NodeId};
+use koru_core::{Mark, NodeId};
 use koru_draw::ImageCache;
 use koru_editor::draw::{Frame, frame};
 use koru_editor::{Editing, OpenWhere, PasteBatch, PasteReplacement};
@@ -45,17 +45,6 @@ pub(crate) fn body_placeholder(
     } else {
         t(lang, Key::DocumentEmptyHint).to_owned()
     }
-}
-
-/// One open source-list level while a structured paste is being rebuilt in the
-/// workspace tree. A nested `<ul>/<ol>` is its own `ListBlock`, attached to the
-/// item that contains it, so a change of marker style at that level remains a
-/// semantic list rather than becoming marker characters in paragraph text.
-struct RichListLevel {
-    container: NodeId,
-    style: ListStyle,
-    parent_item: Option<NodeId>,
-    last_item: Option<NodeId>,
 }
 
 /// One top-level insertion cursor for every shell-owned paste format. A
@@ -1037,7 +1026,9 @@ impl View for BuiltInDocument {
         let mut inserted: Vec<NodeId> = Vec::new();
         let mut last_visible = None;
         let mut invalid_table = None;
-        let mut list_levels: Vec<RichListLevel> = Vec::new();
+        let parent_list_style =
+            koru_editor::clipboard::enclosing_list_style(ws, cursor.parent, self.editor.body.root);
+        let mut list_stack = koru_editor::clipboard::ListPasteStack::new(parent_list_style);
         // The open callout boxes, innermost last: a block lands under the
         // innermost rather than at the cursor.
         let mut boxes: Vec<NodeId> = Vec::new();
@@ -1045,59 +1036,21 @@ impl View for BuiltInDocument {
             if let RichBlock::Text(rt) = block
                 && let Some(spec) = rt.list
             {
-                // Source depth is advisory: malformed/ragged HTML may ask for
-                // level two before level one. Clamp to the number of open
-                // levels so the tree never skips a parent.
-                let mut depth = (spec.depth as usize).min(list_levels.len());
-                let mut parent_item = if depth == 0 {
-                    None
-                } else {
-                    list_levels.get(depth - 1).and_then(|level| level.last_item)
-                };
-                if depth > 0 && parent_item.is_none() {
-                    depth = 0;
-                    parent_item = None;
-                }
-
-                // Returning to a shallower source level closes every deeper
-                // container. At the requested level, a style change or a new
-                // parent item starts a new ListBlock.
-                list_levels.truncate((depth + 1).min(list_levels.len()));
-                let reusable = list_levels.get(depth).is_some_and(|level| {
-                    level.style == spec.style && level.parent_item == parent_item
-                });
-                if !reusable {
-                    list_levels.truncate(depth);
-                    let Ok(list_node) = Node::list_block() else {
-                        continue;
-                    };
-                    let list_id = if let Some(parent) = parent_item.or(boxes.last().copied()) {
-                        ws.insert(Parent::Node(parent), list_node).ok()
-                    } else {
-                        cursor.insert(ws, list_node)
-                    };
-                    let Some(list_id) = list_id else { continue };
-                    let _ = ws.set_list_style(list_id, Some(spec.style));
-                    inserted.push(list_id);
-                    list_levels.push(RichListLevel {
-                        container: list_id,
-                        style: spec.style,
-                        parent_item,
-                        last_item: None,
-                    });
-                }
-
                 let text = rt.text.replace(['\n', '\r'], "");
                 let Ok(item) = Node::paragraph(text) else {
                     continue;
                 };
-                let container = list_levels[depth].container;
-                let Ok(id) = ws.insert(Parent::Node(container), item) else {
+                let Some(id) = list_stack.insert_item(
+                    ws,
+                    spec.style,
+                    spec.depth,
+                    boxes.last().copied(),
+                    item,
+                    |ws, node| cursor.insert(ws, node),
+                    &mut inserted,
+                ) else {
                     continue;
                 };
-                list_levels[depth].last_item = Some(id);
-                list_levels.truncate(depth + 1);
-                inserted.push(id);
                 last_visible = Some(id);
                 if let Some(h) = rt.heading {
                     let _ = ws.set_heading(id, Some(h));
@@ -1108,10 +1061,11 @@ impl View for BuiltInDocument {
                 continue;
             }
 
-            // Any ordinary paragraph or image ends the adjacent source-list
-            // run. The outer list's container remains the cursor, so this block
-            // lands after the entire list rather than inside its final item.
-            list_levels.clear();
+            // Any ordinary paragraph, image or callout boundary ends the open
+            // list run. The outer list's container remains the cursor, so this
+            // block lands after the entire list rather than inside its final
+            // item.
+            list_stack.clear();
             let (node, heading, language) = match block {
                 // A box opens where the next block would land — at the
                 // cursor, or inside the box that is open — and what follows

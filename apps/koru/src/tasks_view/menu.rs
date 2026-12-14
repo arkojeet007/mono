@@ -120,7 +120,7 @@ pub fn row_menu(
         // **Hand it to an agent** (ROADMAP D7). Below the four edits and
         // above the hairline, because it is something you do *with* the task
         // rather than something you change about it.
-        MenuAction::TaskDelegate,
+        MenuAction::AssignTask,
         MenuAction::Divider,
         MenuAction::TaskRemove,
     ]);

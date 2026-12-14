@@ -199,6 +199,45 @@ pub(crate) struct Draft {
     editor: Editor,
 }
 
+impl Draft {
+    /// Only explicit Bot chips in the submitted draft address Room members.
+    /// Names in prose, pasted link text and quoted passages are not recipients.
+    pub(crate) fn room_mentions(
+        &self,
+        room: &koru_ai_core::bots::references::RoomInfo,
+    ) -> Option<Vec<koru_ai_core::bots::BotId>> {
+        let mut recipients = Vec::new();
+        for row in self.ws.children(Parent::Node(self.root)).ok()? {
+            let node = self.ws.read(row).ok()?;
+            let attrs = node.content.attrs();
+            for run in self.ws.runs(row).ok()? {
+                let Some(pill) = run.pill else { continue };
+                let Some(attr) = attrs.iter().find(|attr| attr.id == pill) else {
+                    continue;
+                };
+                if attr.role == koru_core::attributes::ROLE_BOT {
+                    let AttrValue::Text(value) = &attr.value else {
+                        return None;
+                    };
+                    let id = uuid::Uuid::parse_str(value).ok()?;
+                    if !room
+                        .participants
+                        .iter()
+                        .any(|p| p.bot_id == id && p.active && !p.deleted)
+                    {
+                        return None;
+                    }
+                    let bot = koru_ai_core::bots::BotId::from_uuid(id);
+                    if !recipients.contains(&bot) {
+                        recipients.push(bot);
+                    }
+                }
+            }
+        }
+        Some(recipients)
+    }
+}
+
 /// The composer: a private one-document workspace and the editor over it.
 pub struct ChatComposer {
     ws: WorkspaceDoc,

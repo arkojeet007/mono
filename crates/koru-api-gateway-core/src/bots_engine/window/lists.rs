@@ -24,6 +24,7 @@ impl Gateway {
         thread: &person::Thread,
         profile: ProfileId,
     ) -> Result<BotConversation, Error> {
+        let settings = thread.settings.as_ref().ok_or(Error::NotAllowed)?;
         let label = BotChatLabel {
             bot_id: bot.id,
             bot_name: bot.config.name.clone(),
@@ -43,7 +44,7 @@ impl Gateway {
                     thread.title.clone()
                 },
                 private: true,
-                current_model: model_view(&thread.settings.configuration)?,
+                current_model: model_view(&settings.configuration)?,
                 branched_from: if thread.kind == "branch" {
                     thread
                         .origin_thread
@@ -56,14 +57,13 @@ impl Gateway {
                     None
                 },
                 agent_working_folder: Some(bot.config.working_folder.clone()),
-                agent_mode: thread
-                    .settings
+                agent_mode: settings
                     .configuration
                     .selection
                     .mode
                     .as_ref()
                     .map(|mode| mode.as_str().to_owned()),
-                agent_fast: thread.settings.configuration.selection.fast,
+                agent_fast: settings.configuration.selection.fast,
                 pinned_at: None,
                 profile_id: Some(profile),
                 bot: Some(label),
@@ -196,18 +196,35 @@ impl Gateway {
                 )?;
                 let mut bots = std::collections::BTreeMap::new();
                 let mut chats = vec![];
+                let mut rooms = vec![];
+                let mut last = None;
                 let mut bytes = 0;
                 let mut more = page.next.is_some();
                 for thread in page.items {
-                    if let std::collections::btree_map::Entry::Vacant(entry) =
-                        bots.entry(thread.bot)
-                    {
-                        entry.insert(self.bot_view(
-                            owner,
-                            self.person_read(owner, Query::Bot { bot: thread.bot })?,
-                        )?);
+                    if thread.room.is_some() {
+                        let room = Self::room_view(thread)?;
+                        let size = serde_json::to_vec(&room)
+                            .map_err(|_| Error::EngineUnavailable)?
+                            .len();
+                        if bytes + size > person::MAX_COMMAND_BYTES {
+                            more = true;
+                            break;
+                        }
+                        bytes += size;
+                        last = Some(ChatId::from_uuid(room.thread));
+                        rooms.push(room);
+                        continue;
                     }
-                    let bot = &bots[&thread.bot];
+                    let key = thread.bot.ok_or(Error::StorageUnavailable)?;
+                    if let std::collections::btree_map::Entry::Vacant(entry) = bots.entry(key) {
+                        entry.insert(
+                            self.bot_view(
+                                owner,
+                                self.person_read(owner, Query::Bot { bot: key })?,
+                            )?,
+                        );
+                    }
+                    let bot = &bots[&key];
                     let (request_id, kind, at) = if let Some(holder) = thread
                         .held_by
                         .as_ref()
@@ -241,12 +258,11 @@ impl Gateway {
                         break;
                     }
                     bytes += size;
+                    last = Some(item.conversation.chat.id);
                     chats.push(item);
                 }
                 let next_cursor = if more {
-                    chats.last().map(|chat| BotTrashedChatCursor {
-                        chat_id: chat.conversation.chat.id,
-                    })
+                    last.map(|chat_id| BotTrashedChatCursor { chat_id })
                 } else {
                     None
                 };
@@ -254,14 +270,19 @@ impl Gateway {
                     return Err(Error::InputTooSmall);
                 }
                 Ok(BotResponse::TrashedChats {
-                    page: BotTrashedChatPage { chats, next_cursor },
+                    page: BotTrashedChatPage {
+                        rooms,
+                        chats,
+                        next_cursor,
+                    },
                 })
             }
             BotCommand::ListActivity { workspace, cursor } => {
                 self.window_workspace(owner, workspace)?;
                 #[derive(serde::Deserialize)]
                 struct Item {
-                    bot: Uuid,
+                    bot: Option<Uuid>,
+                    room_title: Option<String>,
                     thread: Uuid,
                     needs_you: bool,
                     #[serde(default)]
@@ -282,21 +303,33 @@ impl Gateway {
                 )?;
                 Ok(BotResponse::Activity {
                     activity: BotActivityPage {
+                        rooms: activity
+                            .items
+                            .iter()
+                            .filter_map(|i| {
+                                Some(RoomActivity {
+                                    thread: ChatId::from_uuid(i.thread),
+                                    title: i.room_title.clone()?,
+                                })
+                            })
+                            .collect(),
                         next_cursor: activity.next,
                         truncated: activity.truncated,
                         entries: activity
                             .items
                             .into_iter()
-                            .map(|item| BotActivity {
-                                bot_id: BotId::from_uuid(item.bot),
-                                chat_id: ChatId::from_uuid(item.thread),
-                                state: if item.needs_you {
-                                    BotActivityState::NeedsYou
-                                } else if item.failed_start {
-                                    BotActivityState::CouldNotStart
-                                } else {
-                                    BotActivityState::Running
-                                },
+                            .filter_map(|item| {
+                                Some(BotActivity {
+                                    bot_id: BotId::from_uuid(item.bot?),
+                                    chat_id: ChatId::from_uuid(item.thread),
+                                    state: if item.needs_you {
+                                        BotActivityState::NeedsYou
+                                    } else if item.failed_start {
+                                        BotActivityState::CouldNotStart
+                                    } else {
+                                        BotActivityState::Running
+                                    },
+                                })
                             })
                             .collect(),
                     },

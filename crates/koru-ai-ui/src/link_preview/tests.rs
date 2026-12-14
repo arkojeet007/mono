@@ -92,6 +92,7 @@ fn titles<'a>(known: &'a [(&'a str, &'a str)]) -> impl FnMut(&str) -> Lookup + '
                 Lookup::Ready(Preview {
                     title: Some((*title).to_owned()),
                     site: "site".into(),
+                    icon: Some("https://site.test/icon.png".into()),
                     ..Preview::default()
                 })
             })
@@ -99,9 +100,8 @@ fn titles<'a>(known: &'a [(&'a str, &'a str)]) -> impl FnMut(&str) -> Lookup + '
 }
 
 /// **A bare address reads as its page's title; written words stay**,
-/// each with its icon's room; pending and failed public links also reserve
-/// their icon room so text does not jump when icons load or fall back to
-/// the globe; code, pictures and skipped addresses are left as written.
+/// each with its icon's room until a fetch fails. Code, pictures and
+/// skipped addresses are left as written.
 #[test]
 fn bare_addresses_take_their_title_and_written_links_keep_their_words() {
     let known = [
@@ -129,7 +129,7 @@ fn bare_addresses_take_their_title_and_written_links_keep_their_words() {
         projected,
         format!("Open [{LEAD}Koru \\*notes\\*](https://koru.do) now")
     );
-    // Pending and failed public links still reserve icon room without shifting text.
+    // Pending links reserve space. Failed links keep their original text.
     let mut pending = |_: &str| Lookup::Pending;
     assert_eq!(
         project(
@@ -141,10 +141,8 @@ fn bare_addresses_take_their_title_and_written_links_keep_their_words() {
         )
     );
     let mut failed = |_: &str| Lookup::Failed;
-    assert_eq!(
-        project("See [Guide](https://failed.test)", &mut failed),
-        format!("See [{LEAD}Guide](https://failed.test)")
-    );
+    let source = "See [Guide](https://failed.test), <https://failed.test> or https://failed.test";
+    assert_eq!(project(source, &mut failed), source);
     // Nothing fetched, nothing changed — and no copy made.
     let mut skipped = |_: &str| Lookup::Skipped;
     assert!(matches!(

@@ -547,7 +547,7 @@ impl ExploreView {
         }
         match self.mode {
             NavigatorMode::Home => (t(lang, Key::HomeTitle), None),
-            NavigatorMode::Tasks | NavigatorMode::Agents => (t(lang, Key::A11yEmptySessions), None),
+            NavigatorMode::Tasks | NavigatorMode::Code => (t(lang, Key::A11yEmptySessions), None),
             NavigatorMode::Artifacts => (t(lang, Key::ArtifactsEmpty), None),
             NavigatorMode::Chats => (t(lang, Key::ChatsEmpty), None),
             NavigatorMode::Socials => (

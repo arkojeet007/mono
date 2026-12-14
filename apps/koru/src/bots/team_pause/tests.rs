@@ -49,7 +49,7 @@ fn m8_ui_team_pause_every_state_says_its_control_and_its_line() {
         (
             view(0, false, Acknowledged),
             TeamState::NotPaused,
-            "Pause all Bots",
+            "Pause all bots",
             true,
             None,
             false,
@@ -65,7 +65,7 @@ fn m8_ui_team_pause_every_state_says_its_control_and_its_line() {
         (
             view(1, true, Acknowledged),
             TeamState::Paused,
-            "Resume all Bots",
+            "Resume all bots",
             true,
             Some("All Bots are paused. Nothing new will start."),
             true,
@@ -81,7 +81,7 @@ fn m8_ui_team_pause_every_state_says_its_control_and_its_line() {
         (
             view(2, false, Acknowledged),
             TeamState::NotPaused,
-            "Pause all Bots",
+            "Pause all bots",
             true,
             None,
             false,
@@ -96,7 +96,7 @@ fn m8_ui_team_pause_every_state_says_its_control_and_its_line() {
         );
         assert_eq!(team.holds_bots(), rows, "{state:?}: the Bot rows");
         // Only *Pause all Bots* asks first.
-        assert_eq!(team.press_asks(), control == "Pause all Bots");
+        assert_eq!(team.press_asks(), control == "Pause all bots");
     }
 }
 
@@ -274,7 +274,7 @@ fn m8_ui_team_pause_the_question_and_its_tab_order() {
         answers,
         [
             (Outcome::Cancel, "Cancel".to_owned()),
-            (Outcome::Confirm, "Pause all Bots".to_owned()),
+            (Outcome::Confirm, "Pause all bots".to_owned()),
         ]
     );
     // An Enter in flight cancels; nothing is paused by accident.
@@ -358,8 +358,8 @@ fn m8_i18n_team_every_word_is_in_all_eight_languages() {
         }
     }
     // The control's accessible names are the contract's.
-    assert_eq!(t(Lang::En, Words::BotsTeamPauseAll), "Pause all Bots");
-    assert_eq!(t(Lang::En, Words::BotsTeamResumeAll), "Resume all Bots");
+    assert_eq!(t(Lang::En, Words::BotsTeamPauseAll), "Pause all bots");
+    assert_eq!(t(Lang::En, Words::BotsTeamResumeAll), "Resume all bots");
     assert_eq!(
         koru_i18n::fill(t(Lang::En, Words::BotsRowPausedWithTeam), &["Scout"]),
         "Scout, paused with the team"

@@ -9,6 +9,45 @@ use crate::{BoundedStream, StreamReadError};
 
 use super::{ProviderDiagnostic, ProviderFailure, ProviderStage};
 
+/// Keep the original text length paired with the bounded tool event even
+/// when multiple calls finish before the worker drains the queue. This
+/// measurement stays local to the adapter and its consumer.
+#[derive(Default)]
+pub(super) struct AdapterEvents {
+    queue: std::collections::VecDeque<(AgentEvent, Option<u64>)>,
+    pub last_tool_bytes: Option<u64>,
+}
+
+impl AdapterEvents {
+    pub fn len(&self) -> usize {
+        self.queue.len()
+    }
+    pub fn push_back(&mut self, event: AgentEvent) {
+        self.queue.push_back((event, None));
+    }
+    pub fn mark_tool_size(&mut self, bytes: Option<u64>) {
+        if let Some((_, size)) = self.queue.back_mut() {
+            *size = bytes;
+        }
+    }
+    pub fn pop_front(&mut self) -> Option<AgentEvent> {
+        let (event, bytes) = self.queue.pop_front()?;
+        self.last_tool_bytes = bytes;
+        Some(event)
+    }
+    pub fn retain(&mut self, mut keep: impl FnMut(&AgentEvent) -> bool) {
+        self.queue.retain(|(event, _)| keep(event));
+    }
+    #[cfg(test)]
+    pub fn clear(&mut self) {
+        self.queue.clear();
+    }
+    #[cfg(test)]
+    pub fn iter(&self) -> impl Iterator<Item = &AgentEvent> {
+        self.queue.iter().map(|(event, _)| event)
+    }
+}
+
 #[derive(Clone)]
 pub struct ProviderEventSender {
     queue: Queue<AgentEvent>,

@@ -89,6 +89,11 @@ struct HostState {
     catalog: Arc<ProviderCatalogCache>,
     providers: Arc<koru_session_runtime::providers::ProviderReadinessCache>,
     projects: ProjectRegistry,
+    lifecycle: Arc<dyn koru_session_runtime::SessionLifecycleSink>,
+    code: crate::code::CodeService<
+        crate::code::process_runner::ProcessGitRunner,
+        crate::code::process_runner::OsCodeFs,
+    >,
     attachments: Arc<koru_session_attachments::AttachmentStore>,
     instance_id: String,
     bootstrap: LaunchBootstrap,
@@ -100,6 +105,9 @@ struct HostState {
     /// agents for every open chat surface — never holds attaching a terminal
     /// or sending a turn behind it.
     model_asks: Arc<Semaphore>,
+    /// Koru Code Git requests have their own semaphore permits so long-running
+    /// worktree operations never hold `control_slots` needed for keystrokes.
+    code_asks: Arc<Semaphore>,
     create_replays: Mutex<VecDeque<CreateReplay>>,
     stop: Notify,
     /// The desktop MCP bridge a chat's agent starts beside itself, when the
@@ -357,7 +365,12 @@ pub async fn serve(
                 .with_managed_providers(managed_providers)
                 .with_accounts(accounts),
         ),
-        projects: ProjectRegistry::open(&paths, lifecycle),
+        projects: ProjectRegistry::open(&paths, Arc::clone(&lifecycle)),
+        lifecycle,
+        code: crate::code::CodeService::new(
+            crate::code::process_runner::ProcessGitRunner::new(),
+            crate::code::process_runner::OsCodeFs,
+        ),
         attachments,
         instance_id: uuid::Uuid::new_v4().to_string(),
         bootstrap,
@@ -365,6 +378,7 @@ pub async fn serve(
         next_subscription: AtomicU64::new(1),
         control_slots: Arc::new(Semaphore::new(16)),
         model_asks: Arc::new(Semaphore::new(MODEL_ASKS)),
+        code_asks: Arc::new(Semaphore::new(8)),
         create_replays: Mutex::new(VecDeque::with_capacity(CREATE_REPLAY_CAPACITY)),
         stop: Notify::new(),
         bridge,
@@ -635,6 +649,20 @@ async fn serve_connection(
             Request::DiscoverProviderModels { .. } | Request::DiscoverProviderCommands { .. }
         ) {
             &state.model_asks
+        } else if matches!(
+            frame.request,
+            Request::ListWorktrees { .. }
+                | Request::WorktreeStatus { .. }
+                | Request::CreateWorktree { .. }
+                | Request::PendingTask { .. }
+                | Request::TaskDelivered { .. }
+                | Request::SetWorktreeChat { .. }
+                | Request::CheckRemoval { .. }
+                | Request::RemoveWorktree { .. }
+                | Request::ProjectGitSettings { .. }
+                | Request::SetProjectGitSettings { .. }
+        ) {
+            &state.code_asks
         } else {
             &state.control_slots
         };
@@ -1463,6 +1491,19 @@ fn handle_request(
                 .map(|project| Response::Project { project })
                 .map_err(failure)
         }),
+        Request::RenameSession {
+            session_id,
+            display_name,
+        } => state
+            .registry
+            .get(session_id)
+            .map_err(failure)
+            .and_then(|handle| {
+                handle
+                    .rename(display_name)
+                    .map(|_| Response::Ok)
+                    .map_err(failure)
+            }),
         Request::SetProjectRoot {
             project_id,
             root_directory,
@@ -1595,6 +1636,193 @@ fn handle_request(
                 })
             })
         }
+        Request::ListWorktrees { project } => require_code(protocol).and_then(|()| {
+            let started = Instant::now();
+            let root = project_root_for(state, project)?;
+            let res = state.code.list_worktrees(&root);
+            let (outcome, reason) = match &res {
+                Ok(koru_session_protocol::WorktreeListOutcome::GitUnavailable { .. }) => (
+                    koru_events::TerminalCodeOutcome::Refused,
+                    koru_events::TerminalCodeRefusalReason::GitUnavailable,
+                ),
+                Ok(_) => (
+                    koru_events::TerminalCodeOutcome::Ok,
+                    koru_events::TerminalCodeRefusalReason::None,
+                ),
+                Err(_) => (
+                    koru_events::TerminalCodeOutcome::Failed,
+                    koru_events::TerminalCodeRefusalReason::Other,
+                ),
+            };
+            publish_code_op(
+                &state.lifecycle,
+                koru_events::TerminalCodeOp::List,
+                outcome,
+                started,
+                reason,
+            );
+            res.map(|outcome| Response::Worktrees { outcome })
+        }),
+        Request::WorktreeStatus { project, path } => require_code(protocol).and_then(|()| {
+            let started = Instant::now();
+            let root = project_root_for(state, project)?;
+            let res = state
+                .code
+                .worktree_status(&root, &path, crate::now_millis());
+            publish_code_result(
+                &state.lifecycle,
+                koru_events::TerminalCodeOp::Status,
+                started,
+                &res,
+            );
+            res.map(|status| Response::WorktreeStatus { status })
+        }),
+        Request::CreateWorktree {
+            project,
+            name,
+            base,
+            folder,
+            start,
+        } => require_code(protocol).and_then(|()| {
+            let started = Instant::now();
+            let root = project_root_for(state, project)?;
+            let sessions = HostSessionControl { state, protocol };
+            let res = state.code.create_worktree_in(
+                project,
+                &root,
+                &name,
+                &base,
+                folder.as_deref(),
+                start.as_ref(),
+                crate::now_millis(),
+                &sessions,
+            );
+            publish_code_result(
+                &state.lifecycle,
+                koru_events::TerminalCodeOp::Create,
+                started,
+                &res,
+            );
+            res.map(|created| Response::WorktreeCreated { created })
+        }),
+        Request::PendingTask { project, path } => require_code(protocol).and_then(|()| {
+            let root = project_root_for(state, project)?;
+            state
+                .code
+                .pending_task(&root, &path)
+                .map(|result| Response::PendingTask { result })
+        }),
+        Request::TaskDelivered { project, path } => require_code(protocol).and_then(|()| {
+            let root = project_root_for(state, project)?;
+            state
+                .code
+                .task_delivered(&root, &path)
+                .map(|()| Response::Ok)
+        }),
+        Request::SetWorktreeChat {
+            project,
+            path,
+            chat,
+            profile,
+            agent,
+            model,
+            mode,
+        } => require_code(protocol).and_then(|()| {
+            let root = project_root_for(state, project)?;
+            state
+                .code
+                .set_worktree_chat(&root, &path, &chat, &profile, &agent, &model, &mode)
+                .map(|()| Response::Ok)
+        }),
+        Request::CheckRemoval { project, path } => require_code(protocol).and_then(|()| {
+            let started = Instant::now();
+            let root = project_root_for(state, project)?;
+            let sessions = HostSessionControl { state, protocol };
+            let res = state.code.check_removal(&root, &path, &sessions);
+            publish_code_result(
+                &state.lifecycle,
+                koru_events::TerminalCodeOp::CheckRemoval,
+                started,
+                &res,
+            );
+            res.map(|check| Response::RemovalCheck { check })
+        }),
+        Request::RemoveWorktree {
+            project,
+            path,
+            anyway,
+            delete_branch,
+        } => require_code(protocol).and_then(|()| {
+            let started = Instant::now();
+            let root = project_root_for(state, project)?;
+            let sessions = HostSessionControl { state, protocol };
+            let res = state.code.remove_worktree(
+                &root,
+                &path,
+                anyway,
+                delete_branch,
+                crate::now_millis(),
+                &sessions,
+            );
+            let (outcome, reason) = match &res {
+                Ok(koru_session_protocol::RemoveWorktreeOutcome::Removed { .. }) => (
+                    koru_events::TerminalCodeOutcome::Ok,
+                    koru_events::TerminalCodeRefusalReason::None,
+                ),
+                Ok(koru_session_protocol::RemoveWorktreeOutcome::Refused { check }) => {
+                    let reason = if !check.unpublished.is_empty() {
+                        koru_events::TerminalCodeRefusalReason::Unpublished
+                    } else if !check.uncommitted.is_empty() {
+                        koru_events::TerminalCodeRefusalReason::Uncommitted
+                    } else {
+                        koru_events::TerminalCodeRefusalReason::Other
+                    };
+                    (koru_events::TerminalCodeOutcome::Refused, reason)
+                }
+                Ok(koru_session_protocol::RemoveWorktreeOutcome::Failed { .. }) => (
+                    koru_events::TerminalCodeOutcome::Failed,
+                    koru_events::TerminalCodeRefusalReason::Other,
+                ),
+                Err(failure) => (
+                    koru_events::TerminalCodeOutcome::Failed,
+                    refusal_reason_from_failure(failure),
+                ),
+            };
+            publish_code_op(
+                &state.lifecycle,
+                koru_events::TerminalCodeOp::Remove,
+                outcome,
+                started,
+                reason,
+            );
+            res.map(|outcome| Response::WorktreeRemoved { outcome })
+        }),
+        Request::ProjectGitSettings { project } => require_code(protocol).and_then(|()| {
+            let started = Instant::now();
+            let root = project_root_for(state, project)?;
+            let res = state.code.project_git_settings(&root);
+            publish_code_result(
+                &state.lifecycle,
+                koru_events::TerminalCodeOp::Settings,
+                started,
+                &res,
+            );
+            res.map(|settings| Response::ProjectGitSettings { settings })
+        }),
+        Request::SetProjectGitSettings { project, settings } => {
+            require_code(protocol).and_then(|()| {
+                let started = Instant::now();
+                let root = project_root_for(state, project)?;
+                let res = state.code.set_project_git_settings(&root, &settings);
+                publish_code_result(
+                    &state.lifecycle,
+                    koru_events::TerminalCodeOp::Settings,
+                    started,
+                    &res,
+                );
+                res.map(|()| Response::Ok)
+            })
+        }
         Request::StopHost { authority } => {
             if authority == state.bootstrap.authority() || product == "koru-session-host-cli" {
                 Ok(Response::Ok)
@@ -1670,6 +1898,175 @@ fn require_delegation(protocol: &ConnectionProtocol) -> Result<(), SessionFailur
     delegation_negotiated(protocol)
         .then_some(())
         .ok_or_else(|| failure(ErrorCode::CapabilityNotNegotiated))
+}
+
+fn require_code(protocol: &ConnectionProtocol) -> Result<(), SessionFailure> {
+    (protocol.version >= koru_session_protocol::CODE_PROTOCOL_VERSION
+        && protocol
+            .capabilities
+            .supports(koru_session_protocol::capability::CODE))
+    .then_some(())
+    .ok_or_else(|| failure(ErrorCode::CapabilityNotNegotiated))
+}
+
+fn publish_code_op(
+    lifecycle: &Arc<dyn koru_session_runtime::SessionLifecycleSink>,
+    operation: koru_events::TerminalCodeOp,
+    outcome: koru_events::TerminalCodeOutcome,
+    started: Instant,
+    refusal_reason: koru_events::TerminalCodeRefusalReason,
+) {
+    let elapsed_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+    lifecycle.publish(koru_events::Draft::from(
+        koru_events::TerminalCodeOperation {
+            operation,
+            outcome,
+            duration_ms_bucket: koru_events::bucket(elapsed_ms),
+            refusal_reason,
+        },
+    ));
+}
+
+fn publish_code_result<T>(
+    lifecycle: &Arc<dyn koru_session_runtime::SessionLifecycleSink>,
+    operation: koru_events::TerminalCodeOp,
+    started: Instant,
+    res: &Result<T, SessionFailure>,
+) {
+    let (outcome, reason) = match res {
+        Ok(_) => (
+            koru_events::TerminalCodeOutcome::Ok,
+            koru_events::TerminalCodeRefusalReason::None,
+        ),
+        Err(failure) => (
+            koru_events::TerminalCodeOutcome::Failed,
+            refusal_reason_from_failure(failure),
+        ),
+    };
+    publish_code_op(lifecycle, operation, outcome, started, reason);
+}
+
+fn refusal_reason_from_failure(failure: &SessionFailure) -> koru_events::TerminalCodeRefusalReason {
+    let lower = failure.message.to_ascii_lowercase();
+    if lower.contains("locked") {
+        koru_events::TerminalCodeRefusalReason::Locked
+    } else if lower.contains("session") && (lower.contains("exit") || lower.contains("stuck")) {
+        koru_events::TerminalCodeRefusalReason::SessionStuck
+    } else if lower.contains("already exists") || lower.contains("conflict") {
+        koru_events::TerminalCodeRefusalReason::Conflict
+    } else if lower.contains("git 2.36") || lower.contains("git not found") {
+        koru_events::TerminalCodeRefusalReason::GitUnavailable
+    } else {
+        koru_events::TerminalCodeRefusalReason::Other
+    }
+}
+
+fn project_root_for(
+    state: &HostState,
+    project_id: koru_session_protocol::ProjectId,
+) -> Result<String, SessionFailure> {
+    let project = state
+        .projects
+        .list()
+        .into_iter()
+        .find(|p| p.id == project_id)
+        .ok_or_else(|| failure(ErrorCode::ProjectNotFound))?;
+    project.root_directory.ok_or_else(|| SessionFailure {
+        code: ErrorCode::InvalidRequest,
+        message: "project has no folder".to_owned(),
+    })
+}
+
+struct HostSessionControl<'a> {
+    state: &'a Arc<HostState>,
+    protocol: &'a ConnectionProtocol,
+}
+
+impl crate::code::SessionControl for HostSessionControl<'_> {
+    fn sessions_in_worktree(
+        &self,
+        worktree_path: &str,
+    ) -> Vec<koru_session_protocol::SessionSummary> {
+        let all = self.state.projects.decorate(self.state.registry.list());
+        crate::code::filter_sessions_in_worktree(
+            all,
+            worktree_path,
+            koru_git::platform_case_insensitive(),
+        )
+    }
+
+    fn stop_sessions_in_worktree(
+        &self,
+        worktree_path: &str,
+        timeout: std::time::Duration,
+    ) -> Result<(), Vec<koru_session_protocol::SessionSummary>> {
+        let targets = self.sessions_in_worktree(worktree_path);
+        if targets.is_empty() {
+            return Ok(());
+        }
+        for summary in &targets {
+            if let Ok(session) = self.state.registry.get(summary.id) {
+                let _ = session.terminate_for_lifecycle();
+            }
+        }
+        let deadline = Instant::now() + timeout;
+        loop {
+            let remaining = self.sessions_in_worktree(worktree_path);
+            if remaining.is_empty() {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(remaining);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+    }
+
+    fn start_setup_terminal(
+        &self,
+        project_id: koru_session_protocol::ProjectId,
+        worktree_path: &str,
+        argv: Vec<String>,
+    ) -> Result<koru_session_protocol::SessionSummary, String> {
+        let placement = self
+            .state
+            .projects
+            .place_at_create(Some(project_id), None, &|| self.state.registry.list())
+            .map_err(|code| code.to_string())?;
+        let cwd = PathBuf::from(worktree_path);
+        let spawn = SpawnRequest {
+            argv: argv.into_iter().map(OsString::from).collect(),
+            cwd: cwd.clone(),
+            environment: EnvironmentPolicy::Inherit,
+            size: koru_session_protocol::GridSize {
+                rows: 24,
+                columns: 80,
+            },
+        };
+        let create = SessionCreate {
+            profile: koru_session_protocol::SessionProfileKey::BuiltIn(
+                <koru_session_protocol::BuiltInProfileKey as std::str::FromStr>::from_str("shell")
+                    .expect("built-in shell key"),
+            ),
+            parent_session_id: None,
+            profile_kind: koru_session_protocol::ProfileKind::Shell,
+            display_name: "Setup".to_owned(),
+            working_directory: cwd,
+            attachment_delivery: koru_session_protocol::AttachmentDeliveryPolicy::Unsupported,
+            capabilities: self.protocol.capabilities.clone(),
+            launch: SessionLaunch::Raw(spawn),
+            created_at_ms: crate::now_millis(),
+            origin: Default::default(),
+        };
+        let session = self
+            .state
+            .registry
+            .create(create)
+            .map_err(|err| err.message)?;
+        let summary = session.summary().with_project(placement.project());
+        placement.commit(summary.id);
+        Ok(summary)
+    }
 }
 
 /// The non-creating lookup (§7.6). The registry's ledger answers first; a
@@ -1864,7 +2261,13 @@ fn create_profile_session(
     };
 
     let profile = koru_session_profiles::resolve(&request.profile).map_err(failure)?;
-    let display_name = profile.fallback_display_name().to_owned();
+    let display_name = request
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(200).collect::<String>())
+        .unwrap_or_else(|| profile.fallback_display_name().to_owned());
     let create = match &request.mode {
         koru_session_protocol::SessionMode::RawPty => {
             if request.delegation.is_some() {
@@ -1890,16 +2293,52 @@ fn create_profile_session(
             // a client asks for it by flag and never names an argument. A
             // profile with no such form refuses rather than start fresh under
             // a request that said otherwise.
-            let resume: &[&str] = if request.resume {
+            let resume: Vec<String> = if request.resume {
                 if profile.kind != koru_session_protocol::ProfileKind::Agent {
                     return Err(failure(ErrorCode::ProfileIncompatible));
                 }
-                koru_session_profiles::resume_arguments(profile.label)
-                    .ok_or_else(|| failure(ErrorCode::ProfileIncompatible))?
+                if let Some(session_id) = request.resume_session_id.as_deref() {
+                    koru_session_profiles::resume_session_arguments(profile.label, session_id)
+                        .ok_or_else(|| failure(ErrorCode::ProfileIncompatible))?
+                } else {
+                    koru_session_profiles::resume_arguments(profile.label)
+                        .ok_or_else(|| failure(ErrorCode::ProfileIncompatible))?
+                        .iter()
+                        .map(|arg| (*arg).to_owned())
+                        .collect()
+                }
             } else {
-                &[]
+                Vec::new()
             };
-            let (argv, environment) = raw_launch(&profile, bridge, resume)?;
+            let resume_refs: Vec<&str> = resume.iter().map(String::as_str).collect();
+            let (argv, mut environment) = raw_launch(&profile, bridge, &resume_refs)?;
+            if request.resume
+                && let Some(dir) = request.resume_config_dir.as_ref()
+                && let Some(var) = match profile.label {
+                    koru_session_profiles::ProfileLabel::CodexCli
+                    | koru_session_profiles::ProfileLabel::CodexEmbedded => Some("CODEX_HOME"),
+                    koru_session_profiles::ProfileLabel::Claude => Some("CLAUDE_CONFIG_DIR"),
+                    _ => None,
+                }
+            {
+                let key = OsString::from(var);
+                let value = dir.as_os_str().to_os_string();
+                match &mut environment {
+                    EnvironmentPolicy::Inherit => {
+                        let mut set = BTreeMap::new();
+                        set.insert(key, value);
+                        environment = EnvironmentPolicy::InheritWith {
+                            set,
+                            remove: BTreeSet::new(),
+                        };
+                    }
+                    EnvironmentPolicy::InheritWith { set, remove } => {
+                        remove.remove(&key);
+                        set.insert(key, value);
+                    }
+                    _ => {}
+                }
+            }
             SessionCreate {
                 profile: profile.id,
                 parent_session_id: request.parent_session_id,
@@ -2460,7 +2899,15 @@ mod bridge_pages_tests {
             let args = bridge_for(&bridge, provider).args;
             assert_eq!(&args[2..], &["--tool-pages", "on"], "{provider}");
         }
-        for provider in ["kimi", "codex", "antigravity", "devin"] {
+        for provider in [
+            "kimi",
+            "codex",
+            "antigravity",
+            "devin",
+            "copilot",
+            "qwen",
+            "muse",
+        ] {
             let args = bridge_for(&bridge, provider).args;
             assert_eq!(
                 args.len(),

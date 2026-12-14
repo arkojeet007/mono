@@ -3040,6 +3040,13 @@ impl SettingsSurface {
                     ..TerminalPatch::default()
                 })
             }
+            Action::TerminalDefaultShell(shell) => self.patch_terminal(TerminalPatch {
+                default_shell: match shell {
+                    Some(key) => koru_settings::Field::Set(key),
+                    None => koru_settings::Field::Clear,
+                },
+                ..TerminalPatch::default()
+            }),
             // The switch moves at once; the host stores the list and hides
             // the agent everywhere, and hands the rows back.
             Action::AgentEnabled(key, on) => {
@@ -3304,6 +3311,7 @@ fn clone_action(action: &Action) -> Action {
         Action::TerminalCursorHeight(v) => Action::TerminalCursorHeight(*v),
         Action::TerminalCursorBlink(v) => Action::TerminalCursorBlink(*v),
         Action::TerminalMatchCaret(v) => Action::TerminalMatchCaret(*v),
+        Action::TerminalDefaultShell(v) => Action::TerminalDefaultShell(v.clone()),
         Action::AgentEnabled(key, on) => Action::AgentEnabled(key.clone(), *on),
         Action::RestoreAgentDefaults => Action::RestoreAgentDefaults,
         Action::RefreshAgentStatus => Action::RefreshAgentStatus,

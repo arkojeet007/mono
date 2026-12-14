@@ -22,18 +22,21 @@ pub const ARTIFACTS_SCHEMA_VERSION: i64 = 3;
 
 const MIGRATIONS: &[Migration] = &[
     Migration {
+        rebuild_tables: false,
         to: 1,
         name: "018_artifacts_initial.sql",
         sql: include_str!("../migrations/018_artifacts_initial.sql"),
         columns: &[],
     },
     Migration {
+        rebuild_tables: false,
         to: 2,
         name: "019_artifacts_run_authorities.sql",
         sql: include_str!("../migrations/019_artifacts_run_authorities.sql"),
         columns: &[],
     },
     Migration {
+        rebuild_tables: false,
         to: 3,
         name: "021_artifacts_deleted_runs.sql",
         sql: include_str!("../migrations/021_artifacts_deleted_runs.sql"),

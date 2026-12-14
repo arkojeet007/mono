@@ -223,6 +223,7 @@ fn a_test_build_shows_everything_and_an_override_is_per_thread() {
             !ai()
                 && !tasks()
                 && !agents()
+                && !code()
                 && !reminders()
                 && !cloud_sync()
                 && !canvas()
@@ -244,9 +245,79 @@ fn a_test_build_shows_everything_and_an_override_is_per_thread() {
 }
 
 #[test]
+fn code_is_enabled_on_nightly_and_internal_and_hidden_on_stable_and_beta() {
+    for on in [
+        None,
+        Some("nightly"),
+        Some("NIGHTLY"),
+        Some(" nightly "),
+        Some("internal"),
+        Some("dev"),
+    ] {
+        assert!(channel_enables_code(on), "{on:?} enables Code");
+    }
+    for off in [
+        Some("stable"),
+        Some("STABLE"),
+        Some(" stable "),
+        Some("beta"),
+        Some(""),
+        Some("unknown"),
+    ] {
+        assert!(!channel_enables_code(off), "{off:?} hides Code");
+    }
+    // Needs agents on as well.
+    let code_alone = Features {
+        code: true,
+        ..Features::ALL_OFF
+    };
+    testing::with(code_alone, || assert!(!code(), "Code needs agents on"));
+    let agents_alone = Features {
+        agents: true,
+        ..Features::ALL_OFF
+    };
+    testing::with(agents_alone, || {
+        assert!(
+            agents() && !code(),
+            "agents alone keeps Code hidden (stable)"
+        )
+    });
+    let both = Features {
+        agents: true,
+        code: true,
+        ..Features::ALL_OFF
+    };
+    testing::with(both, || assert!(code()));
+
+    // Runtime override works in both directions.
+    let stable_baked = Features {
+        agents: true,
+        code: false,
+        ..Features::ALL_OFF
+    };
+    assert!(
+        Features::resolve(stable_baked, |n| {
+            (n == env::KORU_ENABLE_CODE).then(|| "1".to_owned())
+        })
+        .code
+    );
+    let nightly_baked = Features {
+        agents: true,
+        code: true,
+        ..Features::ALL_OFF
+    };
+    assert!(
+        !Features::resolve(nightly_baked, |n| {
+            (n == env::KORU_ENABLE_CODE).then(|| "0".to_owned())
+        })
+        .code
+    );
+}
+
+#[test]
 fn the_summary_names_every_flag() {
     assert_eq!(
         Features::ALL_OFF.to_string(),
-        "cloud_sync=off agents=off agent_views=off tasks=off ai=off reminders=off canvas=off socials=off"
+        "cloud_sync=off agents=off agent_views=off code=off tasks=off ai=off reminders=off canvas=off socials=off"
     );
 }

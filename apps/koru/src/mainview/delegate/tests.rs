@@ -132,65 +132,38 @@ fn type_str(modal: &mut Delegation, engine: &mut TextEngine, text: &str) {
     }
 }
 
-/// **One code path, four gestures** (D7, P1.14's first verification).
-///
-/// Every gesture reaches the same constructor with a [`World`], so the four
-/// surfaces may differ only in what the gesture *knew* — the objective's first
-/// line and the context it arrived with. Everything else about the modal is
-/// identical, and this asserts that rather than asserting that four call sites
-/// all spell `begin_delegation`.
 #[test]
-fn every_gesture_produces_the_same_modal_but_for_its_prefill() {
+fn prefilled_context_and_objective_preserve_the_same_modal_defaults() {
     let mut engine = TextEngine::new();
     let ws = workspace();
     let document = a_document();
     let node = NodeId::new();
     let attached = || vec![context_row(ws, document, Some(node))];
 
-    // What each gesture hands the one constructor.
-    let plus = a_world(ws);
-
-    let mut slash = a_world(ws);
-    slash.context = attached();
-
-    let mut task = a_world(ws);
-    task.objective = "Write the release notes".into();
-    task.context = attached();
-
-    let mut selection = a_world(ws);
-    selection.context = attached();
-
-    let plus = open(&mut engine, plus);
-    let slash = open(&mut engine, slash);
-    let task = open(&mut engine, task);
-    let selection = open(&mut engine, selection);
-
-    for modal in [&plus, &slash, &task, &selection] {
-        // The state a gesture cannot influence, and does not.
-        assert_eq!(modal.agent, Some(0), "the same agent is preselected");
-        assert_eq!(modal.scope, Some(0), "the same working folder");
-        assert!(modal.grant, "D28's grant starts on, whichever gesture");
+    let empty = open(&mut engine, a_world(ws));
+    let mut context = a_world(ws);
+    context.context = attached();
+    let context = open(&mut engine, context);
+    let mut request = a_world(ws);
+    request.objective = "Write the release notes".into();
+    request.context = attached();
+    let request = open(&mut engine, request);
+    for modal in [&empty, &context, &request] {
+        assert_eq!(modal.agent, Some(0));
+        assert_eq!(modal.scope, Some(0));
+        assert!(modal.grant);
         assert_eq!(modal.phase, Phase::Editing { problem: None });
         assert_eq!(modal.focused(), Some(Hit::Objective));
     }
 
-    // …and they differ exactly where the gesture knew something.
-    assert!(plus.context.is_empty(), "the `+` menu knows no subject");
-    assert!(plus.objective.value().is_empty());
-
-    assert_eq!(slash.context.len(), 1);
-    assert!(slash.objective.value().is_empty());
-
-    assert_eq!(task.context.len(), 1);
-    assert_eq!(task.objective.value(), "Write the release notes");
-
-    assert_eq!(selection.context.len(), 1);
-    assert!(selection.objective.value().is_empty());
-
-    // A deterministic state per gesture: the same gesture twice is the same
-    // surface, so a test of one opening is a test of every opening of it.
+    assert!(empty.context.is_empty());
+    assert!(empty.objective.value().is_empty());
+    assert_eq!(context.context.len(), 1);
+    assert!(context.objective.value().is_empty());
+    assert_eq!(request.context.len(), 1);
+    assert_eq!(request.objective.value(), "Write the release notes");
     let again = open(&mut engine, a_world(ws));
-    assert_eq!(again.controls(), plus.controls());
+    assert_eq!(again.controls(), empty.controls());
 }
 
 fn seed_managed_readiness(view: &mut crate::mainview::MainView) {
@@ -757,22 +730,23 @@ fn the_scope_list_is_the_session_projects_plus_a_temporary_folder() {
     assert_eq!(names, vec!["a", "b", "A folder Koru makes"]);
 }
 
-/// **The gestures reach the one path**, through a real container.
-///
-/// Driven over a container rather than by calling `begin_delegation` directly,
-/// so what is asserted is that the row a person presses opens the surface —
-/// the half a unit test of the modal cannot see.
+impl crate::mainview::MainView {
+    pub(in crate::mainview) fn begin_test_rerun(&mut self) -> bool {
+        let mut seed = asking_again::a_seed(asking_again::window_workspace(self));
+        seed.context.clear();
+        self.begin_rerun(&seed)
+    }
+}
+
 mod through_the_container {
-    use super::super::DelegationOrigin;
-    use super::Hit;
     use crate::mainview::harness::container;
 
     #[test]
-    fn the_empty_modal_opens_and_escape_takes_it_down() {
+    fn the_rerun_modal_opens_and_escape_takes_it_down() {
         let (mut view, _workspace) = container();
         assert!(!view.delegation_open());
 
-        assert!(view.begin_delegation(super::super::DelegationOrigin::Blank));
+        assert!(view.begin_test_rerun());
         assert!(view.delegation_open(), "one gesture, one surface");
 
         // Escape takes it down again, whichever gesture opened it.
@@ -784,62 +758,6 @@ mod through_the_container {
             winit::keyboard::ModifiersState::empty(),
         );
         assert!(!view.delegation_open(), "Escape cancels");
-    }
-
-    /// **Each origin's pre-fill, through the one path.** The gesture is the
-    /// only thing that varies, and what it varies is the objective's first
-    /// line and the one context row — which is the whole of the difference
-    /// between the four.
-    #[test]
-    fn each_origin_prefills_what_its_gesture_knew() {
-        use crate::mainview::delegate::TaskSubject;
-
-        let document = koru_core::DocumentId::new();
-        let node = koru_core::NodeId::new();
-
-        let cases: Vec<(DelegationOrigin, &str, usize)> = vec![
-            (DelegationOrigin::Blank, "", 0),
-            (
-                DelegationOrigin::SlashCommand {
-                    document,
-                    block: Some(node),
-                    objective: "Write the release notes".into(),
-                },
-                "Write the release notes",
-                1,
-            ),
-            (
-                DelegationOrigin::TaskContextMenu {
-                    task: TaskSubject {
-                        document,
-                        node,
-                        title: "Write the release notes".into(),
-                    },
-                },
-                "Write the release notes",
-                1,
-            ),
-            (
-                DelegationOrigin::SelectionContextMenu {
-                    document,
-                    selection: Some(node),
-                    objective: String::new(),
-                },
-                "",
-                1,
-            ),
-        ];
-
-        for (origin, objective, context) in cases {
-            let (mut view, _workspace) = container();
-            assert!(view.begin_delegation(origin.clone()), "{origin:?}");
-            let modal = view.delegation.as_ref().expect("the surface");
-            assert_eq!(modal.objective.value(), objective, "{origin:?}");
-            assert_eq!(modal.context.len(), context, "{origin:?}");
-            // …and everything a gesture cannot influence is the same.
-            assert!(modal.grant, "{origin:?}");
-            assert_eq!(modal.focused(), Some(Hit::Objective), "{origin:?}");
-        }
     }
 
     /// **The pointer over the modal is the modal's answer, never the tab's.**
@@ -863,20 +781,24 @@ mod through_the_container {
         View::adopt(&mut view, &workspace.ws);
         // An objective, so the panel carries the *Delegate* button the
         // screenshot was of: it is only laid out once the request is ready.
-        assert!(view.begin_delegation(DelegationOrigin::SlashCommand {
-            document: koru_core::DocumentId::new(),
-            block: None,
-            objective: "Write the release notes".into(),
-        }));
+        assert!(view.begin_test_rerun());
 
         let viewport = view.viewport;
-        let controls = {
-            let modal = view.delegation.as_ref().expect("the surface");
-            paint::layout(&mut view.engine, modal, viewport)
-        };
         let centre =
             |rect: &koru_draw::geometry::Rect| (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
-        for want in [Hit::Cancel, Hit::Submit, Hit::Objective] {
+        // The longer provider list can put the footer below the fold. Check
+        // the objective at the top, then scroll to the actual button positions.
+        let modal = view.delegation.as_ref().expect("the surface");
+        let objective =
+            paint::objective_rect(&mut view.engine, modal, viewport).expect("the objective");
+        let (x, y) = centre(&objective);
+        View::mouse_move(&mut view, x, y);
+        assert_eq!(View::cursor_icon(&view), CursorIcon::Text);
+
+        let modal = view.delegation.as_mut().expect("the surface");
+        paint::scroll_by(&mut view.engine, modal, viewport, f32::MAX);
+        let controls = paint::layout(&mut view.engine, modal, viewport);
+        for want in [Hit::Cancel, Hit::Submit] {
             assert!(
                 controls.iter().any(|(hit, _)| *hit == want),
                 "{want:?} is on the panel"
@@ -885,7 +807,7 @@ mod through_the_container {
 
         // Every control on the panel wears the plain arrow — Koru does not use
         // the hand — including the *Cancel* / *Delegate* pair the report was
-        // about. The one exception is asserted below.
+        // about. The one exception is asserted above.
         for (hit, rect) in &controls {
             if *hit == Hit::Objective {
                 continue;
@@ -898,15 +820,6 @@ mod through_the_container {
                 "{hit:?} must not borrow the document's I-beam"
             );
         }
-
-        // The one field a caret goes into is the one place the I-beam belongs.
-        let (_, rect) = controls
-            .iter()
-            .find(|(hit, _)| *hit == Hit::Objective)
-            .expect("the objective");
-        let (x, y) = centre(rect);
-        View::mouse_move(&mut view, x, y);
-        assert_eq!(View::cursor_icon(&view), CursorIcon::Text);
 
         // And the scrim, which is over the document and answers for it.
         View::mouse_move(&mut view, 4.0, viewport.1 - 4.0);
@@ -989,86 +902,6 @@ fn nothing_is_offered_twice_and_a_tab_with_no_document_offers_nothing() {
 
 // ---------------------------------------------------------------- P1.15: the pill
 
-use super::{DelegationOrigin, TaskSubject};
-
-/// **Where each gesture's crumb lands** (D7's *"leave a crumb behind"*, D8).
-///
-/// One table rather than four tests, because the four gestures are supposed to
-/// differ only in what they arrive with: reading the four answers side by side
-/// is what makes a fifth gesture's omission visible.
-#[test]
-fn each_gesture_says_where_its_pill_goes() {
-    let document = a_document();
-    let row = NodeId::new();
-
-    // `/delegate`: the row it was typed on. The typed text is erased before
-    // the modal opens, so the pill follows what is left.
-    assert_eq!(
-        DelegationOrigin::SlashCommand {
-            document,
-            block: Some(row),
-            objective: String::new(),
-        }
-        .pill_anchor(),
-        Some((document, row))
-    );
-    // A selection's *Delegate…*: the selected row.
-    assert_eq!(
-        DelegationOrigin::SelectionContextMenu {
-            document,
-            selection: Some(row),
-            objective: String::new(),
-        }
-        .pill_anchor(),
-        Some((document, row))
-    );
-    // A task's *Delegate…*: the task's own row, which is the line a person
-    // keeps looking at.
-    assert_eq!(
-        DelegationOrigin::TaskContextMenu {
-            task: TaskSubject {
-                document,
-                node: row,
-                title: "Tidy the release notes".into(),
-            },
-        }
-        .pill_anchor(),
-        Some((document, row))
-    );
-    // **The `+` menu leaves none.** It names no document, and a durable mark
-    // in whatever happened to be on screen would land in a document nobody
-    // pointed at. ADR-357 records the choice.
-    assert_eq!(DelegationOrigin::Blank.pill_anchor(), None);
-    // A gesture that knew a document but no row is the `+` menu's case again.
-    assert_eq!(
-        DelegationOrigin::SlashCommand {
-            document,
-            block: None,
-            objective: String::new(),
-        }
-        .pill_anchor(),
-        None
-    );
-}
-
-/// **What a gesture pins and where its crumb goes are different questions.**
-///
-/// A `/delegate` typed on a document's own title row pins the whole document —
-/// the root is what the document *is* — and still leaves its pill on that row.
-/// The two answers come from two places, and this is the one that must not
-/// borrow the other's filter.
-#[test]
-fn the_title_row_still_gets_a_pill_even_though_it_pins_the_document() {
-    let document = a_document();
-    let title = NodeId::new();
-    let origin = DelegationOrigin::SlashCommand {
-        document,
-        block: Some(title),
-        objective: String::new(),
-    };
-    assert_eq!(origin.pill_anchor(), Some((document, title)));
-}
-
 /// **The anchor rides through the surface untouched.** The modal never learns
 /// which gesture made it — everything the gesture knew is a value in the
 /// `World` — and the request the worker is handed carries the anchor so an
@@ -1093,9 +926,8 @@ fn the_request_carries_the_anchor_the_gesture_chose() {
     }
 }
 
-/// A `+`-menu delegation asks for no pill, all the way through.
 #[test]
-fn a_plus_menu_delegation_asks_for_no_pill() {
+fn an_unanchored_request_asks_for_no_pill() {
     let mut engine = TextEngine::new();
     let mut modal = open(&mut engine, a_world(workspace()));
     modal.objective.set_text(&mut engine, "do the thing");
@@ -1179,236 +1011,6 @@ fn the_button_says_what_pressing_it_would_actually_do() {
         for word in [cancel, ok, close] {
             assert!(!word.trim().is_empty(), "{lang:?}: every button has a word");
         }
-    }
-}
-
-/// **A block you right-click has already said what you want done.** The maintainers
-/// found this in acceptance: right-clicking a line reading *"Need to research
-/// most common kid story themes I can write too for selling"* and choosing
-/// *Delegate* opened a modal with an empty objective, asking them to type
-/// what was on the screen in front of them.
-///
-/// The words travel with the gesture, the way a task's title does — **and
-/// `/delegate` carries them too**. The command itself is erased before the
-/// modal opens, so what is left on the row is what the person wrote around it;
-/// the two document gestures now differ in nothing at all. A row holding only
-/// the command still opens the empty box, which is the case that never
-/// changed.
-#[test]
-fn a_block_you_delegate_from_becomes_the_objective() {
-    let mut engine = TextEngine::new();
-    let workspace = workspace();
-    let document = a_document();
-    let node = NodeId::new();
-
-    let from_block = super::DelegationOrigin::SelectionContextMenu {
-        document,
-        selection: Some(node),
-        objective: "Research the best selling kids' stories".into(),
-    };
-    let mut world = a_world(workspace);
-    world.objective = from_block.objective();
-    let modal = open(&mut engine, world);
-    assert_eq!(
-        modal.objective.value(),
-        "Research the best selling kids' stories",
-        "the words on the row are what was asked for"
-    );
-
-    let from_slash = super::DelegationOrigin::SlashCommand {
-        document,
-        block: Some(node),
-        objective: "Research the best selling kids' stories".into(),
-    };
-    assert_eq!(
-        from_slash.objective(),
-        from_block.objective(),
-        "the same row, the same words, whichever of the two gestures asked"
-    );
-    assert!(
-        super::DelegationOrigin::SlashCommand {
-            document,
-            block: Some(node),
-            objective: String::new(),
-        }
-        .objective()
-        .is_empty(),
-        "a row holding nothing but the command opens the empty box"
-    );
-}
-
-// -------------------------------------------- the slash command's own context
-
-/// **`/delegate`, driven the way a person types it** — the reproduction the
-/// the maintainers' report asked for, and now the guard that keeps the answer.
-///
-/// Every other test in this file hands `begin_delegation` an origin, which
-/// cannot see the half that matters here: the keystroke, `koru_editor`'s
-/// `choose_command`, the view's `wants_delegate`, the container's
-/// `drain_delegate_request`, and out the other side as the modal's Context
-/// list. The report was that the row did not travel; driven end to end it
-/// always did. **What did not travel was the row's words** — the right-click
-/// filled the objective and `/delegate` opened it empty, which is what "it
-/// passed nothing" looks like from in front of the screen.
-///
-/// So the two gestures are asserted against *each other*, on the same row of
-/// the same document, rather than against a fixture: a future change that
-/// moves one and not the other fails here whichever way it moves them.
-mod the_two_document_gestures {
-    use crate::mainview::MainView;
-    use crate::mainview::harness::{NONE, ch, on_document, row_y};
-    use koru_editor::Editing;
-    use koru_workspace::Workspace;
-    use koru_workspace_host::View;
-    use winit::keyboard::NamedKey;
-
-    /// A document showing one paragraph with words on it, announced active by
-    /// the shell the way a real window is told which document it is over.
-    fn a_document_with_a_row() -> (MainView, Workspace) {
-        let (mut v, mut w) = on_document();
-        let doc = View::document_root(&v).expect("a document tab");
-        w.ws.insert(
-            koru_core::schema::Parent::Node(doc),
-            koru_core::node::Node::paragraph("the row".to_owned()).unwrap(),
-        )
-        .expect("a row");
-        View::adopt(&mut v, &w.ws);
-        View::show_active_document(
-            &mut v,
-            &w.ws,
-            Some(koru_core::DocumentId::from_uuid(doc.as_uuid())),
-        );
-        View::adopt(&mut v, &w.ws);
-        (v, w)
-    }
-
-    /// Put the caret on body row `n` and answer which row that is.
-    fn caret_on(v: &mut MainView, w: &mut Workspace, n: usize) -> koru_core::NodeId {
-        let rect = v.focused_view_rect();
-        v.mouse_down(&mut w.ws, rect.x + 40.0, rect.y + row_y(n), false);
-        match &v.tabs().active_tab().view {
-            crate::mainview::TabView::Leaf(leaf) => leaf.body().focused().map(|row| row.id),
-            _ => None,
-        }
-        .expect("a focused row")
-    }
-
-    fn type_str(v: &mut MainView, w: &mut Workspace, text: &str) {
-        for c in text.chars() {
-            let s = c.to_string();
-            View::key(v, &mut w.ws, &ch(&s), Some(&s), NONE);
-        }
-    }
-
-    /// What the modal ended up holding: its context sources and its objective.
-    fn prefill(v: &MainView) -> (Vec<koru_delegate_context::ContextSource>, String) {
-        let modal = v.delegation.as_ref().expect("the surface opened");
-        (
-            modal.context.iter().map(|row| row.source.clone()).collect(),
-            modal.objective.value(),
-        )
-    }
-
-    /// `/delegate` typed at the end of a line, then the same line's
-    /// *Delegate…*. Same row, same document, same everything.
-    #[test]
-    fn the_slash_command_and_the_right_click_prefill_the_same_thing() {
-        let (mut slash, mut slash_ws) = a_document_with_a_row();
-        let row = caret_on(&mut slash, &mut slash_ws, 1);
-        type_str(&mut slash, &mut slash_ws, "/delegate");
-        View::key(
-            &mut slash,
-            &mut slash_ws.ws,
-            &winit::keyboard::Key::Named(NamedKey::Enter),
-            None,
-            NONE,
-        );
-        assert!(
-            slash.drain_delegate_request(),
-            "the slash command opens the one surface"
-        );
-        let (slash_context, slash_objective) = prefill(&slash);
-
-        let (mut click, mut click_ws) = a_document_with_a_row();
-        let same_row = caret_on(&mut click, &mut click_ws, 1);
-        match &mut click.tabs_mut().active_mut().view {
-            crate::mainview::TabView::Leaf(leaf) => {
-                Editing::request_delegation(leaf, Some(same_row), "the row".into())
-            }
-            _ => panic!("a document tab is a leaf"),
-        }
-        assert!(
-            click.drain_delegate_request(),
-            "and so does the right-click"
-        );
-        let (click_context, click_objective) = prefill(&click);
-
-        // The two documents are different in-memory workspaces, so the ids
-        // cannot be compared directly — what must match is the *shape*: one
-        // row each, both naming a block rather than the page, and the block
-        // each names is the row the gesture happened on.
-        assert!(
-            matches!(
-                slash_context.as_slice(),
-                [koru_delegate_context::ContextSource::Block { node, .. }]
-                    if *node == koru_delegate_core::BlockNodeId::from_uuid(row.as_uuid())
-            ),
-            "the row `/delegate` was typed on is the context: {slash_context:?}"
-        );
-        assert!(
-            matches!(
-                click_context.as_slice(),
-                [koru_delegate_context::ContextSource::Block { node, .. }]
-                    if *node == koru_delegate_core::BlockNodeId::from_uuid(same_row.as_uuid())
-            ),
-            "and so is the row that was right-clicked: {click_context:?}"
-        );
-        assert_eq!(
-            slash_context.len(),
-            click_context.len(),
-            "neither gesture attaches more than the other"
-        );
-
-        // And the half that was missing: the words on the row.
-        assert_eq!(
-            slash_objective, "the row",
-            "what is left of the line is the objective"
-        );
-        assert_eq!(
-            slash_objective, click_objective,
-            "the same row, the same words, whichever gesture asked"
-        );
-    }
-
-    /// `/delegate` alone on a blank line still attaches that line, and still
-    /// opens the empty box — the case the acceptance walkthrough uses, and the
-    /// one that must not start inventing an objective out of a command.
-    #[test]
-    fn typed_alone_on_a_blank_line_it_attaches_the_line_and_asks_for_words() {
-        let (mut v, mut w) = a_document_with_a_row();
-        let blank = caret_on(&mut v, &mut w, 0);
-        type_str(&mut v, &mut w, "/delegate");
-        View::key(
-            &mut v,
-            &mut w.ws,
-            &winit::keyboard::Key::Named(NamedKey::Enter),
-            None,
-            NONE,
-        );
-        assert!(v.drain_delegate_request());
-        let (context, objective) = prefill(&v);
-        assert!(
-            matches!(
-                context.as_slice(),
-                [koru_delegate_context::ContextSource::Block { node, .. }]
-                    if *node == koru_delegate_core::BlockNodeId::from_uuid(blank.as_uuid())
-            ),
-            "the blank line is still what the run is given: {context:?}"
-        );
-        assert!(
-            objective.is_empty(),
-            "a row holding nothing but the command has nothing to say"
-        );
     }
 }
 
@@ -1578,7 +1180,7 @@ fn a_folder_chosen_in_the_picker_reaches_the_container_through_the_shells_view()
     use koru_workspace_host::{DelegateFolder, View};
 
     let (mut view, _workspace) = crate::mainview::harness::container();
-    assert!(view.begin_delegation(super::DelegationOrigin::Blank));
+    assert!(view.begin_test_rerun());
     let mut pane = crate::manager_view::ManagerView::Container(Box::new(view));
 
     let chosen = std::path::PathBuf::from("D:/work/koru-runs");
@@ -1645,13 +1247,8 @@ fn temporary_row(view: &crate::mainview::MainView) -> &ScopeRow {
 // ------------------------------------------ ADR-366: the fifth gesture
 
 /// **A finished run, filled back into the surface it came from.**
-///
-/// The seed is what `koru-runs-ui` hands over; everything here is about what
-/// the modal makes of it. Driven through `begin_delegation`, because a re-run
-/// is the fifth gesture through the one path and not a second surface.
 mod asking_again {
     use super::*;
-    use crate::mainview::delegate::DelegationOrigin;
     use crate::mainview::harness::container;
     use koru_delegate_core::{
         BlobHash, BlobKind, DocumentVersionId, Objective, RunContextItem, RunId, SessionProfileKey,
@@ -1661,7 +1258,7 @@ mod asking_again {
         codex_profile()
     }
 
-    fn a_seed(workspace: WorkspaceId) -> koru_runs_ui::ReRun {
+    pub(super) fn a_seed(workspace: WorkspaceId) -> koru_runs_ui::ReRun {
         koru_runs_ui::ReRun {
             requested_model: None,
             run: RunId::mint(),
@@ -1694,7 +1291,7 @@ mod asking_again {
 
     /// The window's workspace, in the store's spelling — what the modal grants
     /// and what a seed has to name for its grant to be recognised.
-    fn window_workspace(view: &crate::mainview::MainView) -> WorkspaceId {
+    pub(super) fn window_workspace(view: &crate::mainview::MainView) -> WorkspaceId {
         let (_, _, _, workspace) = view.pane_context.clone().expect("a pane context");
         WorkspaceId::from_uuid(workspace.expect("a workspace").as_uuid())
     }
@@ -1707,9 +1304,7 @@ mod asking_again {
         seed_managed_readiness(&mut view);
         let seed = a_seed(window_workspace(&view));
 
-        assert!(view.begin_delegation(DelegationOrigin::ReRun {
-            seed: Box::new(seed.clone()),
-        }));
+        assert!(view.begin_rerun(&seed));
         let modal = view.delegation.as_ref().expect("the surface");
 
         assert_eq!(modal.objective.value(), "Write the quarterly summary");
@@ -1757,9 +1352,7 @@ mod asking_again {
         seed_managed_readiness(&mut view);
         let workspace = window_workspace(&view);
         let seed = a_seed(workspace);
-        assert!(view.begin_delegation(DelegationOrigin::ReRun {
-            seed: Box::new(seed.clone()),
-        }));
+        assert!(view.begin_rerun(&seed));
         let modal = view.delegation.as_ref().expect("the surface");
 
         let RunContextItem::Document { document, .. } = seed.context[0] else {
@@ -1797,9 +1390,7 @@ mod asking_again {
         let mut seed = a_seed(window_workspace(&view));
         seed.context.truncate(1);
         seed.dropped = true;
-        assert!(view.begin_delegation(DelegationOrigin::ReRun {
-            seed: Box::new(seed),
-        }));
+        assert!(view.begin_rerun(&seed));
         let modal = view.delegation.as_ref().expect("the surface");
         assert_eq!(modal.context.len(), 1);
         assert!(modal.world.dropped_context);
@@ -1815,9 +1406,7 @@ mod asking_again {
         seed_managed_readiness(&mut view);
         let mut seed = a_seed(window_workspace(&view));
         seed.grants = Default::default();
-        assert!(view.begin_delegation(DelegationOrigin::ReRun {
-            seed: Box::new(seed),
-        }));
+        assert!(view.begin_rerun(&seed));
         let modal = view.delegation.as_ref().expect("the surface");
         assert!(!modal.grant);
         assert!(modal.grants().is_empty());
@@ -1836,9 +1425,7 @@ mod asking_again {
         seed.scope = WorkspaceScope::ProjectRoot {
             project: koru_delegate_core::ProjectId::mint(),
         };
-        assert!(view.begin_delegation(DelegationOrigin::ReRun {
-            seed: Box::new(seed),
-        }));
+        assert!(view.begin_rerun(&seed));
         let modal = view.delegation.as_ref().expect("the surface");
         assert_eq!(modal.agent, Some(0), "the first agent this machine has");
         assert!(
@@ -1855,9 +1442,7 @@ mod asking_again {
         seed_managed_readiness(&mut view);
         let workspace = window_workspace(&view);
         let seed = a_seed(workspace);
-        assert!(view.begin_delegation(DelegationOrigin::ReRun {
-            seed: Box::new(seed.clone()),
-        }));
+        assert!(view.begin_rerun(&seed));
 
         let modal = view.delegation.as_mut().expect("the surface");
         let Outcome::Delegate(request) = modal.activate(Hit::Submit) else {
@@ -1893,9 +1478,7 @@ mod asking_again {
         let (mut view, _workspace) = container();
         seed_managed_readiness(&mut view);
         let seed = a_seed(window_workspace(&view));
-        assert!(view.begin_delegation(DelegationOrigin::ReRun {
-            seed: Box::new(seed),
-        }));
+        assert!(view.begin_rerun(&seed));
         assert!(
             view.delegation
                 .as_ref()
@@ -2578,13 +2161,7 @@ fn closing_run_a_and_attempting_b_keeps_a_receiver_and_delivers_its_global_side_
         document: a_document(),
         node: NodeId::new(),
     };
-    assert!(
-        view.begin_delegation(super::DelegationOrigin::SlashCommand {
-            document: anchor.document,
-            block: Some(anchor.node),
-            objective: "Review the notes".into(),
-        })
-    );
+    assert!(view.begin_test_rerun());
     let Outcome::Delegate(request) = view
         .delegation
         .as_mut()
@@ -2607,7 +2184,7 @@ fn closing_run_a_and_attempting_b_keeps_a_receiver_and_delivers_its_global_side_
     assert!(view.settle_delegation(Outcome::Close));
     assert!(!view.delegation_open());
 
-    assert!(view.begin_delegation(super::DelegationOrigin::Blank));
+    assert!(view.begin_test_rerun());
     assert!(!view.delegation_open(), "B is not opened over hidden A");
     assert_eq!(
         view.delegate_job.as_ref().map(|job| job.correlation),
@@ -2652,7 +2229,7 @@ fn closing_schedule_a_and_attempting_b_keeps_a_success_or_refusal_receiver() {
     for succeeds in [true, false] {
         let (mut view, _workspace) = crate::mainview::harness::container();
         seed_managed_readiness(&mut view);
-        assert!(view.begin_delegation(super::DelegationOrigin::Blank));
+        assert!(view.begin_test_rerun());
         let modal = view.delegation.as_mut().expect("A is open");
         modal
             .objective
@@ -2677,7 +2254,7 @@ fn closing_schedule_a_and_attempting_b_keeps_a_success_or_refusal_receiver() {
         });
         assert!(view.settle_delegation(Outcome::Close));
 
-        assert!(view.begin_delegation(super::DelegationOrigin::Blank));
+        assert!(view.begin_test_rerun());
         assert!(!view.delegation_open(), "B is not opened over hidden A");
         assert_eq!(
             view.delegate_job.as_ref().map(|job| job.correlation),
@@ -2707,7 +2284,7 @@ fn closing_schedule_a_and_attempting_b_keeps_a_success_or_refusal_receiver() {
 #[test]
 fn clicking_the_scrim_closes_a_create_or_edit_draft() {
     let (mut view, _workspace) = crate::mainview::harness::container();
-    assert!(view.begin_delegation(super::DelegationOrigin::Blank));
+    assert!(view.begin_test_rerun());
     assert!(view.delegation_open());
 
     assert!(view.delegation_mouse_down(0.0, 0.0));

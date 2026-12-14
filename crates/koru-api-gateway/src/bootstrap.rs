@@ -86,7 +86,18 @@ pub(crate) async fn connect_agent_bridge(
             return Err("Agent bridge frame version mismatch".to_owned());
         }
         match reply {
-            koru_network_bridge::wire::RegistrationReply::Accepted => Ok(stream),
+            // **The handshake's deadline comes off here.** `connect_timed`
+            // put ten seconds on both directions, which is right for the
+            // registration above and fatal for what follows: the bridge's
+            // reader parks on a read for as long as the network is quiet.
+            // On macOS an expired read deadline is `WouldBlock` (os error 35),
+            // the reader took it as a broken link ten seconds after start,
+            // and no Cloud session stream reached the Gateway again — a
+            // first Cloud connect waited out its 15-minute ceiling.
+            koru_network_bridge::wire::RegistrationReply::Accepted => {
+                koru_ipc::set_timeouts(&stream, None);
+                Ok(stream)
+            }
             koru_network_bridge::wire::RegistrationReply::Refused(reason) => {
                 Err(format!("Agent bridge refused registration: {reason}"))
             }

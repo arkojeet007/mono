@@ -136,6 +136,7 @@ fn native_actions_keep_capability_limits_and_observer_only_has_details() {
     surface.managed.as_mut().unwrap().messages.insert(
         9,
         koru_ai_wire::bot_threads::Message {
+            sender_info: None,
             id: reply.as_uuid(),
             sequence: 9,
             sender: "bot:synthetic".into(),

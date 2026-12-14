@@ -16,8 +16,9 @@ use std::str::FromStr;
 
 use chrono::{LocalResult, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
+pub use koru_core::time::ZoneRules;
 use koru_core::time::{
-    DateOnly, FloatingDateTime, TimeZoneName, ZoneRules, ZonedDateTime, zone_for_new_shared_value,
+    DateOnly, FloatingDateTime, TimeZoneName, ZonedDateTime, zone_for_new_shared_value,
 };
 
 mod canonical;

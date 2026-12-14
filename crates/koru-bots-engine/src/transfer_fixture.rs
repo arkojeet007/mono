@@ -285,6 +285,7 @@ fn send(db: &mut Database, thread: Uuid, body: &str, now: i64) {
     db.accept_message(
         &who(),
         &Envelope {
+            mentions: vec![],
             id: Uuid::new_v4(),
             to: BOT,
             thread: Some(thread),

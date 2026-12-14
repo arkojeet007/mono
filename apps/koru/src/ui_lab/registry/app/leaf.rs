@@ -43,7 +43,6 @@ pub(super) const RECORDS: &[Entry] = &[
             support("koru::leaf::Leaf::native_ime_cancel"),
             support("koru::leaf::Leaf::take_reminder_request"),
             support("koru::leaf::Leaf::take_entity_search_request"),
-            support("koru::leaf::Leaf::take_delegate_request"),
         ],
     ),
 ];

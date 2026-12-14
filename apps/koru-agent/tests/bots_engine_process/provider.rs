@@ -84,6 +84,39 @@ pub fn run() {
                     .unwrap();
                 let input: Value = serde_json::from_str(input).unwrap();
                 let work = input["delivery"]["work"].as_array().unwrap();
+                if work
+                    .iter()
+                    .any(|m| m["content"]["body"] == "SYNTHETIC ROOM")
+                {
+                    assert_eq!(work.len(), 1);
+                    assert_eq!(work[0]["content"]["references"][0]["kind"], "assignment");
+                    let roster = call("list_bots", json!({}));
+                    let peers: Vec<_> = roster["items"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter(|b| b["room_member"] == true)
+                        .collect();
+                    assert_eq!(peers.len(), 1);
+                    let target = &peers[0]["id"];
+                    let args = json!({"request_id":work[0]["id"],"to":target,"body":"SYNTHETIC ROOM HANDOFF"});
+                    let first = call("handoff_in_room", args.clone());
+                    assert_eq!(&first["to"], target);
+                    assert!(first["message"].is_string());
+                    assert_eq!(call("handoff_in_room", args), first);
+                    complete("SYNTHETIC ROOM LEAD COMPLETE");
+                    continue;
+                }
+                if work
+                    .iter()
+                    .any(|m| m["content"]["body"] == "SYNTHETIC ROOM HANDOFF")
+                {
+                    assert_eq!(work.len(), 1);
+                    assert_eq!(work[0]["content"]["references"][0]["kind"], "room_handoff");
+                    trace("room-handoff-delivered");
+                    complete("SYNTHETIC ROOM PEER COMPLETE");
+                    continue;
+                }
                 if let Some(message) = work.iter().find(|m| m["content"]["body"] == "COLLABORATE") {
                     let roster = call("list_bots", json!({}));
                     let targets = message["content"]["references"][0]["targets"]
@@ -139,14 +172,29 @@ pub fn run() {
                     }
                     trace("attachment-bytes-verified");
                 }
-                let workspace = input["delivery"]["work"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .flat_map(|m| m["content"]["references"].as_array().unwrap())
-                    .find(|r| r["kind"] == "fixture_workspace")
-                    .unwrap()["workspace"]
-                    .clone();
+                let workspace = if work[0]["content"]["body"] == "SYNTHETIC ASSIGNMENT" {
+                    assert_eq!(work.len(), 1);
+                    let content = &work[0]["content"];
+                    assert_eq!(content["references"][0]["kind"], "assignment");
+                    assert_eq!(input["files"].as_array().unwrap().len(), 1);
+                    assert_eq!(content["attachments"][0]["id"], input["files"][0]["id"]);
+                    assert_eq!(content["attachments"][0]["message_id"], work[0]["id"]);
+                    let output = json!({"request_id":work[0]["id"],"file_name":"../answer.csv",
+                        "mime_type":"text/csv","bytes":"YW5zd2VyCjQyCg=="});
+                    let first = call("publish_artifact", output.clone());
+                    assert!(first["artifact_id"].is_string());
+                    assert_eq!(first, call("publish_artifact", output));
+                    content["references"][0]["entity"]["workspace_id"].clone()
+                } else {
+                    input["delivery"]["work"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .flat_map(|m| m["content"]["references"].as_array().unwrap())
+                        .find(|r| r["kind"] == "fixture_workspace")
+                        .unwrap()["workspace"]
+                        .clone()
+                };
                 let arguments = json!({"operation_id":work[0]["id"],"workspace_id":workspace,"title":"Synthetic engine result","initial_operations":[{"op":"insert","node_id":"body","parent_id":"root","after_node_id":null,"kind":"paragraph","text":"SYNTHETIC ORIGINAL"}]});
                 let created = call("create_document", arguments.clone());
                 assert_eq!(created["status"], "applied");

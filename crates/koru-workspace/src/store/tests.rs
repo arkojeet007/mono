@@ -26,6 +26,43 @@ use super::*;
 mod manifest_now;
 mod title_reconcile;
 
+#[test]
+fn assignment_observer_frontier_survives_unknown_stale_refused_and_rejoined_batches() {
+    let (mut session, link, mut doc) = session();
+    write(&mut doc, "first");
+    let first = doc.version();
+    let a = session.publish(&doc).unwrap().unwrap();
+    write(&mut doc, "second");
+    let second = doc.version();
+    let b = session.publish(&doc).unwrap().unwrap();
+    link.acks(
+        loro_protocol::BatchId(9999u64.to_le_bytes()),
+        UpdateStatusCode::Ok,
+    );
+    session.drain(&mut doc).unwrap();
+    assert!(session.acked().is_none());
+    link.acks(a, UpdateStatusCode::Ok);
+    session.drain(&mut doc).unwrap();
+    assert_eq!(session.acked(), Some(&first));
+    link.acks(b, UpdateStatusCode::RateLimited);
+    link.acks(b, UpdateStatusCode::Ok);
+    session.drain(&mut doc).unwrap();
+    assert_eq!(session.acked(), Some(&first));
+    let epoch = session.reconnect_epoch;
+    link.push(koru_api_client::Event::RoomProblem {
+        room: "document:test".to_owned(),
+        code: loro_protocol::RoomErrorCode::RejoinSuggested,
+        message: "rejoin".to_owned(),
+    });
+    session.drain(&mut doc).unwrap();
+    assert_eq!(session.acked(), Some(&first));
+    let resend = session.publish(&doc).unwrap().unwrap();
+    assert_ne!(session.reconnect_epoch, epoch);
+    link.acks(resend, UpdateStatusCode::Ok);
+    session.drain(&mut doc).unwrap();
+    assert_eq!(session.acked(), Some(&second));
+}
+
 /// A session over a fake link, and a document to drive it with.
 ///
 /// The `Client` is real but never called: nothing in this file reaches HTTP, and

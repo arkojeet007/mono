@@ -93,6 +93,7 @@ fn branch_copies_exact_prefix_and_settings_without_copying_work_and_retries_once
         0
     );
     let send = Envelope {
+        mentions: Vec::new(),
         id: Uuid::new_v4(),
         to: a.0,
         thread: Some(branch),
@@ -203,6 +204,7 @@ fn branch_attachment_keeps_physical_owner_and_nested_copy_is_flattened() {
     f.db.accept_message(
         &f.person,
         &Envelope {
+            mentions: Vec::new(),
             id: Uuid::new_v4(),
             to: a.0,
             thread: Some(a.1),

@@ -15,7 +15,8 @@ pub(super) fn create(
         return Err(Error::InvalidRequest);
     }
     let thread = read::thread(c, who, origin)?;
-    messages::authorize_bot(c, who, thread.bot)?;
+    let bot = thread.bot.ok_or(Error::NotAllowed)?;
+    messages::authorize_bot(c, who, bot)?;
     let sequence: Option<u64> = c.query_row("SELECT sequence FROM messages WHERE id=?1 AND thread=?2 AND kind='words' AND sender<>'engine' AND sender NOT IN (SELECT participant FROM participants WHERE thread=?2 AND kind='person') AND state IN ('published','stopped')",params![through.to_string(),origin.to_string()],|r|r.get(0)).optional()?;
     let sequence = sequence.ok_or(Error::NotAllowed)?;
     let used: bool = c.query_row(
@@ -26,7 +27,7 @@ pub(super) fn create(
     if used {
         return Err(Error::Conflict);
     }
-    c.execute("INSERT INTO threads(id,bot,kind,title,lifecycle,origin_thread,origin_message,created_at_ms,updated_at_ms) VALUES (?1,?2,'branch',?3,'active',?4,?5,?6,?6)",params![branch.to_string(),thread.bot.to_string(),title,origin.to_string(),through.to_string(),now])?;
+    c.execute("INSERT INTO threads(id,bot,kind,title,lifecycle,origin_thread,origin_message,created_at_ms,updated_at_ms) VALUES (?1,?2,'branch',?3,'active',?4,?5,?6,?6)",params![branch.to_string(),bot.to_string(),title,origin.to_string(),through.to_string(),now])?;
     c.execute("INSERT INTO participants(thread,participant,kind) SELECT ?1,participant,kind FROM participants WHERE thread=?2",params![branch.to_string(),origin.to_string()])?;
     c.execute(
         "INSERT OR IGNORE INTO participants(thread,participant,kind) VALUES (?1,?2,'person')",
@@ -54,10 +55,10 @@ pub(super) fn create(
             params![new.to_string(), source],
         )?;
     }
-    let main = read::bot(c, who, thread.bot)?.main_thread;
-    crate::messages::collaboration::reference(c, origin, branch, thread.bot, now)?;
+    let main = read::bot(c, who, bot)?.main_thread;
+    crate::messages::collaboration::reference(c, origin, branch, bot, now)?;
     if main != origin {
-        crate::messages::collaboration::reference(c, main, branch, thread.bot, now)?;
+        crate::messages::collaboration::reference(c, main, branch, bot, now)?;
     }
     Ok(())
 }

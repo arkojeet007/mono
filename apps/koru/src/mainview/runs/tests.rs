@@ -335,6 +335,70 @@ fn back_from_a_run_pill_lands_on_the_row_it_was_pressed_on() {
     }
 }
 
+#[test]
+fn historical_run_pill_in_a_read_only_document_opens_its_run_tab() {
+    use crate::mainview::delegate::pills::RunPillState;
+    use koru_core::node::{Attr, AttrValue, Node};
+    use koru_core::schema::{Parent, WorkspaceDoc};
+    use koru_editor::Editing;
+
+    let (mut v, mut w) = container();
+    let doc = crate::mainview::harness::a_document(&mut w.ws, "Archive");
+    let node =
+        w.ws.insert(Parent::Node(doc), Node::paragraph("Before").unwrap())
+            .unwrap();
+    let target = koru_core::DocumentId::new();
+    let link = Attr::labelled(
+        "koru.run",
+        AttrValue::Document(koru_core::DocumentReference::new(target)),
+        "Archived review",
+    );
+    let id = w.ws.insert_pill(node, 0, &link).unwrap();
+    w.ws = WorkspaceDoc::from_snapshot(&w.ws.export_snapshot().unwrap()).unwrap();
+    let before = w.ws.version();
+    v.open_node(&w.ws, doc);
+    v.size_visible_groups();
+    let run = RunId::from_uuid(uuid::Uuid::from_u128(0x51));
+    v.run_pill_states.insert(
+        target.to_storage(),
+        RunPillState {
+            run,
+            status: RunStatus::running(),
+            device: None,
+            results: Vec::new(),
+            latest_step: None,
+            elapsed_ms: None,
+            failure_reason: None,
+        },
+    );
+    let TabView::Leaf(leaf) = &mut v.tabs_mut().active_mut().view else {
+        panic!("the archive is a document");
+    };
+    leaf.set_read_only(true);
+    leaf.reflow();
+    koru_workspace_host::View::draw(
+        leaf,
+        &mut vello::Scene::new(),
+        &w,
+        &koru_draw::ImageCache::new(),
+        vello::kurbo::Affine::IDENTITY,
+        false,
+        (-1., -1.),
+    );
+    let row = leaf
+        .body()
+        .rows
+        .iter()
+        .position(|row| row.id == node)
+        .unwrap();
+    let (x, y) = leaf.pill_viewport_rect(row, id).unwrap().centre();
+    assert!(leaf.mouse_down(&mut w.ws, x, y, false));
+    assert!(v.drain_run_pill_open());
+    assert!(matches!(&v.tabs().active_tab().view, TabView::Run(tab) if tab.run() == Some(run)));
+    assert!(!v.delegation_open());
+    assert_eq!(w.ws.version(), before);
+}
+
 /// The other half of the same report: **pressing a pill for the run already
 /// in front is not a jump**.
 ///
@@ -402,7 +466,7 @@ fn ctrl_shift_e_on_a_run_tab_reveals_the_run_in_the_agents_navigator() {
     assert!(v.focus_or_toggle_sidebar(&w.ws), "the shortcut is answered");
     assert_eq!(
         v.explore.navigator_mode(),
-        NavigatorMode::Agents,
+        NavigatorMode::Code,
         "the column switched to the view a run lives in"
     );
     assert!(v.sidebar.is_open(), "and it is open");
@@ -535,7 +599,7 @@ fn a_run_tab_keeps_its_row_carded_across_a_refresh() {
     v.open_run_tab(run);
 
     v.refresh_explore(&w.ws, true);
-    assert_eq!(v.explore.navigator_mode(), NavigatorMode::Agents);
+    assert_eq!(v.explore.navigator_mode(), NavigatorMode::Code);
     assert_eq!(
         v.explore.selected(),
         Some(koru_core::NodeId::from_uuid(run.as_uuid())),

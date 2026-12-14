@@ -790,6 +790,11 @@ pub fn apply_terminal(text: &str, into: &mut TerminalSettings) {
             "cursor_height" => into.cursor_height = TerminalCursorHeight::parse(value),
             "cursor_blink" => into.cursor_blink = TerminalCursorBlink::parse(value),
             "composer_default" => into.composer_default = !matches!(value, "0" | "false"),
+            "default_shell" => {
+                if crate::sections::is_agent_key(value) {
+                    into.default_shell = Some(value.to_owned());
+                }
+            }
             _ => {}
         }
     }
@@ -822,6 +827,9 @@ pub fn render_terminal(settings: &TerminalSettings) -> String {
         "composer_default",
         if settings.composer_default { "1" } else { "0" },
     );
+    if let Some(shell) = &settings.default_shell {
+        line("default_shell", shell);
+    }
     out
 }
 

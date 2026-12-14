@@ -4,12 +4,14 @@ use super::*;
 
 const STEPS: &[Migration] = &[
     Migration {
+        rebuild_tables: false,
         to: 1,
         name: "one",
         sql: "CREATE TABLE things (id INTEGER PRIMARY KEY, name TEXT NOT NULL);",
         columns: &[],
     },
     Migration {
+        rebuild_tables: false,
         to: 2,
         name: "two",
         sql: "",
@@ -22,6 +24,57 @@ const SCHEMA: Schema = Schema {
     understood: 2,
     migrations: STEPS,
 };
+
+#[test]
+fn rebuild_checks_foreign_keys_and_restores_enforcement_on_every_return() {
+    let mut c = open_in_memory(&SCHEMA).unwrap();
+    c.execute_batch(
+        "INSERT INTO things VALUES (1,'kept',1);
+        CREATE TABLE child(parent INTEGER REFERENCES things(id));
+        INSERT INTO child VALUES (1);",
+    )
+    .unwrap();
+    let step = |sql| Migration {
+        to: 3,
+        name: "rebuild",
+        rebuild_tables: true,
+        sql,
+        columns: &[("things", "extra", "INTEGER NOT NULL DEFAULT 7")],
+    };
+    for (sql, operation) in [
+        ("DELETE FROM things", "verify foreign keys after migrating"),
+        (
+            "DROP TABLE things; SELECT * FROM absent;",
+            "apply a migration of",
+        ),
+        ("DROP TABLE things;", "add a column in a migration of"),
+    ] {
+        let err = migrate(SCHEMA.database, 3, &[step(sql)], &mut c).unwrap_err();
+        assert!(matches!(err, OpenError::Storage{operation:actual,..} if actual==operation));
+        assert_eq!(user_version(SCHEMA.database, &c).unwrap(), 2);
+        assert!(!has_column(SCHEMA.database, &c, "things", "extra").unwrap());
+        assert!(c.execute("DELETE FROM things", []).is_err());
+    }
+    assert_eq!(
+        migrate(
+            SCHEMA.database,
+            3,
+            &[step(
+                "DELETE FROM things; INSERT INTO things VALUES(1,'new',1)"
+            )],
+            &mut c
+        )
+        .unwrap(),
+        3
+    );
+    assert_eq!(
+        c.query_row("SELECT extra FROM things WHERE name='new'", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        7
+    );
+    assert!(c.execute("DELETE FROM things", []).is_err());
+}
 
 #[test]
 fn preflight_refusal_precedes_configuration_and_migration() {
@@ -155,12 +208,14 @@ fn a_failing_step_leaves_the_version_where_it_was() {
         understood: 2,
         migrations: &[
             Migration {
+                rebuild_tables: false,
                 to: 1,
                 name: "one",
                 sql: "CREATE TABLE things (id INTEGER PRIMARY KEY);",
                 columns: &[],
             },
             Migration {
+                rebuild_tables: false,
                 to: 2,
                 name: "broken",
                 sql: "CREATE TABLE things (id INTEGER PRIMARY KEY);",

@@ -23,6 +23,13 @@ impl Memory {
     }
 }
 impl Files for Memory {
+    fn remove_tree(&self, path: &Path) -> io::Result<()> {
+        self.entries
+            .lock()
+            .unwrap()
+            .retain(|p, _| !p.starts_with(path));
+        Ok(())
+    }
     fn entries(
         &self,
         path: &Path,

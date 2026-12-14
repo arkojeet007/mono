@@ -324,6 +324,7 @@ fn m5_runs11_migration_closing_fk_guard_rolls_back_the_recreate() {
         MIGRATIONS[10].sql
     );
     let steps = [Migration {
+        rebuild_tables: false,
         to: 11,
         name: "030_fk_failure_fixture.sql",
         sql: Box::leak(sql.into_boxed_str()),

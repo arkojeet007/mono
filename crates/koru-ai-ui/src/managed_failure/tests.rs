@@ -2,6 +2,44 @@
 use super::*;
 use crate::managed_surface::tests::surface;
 
+#[test]
+fn assignment_retry_addresses_only_the_visible_terminal_turn_and_keeps_partial_output() {
+    use koru_ai_core::bots::references::ReferenceStatus;
+    for (status, state) in [
+        (ReferenceStatus::Failed, "interrupted"),
+        (ReferenceStatus::Stopped, "stopped"),
+    ] {
+        let (mut view, commands, _) = surface();
+        let turn = fail(&mut view, state);
+        let thread = view.managed.as_ref().unwrap().thread();
+        assert_eq!(
+            view.assignment_retry(thread, status),
+            None,
+            "a follow-up is waiting"
+        );
+        let snapshot = &mut view.managed.as_mut().unwrap().snapshot;
+        snapshot.waiting_messages = 0;
+        snapshot.turns[0].details = serde_json::json!({});
+        let partial = uuid::Uuid::new_v4();
+        snapshot.turns[0].reply_message = Some(partial);
+        assert_eq!(view.assignment_retry(thread, status), Some(turn.id));
+        assert_eq!(
+            view.assignment_retry(thread, ReferenceStatus::NeedsYou),
+            None
+        );
+        assert!(!view.retry_assignment(ChatId::new(), status, turn.id));
+        assert!(!view.retry_assignment(thread, status, uuid::Uuid::new_v4()));
+        assert!(view.retry_assignment(thread, status, turn.id));
+        assert!(matches!(commands.try_iter().last(), Some(Command::Engine {
+            thread: outer, command: C::Retry { thread: inner, turn: id, fresh: false, .. }
+        }) if outer == thread && inner == thread && id == turn.id));
+        let snapshot = &mut view.managed.as_mut().unwrap().snapshot;
+        assert_eq!(snapshot.turns[0].reply_message, Some(partial));
+        snapshot.turns[0].state = "running".into();
+        assert!(!view.retry_assignment(thread, status, turn.id));
+    }
+}
+
 fn fail(view: &mut ChatSurface, state: &str) -> wire::ActiveTurn {
     let managed = view.managed.as_mut().unwrap();
     let turn = wire::ActiveTurn {

@@ -273,3 +273,50 @@ fn the_visiting_square_stays_until_another_unpinned_workspace_is_opened() {
     view.note_rail_visitor();
     assert_eq!(view.rail_visitor, None);
 }
+
+/// Clicking a visiting square after the pinned run switches back to it
+/// without starting a drag — both for an unpinned visitor and for a pinned
+/// workspace past `RAIL_PINS`.
+#[test]
+fn clicking_the_visiting_square_switches_back_to_it_without_dragging() {
+    let mut view = view();
+    let unpinned = view.workspaces[0].id;
+    let pinned = view.workspaces[1].id;
+    let overflow_pinned = view.workspaces[N + 1].id;
+
+    // Open the unpinned workspace so it becomes the visitor, then switch to a
+    // pinned one so the unpinned square stays on the rail as a non-current
+    // visitor.
+    view.current = Some(unpinned);
+    view.note_rail_visitor();
+    view.current = Some(pinned);
+    view.note_rail_visitor();
+
+    let rects = view.apps_rail_rects(rail());
+    let (last, square) = *rects.workspaces.last().unwrap();
+    assert_eq!(last, Some(unpinned));
+    let (x, y) = square.centre();
+    assert_eq!(
+        view.apps_rail_mouse_down(rail(), x, y),
+        Outcome::SwitchWorkspace(unpinned)
+    );
+    assert!(!view.rail_dragging(), "visiting square is not carried");
+    assert_eq!(view.release_workspace_drag(rail()), None);
+
+    // Same for a pinned workspace past the rail's pin cap.
+    view.current = Some(overflow_pinned);
+    view.note_rail_visitor();
+    view.current = Some(pinned);
+    view.note_rail_visitor();
+
+    let rects = view.apps_rail_rects(rail());
+    let (last, square) = *rects.workspaces.last().unwrap();
+    assert_eq!(last, Some(overflow_pinned));
+    let (x, y) = square.centre();
+    assert_eq!(
+        view.apps_rail_mouse_down(rail(), x, y),
+        Outcome::SwitchWorkspace(overflow_pinned)
+    );
+    assert!(!view.rail_dragging(), "overflow visitor is not carried");
+    assert_eq!(view.release_workspace_drag(rail()), None);
+}

@@ -61,6 +61,7 @@ pub enum Section {
     Artifacts,
     /// Host-composed owner overview, never a document section.
     Routines,
+    Threads,
 }
 
 impl Section {
@@ -99,9 +100,12 @@ impl Section {
             Self::Tasks => koru_features::tasks() && koru_features::context_tasks(),
             Self::Reminders => koru_features::reminders(),
             Self::CloudSync => koru_features::cloud_sync(),
-            Self::Comments | Self::Assets | Self::History | Self::Artifacts | Self::Routines => {
-                true
-            }
+            Self::Comments
+            | Self::Assets
+            | Self::History
+            | Self::Artifacts
+            | Self::Routines
+            | Self::Threads => true,
         }
     }
 
@@ -125,6 +129,7 @@ impl Section {
             Self::CloudSync => "Cloud sync",
             Self::Artifacts => "Artifacts",
             Self::Routines => "Routines",
+            Self::Threads => "Threads",
         }
     }
 
@@ -138,6 +143,7 @@ impl Section {
             Self::CloudSync => icons::CLOUD,
             Self::Artifacts => icons::LIST_CHECKS,
             Self::Routines => icons::CLOCK,
+            Self::Threads => icons::CHAT_CIRCLE,
         }
     }
 
@@ -163,13 +169,14 @@ impl Section {
             // there is one, and this stands only until then.
             Self::CloudSync => "No Cloud pass has run for this document yet.",
             Self::Artifacts => "",
-            Self::Routines => "",
+            Self::Routines | Self::Threads => "",
         }
     }
 }
 
 #[derive(Default)]
 pub struct ContextView {
+    empty_text: koru_draw::el::TextCache,
     section: Section,
     hover: Option<Section>,
     history: Vec<HistoryRow>,
@@ -739,18 +746,7 @@ impl ContextView {
         }
     }
 
-    /// `subject` is the node the active tab is showing, or `None` when it is
-    /// showing something that is not a node. Already the right thing to hang
-    /// content off once there is content to hang.
-    pub fn draw(
-        &mut self,
-        scene: &mut Scene,
-        root: Affine,
-        engine: &mut TextEngine,
-        area: Rect,
-        subject: Option<NodeId>,
-        ws: &WorkspaceDoc,
-    ) {
+    fn backdrop(scene: &mut Scene, root: Affine, area: Rect) {
         let p = theme::p();
         scene::fill(
             scene,
@@ -764,6 +760,64 @@ impl ContextView {
             p.panel_border,
             &scene::rect(area.x, area.y, 1.0, area.h),
         );
+    }
+
+    pub fn draw_empty(
+        &mut self,
+        scene: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        area: Rect,
+        message: &str,
+    ) {
+        use koru_draw::el::{FrameCx, col, icon, row, text};
+        use theme::{IconSize, Ink, Space, roles};
+
+        let _scope = koru_draw::inspect::scope(
+            "Empty context pane",
+            "container",
+            root,
+            scene::rect(area.x, area.y, area.w, area.h),
+            |_| {},
+        );
+        Self::backdrop(scene, root, area);
+        let tree = col("Context pane content").clip().child(
+            row("Context notice")
+                .pad(Space::S4)
+                .gap(Space::S2)
+                .items_center()
+                .child(
+                    icon(icons::PANEL_RIGHT, IconSize::M)
+                        .decorative()
+                        .ink(Ink::Secondary),
+                )
+                .child(
+                    text(message)
+                        .named("Context message")
+                        .role(roles::ROW)
+                        .ink(Ink::Secondary)
+                        .fill()
+                        .wrap(),
+                ),
+        );
+        tree.layout(engine, &mut self.empty_text, area, FrameCx::root())
+            .paint(&tree, scene, root, engine);
+    }
+
+    /// `subject` is the node the active tab is showing, or `None` when it is
+    /// showing something that is not a node. Already the right thing to hang
+    /// content off once there is content to hang.
+    pub fn draw(
+        &mut self,
+        scene: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        area: Rect,
+        subject: Option<NodeId>,
+        ws: &WorkspaceDoc,
+    ) {
+        Self::backdrop(scene, root, area);
+        let p = theme::p();
 
         for (s, r) in Self::section_rects(area) {
             if r.w <= 0.0 {

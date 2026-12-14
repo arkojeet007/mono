@@ -302,17 +302,18 @@ impl SettingsView {
             .then(|| at + READER_CATALOG_POLL)
     }
 
-    /// Opened from the first-minutes guide's mic link.
-    pub fn scroll_to_voice(&mut self) -> bool {
-        self.surface.clear_search();
-        self.surface.scroll_to_voice()
-    }
-
     pub fn scroll_to_reader(&mut self) -> bool {
         self.surface.clear_search();
         self.reader_scroll_pending = true;
         self.ask_reader(reader_link::Command::Refresh);
         self.surface.scroll_to_reader()
+    }
+
+    /// *Turn on*, pressed for the person: the welcome page's *turn on text
+    /// recognition* starts the download rather than pointing at the button.
+    /// Turning on what is on already changes nothing.
+    pub fn turn_on_reader(&mut self) {
+        self.ask_reader(reader_link::Command::TurnOn);
     }
 
     /// The coding agents *Agent providers* lists. Answers whether one moved.

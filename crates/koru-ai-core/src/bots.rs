@@ -9,6 +9,7 @@ use koru_delegate_schedule::{RecurrenceRule, ScheduleName};
 pub use koru_store_core::UserScopeId;
 use serde::{Deserialize, Serialize};
 pub mod admission;
+pub mod assignment;
 pub use admission::*;
 
 pub mod lifecycle;
@@ -23,10 +24,13 @@ pub mod library;
 pub use library::*;
 pub mod routines;
 pub use routines::*;
+pub mod metrics;
+pub use metrics::*;
 pub mod children;
 pub use children::*;
 pub mod result_card;
 pub use result_card::*;
+pub mod references;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -207,6 +211,10 @@ pub trait BotAuthority: Send + Sync {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 pub enum BotCommand {
+    MetricsOverview(MetricsRequest),
+    MetricsBotsPage(MetricsPageRequest),
+    MetricsRoutinesPage(MetricsPageRequest),
+    MetricsLive(MetricsLiveRequest),
     ReadRoutineDetail {
         bot_id: BotId,
         schedule_id: koru_delegate_core::ScheduleId,
@@ -531,6 +539,17 @@ pub enum BotCommand {
 }
 
 impl BotCommand {
+    /// Metrics uses a separate gateway admission lane. The workspace checked
+    /// for access is the same one carried on the engine request.
+    pub fn metrics_workspace(&self) -> Option<WorkspaceId> {
+        match self {
+            Self::MetricsOverview(r) => Some(r.workspace),
+            Self::MetricsLive(r) => Some(r.workspace),
+            Self::MetricsBotsPage(p) | Self::MetricsRoutinesPage(p) => Some(p.request.workspace),
+            _ => None,
+        }
+    }
+
     /// An owner control of one Routine (P4.3): its Bot and its Schedule.
     pub fn routine_control(&self) -> Option<(BotId, koru_delegate_core::ScheduleId)> {
         match self {
@@ -570,6 +589,10 @@ impl BotCommand {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum BotResponse {
+    MetricsOverview(MetricsOutcome<MetricsOverview>),
+    MetricsBotsPage(MetricsOutcome<MetricsBotsPage>),
+    MetricsRoutinesPage(MetricsOutcome<MetricsRoutinesPage>),
+    MetricsLive(MetricsOutcome<MetricsLiveSnapshot>),
     /// **A move that did not happen** (2026-12-01): the new folder already
     /// holds these names of the Bot's (at most [`MAX_FOLDER_CLASHES`]), and
     /// `more` beyond them. Nothing moved.
@@ -746,6 +769,9 @@ pub struct BotActivity {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct BotActivityPage {
+    /// Idle Rooms remain discoverable, including those without a Bot.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rooms: Vec<RoomActivity>,
     pub entries: Vec<BotActivity>,
     pub truncated: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -755,8 +781,15 @@ pub struct BotActivityPage {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct BotActivityCursor {
-    pub bot: uuid::Uuid,
+    pub bot: Option<uuid::Uuid>,
     pub thread: uuid::Uuid,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct RoomActivity {
+    pub thread: ChatId,
+    pub title: String,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -894,6 +927,8 @@ pub struct BotChatCursor {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct BotTrashedChatPage {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rooms: Vec<references::RoomThread>,
     pub chats: Vec<BotTrashedChat>,
     pub next_cursor: Option<BotTrashedChatCursor>,
 }

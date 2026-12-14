@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use super::{IDLE_WINDOW_MS, SessionKey};
+use crate::messages::turns::floor;
 use crate::{Database, Error};
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
@@ -17,6 +18,8 @@ pub struct Admission {
     sessions: BTreeMap<SessionKey, Slot>,
 }
 
+#[cfg(test)]
+mod rooms;
 #[cfg(test)]
 mod tests;
 
@@ -73,13 +76,20 @@ impl Admission {
         self.sessions.len()
     }
 
+    /// Includes unbound starts, idle providers and sessions still retiring.
+    pub(crate) fn any_session(&self, matches: impl FnMut(&SessionKey) -> bool) -> bool {
+        self.sessions.keys().any(matches)
+    }
+
     /// Refresh cancellation after the durable command commits, retaining the
     /// physical reservation until the worker confirms retirement. Pause alone
     /// never stops an already running turn.
     pub(crate) fn refresh_stops(&mut self, db: &Database) -> Result<(), Error> {
         for (key, slot) in &mut self.sessions {
             let stopped: bool = db.connection.query_row(
-                "SELECT NOT EXISTS(SELECT 1 FROM bots b JOIN threads t ON t.id=?2 WHERE b.id=?1 AND b.lifecycle='active' AND t.lifecycle='active') OR EXISTS(SELECT 1 FROM credentials WHERE session=?3 AND revoked=1)",
+                "SELECT NOT EXISTS(SELECT 1 FROM bots b JOIN threads t ON t.id=?2 WHERE b.id=?1 AND b.lifecycle='active' AND t.lifecycle='active')
+                 OR EXISTS(SELECT 1 FROM credentials WHERE session=?3 AND revoked=1)
+                 OR EXISTS(SELECT 1 FROM turns WHERE thread=?2 AND bot=?1 AND session=?3 AND stopped=1)",
                 params![key.bot.to_string(), key.thread.to_string(), slot.provider.map(|id|id.to_string())], |r|r.get(0),
             )?;
             if stopped {
@@ -177,6 +187,25 @@ impl Admission {
                 && slot.worker == Some(worker)
                 && !matches!(slot.phase, Phase::Stopping)
         })
+    }
+
+    /// The carrier checks this before the serialized SQLite claim. An idle
+    /// session has no new assignment, and a retiring speaker can still be
+    /// physically active even after its durable turn was stopped.
+    pub(crate) fn may_claim(&self, db: &Database, reservation: Reservation) -> Result<bool, Error> {
+        let key = reservation.key;
+        if !floor::is_room(&db.connection, key.thread)? {
+            return Ok(true);
+        }
+        Ok(self.sessions.get(&key).is_some_and(|s| {
+            s.assignment == reservation.assignment
+                && s.session == reservation.session
+                && matches!(s.phase, Phase::Starting | Phase::Running)
+        }) && !self.sessions.iter().any(|(other, slot)| {
+            other.thread == key.thread
+                && other.bot != key.bot
+                && !matches!(slot.phase, Phase::Idle { .. })
+        }))
     }
 
     pub fn started(&mut self, reservation: Reservation, worker: Uuid) -> Result<(), Error> {
@@ -307,6 +336,7 @@ impl Admission {
             session: Option<Uuid>,
             idle: bool,
             active: bool,
+            occupied: bool,
         }
         let live: Vec<_> = self
             .sessions
@@ -317,26 +347,35 @@ impl Admission {
                 session: slot.provider,
                 idle: matches!(slot.phase, Phase::Idle { .. }),
                 active: matches!(slot.phase, Phase::Starting | Phase::Running),
+                occupied: !matches!(slot.phase, Phase::Idle { .. }),
             })
             .collect();
         let live = serde_json::to_string(&live).map_err(|_| Error::InvalidRequest)?;
         let row: Option<(String,String)> = db.connection.query_row(
-            "WITH live AS (SELECT json_extract(value,'$.bot') bot,json_extract(value,'$.thread') thread,
-               json_extract(value,'$.session') session,json_extract(value,'$.idle') idle,json_extract(value,'$.active') active FROM json_each(?1))
+            concat!("WITH live AS (SELECT json_extract(value,'$.bot') bot,json_extract(value,'$.thread') thread,
+               json_extract(value,'$.session') session,json_extract(value,'$.idle') idle,json_extract(value,'$.active') active,
+               json_extract(value,'$.occupied') occupied FROM json_each(?1)), ",
+             floor::room_queue!(),
+             ", room_head AS (SELECT id, ROW_NUMBER() OVER (PARTITION BY thread ORDER BY ",
+             floor::room_order!(),
+             ") AS rn FROM room_queue WHERE eligible)
              SELECT i.bot,i.thread FROM inbox i JOIN obligations o ON o.id=i.id JOIN messages m ON m.id=i.message
              JOIN bots b ON b.id=i.bot JOIN threads t ON t.id=i.thread LEFT JOIN team tm ON tm.owner=b.owner
              LEFT JOIN live l ON l.bot=i.bot AND l.thread=i.thread
+             LEFT JOIN room_floor rf ON rf.thread=i.thread
+             LEFT JOIN room_head h ON h.id=i.id AND h.rn=1
              WHERE o.state IN ('owed','delivered') AND b.paused=0 AND b.lifecycle='active' AND t.lifecycle='active' AND COALESCE(tm.paused,0)=0
+               AND (rf.thread IS NULL OR (h.id IS NOT NULL AND NOT EXISTS(
+                   SELECT 1 FROM live occupied WHERE occupied.thread=i.thread AND occupied.occupied=1)))
                AND EXISTS(SELECT 1 FROM participants p WHERE p.thread=i.thread AND p.participant=i.bot AND p.kind='bot')
                AND (o.state='delivered' OR json_extract(CAST(m.payload AS TEXT),'$.deadline_ms') IS NULL OR json_extract(CAST(m.payload AS TEXT),'$.deadline_ms')>=?2)
                AND NOT EXISTS(SELECT 1 FROM routine_occurrences ro WHERE ro.message=m.id AND ro.state='queued' AND ro.deadline_ms<=?2)
                AND (l.bot IS NULL OR l.idle=1) AND (?3=0 OR l.idle=1)
                AND (?4=0 OR t.capacity_wait_notified=0)
-               AND NOT EXISTS(SELECT 1 FROM turns r WHERE r.bot=i.bot AND r.thread=i.thread AND r.state IN ('running','needs_you','parked'))
-               AND NOT EXISTS(SELECT 1 FROM operations w WHERE w.bot=i.bot AND w.thread=i.thread AND (w.state='leased' OR (w.state='unresolved' AND json_extract(CAST(w.recovery AS TEXT),'$.continued_by') IS NULL)))
-               AND NOT EXISTS(SELECT 1 FROM deliveries d WHERE d.session=l.session AND d.state IN ('offered','unknown'))
+               AND ", floor::free!("i.thread","i.bot","rf.thread IS NOT NULL"),
+             " AND NOT EXISTS(SELECT 1 FROM deliveries d WHERE d.session=l.session AND d.state IN ('offered','unknown'))
              GROUP BY i.bot,i.thread,t.kind
-             ORDER BY MIN(CASE WHEN m.sender='routine' THEN 1 ELSE 0 END),EXISTS(SELECT 1 FROM live a WHERE a.bot=i.bot AND a.active=1),MIN(i.accepted_at_ms),i.bot,i.thread LIMIT 1",
+             ORDER BY MIN(CASE WHEN m.sender='routine' THEN 2 ELSE i.priority END),EXISTS(SELECT 1 FROM live a WHERE a.bot=i.bot AND a.active=1),MIN(i.accepted_at_ms),i.bot,i.thread LIMIT 1"),
             params![live, now.min(i64::MAX as u64) as i64, reuse_only, unnotified_only], |r| Ok((r.get(0)?, r.get(1)?)),
         ).optional()?;
         row.map(|(bot, thread)| {

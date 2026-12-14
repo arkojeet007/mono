@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The shared chat surface's engine carrier. Accepted input is not an AI
 //! inference attempt: a live turn and its reserved reply arrive separately.
+pub use koru_ai_core::bots::{
+    assignment::{EntityOrigin, OriginCursor, SuppliedContextRef},
+    references::{
+        ArtifactCursor, ArtifactKind, LinkState, ReferenceParticipant, ReferenceSummary,
+        ReferenceTarget, RoomInfo, RoomThread, ThreadArtifact,
+    },
+};
 use koru_ai_core::{
     ChatId, ModelSelection,
     bots::{BotConversation, BotId},
@@ -50,6 +57,94 @@ pub struct Handoff {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[schemars(rename = "BotThreadCommand")]
 pub enum Command {
+    AddParticipant {
+        id: Uuid,
+        thread: ChatId,
+        bot: BotId,
+    },
+    SetRoomLead {
+        id: Uuid,
+        thread: ChatId,
+        bot: BotId,
+    },
+    ContinueRoom {
+        id: Uuid,
+        thread: ChatId,
+        /// Exact head obligation of the pause the person reviewed.
+        target: Uuid,
+    },
+    StopRoom {
+        id: Uuid,
+        thread: ChatId,
+        /// Active turn, or front autonomous obligation when no turn is live.
+        target: Uuid,
+    },
+    AssignmentOrigins {
+        workspace_id: Uuid,
+        document_id: Uuid,
+        after: Option<OriginCursor>,
+    },
+    PrepareAssignment {
+        id: Uuid,
+        assignees: Vec<BotId>,
+        entity: EntityOrigin,
+    },
+    CancelPreparedAssignment {
+        thread: ChatId,
+    },
+    Assign {
+        id: Uuid,
+        thread: Option<ChatId>,
+        assignees: Vec<BotId>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        mentions: Vec<BotId>,
+        entity: EntityOrigin,
+        instructions: String,
+        supplied_context: Vec<SuppliedContextRef>,
+        attachments: Vec<Uuid>,
+    },
+    ReconcileOriginLink {
+        thread: ChatId,
+        observed_present: bool,
+        store_doc_rev: u64,
+    },
+    ReferenceSummaries {
+        targets: Vec<ReferenceTarget>,
+    },
+    WorkspaceRooms {
+        workspace: Uuid,
+        after: Option<Uuid>,
+        limit: u16,
+    },
+    ArchiveRoom {
+        id: Uuid,
+        thread: ChatId,
+        revision: u64,
+    },
+    TrashRoom {
+        id: Uuid,
+        thread: ChatId,
+        revision: u64,
+    },
+    RestoreRoom {
+        id: Uuid,
+        thread: ChatId,
+        revision: u64,
+        source: Uuid,
+    },
+    PurgeRoom {
+        id: Uuid,
+        thread: ChatId,
+        revision: u64,
+        /// Exact Trash operation shown in the deletion confirmation.
+        source: Uuid,
+    },
+    ThreadArtifacts {
+        thread: ChatId,
+        before: Option<ArtifactCursor>,
+        /// 1 to 32 items, primary document first.
+        limit: u32,
+    },
     Cards {
         thread: ChatId,
         after: Option<Uuid>,
@@ -94,6 +189,8 @@ pub enum Command {
     Send {
         id: Uuid,
         bot: BotId,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        mentions: Vec<BotId>,
         thread: ChatId,
         body: String,
         in_reply_to: Option<Uuid>,
@@ -189,6 +286,8 @@ pub struct ActiveTurn {
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[schemars(rename = "BotThreadSnapshot")]
 pub struct Snapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<RoomInfo>,
     pub conversation: BotConversation,
     /// Thread metadata revision, independent of model/settings changes.
     pub revision: u64,
@@ -225,8 +324,8 @@ pub struct Origin {
 pub struct Participant {
     pub bot: Uuid,
     pub name: String,
-    /// **A Bot deleted for good** (2026-11-24) whose messages stay in this
-    /// conversation: it is no participant any more, and has no name.
+    /// A former participant whose messages remain. Rooms retain the
+    /// speaker's last name and avatar after permanent Bot deletion.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deleted: bool,
 }
@@ -305,6 +404,8 @@ pub struct Content {
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[schemars(rename = "BotThreadMessage")]
 pub struct Message {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_info: Option<ReferenceParticipant>,
     pub id: Uuid,
     pub sequence: u64,
     pub sender: String,
@@ -371,6 +472,46 @@ pub struct Question {
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[schemars(rename = "BotThreadResponse")]
 pub enum Response {
+    AssignmentOrigins {
+        items: Vec<OriginCursor>,
+        next: Option<OriginCursor>,
+    },
+    PreparedAssignment {
+        thread: ChatId,
+    },
+    CancelledPreparedAssignment {
+        thread: ChatId,
+    },
+    OriginLink {
+        thread: ChatId,
+        link_state: LinkState,
+        link_seq: u64,
+        link_doc_rev: u64,
+    },
+    ReferenceSummaries {
+        items: Vec<ReferenceSummary>,
+    },
+    WorkspaceRooms {
+        items: Vec<RoomThread>,
+        next: Option<Uuid>,
+    },
+    Room {
+        room: RoomThread,
+    },
+    RoomChanged {
+        request: Uuid,
+        room: RoomThread,
+        replayed: bool,
+    },
+    RoomPurged {
+        request: Uuid,
+        thread: ChatId,
+        replayed: bool,
+    },
+    ThreadArtifacts {
+        items: Vec<ThreadArtifact>,
+        next: Option<ArtifactCursor>,
+    },
     Cards {
         items: Vec<Card>,
         next: Option<Uuid>,
@@ -411,6 +552,8 @@ pub enum Response {
     },
     Observed {
         boot: Uuid,
+        #[serde(default)]
+        assign_summary_rev: u64,
         cursor: u64,
         gap: bool,
         entries: Vec<Event>,

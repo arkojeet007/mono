@@ -143,6 +143,7 @@ impl Gpu {
             app.window_attributes()
         };
         let transparent = attributes.transparent;
+        let attributes = frame::with_shadow(attributes);
         // An HWND-backed DX12 surface only offers opaque composition in wgpu
         // 28. Keep the semantic request, but make the surface itself opaque on
         // Windows and clip the HWND to the rounded content below.
@@ -193,9 +194,8 @@ impl Gpu {
                 return None;
             }
             reveal::when_painted(&window);
-            // The compositor shadow goes on after the window is up: it was
-            // ordered this way because animating a shadowed HWND had a visibly
-            // jerky edge, and there is no reason to move it back.
+            // Apply the compositor border and rounded corners after reveal.
+            // The classic shadow row was already reserved at creation.
             if !transparent {
                 frame::apply(&window, theme::p().panel_border, window.is_maximized());
             }

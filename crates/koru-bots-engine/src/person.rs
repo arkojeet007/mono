@@ -9,7 +9,17 @@ mod lifecycle_ops;
 mod lists;
 pub use lists::{Artifact, ArtifactCursor, ArtifactPage};
 pub(crate) mod purge;
-pub use purge::Purged;
+pub use purge::{Purge, Purged};
+
+/// The exact state the person confirmed. Restoring and trashing the
+/// same Room again always invalidates the previous confirmation.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct RoomConfirmation {
+    pub revision: u64,
+    pub source: Uuid,
+}
 mod read;
 mod summary;
 
@@ -47,6 +57,44 @@ impl std::fmt::Debug for Reply {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Command {
+    AddParticipant {
+        id: Uuid,
+        thread: Uuid,
+        bot: Uuid,
+    },
+    SetRoomLead {
+        id: Uuid,
+        thread: Uuid,
+        bot: Uuid,
+    },
+    ContinueRoom {
+        id: Uuid,
+        thread: Uuid,
+        /// Exact head obligation of the pause the person reviewed.
+        target: Uuid,
+    },
+    StopRoom {
+        id: Uuid,
+        thread: Uuid,
+        /// Active turn, or front autonomous obligation when no turn is live.
+        target: Uuid,
+    },
+    PrepareAssignment {
+        id: Uuid,
+        assignees: Vec<Uuid>,
+        entity: koru_ai_core::bots::assignment::EntityOrigin,
+    },
+    CancelPreparedAssignment {
+        thread: Uuid,
+    },
+    Assign {
+        request: messages::assignment::Assignment,
+    },
+    ReconcileOriginLink {
+        thread: Uuid,
+        observed_present: bool,
+        store_doc_rev: u64,
+    },
     SkipRoutineReview {
         id: Uuid,
         bot: Uuid,
@@ -83,8 +131,10 @@ pub enum Command {
     /// Delete one of a Bot's conversations in Trash forever.
     PurgeThread {
         id: Uuid,
-        bot: Uuid,
+        bot: Option<Uuid>,
         thread: Uuid,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        room: Option<RoomConfirmation>,
     },
     ClaimRoutineStartup {
         id: Uuid,
@@ -125,6 +175,24 @@ pub enum Command {
     },
 }
 impl Command {
+    pub fn purge(&self) -> Option<Purge> {
+        match *self {
+            Self::PurgeBot { id, bot } => Some(Purge::Bot { id, bot }),
+            Self::PurgeThread {
+                id,
+                bot,
+                thread,
+                room,
+            } => Some(Purge::Thread {
+                id,
+                bot,
+                thread,
+                room,
+            }),
+            _ => None,
+        }
+    }
+
     pub fn changes(&self) -> bool {
         !matches!(self, Self::Read { .. } | Self::Observe { .. })
     }
@@ -133,6 +201,26 @@ impl Command {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Query {
+    MetricsOverview(koru_ai_core::bots::MetricsRequest),
+    MetricsBotsPage(koru_ai_core::bots::MetricsPageRequest),
+    MetricsRoutinesPage(koru_ai_core::bots::MetricsPageRequest),
+    MetricsLive(koru_ai_core::bots::MetricsLiveRequest),
+    AssignmentOrigins {
+        workspace_id: Uuid,
+        document_id: Uuid,
+        after: Option<koru_ai_core::bots::assignment::OriginCursor>,
+    },
+    AssignmentReceipt {
+        request: messages::assignment::Assignment,
+    },
+    ReferenceSummaries {
+        targets: Vec<crate::references::ReferenceTarget>,
+    },
+    ThreadArtifacts {
+        thread: Uuid,
+        before: Option<crate::references::ArtifactCursor>,
+        limit: u32,
+    },
     /// The Bot's seen lists, with their counts (2026-11-25).
     SeenLists {
         bot: Uuid,
@@ -164,6 +252,9 @@ pub enum Query {
         /// Only what this Routine left (2026-11-24).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         routine: Option<Uuid>,
+        /// Only this assignment's blocked items, before the queue page limit.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<Uuid>,
     },
     RoutineReview {
         bot: Uuid,
@@ -220,6 +311,10 @@ pub enum Query {
         id: Uuid,
         action: Change,
     },
+    /// Recover a lost reply without submitting a second deletion.
+    PurgeReceipt {
+        purge: Purge,
+    },
     ControlReceipt {
         bot: Uuid,
         request: Uuid,
@@ -240,6 +335,11 @@ pub enum Query {
     Conversations {
         bot: Uuid,
         after: Option<ConversationCursor>,
+        limit: u16,
+    },
+    WorkspaceRooms {
+        workspace: Uuid,
+        after: Option<Uuid>,
         limit: u16,
     },
     TrashedConversations {
@@ -271,6 +371,17 @@ pub enum Query {
         bot: Uuid,
         request: Uuid,
     },
+}
+impl Query {
+    /// The gateway and the worker must recognize the same off-actor reads.
+    pub fn metrics_workspace(&self) -> Option<koru_ai_core::WorkspaceId> {
+        match self {
+            Self::MetricsOverview(r) => Some(r.workspace),
+            Self::MetricsLive(r) => Some(r.workspace),
+            Self::MetricsBotsPage(p) | Self::MetricsRoutinesPage(p) => Some(p.request.workspace),
+            _ => None,
+        }
+    }
 }
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -481,7 +592,9 @@ pub struct Bot {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Thread {
     pub id: Uuid,
-    pub bot: Uuid,
+    pub bot: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<crate::references::RoomInfo>,
     pub title: String,
     pub kind: String,
     pub lifecycle: Lifecycle,
@@ -491,7 +604,7 @@ pub struct Thread {
     pub origin_message: Option<Uuid>,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
-    pub settings: crate::configuration::ConversationSettings,
+    pub settings: Option<crate::configuration::ConversationSettings>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ActiveTurn {
@@ -530,8 +643,8 @@ pub struct Origin {
 pub struct Participant {
     pub bot: Uuid,
     pub name: String,
-    /// **A Bot deleted for good** (2026-11-24) whose messages stay in this
-    /// conversation: it is no participant any more, and has no name.
+    /// A former participant whose messages remain. Rooms retain the
+    /// speaker's last name and avatar after permanent Bot deletion.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deleted: bool,
 }
@@ -621,6 +734,29 @@ fn owner(connection: &rusqlite::Connection, who: &Person, bot: Uuid) -> Result<(
         Err(Error::NotAllowed)
     }
 }
+impl Request {
+    pub(crate) fn validate(&self) -> Result<(), Error> {
+        if self.owner.is_empty()
+            || self.sender.is_empty()
+            || self.owner.len() > 256
+            || self.sender.len() > 256
+            || encode(self)?.len() > MAX_COMMAND_BYTES
+        {
+            return Err(Error::InvalidRequest);
+        }
+        Ok(())
+    }
+}
+
+impl Reply {
+    pub(crate) fn checked(result: Value) -> Result<Self, Error> {
+        if encode(&result)?.len() > crate::limits::MAX_PAYLOAD_BYTES {
+            return Err(Error::InputTooSmall);
+        }
+        Ok(Self(result))
+    }
+}
+
 /// Execute a request already vouched by the gateway/Agent carrier. Embedders
 /// must authenticate before constructing its identity, as the IPC owner does.
 pub fn handle(
@@ -630,19 +766,59 @@ pub fn handle(
     request: Request,
     now: i64,
 ) -> Result<Reply, Error> {
-    if request.owner.is_empty()
-        || request.sender.is_empty()
-        || request.owner.len() > 256
-        || request.sender.len() > 256
-        || encode(&request)?.len() > crate::limits::MAX_PAYLOAD_BYTES / 2
-    {
-        return Err(Error::InvalidRequest);
-    }
+    request.validate()?;
     let who = Person {
         owner: request.owner,
         sender: request.sender,
     };
     let result = match request.command {
+        Command::AddParticipant { id, thread, bot } => value(messages::room::change(
+            db,
+            &who,
+            id,
+            thread,
+            messages::room::Change::AddParticipant(bot),
+            now,
+        )?),
+        Command::SetRoomLead { id, thread, bot } => value(messages::room::change(
+            db,
+            &who,
+            id,
+            thread,
+            messages::room::Change::SetRoomLead(bot),
+            now,
+        )?),
+        Command::ContinueRoom { id, thread, target } => {
+            value(db.continue_room(&who, id, thread, target, now)?)
+        }
+        Command::StopRoom { id, thread, target } => {
+            value(db.stop_room(&who, id, thread, target, now)?)
+        }
+        Command::PrepareAssignment {
+            id,
+            assignees,
+            entity,
+        } => value(messages::assignment::prepare(
+            db, &who, id, &assignees, &entity, now,
+        )?),
+        Command::CancelPreparedAssignment { thread } => {
+            value(messages::assignment::cancel(db, &who, thread)?)
+        }
+        Command::Assign { request } => {
+            value(messages::assignment::assign(db, &who, &request, now)?)
+        }
+        Command::ReconcileOriginLink {
+            thread,
+            observed_present,
+            store_doc_rev,
+        } => value(messages::assignment::reconcile(
+            db,
+            &who,
+            thread,
+            observed_present,
+            store_doc_rev,
+            now,
+        )?),
         Command::SkipRoutineReview {
             id,
             bot,
@@ -666,9 +842,12 @@ pub fn handle(
             add,
             remove,
         } => value(db.edit_seen(&who, id, bot, &list, &add, &remove, now)?),
-        Command::PurgeThread { id, bot, thread } => {
-            value(purge::thread(db, &who, id, bot, thread, now)?)
-        }
+        Command::PurgeThread {
+            id,
+            bot,
+            thread,
+            room,
+        } => value(purge::thread(db, &who, id, bot, thread, room, now)?),
         Command::Routine { id, action } => {
             value(crate::routines::change(db, &who, id, &action, now)?)
         }
@@ -692,10 +871,7 @@ pub fn handle(
             after,
         } => value(events.read(db, &who, thread, boot, after)?),
     }?;
-    if encode(&result)?.len() > crate::limits::MAX_PAYLOAD_BYTES {
-        return Err(Error::InputTooSmall);
-    }
-    Ok(Reply(result))
+    Reply::checked(result)
 }
 
 #[cfg(test)]

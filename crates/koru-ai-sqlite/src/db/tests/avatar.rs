@@ -132,6 +132,7 @@ fn migration_ai24_failure_rolls_back_the_column_and_the_stamp() {
     let before = snapshot(&c);
     let steps = Box::leak(
         vec![Migration {
+            rebuild_tables: false,
             to: 24,
             name: "024_failure_fixture.sql",
             sql: Box::leak(

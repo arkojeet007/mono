@@ -97,6 +97,7 @@ use crate::ai_chat_view::AiChatView;
 
 mod actions;
 pub(crate) mod agent;
+pub(crate) mod assignment;
 pub(crate) mod context_library;
 pub(crate) mod context_routines;
 pub(crate) mod controls;
@@ -283,6 +284,7 @@ pub(crate) enum Opening {
 }
 
 pub(crate) struct BotView {
+    assignment: Option<Box<assignment::State>>,
     /// The Bot, once known. `None` only on a tab the window opened on a
     /// conversation before it knew whose it was ([`Self::resolving`]).
     bot: Option<BotId>,
@@ -335,7 +337,7 @@ pub(crate) struct BotView {
     library: Box<super::library::Library>,
     pub(crate) routines: Box<super::routines::Routines>,
     /// The Routine whose timing dialog was asked for: the window opens it.
-    routine_timing_request: Option<super::routines::control::TimingSeed>,
+    routine_timing_request: Option<Box<super::routines::control::TimingSeed>>,
     /// A Routine's *Delete* or *Instructions* pressed, with its name: the
     /// window asks, or opens the note. One field, boxed: a tab is moved by
     /// value and stays under its size (see
@@ -350,6 +352,9 @@ pub(crate) struct BotView {
     pub(crate) routine_creation: routine_modal::Creation,
     routine_create_request: bool,
     settings_open: bool,
+    settings_page: region::Page,
+    avatar_dialog: Option<region::AvatarDialog>,
+    manage_providers: bool,
     context_library_visible: bool,
     context_instance: u64,
     /// **The conversation list, opened from the header while the tab is
@@ -558,6 +563,7 @@ impl BotView {
             cache: Box::new(RefCell::new(ViewLayoutCache::default())),
             stale: false,
             header_bottom: Cell::new(f32::INFINITY),
+            assignment: None,
             settings: Box::default(),
             library: Box::default(),
             routines: Box::default(),
@@ -566,6 +572,9 @@ impl BotView {
             routine_creation: Default::default(),
             routine_create_request: false,
             settings_open: false,
+            settings_page: region::Page::General,
+            avatar_dialog: None,
+            manage_providers: false,
             context_library_visible: false,
             context_instance: context_library::mint_instance(),
             list_open: false,
@@ -720,6 +729,18 @@ impl BotView {
         // moving operation, an archived Bot's holder and the settings are
         // the owner's from the start, not from the roster's row.
         view.know(BotFacts::from(bot));
+        view.know_listed_holder(bot);
+        view
+    }
+
+    pub(crate) fn opened_assignment(
+        bot: &RosterBot,
+        chat: ChatId,
+        surface: Box<koru_ai_ui::ChatSurface>,
+    ) -> Self {
+        let mut view = Self::blank(Some(bot.id), chat);
+        view.conversation = Some(AiChatView::wrapping(surface));
+        view.bind_facts(BotFacts::from(bot), false);
         view.know_listed_holder(bot);
         view
     }
@@ -1122,6 +1143,10 @@ impl BotView {
     /// Take `facts` as what the tab knows, and bind the conversation to the
     /// Bot's — the main one, unless this tab is on another of its chats.
     fn know(&mut self, facts: BotFacts) {
+        self.bind_facts(facts, true)
+    }
+
+    fn bind_facts(&mut self, facts: BotFacts, refresh_accounts: bool) {
         self.conversations.set_bot(facts.id);
         self.artifacts.set_bot(facts.id);
         self.lifecycle.set_bot(facts.id);
@@ -1151,7 +1176,7 @@ impl BotView {
             offers: BOT_OFFERS,
             refusals: BOT_REFUSALS,
         };
-        let bot_accounts = (!cfg!(test)).then(|| {
+        let bot_accounts = (refresh_accounts && !cfg!(test)).then(|| {
             crate::agent_accounts::bot_chat_views(&facts.id.as_uuid().hyphenated().to_string())
         });
         match &mut self.conversation {
@@ -1832,8 +1857,8 @@ impl BotView {
         ))
     }
 
-    /// Transient loading, recovery and operation notices. A settled Bot
-    /// has no header; identity and conversation controls live in the navigator.
+    /// The assignment origin and transient recovery or operation notices.
+    /// A settled ordinary conversation uses the full tab.
     fn header(&self, engine: &mut koru_draw::text::TextEngine) -> El {
         if self.facts.is_some()
             && self.lifecycle_block(engine).is_none()
@@ -1841,7 +1866,10 @@ impl BotView {
             && self.conversations.create_refused().is_none()
             && self.list_notice().is_none()
         {
-            return col("Bot notices").id(HEADER);
+            return match self.assignment_header() {
+                Some(header) => self.origin_bar(engine, header),
+                None => col("Bot notices").id(HEADER),
+            };
         }
         let mut header = col("Bot header")
             .id(HEADER)
@@ -2013,6 +2041,9 @@ impl BotView {
             0u8.hash(&mut h);
         }
         self.notice().map(|w| w as usize).hash(&mut h);
+        self.assignment_header()
+            .map(|a| a.display_key())
+            .hash(&mut h);
         if let Some(said) = self.lifecycle_said() {
             (said.words as usize).hash(&mut h);
             said.refused.hash(&mut h);
@@ -2682,7 +2713,11 @@ impl View for BotView {
                         header.layout(engine, &mut self.cache.borrow_mut().text, header_rect, cx);
                     let region = self.form_open().then(|| {
                         let area = frame
-                            .node(region::SETTINGS)
+                            .node(if self.create.is_some() {
+                                region::SETTINGS
+                            } else {
+                                region::PAGE
+                            })
                             .map_or(conversation_area, |node| node.rect);
                         let tree = if self.create.is_some() {
                             self.create_region(engine)
@@ -2748,7 +2783,39 @@ impl View for BotView {
                 }
             }
             if let Some((tree, frame)) = &region {
-                crate::input_engine::with(|engine| frame.paint(tree, scene_out, root, engine));
+                crate::input_engine::with(|engine| {
+                    if let Some(panel) = frame.node(region::AVATAR_PANEL) {
+                        let rect = panel.rect;
+                        let radius = koru_draw::theme::Radius::XL.px(
+                            koru_draw::theme::Profile::Desktop,
+                            rect.w,
+                            rect.h,
+                        );
+                        let base = self.settings_base(engine);
+                        let area = frame.node(region::PAGE).expect("settings root").rect;
+                        let laid = base.layout(
+                            engine,
+                            &mut self.cache.borrow_mut().text,
+                            area,
+                            FrameCx::root(),
+                        );
+                        laid.paint(&base, scene_out, root, engine);
+                        koru_ui::modal::draw(scene_out, root, self.size, |canvas| {
+                            let _panel = scene::floating_panel_scope(
+                                canvas,
+                                root,
+                                rect.x,
+                                rect.y,
+                                rect.w,
+                                rect.h,
+                                &scene::Panel::popover(radius),
+                            );
+                            frame.paint(tree, canvas, root, engine);
+                        });
+                    } else {
+                        frame.paint(tree, scene_out, root, engine);
+                    }
+                });
                 self.paint_picker(scene_out, root);
                 self.paint_agent_popover(scene_out, root);
                 return;
@@ -3026,6 +3093,7 @@ impl BotView {
             }
             koru_ai_ui::MemoryTrashAction::ChooseAnother => {
                 self.set_settings_open(true);
+                self.settings_page = region::Page::Library;
                 let editable = self
                     .settings
                     .bot()

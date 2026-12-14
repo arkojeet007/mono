@@ -102,14 +102,21 @@ fn probe(
     };
     if let Some((path, expected)) = digest {
         let actual = std::fs::File::open(path)
-            .and_then(antigravity::sha256_hex)
+            .and_then(|mut file| {
+                use sha2::{Digest, Sha256};
+                let mut hash = Sha256::new();
+                std::io::copy(&mut file, &mut hash)?;
+                Ok(format!("{:x}", hash.finalize()))
+            })
             .map_err(|_| handshake_rejected())?;
         if actual != expected {
             return Err(handshake_rejected());
         }
     }
     let pin = ProviderVersion::from_str(version).map_err(|_| handshake_rejected())?;
-    if !route.supports(&pin) {
+    // The guest launches the digest-pinned 1.2.1 server directly.
+    // Desktop version ranges apply to the new agy CLI, a different binary.
+    if kind != "antigravity" && !route.supports(&pin) {
         return Err(handshake_rejected());
     }
     let mut command = Command::new("/usr/libexec/koru-codex-launch");
@@ -140,7 +147,7 @@ fn probe(
                 Ok(None)
             }
         });
-        rpc.terminate_tree()?;
+        rpc.terminate()?;
         result
     })();
     let peak = std::fs::read_to_string(format!(
@@ -239,14 +246,13 @@ fn check(frame: &Value, route: &AcpRoute, version: &str) -> Result<(), ProviderF
         return Err(handshake_rejected());
     }
     decode::<acp::InitializeResponse>(result).map_err(|_| handshake_rejected())?;
-    if route.is_antigravity() {
-        antigravity::validate_handshake(
-            result,
-            &version.parse().map_err(|_| handshake_rejected())?,
-        )?;
+    if route.dialect == routes::AcpDialect::Antigravity
+        && result["agentInfo"]["name"] != "antigravity-acp"
+    {
+        return Err(handshake_rejected());
     }
     if route.is_claude() {
-        claude::validate_handshake(result)?;
+        claude::validate_handshake(result, &version.parse().map_err(|_| handshake_rejected())?)?;
     }
     Ok(())
 }

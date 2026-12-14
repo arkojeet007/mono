@@ -3290,8 +3290,9 @@ pub const CONTENT_MIN_W: f32 = 320.0;
 /// rail's colour, that the cards stop short of (the review's artboard: the
 /// explore pane and the document are cards on the window's ground, and a
 /// card needs ground around it). The main window's `Regions::with_ground`
-/// carves them.
-pub const EDGE_LANE_W: f32 = 8.0;
+/// carves them. 4 px since 2026-12-12 ("half the size"): enough ground to
+/// read the cards as cards without spending width on it.
+pub const EDGE_LANE_W: f32 = 4.0;
 /// How long a side column takes to slide in or out.
 pub const PANEL_SLIDE_MS: f32 = 140.0;
 

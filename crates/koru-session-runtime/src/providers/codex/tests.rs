@@ -225,7 +225,7 @@ fn restricted_approval_declines_and_ends_instead_of_waiting_for_the_owner() {
         let error = control.next_event(Duration::ZERO).unwrap_err();
         assert_eq!(error.stage, ProviderStage::Approval);
         assert!(control.approvals.is_empty());
-        assert!(control.events.is_empty());
+        assert_eq!(control.events.len(), 0);
         assert_eq!(
             state.lock().unwrap().sent,
             [json!({"id":19, "result":result})]
@@ -2054,6 +2054,24 @@ fn a_failed_item_is_classified_from_its_status_or_left_unclassified() {
             "status {status:?} classified wrongly"
         );
     }
+}
+
+#[test]
+fn tool_text_sizes_measure_utf8_before_display_limits() {
+    let mut frames = tool_frames(&[("read", "commandExecution", "completed", None)]);
+    frames[0]["params"]["item"]["command"] = json!("echo 你好");
+    frames[1]["params"]["item"]["aggregatedOutput"] = json!("x".repeat(10_000));
+    let (mut control, _) = tool_turn(frames);
+    assert!(matches!(next(&mut control), AgentEvent::ToolStarted { .. }));
+    assert_eq!(control.last_tool_text_bytes(), Some(11));
+    let AgentEvent::ToolCompleted {
+        output: Some(text), ..
+    } = next(&mut control)
+    else {
+        panic!("expected command result");
+    };
+    assert_eq!(text.len(), koru_session_protocol::TOOL_CONTENT_CHARS);
+    assert_eq!(control.last_tool_text_bytes(), Some(10_000));
 }
 
 #[test]

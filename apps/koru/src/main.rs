@@ -37,6 +37,7 @@ mod canvas_view;
 mod chat_diagrams;
 #[cfg(all(windows, feature = "cloud-bot-preview"))]
 mod cloud_desktop;
+pub(crate) mod code;
 mod console;
 mod diff;
 mod feedback;

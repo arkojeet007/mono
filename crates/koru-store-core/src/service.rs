@@ -3793,6 +3793,49 @@ impl<C: Catalog, B: Backend> Store<C, B> {
     /// would park it as pending and apply nothing, with no error to notice.
     pub fn snapshot(&mut self, workspace: WorkspaceId, document: DocumentId) -> Result<Vec<u8>> {
         self.ensure_document(workspace, document)?;
+        self.export_snapshot(workspace, document)
+    }
+
+    /// Export a cold replica and its local journal position in the same Store
+    /// call. Sequence zero is a new document with no content commit yet.
+    pub fn snapshot_with_seq(
+        &mut self,
+        workspace: WorkspaceId,
+        document: DocumentId,
+    ) -> Result<(Vec<u8>, u64)> {
+        let (_, seq) = self.committed_position(workspace, document)?;
+        Ok((self.export_snapshot(workspace, document)?, seq))
+    }
+
+    /// An applied update can still be waiting for flush (including a failed
+    /// commit). Recovery can also leave the live replica behind the journal.
+    /// Neither may be labelled with the durable head. Compare decoded vectors
+    /// because their serialized map order is unspecified.
+    fn committed_position(
+        &mut self,
+        workspace: WorkspaceId,
+        document: DocumentId,
+    ) -> Result<(loro::VersionVector, u64)> {
+        let live = self.version(workspace, document)?;
+        let open = &self.open[&workspace];
+        let state = open
+            .repo
+            .document(document)?
+            .ok_or_else(|| Error::bare(Code::DocumentNotFound))?;
+        let seq = open.repo.journal_head(document)?;
+        let durable = if seq == 0 && state.version_vector.is_empty() {
+            loro::VersionVector::default()
+        } else {
+            loro::VersionVector::decode(&state.version_vector)
+                .map_err(|_| Error::bare(Code::VersionUnavailable))?
+        };
+        if live != durable {
+            return Err(Error::bare(Code::VersionUnavailable));
+        }
+        Ok((live, seq))
+    }
+
+    fn export_snapshot(&self, workspace: WorkspaceId, document: DocumentId) -> Result<Vec<u8>> {
         let open = &self.open[&workspace];
         let manifest = open.is_manifest(document);
         let bytes = if manifest {
@@ -4051,6 +4094,30 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         from: &loro::VersionVector,
     ) -> Result<Vec<u8>> {
         self.ensure_document(workspace, document)?;
+        self.export_updates_since(workspace, document, from)
+    }
+
+    /// Catch up a seeded replica. When already current, return the head
+    /// without asking Loro to encode even an empty update.
+    pub fn updates_since_with_seq(
+        &mut self,
+        workspace: WorkspaceId,
+        document: DocumentId,
+        from: &loro::VersionVector,
+    ) -> Result<(Vec<u8>, u64)> {
+        let (ours, seq) = self.committed_position(workspace, document)?;
+        if from.includes_vv(&ours) {
+            return Ok((Vec::new(), seq));
+        }
+        Ok((self.export_updates_since(workspace, document, from)?, seq))
+    }
+
+    fn export_updates_since(
+        &self,
+        workspace: WorkspaceId,
+        document: DocumentId,
+        from: &loro::VersionVector,
+    ) -> Result<Vec<u8>> {
         let open = &self.open[&workspace];
         if open.is_manifest(document) {
             return open.manifest.export_updates_since(from);

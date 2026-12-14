@@ -383,9 +383,7 @@ impl MainView {
             // documents, projects and a workspace, all of which that crate is
             // chartered to name none of; and this makes a *new* run, so
             // nothing here goes back to the run it came from.
-            Request::ReRun(seed) => {
-                self.begin_delegation(crate::mainview::delegate::DelegationOrigin::ReRun { seed })
-            }
+            Request::ReRun(seed) => self.begin_rerun(&seed),
             // **A result opens as a tab, the way every other document in
             // Koru opens** (ADR-368). The run's own views stay exactly
             // where the person left them: nothing here goes back to the

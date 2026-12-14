@@ -49,6 +49,7 @@
 //! good-faith and consistent; the register of the Arabic and the Japanese in
 //! particular wants a person before a release.
 
+pub mod code;
 pub mod number;
 pub mod socials;
 pub mod store;

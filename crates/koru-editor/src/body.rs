@@ -28,7 +28,6 @@ use koru_core::{MarkSet, TextStyle};
 use koru_draw::theme;
 
 use crate::paragraph::Paragraph;
-use crate::pillinfo::info_for_node;
 use crate::tasks::{ActivitySink, TaskActivity};
 
 /// Answer SPEC §5's concurrent residue for one row, from the document.
@@ -56,6 +55,11 @@ fn note_unfinished_children(ws: &WorkspaceDoc, row: &mut Paragraph) {
 #[derive(Default)]
 pub struct Body {
     pub rows: Vec<Paragraph>,
+    // Built as rows are adopted. A status wake should visit only rows with
+    // assignments, even in a large document. Never rescan Loro on a tick.
+    pub(crate) assignments: HashMap<NodeId, crate::assignments::AssignmentRow>,
+    pub(crate) assignment_captions: HashMap<uuid::Uuid, crate::assignments::Caption>,
+    pub(crate) assignment_heights: HashMap<NodeId, (usize, f32, f32)>,
     /// Whether this body's text follows the person's document size.
     ///
     /// A document follows it. The chat composer is an editor too, laid out
@@ -365,6 +369,8 @@ impl Body {
         let mut previous: HashMap<NodeId, Paragraph> =
             self.rows.drain(..).map(|r| (r.id, r)).collect();
         self.callout_boxes.clear();
+        self.assignments.clear();
+        self.assignment_heights.clear();
         self.list_blocks.clear();
         let mut reread = 0usize;
 
@@ -385,19 +391,20 @@ impl Body {
                 Some(mut row) => {
                     reread += 1;
                     let runs = ws.runs(root).unwrap_or_default();
-                    let pills = info_for_node(ws, &node);
+                    let pills = self.row_pills(ws, &node);
                     row.adopt(&node, 0, runs, pills, None, 0);
                     row
                 }
                 None => {
                     reread += 1;
                     let runs = ws.runs(root).unwrap_or_default();
-                    let pills = info_for_node(ws, &node);
+                    let pills = self.row_pills(ws, &node);
                     Paragraph::from_node(&node, 0, runs, pills, None, 0)
                 }
             };
             row.is_title = true;
             row.wear_title_chips();
+            self.index_assignments(&node, self.rows.len(), &row.runs);
             note_unfinished_children(ws, &mut row);
             self.rows.push(row);
         }
@@ -548,7 +555,8 @@ impl Body {
                 };
 
             let runs = ws.runs(id).unwrap_or_default();
-            let pills = info_for_node(ws, &node);
+            let pills = self.row_pills(ws, &node);
+            self.index_assignments(&node, self.rows.len(), &runs);
             // A flat view zeroes depth for prose, but a list subtree keeps its
             // tree depth so items indent and sub-items nest. The list stack
             // being non-empty is the ADR-23 exception.
@@ -751,10 +759,12 @@ impl Body {
             return false;
         };
         let runs = ws.runs(id).unwrap_or_default();
-        let pills = info_for_node(ws, &node);
-        let Some(row) = self.rows.iter_mut().find(|r| r.id == id) else {
+        let pills = self.row_pills(ws, &node);
+        let Some(index) = self.rows.iter().position(|r| r.id == id) else {
             return false;
         };
+        self.index_assignments(&node, index, &runs);
+        let row = &mut self.rows[index];
         let depth = row.depth;
         let list_style = row.list_style;
         let list_index = row.list_index;
@@ -1869,6 +1879,21 @@ impl Body {
             }
         }
         self.apply_composition(ws);
+    }
+
+    /// Preserve the pre-reflow geometry once even if multiple pills change.
+    pub fn mark_row_dirty(&mut self, node_id: NodeId) -> Option<usize> {
+        let i = self
+            .assignments
+            .get(&node_id)
+            .map(|entry| entry.index)
+            .or_else(|| self.rows.iter().position(|row| row.id == node_id))?;
+        let row = self.rows.get_mut(i).filter(|row| row.id == node_id)?;
+        self.assignment_heights
+            .entry(node_id)
+            .or_insert((i, row.y, row.height));
+        row.dirty = true;
+        Some(i)
     }
 
     /// Take the activity this view's task gestures owe, leaving none behind.

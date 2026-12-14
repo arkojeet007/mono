@@ -624,61 +624,25 @@ impl AiPersistence for Repository {
     }
 
     fn search(&self, query: &AiSearchQuery) -> Result<AiSearchPage, AiError> {
-        let text = fts_query(&query.text);
-        if text.is_empty() || query.limit == 0 {
+        let trimmed = query.text.trim();
+        if trimmed.is_empty() || query.limit == 0 {
             return Ok(AiSearchPage {
                 hits: Vec::new(),
                 next_cursor: None,
             });
         }
+        let text = fts_query(trimmed);
+        let title_words: Vec<Vec<char>> = trimmed
+            .split_whitespace()
+            .map(|word| word.chars().map(lower_char).collect())
+            .collect();
         let offset = query
             .cursor
             .as_deref()
             .and_then(|cursor| cursor.parse::<usize>().ok())
             .unwrap_or_default();
         let limit = usize::from(query.limit.min(200));
-        let fetch = limit.saturating_add(1);
-        let mut statement = self
-            .connection
-            .prepare(
-                "WITH matches AS (
-                    SELECT chat.id AS chat_id, message.id AS message_id,
-                           block.id AS block_id, chat.title AS chat_title,
-                           snippet(message_blocks_fts, 0, char(1), char(2), ' ... ', 24) AS snippet,
-                           bm25(message_blocks_fts) AS rank,
-                           message.ordinal AS message_ordinal,
-                           block.ordinal AS block_ordinal,
-                           chat.profile_id AS profile_id
-                      FROM message_blocks_fts
-                      JOIN message_blocks AS block ON block.rowid = message_blocks_fts.rowid
-                      JOIN messages AS message ON message.id = block.message_id
-                      JOIN chats AS chat ON chat.id = message.chat_id
-                     WHERE message_blocks_fts MATCH ?1
-                       AND message.state = 'complete'
-                       AND NOT EXISTS(SELECT 1 FROM bot_chats b WHERE b.chat_id=chat.id)
-                       AND (?4 = 0 OR chat.private = 0 OR chat.id = ?5)
-                       AND (?6 IS NULL OR chat.profile_id = ?6)
-                       AND (?7 IS NULL OR chat.profile_id IS NULL
-                            OR chat.profile_id NOT IN (SELECT value FROM json_each(?7)))
-                       AND (?4 = 0 OR ?5 IS NULL OR chat.profile_id IS (
-                           SELECT calling.profile_id FROM chats AS calling
-                            WHERE calling.id = ?5
-                       ))
-                ), ranked AS (
-                    SELECT *,
-                           row_number() OVER (
-                               PARTITION BY message_id
-                               ORDER BY rank, block_ordinal, block_id
-                           ) AS response_rank
-                      FROM matches
-                )
-                SELECT chat_id, message_id, block_id, chat_title, snippet, rank, profile_id
-                  FROM ranked
-                 WHERE response_rank = 1
-                 ORDER BY rank, message_ordinal DESC, block_ordinal, block_id
-                 LIMIT ?2 OFFSET ?3",
-            )
-            .map_err(storage_failed)?;
+        let fetch = offset.saturating_add(limit).saturating_add(1);
         let calling_chat = match query.visibility {
             ChatAccessLens::ToolSurface { calling_chat } => {
                 calling_chat.map(|chat| chat.to_storage())
@@ -686,6 +650,7 @@ impl AiPersistence for Repository {
             ChatAccessLens::UserSurface => None,
         };
         let tool_surface = matches!(query.visibility, ChatAccessLens::ToolSurface { .. });
+        let profile = query.profile.map(|profile| profile.to_storage());
         // The removed profiles as one JSON array of their ids, which
         // `json_each` reads back; ids are UUIDs, so nothing needs escaping.
         let removed = (!query.removed_profiles.is_empty()).then(|| {
@@ -696,37 +661,140 @@ impl AiPersistence for Repository {
                 .collect();
             format!("[{}]", ids.join(","))
         });
-        let rows = statement
+
+        let body_hits = if text.is_empty() {
+            Vec::new()
+        } else {
+            let mut statement = self
+                .connection
+                .prepare(
+                    "WITH matches AS (
+                        SELECT chat.id AS chat_id, message.id AS message_id,
+                               block.id AS block_id, chat.title AS chat_title,
+                               snippet(message_blocks_fts, 0, char(1), char(2), ' ... ', 24) AS snippet,
+                               bm25(message_blocks_fts) AS rank,
+                               message.ordinal AS message_ordinal,
+                               block.ordinal AS block_ordinal,
+                               chat.profile_id AS profile_id
+                          FROM message_blocks_fts
+                          JOIN message_blocks AS block ON block.rowid = message_blocks_fts.rowid
+                          JOIN messages AS message ON message.id = block.message_id
+                          JOIN chats AS chat ON chat.id = message.chat_id
+                         WHERE message_blocks_fts MATCH ?1
+                           AND message.state = 'complete'
+                           AND NOT EXISTS(SELECT 1 FROM bot_chats b WHERE b.chat_id = chat.id)
+                           AND (?3 = 0 OR chat.private = 0 OR chat.id = ?4)
+                           AND (?5 IS NULL OR chat.profile_id = ?5)
+                           AND (?6 IS NULL OR chat.profile_id IS NULL
+                                OR chat.profile_id NOT IN (SELECT value FROM json_each(?6)))
+                           AND (?3 = 0 OR ?4 IS NULL OR chat.profile_id IS (
+                               SELECT calling.profile_id FROM chats AS calling
+                                WHERE calling.id = ?4
+                           ))
+                    ), ranked AS (
+                        SELECT *,
+                               row_number() OVER (
+                                   PARTITION BY message_id
+                                   ORDER BY rank, block_ordinal, block_id
+                               ) AS response_rank
+                          FROM matches
+                    )
+                    SELECT chat_id, message_id, block_id, chat_title, snippet, rank, profile_id
+                      FROM ranked
+                     WHERE response_rank = 1
+                     ORDER BY rank, message_ordinal DESC, block_ordinal, block_id
+                     LIMIT ?2",
+                )
+                .map_err(storage_failed)?;
+            let rows = statement
+                .query_map(
+                    params![
+                        text,
+                        i64::try_from(fetch).unwrap_or(i64::MAX),
+                        tool_surface,
+                        calling_chat,
+                        profile,
+                        removed,
+                    ],
+                    |row| {
+                        let rank: f64 = row.get(5)?;
+                        let marked: String = row.get(4)?;
+                        let (snippet, spans) = highlighted_snippet(&marked);
+                        Ok(AiSearchHit {
+                            chat_id: required_id(row, 0, ChatId::parse, "ChatId")?,
+                            message_id: required_id(row, 1, MessageId::parse, "MessageId")?,
+                            block_id: required_id(row, 2, MessageBlockId::parse, "MessageBlockId")?,
+                            chat_title: row.get(3)?,
+                            snippet,
+                            spans,
+                            score: (-rank) as f32,
+                            profile_id: optional_id(row, 6, ProfileId::parse, "ProfileId")?,
+                        })
+                    },
+                )
+                .map_err(storage_failed)?;
+            collect_rows(rows)?
+        };
+
+        // Also find visible chats whose title matches the query (e.g. project
+        // or worktree chats such as `sliechti/bots`), skipping chats that
+        // already appeared via a finalized message block hit so a single chat
+        // is not listed twice.
+        let body_chat_ids: std::collections::HashSet<ChatId> =
+            body_hits.iter().map(|hit| hit.chat_id).collect();
+        let mut title_statement = self
+            .connection
+            .prepare(
+                "SELECT chat.id, chat.title, chat.profile_id
+                   FROM chats AS chat
+                  WHERE EXISTS (SELECT 1 FROM messages WHERE messages.chat_id = chat.id)
+                    AND NOT EXISTS(SELECT 1 FROM bot_chats b WHERE b.chat_id = chat.id)
+                    AND (?1 = 0 OR chat.private = 0 OR chat.id = ?2)
+                    AND (?3 IS NULL OR chat.profile_id = ?3)
+                    AND (?4 IS NULL OR chat.profile_id IS NULL
+                         OR chat.profile_id NOT IN (SELECT value FROM json_each(?4)))
+                    AND (?1 = 0 OR ?2 IS NULL OR chat.profile_id IS (
+                        SELECT calling.profile_id FROM chats AS calling
+                         WHERE calling.id = ?2
+                    ))
+                  ORDER BY chat.updated_at_ms DESC, chat.id ASC",
+            )
+            .map_err(storage_failed)?;
+        let title_rows = title_statement
             .query_map(
-                params![
-                    text,
-                    i64::try_from(fetch).unwrap_or(i64::MAX),
-                    i64::try_from(offset).unwrap_or(i64::MAX),
-                    tool_surface,
-                    calling_chat,
-                    query.profile.map(|profile| profile.to_storage()),
-                    removed,
-                ],
+                params![tool_surface, calling_chat, profile, removed],
                 |row| {
-                    let rank: f64 = row.get(5)?;
-                    let marked: String = row.get(4)?;
-                    let (snippet, spans) = highlighted_snippet(&marked);
-                    Ok(AiSearchHit {
-                        chat_id: required_id(row, 0, ChatId::parse, "ChatId")?,
-                        message_id: required_id(row, 1, MessageId::parse, "MessageId")?,
-                        block_id: required_id(row, 2, MessageBlockId::parse, "MessageBlockId")?,
-                        chat_title: row.get(3)?,
-                        snippet,
-                        spans,
-                        score: (-rank) as f32,
-                        profile_id: optional_id(row, 6, ProfileId::parse, "ProfileId")?,
-                    })
+                    Ok((
+                        required_id(row, 0, ChatId::parse, "ChatId")?,
+                        row.get::<_, String>(1)?,
+                        optional_id(row, 2, ProfileId::parse, "ProfileId")?,
+                    ))
                 },
             )
             .map_err(storage_failed)?;
-        let mut hits = collect_rows(rows)?;
-        let has_more = hits.len() > limit;
-        hits.truncate(limit);
+        let mut combined = Vec::new();
+        for item in title_rows {
+            let (chat_id, title, profile_id) = item.map_err(storage_failed)?;
+            if body_chat_ids.contains(&chat_id) {
+                continue;
+            }
+            if let Some(spans) = title_match_spans(&title, &title_words) {
+                combined.push(AiSearchHit {
+                    chat_id,
+                    message_id: MessageId::from_uuid(Uuid::nil()),
+                    block_id: MessageBlockId::from_uuid(Uuid::nil()),
+                    chat_title: title.clone(),
+                    snippet: title,
+                    spans,
+                    score: 10.0,
+                    profile_id,
+                });
+            }
+        }
+        combined.extend(body_hits);
+
+        let has_more = combined.len() > offset.saturating_add(limit);
+        let hits: Vec<AiSearchHit> = combined.into_iter().skip(offset).take(limit).collect();
         Ok(AiSearchPage {
             next_cursor: has_more.then(|| offset.saturating_add(hits.len()).to_string()),
             hits,
@@ -2515,6 +2583,46 @@ fn fts_query(text: &str) -> String {
         .map(|token| format!("\"{}\"", token.replace('"', "\"\"")))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+fn lower_char(ch: char) -> char {
+    ch.to_lowercase().next().unwrap_or(ch)
+}
+
+fn title_match_spans(title: &str, words: &[Vec<char>]) -> Option<Vec<AiSearchSpan>> {
+    if words.is_empty() || title.is_empty() {
+        return None;
+    }
+    let chars: Vec<(usize, char)> = title
+        .char_indices()
+        .map(|(byte, ch)| (byte, lower_char(ch)))
+        .collect();
+    let mut found = Vec::with_capacity(words.len());
+    for word in words {
+        let at = (0..chars.len()).find(|&start| {
+            chars.len() - start >= word.len()
+                && word
+                    .iter()
+                    .enumerate()
+                    .all(|(i, ch)| chars[start + i].1 == *ch)
+        })?;
+        let end = chars
+            .get(at + word.len())
+            .map_or(title.len(), |(byte, _)| *byte);
+        found.push(AiSearchSpan {
+            start: chars[at].0,
+            end,
+        });
+    }
+    found.sort_by_key(|span| span.start);
+    let mut merged: Vec<AiSearchSpan> = Vec::with_capacity(found.len());
+    for span in found {
+        match merged.last_mut() {
+            Some(last) if span.start <= last.end => last.end = last.end.max(span.end),
+            _ => merged.push(span),
+        }
+    }
+    Some(merged)
 }
 
 fn highlighted_snippet(marked: &str) -> (String, Vec<AiSearchSpan>) {

@@ -42,6 +42,8 @@ mod tests;
 pub(crate) const ZOOM_STEPS: [f32; 6] = [0.75, 0.9, 1.0, 1.1, 1.25, 1.5];
 
 pub(crate) fn lay_out(b: &mut Builder<'_>, lang: Lang, section: &TerminalSettings) {
+    default_shell_card(b, lang, section);
+
     b.card(Some(koru_i18n::t(lang, Key::SettingsAppearance)));
     b.row_choice(
         koru_i18n::t(lang, Key::SettingsTheme),
@@ -67,6 +69,37 @@ pub(crate) fn lay_out(b: &mut Builder<'_>, lang: Lang, section: &TerminalSetting
     zoom_row(b, lang, section);
 
     cursor_card(b, lang, section);
+}
+
+/// The built-in shell choices offered by the *Default shell* chips, matching
+/// the shell catalogue in `koru-session-profiles`.
+const SHELL_CHOICES: &[(&str, &str)] = &[("powershell", "PowerShell"), ("bash", "Bash")];
+
+/// **Default shell**: *System* (the OS platform shell) and one chip per
+/// built-in shell profile, each with its mark — the same chip bar as
+/// *Agent runtimes → Default agent*.
+fn default_shell_card(b: &mut Builder<'_>, lang: Lang, section: &TerminalSettings) {
+    let chosen = section
+        .default_shell
+        .as_deref()
+        .filter(|key| SHELL_CHOICES.iter().any(|(k, _)| *k == *key));
+    let mut chips = vec![(
+        Action::TerminalDefaultShell(None),
+        t(lang, Key::SettingsDefaultShellSystem).to_owned(),
+        Some("platform-shell".to_owned()),
+        chosen.is_none(),
+    )];
+    chips.extend(SHELL_CHOICES.iter().map(|(key, name)| {
+        (
+            Action::TerminalDefaultShell(Some((*key).to_owned())),
+            (*name).to_owned(),
+            Some((*key).to_owned()),
+            chosen == Some(*key),
+        )
+    }));
+    b.card(Some(t(lang, Key::SettingsDefaultShell)));
+    b.row_chips(chips);
+    b.note(t(lang, Key::SettingsDefaultShellHint));
 }
 
 /// The mono families, each set in its own face.

@@ -88,6 +88,7 @@ impl ManagedProviderFactory for Factory {
                 hashes: vec![],
                 history: Uuid::new_v4().to_string(),
                 events: VecDeque::new(),
+                last_tool_bytes: None,
                 caps: None,
                 question: None,
             }),
@@ -101,6 +102,7 @@ struct Agent {
     hashes: Vec<[u8; 32]>,
     history: String,
     events: VecDeque<AgentEvent>,
+    last_tool_bytes: Option<u64>,
     caps: Option<AgentCapabilities>,
     question: Option<(
         koru_session_protocol::QuestionRequestId,
@@ -212,7 +214,7 @@ impl AgentControl for Agent {
                 blocking: true,
                 delivery: koru_session_protocol::QuestionsDelivery::InTurn,
             });
-        } else if !self.plan.lost && !self.plan.hold {
+        } else if self.plan.spend || (!self.plan.lost && !self.plan.hold) {
             if self.plan.spend {
                 let tool_call_id: koru_session_protocol::ToolCallId =
                     uuid::Uuid::new_v4().to_string().parse().unwrap();
@@ -242,6 +244,16 @@ impl AgentControl for Agent {
                         ..Default::default()
                     },
                 });
+            }
+            if self.plan.lost || self.plan.hold {
+                self.events.push_back(AgentEvent::Usage {
+                    turn_id: input.turn_id,
+                    usage: koru_session_protocol::AgentUsage {
+                        input_tokens: Some(25_000),
+                        ..Default::default()
+                    },
+                });
+                return Ok(());
             }
             self.events.push_back(AgentEvent::MessageDelta {
                 turn_id: input.turn_id,
@@ -283,7 +295,16 @@ impl AgentControl for Agent {
         if self.plan.hold && self.events.is_empty() {
             std::thread::yield_now();
         }
-        Ok(self.events.pop_front())
+        let event = self.events.pop_front();
+        self.last_tool_bytes = match &event {
+            Some(AgentEvent::ToolStarted { .. }) => Some(42),
+            Some(AgentEvent::ToolCompleted { .. }) => Some(31_000),
+            _ => None,
+        };
+        Ok(event)
+    }
+    fn last_tool_text_bytes(&self) -> Option<u64> {
+        self.last_tool_bytes
     }
     fn cancel(&mut self, _: AgentTurnId) -> Result<(), ProviderFailure> {
         Ok(())
@@ -348,6 +369,7 @@ impl AgentControl for Agent {
 
 struct TestPort {
     instructions: Mutex<koru_delegate_preamble::Resolved>,
+    assigned: Mutex<Option<koru_delegate_preamble::Resolved>>,
     db: Mutex<Database>,
     bot: Uuid,
     worker: Uuid,
@@ -356,12 +378,16 @@ struct TestPort {
     events: Mutex<Vec<AgentEvent>>,
     issued: Mutex<std::collections::BTreeMap<Uuid, Uuid>>,
     fail_publish: AtomicBool,
+    final_stats: Mutex<Option<crate::messages::RunStats>>,
     steering_message: Mutex<Option<Envelope>>,
     question_answers: Mutex<crate::questions::Transient>,
 }
 impl Port for TestPort {
     fn instructions(&self) -> koru_delegate_preamble::Resolved {
         self.instructions.lock().unwrap().clone()
+    }
+    fn assigned_instructions(&self) -> Option<koru_delegate_preamble::Resolved> {
+        self.assigned.lock().unwrap().clone()
     }
     fn input(&self, delivery: &Delivery) -> Result<crate::workspace::input::Prepared, Error> {
         use crate::workspace::input::{File, Prepared};
@@ -549,7 +575,8 @@ impl Port for TestPort {
         )?;
         Ok(())
     }
-    fn retired(&self, turn: Turn) -> Result<(), Error> {
+    fn retired(&self, turn: Turn, stats: Option<crate::messages::RunStats>) -> Result<(), Error> {
+        *self.final_stats.lock().unwrap() = stats;
         self.db.lock().unwrap().interrupt_turn(turn)
     }
 }
@@ -561,6 +588,9 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
+        Self::with_message("owed synthetic work".into(), vec![])
+    }
+    fn with_message(body: String, references: Vec<serde_json::Value>) -> Self {
         let db = Database::in_memory().unwrap();
         let bot = Uuid::new_v4();
         let thread = Uuid::new_v4();
@@ -570,6 +600,7 @@ impl Fixture {
         let f = Self {
             port: Arc::new(TestPort {
                 instructions: Mutex::new(koru_delegate_preamble::session::bundled()),
+                assigned: Mutex::new(None),
                 db: Mutex::new(db),
                 bot,
                 worker: Uuid::new_v4(),
@@ -578,6 +609,7 @@ impl Fixture {
                 events: Mutex::new(vec![]),
                 issued: Mutex::new(Default::default()),
                 fail_publish: AtomicBool::new(false),
+                final_stats: Mutex::default(),
                 steering_message: Mutex::new(None),
                 question_answers: Mutex::new(Default::default()),
             }),
@@ -595,13 +627,14 @@ impl Fixture {
                     sender: "person".into(),
                 },
                 &Envelope {
+                    mentions: Vec::new(),
                     id: Uuid::new_v4(),
                     to: bot,
                     thread: Some(thread),
                     in_reply_to: None,
-                    body: "owed synthetic work".into(),
+                    body,
                     attachments: vec![],
-                    references: vec![],
+                    references,
                     deadline_ms: None,
                     reply_to: ReplyTo::Thread,
                 },
@@ -661,6 +694,7 @@ fn selected_skills_reach_the_provider_once_in_first_seen_order() {
                     sender: "person".into(),
                 },
                 &Envelope {
+                    mentions: Vec::new(),
                     id: Uuid::new_v4(),
                     to: f.port.bot,
                     thread: Some(f.thread),
@@ -712,6 +746,7 @@ fn provider_capability_selects_native_image_or_explicit_path_input() {
             db.accept_message(
                 &person,
                 &Envelope {
+                    mentions: Vec::new(),
                     id: Uuid::new_v4(),
                     to: f.port.bot,
                     thread: Some(f.thread),
@@ -767,6 +802,7 @@ fn file_paths_are_part_of_the_exact_journaled_input_and_resume_proof() {
         db.accept_message(
             &person,
             &Envelope {
+                mentions: Vec::new(),
                 id: Uuid::new_v4(),
                 to: f.port.bot,
                 thread: Some(f.thread),
@@ -875,6 +911,7 @@ fn unqualified_input(unqualified_claude: bool) {
         ..Default::default()
     });
     *f.port.steering_message.lock().unwrap() = Some(Envelope {
+        mentions: Vec::new(),
         id: Uuid::new_v4(),
         to: f.port.bot,
         thread: Some(f.thread),
@@ -903,6 +940,7 @@ fn native_steer_confirmation_and_lost_confirmation_preserve_delivery_evidence() 
             ..Default::default()
         });
         *f.port.steering_message.lock().unwrap() = Some(Envelope {
+            mentions: Vec::new(),
             id: Uuid::new_v4(),
             to: f.port.bot,
             thread: Some(f.thread),
@@ -1073,6 +1111,7 @@ fn two_conversations_have_independent_sessions_and_retirement() {
                 sender: "person".into(),
             },
             &Envelope {
+                mentions: Vec::new(),
                 id: Uuid::new_v4(),
                 to: f.port.bot,
                 thread: Some(thread),
@@ -1286,8 +1325,43 @@ fn unconfirmed_shutdown_keeps_slot_fenced_and_never_launches_rebuild() {
 }
 
 #[test]
+fn final_usage_survives_stop_or_provider_exit_and_supersedes_the_previous_report() {
+    for lost in [true, false] {
+        let f = Fixture::new();
+        f.plan(Plan {
+            lost,
+            hold: !lost,
+            spend: true,
+            ..Default::default()
+        });
+        if lost {
+            assert!(matches!(f.run(), Err(Failure::ProviderEnded)));
+        } else {
+            let mut pool = Pool::new(f.port.worker, BotDatabase::in_memory().unwrap()).unwrap();
+            pool.admit(f.start()).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !f.port.events.lock().unwrap().iter().any(
+                |event| matches!(event, AgentEvent::Usage { usage, .. } if usage.input_tokens == Some(25_000))
+            ) {
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            pool.stop(f.thread);
+            assert!(finish(&mut pool).retired);
+        }
+        let stats = f.port.final_stats.lock().unwrap().take().unwrap();
+        assert_eq!(stats.usage.unwrap().input_tokens, Some(25_000));
+        assert_eq!(stats.tools.len(), 1);
+    }
+}
+
+#[test]
 fn failed_publish_retires_without_answering_then_two_resumes_do_not_resend_work() {
     let f = Fixture::new();
+    f.plan(Plan {
+        spend: true,
+        ..Default::default()
+    });
     f.port
         .fail_publish
         .store(true, std::sync::atomic::Ordering::Release);
@@ -1296,6 +1370,9 @@ fn failed_publish_retires_without_answering_then_two_resumes_do_not_resend_work(
         Err(Failure::Engine(Error::StorageUnavailable))
     ));
     let original = f.port.offers.lock().unwrap()[0].id;
+    let stats = f.port.final_stats.lock().unwrap().take().unwrap();
+    assert_eq!(stats.usage.unwrap().input_tokens, Some(1200));
+    assert_eq!(stats.tools.len(), 1);
     assert!(f.run().is_err());
     f.port
         .fail_publish
@@ -1377,6 +1454,7 @@ fn a_finished_turn_keeps_its_time_usage_and_tool_calls() {
         ..Default::default()
     });
     f.run().unwrap();
+    assert!(f.port.final_stats.lock().unwrap().is_none());
     let stats: String = f
         .port
         .db
@@ -1399,6 +1477,8 @@ fn a_finished_turn_keeps_its_time_usage_and_tool_calls() {
     assert_eq!(stats.tools.len(), 1);
     assert_eq!(stats.tools[0].label, "Read the sheet");
     assert_eq!(stats.tools[0].kind, "mcp_tool");
+    assert_eq!(stats.tools[0].request_bytes, Some(42));
+    assert_eq!(stats.tools[0].result_bytes, Some(31_000));
     assert!(stats.tools[0].succeeded);
 }
 

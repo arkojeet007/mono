@@ -151,21 +151,27 @@ pub fn place(window: &winit::window::Window, what: Placement, default_size: (u32
     let Some(work) = work_area(&monitor) else {
         return;
     };
-    let size = window.outer_size();
-
-    let _ = size;
-    let (x, y, w, h) = match what {
-        Placement::Half(side) => half(work, side),
-        Placement::Reset => reset_rect(work, default_size),
-    };
-    if w == 0 || h == 0 {
-        return;
-    }
     if window.is_maximized() {
         window.set_maximized(false);
     }
+    // Placement targets the outer work area. winit requests client pixels,
+    // which exclude the classic shadow row on an undecorated Windows window.
+    let frame_height = window
+        .outer_size()
+        .height
+        .saturating_sub(window.inner_size().height);
+    let (x, y, w, h) = match what {
+        Placement::Half(side) => half(work, side),
+        Placement::Reset => reset_rect(
+            work,
+            (default_size.0, default_size.1.saturating_add(frame_height)),
+        ),
+    };
+    if w == 0 || h <= frame_height {
+        return;
+    }
     window.set_outer_position(PhysicalPosition::new(x, y));
-    let _ = window.request_inner_size(PhysicalSize::new(w, h));
+    let _ = window.request_inner_size(PhysicalSize::new(w, h - frame_height));
 }
 
 /// Elsewhere there is no work-area call to make through this crate's one

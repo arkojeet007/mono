@@ -2,6 +2,7 @@
 use super::*;
 use crate::capacity::{Admission, Decision};
 use rusqlite::params;
+mod assignment;
 mod cards;
 mod handoff;
 mod lifecycle;
@@ -67,6 +68,7 @@ impl Fixture {
             .accept_message(
                 &self.who,
                 &messages::Envelope {
+                    mentions: Vec::new(),
                     id: Uuid::new_v4(),
                     to: self.bot.id,
                     thread: Some(thread),
@@ -518,6 +520,48 @@ fn a_failed_start_can_start_new_or_stop_with_what_waits_behind_it() {
 /// **A Bot moves to another folder only while it is not working**
 /// (2026-12-01), even once its folder is fixed: the folder and the time of
 /// the move are recorded, and each of its conversations says so.
+#[test]
+fn folder_move_skips_an_unpublished_assignment_and_leaves_it_cancellable() {
+    let mut f = Fixture::new();
+    let bot = f.bot.id;
+    let draft = messages::assignment::prepare(
+        &mut f.db,
+        &f.who,
+        Uuid::new_v4(),
+        &[bot],
+        &koru_ai_core::bots::assignment::EntityOrigin {
+            workspace_id: f.bot.definition.access.workspace.as_uuid(),
+            document_id: Uuid::new_v4(),
+            node_id: Some(Uuid::new_v4()),
+            entity_kind: "task".into(),
+            title_snapshot: "Draft".into(),
+            excerpt_snapshot: String::new(),
+        },
+        1,
+    )
+    .unwrap();
+    f.change(Change::MoveFolder {
+        bot,
+        revision: 1,
+        folder: Some(
+            if cfg!(windows) {
+                "C:/synthetic/moved"
+            } else {
+                "/synthetic/moved"
+            }
+            .into(),
+        ),
+    });
+    let page = super::lists::conversations(&f.db.connection, &f.who, bot, None, 10).unwrap();
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    assert_eq!(page["items"][0]["id"], serde_json::json!(f.bot.main_thread));
+    assert_eq!(
+        f.db.read_messages_for_bot(bot, draft, 0).err(),
+        Some(Error::NotAllowed)
+    );
+    messages::assignment::cancel(&mut f.db, &f.who, draft).unwrap();
+}
+
 #[test]
 fn a_fixed_folder_moves_while_the_bot_is_not_working() {
     let mut f = Fixture::new();

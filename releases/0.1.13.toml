@@ -1,0 +1,57 @@
+title = "A smoother workspace, better imports, and Bots on Mac"
+
+summary = [
+  "Large workspaces do less background work, and Evernote imports keep more notes and preserve clipped web pages as attached HTML files.",
+  "Bots now run on Mac, and Mac Cloud connections no longer stall during setup.",
+  "The Welcome page offers appearance and input setup plus links for connecting your AI assistants.",
+  "Nested-list copying, chat text selection, account switching, and document finding are more reliable.",
+]
+
+body = """
+## Welcome and navigation
+
+- Choose the theme, accent, font, and text size directly on the Welcome page. Set up voice input and text recognition, manage agent runtimes, and create your first Bot from its setup sections.
+- New assistant links help connect Claude, ChatGPT, Grok, and other MCP clients to the Cloud workspaces you approve at sign-in. The page also offers the server address to copy and a plugin download link.
+- The current Profile's check mark becomes a settings control on hover or keyboard focus. Clicking an unpinned visiting workspace in the rail now switches back to it.
+
+## Evernote imports
+
+- Notes containing linked pictures no longer fail because nested links overlap. Imports also wait and retry when the Store is busy instead of immediately treating those documents as lost.
+- Large imports store documents in batches, and adding a document no longer rewrites the entire workspace listing.
+- Marked web clips become self-contained HTML attachments that retain the page's layout and embedded pictures. Text written around a clip stays in the note; the clipped text lives in the attachment. Older clips without the marker keep the previous text conversion. Existing imports are unchanged.
+- Typewriter text, defined terms, short quotations, and table captions preserve more of their formatting. Import warnings are grouped under each note's title, with repeated reasons counted together.
+
+## Editing and finding
+
+- Copying nested lists preserves their indentation inside Koru and in HTML and plain-text clipboard output. Copying only sub-bullets rebases them correctly. Markdown file export is unchanged.
+- Multi-line chat drafts support continuous text selection, copying, cutting, pasting, and deletion across lines.
+- Find reaches document titles and schedule labels placed inside a line, highlights their visible bounds, and scrolls to the active match. Clicking outside Find keeps the position you clicked.
+- More math letters and Unicode symbols use available system fonts instead of missing-character boxes, while emoji keep their color. Coverage depends on installed fonts.
+
+## Bots and chats on Windows and Mac
+
+- Switching away from an exhausted or signed-out account passes the conversation to the next account without asking the unavailable account to write a handoff note. A failed handoff-note turn no longer leaves the switch stuck.
+- Larger picture-reading results no longer end a Bot turn at the old message-size limit. Failures after work has started say that the Bot stopped unexpectedly, and the sign-in banner's Sign in, Retry, and Stop links respond again.
+- Interrupted Bots and completed background tabs clear their working indicators. Live context usage keeps its current reading during a turn and clears when you change models.
+- The composer model button shows context usage. Right-click Send or Microphone, or dwell on the button, to open its options. Sending a quoted reply preserves your place in older chat history.
+- Routine and timeline links gain the same previews and formatting as chat links. You can ask a Bot to clear its pending Routine review cards, across all Routines or just one; open questions and failed starts remain.
+- Recent usage reported by running chats and Bots stays available when a provider's usage service is rate-limited. Newly added agent commands can take up to a minute to appear.
+
+## Mac
+
+- Bots can now start and run. The app also receives the permissions needed to manage its Bots rather than incorrectly reporting that they belong to another computer.
+- The first Cloud connection no longer stalls behind a bridge that disconnected after ten seconds.
+- The first-run window loses its duplicate title strip, and Profile emoji avatars are centered using their bitmap bounds.
+
+## Responsiveness and recovery
+
+- Idle windows do less background work. Working indicators share a slower cadence, and small Bot faces and tab spinners can redraw without repainting the whole window. Unfocused windows slow their animations and pause the caret.
+- Large workspaces avoid repeated per-file checks when opening or after an import. An empty Profile no longer repeatedly announces a catalog change when nothing changed.
+- The window can recover its graphics resources after a GPU device or surface failure instead of remaining frozen.
+- On Windows, covered, minimized, locked-screen, and other-virtual-desktop windows pause redraws. An uncovered window that remains unfocused may take up to a second to resume animation. DirectX 12 and Vulkan keep separate text-rendering settings.
+
+## Troubleshooting
+
+- Settings > System > Diagnostics > Record performance records processor and memory use across Koru's processes. Feedback reports retain more recent logs from each process; on Mac, opting to include logs also includes recent Koru crash reports.
+- On Windows and Mac, holding Shift during a plain launch lets you choose an isolated channel data folder. Cancelling exits without opening the usual folder.
+"""

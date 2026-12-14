@@ -430,7 +430,7 @@ fn routine_control_restore_lists_stay_until_the_list_is_refreshed() {
     assert!(restored.needs_a_look());
     assert_eq!(restored.needing_access, [needs_id]);
     assert_eq!(restored.still_on, [still_id]);
-    assert!(routines.refresh(false));
+    assert!(routines.refresh());
     assert_eq!(routines.controls_data().restored, None);
     assert!(!Restored::default().needs_a_look());
 }

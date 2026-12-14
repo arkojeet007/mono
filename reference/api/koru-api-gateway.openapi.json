@@ -2113,6 +2113,29 @@
         "type": "string"
       },
       "ArtifactCursor": {
+        "additionalProperties": false,
+        "description": "Keyset cursor for the same document-first order as the primary artifact.",
+        "properties": {
+          "document": {
+            "type": "boolean"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "updated_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "document",
+          "updated_at_ms",
+          "id"
+        ],
+        "type": "object"
+      },
+      "ArtifactCursor2": {
         "description": "Where a page of artifacts continues: after this one, newest first.",
         "properties": {
           "id": {
@@ -2225,6 +2248,14 @@
         "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
         "type": "string"
       },
+      "ArtifactKind": {
+        "enum": [
+          "document",
+          "file",
+          "image"
+        ],
+        "type": "string"
+      },
       "ArtifactTitle": {
         "description": "The title a result is named by on a device that cannot open its bytes\n(D27). A title is content: it is redacted like the objective.",
         "type": "string"
@@ -2315,6 +2346,62 @@
         "format": "uuid",
         "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
         "type": "string"
+      },
+      "Assignment": {
+        "additionalProperties": false,
+        "properties": {
+          "assignees": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "attachments": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "entity": {
+            "$ref": "#/components/schemas/EntityOrigin"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "instructions": {
+            "type": "string"
+          },
+          "mentions": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "supplied_context": {
+            "items": {
+              "$ref": "#/components/schemas/SuppliedContextRef"
+            },
+            "type": "array"
+          },
+          "thread": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "assignees",
+          "entity",
+          "instructions",
+          "supplied_context",
+          "attachments"
+        ],
+        "type": "object"
       },
       "AssociateBlob": {
         "description": "`POST /v1/workspaces/{id}/blobs/{hash}` — associate another workspace owned\nby the same Profile with one content-addressed blob.\n\nA selection moved across workspaces carries blob references in its CRDT\ncutting, and the target must be associated before those references are\npublished or it holds a reference it may not read.\n\n**Named for the association rather than a copy**, because no bytes move:\none stored object serves every workspace associated with it, and the\nassociation is the permission. The old name described a layout that filed\none picture once per workspace, and a caller that still believes it would\nduplicate a picture library across workspaces.",
@@ -3761,6 +3848,7 @@
         "properties": {
           "bot": {
             "format": "uuid",
+            "nullable": true,
             "type": "string"
           },
           "thread": {
@@ -3769,7 +3857,6 @@
           }
         },
         "required": [
-          "bot",
           "thread"
         ],
         "type": "object"
@@ -3795,6 +3882,13 @@
                 "nullable": true
               }
             ]
+          },
+          "rooms": {
+            "description": "Idle Rooms remain discoverable, including those without a Bot.",
+            "items": {
+              "$ref": "#/components/schemas/RoomActivity"
+            },
+            "type": "array"
           },
           "truncated": {
             "type": "boolean"
@@ -3942,6 +4036,25 @@
         ],
         "type": "object"
       },
+      "BotAssignmentOriginCursor": {
+        "additionalProperties": false,
+        "description": "Keyset order for authoritative discovery, including missing inline objects.",
+        "properties": {
+          "node_id": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "thread": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "thread"
+        ],
+        "type": "object"
+      },
       "BotChatCursor": {
         "additionalProperties": false,
         "description": "The position after the last conversation of a page, in the page's own\norder (main first, then newest first, then by ID). It names only what\nthat page already returned and grants nothing.",
@@ -4059,6 +4172,197 @@
       },
       "BotCommand": {
         "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "command": {
+                "enum": [
+                  "metrics_overview"
+                ],
+                "type": "string"
+              },
+              "range": {
+                "$ref": "#/components/schemas/MetricsRange"
+              },
+              "request_seq": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "requester_id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "scope": {
+                "$ref": "#/components/schemas/MetricsScope"
+              },
+              "window": {
+                "description": "UTC sample shared by sibling requests. Calendar boundaries are resolved locally.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "workspace": {
+                "$ref": "#/components/schemas/WorkspaceId"
+              }
+            },
+            "required": [
+              "command",
+              "workspace",
+              "scope",
+              "range",
+              "window",
+              "requester_id",
+              "request_seq"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "command": {
+                "enum": [
+                  "metrics_bots_page"
+                ],
+                "type": "string"
+              },
+              "cursor": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/MetricsCursor"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              },
+              "descending": {
+                "type": "boolean"
+              },
+              "expected_snapshot": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/MetricsSnapshotIdentity"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              },
+              "request": {
+                "$ref": "#/components/schemas/MetricsRequest"
+              },
+              "sort": {
+                "$ref": "#/components/schemas/MetricsSort"
+              }
+            },
+            "required": [
+              "command",
+              "request",
+              "sort",
+              "descending"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "command": {
+                "enum": [
+                  "metrics_routines_page"
+                ],
+                "type": "string"
+              },
+              "cursor": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/MetricsCursor"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              },
+              "descending": {
+                "type": "boolean"
+              },
+              "expected_snapshot": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/MetricsSnapshotIdentity"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              },
+              "request": {
+                "$ref": "#/components/schemas/MetricsRequest"
+              },
+              "sort": {
+                "$ref": "#/components/schemas/MetricsSort"
+              }
+            },
+            "required": [
+              "command",
+              "request",
+              "sort",
+              "descending"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "command": {
+                "enum": [
+                  "metrics_live"
+                ],
+                "type": "string"
+              },
+              "live_seq": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "requester_id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "scope": {
+                "$ref": "#/components/schemas/MetricsScope"
+              },
+              "visible_bots": {
+                "items": {
+                  "$ref": "#/components/schemas/BotId"
+                },
+                "type": "array"
+              },
+              "workspace": {
+                "$ref": "#/components/schemas/WorkspaceId"
+              }
+            },
+            "required": [
+              "command",
+              "workspace",
+              "scope",
+              "visible_bots",
+              "requester_id",
+              "live_seq"
+            ],
+            "type": "object"
+          },
           {
             "additionalProperties": false,
             "properties": {
@@ -6726,6 +7030,334 @@
       "BotResponse": {
         "oneOf": [
           {
+            "oneOf": [
+              {
+                "properties": {
+                  "data": {
+                    "$ref": "#/components/schemas/MetricsOverview"
+                  },
+                  "outcome": {
+                    "enum": [
+                      "ready"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "outcome",
+                  "data"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "data": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "engine_boot": {
+                        "format": "uuid",
+                        "type": "string"
+                      },
+                      "metrics_rev": {
+                        "format": "uint64",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "engine_boot",
+                      "metrics_rev"
+                    ],
+                    "type": "object"
+                  },
+                  "outcome": {
+                    "enum": [
+                      "stale_snapshot"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "outcome",
+                  "data"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "outcome": {
+                    "enum": [
+                      "superseded"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "outcome"
+                ],
+                "type": "object"
+              }
+            ],
+            "properties": {
+              "result": {
+                "enum": [
+                  "metrics_overview"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "type": "object"
+          },
+          {
+            "oneOf": [
+              {
+                "properties": {
+                  "data": {
+                    "$ref": "#/components/schemas/MetricsBotsPage"
+                  },
+                  "outcome": {
+                    "enum": [
+                      "ready"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "outcome",
+                  "data"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "data": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "engine_boot": {
+                        "format": "uuid",
+                        "type": "string"
+                      },
+                      "metrics_rev": {
+                        "format": "uint64",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "engine_boot",
+                      "metrics_rev"
+                    ],
+                    "type": "object"
+                  },
+                  "outcome": {
+                    "enum": [
+                      "stale_snapshot"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "outcome",
+                  "data"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "outcome": {
+                    "enum": [
+                      "superseded"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "outcome"
+                ],
+                "type": "object"
+              }
+            ],
+            "properties": {
+              "result": {
+                "enum": [
+                  "metrics_bots_page"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "type": "object"
+          },
+          {
+            "oneOf": [
+              {
+                "properties": {
+                  "data": {
+                    "$ref": "#/components/schemas/MetricsRoutinesPage"
+                  },
+                  "outcome": {
+                    "enum": [
+                      "ready"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "outcome",
+                  "data"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "data": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "engine_boot": {
+                        "format": "uuid",
+                        "type": "string"
+                      },
+                      "metrics_rev": {
+                        "format": "uint64",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "engine_boot",
+                      "metrics_rev"
+                    ],
+                    "type": "object"
+                  },
+                  "outcome": {
+                    "enum": [
+                      "stale_snapshot"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "outcome",
+                  "data"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "outcome": {
+                    "enum": [
+                      "superseded"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "outcome"
+                ],
+                "type": "object"
+              }
+            ],
+            "properties": {
+              "result": {
+                "enum": [
+                  "metrics_routines_page"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "type": "object"
+          },
+          {
+            "oneOf": [
+              {
+                "properties": {
+                  "data": {
+                    "$ref": "#/components/schemas/MetricsLiveSnapshot"
+                  },
+                  "outcome": {
+                    "enum": [
+                      "ready"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "outcome",
+                  "data"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "data": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "engine_boot": {
+                        "format": "uuid",
+                        "type": "string"
+                      },
+                      "metrics_rev": {
+                        "format": "uint64",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "engine_boot",
+                      "metrics_rev"
+                    ],
+                    "type": "object"
+                  },
+                  "outcome": {
+                    "enum": [
+                      "stale_snapshot"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "outcome",
+                  "data"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "outcome": {
+                    "enum": [
+                      "superseded"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "outcome"
+                ],
+                "type": "object"
+              }
+            ],
+            "properties": {
+              "result": {
+                "enum": [
+                  "metrics_live"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "type": "object"
+          },
+          {
             "description": "**A move that did not happen** (2026-12-01): the new folder already\nholds these names of the Bot's (at most [`MAX_FOLDER_CLASHES`]), and\n`more` beyond them. Nothing moved.",
             "properties": {
               "clashes": {
@@ -7409,6 +8041,20 @@
                 "format": "uuid",
                 "nullable": true,
                 "type": "string"
+              },
+              "thread": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ChatId"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ],
+                "description": "Only this assignment's blocked items. Cannot be combined with a\nRoutine filter or a result cursor."
               }
             },
             "required": [
@@ -9065,6 +9711,20 @@
       },
       "BotRoutineReviewItem": {
         "properties": {
+          "assignment_origin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReferenceOrigin"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ],
+            "description": "The same source pointer as the assignment pill, when this conversation\nquestion or failed start belongs to a submitted assignment."
+          },
           "card": {
             "format": "uuid",
             "type": "string"
@@ -9125,6 +9785,19 @@
             "format": "uint32",
             "minimum": 0,
             "type": "integer"
+          },
+          "room_hop_pause": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RoomHopPause"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
           },
           "routine": {
             "format": "uuid",
@@ -9591,6 +10264,532 @@
           {
             "additionalProperties": false,
             "properties": {
+              "bot": {
+                "$ref": "#/components/schemas/BotId"
+              },
+              "id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "add_participant"
+                ],
+                "type": "string"
+              },
+              "thread": {
+                "$ref": "#/components/schemas/ChatId"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "thread",
+              "bot"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "bot": {
+                "$ref": "#/components/schemas/BotId"
+              },
+              "id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "set_room_lead"
+                ],
+                "type": "string"
+              },
+              "thread": {
+                "$ref": "#/components/schemas/ChatId"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "thread",
+              "bot"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "continue_room"
+                ],
+                "type": "string"
+              },
+              "target": {
+                "description": "Exact head obligation of the pause the person reviewed.",
+                "format": "uuid",
+                "type": "string"
+              },
+              "thread": {
+                "$ref": "#/components/schemas/ChatId"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "thread",
+              "target"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "stop_room"
+                ],
+                "type": "string"
+              },
+              "target": {
+                "description": "Active turn, or front autonomous obligation when no turn is live.",
+                "format": "uuid",
+                "type": "string"
+              },
+              "thread": {
+                "$ref": "#/components/schemas/ChatId"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "thread",
+              "target"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "after": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/BotAssignmentOriginCursor"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              },
+              "document_id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "assignment_origins"
+                ],
+                "type": "string"
+              },
+              "workspace_id": {
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "workspace_id",
+              "document_id"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "assignees": {
+                "items": {
+                  "$ref": "#/components/schemas/BotId"
+                },
+                "type": "array"
+              },
+              "entity": {
+                "$ref": "#/components/schemas/EntityOrigin"
+              },
+              "id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "prepare_assignment"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "assignees",
+              "entity"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "enum": [
+                  "cancel_prepared_assignment"
+                ],
+                "type": "string"
+              },
+              "thread": {
+                "$ref": "#/components/schemas/ChatId"
+              }
+            },
+            "required": [
+              "kind",
+              "thread"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "assignees": {
+                "items": {
+                  "$ref": "#/components/schemas/BotId"
+                },
+                "type": "array"
+              },
+              "attachments": {
+                "items": {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "entity": {
+                "$ref": "#/components/schemas/EntityOrigin"
+              },
+              "id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "instructions": {
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "assign"
+                ],
+                "type": "string"
+              },
+              "mentions": {
+                "items": {
+                  "$ref": "#/components/schemas/BotId"
+                },
+                "type": "array"
+              },
+              "supplied_context": {
+                "items": {
+                  "$ref": "#/components/schemas/SuppliedContextRef"
+                },
+                "type": "array"
+              },
+              "thread": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ChatId"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "assignees",
+              "entity",
+              "instructions",
+              "supplied_context",
+              "attachments"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "enum": [
+                  "reconcile_origin_link"
+                ],
+                "type": "string"
+              },
+              "observed_present": {
+                "type": "boolean"
+              },
+              "store_doc_rev": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "thread": {
+                "$ref": "#/components/schemas/ChatId"
+              }
+            },
+            "required": [
+              "kind",
+              "thread",
+              "observed_present",
+              "store_doc_rev"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "enum": [
+                  "reference_summaries"
+                ],
+                "type": "string"
+              },
+              "targets": {
+                "items": {
+                  "$ref": "#/components/schemas/ReferenceTarget"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "kind",
+              "targets"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "after": {
+                "format": "uuid",
+                "nullable": true,
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "workspace_rooms"
+                ],
+                "type": "string"
+              },
+              "limit": {
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "workspace": {
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "workspace",
+              "limit"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "archive_room"
+                ],
+                "type": "string"
+              },
+              "revision": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "thread": {
+                "$ref": "#/components/schemas/ChatId"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "thread",
+              "revision"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "trash_room"
+                ],
+                "type": "string"
+              },
+              "revision": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "thread": {
+                "$ref": "#/components/schemas/ChatId"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "thread",
+              "revision"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "restore_room"
+                ],
+                "type": "string"
+              },
+              "revision": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "source": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "thread": {
+                "$ref": "#/components/schemas/ChatId"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "thread",
+              "revision",
+              "source"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "purge_room"
+                ],
+                "type": "string"
+              },
+              "revision": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "source": {
+                "description": "Exact Trash operation shown in the deletion confirmation.",
+                "format": "uuid",
+                "type": "string"
+              },
+              "thread": {
+                "$ref": "#/components/schemas/ChatId"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "thread",
+              "revision",
+              "source"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "before": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ArtifactCursor"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              },
+              "kind": {
+                "enum": [
+                  "thread_artifacts"
+                ],
+                "type": "string"
+              },
+              "limit": {
+                "description": "1 to 32 items, primary document first.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "thread": {
+                "$ref": "#/components/schemas/ChatId"
+              }
+            },
+            "required": [
+              "kind",
+              "thread",
+              "limit"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
               "after": {
                 "format": "uuid",
                 "nullable": true,
@@ -9866,6 +11065,12 @@
                   "send"
                 ],
                 "type": "string"
+              },
+              "mentions": {
+                "items": {
+                  "$ref": "#/components/schemas/BotId"
+                },
+                "type": "array"
               },
               "references": {
                 "items": {},
@@ -10366,6 +11571,19 @@
           "sender": {
             "type": "string"
           },
+          "sender_info": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReferenceParticipant"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
           "sequence": {
             "format": "uint64",
             "minimum": 0,
@@ -10491,7 +11709,7 @@
             "type": "string"
           },
           "deleted": {
-            "description": "**A Bot deleted for good** (2026-11-24) whose messages stay in this\nconversation: it is no participant any more, and has no name.",
+            "description": "A former participant whose messages remain. Rooms retain the\nspeaker's last name and avatar after permanent Bot deletion.",
             "type": "boolean"
           },
           "name": {
@@ -10617,6 +11835,263 @@
       },
       "BotThreadResponse": {
         "oneOf": [
+          {
+            "properties": {
+              "items": {
+                "items": {
+                  "$ref": "#/components/schemas/BotAssignmentOriginCursor"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "enum": [
+                  "assignment_origins"
+                ],
+                "type": "string"
+              },
+              "next": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/BotAssignmentOriginCursor"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "items"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "prepared_assignment"
+                ],
+                "type": "string"
+              },
+              "thread": {
+                "$ref": "#/components/schemas/ChatId"
+              }
+            },
+            "required": [
+              "kind",
+              "thread"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "cancelled_prepared_assignment"
+                ],
+                "type": "string"
+              },
+              "thread": {
+                "$ref": "#/components/schemas/ChatId"
+              }
+            },
+            "required": [
+              "kind",
+              "thread"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "origin_link"
+                ],
+                "type": "string"
+              },
+              "link_doc_rev": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "link_seq": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "link_state": {
+                "$ref": "#/components/schemas/LinkState"
+              },
+              "thread": {
+                "$ref": "#/components/schemas/ChatId"
+              }
+            },
+            "required": [
+              "kind",
+              "thread",
+              "link_state",
+              "link_seq",
+              "link_doc_rev"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "items": {
+                "items": {
+                  "$ref": "#/components/schemas/ReferenceSummary"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "enum": [
+                  "reference_summaries"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "items"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "items": {
+                "items": {
+                  "$ref": "#/components/schemas/RoomThread"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "enum": [
+                  "workspace_rooms"
+                ],
+                "type": "string"
+              },
+              "next": {
+                "format": "uuid",
+                "nullable": true,
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "items"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "room"
+                ],
+                "type": "string"
+              },
+              "room": {
+                "$ref": "#/components/schemas/RoomThread"
+              }
+            },
+            "required": [
+              "kind",
+              "room"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "room_changed"
+                ],
+                "type": "string"
+              },
+              "replayed": {
+                "type": "boolean"
+              },
+              "request": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "room": {
+                "$ref": "#/components/schemas/RoomThread"
+              }
+            },
+            "required": [
+              "kind",
+              "request",
+              "room",
+              "replayed"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "room_purged"
+                ],
+                "type": "string"
+              },
+              "replayed": {
+                "type": "boolean"
+              },
+              "request": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "thread": {
+                "$ref": "#/components/schemas/ChatId"
+              }
+            },
+            "required": [
+              "kind",
+              "request",
+              "thread",
+              "replayed"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "items": {
+                "items": {
+                  "$ref": "#/components/schemas/ThreadArtifact"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "enum": [
+                  "thread_artifacts"
+                ],
+                "type": "string"
+              },
+              "next": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ArtifactCursor"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "items"
+            ],
+            "type": "object"
+          },
           {
             "properties": {
               "items": {
@@ -10856,6 +12331,12 @@
           },
           {
             "properties": {
+              "assign_summary_rev": {
+                "default": 0,
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
               "boot": {
                 "format": "uuid",
                 "type": "string"
@@ -11178,6 +12659,19 @@
             "minimum": 0,
             "type": "integer"
           },
+          "room": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RoomInfo"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
           "settings_revision": {
             "format": "uint64",
             "minimum": 0,
@@ -11333,6 +12827,12 @@
                 "nullable": true
               }
             ]
+          },
+          "rooms": {
+            "items": {
+              "$ref": "#/components/schemas/RoomThread"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -13441,6 +14941,229 @@
                 "format": "uuid",
                 "type": "string"
               },
+              "id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "add_participant"
+                ],
+                "type": "string"
+              },
+              "thread": {
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "thread",
+              "bot"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "bot": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "set_room_lead"
+                ],
+                "type": "string"
+              },
+              "thread": {
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "thread",
+              "bot"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "continue_room"
+                ],
+                "type": "string"
+              },
+              "target": {
+                "description": "Exact head obligation of the pause the person reviewed.",
+                "format": "uuid",
+                "type": "string"
+              },
+              "thread": {
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "thread",
+              "target"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "stop_room"
+                ],
+                "type": "string"
+              },
+              "target": {
+                "description": "Active turn, or front autonomous obligation when no turn is live.",
+                "format": "uuid",
+                "type": "string"
+              },
+              "thread": {
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "thread",
+              "target"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "assignees": {
+                "items": {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "entity": {
+                "$ref": "#/components/schemas/EntityOrigin"
+              },
+              "id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "prepare_assignment"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "assignees",
+              "entity"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "enum": [
+                  "cancel_prepared_assignment"
+                ],
+                "type": "string"
+              },
+              "thread": {
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "thread"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "enum": [
+                  "assign"
+                ],
+                "type": "string"
+              },
+              "request": {
+                "$ref": "#/components/schemas/Assignment"
+              }
+            },
+            "required": [
+              "kind",
+              "request"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "enum": [
+                  "reconcile_origin_link"
+                ],
+                "type": "string"
+              },
+              "observed_present": {
+                "type": "boolean"
+              },
+              "store_doc_rev": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "thread": {
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "thread",
+              "observed_present",
+              "store_doc_rev"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "bot": {
+                "format": "uuid",
+                "type": "string"
+              },
               "done": {
                 "description": "OK rather than Skip: handled, nothing to do.",
                 "type": "boolean"
@@ -13580,6 +15303,7 @@
             "properties": {
               "bot": {
                 "format": "uuid",
+                "nullable": true,
                 "type": "string"
               },
               "id": {
@@ -13592,6 +15316,19 @@
                 ],
                 "type": "string"
               },
+              "room": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RoomConfirmation"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              },
               "thread": {
                 "format": "uuid",
                 "type": "string"
@@ -13600,7 +15337,6 @@
             "required": [
               "kind",
               "id",
-              "bot",
               "thread"
             ],
             "type": "object"
@@ -15945,6 +17681,41 @@
           }
         ]
       },
+      "EntityOrigin": {
+        "additionalProperties": false,
+        "properties": {
+          "document_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "entity_kind": {
+            "type": "string"
+          },
+          "excerpt_snapshot": {
+            "type": "string"
+          },
+          "node_id": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "title_snapshot": {
+            "type": "string"
+          },
+          "workspace_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "entity_kind",
+          "workspace_id",
+          "document_id",
+          "title_snapshot",
+          "excerpt_snapshot"
+        ],
+        "type": "object"
+      },
       "EntityRef": {
         "type": "string"
       },
@@ -16059,6 +17830,14 @@
             "format": "uuid",
             "nullable": true,
             "type": "string"
+          },
+          "mentions": {
+            "description": "Explicit Room recipients in person-selected order. Prose is never parsed.",
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "type": "array"
           },
           "references": {
             "items": {},
@@ -16894,6 +18673,12 @@
             "minimum": 0,
             "type": "integer"
           },
+          "assign_summary_rev": {
+            "format": "uint64",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
           "capabilities": {
             "items": {
               "type": "string"
@@ -16903,8 +18688,30 @@
           "channel": {
             "type": "string"
           },
+          "engine_boot": {
+            "description": "Supplied on authorized first-party assignment and Metrics probes.",
+            "nullable": true,
+            "type": "string"
+          },
           "gateway": {
             "$ref": "#/components/schemas/DomainReadiness"
+          },
+          "metrics_live_rev": {
+            "format": "uint64",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "metrics_rev": {
+            "format": "uint64",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "metrics_supported": {
+            "description": "A successful probe of an older engine returns Some(false). An\nunreachable engine fails the probe so clients can retry it.",
+            "nullable": true,
+            "type": "boolean"
           },
           "started_at": {
             "format": "int64",
@@ -17823,7 +19630,7 @@
             "default": "area"
           },
           "text_cutoff": {
-            "default": 0.05000000074505806,
+            "default": 0.0,
             "format": "float",
             "type": "number"
           },
@@ -17833,7 +19640,7 @@
             "type": "number"
           },
           "text_gamma": {
-            "default": 1.0,
+            "default": 1.25,
             "format": "float",
             "type": "number"
           },
@@ -18851,6 +20658,14 @@
         ],
         "type": "object"
       },
+      "LinkState": {
+        "enum": [
+          "pending",
+          "linked",
+          "unlinked"
+        ],
+        "type": "string"
+      },
       "ListChatsResponse": {
         "properties": {
           "chats": {
@@ -19369,6 +21184,992 @@
         "required": [
           "message_id",
           "usage"
+        ],
+        "type": "object"
+      },
+      "MetricsAccount": {
+        "additionalProperties": false,
+        "properties": {
+          "account_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "active_in_range_bots": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "provider": {
+            "nullable": true,
+            "type": "string"
+          },
+          "totals": {
+            "$ref": "#/components/schemas/MetricsTotals"
+          }
+        },
+        "required": [
+          "active_in_range_bots",
+          "totals"
+        ],
+        "type": "object"
+      },
+      "MetricsActivity": {
+        "additionalProperties": false,
+        "properties": {
+          "tokens": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "turns": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "turns",
+          "tokens"
+        ],
+        "type": "object"
+      },
+      "MetricsBotRow": {
+        "additionalProperties": false,
+        "properties": {
+          "avatar": {
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "bot_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BotId"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "last_context": {
+            "items": [
+              {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            ],
+            "maxItems": 2,
+            "minItems": 2,
+            "nullable": true,
+            "type": "array"
+          },
+          "model": {
+            "nullable": true,
+            "type": "string"
+          },
+          "name": {
+            "nullable": true,
+            "type": "string"
+          },
+          "provider": {
+            "nullable": true,
+            "type": "string"
+          },
+          "subtotal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MetricsSubtotal"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "totals": {
+            "$ref": "#/components/schemas/MetricsTotals"
+          }
+        },
+        "required": [
+          "totals"
+        ],
+        "type": "object"
+      },
+      "MetricsBotsPage": {
+        "additionalProperties": false,
+        "properties": {
+          "next": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MetricsCursor"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/MetricsBotRow"
+            },
+            "type": "array"
+          },
+          "snapshot": {
+            "$ref": "#/components/schemas/MetricsSnapshotIdentity"
+          }
+        },
+        "required": [
+          "snapshot",
+          "rows"
+        ],
+        "type": "object"
+      },
+      "MetricsCursor": {
+        "additionalProperties": false,
+        "properties": {
+          "after": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "descending": {
+            "type": "boolean"
+          },
+          "last_row_key": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "snapshot": {
+            "$ref": "#/components/schemas/MetricsSnapshotIdentity"
+          },
+          "sort": {
+            "$ref": "#/components/schemas/MetricsSort"
+          },
+          "table": {
+            "$ref": "#/components/schemas/MetricsTable"
+          }
+        },
+        "required": [
+          "snapshot",
+          "table",
+          "sort",
+          "descending",
+          "after",
+          "last_row_key"
+        ],
+        "type": "object"
+      },
+      "MetricsFiringCounts": {
+        "additionalProperties": false,
+        "properties": {
+          "answered": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "cancelled": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "failed": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "manual": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "missed": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "skipped": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "answered",
+          "failed",
+          "missed",
+          "skipped",
+          "cancelled",
+          "manual"
+        ],
+        "type": "object"
+      },
+      "MetricsLiveCounts": {
+        "additionalProperties": false,
+        "properties": {
+          "failed_start": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "needs_you": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "queued": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "running": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "running",
+          "queued",
+          "needs_you",
+          "failed_start"
+        ],
+        "type": "object"
+      },
+      "MetricsLiveSnapshot": {
+        "additionalProperties": false,
+        "properties": {
+          "awake_workers": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "device_slots": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "engine_boot": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "live_seq": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "metrics_live_rev": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "next_due_ms": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          },
+          "next_expiry_ms": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          },
+          "occupied": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "scoped": {
+            "$ref": "#/components/schemas/MetricsLiveCounts"
+          },
+          "visible": {
+            "items": {
+              "items": [
+                {
+                  "$ref": "#/components/schemas/BotId"
+                },
+                {
+                  "$ref": "#/components/schemas/MetricsLiveCounts"
+                }
+              ],
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "type": "array"
+          },
+          "workspace": {
+            "$ref": "#/components/schemas/MetricsLiveCounts"
+          }
+        },
+        "required": [
+          "engine_boot",
+          "metrics_live_rev",
+          "live_seq",
+          "workspace",
+          "scoped",
+          "device_slots",
+          "occupied",
+          "awake_workers",
+          "visible"
+        ],
+        "type": "object"
+      },
+      "MetricsMix": {
+        "additionalProperties": false,
+        "properties": {
+          "cache_read": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "cache_split_reported_turns": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "cache_write": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "output_non_reasoning": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reasoning": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reasoning_split_reported_turns": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "uncached_input": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unsplit_input": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unsplit_output": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "uncached_input",
+          "cache_read",
+          "cache_write",
+          "output_non_reasoning",
+          "reasoning",
+          "unsplit_input",
+          "unsplit_output",
+          "cache_split_reported_turns",
+          "reasoning_split_reported_turns"
+        ],
+        "type": "object"
+      },
+      "MetricsOverview": {
+        "additionalProperties": false,
+        "properties": {
+          "active_days": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "activity": {
+            "items": {
+              "$ref": "#/components/schemas/MetricsActivity"
+            },
+            "type": "array"
+          },
+          "api_measured_turns": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "api_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "bot_count": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "by_provider_account": {
+            "items": {
+              "$ref": "#/components/schemas/MetricsAccount"
+            },
+            "type": "array"
+          },
+          "firings": {
+            "$ref": "#/components/schemas/MetricsFiringCounts"
+          },
+          "mix": {
+            "$ref": "#/components/schemas/MetricsMix"
+          },
+          "model_calls": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "next_window_expiry_ms": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          },
+          "operations_applied": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "operations_refused": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "operations_unresolved": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "questions_answered": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "questions_cancelled": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "scope_title": {
+            "nullable": true,
+            "type": "string"
+          },
+          "show_routines": {
+            "type": "boolean"
+          },
+          "snapshot": {
+            "$ref": "#/components/schemas/MetricsSnapshotIdentity"
+          },
+          "sources": {
+            "items": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "maxItems": 6,
+            "minItems": 6,
+            "type": "array"
+          },
+          "tool_details": {
+            "default": [
+              {},
+              {},
+              {},
+              {},
+              {},
+              {},
+              {}
+            ],
+            "description": "Live, identified calls only, in the same category order as tools.\nKeys are canonical operation identifiers, never provider display text.",
+            "items": {
+              "additionalProperties": {
+                "$ref": "#/components/schemas/MetricsTools"
+              },
+              "type": "object"
+            },
+            "maxItems": 7,
+            "minItems": 7,
+            "type": "array"
+          },
+          "tools": {
+            "items": {
+              "$ref": "#/components/schemas/MetricsTools"
+            },
+            "maxItems": 7,
+            "minItems": 7,
+            "type": "array"
+          },
+          "tools_more": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "totals": {
+            "$ref": "#/components/schemas/MetricsTotals"
+          }
+        },
+        "required": [
+          "snapshot",
+          "bot_count",
+          "totals",
+          "mix",
+          "activity",
+          "active_days",
+          "api_ms",
+          "api_measured_turns",
+          "model_calls",
+          "sources",
+          "tools",
+          "tools_more",
+          "questions_answered",
+          "questions_cancelled",
+          "operations_applied",
+          "operations_refused",
+          "operations_unresolved",
+          "firings",
+          "show_routines",
+          "by_provider_account"
+        ],
+        "type": "object"
+      },
+      "MetricsRange": {
+        "enum": [
+          "day",
+          "week",
+          "month",
+          "all_time"
+        ],
+        "type": "string"
+      },
+      "MetricsRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "range": {
+            "$ref": "#/components/schemas/MetricsRange"
+          },
+          "request_seq": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "requester_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/MetricsScope"
+          },
+          "window": {
+            "description": "UTC sample shared by sibling requests. Calendar boundaries are resolved locally.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "workspace": {
+            "$ref": "#/components/schemas/WorkspaceId"
+          }
+        },
+        "required": [
+          "workspace",
+          "scope",
+          "range",
+          "window",
+          "requester_id",
+          "request_seq"
+        ],
+        "type": "object"
+      },
+      "MetricsRoutineRow": {
+        "additionalProperties": false,
+        "properties": {
+          "bot_avatar": {
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "bot_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BotId"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "bot_name": {
+            "nullable": true,
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "firings": {
+            "$ref": "#/components/schemas/MetricsFiringCounts"
+          },
+          "name": {
+            "nullable": true,
+            "type": "string"
+          },
+          "next_due_ms": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          },
+          "recurrence": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecurrenceRule"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "routine_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ScheduleId"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "subtotal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MetricsSubtotal"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "thread_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatId"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "totals": {
+            "$ref": "#/components/schemas/MetricsTotals"
+          }
+        },
+        "required": [
+          "enabled",
+          "totals",
+          "firings"
+        ],
+        "type": "object"
+      },
+      "MetricsRoutinesPage": {
+        "additionalProperties": false,
+        "properties": {
+          "next": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MetricsCursor"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/MetricsRoutineRow"
+            },
+            "type": "array"
+          },
+          "snapshot": {
+            "$ref": "#/components/schemas/MetricsSnapshotIdentity"
+          }
+        },
+        "required": [
+          "snapshot",
+          "rows"
+        ],
+        "type": "object"
+      },
+      "MetricsScope": {
+        "oneOf": [
+          {
+            "enum": [
+              "workspace"
+            ],
+            "type": "string"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "bot": {
+                "$ref": "#/components/schemas/BotId"
+              }
+            },
+            "required": [
+              "bot"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "thread": {
+                "$ref": "#/components/schemas/ChatId"
+              }
+            },
+            "required": [
+              "thread"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "routine": {
+                "$ref": "#/components/schemas/ScheduleId"
+              }
+            },
+            "required": [
+              "routine"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "MetricsSnapshotIdentity": {
+        "additionalProperties": false,
+        "properties": {
+          "engine_boot": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "metrics_rev": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "range": {
+            "$ref": "#/components/schemas/MetricsRange"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/MetricsScope"
+          },
+          "window": {
+            "$ref": "#/components/schemas/ResolvedTimeWindow"
+          },
+          "workspace": {
+            "$ref": "#/components/schemas/WorkspaceId"
+          }
+        },
+        "required": [
+          "engine_boot",
+          "metrics_rev",
+          "workspace",
+          "scope",
+          "range",
+          "window"
+        ],
+        "type": "object"
+      },
+      "MetricsSort": {
+        "enum": [
+          "tokens",
+          "turns",
+          "active_time",
+          "pages",
+          "name"
+        ],
+        "type": "string"
+      },
+      "MetricsSubtotal": {
+        "enum": [
+          "inactive",
+          "deleted"
+        ],
+        "type": "string"
+      },
+      "MetricsTable": {
+        "enum": [
+          "bots",
+          "routines"
+        ],
+        "type": "string"
+      },
+      "MetricsToolSamples": {
+        "additionalProperties": false,
+        "properties": {
+          "calls": {
+            "description": "Only calls with a reported value contribute to this average.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "total": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "calls"
+        ],
+        "type": "object"
+      },
+      "MetricsTools": {
+        "additionalProperties": false,
+        "properties": {
+          "calls": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "duration_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "estimated_cache_reads": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/MetricsToolSamples"
+              }
+            ],
+            "description": "Portion of the estimate attributable to cache reads when reported."
+          },
+          "estimated_tokens": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/MetricsToolSamples"
+              }
+            ],
+            "description": "Sum of equal shares of reported turn tokens, including cached input."
+          },
+          "request_bytes": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/MetricsToolSamples"
+              }
+            ],
+            "description": "Measured UTF-8 text sizes before shortening for display."
+          },
+          "result_bytes": {
+            "$ref": "#/components/schemas/MetricsToolSamples"
+          },
+          "succeeded": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "calls",
+          "succeeded",
+          "duration_ms"
+        ],
+        "type": "object"
+      },
+      "MetricsTotals": {
+        "additionalProperties": false,
+        "properties": {
+          "active_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "answered": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "failed": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "measured_turns": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "pages": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "stopped": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tokens": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "turns": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "usage_reported_turns": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "turns",
+          "answered",
+          "stopped",
+          "failed",
+          "tokens",
+          "usage_reported_turns",
+          "active_ms",
+          "measured_turns",
+          "pages"
         ],
         "type": "object"
       },
@@ -21888,6 +24689,79 @@
         ],
         "type": "object"
       },
+      "Purge": {
+        "description": "Exact deletion and replay identity, including the reviewed Room state.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "bot": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "bot"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "bot"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "bot": {
+                "format": "uuid",
+                "nullable": true,
+                "type": "string"
+              },
+              "id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "thread"
+                ],
+                "type": "string"
+              },
+              "room": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RoomConfirmation"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              },
+              "thread": {
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "thread"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "PurgeRunResponse": {
         "description": "`POST /v1/runs/{run}/purge`: **the trash was emptied, and this run is\ngone.**\n\nEverything this device holds about it: the ledger's rows, its authority\nrecord, and its working folder **when Koru made that folder**. A run\nscoped to a project ran inside the person's own repository, and that\ndirectory was theirs before the run and is theirs after — `folder` says\nwhich of those happened, because a trash that quietly did less than it\noffered teaches somebody that it did more.\n\nThe Run document is not purged here: it is a document of the workspace's\nmanifest, and the caller removes it once this has answered. Ordered that\nway deliberately — a folder the filesystem refuses is\n`run_folder_not_removed` with nothing changed, so the run stays in the\ntrash and can be deleted again.",
         "properties": {
@@ -21917,6 +24791,315 @@
       },
       "Query": {
         "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "enum": [
+                  "metrics_overview"
+                ],
+                "type": "string"
+              },
+              "range": {
+                "$ref": "#/components/schemas/MetricsRange"
+              },
+              "request_seq": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "requester_id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "scope": {
+                "$ref": "#/components/schemas/MetricsScope"
+              },
+              "window": {
+                "description": "UTC sample shared by sibling requests. Calendar boundaries are resolved locally.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "workspace": {
+                "$ref": "#/components/schemas/WorkspaceId"
+              }
+            },
+            "required": [
+              "kind",
+              "workspace",
+              "scope",
+              "range",
+              "window",
+              "requester_id",
+              "request_seq"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "cursor": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/MetricsCursor"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              },
+              "descending": {
+                "type": "boolean"
+              },
+              "expected_snapshot": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/MetricsSnapshotIdentity"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              },
+              "kind": {
+                "enum": [
+                  "metrics_bots_page"
+                ],
+                "type": "string"
+              },
+              "request": {
+                "$ref": "#/components/schemas/MetricsRequest"
+              },
+              "sort": {
+                "$ref": "#/components/schemas/MetricsSort"
+              }
+            },
+            "required": [
+              "kind",
+              "request",
+              "sort",
+              "descending"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "cursor": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/MetricsCursor"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              },
+              "descending": {
+                "type": "boolean"
+              },
+              "expected_snapshot": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/MetricsSnapshotIdentity"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              },
+              "kind": {
+                "enum": [
+                  "metrics_routines_page"
+                ],
+                "type": "string"
+              },
+              "request": {
+                "$ref": "#/components/schemas/MetricsRequest"
+              },
+              "sort": {
+                "$ref": "#/components/schemas/MetricsSort"
+              }
+            },
+            "required": [
+              "kind",
+              "request",
+              "sort",
+              "descending"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "enum": [
+                  "metrics_live"
+                ],
+                "type": "string"
+              },
+              "live_seq": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "requester_id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "scope": {
+                "$ref": "#/components/schemas/MetricsScope"
+              },
+              "visible_bots": {
+                "items": {
+                  "$ref": "#/components/schemas/BotId"
+                },
+                "type": "array"
+              },
+              "workspace": {
+                "$ref": "#/components/schemas/WorkspaceId"
+              }
+            },
+            "required": [
+              "kind",
+              "workspace",
+              "scope",
+              "visible_bots",
+              "requester_id",
+              "live_seq"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "after": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/BotAssignmentOriginCursor"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              },
+              "document_id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "assignment_origins"
+                ],
+                "type": "string"
+              },
+              "workspace_id": {
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "workspace_id",
+              "document_id"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "enum": [
+                  "assignment_receipt"
+                ],
+                "type": "string"
+              },
+              "request": {
+                "$ref": "#/components/schemas/Assignment"
+              }
+            },
+            "required": [
+              "kind",
+              "request"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "enum": [
+                  "reference_summaries"
+                ],
+                "type": "string"
+              },
+              "targets": {
+                "items": {
+                  "$ref": "#/components/schemas/ReferenceTarget"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "kind",
+              "targets"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "before": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ArtifactCursor"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              },
+              "kind": {
+                "enum": [
+                  "thread_artifacts"
+                ],
+                "type": "string"
+              },
+              "limit": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "thread": {
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "thread",
+              "limit"
+            ],
+            "type": "object"
+          },
           {
             "additionalProperties": false,
             "description": "The Bot's seen lists, with their counts (2026-11-25).",
@@ -22004,7 +25187,7 @@
               "before": {
                 "anyOf": [
                   {
-                    "$ref": "#/components/schemas/ArtifactCursor"
+                    "$ref": "#/components/schemas/ArtifactCursor2"
                   },
                   {
                     "enum": [
@@ -22066,6 +25249,12 @@
               },
               "routine": {
                 "description": "Only what this Routine left (2026-11-24).",
+                "format": "uuid",
+                "nullable": true,
+                "type": "string"
+              },
+              "thread": {
+                "description": "Only this assignment's blocked items, before the queue page limit.",
                 "format": "uuid",
                 "nullable": true,
                 "type": "string"
@@ -22421,6 +25610,26 @@
           },
           {
             "additionalProperties": false,
+            "description": "Recover a lost reply without submitting a second deletion.",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "purge_receipt"
+                ],
+                "type": "string"
+              },
+              "purge": {
+                "$ref": "#/components/schemas/Purge"
+              }
+            },
+            "required": [
+              "kind",
+              "purge"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
             "properties": {
               "bot": {
                 "format": "uuid",
@@ -22558,6 +25767,38 @@
             "required": [
               "kind",
               "bot",
+              "limit"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "after": {
+                "format": "uuid",
+                "nullable": true,
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "workspace_rooms"
+                ],
+                "type": "string"
+              },
+              "limit": {
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "workspace": {
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "workspace",
               "limit"
             ],
             "type": "object"
@@ -23390,6 +26631,41 @@
         "format": "uuid",
         "type": "string"
       },
+      "ReferenceArtifact": {
+        "properties": {
+          "attachment_id": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "document_id": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ArtifactKind"
+          },
+          "title": {
+            "type": "string"
+          },
+          "workspace_id": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "title"
+        ],
+        "type": "object"
+      },
       "ReferenceAttachmentRequest": {
         "additionalProperties": false,
         "description": "Stage a local path for an agent without reading or copying its contents.",
@@ -23410,6 +26686,214 @@
           "path"
         ],
         "type": "object"
+      },
+      "ReferenceOrigin": {
+        "properties": {
+          "document_id": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "entity_kind": {
+            "type": "string"
+          },
+          "node_id": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "title_snapshot": {
+            "type": "string"
+          },
+          "workspace_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "entity_kind",
+          "workspace_id",
+          "title_snapshot"
+        ],
+        "type": "object"
+      },
+      "ReferenceParticipant": {
+        "properties": {
+          "active": {
+            "default": false,
+            "type": "boolean"
+          },
+          "avatar": {
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "bot_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "deleted": {
+            "description": "Only permanent deletion removes membership. A temporarily archived\nor trashed Bot is inactive and retains its identity.",
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "bot_id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "ReferenceStatus": {
+        "enum": [
+          "idle",
+          "working",
+          "needs_you",
+          "replied",
+          "stopped",
+          "failed",
+          "skipped",
+          "missed"
+        ],
+        "type": "string"
+      },
+      "ReferenceSummary": {
+        "properties": {
+          "artifact_count": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "duration_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "link_state": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LinkState"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "origin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReferenceOrigin"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "participants": {
+            "items": {
+              "$ref": "#/components/schemas/ReferenceParticipant"
+            },
+            "type": "array"
+          },
+          "primary_artifact": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReferenceArtifact"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "reply": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ReferenceStatus"
+          },
+          "target": {
+            "$ref": "#/components/schemas/ReferenceTarget"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "target",
+          "status",
+          "artifact_count",
+          "title",
+          "participants",
+          "updated_at_ms"
+        ],
+        "type": "object"
+      },
+      "ReferenceTarget": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "enum": [
+                  "conversation"
+                ],
+                "type": "string"
+              },
+              "thread": {
+                "$ref": "#/components/schemas/ChatId"
+              }
+            },
+            "required": [
+              "kind",
+              "thread"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "enum": [
+                  "routine_occurrence"
+                ],
+                "type": "string"
+              },
+              "occurrence": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "thread": {
+                "$ref": "#/components/schemas/ChatId"
+              }
+            },
+            "required": [
+              "kind",
+              "thread",
+              "occurrence"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "RefinementContext": {
         "additionalProperties": false,
@@ -24248,6 +27732,33 @@
         ],
         "type": "object"
       },
+      "ResolvedTimeWindow": {
+        "additionalProperties": false,
+        "properties": {
+          "displayed_days": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "edges": {
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "sample_ms": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sample_ms",
+          "edges",
+          "displayed_days"
+        ],
+        "type": "object"
+      },
       "RestageAttachmentRequest": {
         "additionalProperties": false,
         "description": "Copy the bytes of a sent attachment into a new staged attachment of the\nsame chat. The caller mints an id for this recall attempt.",
@@ -24654,6 +28165,179 @@
       "RgbColor": {
         "pattern": "^#[0-9A-Fa-f]{6}$",
         "type": "string"
+      },
+      "RoomActivity": {
+        "properties": {
+          "thread": {
+            "$ref": "#/components/schemas/ChatId"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "thread",
+          "title"
+        ],
+        "type": "object"
+      },
+      "RoomConfirmation": {
+        "additionalProperties": false,
+        "description": "The exact state the person confirmed. Restoring and trashing the\nsame Room again always invalidates the previous confirmation.",
+        "properties": {
+          "revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "source": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision",
+          "source"
+        ],
+        "type": "object"
+      },
+      "RoomHopPause": {
+        "description": "The exact autonomous obligation waiting behind a Room's exhausted budget.",
+        "properties": {
+          "hop_count": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "hop_limit": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "target": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "thread": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "thread",
+          "target",
+          "hop_count",
+          "hop_limit"
+        ],
+        "type": "object"
+      },
+      "RoomInfo": {
+        "description": "A Room remains workspace-owned even when no Bot remains to run it.",
+        "properties": {
+          "hop_count": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "hop_limit": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "last_active_bot": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "lead_bot": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "participants": {
+            "items": {
+              "$ref": "#/components/schemas/ReferenceParticipant"
+            },
+            "type": "array"
+          },
+          "pause_target": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "paused_reason": {
+            "nullable": true,
+            "type": "string"
+          },
+          "queue_target": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "workspace_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "hop_count",
+          "hop_limit",
+          "participants"
+        ],
+        "type": "object"
+      },
+      "RoomThread": {
+        "description": "A durable thread without requiring a Bot configuration or live model.",
+        "properties": {
+          "bot": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "held_by": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "lifecycle": {
+            "type": "string"
+          },
+          "revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "room": {
+            "$ref": "#/components/schemas/RoomInfo"
+          },
+          "settings_revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "thread": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "thread",
+          "title",
+          "revision",
+          "lifecycle",
+          "updated_at_ms",
+          "room"
+        ],
+        "type": "object"
       },
       "RoutineAssociation": {
         "additionalProperties": false,
@@ -29445,6 +33129,28 @@
         },
         "type": "object"
       },
+      "SuppliedContextRef": {
+        "additionalProperties": false,
+        "properties": {
+          "document_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "workspace_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "document_id",
+          "title"
+        ],
+        "type": "object"
+      },
       "Surface": {
         "enum": [
           "Ground",
@@ -30643,13 +34349,13 @@
             "default": "area"
           },
           "cutoff": {
-            "default": 0.05000000074505806,
+            "default": 0.0,
             "description": "Fraction of geometric pixel coverage, before brush opacity.",
             "format": "float",
             "type": "number"
           },
           "gamma": {
-            "default": 1.0,
+            "default": 1.25,
             "format": "float",
             "type": "number"
           },
@@ -30774,6 +34480,67 @@
           "dark"
         ],
         "type": "string"
+      },
+      "ThreadArtifact": {
+        "description": "On-demand projection. File names are sanitized labels. Opening the\noriginal requires a fresh authorization on the owning thread.",
+        "properties": {
+          "attachment_id": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "bot": {
+            "default": null,
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "bot_name_snapshot": {
+            "default": "",
+            "type": "string"
+          },
+          "byte_count": {
+            "format": "uint64",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "document_id": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ArtifactKind"
+          },
+          "mime_type": {
+            "nullable": true,
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "workspace_id": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "title",
+          "updated_at_ms"
+        ],
+        "type": "object"
       },
       "TimelineEntry": {
         "description": "One step of a run's history (D45).",
@@ -33545,7 +37312,7 @@
             ]
           }
         ],
-        "summary": "Create or configure an engine-owned Bot, manage its Library and Routines, pause, archive, trash or restore it, and list its conversations and activity"
+        "summary": "Manage an engine-owned Bot, its Library and Routines, list conversations and activity, and inspect workspace Metrics"
       }
     },
     "/v1/ai/bots/engine": {
@@ -33629,7 +37396,7 @@
             ]
           }
         ],
-        "summary": "Read or change engine-owned Bots and conversations"
+        "summary": "Read or change engine-owned Bots and conversations and inspect workspace Metrics"
       }
     },
     "/v1/ai/bots/routines": {
@@ -34843,6 +38610,16 @@
             "schema": {
               "format": "uuid",
               "type": "string"
+            }
+          },
+          {
+            "description": "Require a Bot artifact bound to published evidence in this thread.",
+            "in": "query",
+            "name": "artifact",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
             }
           }
         ],
@@ -50161,6 +53938,42 @@
     "/v1/status": {
       "get": {
         "description": "api_version, capabilities, channel, started_at",
+        "parameters": [
+          {
+            "description": "A bots.manage session may request the engine boot ID and assignment summary revision for visible references.",
+            "in": "header",
+            "name": "X-Koru-Assignment-Status",
+            "required": false,
+            "schema": {
+              "enum": [
+                "1"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "A bots.manage session may request workspace access validation, engine boot and Metrics revisions in one probe. Requires X-Koru-Metrics-Workspace.",
+            "in": "header",
+            "name": "X-Koru-Metrics-Status",
+            "required": false,
+            "schema": {
+              "enum": [
+                "1"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Current workspace for a visible Metrics tab.",
+            "in": "header",
+            "name": "X-Koru-Metrics-Workspace",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -50171,6 +53984,9 @@
               }
             },
             "description": "api_version, capabilities, channel, started_at"
+          },
+          "400": {
+            "description": "Metrics probe needs one valid workspace ID."
           },
           "401": {
             "content": {
@@ -50183,14 +53999,10 @@
             "description": "no bearer token, or one that is not recognised"
           },
           "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Failure"
-                }
-              }
-            },
-            "description": "the credential does not hold the required scope"
+            "description": "Bot management or workspace access denied."
+          },
+          "503": {
+            "description": "The Store or requested Metrics probe is unavailable."
           }
         },
         "security": [
@@ -52377,7 +56189,7 @@
     },
     "/v1/workspaces/{id}/snapshot/{document}": {
       "post": {
-        "description": "application/octet-stream — a Loro snapshot, ready to import",
+        "description": "application/octet-stream — a Loro snapshot, ready to import. X-Koru-Document-Seq identifies the local journal position when the replica matches durable storage.",
         "parameters": [
           {
             "in": "path",
@@ -52398,7 +56210,25 @@
         ],
         "responses": {
           "200": {
-            "description": "application/octet-stream — a Loro snapshot, ready to import"
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "application/octet-stream — a Loro snapshot, ready to import. X-Koru-Document-Seq identifies the local journal position when the replica matches durable storage.",
+            "headers": {
+              "X-Koru-Document-Seq": {
+                "description": "Local durable document journal sequence",
+                "required": false,
+                "schema": {
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              }
+            }
           },
           "401": {
             "content": {
@@ -52542,6 +56372,92 @@
           }
         ],
         "summary": "Record that the person was told a trashed workspace is still in the account"
+      }
+    },
+    "/v1/workspaces/{id}/updates-since/{document}": {
+      "post": {
+        "description": "Send a Loro version vector as application/octet-stream. Returns binary Loro updates or an empty body when current, with the local journal position in X-Koru-Document-Seq.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "document",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            }
+          },
+          "description": "Encoded Loro VersionVector",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Send a Loro version vector as application/octet-stream. Returns binary Loro updates or an empty body when current, with the local journal position in X-Koru-Document-Seq.",
+            "headers": {
+              "X-Koru-Document-Seq": {
+                "description": "Local durable document journal sequence",
+                "required": true,
+                "schema": {
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "no bearer token, or one that is not recognised"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            },
+            "description": "the credential does not hold the required scope"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [
+              "read_documents"
+            ]
+          }
+        ],
+        "summary": "Catch up a document from a binary Loro version vector"
       }
     },
     "/v1/workspaces/{id}/versions/{version}/snapshot": {

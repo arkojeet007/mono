@@ -165,6 +165,12 @@ pub(super) fn retire(c: &Connection, bot: Option<Uuid>, thread: Option<Uuid>) ->
     )?;
     c.execute("UPDATE turns SET state='stopped',stopped=1 WHERE state IN ('queued','running','needs_you','parked','interrupted') AND (?1 IS NULL OR bot=?1) AND (?2 IS NULL OR thread=?2)",params![bot,thread])?;
     c.execute("UPDATE credentials SET revoked=1 WHERE (?1 IS NULL OR bot=?1) AND (?2 IS NULL OR thread=?2)",params![bot,thread])?;
+    c.execute("UPDATE room_floor SET paused_reason=NULL WHERE paused_reason='hop_limit'
+        AND (?2 IS NULL OR thread=?2) AND (?1 IS NULL OR EXISTS(
+           SELECT 1 FROM participants p WHERE p.thread=room_floor.thread AND p.participant=?1 AND p.kind='bot'))
+        AND NOT EXISTS (SELECT 1 FROM inbox i JOIN obligations o ON i.id=o.id
+             WHERE i.thread=room_floor.thread AND i.priority=1 AND o.state IN ('owed','delivered'))",
+        params![bot,thread])?;
     c.execute("UPDATE questions SET state='cancelled',delivery_state='sent' WHERE (state='open' OR delivery_state='pending') AND turn IN (SELECT id FROM turns WHERE stopped=1 AND (?1 IS NULL OR bot=?1) AND (?2 IS NULL OR thread=?2))",params![bot,thread])?;
     Ok(())
 }
@@ -261,7 +267,9 @@ pub(super) fn apply(
             // the next turn starts fresh, and the Bot reads where it is now.
             let threads = {
                 let mut statement = tx.prepare(
-                    "SELECT p.thread FROM participants p JOIN threads t ON t.id=p.thread WHERE p.participant=?1 AND p.kind='bot' AND t.lifecycle='active'",
+                    "SELECT p.thread FROM participants p JOIN threads t ON t.id=p.thread
+                     WHERE p.participant=?1 AND p.kind='bot' AND t.lifecycle='active'
+                     AND NOT EXISTS(SELECT 1 FROM thread_assignments a WHERE a.thread=t.id AND a.draft=1)",
                 )?;
                 statement
                     .query_map([bot.to_string()], |r| r.get::<_, String>(0))?
@@ -448,6 +456,25 @@ pub(super) fn apply(
                     holder.as_ref().map(encode).transpose()?
                 ],
             )?;
+            if lifecycle == Lifecycle::Active {
+                tx.execute("UPDATE threads SET bot=?1,revision=revision+1 WHERE bot IS NULL
+                    AND id IN (SELECT rf.thread FROM room_floor rf JOIN participants p ON p.thread=rf.thread
+                        WHERE p.kind='bot' AND p.participant=?1 AND rf.owner=?2)",
+                     params![bot.to_string(),who.owner])?;
+            } else {
+                // The entry point for reading settings and sending messages
+                // must be an active member. Archive and Trash are reversible:
+                // preserve membership, speaker history and the person's lead.
+                tx.execute(
+                    "UPDATE threads SET bot=(
+                       SELECT p.participant FROM participants p JOIN bots b ON b.id=p.participant
+                       WHERE p.thread=threads.id AND p.kind='bot' AND b.lifecycle='active'
+                       ORDER BY p.participant LIMIT 1), revision=revision+1
+                     WHERE bot=?1 AND EXISTS(SELECT 1 FROM room_floor rf
+                         WHERE rf.thread=threads.id AND rf.owner=?2)",
+                    params![bot.to_string(), who.owner],
+                )?;
+            }
             updated(&tx, *bot, now)?;
             value(read::bot(&tx, who, *bot)?)?
         }
@@ -551,7 +578,7 @@ pub(super) fn apply(
         } => {
             revision(&tx, who, *bot, *rev, true)?;
             let prior = read::thread(&tx, who, *thread)?;
-            if prior.bot != *bot {
+            if prior.bot != Some(*bot) {
                 return Err(Error::NotAllowed);
             }
             lifecycle_ops::change_thread(&tx, who, command, prior, *lifecycle, *source, now)?
@@ -599,21 +626,31 @@ pub(super) fn apply(
             turn,
             fresh,
         } => {
-            let current = read::thread(&tx, who, *thread)?;
-            if current.lifecycle != Lifecycle::Active {
-                return Err(Error::NotAllowed);
-            }
-            messages::authorize_bot(&tx, who, current.bot)?;
-            let changed=tx.execute("UPDATE turns SET state='interrupted' WHERE id=?1 AND thread=?2 AND state='needs_you' AND stopped=0 AND json_extract(CAST(details AS TEXT),'$.setup_failure') IS NOT NULL AND NOT EXISTS(SELECT 1 FROM turns newer WHERE newer.thread=turns.thread AND newer.bot=turns.bot AND newer.generation>turns.generation)",params![turn.to_string(),thread.to_string()])?;
-            if changed != 1 {
-                return Err(Error::StaleTurn);
-            }
-            let turn_bot: String = tx.query_row(
-                "SELECT bot FROM turns WHERE id=?1",
-                [turn.to_string()],
+            use rusqlite::OptionalExtension;
+            let active: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM threads WHERE id=?1 AND lifecycle='active')",
+                [thread.to_string()],
                 |r| r.get(0),
             )?;
-            crate::routines::review::invalidate(&tx, id(turn_bot)?, now)?;
+            if !active {
+                return Err(Error::NotAllowed);
+            }
+            // A Room's failed speaker can be different from its lead.
+            let bot = id(tx
+                .query_row(
+                    "SELECT t.bot FROM turns t JOIN participants p ON p.thread=t.thread
+                 AND p.participant=t.bot AND p.kind='bot' WHERE t.id=?1 AND t.thread=?2",
+                    params![turn.to_string(), thread.to_string()],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .ok_or(Error::StaleTurn)?)?;
+            messages::authorize_bot(&tx, who, bot)?;
+            let changed=tx.execute("UPDATE turns SET state='interrupted' WHERE id=?1 AND thread=?2 AND state='needs_you' AND stopped=0 AND json_extract(CAST(details AS TEXT),'$.setup_failure') IS NOT NULL AND NOT EXISTS(SELECT 1 FROM turns newer WHERE newer.thread=turns.thread AND newer.bot=turns.bot AND newer.generation>turns.generation)",params![turn.to_string(),thread.to_string()])?;
+            if changed != 1 {
+                messages::assignment::retry(&tx, who, *thread, bot, *turn, now)?;
+            }
+            crate::routines::review::invalidate(&tx, bot, now)?;
             if *fresh {
                 tx.execute(
                     "UPDATE turns SET details=CAST(json_set(CAST(details AS TEXT),'$.fresh_session',json('true')) AS BLOB) WHERE id=?1",

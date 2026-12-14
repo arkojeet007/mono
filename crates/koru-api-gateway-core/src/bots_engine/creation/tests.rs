@@ -5,6 +5,7 @@ mod lifecycle;
 mod lists;
 mod memory;
 mod permissions;
+mod purge;
 mod readiness;
 mod recovery;
 mod routines;
@@ -140,6 +141,13 @@ impl folders::Folders for Fs {
     }
 }
 struct Fixture {
+    engine: Arc<
+        Mutex<(
+            koru_bots_engine::Database,
+            koru_bots_engine::observations::LiveEvents,
+            koru_bots_engine::questions::Transient,
+        )>,
+    >,
     gateway: Gateway,
     store: Arc<Store>,
     fs: Arc<Fs>,
@@ -178,10 +186,13 @@ impl Fixture {
             koru_bots_engine::questions::Transient::default(),
         )));
         let person_database = database.clone();
+        let engine = database.clone();
         let attachment_database = database.clone();
         let abandon = Arc::new(AtomicBool::new(false));
         let flag = abandon.clone();
         let gateway = Gateway {
+            engine_status: Arc::new(|| None),
+            metrics_permits: Arc::new(tokio::sync::Semaphore::new(4)),
             attachments: Arc::new(move |request| {
                 koru_bots_engine::attachments::handle(
                     &mut attachment_database.lock().unwrap().0,
@@ -270,6 +281,7 @@ impl Fixture {
             panic!()
         };
         Self {
+            engine,
             gateway,
             store,
             fs,
@@ -784,6 +796,7 @@ fn window_reads_the_actual_first_input_freeze_time() {
         sender: format!("person:{scope}"),
         command: Command::Send {
             envelope: koru_bots_engine::messages::Envelope {
+                mentions: Vec::new(),
                 id: Uuid::new_v4(),
                 to: bot.id.as_uuid(),
                 thread: Some(bot.main_chat.as_uuid()),

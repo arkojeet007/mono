@@ -790,3 +790,40 @@ fn copy_id_is_always_offered() {
         "while Delete is refused"
     );
 }
+
+/// Clicking an unpinned visiting workspace square on the rail switches back to
+/// it through the window, just like picking it from the expanded menu.
+#[test]
+fn clicking_the_visiting_workspace_square_in_the_rail_switches_through_the_window() {
+    let mut f = fixture();
+    f.v.toggle_sidebar();
+    let bots = WorkspaceId::new();
+    let koru = WorkspaceId::new();
+    let mut bots_entry = WorkspaceEntry::new(bots, "Bots", 0);
+    bots_entry.pinned = true;
+    let koru_entry = WorkspaceEntry::new(koru, "Koru", 1);
+    let profiles = vec![f.personal.clone(), f.work.clone()];
+    let workspaces = vec![bots_entry, koru_entry];
+
+    // Open the unpinned workspace first so it stays on the rail as the visitor
+    // after switching to the pinned one.
+    View::set_pane_context(
+        &mut f.v,
+        profiles.clone(),
+        f.personal.id,
+        workspaces.clone(),
+        Some(koru),
+    );
+    View::set_pane_context(&mut f.v, profiles, f.personal.id, workspaces, Some(bots));
+    let _ = f.requests();
+
+    let rects = f.v.explore.apps_rail_rects(f.v.rail_area());
+    assert_eq!(rects.workspaces.len(), 2);
+    assert_eq!(rects.workspaces[0].0, Some(bots));
+    assert_eq!(rects.workspaces[1].0, Some(koru));
+
+    let (x, y) = rects.workspaces[1].1.centre();
+    assert!(View::mouse_down(&mut f.v, &mut f.w.ws, x, y, false));
+    View::mouse_up(&mut f.v, &mut f.w.ws);
+    assert_eq!(f.requests(), [PaneRequest::Switch(koru)]);
+}

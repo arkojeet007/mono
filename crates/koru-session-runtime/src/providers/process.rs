@@ -24,12 +24,6 @@ pub(super) trait JsonRpcTransport: Send {
     fn send(&mut self, message: &Value) -> Result<(), ProviderFailure>;
     fn receive(&mut self, timeout: Duration) -> Result<TransportReceive, ProviderFailure>;
     fn shutdown(&mut self, timeout: Duration) -> Result<(), ProviderFailure>;
-    /// Close the input and end the owned process tree at once, for a provider
-    /// that never exits on EOF. A transport with no process of its own has
-    /// nothing to terminate, so the default is its ordinary shutdown.
-    fn terminate_tree(&mut self) -> Result<(), ProviderFailure> {
-        self.shutdown(Duration::ZERO)
-    }
 }
 
 pub(super) enum TransportReceive {
@@ -182,38 +176,9 @@ pub(super) struct StdioJsonRpc {
     /// The bound on what this process writes; reads have their own.
     maximum_outbound_frame_bytes: usize,
     shutting_down: bool,
-    /// A directory only this tree writes into, removed once the tree is gone.
-    scratch: Option<std::path::PathBuf>,
 }
 
 impl StdioJsonRpc {
-    /// Hand this owner a directory that dies with the process tree — a
-    /// provider's private temp folder, which a terminated process cannot
-    /// clean up itself. It is removed after every termination path.
-    pub(super) fn own_scratch(&mut self, directory: std::path::PathBuf) {
-        self.scratch = Some(directory);
-    }
-
-    /// The tree has just been terminated, so its files may still be closing:
-    /// retry briefly, then leave the folder rather than block a shutdown.
-    fn release_scratch(&mut self) {
-        let Some(directory) = self.scratch.take() else {
-            return;
-        };
-        let deadline = Instant::now() + Duration::from_secs(2);
-        loop {
-            match std::fs::remove_dir_all(&directory) {
-                Ok(()) => return,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
-                Err(_) if Instant::now() < deadline => std::thread::sleep(SHUTDOWN_POLL),
-                Err(error) => {
-                    tracing::warn!(target: "koru::provider", event = "provider.scratch.left", error = %error.kind());
-                    return;
-                }
-            }
-        }
-    }
-
     /// `argv` is the adapter's rendered launch: the subcommand and every
     /// element after it, already split, never a shell string. This layer
     /// adds nothing and reparses nothing.
@@ -310,11 +275,10 @@ impl StdioJsonRpc {
             process_tree,
             maximum_outbound_frame_bytes,
             shutting_down: false,
-            scratch: None,
         })
     }
 
-    fn terminate(&mut self) -> Result<(), ProviderFailure> {
+    pub(super) fn terminate(&mut self) -> Result<(), ProviderFailure> {
         #[cfg(target_os = "linux")]
         if let Some(group) = &self.process_tree.restricted {
             return group.retire(&mut self.child);
@@ -325,7 +289,6 @@ impl StdioJsonRpc {
             .wait()
             .map(|_| ())
             .map_err(|error| ProviderFailure::io(ProviderStage::Shutdown, &error));
-        self.release_scratch();
         terminated.and(waited)
     }
 }
@@ -395,18 +358,6 @@ impl JsonRpcTransport for StdioJsonRpc {
             }
         }
     }
-
-    fn terminate_tree(&mut self) -> Result<(), ProviderFailure> {
-        if self.shutting_down {
-            return Ok(());
-        }
-        self.shutting_down = true;
-        self.stdin.take();
-        let terminated = self.terminate();
-        // As in `shutdown`: never join a reader an inherited handle may hold.
-        self.reader.take();
-        terminated
-    }
 }
 
 impl Drop for StdioJsonRpc {
@@ -440,45 +391,6 @@ fn read_frames(
         }
     }
     inbound.close();
-}
-
-/// Whether a process with this id is running. **Unsure answers "running"**:
-/// the caller deletes what a gone process left, so a wrong "gone" would cost
-/// a live session its files, and a wrong "running" only leaves a folder.
-#[cfg(windows)]
-pub(super) fn process_exists(pid: u32) -> bool {
-    use windows_sys::Win32::Foundation::{
-        CloseHandle, ERROR_INVALID_PARAMETER, GetLastError, STILL_ACTIVE,
-    };
-    use windows_sys::Win32::System::Threading::{
-        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    };
-    // SAFETY: a query-only handle, closed before returning.
-    unsafe {
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if process.is_null() {
-            // No such process; anything else (access denied) is somebody's.
-            return GetLastError() != ERROR_INVALID_PARAMETER;
-        }
-        let mut code = 0;
-        let queried = GetExitCodeProcess(process, &mut code) != 0;
-        CloseHandle(process);
-        !queried || code == STILL_ACTIVE as u32
-    }
-}
-
-#[cfg(unix)]
-pub(super) fn process_exists(pid: u32) -> bool {
-    // SAFETY: signal 0 delivers nothing; it only checks the id.
-    if unsafe { libc::kill(pid as libc::pid_t, 0) } == 0 {
-        return true;
-    }
-    std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
-}
-
-#[cfg(not(any(windows, unix)))]
-pub(super) fn process_exists(_pid: u32) -> bool {
-    true
 }
 
 fn spawn_failure(error: &std::io::Error) -> ProviderFailure {

@@ -44,7 +44,7 @@ fn operation(request: BotRequestId, bot: &Bot, status: BotOperationStatus) -> Bo
 fn a_revision_conflict_keeps_the_unsaved_edit_and_reads_again() {
     let (mut settings, bot) = known();
     settings.edit_name("Scout two");
-    let (request, sent) = write(settings.save_name().expect("a save"));
+    let (request, sent) = write(settings.save_general().expect("a save"));
     let BotCommand::Update {
         expected_revision,
         config,
@@ -75,7 +75,7 @@ fn a_revision_conflict_keeps_the_unsaved_edit_and_reads_again() {
     newer.config.name = "Renamed elsewhere".into();
     settings.know(newer.clone());
     assert_eq!(settings.name_shown(), "Scout two", "still the person's");
-    let (_, again) = write(settings.save_name().expect("saved again"));
+    let (_, again) = write(settings.save_general().expect("saved again"));
     assert!(matches!(
         again,
         BotCommand::Update { expected_revision, .. } if expected_revision == newer.revision
@@ -87,14 +87,14 @@ fn a_revision_conflict_keeps_the_unsaved_edit_and_reads_again() {
 #[test]
 fn a_name_is_shown_as_saved_only_on_the_owners_answer() {
     let (mut settings, bot) = known();
-    assert!(!settings.can_save_name(), "no edit, nothing to save");
+    assert!(!settings.can_save_general(), "no edit, nothing to save");
     settings.edit_name("Scout");
     assert!(!settings.name_edited(), "the owner's name is no edit");
     settings.edit_name("   ");
-    assert!(!settings.can_save_name(), "a blank name is not sent");
+    assert!(!settings.can_save_general(), "a blank name is not sent");
     settings.edit_name("Researcher");
-    let (request, _) = write(settings.save_name().unwrap());
-    assert!(settings.save_name().is_none(), "one at a time");
+    let (request, _) = write(settings.save_general().unwrap());
+    assert!(settings.save_general().is_none(), "one at a time");
     assert_eq!(
         settings.bot().unwrap().config.name,
         "Scout",
@@ -113,6 +113,43 @@ fn a_name_is_shown_as_saved_only_on_the_owners_answer() {
     assert!(!settings.name_edited());
     assert!(!settings.is_pending(Change::Name));
     assert_eq!(settings.name_shown(), "Researcher");
+}
+
+#[test]
+fn general_saves_one_revision_without_applying_an_access_draft() {
+    let (mut settings, mut bot) = known();
+    let avatar = (bot.avatar() + 1) % 6;
+    let mut model = settings.model_shown().unwrap();
+    model.model.requested_model = "new-default".into();
+    model.fast = Some(!model.fast.unwrap_or_default());
+    model.mode = Some("auto-review".into());
+    settings.edit_model(model.clone());
+    settings.edit_avatar(avatar);
+    settings.toggle_may_ask();
+    settings.edit_name("  ");
+    assert!(!settings.can_save_general());
+    settings.edit_name("  Analyst ");
+    let (request, command) = write(settings.save_general().unwrap());
+    let BotCommand::Update {
+        expected_revision,
+        config,
+        ..
+    } = command
+    else {
+        panic!("expected one configuration update")
+    };
+    assert_eq!(expected_revision, bot.revision);
+    assert_eq!(config.name, "Analyst");
+    assert_eq!(config.avatar, Some(avatar));
+    assert_eq!(config.model, model.model);
+    assert_eq!(config.mode, model.mode);
+    assert_eq!(config.fast, model.fast);
+    assert!(settings.save_general().is_none());
+    bot.config = config;
+    bot.revision += 1;
+    settings.answer(request, Ok(BotResponse::Bot { bot }), Instant::now());
+    assert!(!settings.general_dirty());
+    assert!(settings.access_edited());
 }
 
 /// **Access is pending until the owner says it is effective.** The owner
@@ -415,7 +452,7 @@ fn refused_codes_map_to_sentences() {
 
     let (mut settings, _) = known();
     settings.edit_name("Other");
-    let (request, _) = write(settings.save_name().unwrap());
+    let (request, _) = write(settings.save_general().unwrap());
     settings.answer(
         request,
         Err(Failure::Refused("storage_error".into())),
@@ -439,7 +476,7 @@ fn a_change_to_an_archived_bot_says_so_and_reads_the_bot_again() {
     }
     let (mut settings, _) = known();
     settings.edit_name("Other");
-    let (request, _) = write(settings.save_name().unwrap());
+    let (request, _) = write(settings.save_general().unwrap());
     settings.answer(
         request,
         Err(Failure::Refused(BOT_ARCHIVED.into())),
@@ -460,18 +497,18 @@ fn a_change_to_an_archived_bot_says_so_and_reads_the_bot_again() {
 fn an_unanswered_change_asked_again_reuses_its_request() {
     let (mut settings, _) = known();
     settings.edit_name("Other");
-    let (first, _) = write(settings.save_name().unwrap());
+    let (first, _) = write(settings.save_general().unwrap());
     settings.answer(first, Err(Failure::lost()), Instant::now());
     assert_eq!(
         settings.notice(),
         Some(Notice::Refused(Words::BotsErrUnreachable))
     );
     assert!(!settings.is_pending(Change::Name));
-    let (again, _) = write(settings.save_name().unwrap());
+    let (again, _) = write(settings.save_general().unwrap());
     assert_eq!(again, first, "the same change, the same request");
     settings.answer(again, Err(Failure::lost()), Instant::now());
     settings.edit_name("Different");
-    let (different, _) = write(settings.save_name().unwrap());
+    let (different, _) = write(settings.save_general().unwrap());
     assert_ne!(different, first);
 }
 
@@ -481,7 +518,7 @@ fn an_unanswered_change_asked_again_reuses_its_request() {
 fn an_answer_about_another_request_settles_nothing() {
     let (mut settings, bot) = known();
     settings.edit_name("Other");
-    let _ = settings.save_name();
+    let _ = settings.save_general();
     let mut other = bot.clone();
     other.config.name = "Elsewhere".into();
     let settled = settings.answer(
@@ -505,7 +542,7 @@ fn a_model_save_says_saved_until_something_is_chosen_again() {
     draft.mode = Some("full-access".into());
     settings.edit_model(draft.clone());
     assert!(!settings.model_saved());
-    let (request, _) = write(settings.save_model().unwrap());
+    let (request, _) = write(settings.save_general().unwrap());
     assert!(!settings.model_saved(), "not before the owner answers");
     let mut saved = bot.clone();
     saved.config.mode = draft.mode.clone();
@@ -529,7 +566,7 @@ fn a_model_save_refused_for_its_agent_says_why() {
     let mut draft = settings.model_shown().unwrap();
     draft.model.requested_model = "gpt-5".into();
     settings.edit_model(draft);
-    let (request, _) = write(settings.save_model().unwrap());
+    let (request, _) = write(settings.save_general().unwrap());
     settings.note_reason(request, "agent_signed_out".into());
     settings.answer(
         request,
@@ -551,7 +588,7 @@ fn a_model_save_refused_for_its_agent_says_why() {
 #[test]
 fn the_model_is_an_update_at_the_read_revision_and_shown_only_when_answered() {
     let (mut settings, bot) = known();
-    assert!(!settings.can_save_model(), "nothing edited");
+    assert!(!settings.can_save_general(), "nothing edited");
     let mut draft = settings.model_shown().unwrap();
     draft.model.requested_model = "gpt-5".into();
     draft.model.default_reasoning =
@@ -560,7 +597,7 @@ fn the_model_is_an_update_at_the_read_revision_and_shown_only_when_answered() {
     draft.fast = Some(true);
     settings.edit_model(draft.clone());
     assert!(settings.model_edited());
-    let (request, command) = write(settings.save_model().unwrap());
+    let (request, command) = write(settings.save_general().unwrap());
     let BotCommand::Update {
         expected_revision,
         config,
@@ -593,7 +630,7 @@ fn the_model_is_an_update_at_the_read_revision_and_shown_only_when_answered() {
     assert_eq!(settings.model_shown(), Some(draft.clone()));
 
     // Saved again, and answered with the Bot that holds it: no edit left.
-    let (request, _) = write(settings.save_model().unwrap());
+    let (request, _) = write(settings.save_general().unwrap());
     let mut saved = bot.clone();
     saved.revision += 1;
     saved.config.model = draft.model.clone();
@@ -784,7 +821,7 @@ fn a_rejected_pause_the_read_shows_made_is_never_said_as_not_applied() {
 fn a_change_refused_while_another_is_delivered_says_which_one_once_the_read_names_it() {
     let (mut settings, bot) = known();
     settings.edit_name("Other");
-    let (request, _) = write(settings.save_name().unwrap());
+    let (request, _) = write(settings.save_general().unwrap());
     settings.answer(
         request,
         Err(Failure::Refused(BOT_OPERATION_PENDING.into())),
@@ -827,7 +864,7 @@ fn while_a_change_is_delivered_its_commands_send_nothing() {
     assert!(settings.delivering());
     settings.edit_name("Other");
     settings.choose_access(BotAccess::Workspace);
-    assert!(!settings.can_save_name() && settings.save_name().is_none());
+    assert!(!settings.can_save_general() && settings.save_general().is_none());
     assert!(!settings.can_save_access() && settings.save_access().is_none());
     assert!(!settings.can_toggle_pause() && settings.toggle_pause().is_none());
     assert!(settings.folder_changeable(), "the folder is not fixed");
@@ -836,7 +873,7 @@ fn while_a_change_is_delivered_its_commands_send_nothing() {
 
     settings.know(bot);
     assert!(!settings.delivering());
-    assert!(settings.save_name().is_some());
+    assert!(settings.save_general().is_some());
 }
 
 /// Cohort `m6_ui_may_ask` (contract 7.6): **the switch is an access edit,
@@ -908,8 +945,8 @@ fn an_avatar_only_edit_preserves_the_name_and_uses_the_read_revision() {
     let (mut settings, bot) = known();
     let face = (bot.avatar() + 1) % koru_draw::face::FACE_COUNT;
     settings.edit_avatar(face);
-    assert!(settings.can_save_name());
-    let (_, sent) = write(settings.save_name().expect("avatar-only save"));
+    assert!(settings.can_save_general());
+    let (_, sent) = write(settings.save_general().expect("avatar-only save"));
     let BotCommand::Update {
         config,
         expected_revision,

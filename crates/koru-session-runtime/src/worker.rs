@@ -1763,6 +1763,17 @@ impl SessionHandle {
         self.shared.terminate_backend();
         Ok(())
     }
+
+    /// Update this session's display name (1..=200 chars after trimming).
+    pub fn rename(&self, display_name: String) -> Result<SessionSummary, ErrorCode> {
+        let trimmed = display_name.trim();
+        if trimmed.is_empty() || trimmed.chars().count() > 200 {
+            return Err(ErrorCode::InvalidRequest);
+        }
+        let mut state = self.shared.lock();
+        state.summary.display_name = trimmed.to_owned();
+        Ok(state.summary.clone())
+    }
 }
 
 impl Shared {

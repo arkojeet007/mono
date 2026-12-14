@@ -39,7 +39,7 @@
 //!    undecorated window with a full client area. DWM drops it when the window
 //!    is aero-snapped, even if corners stay round — so Round alone does not
 //!    keep the shadow on snap.
-//! 2. **Classic NC strip.** winit's `set_undecorated_shadow(true)` leaves a 1px
+//! 2. **Classic NC strip.** winit's `with_undecorated_shadow(true)` leaves a 1px
 //!    non-client tweak in `WM_NCCALCSIZE` so DWM can cast the aero drop shadow.
 //!    That path survives snap. Side-effect (winit's own): a thin 1px line on the
 //!    top of the window.
@@ -54,7 +54,21 @@
 //! On other platforms this is a no-op. Nothing above needs to know which
 //! happened.
 
-use winit::window::Window;
+use winit::window::{Window, WindowAttributes};
+
+/// Reserve the classic shadow row before winit converts the saved client size
+/// to an outer size. Adding it after creation would lose a row on every reopen.
+/// WM_NCCALCSIZE skips the inset while maximized and restores it with the window.
+pub fn with_shadow(attributes: WindowAttributes) -> WindowAttributes {
+    #[cfg(windows)]
+    {
+        use winit::platform::windows::WindowAttributesExtWindows;
+        if !attributes.decorations && !attributes.transparent {
+            return attributes.with_undecorated_shadow(true);
+        }
+    }
+    attributes
+}
 
 /// Make a decorated Windows caption use the same semantic colors as its page.
 ///
@@ -104,12 +118,10 @@ fn colorref(color: peniko::Color) -> u32 {
     u32::from(r) | (u32::from(g) << 8) | (u32::from(b) << 16)
 }
 
-/// Apply border, corners, and drop shadow for the window's current state.
+/// Apply border and corners for the window's current state.
 ///
-/// `square` is true when the window is maximised. Cheap, but not free — DWM
-/// attributes plus a frame refresh for the shadow flag — so callers only invoke
-/// it when something it depends on has actually changed: the theme, or
-/// maximised state.
+/// `square` is true when the window is maximised. Update the DWM attributes
+/// only when the theme or maximised state changes.
 #[cfg(windows)]
 pub fn apply(window: &Window, border: peniko::Color, square: bool) {
     use winit::platform::windows::{Color, CornerPreference, WindowExtWindows};
@@ -117,15 +129,12 @@ pub fn apply(window: &Window, border: peniko::Color, square: bool) {
     let [r, g, b, _] = border.to_rgba8().to_u8_array();
     window.set_border_color(Some(Color::from_rgb(r, g, b)));
     // Maximised only. A snapped window keeps Round (desktop default) and the
-    // classic NC shadow below; squaring on any flush edge was wrong for both.
+    // classic NC shadow from with_shadow; squaring on any flush edge was wrong for both.
     window.set_corner_preference(if square {
         CornerPreference::DoNotRound
     } else {
         CornerPreference::Round
     });
-    // Classic aero shadow via a 1px NC strip. The modern Round shadow alone does
-    // not survive snap; this one does. Off when maximised — nowhere to cast.
-    window.set_undecorated_shadow(!square);
 }
 
 #[cfg(not(windows))]

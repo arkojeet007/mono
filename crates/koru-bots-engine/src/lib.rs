@@ -28,6 +28,7 @@ pub mod handoff;
 pub mod launcher;
 mod limits;
 pub mod messages;
+mod metrics;
 pub mod observations;
 pub mod open_terminal;
 pub mod operations;
@@ -35,6 +36,7 @@ pub mod own_tools;
 mod ownership;
 pub mod person;
 pub mod questions;
+pub mod references;
 #[cfg(all(feature = "guest-qualification", target_os = "linux"))]
 pub mod resident_fixture;
 pub mod routines;

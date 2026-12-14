@@ -131,7 +131,9 @@ impl MainView {
                     TabView::Settings(s) => View::restore(s, workspace, settings),
                     // Home keeps no per-document prefs; it is fed each frame.
                     TabView::Home(_) => {}
+                    TabView::BotMetrics(f) => View::restore(f.as_mut(), workspace, settings),
                     TabView::Feedback(f) => View::restore(f, workspace, settings),
+                    TabView::CodeHome(_) | TabView::CodeWorktree(_) | TabView::CodeFile(_) => {}
                     TabView::Diff(d) => View::restore(d, workspace, settings),
                     // A chat is a live conversation rather than a place in the
                     // library: there is nothing in `Settings` to apply to it.
@@ -242,7 +244,9 @@ impl MainView {
                     | TabView::RoutineNote(_)
                     | TabView::Ocr(_) => {}
                     TabView::Canvas(c) => View::capture(c, settings),
+                    TabView::BotMetrics(f) => View::capture(f.as_ref(), settings),
                     TabView::Feedback(f) => View::capture(f, settings),
+                    TabView::CodeHome(_) | TabView::CodeWorktree(_) | TabView::CodeFile(_) => {}
                     TabView::Diff(_) => {}
                 }
             }
@@ -717,7 +721,13 @@ impl MainView {
             // them properly is a new `TabRef` variant in the session file.
             // As a main tab they come back as Welcome (`saved_main_tabs`);
             // pinned, they are not written.
-            TabView::Settings(_) | TabView::Feedback(_) | TabView::Home(_) => return None,
+            TabView::Settings(_)
+            | TabView::BotMetrics(_)
+            | TabView::Feedback(_)
+            | TabView::CodeHome(_)
+            | TabView::CodeWorktree(_)
+            | TabView::CodeFile(_)
+            | TabView::Home(_) => return None,
             // A diff is a working artifact over two fetched snapshots;
             // restoring it would need a re-fetch that can fail at startup,
             // so it is deliberately not part of the session. Nor is Socials.
@@ -801,7 +811,13 @@ impl MainView {
                 let which = self.saved_tab_ref(t).or_else(|| {
                     matches!(
                         t.view,
-                        TabView::Settings(_) | TabView::Feedback(_) | TabView::Home(_)
+                        TabView::Settings(_)
+                            | TabView::BotMetrics(_)
+                            | TabView::Feedback(_)
+                            | TabView::CodeHome(_)
+                            | TabView::CodeWorktree(_)
+                            | TabView::CodeFile(_)
+                            | TabView::Home(_)
                     )
                     .then_some(TabRef::Welcome)
                 })?;

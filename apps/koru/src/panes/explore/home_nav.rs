@@ -181,7 +181,7 @@ impl HomeNav {
                 |record| record.property("row", format!("{row:?}"), "HomeRow"),
             );
             if row == HomeRow::RecentHeading {
-                let heading = engine.simple_layout(&self.label(row, lang), theme::role::hint());
+                let heading = engine.simple_layout(&self.label(row, lang), theme::role::ui());
                 scene::draw_layout_first_line(
                     scene,
                     root,
@@ -242,8 +242,8 @@ impl HomeNav {
                 label_right = why_x - 8.0;
             }
             let label = self.label(row, lang);
-            let label = engine.elided(&label, theme::role::row(), (label_right - text_x).max(1.0));
-            let label = engine.simple_layout(&label, theme::role::row());
+            let label = engine.elided(&label, theme::role::ui(), (label_right - text_x).max(1.0));
+            let label = engine.simple_layout(&label, theme::role::ui());
             scene::draw_layout_first_line(
                 scene,
                 root,

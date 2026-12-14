@@ -5,6 +5,7 @@
 #
 #   ./koru.sh run        build and launch (Koru Cloud settings from .env.production, if present)
 #   ./koru.sh run-all    restart Agent and Koru, with the same .env.production
+#   ./koru.sh root       the same stack on one isolated root (.env.production too)
 #   ./koru.sh test       run the test suite
 #
 # Everything after the subcommand is forwarded to cargo, so
@@ -341,6 +342,12 @@ usage: ./koru.sh <command> [cargo args...]
   run-all    start Agent, API Gateway and Koru
              (run and run-all read .env.production; with none, Koru Cloud is not configured)
   stop-all   stop this worktree's Agent, services, voice worker and Koru
+  root       build and start Agent + API Gateway + Koru on one isolated root;
+             root [path] [--mcp]; --mcp registers the bridge with agent CLIs
+             as koru_<branch>. The root defaults to KORU_ROOT, then
+             .dev-data/root-mode; services keep running after this returns
+  root-open  open an isolated root using built binaries, without rebuilding
+  root-stop  stop that root's Agent and services (close windows first)
   jank       ...with the stall watch on, logging to koru-jank.log
   ui         open the UI Lab in its own window: Koru's real components over
              synthetic data, no profile or services; ui [--window-size WxH]
@@ -711,24 +718,48 @@ mcp_name() {
 mcp_add_verb() {
   mcp_name "$@"
   cargo build -p koru-mcp || exit 1
-  local bridge="$PWD/target/debug/koru-mcp"
+  register_mcp_bridge "$MCP_NAME" "$PWD/target/debug/koru-mcp" "${KORU_ROOT:-}"
+}
+
+# Claude's `mcp add` does not replace a user entry that exists, so a second
+# `root --mcp` would fail where the first succeeded. Only its exact duplicate
+# diagnostic authorizes the remove-and-add; any other failure removes nothing
+# (scripts/dev/mcp-registration.ps1 does the same on Windows).
+register_claude_mcp() {
+  local name="$1" output
+  shift
+  if output="$(claude mcp add --scope user "$name" "$@" 2>&1)"; then
+    [ -n "$output" ] && printf '%s\n' "$output"
+    return 0
+  fi
+  if ! printf '%s\n' "$output" | grep -qxF "MCP server $name already exists in user config"; then
+    printf '%s\n' "$output" >&2
+    return 1
+  fi
+  echo "[Koru] updating Claude user registration: $name"
+  claude mcp remove --scope user "$name" || return 1
+  claude mcp add --scope user "$name" "$@"
+}
+
+register_mcp_bridge() {
+  local name="$1" bridge="$2" root="${3:-}"
   local -a tail=(serve --stdio)
-  if [ -n "${KORU_ROOT:-}" ]; then
-    tail+=(--root "$KORU_ROOT")
+  if [ -n "$root" ]; then
+    tail+=(--root "$root")
   fi
   local any=0
   if command -v claude >/dev/null 2>&1; then
-    claude mcp add --scope user "$MCP_NAME" -- "$bridge" "${tail[@]}" && any=1
+    register_claude_mcp "$name" -- "$bridge" "${tail[@]}" && any=1
   else
     echo "[Koru] claude is not on PATH; skipped"
   fi
   if command -v codex >/dev/null 2>&1; then
-    codex mcp add "$MCP_NAME" -- "$bridge" "${tail[@]}" && any=1
+    codex mcp add "$name" -- "$bridge" "${tail[@]}" && any=1
   else
     echo "[Koru] codex is not on PATH; skipped"
   fi
   if command -v gemini >/dev/null 2>&1; then
-    gemini mcp add --scope user "$MCP_NAME" "$bridge" -- "${tail[@]}" && any=1
+    gemini mcp add --scope user "$name" "$bridge" -- "${tail[@]}" && any=1
   else
     echo "[Koru] gemini is not on PATH; skipped"
   fi
@@ -744,6 +775,223 @@ mcp_remove_verb() {
   command -v codex >/dev/null 2>&1 && codex mcp remove "$MCP_NAME"
   command -v gemini >/dev/null 2>&1 && gemini mcp remove --scope user "$MCP_NAME"
   return 0
+}
+
+# One isolated development stack on one root — the Unix half of `koru.bat
+# root` / scripts/dev/root-stack.ps1, with the same verbs and the same shape:
+# build, start the Agent on the root, wait for its supervised API Gateway, then
+# ask that Agent to open Koru. Unlike run-all it does not stay attached: the
+# Agent keeps running after this script returns, and `root-stop` ends it.
+#
+#   ./koru.sh root [path] [--mcp]   build, (re)start the root, open a window
+#   ./koru.sh root-open [path]      the built binaries, no rebuild; peers keep running
+#   ./koru.sh root-stop [path]      stop that root's Agent and services
+#
+# The root defaults to KORU_ROOT, then .dev-data/root-mode in this checkout. A
+# relative path is read from the checkout, as on Windows.
+
+# Parsed before anything with a side effect — the third-party fetch, a build,
+# a stop — so a typo costs nothing. A leading dash is always an option; use
+# ./--mcp for a literal directory.
+ROOT_PATH="" ROOT_MCP=0
+parse_root_args() {
+  local verb="$1" arg path_seen=0
+  shift
+  for arg in "$@"; do
+    if [ -z "$arg" ]; then
+      echo "koru: $verb: empty argument." >&2
+      exit 2
+    elif [ "$verb" = root ] && [ "$arg" = --mcp ]; then
+      if [ "$ROOT_MCP" = 1 ]; then
+        echo "koru: root: --mcp was supplied more than once." >&2
+        exit 2
+      fi
+      ROOT_MCP=1
+    elif [ "${arg#-}" != "$arg" ]; then
+      echo "koru: $verb: unknown option '$arg'." >&2
+      exit 2
+    elif [ "$path_seen" = 1 ]; then
+      echo "koru: $verb: takes at most one path." >&2
+      exit 2
+    else
+      ROOT_PATH="$arg"
+      path_seen=1
+    fi
+  done
+  [ -n "$ROOT_PATH" ] || ROOT_PATH="${KORU_ROOT:-.dev-data/root-mode}"
+  # **Resolved once, and the same spelling handed to every process.** Endpoint
+  # isolation hashes the text, so `./x`, `x/` and `/abs/x` must not become
+  # three roots. Lexical, like GetFullPath, so a root that does not exist yet
+  # resolves without being created.
+  ROOT_PATH="$(absolute_path "$ROOT_PATH")"
+}
+
+absolute_path() {
+  local path="$1" out="" part rest
+  case "$path" in /*) ;; *) path="$PWD/$path" ;; esac
+  rest="$path/"
+  while [ -n "$rest" ]; do
+    part="${rest%%/*}"
+    rest="${rest#*/}"
+    case "$part" in
+      ''|.) ;;
+      ..) out="${out%/*}" ;;
+      *) out="$out/$part" ;;
+    esac
+  done
+  printf '%s\n' "${out:-/}"
+}
+
+# `koru_<branch>`, punctuation replaced by underscores — the name
+# mcp-registration.ps1 gives, so a checkout registers as the same server from
+# either launcher. Detached HEAD uses the checkout directory and short commit.
+branch_mcp_name() {
+  local branch
+  branch="$(git branch --show-current)" || return 1
+  if [ -z "$branch" ]; then
+    branch="$(basename "$PWD")_$(git rev-parse --short HEAD)" || return 1
+  fi
+  printf 'koru_%s\n' "$(printf '%s' "$branch" | tr -c 'A-Za-z0-9_-' '_')"
+}
+
+root_agent_status() {
+  "$1" --root "$2" status 2>/dev/null || true
+}
+
+# Spell dictionaries are immutable development resources, so every disposable
+# root in this checkout reads one ignored cache instead of downloading its own.
+use_shared_dictionaries() {
+  if [ -n "${KORU_DICTIONARIES:-}" ]; then
+    echo "[Koru] spell dictionaries: configured by KORU_DICTIONARIES"
+    return 0
+  fi
+  local shared="$PWD/.dev-data/dictionaries"
+  if [ -f "$shared/manifest.toml" ] && [ -f "$shared/en-US/dictionary.aff" ] && [ -f "$shared/en-US/dictionary.dic" ]; then
+    export KORU_DICTIONARIES="$shared"
+    echo "[Koru] spell dictionaries: shared worktree cache"
+    return 0
+  fi
+  echo "[Koru] WARNING: spell check has no development dictionaries. Run: bash scripts/setup/fetch-dictionaries.sh .dev-data/dictionaries" >&2
+}
+
+root_verb() {
+  local verb="$1" root="$ROOT_PATH"
+  local bin="$PWD/target/debug"
+  local agent="$bin/koru-agent" app="$bin/koru" bridge="$bin/koru-mcp"
+
+  # **One ask, because there is one process to ask.** The gateway and the
+  # session host are roles of koru-agent, so stopping the Agent stops the stack.
+  # Idempotent: an Agent that is not running answers "not running".
+  if [ "$verb" = root-stop ]; then
+    [ -x "$agent" ] && "$agent" --root "$root" stop >/dev/null 2>&1 || true
+    echo "[Koru] stopped root services: $root"
+    echo "[Koru] close any Koru windows on that root separately."
+    return 0
+  fi
+
+  if [ "$verb" = root-open ]; then
+    if [ ! -x "$agent" ] || [ ! -x "$app" ]; then
+      echo "koru: Koru is not built; run ./koru.sh root \"$root\" first" >&2
+      exit 1
+    fi
+    if root_agent_status "$agent" "$root" | grep -q '^running, version '; then
+      "$agent" --root "$root" open || {
+        echo "koru: the Koru Agent could not open the workspace window" >&2
+        exit 1
+      }
+      return 0
+    fi
+    # A stopped root is started from the built binaries below, without a
+    # rebuild and without stopping the roots that share them.
+  fi
+
+  # Two files, narrowest last, and the shell beats both: the repository's
+  # .env.production names the Cloud, exactly as for `run`; the root's own
+  # .env.local holds what genuinely differs between roots, such as the LAN
+  # address a phone must be told. With no .env.production the Cloud's own
+  # names are cleared after both, so neither a stale shell value nor a root's
+  # file can quietly become the Cloud this root talks to.
+  load_env_file .env.production
+  import_env_file "$root/.env.local"
+  if [ ! -f .env.production ]; then
+    unset_cloud_settings
+  elif [ -z "${KORU_PUBLIC_API_ORIGIN:-}" ]; then
+    echo "[Koru] WARNING: Koru account sign-in is unavailable in this root: .env.production names no KORU_PUBLIC_API_ORIGIN." >&2
+  else
+    echo "[Koru] account client: $KORU_PUBLIC_API_ORIGIN"
+  fi
+  use_shared_dictionaries
+  echo "[Koru] isolated root: $root"
+
+  if [ "$verb" = root ]; then
+    ensure_fonts
+    ensure_voice_runtime
+    # A window keeps the Gateway endpoint it discovered at launch, so one left
+    # alive across an Agent restart can take the new window's activation and
+    # leave the new Agent with no window to serve. Stop this checkout's debug
+    # Koru (and its bridge) before the services. Windows also stops every
+    # root's Agent here, because it locks running images against the rebuild;
+    # Unix replaces a running binary, so other roots are left alone.
+    stop_exact_image "$app"
+    stop_exact_image "$bridge"
+    [ -x "$agent" ] && "$agent" --root "$root" stop >/dev/null 2>&1 || true
+    # Runtime chats launch the sibling MCP bridge, so it is built even
+    # without --mcp; the read worker is the Store's sibling, with recognition
+    # where an ONNX Runtime library is pinned.
+    local -a packages=(-p koru-agent -p koru -p koru-mcp -p koru-read-worker)
+    builds_voice_worker && packages+=(-p koru-voice-worker)
+    host_ort_lib_dir >/dev/null && packages+=(--features koru-read-worker/recognition)
+    cargo build "${packages[@]}" || {
+      echo "koru: the root stack did not build" >&2
+      exit 1
+    }
+  fi
+
+  if [ "$ROOT_MCP" = 1 ]; then
+    local name
+    name="$(branch_mcp_name)" || {
+      echo "koru: cannot identify this checkout for MCP registration." >&2
+      exit 1
+    }
+    echo "[Koru] registering $name on isolated root: $root"
+    register_mcp_bridge "$name" "$bridge" "$root"
+  fi
+
+  # Detached: SIGINT ignored and stdin/stdout let go, so neither a Ctrl+C
+  # during the wait below nor this terminal closing takes the Agent with it.
+  ( trap '' INT HUP; exec "$agent" --root "$root" --tray </dev/null >/dev/null 2>&1 ) &
+  local agent_pid=$!
+
+  # Both questions come out of one `koru-agent status`: whether the Agent runs,
+  # and a `gateway:` line probed against the gateway's own rendezvous.
+  local attempt status agent_ready=0 gateway_ready=0
+  for ((attempt = 0; attempt < 200; attempt++)); do
+    sleep 0.1
+    status="$(root_agent_status "$agent" "$root")"
+    agent_ready=0 gateway_ready=0
+    printf '%s\n' "$status" | grep -q '^running, version ' && agent_ready=1
+    printf '%s\n' "$status" | grep -Eq '^[[:space:]]*gateway:[[:space:]]+serving' && gateway_ready=1
+    [ "$agent_ready" = 1 ] && [ "$gateway_ready" = 1 ] && break
+    kill -0 "$agent_pid" 2>/dev/null || break
+  done
+  if [ "$agent_ready" != 1 ]; then
+    echo "koru: the Koru Agent did not become ready for $root" >&2
+    exit 1
+  fi
+  if [ "$gateway_ready" != 1 ]; then
+    echo "koru: the Koru API Gateway did not become ready for $root" >&2
+    exit 1
+  fi
+
+  echo "[Koru] API Gateway ready, Agent pid $agent_pid"
+  echo "[Koru] stop services with: ./koru.sh root-stop \"$root\""
+  echo "[Koru] asking the Agent to launch Koru..."
+  # The Agent spawns the window with its own root, and vouches for it
+  # (ADR-267) because it runs the koru beside the Agent.
+  "$agent" --root "$root" open || {
+    echo "koru: the Koru Agent could not open the workspace window" >&2
+    exit 1
+  }
 }
 
 # Which Cloud a launch talks to is a file, not a flag you can forget —
@@ -766,13 +1014,26 @@ mcp_remove_verb() {
 # that is the wrong-Cloud mistake the file switch exists to prevent. With a
 # file, everything below applies unchanged.
 load_env_file() {
-  local file="$1" line key value
+  local file="$1"
   if [ ! -f "$file" ]; then
-    unset KORU_PUBLIC_API_ORIGIN KORU_PUBLIC_API_ISSUER KORU_PUBLIC_API_CREDENTIAL_ROLLOUT
+    unset_cloud_settings
     echo "[Koru] no $file: starting with Koru Cloud not configured; CONTRIBUTING.md says how to set one up."
     return 0
   fi
   echo "[Koru] configuration: $file"
+  import_env_file "$file"
+}
+
+unset_cloud_settings() {
+  unset KORU_PUBLIC_API_ORIGIN KORU_PUBLIC_API_ISSUER KORU_PUBLIC_API_CREDENTIAL_ROLLOUT
+}
+
+# Every name in an existing file, with the shell winning and a disagreement
+# announced. A missing file means nothing here; `load_env_file` is the one
+# that reads a missing file as "no Cloud".
+import_env_file() {
+  local file="$1" line key value
+  [ -f "$file" ] || return 0
   while IFS= read -r line || [ -n "$line" ]; do
     line="${line%$'\r'}"
     case "$line" in ''|'#'*) continue ;; esac
@@ -799,6 +1060,8 @@ case "$sub" in
   --window-size|--window-size=*) sub=run ;;
   *) [ $# -gt 0 ] && shift ;;
 esac
+
+case "$sub" in root|root-open|root-stop) parse_root_args "$sub" "$@" ;; esac
 
 # **sccache is required to build, so say so here rather than in cargo's voice.**
 # `.cargo/config.toml` sets `rustc-wrapper = "sccache"` and there is no optional
@@ -841,6 +1104,7 @@ case "$sub" in
     fi
     ;;
   run-all)  run_all_verb "$@" ;;
+  root|root-open|root-stop) root_verb "$sub" ;;
   stop-all) stop_all_verb "$@" ;;
   # The UI Lab: this binary as `koru --ui`, in its own process. Not a kind of
   # `run`: no .env.production is read, because the Lab opens no profile, Store

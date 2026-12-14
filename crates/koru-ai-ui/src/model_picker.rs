@@ -945,7 +945,7 @@ impl crate::ChatSurface {
     }
 
     /// Display name of the currently active account for `provider`.
-    pub(crate) fn active_account_label(&self, provider: &AiProviderId) -> Option<String> {
+    pub fn active_account_label(&self, provider: &AiProviderId) -> Option<String> {
         let active = self.active_account_id(provider)?;
         self.account_label_for(provider, &active)
     }

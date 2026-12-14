@@ -99,6 +99,7 @@ fn ai21_rebuild_and_post_structure_faults_roll_back_rows_schema_and_stamp() {
         let before = snapshot(&c);
         let steps = Box::leak(
             vec![Migration {
+                rebuild_tables: false,
                 to: 21,
                 name: "021_failure_fixture.sql",
                 sql: Box::leak(sql.into_boxed_str()),

@@ -574,6 +574,12 @@ pub trait AgentControl: Send {
     /// diagnostic counter and are not surfaced as invented Koru semantics.
     fn next_event(&mut self, timeout: Duration) -> Result<Option<AgentEvent>, ProviderFailure>;
 
+    /// UTF-8 bytes of the last tool event's input or result, before shortening
+    /// it for display. Read immediately after next_event. Missing means unknown.
+    fn last_tool_text_bytes(&self) -> Option<u64> {
+        None
+    }
+
     fn diagnostics(&self) -> ProviderDiagnostics;
 
     /// The resume seam. An adapter that declared native resume returns the

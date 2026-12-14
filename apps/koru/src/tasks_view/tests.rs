@@ -83,6 +83,160 @@ fn entry(title: &str, due: Option<&str>) -> TaskEntry {
     TaskEntry::of(&wire_row(title, attributes), today(), now_ms()).expect("a parseable row")
 }
 
+#[test]
+fn assignment_menu_retains_exact_task_occurrence_by_attribute_not_thread() {
+    let thread = uuid::Uuid::new_v4();
+    let ids = [koru_core::AttrId::new(), koru_core::AttrId::new()];
+    let links = ids
+        .iter()
+        .map(|id| {
+            let mut link = attr(
+                koru_core::attributes::ROLE_BOT_ASSIGNMENT,
+                "text",
+                &thread.to_string(),
+            );
+            link.id = id.to_storage();
+            link.label = Some("CFO".into());
+            link
+        })
+        .collect();
+    let row = TaskEntry::of(&wire_row("Brief", links), today(), now_ms()).unwrap();
+    let view = view_on(RailTarget::Bucket(Bucket::Today), vec![row]);
+    for (i, rect) in view
+        .row_chip_rects_for_test(0)
+        .into_iter()
+        .take(2)
+        .enumerate()
+    {
+        let point = (rect.x + rect.w / 2., rect.y + rect.h / 2.);
+        let (row, index, at) = view.assignment_menu_target(Some(point)).unwrap();
+        assert_eq!((index, at), (i, point));
+        assert_eq!(row.assignment_attrs[index], Some(ids[i]));
+    }
+}
+
+#[test]
+fn assignment_task_chip_keeps_its_own_hit_and_falls_back_offline() {
+    let thread = uuid::Uuid::new_v4();
+    let mut link = attr(
+        koru_core::attributes::ROLE_BOT_ASSIGNMENT,
+        "text",
+        &thread.to_string(),
+    );
+    link.label = Some("CFO".into());
+    let row = TaskEntry::of(&wire_row("Brief", vec![link]), today(), now_ms()).unwrap();
+    let node = row.node;
+    let mut view = view_on(RailTarget::Bucket(Bucket::Today), vec![row]);
+    assert_eq!(view.assignment_threads().collect::<Vec<_>>(), [thread]);
+    assert_eq!(view.row_chips_for_test(0)[0].label, "CFO");
+    let labels = std::collections::HashMap::from([(
+        thread,
+        koru_editor::assignments::Caption {
+            mark: koru_draw::pill::AssignmentMark::Working,
+            avatar: 1.into(),
+            origin: Some(node),
+            label: "CFO · Working…".into(),
+            linked: "CFO · Brief".into(),
+        },
+    )]);
+    assert!(view.set_assignment_captions(&labels));
+    assert_eq!(view.row_chips_for_test(0)[0].label, "CFO · Working…");
+    let rect = view.row_chip_rects_for_test(0)[0];
+    assert!(rect.w > 0.0 && rect.h > 0.0);
+    let kind =
+        koru_draw::pill::PillKind::Assignment(1.into(), koru_draw::pill::AssignmentMark::Working);
+    let style = super::row::assignment_style();
+    let chip = &view.row_chips_for_test(0)[0];
+    assert_eq!(chip.assignment, Some((kind, false, false)));
+    let visual = view
+        .engine
+        .pills
+        .get_with_style(kind, &chip.label, None, style)
+        .unwrap();
+    assert!(visual.avatar.is_some());
+    assert!((visual.width - rect.w).abs() <= 1.0);
+    assert!((visual.height - rect.h).abs() <= 1.0);
+    view.engine.clear_pill_cache();
+    assert!(!view.set_assignment_captions(&labels));
+    assert!(
+        view.engine
+            .pills
+            .get_with_style(kind, &chip.label, None, style)
+            .is_none(),
+        "an unchanged reading does not measure the chip again"
+    );
+    let (x, y) = rect.centre();
+    assert_eq!(view.hit_for_test(x, y), Some(Hit::Assignment(0, thread)));
+    let mut doc = koru_core::WorkspaceDoc::create(WorkspaceId::new(), "Tasks").unwrap();
+    assert!(koru_workspace_host::View::mouse_down(
+        &mut view, &mut doc, x, y, false
+    ));
+    assert_eq!(view.take_assignment_open(), Some(thread));
+    view.select_row(0);
+    assert!(view.key(
+        &mut doc,
+        &Key::Named(NamedKey::ArrowRight),
+        None,
+        ModifiersState::empty()
+    ));
+    assert_eq!(
+        view.row_chips_for_test(0)[0].assignment,
+        Some((kind, true, false))
+    );
+    assert!(view.key(
+        &mut doc,
+        &Key::Named(NamedKey::Enter),
+        None,
+        ModifiersState::empty()
+    ));
+    assert_eq!(view.take_assignment_open(), Some(thread));
+    assert!(view.key(
+        &mut doc,
+        &Key::Named(NamedKey::ArrowLeft),
+        None,
+        ModifiersState::empty()
+    ));
+    assert_eq!(
+        view.row_chips_for_test(0)[0].assignment,
+        Some((kind, false, false))
+    );
+    let mut split = labels;
+    let c = split.get_mut(&thread).unwrap();
+    c.mark = koru_draw::pill::AssignmentMark::Artifact {
+        glyph: koru_draw::icons::FILE,
+        title_bytes: "brief.pdf +1".len(),
+    };
+    c.label = "CFO | brief.pdf +1".into();
+    assert!(view.set_assignment_captions(&split));
+    let single = view.assignment_splits()[0];
+    split.get_mut(&thread).unwrap().avatar = [(1, 'C'), (2, 'E'), (3, 'D')].into_iter().collect();
+    assert!(view.set_assignment_captions(&split));
+    assert!(!view.set_assignment_captions(&split));
+    let parts = view.assignment_splits()[0];
+    assert!(parts.bot.w > single.bot.w);
+    assert_eq!(parts.bot.h, single.bot.h);
+    assert!((parts.artifact.w - single.artifact.w).abs() < 0.02);
+    assert!(parts.bot.w > 0. && parts.artifact.w > 0.);
+    assert_eq!(parts.bot.x + parts.bot.w, parts.artifact.x);
+    let (x, y) = parts.artifact.centre();
+    assert!(koru_workspace_host::View::mouse_down(
+        &mut view, &mut doc, x, y, false
+    ));
+    assert_eq!(view.take_artifact_open().unwrap().thread, thread);
+    let (x, y) = parts.bot.centre();
+    assert!(koru_workspace_host::View::mouse_down(
+        &mut view, &mut doc, x, y, false
+    ));
+    assert_eq!(view.take_assignment_open(), Some(thread));
+    for key in [NamedKey::ArrowRight, NamedKey::ArrowRight, NamedKey::Enter] {
+        assert!(view.key(&mut doc, &Key::Named(key), None, ModifiersState::empty()));
+    }
+    assert_eq!(view.take_artifact_open().unwrap().artifact, parts.artifact);
+    assert!(view.set_assignment_captions(&Default::default()));
+    assert_eq!(view.row_chips_for_test(0)[0].label, "CFO");
+    assert!(!view.rows[0].completed);
+}
+
 fn view_on(target: RailTarget, rows: Vec<TaskEntry>) -> TasksView {
     let mut view = TasksView::new(target);
     view.set_viewport(1000.0, 700.0);
@@ -209,6 +363,7 @@ fn a_task_row_is_an_element_tree_the_frame_accepts() {
     use koru_ui::table::{Metrics, RowState, Table};
     let r = Rect::new(0.0, 0.0, 900.0, super::row::row_h());
     let chip = |kind, label: &str| RowChip {
+        assignment: None,
         kind,
         label: label.to_owned(),
         accent: None,
@@ -1033,7 +1188,7 @@ fn the_row_menu_is_the_rows_as_drawn() {
             MenuAction::TaskDue,
             MenuAction::TaskPriority,
             MenuAction::TaskList,
-            MenuAction::TaskDelegate,
+            MenuAction::AssignTask,
             MenuAction::Divider,
             MenuAction::TaskRemove,
         ]

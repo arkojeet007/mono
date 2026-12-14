@@ -14,6 +14,7 @@ fn page(bot: &Bot) -> BotPage {
 
 fn ready(bot: Bot, pages: Vec<BotPage>) -> Fixture {
     let mut f = Fixture::opened(bot);
+    assert!(f.press(region::LIBRARY));
     assert!(f.view.library_pass());
     let seq = loop {
         if let Command::ReadLibrary { seq, .. } = f.commands.try_recv().unwrap() {
@@ -248,12 +249,8 @@ fn library_modified_keys_do_not_save_and_archived_pages_remain_readable() {
     archived.revision += 1;
     let mut f = ready(archived, vec![a.clone()]);
     let controls = every_control(f.view.controls());
-    for key in [
-        ui::ADD,
-        ui::SAVE,
-        ui::DISCARD,
-        ui::page_key(&a, "knowledge-remove"),
-    ] {
+    assert!(!controls.iter().any(|c| c.key == ui::DISCARD));
+    for key in [ui::ADD, ui::SAVE, ui::page_key(&a, "knowledge-remove")] {
         assert!(controls.iter().find(|c| c.key == key).unwrap().disabled);
     }
     assert!(f.press(ui::page_key(&a, "knowledge-open")));
@@ -297,6 +294,7 @@ fn library_save_fences_a_pre_save_bot_read_and_keeps_polling_while_shown() {
 #[test]
 fn library_unavailable_link_reports_failure_and_does_not_spin() {
     let mut f = Fixture::opened(unpaused());
+    assert!(f.press(region::LIBRARY));
     f.view.link = None;
     assert!(
         f.view.library_pass(),
@@ -334,7 +332,11 @@ fn library_page_controls_are_named_localized_and_scroll_reachable() {
         f.publishable("localized Library at narrow width");
         let controls = every_control(f.view.controls());
         let card = controls.iter().find(|c| c.key == ui::CARD).unwrap().rect;
-        for key in [ui::ADD, ui::SAVE, ui::DISCARD, ui::RELOAD, open] {
+        assert!(
+            !controls.iter().any(|c| c.key == ui::DISCARD),
+            "No draft to discard"
+        );
+        for key in [ui::ADD, ui::SAVE, ui::RELOAD, open] {
             let control = controls.iter().find(|c| c.key == key).unwrap();
             assert!(!control.label.is_empty());
             assert!(

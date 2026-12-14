@@ -191,6 +191,9 @@ pub(crate) enum Action {
     /// *Match the editor caret*: `true` sets width and height to
     /// `Application`; `false` gives them the editor caret's current values.
     TerminalMatchCaret(bool),
+    /// *Default shell*: a shell profile key (`powershell`, `bash`), or `None`
+    /// for *System* (`platform-shell`).
+    TerminalDefaultShell(Option<String>),
 
     // ---------------------------------------------------- Agent runtimes
     /// An agent's switch: its key, and the value the switch moves to.

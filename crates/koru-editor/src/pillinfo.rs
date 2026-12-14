@@ -113,10 +113,21 @@ pub fn info_for(ws: &WorkspaceDoc, attr: &Attr) -> PillInfo {
             entity: None,
         };
     }
-    // **A Bot mentioned in the chat's composer**, keyed on its role: `@` and
-    // the name the chip was picked under. The record's value is the Bot's
-    // id, which is never a caption: a record with no label says so in a
-    // word rather than showing it.
+    if let Some(thread) = koru_core::attributes::assignment_thread(attr) {
+        return PillInfo {
+            kind: PillKind::Assignment(0.into(), koru_draw::pill::AssignmentMark::None),
+            label: attr
+                .label
+                .clone()
+                .filter(|label| !label.is_empty())
+                .unwrap_or_else(|| MENTION_WITHOUT_A_LABEL.to_owned()),
+            dangling: false,
+            trashed: false,
+            url: None,
+            entity: Some(format!("assignment:{thread}")),
+        };
+    }
+    // A Bot mentioned in a composer carries the Bot id, not a thread id.
     if attr.role == koru_core::attributes::ROLE_BOT {
         let name = attr
             .label

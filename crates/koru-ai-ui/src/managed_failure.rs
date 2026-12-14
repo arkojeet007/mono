@@ -42,6 +42,52 @@ impl FailureAction {
 }
 
 impl ChatSurface {
+    /// The host asks only for an assigned conversation with a terminal
+    /// reference. Check that the live snapshot still agrees before offering
+    /// or sending Retry. A setup failure keeps its existing footer instead.
+    pub fn assignment_retry(
+        &self,
+        thread: ChatId,
+        status: koru_ai_core::bots::references::ReferenceStatus,
+    ) -> Option<uuid::Uuid> {
+        use koru_ai_core::bots::references::ReferenceStatus;
+        let state = self.managed.as_ref()?;
+        let snapshot = &state.snapshot;
+        if state.thread() != thread || snapshot.waiting_messages != 0 || state.gap {
+            return None;
+        }
+        let turn = snapshot
+            .turns
+            .iter()
+            .filter(|t| t.bot == snapshot.conversation.label.bot_id.as_uuid())
+            .max_by_key(|t| t.generation)?;
+        matches!(
+            (status, turn.state.as_str()),
+            (ReferenceStatus::Failed, "interrupted") | (ReferenceStatus::Stopped, "stopped")
+        )
+        .then_some(turn.id)
+    }
+
+    pub fn retry_assignment(
+        &mut self,
+        thread: ChatId,
+        status: koru_ai_core::bots::references::ReferenceStatus,
+        turn: uuid::Uuid,
+    ) -> bool {
+        if self.assignment_retry(thread, status) != Some(turn) {
+            return false;
+        }
+        self.queue_command(Command::Engine {
+            thread,
+            command: C::Retry {
+                id: uuid::Uuid::new_v4(),
+                thread,
+                turn,
+                fresh: false,
+            },
+        })
+    }
+
     /// The conversation's Bot's newest turn when it ended in a `setup_failure`
     /// and waits for the person, together with the serialized failure reason.
     fn latest_setup_failure(&self) -> Option<(wire::Turn, Option<&str>)> {
@@ -187,6 +233,11 @@ impl ChatSurface {
                 thread,
                 turn: turn.id,
                 fresh: false,
+            },
+            FailureAction::Stop if self.room_info().is_some() => C::StopRoom {
+                id,
+                thread,
+                target: turn.id,
             },
             FailureAction::Stop => C::Stop { id, turn },
             FailureAction::SignIn | FailureAction::RestoreMemory | FailureAction::ChooseMemory => {

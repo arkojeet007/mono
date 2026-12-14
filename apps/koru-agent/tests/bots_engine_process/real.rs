@@ -103,6 +103,7 @@ pub(super) fn settled(stack: &Stack, thread: Uuid) -> bool {
 pub fn run(stack: &Stack, bot: Uuid, thread: Uuid) {
     let operation = Uuid::new_v4();
     stack.send(messages::Envelope {
+        mentions: vec![],
         id: Uuid::new_v4(), to: bot, thread: Some(thread), in_reply_to: None,
         body: format!("Synthetic integration verification. Use only this session's Koru MCP tools. Call create_document with operation_id {operation}, workspace_id {}, title Synthetic proof, and initial_operations [{{\"op\":\"insert\",\"node_id\":\"body\",\"parent_id\":\"root\",\"after_node_id\":null,\"kind\":\"paragraph\",\"text\":\"SYNTHETIC PROOF\"}}]. Repeat that exact call with the same operation_id and arguments to verify its receipt. Then read_document using the returned reference.document and this workspace. Finally reply exactly SYNTHETIC COMPLETE. Do not use other services or tools.", stack.workspace),
         attachments: vec![], references: vec![], deadline_ms: None, reply_to: Default::default(),
