@@ -173,6 +173,20 @@ fn context_library_identifies_the_bot_above_both_sections() {
     let tabs = rect(&v, ARTIFACTS_SECTION);
     assert!(face.h > 0.0 && face.y + face.h <= name.y);
     assert!(name.h > 0.0 && name.y + name.h <= tabs.y);
+    let face = v.bot_context.live_face.as_ref().unwrap();
+    assert_eq!(face.bot, selected.id);
+    use koru_draw::face::{FaceClock, FacePose};
+    assert_eq!(face.pose(data.avatar), FacePose::STILL);
+    let mut clock = FaceClock::new();
+    clock.set_working(
+        true,
+        std::time::Instant::now() - std::time::Duration::from_secs(1),
+    );
+    v.explore.bots_mut().set_faces(&clock, &[selected.id]);
+    assert_ne!(face.pose(data.avatar), FacePose::STILL);
+    clock.set_reduced_motion(true);
+    v.explore.bots_mut().set_faces(&clock, &[selected.id]);
+    assert_eq!(face.pose(data.avatar), FacePose::STILL);
 }
 
 #[test]

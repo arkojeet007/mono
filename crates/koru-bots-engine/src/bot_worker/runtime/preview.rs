@@ -216,10 +216,28 @@ fn project(delivery: &Delivery, bot: Uuid, owner: Uuid, thread: Uuid) -> Option<
         return None;
     }
     let mut history = Vec::new();
+    let assistant = bot.to_string();
     for message in delivery.context.iter().chain(&delivery.work) {
+        // The engine interleaves tool receipts and setup failures with
+        // ordinary history. These empty Bot notices have no text to send.
+        // Never drop a work item or serialize a notice or page reference.
+        if message.id != work.id
+            && message.sender == assistant
+            && message.content.body.is_empty()
+            && message.content.attachments.is_empty()
+            && message.routine_context.is_none()
+            && !message.truncated
+            && let [reference] = message.content.references.as_slice()
+            && matches!(
+                reference.get("notice").and_then(|v| v.as_str()),
+                Some("session_setup_failed" | "operation_applied")
+            )
+        {
+            continue;
+        }
         if !message.content.attachments.is_empty()
             || !(message.content.references.is_empty()
-                || (message.sender == bot.to_string()
+                || (message.sender == assistant
                     && message.content.references == [json!({"kind":"reply","thread":thread})]))
             || message.routine_context.is_some()
             || message.truncated
@@ -229,7 +247,7 @@ fn project(delivery: &Delivery, bot: Uuid, owner: Uuid, thread: Uuid) -> Option<
         }
         let role = if message.sender == sender {
             "user"
-        } else if message.sender == bot.to_string() {
+        } else if message.sender == assistant {
             "assistant"
         } else {
             return None;

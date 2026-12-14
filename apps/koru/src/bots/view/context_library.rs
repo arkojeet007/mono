@@ -212,6 +212,7 @@ impl BotView {
 }
 
 pub(crate) struct Surface {
+    pub(crate) live_face: Option<crate::bots::faces::LiveFacePose>,
     pub data: Option<Data>,
     pub area: Rect,
     pub focus: Option<Key>,
@@ -226,6 +227,7 @@ pub(crate) struct Surface {
 impl Default for Surface {
     fn default() -> Self {
         Self {
+            live_face: None,
             data: None,
             area: Rect::new(0.0, 0.0, 0.0, 0.0),
             focus: None,
@@ -517,11 +519,17 @@ impl Surface {
                             .child(
                                 leaf(
                                     "Bot context avatar",
-                                    crate::bots::faces::FaceLeaf::still(
-                                        data.avatar,
-                                        &data.name,
-                                        crate::bots::faces::INTRO_FACE,
-                                    ),
+                                    crate::bots::faces::FaceLeaf {
+                                        live: self
+                                            .live_face
+                                            .clone()
+                                            .filter(|face| face.bot == data.bot),
+                                        ..crate::bots::faces::FaceLeaf::still(
+                                            data.avatar,
+                                            &data.name,
+                                            crate::bots::faces::INTRO_FACE,
+                                        )
+                                    },
                                 )
                                 .decorative()
                                 .id(AVATAR),

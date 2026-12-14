@@ -594,28 +594,46 @@ fn one_cloud_check_per_window_with_an_in_app_result() {
     assert!(v.toast.as_ref().unwrap().0.message().contains("Reserving"));
     assert!(v.maintain_bot_roster_actions());
     assert!(v.cloud_check.is_none());
-    assert!(v.toast.as_ref().unwrap().0.message().contains("passed"));
+    assert!(
+        v.toast
+            .as_ref()
+            .unwrap()
+            .0
+            .message()
+            .contains("Could not start")
+    );
     assert!(!v.maintain_cloud_check());
 }
 
 #[cfg(all(windows, feature = "cloud-bot-preview"))]
 #[test]
-fn cloud_setup_header_is_reachable_before_the_first_bot() {
-    let (mut v, w) = on_bots();
-    listed(&mut v, vec![]);
-    v.refresh_explore(&w.ws, true);
-    let anchor = v.explore.bots_menu_anchor(v.explore_area(), None);
-    v.explore.bots_mut().request_menu(anchor);
-    v.maintain_bot_roster_actions();
-    let menu = v.menu.as_ref().unwrap();
-    assert!(menu.items().contains(&MenuAction::TestCloudRuntime));
-    assert!(v.item_is_enabled(menu, MenuAction::TestCloudRuntime));
-    assert!(!menu.items().contains(&MenuAction::PrepareCloudBot));
-    assert!(v.run_menu_action(
-        MenuSubject::BotRoster { bot: None },
-        MenuAction::TestCloudRuntime
-    ));
-    assert!(v.toast.is_some());
+fn only_the_connected_bot_offers_move_local_until_confirmed_shutdown() {
+    use crate::mainview::cloud_setup::{Check, Stage};
+    let (mut v, _) = on_bots();
+    let bot = BotId::mint().as_uuid();
+    assert!(v.chat_move_enabled(bot, MenuAction::RouteGrokChat));
+    let (send, receiver) = std::sync::mpsc::channel();
+    v.cloud_check = Some(Check::Startup {
+        receiver,
+        bot: Some(bot),
+        connected: false,
+        returning: None,
+    });
+    assert!(!v.chat_move_enabled(bot, MenuAction::RouteGrokChat));
+    send.send(Stage::ChatReady).unwrap();
+    assert!(v.maintain_cloud_check());
+    assert!(v.chat_move_enabled(bot, MenuAction::MoveLocal));
+    assert!(!v.chat_move_enabled(bot, MenuAction::RouteGrokChat));
+    let other = BotId::mint().as_uuid();
+    assert!(!v.chat_move_enabled(other, MenuAction::RouteGrokChat));
+    assert!(!v.move_chat_local(other));
+    assert!(v.move_chat_local(bot));
+    assert!(!v.move_chat_local(bot));
+    assert!(v.maintain_cloud_check());
+    assert!(v.chat_move_enabled(bot, MenuAction::MoveLocal));
+    send.send(Stage::ChatStopped).unwrap();
+    assert!(v.maintain_cloud_check());
+    assert!(v.chat_move_enabled(bot, MenuAction::RouteGrokChat));
 }
 
 /// **The Bots header `…` menu opens the Trash**, where trashed Bots are listed

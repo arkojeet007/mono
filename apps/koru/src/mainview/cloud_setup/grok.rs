@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Prepare or verify one synthetic reply after explicit confirmation. The owner reads below are observations, never a frozen export.
+//! Revalidate the selected main chat after consent and before starting the VM.
 use super::{Bot, Check, MainView, check_request, request};
 use koru_ai_core::bots::BotChatPurpose;
 #[cfg(not(test))]
@@ -13,9 +13,7 @@ const CHANGED: &str = "The Bot or workspace changed. Prepare Grok again.";
 const UNAVAILABLE: &str = "Could not read the Bot’s conversation and Routines. Try again.";
 
 enum Action {
-    Prepare,
     Route,
-    Ask,
     Confirmed(String),
 }
 
@@ -44,7 +42,9 @@ fn selector(bot: &Bot, profile: Uuid, s: &thread::Snapshot, routines: usize) -> 
         return Err(CHANGED);
     }
     if !s.turns.is_empty() || s.waiting_messages != 0 {
-        return Err("Finish the pending conversation before preparing Grok.");
+        return Err(
+            "Grok is still working on this computer. Wait for the reply, then choose Move to cloud.",
+        );
     }
     if chat.current_model.provider.as_str() != "agent-grok" {
         return Err("The main conversation uses a different runtime.");
@@ -82,7 +82,7 @@ fn route_request(bot: &Bot, selection: &str) -> Result<String> {
 }
 
 #[cfg(not(test))]
-fn read(bot: &Bot, profile: Uuid, route: bool) -> Result<String> {
+fn read(bot: &Bot, profile: Uuid) -> Result<String> {
     let root = crate::search::gateway_root();
     let client = crate::bots::link::connect(root.as_deref()).ok_or(UNAVAILABLE)?;
     let ai = client.ai();
@@ -94,7 +94,7 @@ fn read(bot: &Bot, profile: Uuid, route: bool) -> Result<String> {
     };
     // A failed session can leave an interrupted turn. Permit return only
     // for an already held route, even if that turn prevents a new move.
-    if route {
+    {
         let ticket = std::env::current_exe()
             .map_err(|_| UNAVAILABLE)?
             .with_file_name(format!("vm-{}.json", bot.id.as_uuid().simple()));
@@ -131,23 +131,18 @@ fn read(bot: &Bot, profile: Uuid, route: bool) -> Result<String> {
     // Thread settings and activity can change without a new Bot revision.
     let first = selector(bot, profile, &snapshot, page.items.len())?;
     let latest = conversation()?;
-    if route
-        && (latest.team_paused
-            || latest
-                .participants
-                .iter()
-                .any(|p| p.bot != bot.id.as_uuid()))
+    if latest.team_paused
+        || latest
+            .participants
+            .iter()
+            .any(|p| p.bot != bot.id.as_uuid())
     {
         return Err("Choose an active Grok test Bot in a one-on-one conversation.");
     }
     if first != selector(bot, profile, &latest, page.items.len())? {
         return Err(CHANGED);
     }
-    if route {
-        route_request(bot, &first)
-    } else {
-        Ok(first)
-    }
+    route_request(bot, &first)
 }
 
 impl MainView {
@@ -155,20 +150,8 @@ impl MainView {
         &mut self,
         tab: u64,
         selected: Result<(Bot, Uuid)>,
-        test: bool,
-        route: bool,
     ) -> bool {
-        self.inspect_grok(
-            tab,
-            selected,
-            if route {
-                Action::Route
-            } else if test {
-                Action::Ask
-            } else {
-                Action::Prepare
-            },
-        )
+        self.inspect_grok(tab, selected, Action::Route)
     }
 
     pub(in crate::mainview) fn confirm_grok_reply(
@@ -203,13 +186,11 @@ impl MainView {
         #[cfg(not(test))]
         {
             let selected = bot.clone();
-            let route = matches!(action, Action::Route)
-                || matches!(&action,Action::Confirmed(v) if super::is_chat(v));
             let wake = self.agent.wake_proxy();
             if std::thread::Builder::new()
                 .name("grok-prepare".into())
                 .spawn(move || {
-                    let _ = send.send(read(&selected, profile, route));
+                    let _ = send.send(read(&selected, profile));
                     if let Some(proxy) = wake {
                         let _ = proxy.send_event(koru_workspace_host::app::Wake::Store);
                     }
@@ -259,8 +240,7 @@ impl MainView {
             Err(reason) => return self.open_cloud_setup(Err(reason)),
         };
         match p.action {
-            Action::Prepare => self.open_cloud_setup(Ok(selection)),
-            Action::Ask | Action::Route => {
+            Action::Route => {
                 if self.confirm.is_some() {
                     return self
                         .open_cloud_setup(Err("Finish the open question and try Grok again."));
@@ -269,23 +249,16 @@ impl MainView {
                 self.confirm = Some((
                     if selection.starts_with("m1.") {
                         koru_ui::Confirm::asking(
-                            "Move chat to local Firecracker?",
-                            "For 10 minutes, Send uses this Bot’s VM login and quota. The VM saves plain chat history and new messages. Desktop control gives access to that login. Use test data only. Koru files, tools and schedules stay here.",
-                            "Move chat",
-                            "Cancel",
-                        )
-                    } else if selection.starts_with("r1.") {
-                        koru_ui::Confirm::asking(
-                            "Return chat to Windows?",
-                            "The last VM session did not confirm shutdown. Check for unfinished work before retrying. This restores local routing once the VM is off.",
-                            "Return to Windows",
+                            "Move to cloud?",
+                            "This local VM saves chat text and uses its Grok login and quota. Files and schedules stay here. Use Take control in the desktop window to access the VM and its login. The session lasts up to 10 minutes.",
+                            "Move to cloud",
                             "Cancel",
                         )
                     } else {
                         koru_ui::Confirm::asking(
-                            "Test a Grok reply in the VM?",
-                            "Send one timestamp using this Bot’s saved VM account. This uses subscription quota. Your messages and Routines stay here.",
-                            "Send once",
+                            "Move local?",
+                            "The last VM session did not confirm shutdown. Check for unfinished work before retrying. This restores local routing once the VM is off.",
+                            "Move local",
                             "Cancel",
                         )
                     },
@@ -300,10 +273,6 @@ impl MainView {
             }
             Action::Confirmed(expected) if expected == selection && super::is_chat(&selection) => {
                 self.begin_cloud_check(Ok(selection))
-            }
-            Action::Confirmed(expected) if expected == selection => {
-                let stamp = chrono::Utc::now().timestamp();
-                self.begin_cloud_check(Ok(format!("t1.{}.{stamp}", &selection[3..])))
             }
             Action::Confirmed(_) => self.open_cloud_setup(Err(CHANGED)),
         }

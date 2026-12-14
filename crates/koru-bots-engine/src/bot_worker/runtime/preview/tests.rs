@@ -49,6 +49,23 @@ fn text_history_only_from_the_selected_owner_and_bot() {
         project(&d, bot, owner, thread).unwrap(),
         json!({"turn":d.turn.id,"history":[["user","remember apple"],["assistant","OK"]],"text":"which fruit?"})
     );
+    for notice in ["session_setup_failed", "operation_applied"] {
+        let mut receipt = message(bot.to_string(), 2, "");
+        receipt.content.references = vec![json!({"notice":notice,"reference":"private-page"})];
+        d.context.insert(1, receipt);
+    }
+    let value = project(&d, bot, owner, thread).unwrap();
+    assert_eq!(
+        value["history"],
+        json!([["user", "remember apple"], ["assistant", "OK"]])
+    );
+    assert!(!value.to_string().contains("private-page"));
+    let mut invalid = d.clone();
+    invalid.context[1].content.body = "do not skip".into();
+    assert!(project(&invalid, bot, owner, thread).is_none());
+    invalid.context[1].content.body.clear();
+    invalid.context[1].content.references = vec![json!({"notice":"unexpected"})];
+    assert!(project(&invalid, bot, owner, thread).is_none());
     assert!(project(&d, bot, Uuid::new_v4(), thread).is_none());
     assert!(project(&d, Uuid::new_v4(), owner, thread).is_none());
     d.uncertain = true;

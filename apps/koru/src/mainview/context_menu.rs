@@ -394,17 +394,9 @@ pub enum MenuAction {
     /// picker opens; another agent's model hands the conversation over.
     SwitchBotModel,
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
-    PrepareCloudBot,
-    #[cfg(all(windows, feature = "cloud-bot-preview"))]
-    PrepareGrokMove,
-    #[cfg(all(windows, feature = "cloud-bot-preview"))]
-    TestGrokReply,
-    #[cfg(all(windows, feature = "cloud-bot-preview"))]
     RouteGrokChat,
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
-    CheckCloudDestination,
-    #[cfg(all(windows, feature = "cloud-bot-preview"))]
-    TestCloudRuntime,
+    MoveLocal,
     BotSettings,
     PauseBot,
     ResumeBot,
@@ -1424,17 +1416,9 @@ impl MenuAction {
                 ));
             }
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
-            MenuAction::PrepareGrokMove => "Prepare Grok move…",
+            MenuAction::RouteGrokChat => "Move to cloud",
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
-            MenuAction::RouteGrokChat => "Move chat to local VM…",
-            #[cfg(all(windows, feature = "cloud-bot-preview"))]
-            MenuAction::TestGrokReply => "Test Grok reply in VM…",
-            #[cfg(all(windows, feature = "cloud-bot-preview"))]
-            MenuAction::CheckCloudDestination => "Move to Cloud (dry run)",
-            #[cfg(all(windows, feature = "cloud-bot-preview"))]
-            MenuAction::PrepareCloudBot => "Set up cloud runtime…",
-            #[cfg(all(windows, feature = "cloud-bot-preview"))]
-            MenuAction::TestCloudRuntime => "Test a cloud runtime…",
+            MenuAction::MoveLocal => "Move local",
             MenuAction::BotSettings => {
                 return Cow::Borrowed(koru_i18n::t(
                     crate::format::lang(),

@@ -48,9 +48,9 @@ impl MainView {
                 } else {
                     view.context_library_data(tab.id)
                 };
-                #[cfg(all(windows,feature="cloud-bot-preview"))]
-                let data=data.map(|mut item|{
-                    if matches!(self.cloud_check.as_ref(),Some(super::cloud_setup::Check::Startup(_,Some(bot),true)) if *bot==item.bot.as_uuid()){
+                #[cfg(all(windows, feature = "cloud-bot-preview"))]
+                let data = data.map(|mut item| {
+                    if self.chat_connected(item.bot.as_uuid()) {
                         item.name.push_str(" · Local VM");
                     }
                     item
@@ -178,6 +178,9 @@ impl MainView {
             self.context_rect()
         };
         let data = self.active_context_library().filter(|_| visible);
+        // Resolve the pose during painting. The shared clock never changes
+        // the context data, layout, scroll position or focused control.
+        self.bot_context.live_face = data.as_ref().map(|d| self.explore.bots().live_face(d.bot));
         let changed = self.bot_context.update(data, area, floating);
         if self.bot_context.data.is_some()
             && floating

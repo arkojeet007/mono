@@ -735,9 +735,10 @@ event, two live deltas and one matching publication per turn. It refuses
 local provider fallback. This check is deliberately outside the test suite.
 
 For interactive acceptance, use a short text-only conversation with an
-active Grok test Bot and no Routines. Prepare its VM login, confirm
-**Move chat to local VM…**, wait for the connection, ask about a previous
-message and verify the live text and final answer in the same tab. End
-the desktop after the reply. Verify the next message runs locally.
+active Grok test Bot and no Routines. Confirm **Move to cloud** and
+finish VM sign-in if needed. Wait for the connection, ask about a previous
+message and verify the live text and final answer in the same tab. Check
+the context avatar during work and at rest. Select **Move local** after
+the reply and verify that the next message runs locally.
 The guest keeps a copy of the text. Use synthetic data and an authorized
 test account. Windows retains the message ledger and scheduling authority.

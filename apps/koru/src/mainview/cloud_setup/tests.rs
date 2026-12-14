@@ -31,63 +31,6 @@ fn check_selection_is_scoped_to_home_and_hashes_model_and_revision() {
 }
 
 #[test]
-fn an_unknown_grok_result_does_not_claim_no_prompt_was_sent() {
-    assert!(!Stage::NoReply.running());
-    assert!(!Stage::NoSend.running());
-    assert!(Stage::NoReply.text().contains("may have been sent"));
-    assert!(Stage::NoSend.text().contains("No prompt sent"));
-}
-
-#[test]
-fn grok_requires_the_requested_timestamp_and_shutdown_before_success() {
-    let stamp = 1797191111;
-    let run = |log: &str| progress(log.as_bytes(), Some(stamp), &mut |_| {}).unwrap();
-    assert_eq!(
-        run("boot\nverified 1797191111\nshutdown\npassed\n"),
-        Stage::Reply(stamp)
-    );
-    assert_eq!(run("boot\nunsent\n"), Stage::NoSend);
-    for log in [
-        "boot\nruntime\nshutdown\npassed\n",
-        "boot\nverified 1797191112\nshutdown\npassed\n",
-        "boot\nverified 1797191111\npassed\n",
-        "boot\nverified 1797191111\nshutdown\npassed\nextra\n",
-        "boot\nverified 1797191111\nshutdown\n",
-    ] {
-        assert!(!matches!(run(log), Stage::Passed | Stage::Reply(_)));
-    }
-}
-
-#[test]
-fn a_complete_ordered_sequence_is_required_to_pass() {
-    let mut stages = Vec::new();
-    let result = progress(
-        &b"boot\r\nruntime\r\nshutdown\r\npassed\r\n"[..],
-        None,
-        &mut |s| stages.push(s),
-    );
-    assert_eq!(result.unwrap(), Stage::Passed);
-    assert_eq!(stages, [Stage::Boot, Stage::Runtime, Stage::Shutdown]);
-    assert_eq!(
-        progress(&b"busy\n"[..], None, &mut |_| {}).unwrap(),
-        Stage::Busy
-    );
-    for log in [
-        "",
-        "boot\n",
-        "boot\nruntime\npassed\n",
-        "passed\n",
-        "busy\npassed\n",
-        "boot\nruntime\nshutdown\npassed\nother\n",
-    ] {
-        assert_ne!(
-            progress(log.as_bytes(), None, &mut |_| {}).unwrap(),
-            Stage::Passed
-        );
-    }
-}
-
-#[test]
 fn scoped_setup_excludes_names_and_folders() {
     let mut bot = crate::bots::tests::bot(BotId::mint(), WorkspaceId::new(), "private", false);
     let first = request(&bot).unwrap();

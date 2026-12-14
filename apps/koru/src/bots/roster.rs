@@ -540,7 +540,7 @@ impl BotsRoster {
         )
     }
 
-    fn live_face(&self, bot: BotId) -> super::faces::LiveFacePose {
+    pub(crate) fn live_face(&self, bot: BotId) -> super::faces::LiveFacePose {
         super::faces::LiveFacePose {
             bot,
             state: std::rc::Rc::clone(&self.face_state),

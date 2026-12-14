@@ -12,8 +12,6 @@ impl MainView {
     ) -> bool {
         let Some(bot) = bot else {
             return match action {
-                #[cfg(all(windows, feature = "cloud-bot-preview"))]
-                MenuAction::TestCloudRuntime => self.open_cloud_setup(Ok("trial".into())),
                 MenuAction::BotTeamPause(_) => self.explore.bots_mut().press_team(),
                 MenuAction::BotArchived(_) => self.explore.bots_mut().toggle_archived(),
                 MenuAction::OpenTrash => self.open_trash_tab(),
@@ -21,14 +19,11 @@ impl MainView {
             };
         };
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
-        let preparing = matches!(
-            action,
-            MenuAction::PrepareCloudBot
-                | MenuAction::CheckCloudDestination
-                | MenuAction::PrepareGrokMove
-                | MenuAction::TestGrokReply
-                | MenuAction::RouteGrokChat
-        );
+        if action == MenuAction::MoveLocal {
+            return self.move_chat_local(bot.as_uuid());
+        }
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        let preparing = action == MenuAction::RouteGrokChat;
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
         if preparing && self.cloud_check.is_some() {
             return false;
@@ -77,15 +72,7 @@ impl MainView {
         let mut changed = false;
         if let Some((bot, tab, action)) = self.bot_roster_action {
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
-            if matches!(
-                action,
-                MenuAction::PrepareCloudBot
-                    | MenuAction::CheckCloudDestination
-                    | MenuAction::PrepareGrokMove
-                    | MenuAction::TestGrokReply
-                    | MenuAction::RouteGrokChat
-            ) && self.tabs().active_tab().id != tab
-            {
+            if action == MenuAction::RouteGrokChat && self.tabs().active_tab().id != tab {
                 self.bot_roster_action = None;
                 return true;
             }
@@ -107,68 +94,21 @@ impl MainView {
                     changed = true;
                 }
                 #[cfg(all(windows, feature = "cloud-bot-preview"))]
-                Some(view)
-                    if matches!(
-                        action,
-                        MenuAction::PrepareCloudBot
-                            | MenuAction::CheckCloudDestination
-                            | MenuAction::PrepareGrokMove
-                            | MenuAction::TestGrokReply
-                            | MenuAction::RouteGrokChat
-                    ) =>
-                {
+                Some(view) if action == MenuAction::RouteGrokChat => {
                     let Some(saved) = view.cloud_selection() else {
                         return false;
                     };
-                    if matches!(
-                        action,
-                        MenuAction::PrepareGrokMove
-                            | MenuAction::TestGrokReply
-                            | MenuAction::RouteGrokChat
-                    ) {
-                        let selected = saved.cloned().and_then(|saved| {
-                            let (profile, workspace) =
-                                context.ok_or("Open the Bot’s workspace first.")?;
-                            if saved.id != bot
-                                || saved.config.model.provider.as_str() != "agent-grok"
-                            {
-                                return Err("The selected Bot changed. Try again.");
-                            }
-                            cloud_setup::check_request(
-                                &saved,
-                                profile.as_uuid(),
-                                workspace.as_uuid(),
-                            )?;
-                            Ok((saved, profile.as_uuid()))
-                        });
-                        self.bot_roster_action = None;
-                        return self.begin_grok_move(
-                            tab,
-                            selected,
-                            action == MenuAction::TestGrokReply,
-                            action == MenuAction::RouteGrokChat,
-                        );
-                    }
-                    let request = saved.and_then(|saved| {
-                        if saved.id != bot {
+                    let selected = saved.cloned().and_then(|saved| {
+                        let (profile, workspace) =
+                            context.ok_or("Open the Bot’s workspace first.")?;
+                        if saved.id != bot || saved.config.model.provider.as_str() != "agent-grok" {
                             return Err("The selected Bot changed. Try again.");
                         }
-                        if action == MenuAction::CheckCloudDestination {
-                            let (profile, workspace) =
-                                context.ok_or("Open the Bot’s workspace first.")?;
-                            return cloud_setup::check_request(
-                                saved,
-                                profile.as_uuid(),
-                                workspace.as_uuid(),
-                            );
-                        }
-                        cloud_setup::request(saved)
+                        cloud_setup::check_request(&saved, profile.as_uuid(), workspace.as_uuid())?;
+                        Ok((saved, profile.as_uuid()))
                     });
                     self.bot_roster_action = None;
-                    if action == MenuAction::CheckCloudDestination {
-                        return self.begin_cloud_check(request);
-                    }
-                    return self.open_cloud_setup(request);
+                    return self.begin_grok_move(tab, selected);
                 }
                 Some(view) if view.identity_loaded() => {
                     // The Role page opens as its own tab once the Bot has
@@ -223,14 +163,8 @@ impl MainView {
                 let mut items = vec![MenuAction::BotSettings];
                 if !archived {
                     #[cfg(all(windows, feature = "cloud-bot-preview"))]
-                    {
-                        if row.is_some_and(|row| row.provider.as_str() == "agent-grok") {
-                            items.push(MenuAction::PrepareGrokMove);
-                            items.push(MenuAction::TestGrokReply);
-                            items.push(MenuAction::RouteGrokChat);
-                        }
-                        items.push(MenuAction::CheckCloudDestination);
-                        items.push(MenuAction::PrepareCloudBot);
+                    if row.is_some_and(|row| row.provider.as_str() == "agent-grok") {
+                        items.push(self.chat_move_action(bot.as_uuid()));
                     }
                     items.push(if paused {
                         MenuAction::ResumeBot
@@ -248,8 +182,6 @@ impl MainView {
                 items
             } else {
                 let mut items = Vec::new();
-                #[cfg(all(windows, feature = "cloud-bot-preview"))]
-                items.push(MenuAction::TestCloudRuntime);
                 if let Some(control) = self.explore.bots().team().control() {
                     items.push(MenuAction::BotTeamPause(control.words));
                 }

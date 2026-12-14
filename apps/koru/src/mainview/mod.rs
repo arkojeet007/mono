@@ -5131,25 +5131,12 @@ impl MainView {
             // (`bot_operation_pending`), and the tab says which change.
             MenuSubject::BotRoster { bot } => match (bot, action) {
                 #[cfg(all(windows, feature = "cloud-bot-preview"))]
-                (None, MenuAction::TestCloudRuntime) => true,
-                #[cfg(all(windows, feature = "cloud-bot-preview"))]
-                (
-                    Some(bot),
-                    MenuAction::PrepareGrokMove
-                    | MenuAction::TestGrokReply
-                    | MenuAction::RouteGrokChat,
-                ) => {
-                    self.cloud_check.is_none()
-                        && self.explore.bots().row(*bot).is_some_and(|row| {
-                            !row.archived && row.provider.as_str() == "agent-grok"
-                        })
-                }
-                #[cfg(all(windows, feature = "cloud-bot-preview"))]
-                (Some(bot), MenuAction::PrepareCloudBot | MenuAction::CheckCloudDestination) => {
-                    self.cloud_check.is_none()
-                        && self.explore.bots().row(*bot).is_some_and(|row| {
-                            !row.archived && cloud_setup::runtime(row.provider.as_str()).is_some()
-                        })
+                (Some(bot), MenuAction::RouteGrokChat | MenuAction::MoveLocal) => {
+                    self.explore
+                        .bots()
+                        .row(*bot)
+                        .is_some_and(|row| !row.archived && row.provider.as_str() == "agent-grok")
+                        && self.chat_move_enabled(bot.as_uuid(), action)
                 }
                 (None, MenuAction::BotTeamPause(_)) => self
                     .explore
