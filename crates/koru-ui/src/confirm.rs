@@ -76,12 +76,14 @@ pub enum Outcome {
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 enum Hit {
+    Option(usize),
     Cancel,
     Alternative,
     Confirm,
 }
 
 pub struct Confirm {
+    options: Option<Box<Options>>,
     title: String,
     body: String,
     /// The answering button's label. Always the right-hand one.
@@ -109,7 +111,95 @@ pub struct Confirm {
     hover: Option<Hit>,
 }
 
+struct Options {
+    heading: String,
+    actions: [String; 2],
+    rows: Vec<(String, bool)>,
+}
+
 impl Confirm {
+    /// A short checklist for an explicit decision. Selection is local to the
+    /// dialog until its owner accepts. All rows start unchecked.
+    pub fn with_options(
+        mut self,
+        heading: &str,
+        all: &str,
+        none: &str,
+        labels: Vec<String>,
+    ) -> Self {
+        if !labels.is_empty() {
+            self.options = Some(Box::new(Options {
+                heading: heading.into(),
+                actions: [all.into(), none.into()],
+                rows: labels.into_iter().map(|label| (label, false)).collect(),
+            }));
+        }
+        self
+    }
+
+    pub fn selected_options(&self) -> impl Iterator<Item = usize> + '_ {
+        self.options.iter().flat_map(|o| {
+            o.rows
+                .iter()
+                .enumerate()
+                .filter_map(|(i, (_, on))| on.then_some(i))
+        })
+    }
+
+    pub fn focused_option(&self) -> Option<usize> {
+        match self.focus {
+            Hit::Option(i) if self.focus_moved => Some(i),
+            _ => None,
+        }
+    }
+
+    pub fn activate_option(&mut self, i: usize) -> bool {
+        let Some(o) = self.options.as_mut() else {
+            return false;
+        };
+        if i < 2 {
+            for (_, on) in &mut o.rows {
+                *on = i == 0;
+            }
+        } else if let Some((_, on)) = o.rows.get_mut(i - 2) {
+            *on = !*on;
+        } else {
+            return false;
+        }
+        self.focus = Hit::Option(i);
+        self.focus_moved = true;
+        true
+    }
+
+    /// All, None and the rows, in keyboard order. A state marks a checkbox.
+    pub fn option_controls(
+        &self,
+        engine: &mut TextEngine,
+        viewport: (f32, f32),
+    ) -> Vec<(&str, Option<bool>, Rect)> {
+        let Some(o) = &self.options else {
+            return vec![];
+        };
+        let body = self.body_rect(engine, viewport);
+        let y = body.y + body.h + 12.0;
+        let mut controls = Vec::new();
+        let mut end = body.x + body.w;
+        for label in o.actions.iter().rev() {
+            let w = engine.simple_layout(label, body_style()).width() + 16.0;
+            end -= w;
+            controls.push((label.as_str(), None, Rect::new(end, y, w, button::H)));
+        }
+        controls.reverse();
+        for (i, (label, on)) in o.rows.iter().enumerate() {
+            controls.push((
+                label.as_str(),
+                Some(*on),
+                Rect::new(body.x, y + (i + 1) as f32 * button::H, body.w, button::H),
+            ));
+        }
+        controls
+    }
+
     pub fn new(
         title: impl Into<String>,
         body: impl Into<String>,
@@ -127,6 +217,7 @@ impl Confirm {
         cancel_label: impl Into<String>,
     ) -> Self {
         Self {
+            options: None,
             title: title.into(),
             body: body.into(),
             confirm_label: confirm_label.into(),
@@ -206,6 +297,9 @@ impl Confirm {
     /// identical answer the keyboard identically, and this is how a suite pins
     /// that rather than driving a key and inferring it.
     pub fn default_action(&self) -> Option<Outcome> {
+        if self.focused_option().is_some() {
+            return None;
+        }
         match self.focus_moved {
             true => Some(answer(self.focus)),
             false => self.default_action,
@@ -219,6 +313,9 @@ impl Confirm {
     /// before a key moves the focus the ring is on the declared default, and
     /// a dialog declaring none draws no ring until a button is chosen.
     pub fn focused(&self) -> Option<Outcome> {
+        if self.focused_option().is_some() {
+            return None;
+        }
         match self.focus_moved {
             true => Some(answer(self.focus)),
             false => self.default_action.map(|_| answer(self.focus)),
@@ -322,7 +419,11 @@ impl Confirm {
         let body = engine
             .simple_layout_wrapped(&self.body, body_style(), w)
             .height();
-        PAD + title + 8.0 + body + 18.0 + button::H + PAD
+        let options = self
+            .options
+            .as_ref()
+            .map_or(0.0, |o| 12.0 + (o.rows.len() + 1) as f32 * button::H);
+        PAD + title + 8.0 + body + options + 18.0 + button::H + PAD
     }
 
     pub fn panel(&self, engine: &mut TextEngine, viewport: (f32, f32)) -> Rect {
@@ -343,6 +444,7 @@ impl Confirm {
 
     fn label_of(&self, hit: Hit) -> &str {
         match hit {
+            Hit::Option(_) => unreachable!(),
             Hit::Cancel => &self.cancel_label,
             Hit::Alternative => self.alternative_label.as_deref().unwrap_or_default(),
             Hit::Confirm => &self.confirm_label,
@@ -368,6 +470,12 @@ impl Confirm {
             .into_iter()
             .find(|(_, r)| r.contains(x, y))
             .map(|(h, _)| h)
+            .or_else(|| {
+                self.option_controls(engine, viewport)
+                    .iter()
+                    .position(|(_, _, r)| r.contains(x, y))
+                    .map(Hit::Option)
+            })
     }
 
     // ------------------------------------------------------------- input
@@ -380,10 +488,22 @@ impl Confirm {
             Key::Named(NamedKey::Escape) => Outcome::Cancel,
             Key::Named(NamedKey::Tab)
             | Key::Named(NamedKey::ArrowLeft)
-            | Key::Named(NamedKey::ArrowRight) => {
-                let hits = self.hits();
+            | Key::Named(NamedKey::ArrowRight)
+            | Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown) => {
+                let mut hits = self.hits();
+                if let Some(o) = &self.options {
+                    hits.splice(..0, (0..o.rows.len() + 2).map(Hit::Option));
+                } else if matches!(key, Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown)) {
+                    return Outcome::Keep;
+                }
                 let at = hits.iter().position(|hit| *hit == self.focus).unwrap_or(0);
-                self.focus = hits[(at + 1) % hits.len()];
+                let backward = self.options.is_some()
+                    && matches!(key, Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowUp));
+                self.focus = if !self.focus_moved && self.options.is_some() {
+                    hits[if backward { hits.len() - 1 } else { 0 }]
+                } else {
+                    hits[(at + if backward { hits.len() - 1 } else { 1 }) % hits.len()]
+                };
                 self.focus_moved = true;
                 Outcome::Keep
             }
@@ -391,6 +511,10 @@ impl Confirm {
             // focused, and **nothing more** — a modal declaring none leaves
             // Enter inert until somebody has chosen a button.
             Key::Named(NamedKey::Enter) | Key::Named(NamedKey::Space) => {
+                if let Some(i) = self.focused_option() {
+                    self.activate_option(i);
+                    return Outcome::Keep;
+                }
                 self.default_action().unwrap_or(Outcome::Keep)
             }
             _ => Outcome::Keep,
@@ -408,6 +532,10 @@ impl Confirm {
         y: f32,
     ) -> Outcome {
         match self.hit_at(engine, viewport, x, y) {
+            Some(Hit::Option(i)) => {
+                self.activate_option(i);
+                Outcome::Keep
+            }
             Some(hit) => answer(hit),
             None => Outcome::Keep,
         }
@@ -526,9 +654,50 @@ impl Confirm {
             );
         }
 
+        if let Some(o) = &self.options {
+            let controls = self.option_controls(engine, viewport);
+            let title = engine.simple_layout(&o.heading, title_style());
+            scene::draw_layout_first_line(
+                scene,
+                root,
+                &title,
+                tx,
+                controls[0].2.y + (button::H - title.height()) * 0.5,
+                Some(p.text),
+            );
+            for (i, (label, checked, r)) in controls.into_iter().enumerate() {
+                if self.hover == Some(Hit::Option(i)) {
+                    scene::fill(scene, root, p.hover_tint, &scene::rect(r.x, r.y, r.w, r.h));
+                }
+                if self.focused_option() == Some(i) {
+                    button::focus_stroke(scene, root, p, r, 6.0, 1.0);
+                }
+                let (x, ink) = if let Some(on) = checked {
+                    let mark = Rect::new(r.x + 4.0, r.y + (r.h - 16.0) * 0.5, 16.0, 16.0);
+                    if on {
+                        koru_draw::checkbox::ticked(scene, root, mark)
+                    } else {
+                        koru_draw::checkbox::outline(scene, root, mark, p.checkbox)
+                    }
+                    (r.x + 30.0, p.text)
+                } else {
+                    (r.x + 8.0, p.accent)
+                };
+                let line = engine.simple_layout(label, body_style());
+                scene::draw_layout_first_line(
+                    scene,
+                    root,
+                    &line,
+                    x,
+                    r.y + (r.h - line.height()) * 0.5,
+                    Some(ink),
+                );
+            }
+        }
         let ringed = self.focused();
         for (hit, r) in self.targets(engine, viewport) {
             let role = match hit {
+                Hit::Option(_) => unreachable!(),
                 Hit::Cancel => ButtonRole::Secondary,
                 // The alternative is the destructive half of a
                 // three-answer question; see `with_alternative`.
@@ -557,6 +726,7 @@ mod tests;
 /// cannot come to different conclusions about the same button.
 fn answer(hit: Hit) -> Outcome {
     match hit {
+        Hit::Option(_) => Outcome::Keep,
         Hit::Cancel => Outcome::Cancel,
         Hit::Alternative => Outcome::Alternative,
         Hit::Confirm => Outcome::Confirm,

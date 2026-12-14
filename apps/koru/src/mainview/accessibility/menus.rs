@@ -74,6 +74,15 @@ const CONFIRM_ALTERNATIVE: ControlPart = ControlPart::new("confirm-alternative")
 const CONFIRM_ANSWER: ControlPart = ControlPart::new("confirm-answer");
 /// The question's body, as text a reader walks before the answers.
 const CONFIRM_BODY: ControlPart = ControlPart::new("confirm-body");
+const CONFIRM_OPTION: &str = "confirm-option";
+pub(super) fn confirm_option(view: &MainView, target: Occurrence) -> Option<usize> {
+    if view.blockers() != Blockers::Modal(koru_workspace_host::routing::ModalKind::Confirm)
+        || target.part != ITEM
+    {
+        return None;
+    }
+    usize::try_from(instance_of(target, CONFIRM_OPTION)?).ok()
+}
 
 fn answer_part(outcome: koru_ui::confirm::Outcome) -> Option<ControlPart> {
     use koru_ui::confirm::Outcome;
@@ -215,6 +224,11 @@ impl MainView {
     /// The menu's own highlight — the thing its arrows move and its rows are
     /// drawn from — rather than a second idea of focus.
     pub(super) fn blocker_focus(&self, cx: &Shell, blockers: Blockers) -> Occurrence {
+        if blockers == Blockers::Modal(koru_workspace_host::routing::ModalKind::Confirm)
+            && let Some(i) = self.confirm.as_ref().and_then(|(d, _)| d.focused_option())
+        {
+            return cx.instance(CONFIRM_OPTION, i as u64, ITEM);
+        }
         if blockers == Blockers::Prompt(koru_workspace_host::routing::PromptKind::Delegate)
             && let Some(node) = self
                 .assignment_focus(cx)
@@ -308,7 +322,28 @@ impl MainView {
                     .with_action(Action::Click),
             )
         });
-        let children: Vec<SemanticNode> = body.into_iter().chain(buttons).collect();
+        let controls =
+            crate::input_engine::with(|engine| dialog.option_controls(engine, cx.viewport));
+        let options = controls
+            .into_iter()
+            .enumerate()
+            .map(|(i, (label, state, rect))| {
+                let role = if state.is_some() {
+                    Role::CheckBox
+                } else {
+                    Role::Button
+                };
+                let node = SemanticNode::new(cx.instance(CONFIRM_OPTION, i as u64, ITEM), role)
+                    .with_label(label)
+                    .with_bounds(rect)
+                    .with_action(Action::Click);
+                if let Some(on) = state {
+                    node.with_toggled(on)
+                } else {
+                    node
+                }
+            });
+        let children: Vec<SemanticNode> = body.into_iter().chain(options).chain(buttons).collect();
         Some(
             SemanticNode::new(cx.surface(SHELL, blocker_part(blockers)), Role::Dialog)
                 .with_label(dialog.title())
@@ -569,7 +604,7 @@ pub(super) fn is_blocker_target(view: &MainView, target: Occurrence) -> bool {
     {
         return true;
     }
-    if confirm_answer_of(view, target).is_some() {
+    if confirm_answer_of(view, target).is_some() || confirm_option(view, target).is_some() {
         return true;
     }
     if view.blockers() == Blockers::Modal(koru_workspace_host::routing::ModalKind::ContextMenu)

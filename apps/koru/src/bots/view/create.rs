@@ -140,9 +140,8 @@ pub(crate) struct CreateTab {
     reveal_owed: bool,
     /// **This draft is the *New bot* dialog's** (QUESTIONS O155,
     /// [`super::new_bot`]): it starts on the first agent of the person's
-    /// list and in the agent's automatic mode
-    /// (`crate::bots::first_bot`), where the create form starts on the
-    /// preferred agent and in its asking mode. Cleared when the draft
+    /// list, where the create form starts on the preferred agent.
+    /// Both use the same permission default. Cleared when the draft
     /// moves to the create tab, which then applies its own rules.
     pub(super) first_bot: bool,
 }
@@ -244,16 +243,12 @@ impl BotView {
         }
     }
 
-    /// **The mode a new Bot starts in**: its agent's asking mode
-    /// ([`NEW_BOT_PERMISSION`]), from the agent's own listed modes, never
-    /// the person's default permission. `None` while the modes are not
-    /// known, which leaves the runtime's own start.
+    /// Resolve the Bot default from the runtime's advertised modes.
     pub(super) fn asking_mode(&self) -> Option<String> {
         use koru_ai_ui::agent_catalog::config::modes;
         let provider = self.agent_provider()?;
         let listing = self.agent_listing()?;
-        // The *New bot* dialog's draft starts in the agent's automatic
-        // mode instead (O155): the one rule, in `first_bot`.
+        // Keep both creation paths on the same permission policy.
         if self
             .create
             .as_deref()

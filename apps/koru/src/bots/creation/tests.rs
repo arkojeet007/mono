@@ -297,11 +297,9 @@ fn the_title_follows_the_name_and_examples_only_fill_the_text() {
     assert_eq!(folder, BotFolderChoice::Managed {}, "managed by default");
 }
 
-/// **A new Bot starts in its agent's asking mode** unless the person chose
-/// one: never the person's own default permission.
 #[test]
-fn a_new_bot_starts_in_the_asking_mode_unless_one_was_chosen() {
-    assert_eq!(NEW_BOT_PERMISSION, NewChatPermission::Manual);
+fn an_explicit_mode_wins_over_the_bot_default() {
+    assert_eq!(NEW_BOT_PERMISSION, NewChatPermission::Yolo);
     let mut form = ready();
     let Some(BotCommand::CreateBotWithRole { config, .. }) = form.create(Some("ask".to_owned()))
     else {

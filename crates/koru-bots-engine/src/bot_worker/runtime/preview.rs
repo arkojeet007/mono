@@ -618,10 +618,14 @@ impl AgentControl for Guest {
                 if self.thread != self.ticket.thread || self.partial.len() != end + 1 {
                     return Err(failure());
                 }
+                let connected = self.ticket.treg
+                    && ["Treg.", "Context7.", "Microsoft Learn."]
+                        .iter()
+                        .any(|name| tool.starts_with(name));
                 let provider = match self.ticket.provider.as_str() {
                     "grok" => "Grok",
-                    "claude" if self.ticket.treg && tool.starts_with("Treg.") => "Claude",
-                    "codex" if self.ticket.treg && tool.starts_with("Treg.") => "Codex",
+                    "claude" if connected => "Claude",
+                    "codex" if connected => "Codex",
                     _ => return Err(failure()),
                 };
                 let (pending, mut event) = PendingApproval::begin(turn, nonce, tool)?;

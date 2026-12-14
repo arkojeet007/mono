@@ -68,25 +68,41 @@ impl CloudChatPermission {
         ))
     }
 
-    /// A missing or malformed grant never authorizes a tool.
+    /// Older previews recorded only Full access. Keep honoring valid markers
+    /// and store an explicit Ask first override so the new default is reversible.
     pub fn full(&self) -> io::Result<bool> {
-        match fs::symlink_metadata(&self.0) {
-            Ok(meta) if meta.is_file() && meta.len() == 0 => Ok(true),
-            Ok(_) => Err(io::ErrorKind::InvalidData.into()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-            Err(e) => Err(e),
+        for (path, full) in [
+            (self.0.with_extension("ask"), false),
+            (self.0.clone(), true),
+        ] {
+            match fs::symlink_metadata(path) {
+                Ok(meta) if meta.is_file() && meta.len() == 0 => return Ok(full),
+                Ok(_) => return Err(io::ErrorKind::InvalidData.into()),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
         }
+        Ok(true)
     }
 
     pub fn set_full(&self, full: bool) -> io::Result<()> {
-        if full {
-            fs::create_dir_all(self.0.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
-            match fs::File::create_new(&self.0) {
-                Ok(file) => drop(file),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(e) => return Err(e),
-            }
-        } else if let Err(e) = fs::remove_file(&self.0)
+        let ask = self.0.with_extension("ask");
+        let (keep, remove) = if full {
+            (&self.0, &ask)
+        } else {
+            (&ask, &self.0)
+        };
+        fs::create_dir_all(self.0.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+        match fs::File::create_new(keep) {
+            Ok(file) => drop(file),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+        let marker = fs::symlink_metadata(keep)?;
+        if !marker.is_file() || marker.len() != 0 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        if let Err(e) = fs::remove_file(remove)
             && e.kind() != io::ErrorKind::NotFound
         {
             return Err(e);

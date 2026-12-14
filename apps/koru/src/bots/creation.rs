@@ -41,11 +41,9 @@ use koru_store_core::ids::WorkspaceId;
 use super::link::Failure;
 use super::settings::{AccessDraft, ModelDraft};
 
-/// **The permission a new Bot starts in** (QUESTIONS O42, recommended and
-/// built): the runtime's asking mode, never the person's own default
-/// permission for new chats, so no Bot starts by bypassing approvals
-/// unasked. One constant, so a change of mind is one line.
-pub(crate) const NEW_BOT_PERMISSION: NewChatPermission = NewChatPermission::Manual;
+/// New Bots use Full access when the chosen runtime offers it. An explicit
+/// choice in the form overrides this default.
+pub(crate) const NEW_BOT_PERMISSION: NewChatPermission = NewChatPermission::Yolo;
 
 /// The longest name the owner takes (`BotCreationConfig::validate`), counted
 /// as it counts: bytes.
@@ -448,7 +446,7 @@ impl CreateForm {
     // --------------------------------------------------------- commands
 
     /// **Create bot**: `CreateBotWithRole` with this draft's request and
-    /// BotId. `asking` is the agent's asking mode, the mode a new Bot
+    /// BotId. `asking` is the default mode a new Bot
     /// starts in unless the person chose one ([`NEW_BOT_PERMISSION`]).
     /// `None` — and nothing sent — on a duplicate press, a held creation or
     /// an input the form refuses.

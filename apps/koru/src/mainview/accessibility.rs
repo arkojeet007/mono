@@ -573,6 +573,10 @@ impl MainView {
         if let Some(dialog) = self.workspace_controller.borrow().dialog() {
             rev.str(dialog.title());
             rev.str(dialog.body());
+            rev.u64(dialog.focused_option().unwrap_or(usize::MAX) as u64);
+            for i in dialog.selected_options() {
+                rev.u64(i as u64);
+            }
         }
         // The window's own confirmation: its words, and which answer Enter
         // presses (it moves with the keyboard's Tab).
@@ -701,6 +705,12 @@ impl MainView {
         // (O155).
         if self.new_bot_action(target, action, data) || self.bots_empty_action(target, action) {
             return true;
+        }
+        if action == Action::Click
+            && let Some(i) = menus::confirm_option(self, target)
+            && let Some((dialog, _)) = self.confirm.as_mut()
+        {
+            return dialog.activate_option(i);
         }
         // **An answer of the window's confirmation**, clicked: answered as a
         // press on it is, and the drain that follows a press runs too.

@@ -23,6 +23,34 @@ fn key(k: NamedKey) -> Key {
     Key::Named(k)
 }
 
+#[test]
+fn choosing_options_never_submits_the_dialog() {
+    let mut e = engine();
+    let mut d = Confirm::asking("Move?", "Choose.", "Move", "Cancel")
+        .with_options(
+            "Tools",
+            "All",
+            "None",
+            vec!["First".into(), "Second".into()],
+        )
+        .declaring_no_default();
+    assert_eq!(d.key(&key(NamedKey::Enter)), Outcome::Keep);
+    assert_eq!(d.selected_options().count(), 0);
+    d.key(&key(NamedKey::Tab));
+    assert_eq!(d.key(&key(NamedKey::Space)), Outcome::Keep);
+    assert_eq!(d.selected_options().collect::<Vec<_>>(), vec![0, 1]);
+    let last = d.option_controls(&mut e, VIEWPORT)[3].2;
+    assert!(last.y + last.h < d.answers(&mut e, VIEWPORT)[0].2.y);
+    assert_eq!(
+        d.mouse_down(&mut e, VIEWPORT, last.x + 6., last.y + 6.),
+        Outcome::Keep
+    );
+    assert_eq!(d.selected_options().collect::<Vec<_>>(), vec![0]);
+    assert!(d.activate_option(1));
+    assert_eq!(d.selected_options().count(), 0);
+    assert_eq!(d.key(&key(NamedKey::Escape)), Outcome::Cancel);
+}
+
 // ------------------------------------------------------------ the keyboard
 
 /// **The load-bearing one.** Escape cancels, and so does Enter — because the

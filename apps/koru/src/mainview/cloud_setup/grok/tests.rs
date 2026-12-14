@@ -76,10 +76,21 @@ fn fixture() -> (Bot, Uuid, thread::Snapshot) {
 
 #[test]
 fn move_never_adds_an_integration_without_consent_or_silently_drops_one() {
-    assert!(matches_consent("m1.test", "m1.test.treg"));
-    assert!(matches_consent("m1.test.treg", "m1.test.treg"));
-    assert!(!matches_consent("m1.test.treg", "m1.test"));
-    assert!(!matches_consent("m1.test.treg", "m1.other.treg"));
+    let offered = "m1.test.tools-treg-context7-learn";
+    let mut dialog = move_dialog("Bot", offered);
+    assert_eq!(select_tools(offered, &dialog), "m1.test");
+    assert!(matches_consent("m1.test", offered));
+    dialog.activate_option(0);
+    assert_eq!(select_tools(offered, &dialog), offered);
+    dialog.activate_option(2);
+    let subset = select_tools(offered, &dialog);
+    assert_eq!(subset, "m1.test.tools-context7-learn");
+    assert!(matches_consent(&subset, offered));
+    assert!(!matches_consent(&subset, "m1.test.tools-learn"));
+    assert!(!matches_consent(&subset, "m1.other.tools-context7-learn"));
+    dialog.activate_option(1);
+    assert_eq!(select_tools(offered, &dialog), "m1.test");
+    assert!(!move_dialog("Bot", "m1.test").body().contains("Treg"));
 }
 
 #[test]

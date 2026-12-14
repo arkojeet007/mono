@@ -161,7 +161,8 @@ pub(super) fn run(selector: &str, send: impl Fn(Progress)) -> std::io::Result<St
         time::{Duration, Instant},
     };
     let parts: Vec<_> = selector
-        .strip_suffix(".treg")
+        .split_once(".tools-")
+        .map(|(base, _)| base)
         .unwrap_or(selector)
         .split('.')
         .collect();

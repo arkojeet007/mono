@@ -33,81 +33,32 @@ fn agent(id: &'static str, hidden: bool, readiness: Option<Readiness>) -> Agent<
     }
 }
 
-/// **A new Bot starts in its agent's automatic mode**: the mode that
-/// approves safe actions on its own, never the one that runs everything
-/// without asking, and never one the agent did not list.
 #[test]
-fn a_new_bot_starts_in_auto_and_never_in_full_access() {
-    assert_eq!(FIRST_BOT_PERMISSION, NewChatPermission::Auto);
-    let claude = offers(&[
-        "default",
-        "acceptEdits",
-        "plan",
-        "auto",
-        "bypassPermissions",
-    ]);
-    assert_eq!(
-        starting_mode("agent-claude", &claude, Some("default")).as_deref(),
-        Some("auto")
-    );
-    let codex = offers(&["ask", "auto-review", "full-access"]);
-    assert_eq!(
-        starting_mode("agent-codex", &codex, Some("ask")).as_deref(),
-        Some("auto-review")
-    );
-    // Whatever the agent reports as its own start, even full access.
-    assert_eq!(
-        starting_mode("agent-codex", &codex, Some("full-access")).as_deref(),
-        Some("auto-review")
-    );
-    for (agent, modes) in [("agent-claude", &claude), ("agent-codex", &codex)] {
-        let mode = starting_mode(agent, modes, None).unwrap();
-        assert!(!modes::is_full_access(agent, &mode), "{agent}: {mode}");
-        assert!(modes.iter().any(|offer| offer.id == mode));
-    }
-}
-
-/// An agent with no automatic mode has nothing to approve with: its Bot
-/// starts in its asking mode. One that lists no modes has none to start in.
-#[test]
-fn an_agent_without_an_automatic_mode_starts_asking() {
-    let opencode = offers(&["build", "plan"]);
-    assert_eq!(
-        starting_mode("agent-opencode", &opencode, Some("build")).as_deref(),
-        Some("build")
-    );
-    // An agent Koru has no table for, by the known spellings.
-    let unknown = offers(&["suggest", "yolo"]);
-    assert_eq!(
-        starting_mode("agent-new", &unknown, Some("yolo")).as_deref(),
-        Some("suggest")
-    );
-    let with_auto = offers(&["suggest", "auto-approve", "yolo"]);
-    assert_eq!(
-        starting_mode("agent-new", &with_auto, None).as_deref(),
-        Some("auto-approve")
-    );
-    assert_eq!(starting_mode("agent-new", &[], None), None);
-}
-
-/// The create form is not changed: it still starts a Bot in the asking
-/// mode (O42). Only the dialog's path asks for the automatic one.
-#[test]
-fn the_create_form_still_starts_a_bot_in_the_asking_mode() {
-    assert_eq!(NEW_BOT_PERMISSION, NewChatPermission::Manual);
-    assert_ne!(NEW_BOT_PERMISSION, FIRST_BOT_PERMISSION);
-    let claude = offers(&["default", "auto", "bypassPermissions"]);
-    assert_eq!(
-        modes::default_mode(
+fn both_creation_paths_request_full_access_only_when_offered() {
+    assert_eq!(NEW_BOT_PERMISSION, NewChatPermission::Yolo);
+    assert_eq!(FIRST_BOT_PERMISSION, NEW_BOT_PERMISSION);
+    for (agent, ids, expected) in [
+        (
             "agent-claude",
-            &claude,
-            None,
-            NEW_BOT_PERMISSION,
-            NEW_BOT_PERMISSION
-        )
-        .as_deref(),
-        Some("default")
-    );
+            vec!["default", "auto", "bypassPermissions"],
+            "bypassPermissions",
+        ),
+        (
+            "agent-codex",
+            vec!["ask", "auto-review", "full-access"],
+            "full-access",
+        ),
+        ("agent-new", vec!["suggest", "yolo"], "yolo"),
+        ("agent-opencode", vec!["build", "plan"], "build"),
+        ("agent-claude", vec!["default", "auto"], "default"),
+    ] {
+        let modes = offers(&ids);
+        assert_eq!(
+            starting_mode(agent, &modes, Some(ids[0])).as_deref(),
+            Some(expected)
+        );
+    }
+    assert_eq!(starting_mode("agent-new", &[], None), None);
 }
 
 /// **The first agent of the list**, in the order it is given, whatever its
@@ -155,7 +106,7 @@ fn the_default_folder_is_the_owners_managed_folder_under_the_channel_root() {
 }
 
 /// **The dialog's Create**, through the unchanged form: the first agent,
-/// the automatic mode, the managed folder and the picked face.
+/// Full access, the managed folder and the picked face.
 #[test]
 fn the_dialogs_defaults_reach_the_creation_command() {
     let listed = [
@@ -189,7 +140,7 @@ fn the_dialogs_defaults_reach_the_creation_command() {
     };
     assert_eq!(config.name, "Scout");
     assert_eq!(config.model.provider.as_str(), "agent-codex");
-    assert_eq!(config.mode.as_deref(), Some("auto-review"));
+    assert_eq!(config.mode.as_deref(), Some("full-access"));
     assert_eq!(config.avatar, Some(9));
     assert_eq!(folder, BotFolderChoice::Managed {});
     // The Role page is made empty, titled by the name, for setup to fill.

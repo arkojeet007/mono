@@ -144,34 +144,105 @@ fn read(bot: &Bot, profile: Uuid) -> Result<String> {
         return Err(CHANGED);
     }
     let mut route = route_request(bot, &first)?;
-    if let Some(kind @ ("claude" | "codex")) = route.split('.').nth(3)
-        && treg_available(kind)
-    {
-        route.push_str(".treg");
+    if let Some(kind @ ("claude" | "codex")) = route.split('.').nth(3) {
+        let tools = available_tools(kind);
+        if !tools.is_empty() {
+            route.push_str(".tools-");
+            route.push_str(&tools.join("-"));
+        }
     }
     Ok(route)
 }
 
 #[cfg(not(test))]
-fn treg_available(kind: &str) -> bool {
+fn available_tools(kind: &str) -> Vec<&'static str> {
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
     let Ok(exe) = std::env::current_exe() else {
-        return false;
+        return Vec::new();
     };
-    Command::new("python")
+    let Ok(out) = Command::new("python")
         .args(["-I", "-B"])
         .arg(exe.with_file_name("route.py"))
-        .args(["--has-treg", kind])
+        .args(["--move-tools", kind])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .creation_flags(0x08000000)
         .output()
-        .is_ok_and(|out| out.status.success() && out.stdout.trim_ascii() == b"available")
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    let names = String::from_utf8_lossy(&out.stdout);
+    CONNECTIONS
+        .iter()
+        .filter_map(|&(id, _)| {
+            names
+                .split_ascii_whitespace()
+                .any(|s| s == id)
+                .then_some(id)
+        })
+        .collect()
+}
+
+const CONNECTIONS: &[(&str, &str)] = &[
+    ("treg", "Treg"),
+    ("context7", "Context7"),
+    ("learn", "Microsoft Learn"),
+];
+
+fn split_tools(selector: &str) -> (&str, Vec<&str>) {
+    match selector.split_once(".tools-") {
+        None => (selector, vec![]),
+        Some((route, ids)) => (route, ids.split('-').collect()),
+    }
 }
 
 fn matches_consent(expected: &str, available: &str) -> bool {
-    expected == available || available.strip_suffix(".treg") == Some(expected)
+    let (route, selected) = split_tools(expected);
+    let (latest, offered) = split_tools(available);
+    route == latest && selected.iter().all(|id| offered.contains(id))
+}
+
+pub(in crate::mainview) fn select_tools(selection: &str, dialog: &koru_ui::Confirm) -> String {
+    let (base, offered) = split_tools(selection);
+    let chosen: Vec<_> = dialog
+        .selected_options()
+        .filter_map(|i| offered.get(i).copied())
+        .collect();
+    if chosen.is_empty() {
+        base.to_owned()
+    } else {
+        format!("{base}.tools-{}", chosen.join("-"))
+    }
+}
+
+fn move_dialog(name: &str, selection: &str) -> koru_ui::Confirm {
+    let (_, offered) = split_tools(selection);
+    let labels = offered
+        .iter()
+        .filter_map(|id| {
+            CONNECTIONS
+                .iter()
+                .find(|(key, _)| key == id)
+                .map(|(_, label)| label.to_string())
+        })
+        .collect::<Vec<_>>();
+    let body = if labels.is_empty() {
+        "Your bot gets its own browser and files. Keep chatting here and move back anytime.\n\nLocal files stay here. Saved cloud Routines resume and can use your subscription even when Koru is closed."
+    } else {
+        "Choose the local tools you want to use in cloud chat. Koru will try to connect them through this computer. Your keys and files stay here.\n\nFull access is the default. Tools can use credits without asking. Saved cloud Routines resume without these tools."
+    };
+    koru_ui::Confirm::asking(
+        format!("Move {name} to the cloud?"),
+        body,
+        "Move to cloud",
+        "Cancel",
+    )
+    .with_options("Local tools", "All", "None", labels)
+    .declaring_no_default()
 }
 
 impl MainView {
@@ -275,30 +346,8 @@ impl MainView {
                 }
                 self.toast = None;
                 self.confirm = Some((
-                    if selection.ends_with(".treg") {
-                        let provider = if selection.split('.').nth(3) == Some("claude") {
-                            "Claude"
-                        } else {
-                            "Codex"
-                        };
-                        koru_ui::Confirm::asking(
-                            format!("Move {} to the cloud?", p.selected.config.name),
-                            format!("Use Treg from your default Windows {provider} profile in this chat? Your key stays on Windows. Calls can use credits and follow this bot’s cloud permission setting.\n\nLocal files stay here. Saved cloud Routines resume without Treg and can use your subscription."),
-                            "Move with Treg",
-                            "Cancel",
-                        ).with_alternative("Move without Treg").declaring_no_default()
-                    } else if selection.starts_with("m1.") {
-                        koru_ui::Confirm::asking(
-                            format!("Move {} to the cloud?", p.selected.config.name),
-                            concat!(
-                                "Your bot gets a private computer with its own browser and files. ",
-                                "You can keep chatting here and move your bot back anytime.\n\n",
-                                "Your local files stay on this computer. Saved cloud Routines resume ",
-                                "and can use your subscription even when Koru is closed.",
-                            ),
-                            "Move to cloud",
-                            "Cancel",
-                        )
+                    if selection.starts_with("m1.") {
+                        move_dialog(&p.selected.config.name, &selection)
                     } else {
                         koru_ui::Confirm::asking(
                             "Move local?",

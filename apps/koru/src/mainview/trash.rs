@@ -559,21 +559,6 @@ impl MainView {
     /// The alternative answer. See [`ConfirmSubject::TrashRuns`].
     fn settle_confirm_alternative(&mut self) -> bool {
         match self.confirm.take() {
-            #[cfg(all(windows, feature = "cloud-bot-preview"))]
-            Some((
-                _,
-                ConfirmSubject::SendGrokTest {
-                    tab,
-                    bot,
-                    profile,
-                    selection,
-                },
-            )) if selection.ends_with(".treg") => self.confirm_grok_reply(
-                tab,
-                bot,
-                profile,
-                selection.trim_end_matches(".treg").to_owned(),
-            ),
             Some((_, ConfirmSubject::TrashRuns(runs))) => {
                 self.send_run_trash(runs, koru_delegate_core::ArtifactDisposition::Delete)
             }
@@ -878,7 +863,7 @@ impl MainView {
     /// the drain run again, so there is still exactly one place each verb
     /// happens.
     pub(super) fn settle_confirm(&mut self, confirmed: bool) -> bool {
-        let Some((_, subject)) = self.confirm.take() else {
+        let Some((_dialog, subject)) = self.confirm.take() else {
             return false;
         };
         // **The voice step is answered either way**: the shell is holding a
@@ -897,7 +882,8 @@ impl MainView {
             selection,
         } = subject
         {
-            return !confirmed || self.confirm_grok_reply(tab, bot, profile, selection);
+            let chosen = super::cloud_setup::grok::select_tools(&selection, &_dialog);
+            return !confirmed || self.confirm_grok_reply(tab, bot, profile, chosen);
         }
         if subject == ConfirmSubject::VoiceConsent {
             self.ask_pane(koru_workspace_host::PaneRequest::VoiceConsent(confirmed));

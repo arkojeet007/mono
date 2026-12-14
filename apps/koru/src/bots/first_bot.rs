@@ -10,13 +10,7 @@
 //! - **its working folder**: a folder of its own under Koru's local data,
 //!   which the dialog shows and lets the person change
 //!   ([`default_folder`]);
-//! - **its mode**: the agent's automatic mode rather than its asking one
-//!   ([`starting_mode`], [`FIRST_BOT_PERMISSION`]): "the mode is auto by
-//!   default since they are bots".
-//!
-//! The create form ([`crate::bots::creation`], [`crate::bots::view`]) is not
-//! changed by any of this: a Bot made there still starts on the preferred
-//! agent, in the asking mode (`NEW_BOT_PERMISSION`, O42).
+//! - **its mode** follows the same Full access default as the create form.
 //!
 //! The dialog sends the same `CreateBotWithRole` through the same
 //! [`CreateForm`](crate::bots::creation::CreateForm): it seeds the draft's
@@ -37,20 +31,10 @@ const _: () = assert!(
     "the face table and the stored avatar bound differ"
 );
 
-/// **The permission a Bot made through the *New bot* dialog starts in**
-/// (QUESTIONS O155, the owner's answer, reversing O42 for this path): the
-/// agent's mode that approves safe actions on its own. Never the mode that
-/// runs everything without asking, and never the person's own default for
-/// new chats. One constant, so a change of mind is one line.
-pub(crate) const FIRST_BOT_PERMISSION: NewChatPermission = NewChatPermission::Auto;
+pub(crate) const FIRST_BOT_PERMISSION: NewChatPermission = super::creation::NEW_BOT_PERMISSION;
 
-/// **The mode a Bot made through the dialog starts in**, from the agent's
-/// own listed modes: its automatic mode; for an agent that offers none, its
-/// asking mode (it has nothing to approve with). `None` only for an agent
-/// that lists no modes, which leaves the runtime's own start.
-///
-/// The mapping itself is the chat's ([`modes::default_mode`]); this only
-/// says which permission a new Bot asks it for.
+/// Use an offered Full access mode, falling back to the provider's asking
+/// mode when unavailable. Never invent a mode the provider didn't advertise.
 pub(crate) fn starting_mode(
     agent: &str,
     offers: &[ModeOffer<'_>],

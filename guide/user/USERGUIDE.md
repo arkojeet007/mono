@@ -7039,6 +7039,11 @@ opens agent configuration and keeps your draft in a New bot tab so you can
 return to it. **More** contains working-folder options. The runtime choice is
 fixed after creation.
 
+New Bots start with **Full access** when their agent offers it. This lets
+the agent act without asking and can use account credits. To review actions
+first, change **Permission** in the Bot's settings. An explicit choice when
+creating a Bot takes precedence. Existing local conversations keep their mode.
+
 Open Bot tabs show their colored avatars in the open-tabs switcher as well as
 the tab strip.
 

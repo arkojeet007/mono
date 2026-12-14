@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! Windows operator preview. Preparing a runtime does not change Bot ownership.
-mod grok;
+pub(super) mod grok;
 mod signin;
 use super::{Instant, MainView, ToastPayload};
 use koru_ai_core::bots::{Bot, BotLifecycle};
@@ -147,7 +147,7 @@ impl Stage {
                 "Could not start cloud chat. Check the local cloud service and try again."
             }
             Self::IntegrationUnavailable => {
-                "Couldn’t connect to Treg. Your bot stayed here. Check the connection or move without Treg."
+                "Couldn’t connect all selected tools. Your bot stayed here. Check the connections or choose fewer tools."
             }
             Self::ChatUnavailable => {
                 "Could not connect. Check the VM login and model. Chat is on Windows."
