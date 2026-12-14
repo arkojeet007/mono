@@ -137,6 +137,42 @@ fn press(view: &mut ChatSurface, part: Part) {
 }
 
 #[test]
+fn sparse_guest_run_has_real_times_and_a_single_scoped_link() {
+    let run = RoutineRunReport {
+        took_ms: Some(37_000),
+        started_at_ms: Some(86_380_000),
+        answered_at_ms: Some(86_417_000),
+        ..Default::default()
+    };
+    assert_eq!(
+        summary(Lang::En, &run),
+        vec![
+            (Words::BotsRunTookLabel, "37s".into()),
+            (Words::RunStartedLabel, "23:59:40 UTC".into()),
+            (Words::DelegateRunFinished, "00:00:17 UTC".into()),
+        ]
+    );
+    let (mut view, _, _) = surface();
+    shown(&mut view, Some(run));
+    let routine = view.review.selected.as_ref().unwrap().item.routine;
+    draw(&mut view);
+    press(&mut view, Part::RunDetails);
+    assert_eq!(
+        view.review
+            .targets
+            .iter()
+            .filter(|(p, _, _)| *p == Part::RoutineMetrics)
+            .count(),
+        1
+    );
+    assert!(view.review_parts().contains(&Part::RoutineMetrics));
+    assert!(target(&view, Part::RoutineMetrics).unwrap().y >= view.review.body.unwrap().y);
+    press(&mut view, Part::RoutineMetrics);
+    assert_eq!(view.take_routine_metrics_request(), Some(routine));
+    assert_eq!(view.take_routine_metrics_request(), None);
+}
+
+#[test]
 fn the_header_s_facts_open_the_details_above_the_result() {
     let (mut view, _, _) = surface();
     shown(&mut view, Some(report()));
@@ -252,6 +288,7 @@ fn the_open_panel_is_spaced_as_the_canvas_draws_it() {
         id: Uuid::new_v4(),
         lang: Lang::En,
         report: report(),
+        metrics: true,
         failed_only: false,
         all: false,
         provider: None,
@@ -281,7 +318,10 @@ fn the_open_panel_is_spaced_as_the_canvas_draws_it() {
     );
     assert!(tools.y > time.y);
     let calls = keys.iter().map(|(part, _, _)| *part).collect::<Vec<_>>();
-    assert_eq!(calls, vec![Part::RunFailedOnly, Part::RunShowAll]);
+    assert_eq!(
+        calls,
+        vec![Part::RoutineMetrics, Part::RunFailedOnly, Part::RunShowAll]
+    );
 }
 
 /// **One line each, the columns aligned** (Steven, 2026-12-03: "make sure
@@ -312,6 +352,7 @@ fn every_call_is_one_line_and_its_columns_line_up() {
         id: Uuid::new_v4(),
         lang: Lang::En,
         report: run,
+        metrics: true,
         failed_only: false,
         all: true,
         provider: None,

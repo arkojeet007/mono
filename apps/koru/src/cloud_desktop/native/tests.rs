@@ -4,13 +4,23 @@ use super::*;
 fn only_one_local_ticket_format() {
     let token = "a".repeat(64);
     let t = format!("rfb1 35487 {token} A1bc_de-");
-    assert!(ticket(&t).is_some());
+    assert_eq!(ticket(&t).unwrap().avatar, None);
     assert_eq!(
         ticket(&format!("{t} 47726f6b")).unwrap().title(),
         "Grok’s computer"
     );
     assert!(ticket(&format!("{t} 41ff")).is_none());
     assert!(ticket(&format!("{t} 410a")).is_none());
+    let named = format!("{t} 47726f6b");
+    assert_eq!(ticket(&named).unwrap().avatar, None);
+    for face in [0, 17, 203] {
+        let signed = ticket(&format!("{named} {face}")).unwrap();
+        assert_eq!(signed.avatar, Some(face));
+        assert_eq!(signed.title(), "Grok’s computer");
+    }
+    for bad in ["", "-1", "+7", "1 2", "03a", "256", "0000"] {
+        assert!(ticket(&format!("{named} {bad}")).is_none());
+    }
     for bad in [
         t.replace("35487", "80"),
         t.replace(&token, "a"),

@@ -25,6 +25,7 @@ pub(super) struct Ticket {
     nonce: [u8; 32],
     password: [u8; 8],
     name: String,
+    pub(super) avatar: Option<u8>,
 }
 
 impl Ticket {
@@ -59,6 +60,15 @@ pub(super) fn ticket(line: &str) -> Option<Ticket> {
     } else {
         "Bot".into()
     };
+    // Earlier operators only send a name or omit both display fields.
+    let avatar = if let Some(index) = fields.next() {
+        if index.len() > 3 || !index.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        Some(index.parse().ok()?)
+    } else {
+        None
+    };
     if fields.next().is_some()
         || port < 1024
         || token.len() != 64
@@ -78,6 +88,7 @@ pub(super) fn ticket(line: &str) -> Option<Ticket> {
     Some(Ticket {
         port,
         name,
+        avatar,
         nonce,
         password: password.try_into().ok()?,
     })

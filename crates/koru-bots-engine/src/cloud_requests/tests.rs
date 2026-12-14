@@ -3,6 +3,40 @@ use super::*;
 use crate::routines::Change;
 
 #[test]
+fn only_known_guest_routine_metrics_follow_the_owner() {
+    use koru_ai_core::bots::{MetricsLiveRequest, MetricsScope};
+    use koru_delegate_core::{ScheduleId, WorkspaceId};
+    let (owner, bot, routine) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let read = |scope| Command::Read {
+        query: Query::MetricsLive(MetricsLiveRequest {
+            workspace: WorkspaceId::from_uuid(Uuid::new_v4()),
+            scope,
+            visible_bots: vec![],
+            requester_id: Uuid::new_v4(),
+            live_seq: 1,
+        }),
+    };
+    assert_eq!(metrics_routine(&read(MetricsScope::Workspace)), None);
+    assert_eq!(
+        metrics_routine(&read(MetricsScope::Routine(ScheduleId::from_uuid(routine)))),
+        Some(routine)
+    );
+    for report in [
+        serde_json::json!({"items":[{"bot":bot,"id":routine}]}),
+        serde_json::json!({"items":[{"routine":routine}]}),
+        serde_json::json!({"item":{"routine":routine}}),
+        serde_json::json!({"routine":{"id":routine}}),
+    ] {
+        let mut routes = Destinations::new();
+        assert_eq!(routes.bot(owner, routine), None);
+        routes.observe(owner, bot, &report);
+        assert_eq!(routes.bot(owner, routine), Some(bot));
+        assert_eq!(routes.bot(Uuid::new_v4(), routine), None);
+        assert_eq!(routes.bot(owner, Uuid::new_v4()), None);
+    }
+}
+
+#[test]
 fn routine_receipts_and_writes_have_the_same_destination() {
     let bot = Uuid::new_v4();
     let id = Uuid::new_v4();

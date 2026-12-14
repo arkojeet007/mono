@@ -396,18 +396,29 @@ impl MultiWindowApp for Viewer {
             Some(Hit::Window(Action::ToggleMaximise)) => {
                 self.request = Some(WindowRequest::ToggleMaximise)
             }
-            Some(Hit::Window(Action::Close) | Hit::End) => self.exit = true,
+            Some(Hit::Window(Action::Close)) => self.exit = true,
             Some(Hit::Fullscreen) => self.toggle_fullscreen(),
-            Some(Hit::Control) => {
-                if let Some(view) = &mut self.desktop {
-                    if let Some(enabled) = &mut self.controlling {
-                        *enabled = !*enabled;
-                        self.exit |= !view.set_control(*enabled);
+            Some(mode @ (Hit::Watch | Hit::Control)) => {
+                let control = mode == Hit::Control;
+                if self.controlling != Some(!control) {
+                    return false;
+                }
+                if let Some((surface, _)) = &self.surface {
+                    // A second click can arrive before the page's IPC reply.
+                    // Ask for an explicit mode even on the old toggle-only page.
+                    let label = if control {
+                        "Take control"
+                    } else {
+                        "Release control"
+                    };
+                    self.exit |= surface.eval(&format!(
+                        "(()=>{{const b=document.getElementById('control');if(b.textContent==='{label}')b.click()}})()"
+                    )).is_err();
+                } else {
+                    self.controlling = Some(control);
+                    if let Some(view) = &mut self.desktop {
+                        self.exit |= !view.set_control(control);
                     }
-                } else if let Some((surface, _)) = &self.surface {
-                    self.exit |= surface
-                        .eval("document.getElementById('control').click()")
-                        .is_err();
                 }
             }
             _ => return false,
@@ -455,6 +466,7 @@ pub fn run() -> bool {
     }
     let ticket = native::ticket(&url);
     let native_title = ticket.as_ref().map(native::Ticket::title);
+    let header = Header::new(ticket.as_ref().and_then(|t| t.avatar));
     if ticket.is_some() {
         url.clear();
     } else if !allowed(&url) {
@@ -465,6 +477,7 @@ pub fn run() -> bool {
         url,
         ticket,
         native_title,
+        header,
         ready: ready.clone(),
         ..Default::default()
     })

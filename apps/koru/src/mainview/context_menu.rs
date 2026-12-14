@@ -1990,6 +1990,12 @@ impl MenuAction {
             MenuAction::NewBot => Some(koru_draw::icons::ROBOT),
             MenuAction::BotSettings => Some(koru_draw::icons::GEAR),
             MenuAction::BotMetrics => Some(koru_draw::icons::CHART_BAR),
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            MenuAction::ControlCloud => Some(koru_draw::icons::CURSOR),
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            MenuAction::MoveLocal => Some(koru_draw::icons::DESKTOP),
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            MenuAction::RouteGrokChat => Some(koru_draw::icons::CLOUD),
             MenuAction::BotRooms => Some(koru_draw::icons::CHATS_CIRCLE),
             MenuAction::BotArchived(_) | MenuAction::ArchiveBot => Some(koru_draw::icons::ARCHIVE),
             MenuAction::UnarchiveBot => Some(koru_draw::icons::UNARCHIVE),
@@ -2185,6 +2191,13 @@ impl MenuAction {
 /// them; this impl only forwards.
 impl koru_ui::MenuItem for MenuAction {
     fn padded_action(&self) -> bool {
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        if matches!(
+            self,
+            Self::ControlCloud | Self::MoveLocal | Self::RouteGrokChat
+        ) {
+            return true;
+        }
         matches!(
             self,
             Self::WindowAlwaysOnTop

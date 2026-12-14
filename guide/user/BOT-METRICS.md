@@ -18,7 +18,9 @@ While the tab is open, Metrics remembers the report and scroll position for each
 
 ## Routines, work sources and tools
 
-Choose **View metrics** on a Routine’s details or result card. Select a Routine row to open its conversation. The Bot’s main chat stays open. Ordinary conversation filters hide the Routine table.
+Choose **View metrics** on a Routine’s details or result card. You can also expand the duration on a result to see that run’s measurements and choose **View more details**. Both links open Metrics filtered to the Routine across the selected date range. The summary omits counters the agent did not report. For runs with little timing data it shows start and finish times in UTC when available.
+
+Select a Routine row to open its conversation. The Bot’s main chat stays open. Ordinary conversation filters hide the Routine table.
 
 Runs are counted on their occurrence date. Each has one outcome, and manual runs are also marked separately. A missed run can have no turn, and multiple firings can share one turn. Sources count settled turns. The tools panel shows measured time and successful calls out of recorded calls for each category. Calls without timing are listed separately.
 

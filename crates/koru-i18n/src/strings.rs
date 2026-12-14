@@ -6130,6 +6130,7 @@ pub enum Key {
     // Bots Metrics
     MetricsTitle,
     MetricsView,
+    MetricsViewMoreDetails,
     MetricsSubtitle,
     MetricsDay,
     MetricsWeek,
@@ -6236,7 +6237,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4569] = [
+    pub const ALL: [Key; 4570] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -10706,6 +10707,7 @@ impl Key {
         Key::UiLabQuickSwitchPurpose,
         Key::MetricsTitle,
         Key::MetricsView,
+        Key::MetricsViewMoreDetails,
         Key::MetricsSubtitle,
         Key::MetricsDay,
         Key::MetricsWeek,
@@ -27791,6 +27793,7 @@ Row { key: Key::MiniAppPreviousPins, en: "Previous pins", es: "Accesos anteriore
     // Bots Metrics
     Row { key: Key::MetricsTitle, en: "Metrics", es: "Métricas", pt_br: "Métricas", de: "Kennzahlen", fr: "Indicateurs", ar: "المقاييس", zh_hans: "指标", ja: "メトリクス" },
     Row { key: Key::MetricsView, en: "View metrics", es: "Ver métricas", pt_br: "Ver métricas", de: "Kennzahlen anzeigen", fr: "Voir les indicateurs", ar: "عرض المقاييس", zh_hans: "查看指标", ja: "メトリクスを表示" },
+    Row { key: Key::MetricsViewMoreDetails, en: "View more details", es: "Ver más detalles", pt_br: "Ver mais detalhes", de: "Weitere Details anzeigen", fr: "Voir plus de détails", ar: "عرض المزيد من التفاصيل", zh_hans: "查看更多详情", ja: "詳細を表示" },
     Row { key: Key::MetricsSubtitle, en: "Bot activity, time and token usage in this workspace", es: "Actividad, tiempo y consumo de tokens de los bots en este espacio", pt_br: "Atividade, tempo e uso de tokens dos bots neste espaço", de: "Aktivität, Zeit und Tokenverbrauch der Bots in diesem Arbeitsbereich", fr: "Activité, temps et consommation de jetons des bots de cet espace", ar: "نشاط البوتات والوقت والرموز المستهلكة في مساحة العمل هذه", zh_hans: "此工作区中 Bot 的活动、耗时和词元用量", ja: "このワークスペースでの Bot の活動、作業時間、トークン使用量" },
     Row { key: Key::MetricsDay, en: "24h", es: "24 h", pt_br: "24 h", de: "24 Std.", fr: "24 h", ar: "٢٤ س", zh_hans: "24 小时", ja: "24時間" },
     Row { key: Key::MetricsWeek, en: "7d", es: "7 d", pt_br: "7 d", de: "7 Tage", fr: "7 j", ar: "٧ أيام", zh_hans: "7 天", ja: "7日" },

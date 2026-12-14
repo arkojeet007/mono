@@ -747,16 +747,21 @@ New preview sessions render VNC directly in Koru on Windows. An operator
 already running before the update keeps its original viewer until the VM
 is moved back. For the native path, build with `koru.bat root` while the
 slot is free, then start the VM. The Koru title bar sits directly above
-the guest desktop and uses the Bot name captured at placement. Chromium
-starts on a new tab. Choose **Full screen** or press **F11** to request
+the guest desktop and shows the Bot name and avatar captured at placement. Chromium
+starts on a new tab. Choose the full-screen icon or press **F11** to request
 the monitor’s pixel dimensions from the VM. Move the pointer all the way
 to the top edge, anywhere across the screen. The Koru header appears over
 the desktop. Choose **Exit full screen** or press **F11** again to restore
 the window. Escape remains available to the guest. While controlling, the pointer moves
-locally. Choose **Release control** to watch
-and **Take control** to resume input. The window's × closes the viewer
-at any width. Wider windows also show **Close viewer**. Both leave the
-guest running.
+locally. Choose **Watch** to release input and **Control** to resume it.
+Selecting the active mode again keeps it active. The window's × closes
+the viewer and leaves the guest running.
+
+Open a Routine result, expand the duration and choose **View more details**.
+Check the Routine filter and the run counts in Metrics. The preview reads
+the report from the running guest. Historical reports for a placed Routine
+use the guest clock's calendar. The desktop workspace totals do not yet
+include guest history.
 
 Send the exact text `Koru browser check` in the cloud chat or use it as
 a Routine objective. It opens a temporary page in the Bot’s Chromium

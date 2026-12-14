@@ -10,6 +10,8 @@ use super::*;
 use crate::Database;
 mod context;
 mod metrics;
+#[cfg(all(feature = "guest-qualification", target_os = "linux"))]
+pub(crate) use metrics::GuestMetrics;
 mod purge;
 mod recovery;
 

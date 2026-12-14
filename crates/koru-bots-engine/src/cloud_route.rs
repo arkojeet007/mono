@@ -71,7 +71,17 @@ pub(crate) fn guard_changes(
 }
 
 pub(crate) fn remote(req: &person::Request) -> Option<Result<person::Reply, Error>> {
-    let bot = crate::cloud_requests::routine_bot(&req.command)?;
+    use crate::cloud_requests::{Destinations, metrics_routine, routine_bot};
+    static ROUTES: std::sync::Mutex<Destinations> = std::sync::Mutex::new(Destinations::new());
+    let metrics = metrics_routine(&req.command);
+    let bot = if let Some(id) = metrics {
+        ROUTES
+            .lock()
+            .ok()?
+            .bot(Uuid::parse_str(&req.owner).ok()?, id)?
+    } else {
+        routine_bot(&req.command)?
+    };
     let Ok(guard) = placement(bot) else {
         return Some(Err(Error::EngineUnavailable));
     };
@@ -112,5 +122,12 @@ pub(crate) fn remote(req: &person::Request) -> Option<Result<person::Reply, Erro
         stream.read_exact(&mut bytes)?;
         Ok(serde_json::from_slice(&bytes)?)
     };
-    Some(call().unwrap_or(Err(Error::EngineUnavailable)))
+    let result = call().unwrap_or(Err(Error::EngineUnavailable));
+    if metrics.is_none()
+        && let Ok(reply) = &result
+        && let Ok(mut routes) = ROUTES.lock()
+    {
+        routes.observe(ticket.owner, bot, &reply.0);
+    }
+    Some(result)
 }

@@ -44,7 +44,7 @@ fn viewer_actions_share_the_caption_without_stealing_window_controls_or_drag_spa
                 .filter_map(|x| viewer.header.hit(x as f32, 19.))
                 .collect();
             assert_eq!(hits.contains(&Hit::Control), state.is_some());
-            assert_eq!(hits.contains(&Hit::End), width >= 600 && state.is_some());
+            assert_eq!(hits.contains(&Hit::Watch), state.is_some());
             assert!(!hits.contains(&Hit::Fullscreen));
             assert!(viewer.is_caption(key, 45., 19.));
             assert!(!viewer.is_caption(key, 45., 60.));
@@ -56,6 +56,36 @@ fn viewer_actions_share_the_caption_without_stealing_window_controls_or_drag_spa
                 assert_eq!(viewer.header.hit(x, 19.), Some(Hit::Window(action)));
                 assert!(!viewer.is_caption(key, x, 19.));
             }
+        }
+    }
+}
+
+#[test]
+fn watch_and_control_are_explicit_modes_even_when_the_caption_is_narrow() {
+    let key = WindowKey(1);
+    let mut viewer = Viewer {
+        controlling: Some(true),
+        native_title: Some("Grok Test’s computer".into()),
+        header: Header::new(Some(11)),
+        ..Default::default()
+    };
+    let mut engine = TextEngine::new();
+    for (width, fullscreen) in [(480, false), (1120, false), (1120, true)] {
+        viewer.fullscreen = fullscreen;
+        viewer.overlay = fullscreen;
+        for (mode, control) in [(Hit::Watch, false), (Hit::Control, true)] {
+            viewer.draw(key, &mut Scene::new(), &mut engine, width as f32, 760.);
+            let x = (0..width)
+                .find(|x| viewer.header.hit(*x as f32, 19.) == Some(mode))
+                .unwrap() as f32
+                + 6.;
+            assert!(!viewer.is_caption(key, x, 19.));
+            assert!(viewer.click(key, &mut engine, x, 19., false));
+            assert_eq!(viewer.controlling, Some(control));
+            assert!(!viewer.click(key, &mut engine, x, 19., false));
+            assert_eq!(viewer.controlling, Some(control));
+            assert_eq!(viewer.take_fullscreen_request(key), None);
+            assert!(!viewer.exit);
         }
     }
 }
@@ -118,7 +148,7 @@ fn fullscreen_reveals_the_whole_header_from_either_edge_or_center() {
         };
         let x = find(Hit::Fullscreen) + 5.;
         find(Hit::Control);
-        find(Hit::End);
+        find(Hit::Watch);
         viewer.pointer_moved(key, x, 19.);
         assert!(viewer.overlay);
         assert!(viewer.click(key, &mut engine, x, 19., false));

@@ -8,9 +8,7 @@
 //! the one asked for when that differed; and its tool calls, each with its
 //! kind, time and whether it worked.
 //!
-//! Only what the run's worker measured is shown. A count the agent did not
-//! report says *Not reported*; a run that measured nothing offers no
-//! details.
+//! Omit unreported counters. The summary links to the same Routine in Metrics.
 use super::*;
 use koru_ai_core::bots::routines::{RoutineRunReport, RunToolTime};
 use koru_draw::el::{El, Key, Length, Role, col, divider, icon, leaf, row, spacer, text};
@@ -49,6 +47,7 @@ pub(super) struct Spec {
     pub id: Uuid,
     pub lang: Lang,
     pub report: RoutineRunReport,
+    pub metrics: bool,
     pub failed_only: bool,
     pub all: bool,
     /// The Bot's agent, for the model's mark: the provider and whether it
@@ -191,7 +190,7 @@ pub(super) fn tree(
     }
     let inner = (width - 2.0 * Space::S4.px(Profile::Desktop)).max(1.0);
     let sections = [
-        time_section(spec.lang, &spec.report),
+        time_section(spec, inner, keys),
         tokens_section(engine, spec, inner),
         tools_section(engine, spec, inner, keys),
     ];
@@ -219,19 +218,12 @@ fn section(name: &'static str) -> El {
 }
 
 /// One measured figure: its name, its value and an optional note under it.
-fn stat(name: &str, value: Option<String>, note: Option<&str>, lang: Lang) -> El {
+fn stat(name: &str, value: &str, note: Option<&str>) -> El {
     let mut el = col("Routine run stat")
         .fill()
         .gap(Space::S0_5)
-        .child(text(name).role(roles::HINT).ink(Ink::Hint));
-    el = match value {
-        Some(value) => el.child(text(value).role(VALUE).ink(Ink::Primary)),
-        None => el.child(
-            text(t(lang, Words::BotsRunNotReported))
-                .role(roles::ROW)
-                .ink(Ink::Hint),
-        ),
-    };
+        .child(text(name).role(roles::HINT).ink(Ink::Hint))
+        .child(text(value).role(VALUE).ink(Ink::Primary));
     if let Some(note) = note {
         el = el.child(text(note).role(roles::HINT).ink(Ink::Hint));
     }
@@ -251,37 +243,91 @@ fn stats(name: &'static str, cells: Vec<El>, columns: usize) -> El {
     el
 }
 
-fn time_section(lang: Lang, report: &RoutineRunReport) -> Option<El> {
-    let took = report.took_ms?;
+fn summary(lang: Lang, report: &RoutineRunReport) -> Vec<(Words, String)> {
+    let mut values = Vec::new();
+    for (key, ms) in [
+        (Words::BotsRunTookLabel, report.took_ms),
+        (Words::BotsRunActive, report.active_ms),
+        (
+            Words::BotsRunModelTime,
+            report.tokens.as_ref().and_then(|t| t.api_ms),
+        ),
+    ] {
+        if let Some(ms) = ms {
+            values.push((key, elapsed(lang, ms)));
+        }
+    }
+    if let Some(tokens) = total_tokens(report) {
+        values.push((Words::MetricsTokens, compact(lang, tokens)));
+    }
+    if calls(report) > 0 {
+        values.push((Words::MetricsTools, decimal(lang, calls(report))));
+    }
+    // A guest may only have publication timestamps. Keep second precision
+    // for short runs and make the time zone explicit.
+    if values.len() <= 2
+        && let (Some(start), Some(end)) = (report.started_at_ms, report.answered_at_ms)
+        && end >= start
+    {
+        for (key, ms) in [
+            (Words::RunStartedLabel, start),
+            (Words::DelegateRunFinished, end),
+        ] {
+            let s = ms.div_euclid(1000).rem_euclid(86400);
+            values.push((
+                key,
+                format!("{:02}:{:02}:{:02} UTC", s / 3600, s / 60 % 60, s % 60),
+            ));
+        }
+    }
+    values
+}
+
+fn columns(inner: f32, count: usize) -> usize {
+    const MIN_COLUMN: Metric = Metric::new("RUN_STAT_WIDTH", 144.);
+    let capacity = ((inner / MIN_COLUMN.value).floor() as usize).max(1);
+    let count = count.max(1);
+    count.div_ceil(count.div_ceil(capacity))
+}
+
+fn time_section(spec: &Spec, inner: f32, keys: &mut Vec<(Part, Key, bool)>) -> Option<El> {
+    let lang = spec.lang;
+    let report = &spec.report;
+    let took = report.took_ms.unwrap_or_default();
     let active = report.active_ms;
     let model = report.tokens.as_ref().and_then(|t| t.api_ms);
-    let figures = stats(
-        "Routine run time stats",
-        vec![
-            stat(
-                t(lang, Words::BotsRunTookLabel),
-                Some(elapsed(lang, took)),
-                Some(t(lang, Words::BotsRunTookNote)),
-                lang,
-            ),
-            stat(
-                t(lang, Words::BotsRunActive),
-                active.map(|ms| elapsed(lang, ms)),
-                Some(t(lang, Words::BotsRunActiveNote)),
-                lang,
-            ),
-            stat(
-                t(lang, Words::BotsRunModelTime),
-                model.map(|ms| elapsed(lang, ms)),
-                Some(t(lang, Words::BotsRunModelTimeNote)),
-                lang,
-            ),
-        ],
-        3,
-    );
-    let mut el = section("Routine run time")
-        .child(label(t(lang, Words::BotsRunSectionTime)))
-        .child(figures);
+    let mut heading = row("Run summary heading")
+        .items_center()
+        .child(label(t(lang, Words::BotsRunDetails)).truncate())
+        .child(spacer());
+    if spec.metrics {
+        let id = key(spec.id, Part::RoutineMetrics);
+        keys.push((Part::RoutineMetrics, id, true));
+        let words = t(lang, Words::MetricsViewMoreDetails);
+        heading = heading.child(
+            row("Routine metrics link")
+                .pad_x(Space::S1)
+                .pad_y(Space::S1)
+                .radius(Radius::S)
+                .child(text(words).role(roles::META).ink(Ink::Accent))
+                .states(&controls::LINK_STATES)
+                .id(id)
+                .hit()
+                .focusable()
+                .semantics(Role::Button)
+                .name_text(words),
+        );
+    }
+    let mut el = section("Routine run time").child(heading);
+    let values = summary(lang, report);
+    let columns = columns(inner, values.len());
+    for group in values.chunks(columns) {
+        let cells = group
+            .iter()
+            .map(|(key, value)| stat(t(lang, *key), value, None))
+            .collect();
+        el = el.child(stats("Routine run time stats", cells, columns));
+    }
     // The bar: the model's share, the rest of the agent's work, and the
     // wait — only from what was measured, so it never invents a share.
     if let Some(active) = active.filter(|_| took > 0) {
@@ -304,54 +350,41 @@ fn time_section(lang: Lang, report: &RoutineRunReport) -> Option<El> {
 fn tokens_section(engine: &mut TextEngine, spec: &Spec, inner: f32) -> Option<El> {
     let lang = spec.lang;
     let tokens = spec.report.tokens.as_ref()?;
-    let n = |count: Option<u64>| count.map(|count| compact(lang, count));
-    let first = stats(
-        "Routine run token stats",
-        vec![
-            stat(t(lang, Words::BotsRunInput), n(tokens.input), None, lang),
-            stat(t(lang, Words::BotsRunOutput), n(tokens.output), None, lang),
-            stat(
-                t(lang, Words::BotsRunReasoning),
-                n(tokens.reasoning),
-                None,
-                lang,
-            ),
-            stat(
-                t(lang, Words::BotsRunModelCallsLabel),
-                tokens.model_calls.map(|count| decimal(lang, count)),
-                None,
-                lang,
-            ),
-        ],
-        4,
-    );
     let cache_note = match tokens.cache_read_in_input {
         Some(true) => Some(t(lang, Words::BotsRunCacheIncluded)),
         Some(false) => Some(t(lang, Words::BotsRunCacheSeparate)),
         None => None,
     };
-    let second = stats(
-        "Routine run cache stats",
-        vec![
-            stat(
-                t(lang, Words::BotsRunCacheRead),
-                n(tokens.cache_read),
-                cache_note.filter(|_| tokens.cache_read.is_some()),
-                lang,
-            ),
-            stat(
-                t(lang, Words::BotsRunCacheWrite),
-                n(tokens.cache_write),
-                None,
-                lang,
-            ),
-        ],
-        4,
-    );
-    let mut el = section("Routine run tokens")
-        .child(label(t(lang, Words::BotsRunSectionTokens)))
-        .child(first)
-        .child(second);
+    let figures = [
+        (Words::BotsRunInput, tokens.input, None),
+        (Words::BotsRunOutput, tokens.output, None),
+        (Words::BotsRunReasoning, tokens.reasoning, None),
+        (Words::BotsRunModelCallsLabel, tokens.model_calls, None),
+        (Words::BotsRunCacheRead, tokens.cache_read, cache_note),
+        (Words::BotsRunCacheWrite, tokens.cache_write, None),
+    ]
+    .into_iter()
+    .filter_map(|(key, count, note)| Some((key, count?, note)))
+    .collect::<Vec<_>>();
+    if figures.is_empty() && tokens.model.is_none() {
+        return None;
+    }
+    let mut el = section("Routine run tokens").child(label(t(lang, Words::BotsRunSectionTokens)));
+    let columns = columns(inner, figures.len().min(4));
+    for group in figures.chunks(columns) {
+        let cells = group
+            .iter()
+            .map(|&(key, count, note)| {
+                let value = if key == Words::BotsRunModelCallsLabel {
+                    decimal(lang, count)
+                } else {
+                    compact(lang, count)
+                };
+                stat(t(lang, key), &value, note)
+            })
+            .collect();
+        el = el.child(stats("Routine run token stats", cells, columns));
+    }
     if let Some(model) = tokens.model.as_deref() {
         el = el.child(model_row(engine, spec, model, inner));
     }

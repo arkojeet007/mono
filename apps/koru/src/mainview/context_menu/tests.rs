@@ -58,6 +58,24 @@ fn bots_menu_keeps_the_archive_check_and_team_control_in_their_own_groups() {
 }
 
 #[test]
+#[cfg(all(windows, feature = "cloud-bot-preview"))]
+fn cloud_actions_align_with_the_other_bot_rows() {
+    use MenuAction::*;
+    use koru_draw::icons;
+    use koru_ui::MenuItem as _;
+
+    for (action, icon) in [
+        (ControlCloud, icons::CURSOR),
+        (MoveLocal, icons::DESKTOP),
+        (RouteGrokChat, icons::CLOUD),
+    ] {
+        assert_eq!(action.icon(), Some(icon));
+        assert!(action.padded_action());
+        assert_eq!(action.height(), BotMetrics.height());
+    }
+}
+
+#[test]
 fn bot_actions_group_settings_and_metrics_and_isolate_move_to_trash() {
     use MenuAction::*;
     use koru_ui::MenuItem as _;

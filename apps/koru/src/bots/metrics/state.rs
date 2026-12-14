@@ -388,7 +388,7 @@ impl Job {
                     _ => Key::MetricsUnavailable,
                 })
         };
-        let read_live = |visible_bots| {
+        let read_live = |visible_bots, expected_boot: Option<Uuid>| {
             let r = MetricsLiveRequest {
                 workspace: self.request.workspace,
                 scope: self.request.scope,
@@ -398,7 +398,8 @@ impl Job {
             };
             match call(BotCommand::MetricsLive(r))? {
                 BotResponse::MetricsLive(MetricsOutcome::Ready(l))
-                    if l.engine_boot == boot && l.live_seq == self.request.request_seq =>
+                    if expected_boot.is_none_or(|id| l.engine_boot == id)
+                        && l.live_seq == self.request.request_seq =>
                 {
                     Ok(Some(l))
                 }
@@ -414,7 +415,12 @@ impl Job {
                 .iter()
                 .flat_map(|d| d.bots.rows.iter().filter_map(|r| r.bot_id))
                 .collect::<Vec<_>>();
-            let Some(snapshot) = read_live(ids.clone())? else {
+            // The gateway probe identifies the desktop engine. A placed
+            // Routine has its own engine. Pin every subsequent read to the
+            // authenticated live snapshot, including both paged tables.
+            let placed = cfg!(all(windows, feature = "cloud-bot-preview"))
+                && matches!(self.request.scope, MetricsScope::Routine(_));
+            let Some(snapshot) = read_live(ids.clone(), (!placed).then_some(boot))? else {
                 return Ok(Update::Retry);
             };
             let live = Live {
@@ -441,7 +447,8 @@ impl Job {
             }
         };
         let s = &overview.snapshot;
-        if s.engine_boot != boot
+        let source_boot = preview.as_ref().map_or(boot, |(_, live)| live.engine_boot);
+        if s.engine_boot != source_boot
             || s.workspace != self.request.workspace
             || s.scope != self.request.scope
             || s.range != self.request.range
@@ -514,7 +521,7 @@ impl Job {
         {
             live
         } else {
-            let Some(l) = read_live(visible_bots)? else {
+            let Some(l) = read_live(visible_bots, Some(source_boot))? else {
                 return Ok(Update::Retry);
             };
             l

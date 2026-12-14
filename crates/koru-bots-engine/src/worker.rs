@@ -4,6 +4,8 @@
 //! connection threads authenticate and pass commands to it without disk I/O.
 
 mod server;
+#[cfg(all(feature = "guest-qualification", target_os = "linux"))]
+pub(crate) use server::GuestMetrics;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

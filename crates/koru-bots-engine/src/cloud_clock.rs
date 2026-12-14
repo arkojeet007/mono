@@ -129,12 +129,21 @@ fn execute(id: Uuid, objective: &str, at: i64) -> io::Result<String> {
     Ok(format!("{}\n\nSaved in Routines/{name}", text.trim()))
 }
 
-fn call(db: &mut Database, who: &Person, bot: Uuid, line: &str) -> Result<person::Reply, Error> {
+fn call(
+    db: &mut Database,
+    who: &Person,
+    bot: Uuid,
+    line: &str,
+    metrics: &mut crate::worker::GuestMetrics,
+) -> Result<person::Reply, Error> {
     let req: person::Request = serde_json::from_str(line).map_err(|_| Error::InvalidRequest)?;
-    if req.owner != who.owner
-        || req.sender != who.sender
-        || crate::cloud_requests::routine_bot(&req.command) != Some(bot)
-    {
+    if req.owner != who.owner || req.sender != who.sender {
+        return Err(Error::Unauthenticated);
+    }
+    if crate::cloud_requests::metrics_routine(&req.command).is_some() {
+        return metrics.answer(db, req, bot);
+    }
+    if crate::cloud_requests::routine_bot(&req.command) != Some(bot) {
         return Err(Error::Unauthenticated);
     }
     match &req.command {
@@ -237,12 +246,13 @@ pub fn run() {
         1
     );
     let mut clock = Clock::new();
-    let (done, completed) = mpsc::sync_channel::<(Delivery, Option<String>)>(1);
+    let mut metrics = crate::worker::GuestMetrics::new();
+    let (done, completed) = mpsc::sync_channel::<(Delivery, Option<String>, u64)>(1);
     let mut running = false;
     let mut stopping = false;
     println!("ready");
     loop {
-        if let Ok((job, body)) = completed.try_recv() {
+        if let Ok((job, body, active_ms)) = completed.try_recv() {
             if let Some(body) = body {
                 db.publish_reply(
                     &Publish {
@@ -250,7 +260,10 @@ pub fn run() {
                         turn: job.turn,
                         body,
                         outputs: vec![],
-                        stats: None,
+                        stats: Some(crate::messages::RunStats {
+                            active_ms,
+                            ..Default::default()
+                        }),
                     },
                     now(),
                 )
@@ -277,6 +290,7 @@ pub fn run() {
             running = true;
             let sender = done.clone();
             std::thread::spawn(move || {
+                let started = Instant::now();
                 let mut answers = Vec::new();
                 for msg in &job.work {
                     let reply = if job.uncertain || msg.truncated {
@@ -291,7 +305,7 @@ pub fn run() {
                     .collect::<Option<Vec<_>>>()
                     .map(|items| items.join("\n"))
                     .filter(|body| body.len() <= 16384);
-                let _ = sender.send((job, result));
+                let _ = sender.send((job, result, started.elapsed().as_millis() as u64));
             });
         }
         match rx.recv_timeout(Duration::from_millis(200)) {
@@ -301,7 +315,7 @@ pub fn run() {
             }
             Ok(_) if stopping => println!("busy"),
             Ok(line) => {
-                let reply = call(&mut db, &who, bot, &line);
+                let reply = call(&mut db, &who, bot, &line, &mut metrics);
                 if reply.is_ok() {
                     clock.changed();
                 }

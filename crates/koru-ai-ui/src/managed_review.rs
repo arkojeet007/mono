@@ -1580,6 +1580,7 @@ impl ChatSurface {
             id: detail.item.occurrence,
             lang: self.lang,
             report: report.clone(),
+            metrics: self.review_edit().is_some(),
             failed_only,
             all,
             provider,
@@ -1612,6 +1613,9 @@ impl ChatSurface {
         };
         let mut parts = vec![Part::RunDetails];
         if self.review.run_open {
+            if spec.metrics {
+                parts.push(Part::RoutineMetrics);
+            }
             if spec.report.tools.iter().any(|tool| !tool.succeeded) {
                 parts.push(Part::RunFailedOnly);
             }
@@ -1867,7 +1871,12 @@ impl ChatSurface {
             documents: &documents,
             open: t(self.lang, Words::BotsReviewOpenDocument),
             actions: &actions,
-            metrics: edit.as_ref().map(|_| t(self.lang, Words::MetricsView)),
+            metrics: edit
+                .as_ref()
+                .filter(|_| {
+                    !self.review.run_open || !run_report.as_ref().is_some_and(run_details::measured)
+                })
+                .map(|_| t(self.lang, Words::MetricsView)),
             edit: edit
                 .as_ref()
                 .map(|(label, name)| (label.as_str(), name.as_str())),
