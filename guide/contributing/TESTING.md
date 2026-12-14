@@ -40,6 +40,17 @@ cleanup succeeds, then pass a fresh version probe. The second verifies
 CLI initialization and an empty group on shutdown. The scheduler stays on
 hold throughout. Neither step needs an account or submits a model turn.
 
+The separate `guest_agent --resident` check runs a real engine clock with
+scripted answers in an offline Linux guest. Use a dedicated, persistent
+test disk at `/data` with the filesystem UUID in `/etc/koru-resident`.
+Keep the fixture marker, service UID and trusted cgroup. Never point this
+check at an existing profile. The engine creates three synthetic Bots
+with two UTC minute schedules each. Send `status` on the guest console.
+Expect six replies per minute, each linked to its own occurrence and
+main-thread card. Send `stop` and wait for shutdown before reusing the
+disk. The computer ID and history survive a clean restart. The boot ID
+and per-boot counters change. This exercises scheduling and storage only.
+
 For the connected variant add `provider-runtime` to the engine feature
 list. Build the desktop peer with
 `cargo build -p koru-agent --bin koru-agent --features guest-qualification`.

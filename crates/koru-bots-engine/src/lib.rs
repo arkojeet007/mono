@@ -26,12 +26,14 @@ pub mod own_tools;
 mod ownership;
 pub mod person;
 pub mod questions;
+#[cfg(all(feature = "guest-qualification", target_os = "linux"))]
+pub mod resident_fixture;
 pub mod routines;
 pub mod seen;
-#[cfg(feature = "guest-qualification")]
-pub mod transfer_fixture;
 #[cfg(any(test, feature = "provider-runtime"))]
 pub mod sessions;
+#[cfg(feature = "guest-qualification")]
+pub mod transfer_fixture;
 pub mod worker;
 pub mod workspace;
 

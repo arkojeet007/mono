@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Linux shell qualification. Synthetic workspace authority, scheduler held.
+//! Linux shell qualification with synthetic workspace authority. Only the
+//! isolated --resident mode runs a Routine clock. Other modes hold it.
 #[cfg(target_os = "linux")]
 #[path = "guest_agent/chat.rs"]
 mod chat;
@@ -12,6 +13,10 @@ fn main() {
 }
 #[cfg(target_os = "linux")]
 fn main() {
+    if std::env::args().skip(1).collect::<Vec<_>>() == ["--resident"] {
+        koru_bots_engine::resident_fixture::run();
+        return;
+    }
     guest::run()
 }
 
