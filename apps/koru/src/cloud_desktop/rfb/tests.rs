@@ -55,9 +55,10 @@ fn authenticates_with_two_independent_blocks_and_requests_one_raw_frame() {
     expected.extend([
         0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 0, 8, 16, 0, 0, 0,
     ]);
-    expected.extend([2, 0, 0, 3, 0, 0, 0, 0]);
+    expected.extend([2, 0, 0, 4, 0, 0, 0, 0]);
     expected.extend((-308_i32).to_be_bytes());
     expected.extend((-223_i32).to_be_bytes());
+    expected.extend((-239_i32).to_be_bytes());
     expected.extend([3, 0, 0, 0, 0, 0, 5, 0, 3, 32]);
     assert_eq!(wire.output, expected);
     let mut incremental = Vec::new();
@@ -107,6 +108,35 @@ fn frame() -> Frame {
         painted: false,
         resized: false,
     }
+}
+
+#[test]
+fn local_cursor_shape_does_not_repaint_the_desktop_or_consume_the_next_frame() {
+    let mut frame = frame();
+    let mut shape = vec![0, 0, 0, 1, 0, 3, 0, 1, 0, 9, 0, 2];
+    shape.extend(CURSOR.to_be_bytes());
+    shape.extend([127; 9 * 2 * 4 + 2 * 2]);
+    assert!(frame.update(&mut &shape[..shape.len() - 1]).is_err());
+    shape.extend([
+        0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 10, 20, 30, 0,
+    ]);
+    let mut stream = shape.as_slice();
+    assert!(frame.update(&mut stream).unwrap());
+    assert!(!frame.painted);
+    assert_eq!(frame.rgba, [0; 16]);
+    assert!(frame.update(&mut stream).unwrap());
+    assert!(frame.painted);
+    assert_eq!(frame.rgba[..4], [10, 20, 30, 255]);
+    assert!(stream.is_empty());
+}
+
+#[test]
+fn watching_returns_pointer_drawing_to_the_server() {
+    let mut watch = Vec::new();
+    encodings(&mut watch, false).unwrap();
+    assert_eq!(watch[..4], [2, 0, 0, 3]);
+    assert_eq!(watch.len(), 16);
+    assert_eq!(watch[12..], DESKTOP_SIZE.to_be_bytes());
 }
 
 fn extended(reason: u8, status: u8, width: u16, height: u16) -> Vec<u8> {

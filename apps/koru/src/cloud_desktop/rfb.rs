@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! RFB 3.8 for TigerVNC over Koru's private transport. The peer paints
-//! the cursor. We accept Raw pixels and desktop layout announcements.
+//! RFB 3.8 for TigerVNC over Koru's private transport. While controlling,
+//! Windows moves the local pointer independently of guest redraws.
 use std::io::{self, ErrorKind, Read, Write};
 use windows::{
     Win32::Security::Cryptography::{
@@ -16,6 +16,7 @@ const MAX_PIXELS: u32 = 4096 * 2160;
 const MAX_RECTS: u16 = 8192;
 const EXTENDED_DESKTOP_SIZE: i32 = -308;
 const DESKTOP_SIZE: i32 = -223;
+const CURSOR: i32 = -239;
 
 fn valid_size(width: u32, height: u32) -> bool {
     (1..=MAX_EDGE).contains(&width)
@@ -197,10 +198,9 @@ pub(super) fn connect(stream: &mut (impl Read + Write), password: &[u8; 8]) -> i
     // SetPixelFormat: true color, 32 bits, little endian RGBX. Unknown
     // pseudo-encodings are ignored by fixed-size servers.
     stream.write_all(&[
-        0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 0, 8, 16, 0, 0, 0, 2, 0, 0, 3, 0, 0, 0, 0,
+        0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 0, 8, 16, 0, 0, 0,
     ])?;
-    stream.write_all(&EXTENDED_DESKTOP_SIZE.to_be_bytes())?;
-    stream.write_all(&DESKTOP_SIZE.to_be_bytes())?;
+    encodings(stream, true)?;
     let frame = Frame {
         width,
         height,
@@ -211,6 +211,18 @@ pub(super) fn connect(stream: &mut (impl Read + Write), password: &[u8; 8]) -> i
     };
     frame.request_area(stream, false)?;
     Ok(frame)
+}
+
+/// While watching, let the server composite the guest pointer so we can
+/// see activity even when the local mouse is outside the viewer.
+pub(super) fn encodings(stream: &mut impl Write, controlling: bool) -> io::Result<()> {
+    stream.write_all(&[2, 0, 0, 3 + u8::from(controlling), 0, 0, 0, 0])?;
+    stream.write_all(&EXTENDED_DESKTOP_SIZE.to_be_bytes())?;
+    stream.write_all(&DESKTOP_SIZE.to_be_bytes())?;
+    if controlling {
+        stream.write_all(&CURSOR.to_be_bytes())?;
+    }
+    Ok(())
 }
 
 impl Frame {
@@ -239,6 +251,7 @@ impl Frame {
                 require(count <= MAX_RECTS)?;
                 // Limit total work even when rectangles overlap.
                 let mut remaining = self.rgba.len() * 2;
+                let mut cursor_budget = 1024 * 1024;
                 let mut layout = None;
                 let mut extended = false;
                 for i in 0..count {
@@ -247,6 +260,19 @@ impl Frame {
                     let w = u16::from_be_bytes(read(stream)?);
                     let h = u16::from_be_bytes(read(stream)?);
                     match i32::from_be_bytes(read(stream)?) {
+                        CURSOR => {
+                            // RFC 6143 §7.8.1. Keep the system pointer. Drain
+                            // RGBX and the row-padded mask without touching
+                            // the framebuffer, including a zero-sized cursor.
+                            let (w, h) = (usize::from(w), usize::from(h));
+                            require(w <= 4096 && h <= 4096)?;
+                            let bytes = (4 * w + w.div_ceil(8)) * h;
+                            require(bytes <= cursor_budget)?;
+                            cursor_budget -= bytes;
+                            let mut cursor = stream.take(bytes as u64);
+                            require(io::copy(&mut cursor, &mut io::sink())? == bytes as u64)?;
+                            continue;
+                        }
                         EXTENDED_DESKTOP_SIZE => {
                             // A layout-only update can contain multiple
                             // replies. Allocate once for the final layout.

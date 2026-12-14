@@ -43,20 +43,15 @@ pub(super) struct Header {
 
 impl Header {
     pub(super) fn hit(&self, x: f32, y: f32) -> Option<Hit> {
-        // In full screen the top edge reveals the exit button. Once
-        // visible, its entire rectangle remains available for a click.
-        if self.fullscreen.is_some_and(|r| r.contains(x, y))
-            && (self.bar.is_some() || y < theme::CAPTION_INSET_TOP || self.over_exit())
-        {
+        if self.fullscreen.is_some_and(|r| r.contains(x, y)) {
             return Some(Hit::Fullscreen);
         }
-        let bar = self.bar?;
         if self.control.is_some_and(|r| r.contains(x, y)) {
             Some(Hit::Control)
         } else if self.end.is_some_and(|r| r.contains(x, y)) {
             Some(Hit::End)
         } else {
-            caption::direct_hit(bar, x, y).map(Hit::Window)
+            caption::direct_hit(self.bar?, x, y).map(Hit::Window)
         }
     }
 
@@ -64,37 +59,12 @@ impl Header {
         std::mem::replace(&mut self.hot, hot) != hot
     }
 
-    pub(super) fn over_exit(&self) -> bool {
-        self.bar.is_none() && self.hot == Some(Hit::Fullscreen)
-    }
-
-    pub(super) fn draw_fullscreen(
-        &mut self,
-        canvas: &mut Scene,
-        engine: &mut TextEngine,
-        width: f32,
-    ) {
+    pub(super) fn hide(&mut self) {
         self.bar = None;
-        let exit = ActionButton::new(
-            "Exit full screen",
-            ActionStyle::Ghost,
-            Some(icons::ARROWS_IN_SIMPLE),
-        );
-        let w = exit.width(engine);
-        let r = Rect::new((width - w) * 0.5, 0., w, ActionButton::H);
-        self.fullscreen = Some(r);
-        if self.over_exit() {
-            let _panel = scene::floating_panel_scope(
-                canvas,
-                Affine::IDENTITY,
-                r.x,
-                r.y,
-                r.w,
-                r.h,
-                &scene::Panel::popover(ActionButton::RADIUS),
-            );
-            exit.draw(canvas, Affine::IDENTITY, engine, r, true);
-        }
+        self.fullscreen = None;
+        self.control = None;
+        self.end = None;
+        self.hot = None;
     }
 
     pub(super) fn draw(
@@ -103,6 +73,7 @@ impl Header {
         engine: &mut TextEngine,
         width: f32,
         maximized: bool,
+        overlay: bool,
         controlling: Option<bool>,
         native_title: Option<&str>,
     ) {
@@ -116,7 +87,13 @@ impl Header {
             Some(false) => ("Watching", "Take control", ActionStyle::Primary),
         };
         let toggle = ActionButton::new(label, style, None);
-        let fullscreen = if width >= 780. {
+        let fullscreen = if overlay {
+            ActionButton::new(
+                "Exit full screen",
+                ActionStyle::Ghost,
+                Some(icons::ARROWS_IN_SIMPLE),
+            )
+        } else if width >= 780. {
             ActionButton::new("Full screen", ActionStyle::Ghost, Some(icons::CORNERS_OUT))
         } else {
             ActionButton::icon(icons::CORNERS_OUT, ActionStyle::Ghost)
@@ -161,10 +138,23 @@ impl Header {
                 tree = tree.child(slot("Close viewer", END, end.width(engine)));
             }
         }
-        let tree = tree.child(el::boxed("Window controls").w(CONTROLS));
+        if !overlay {
+            tree = tree.child(el::boxed("Window controls").w(CONTROLS));
+        }
         let bar = Rect::new(0., 0., width, HEIGHT.value);
+        let _panel = overlay.then(|| {
+            scene::floating_panel_scope(
+                scene,
+                Affine::IDENTITY,
+                bar.x,
+                bar.y,
+                bar.w,
+                bar.h,
+                &scene::Panel::popover(0.),
+            )
+        });
         let frame = tree.layout(engine, &mut self.cache, bar, FrameCx::root());
-        self.bar = Some(bar);
+        self.bar = (!overlay).then_some(bar);
         self.fullscreen = frame.node(FULLSCREEN).map(|node| node.rect);
         self.control = frame.node(CONTROL).map(|node| node.rect);
         self.end = frame.node(END).map(|node| node.rect);
@@ -176,7 +166,7 @@ impl Header {
             |node, scene, root, engine| {
                 let r = node.rect;
                 match node.key {
-                    Some(BAR) => caption::draw_direct_controls(
+                    Some(BAR) if !overlay => caption::draw_direct_controls(
                         scene,
                         root,
                         engine,

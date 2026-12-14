@@ -1937,7 +1937,6 @@ pub enum Key {
     BotsEngineCapacityAutomatic,
     BotsEngineCapacityDefault,
     BotsEngineCapacityHint,
-    BotsEngineStopped,
     BotsEngineInputTooLarge,
     // A Bot's tab (Bots P1.8 S4): its header over its conversation.
     /// A Bot tab's name before the Bot service has said the Bot's: a restored tab, for a moment.
@@ -6033,7 +6032,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4364] = [
+    pub const ALL: [Key; 4363] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -7410,7 +7409,6 @@ impl Key {
         Key::BotsEngineCapacityAutomatic,
         Key::BotsEngineCapacityDefault,
         Key::BotsEngineCapacityHint,
-        Key::BotsEngineStopped,
         Key::BotsEngineInputTooLarge,
         Key::BotsTabUnnamed,
         Key::BotsTabYou,
@@ -20141,17 +20139,6 @@ pub const ROWS: &[Row] = &[
         ar: "يمكن للبوت استخدام أكثر من مكان لمحادثات منفصلة. خفض هذا الحد لا يوقف العمل الجاري.",
         zh_hans: "一个 Bot 可为不同对话占用多个名额。降低上限不会停止已在运行的工作。",
         ja: "1 つの Bot が別々の会話で複数の枠を使うことがあります。上限を下げても、実行中の作業は停止しません。",
-    },
-    Row {
-        key: Key::BotsEngineStopped,
-        en: "Reply stopped. Saved work is kept.",
-        es: "Respuesta detenida. El trabajo guardado se conserva.",
-        pt_br: "Resposta interrompida. O trabalho salvo é mantido.",
-        de: "Antwort gestoppt. Gespeicherte Arbeit bleibt erhalten.",
-        fr: "Réponse arrêtée. Le travail enregistré est conservé.",
-        ar: "تم إيقاف الرد. يبقى العمل المحفوظ محفوظًا.",
-        zh_hans: "回复已停止。已保存的工作会保留。",
-        ja: "返信を停止しました。保存済みの作業は保持されます。",
     },
     Row {
         key: Key::BotsEngineInputTooLarge,

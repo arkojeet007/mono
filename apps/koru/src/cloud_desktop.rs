@@ -66,6 +66,7 @@ struct Viewer {
     header: Header,
     maximized: bool,
     fullscreen: bool,
+    overlay: bool,
     fullscreen_request: Option<bool>,
     request: Option<WindowRequest>,
     exit: bool,
@@ -88,6 +89,10 @@ impl Viewer {
         format!("Koru · {name} · {status}")
     }
 
+    fn reveal_header(&self, y: f32) -> bool {
+        self.fullscreen && y < if self.overlay { theme::CAPTION_H } else { 6. }
+    }
+
     // Never send a local action to the remote screen beneath it. Forward
     // releases so a drag ending over the exit control cannot get stuck.
     fn local_pointer(&self, event: &WindowEvent, scale: f64) -> bool {
@@ -95,13 +100,13 @@ impl Viewer {
             && match event {
                 WindowEvent::CursorMoved { position, .. } => {
                     let p = position.to_logical::<f32>(scale);
-                    self.header.hit(p.x, p.y) == Some(Hit::Fullscreen)
+                    self.reveal_header(p.y)
                 }
                 WindowEvent::MouseInput {
                     state: ElementState::Pressed,
                     ..
                 }
-                | WindowEvent::MouseWheel { .. } => self.header.over_exit(),
+                | WindowEvent::MouseWheel { .. } => self.overlay,
                 _ => false,
             }
     }
@@ -175,7 +180,8 @@ impl MultiWindowApp for Viewer {
             let fullscreen = parent.fullscreen().is_some();
             if self.fullscreen != fullscreen {
                 self.fullscreen = fullscreen;
-                self.header.hover(None);
+                self.overlay = false;
+                self.header.hide();
                 // The window can already cover the monitor. In that case
                 // the caption still changes even without a resize event.
                 if matches!(event, WindowEvent::RedrawRequested)
@@ -295,9 +301,21 @@ impl MultiWindowApp for Viewer {
         !self.fullscreen && y < theme::CAPTION_H && self.header.hit(x, y).is_none()
     }
     fn pointer_moved(&mut self, _: WindowKey, x: f32, y: f32) -> bool {
-        self.header.hover(self.header.hit(x, y))
+        let show = self.reveal_header(y);
+        let changed = std::mem::replace(&mut self.overlay, show) != show;
+        if self.fullscreen && !show {
+            if changed {
+                self.header.hide();
+            }
+            return changed;
+        }
+        self.header.hover(self.header.hit(x, y)) || changed
     }
     fn pointer_left(&mut self, _: WindowKey) -> bool {
+        if std::mem::take(&mut self.overlay) {
+            self.header.hide();
+            return true;
+        }
         self.header.hover(None)
     }
     fn click(&mut self, _: WindowKey, _: &mut TextEngine, x: f32, y: f32, _: bool) -> bool {
@@ -315,8 +333,10 @@ impl MultiWindowApp for Viewer {
             }
             Some(Hit::Control) => {
                 if let Some(view) = &mut self.desktop {
-                    self.exit |= !view.release();
-                    self.controlling = self.controlling.map(|enabled| !enabled);
+                    if let Some(enabled) = &mut self.controlling {
+                        *enabled = !*enabled;
+                        self.exit |= !view.set_control(*enabled);
+                    }
                 } else if let Some((surface, _)) = &self.surface {
                     self.exit |= surface
                         .eval("document.getElementById('control').click()")
@@ -341,14 +361,15 @@ impl MultiWindowApp for Viewer {
         if let Some(view) = &mut self.desktop {
             view.draw(scene, w, h, self.maximized, self.fullscreen);
         }
-        if self.fullscreen {
-            self.header.draw_fullscreen(scene, engine, w);
+        if self.fullscreen && !self.overlay {
+            self.header.hide();
         } else {
             self.header.draw(
                 scene,
                 engine,
                 w,
                 self.maximized,
+                self.overlay,
                 self.controlling,
                 self.native_title.as_deref(),
             );

@@ -2,7 +2,7 @@
 use super::*;
 
 #[test]
-fn stop_and_input_refusal_remain_visible_without_inventing_answers() {
+fn stop_is_silent_but_input_refusal_remains_visible() {
     let mut opened = crate::managed::tests::opened();
     for (sequence, kind, notice) in [
         (1, "words", "turn_stopped"),
@@ -17,7 +17,7 @@ fn stop_and_input_refusal_remain_visible_without_inventing_answers() {
     let mut surface = ChatSurface::new_owned_at(None);
     surface.managed_opened(opened);
     surface.rebuild_managed_notices(400.0);
-    assert_eq!(surface.notice_layouts.len(), 2);
+    assert_eq!(surface.notice_layouts.len(), 1);
     assert!(surface.transcript.as_ref().unwrap().messages.is_empty());
     assert!(surface.attempt.is_none());
     assert!(
@@ -25,8 +25,7 @@ fn stop_and_input_refusal_remain_visible_without_inventing_answers() {
             koru_i18n::Lang::En,
             &serde_json::json!({"notice":"turn_stopped"})
         )
-        .unwrap()
-        .contains("stopped")
+        .is_none()
     );
     assert!(
         notice_words(

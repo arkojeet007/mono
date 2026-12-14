@@ -222,6 +222,11 @@ impl Desktop {
         }
         true
     }
+    pub(super) fn set_control(&mut self, enabled: bool) -> bool {
+        let mut data = Vec::new();
+        self.input.release(&mut data);
+        rfb::encodings(&mut data, enabled).is_ok() && self.tx.try_send(data).is_ok()
+    }
     pub(super) fn release(&mut self) -> bool {
         let mut data = Vec::new();
         self.input.release(&mut data);

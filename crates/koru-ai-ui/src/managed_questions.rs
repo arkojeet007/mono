@@ -803,7 +803,6 @@ fn text<'a>(reference: &'a serde_json::Value, field: &str) -> &'a str {
 fn notice_words(lang: koru_i18n::Lang, reference: &serde_json::Value) -> Option<String> {
     match reference.get("notice").and_then(|value| value.as_str())? {
         "secret_answer_not_delivered" => Some(t(lang, Words::BotsEngineSecretLost).to_owned()),
-        "turn_stopped" => Some(t(lang, Words::BotsEngineStopped).to_owned()),
         "bot_chain_limit" => Some(t(lang, Words::BotsEngineChainLimit).to_owned()),
         // **The Bot moved folder** (2026-12-01): where to, and why the next
         // turn starts a new session.

@@ -92,32 +92,41 @@ fn native_caption_keeps_the_bot_name_and_actions_at_any_width() {
 }
 
 #[test]
-fn fullscreen_reserves_no_edges_and_reveals_exit_only_from_top_center() {
+fn fullscreen_reveals_the_whole_header_from_either_edge_or_center() {
     let mut engine = TextEngine::new();
     let key = WindowKey(1);
     let mut viewer = Viewer {
         controlling: Some(false),
         native_title: Some("Grok’s computer".to_string()),
+        fullscreen: true,
         ..Default::default()
     };
-    viewer.draw(key, &mut Scene::new(), &mut engine, 1600., 900.);
-    viewer.fullscreen = true;
-    viewer.draw(key, &mut Scene::new(), &mut engine, 1600., 900.);
-    assert_eq!(
-        viewer.resize_direction(key, 1600., 900., 0., 0., false),
-        None
-    );
-    assert!(!viewer.is_caption(key, 12., 12.));
-    assert_eq!(viewer.header.hit(1590., 19.), None);
-    assert_eq!(viewer.header.hit(800., 16.), None);
-    assert!(viewer.pointer_moved(key, 800., 0.));
-    viewer.draw(key, &mut Scene::new(), &mut engine, 1600., 900.);
-    assert_eq!(viewer.header.hit(800., 16.), Some(Hit::Fullscreen));
-    assert!(viewer.pointer_left(key));
-    assert_eq!(viewer.header.hit(800., 16.), None);
-    viewer.pointer_moved(key, 800., 0.);
-    assert!(viewer.click(key, &mut engine, 800., 16., false));
-    assert_eq!(viewer.take_fullscreen_request(key), Some(false));
-    assert_eq!(viewer.controlling, Some(false));
-    assert!(!viewer.exit);
+    for edge in [1., 800., 1599.] {
+        viewer.draw(key, &mut Scene::new(), &mut engine, 1600., 900.);
+        assert_eq!(
+            viewer.resize_direction(key, 1600., 900., 0., 0., false),
+            None
+        );
+        assert!(!viewer.is_caption(key, 12., 12.));
+        assert!(!viewer.pointer_moved(key, edge, 18.));
+        assert!(viewer.pointer_moved(key, edge, 1.));
+        viewer.draw(key, &mut Scene::new(), &mut engine, 1600., 900.);
+        let find = |hit| {
+            (0..1600)
+                .find(|x| viewer.header.hit(*x as f32, 19.) == Some(hit))
+                .unwrap() as f32
+        };
+        let x = find(Hit::Fullscreen) + 5.;
+        find(Hit::Control);
+        find(Hit::End);
+        viewer.pointer_moved(key, x, 19.);
+        assert!(viewer.overlay);
+        assert!(viewer.click(key, &mut engine, x, 19., false));
+        assert_eq!(viewer.take_fullscreen_request(key), Some(false));
+        assert!(viewer.pointer_moved(key, x, 60.));
+        assert!(!viewer.overlay);
+        assert!(!viewer.click(key, &mut engine, x, 19., false));
+        assert_eq!(viewer.controlling, Some(false));
+        assert!(!viewer.exit);
+    }
 }
