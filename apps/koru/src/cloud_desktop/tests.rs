@@ -2,6 +2,13 @@
 use super::*;
 
 #[test]
+fn viewer_has_both_windows_cloud_icon_sizes() {
+    for side in [24, 64] {
+        assert!(cloud_icon(side).is_some());
+    }
+}
+
+#[test]
 fn only_the_one_use_local_viewer_can_open() {
     let url = format!("http://127.0.0.1:49261/#{}", "a".repeat(43));
     assert!(allowed(&url));

@@ -184,13 +184,44 @@ impl Viewer {
     }
 }
 
+// The native caption draws the Bot's avatar. Windows separately asks for
+// a small icon for previews and a large one for the taskbar and switcher.
+fn cloud_icon(side: u32) -> Option<winit::window::Icon> {
+    use koru_draw::icons::{self, IconPack};
+    use vello::kurbo::{BezPath, Shape};
+
+    let cloud = icons::vector_def_for(IconPack::Tabler, icons::CLOUD)?;
+    let path = BezPath::from_svg(cloud.active_fill_d?).ok()?;
+    let [r, g, b, _] = theme::LIGHT.accent.to_rgba8().to_u8_array();
+    // Sample the 24-unit catalog path once at launch, with anti-aliased edges.
+    let scale = 24.0 / f64::from(side * 2);
+    let mut pixels = Vec::with_capacity((side * side * 4) as usize);
+    for y in 0..side {
+        for x in 0..side {
+            let mut coverage = 0;
+            for i in 0..4 {
+                let px = (f64::from(2 * x + i % 2) + 0.5) * scale;
+                let py = (f64::from(2 * y + i / 2) + 0.5) * scale;
+                if path.contains((px, py).into()) {
+                    coverage += 1;
+                }
+            }
+            pixels.extend_from_slice(&[r, g, b, (coverage * 255 / 4) as u8]);
+        }
+    }
+    winit::window::Icon::from_rgba(pixels, side, side).ok()
+}
+
 impl MultiWindowApp for Viewer {
     type Event = Wake;
     fn windows(&self) -> &[WindowKey] {
         &[WindowKey(1)]
     }
     fn window(&self, _: WindowKey) -> WindowAttributes {
+        use winit::platform::windows::WindowAttributesExtWindows;
         Window::default_attributes()
+            .with_window_icon(cloud_icon(24))
+            .with_taskbar_icon(cloud_icon(64))
             .with_decorations(false)
             .with_title(self.title("Connecting…"))
             .with_inner_size(LogicalSize::new(1120., 760.))

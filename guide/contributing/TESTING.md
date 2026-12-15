@@ -791,7 +791,9 @@ timestamp without a model call. Use **Advanced cron** with `* * * * *`
 and default model and effort. Close Koru, leave the computer awake and
 reopen after five minutes. Right-click the Bot, choose **Take control**,
 then open **Files** and **Routines**. Check for a text file per minute.
-New preview sessions render VNC directly in Koru on Windows. An operator
+New preview sessions render VNC directly in Koru on Windows. Hover over
+Koru in the taskbar. The remote viewer should have the blue cloud icon
+and the workspace should keep its own icon. Check Alt+Tab too. An operator
 already running before the update keeps its original viewer until the VM
 is moved back. For the native path, build with `koru.bat root` while the
 slot is free, then start the VM. The Koru title bar sits directly above
