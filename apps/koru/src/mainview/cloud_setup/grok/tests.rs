@@ -77,10 +77,10 @@ fn fixture() -> (Bot, Uuid, thread::Snapshot) {
 #[test]
 fn move_never_adds_an_integration_without_consent_or_silently_drops_one() {
     let offered = r#"m1.test.catalog:[{"id":"koru","label":"Cloud"},{"id":"xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","label":"Desktop"},{"id":"","label":"Unavailable"}]"#;
-    let mut dialog = move_dialog("Bot", offered, true);
+    let mut dialog = move_dialog("Bot", offered, true, false);
     assert!(dialog.body().contains("remote host"));
     assert!(
-        move_dialog("Bot", offered, false)
+        move_dialog("Bot", offered, false, true)
             .body()
             .contains("on this PC using WSL")
     );
@@ -108,7 +108,35 @@ fn move_never_adds_an_integration_without_consent_or_silently_drops_one() {
     ));
     dialog.activate_option(1);
     assert_eq!(select_tools(offered, &dialog), "m1.test");
-    assert!(!move_dialog("Bot", "m1.test", true).body().contains("Treg"));
+    assert!(
+        !move_dialog("Bot", "m1.test", true, false)
+            .body()
+            .contains("Treg")
+    );
+}
+
+#[test]
+fn agent37_keeps_the_selection_through_revalidation_and_sign_in() {
+    let original = r#"m1.test.catalog:[{"id":"koru","label":"Cloud"}]"#;
+    let hosted = original.replacen("m1.", "a1.", 1);
+    let mut dialog = move_dialog("Tres", &hosted, false, true);
+    assert!(dialog.body().contains("Agent37") && dialog.body().contains("WSL"));
+    assert!(dialog.default_action().is_none());
+    dialog.activate_option(0);
+    let chosen = select_tools(&hosted, &dialog);
+    assert_eq!(chosen, "a1.test.tools-koru");
+    assert_eq!(select_tools(original, &dialog), "m1.test.tools-koru");
+    assert!(matches_consent(&chosen, original));
+    assert!(!matches_consent(&chosen, "m1.test"));
+    assert!(!matches_consent(
+        &chosen,
+        &original.replace("test", "changed")
+    ));
+    assert!(
+        move_dialog("Tres", &hosted, false, false)
+            .title()
+            .contains("Agent37")
+    );
 }
 
 #[test]

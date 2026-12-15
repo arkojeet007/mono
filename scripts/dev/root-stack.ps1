@@ -333,6 +333,13 @@ try {
                 if (Test-Path -LiteralPath (Join-Path $companion 'move_tools.py')) {
                     Copy-Item -LiteralPath (Join-Path $companion 'move_tools.py') -Destination $bin -Force
                 }
+                # Keep the operator's optional destination available after a
+                # clean build. Never copy an active Bot ticket or a credential.
+                if (Test-Path -LiteralPath (Join-Path $companion 'agent37.host')) {
+                    foreach ($name in 'agent37-host.json','agent37.host') {
+                        Copy-Item -LiteralPath (Join-Path $companion $name) -Destination $bin -Force -ErrorAction Stop
+                    }
+                }
                 Copy-Item -LiteralPath (Join-Path $companion 'novnc') -Destination $bin -Recurse -Force
             }
             (Get-FileHash -LiteralPath $agent).Hash | Set-Content -LiteralPath (Join-Path $bin 'preview-agent.sha256') -Encoding ASCII

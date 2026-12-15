@@ -207,6 +207,12 @@ fn catalog(selection: &str) -> (&str, Vec<Offer>) {
 
 fn matches_consent(expected: &str, available: &str) -> bool {
     let (latest, offered) = catalog(available);
+    // The refreshed snapshot has the canonical m1 prefix. Only compare
+    // the payload here. Execution keeps the user's explicit destination.
+    let normalized = expected
+        .strip_prefix("a1.")
+        .map(|rest| format!("m1.{rest}"));
+    let expected = normalized.as_deref().unwrap_or(expected);
     let Some((route, ids)) = expected.split_once(".tools-") else {
         return expected == latest;
     };
@@ -230,14 +236,27 @@ pub(in crate::mainview) fn select_tools(selection: &str, dialog: &koru_ui::Confi
     }
 }
 
-fn move_dialog(name: &str, selection: &str, remote: bool) -> koru_ui::Confirm {
+fn move_dialog(name: &str, selection: &str, remote: bool, allow_local: bool) -> koru_ui::Confirm {
     let (_, offered) = catalog(selection);
     let disabled = offered
         .iter()
         .enumerate()
         .filter_map(|(i, r)| r.id.is_empty().then_some(i))
         .collect();
-    let (title, destination, action) = if remote {
+    let host = selection.starts_with("a1.");
+    let (title, destination, action) = if host && allow_local {
+        (
+            format!("Where should {name} run?"),
+            "Agent37 runs your bot in the cloud. Local VM runs it on this PC using WSL. Keep this PC online during the preview.",
+            "Use Agent37",
+        )
+    } else if host {
+        (
+            format!("Move {name} to Agent37?"),
+            "The local VM is in use. Keep this PC online while your bot runs on Agent37.",
+            "Use Agent37",
+        )
+    } else if remote {
         (
             format!("Move {name} to the cloud?"),
             "Your bot will run on a remote host. Keep this PC online during the preview.",
@@ -255,20 +274,26 @@ fn move_dialog(name: &str, selection: &str, remote: bool) -> koru_ui::Confirm {
     } else {
         "Selected tools connect through this PC and can act on it. With Full access, they can use credits and make changes without asking. Koru Cloud requires sign-in for read access. Saved Routines resume without these tools."
     };
-    koru_ui::Confirm::asking(
+    let dialog = koru_ui::Confirm::asking(
         title,
         format!("{destination}\n\n{details}"),
         action,
         "Cancel",
-    )
-    .with_options(
-        "Tools",
-        "All",
-        "None",
-        offered.into_iter().map(|r| r.label).collect(),
-    )
-    .with_option_status(disabled, "Back", "Next")
-    .declaring_no_default()
+    );
+    let dialog = if host && allow_local {
+        dialog.with_alternative("Local VM")
+    } else {
+        dialog
+    };
+    dialog
+        .with_options(
+            "Tools",
+            "All",
+            "None",
+            offered.into_iter().map(|r| r.label).collect(),
+        )
+        .with_option_status(disabled, "Back", "Next")
+        .declaring_no_default()
 }
 
 impl MainView {
@@ -370,13 +395,19 @@ impl MainView {
                 if self.confirm.is_some() {
                     return self.open_cloud_setup(Err("Finish the open question and try again."));
                 }
+                let routes = &self.cloud_watch.routes;
+                let selection = match selection.strip_prefix("m1.") {
+                    Some(rest) if routes.offers_agent37() => format!("a1.{rest}"),
+                    _ => selection,
+                };
                 self.toast = None;
                 self.confirm = Some((
-                    if selection.starts_with("m1.") {
+                    if selection.starts_with("m1.") || selection.starts_with("a1.") {
                         move_dialog(
                             &p.selected.config.name,
                             &selection,
-                            self.cloud_watch.routes.selected(p.selected.id.as_uuid()),
+                            routes.selected(p.selected.id.as_uuid()),
+                            routes.is_empty(),
                         )
                     } else {
                         koru_ui::Confirm::asking(

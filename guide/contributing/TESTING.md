@@ -670,8 +670,11 @@ Bot. The preview enables it for Grok, Claude and Codex when the slot
 is free. Check the disabled reason on an unsupported Bot. In workspace Metrics, check that the
 blue cloud appears beside only the placed Bot and clears on Move local,
 including when returning to a cached date range. Before confirming a
-move, check the destination in the dialog. **Use local VM** runs on
-this PC under WSL. **Move to cloud** uses the selected remote host.
+move, check the destination in the dialog. When the companion offers
+both destinations, choose **Use Agent37** for the remote host or
+**Local VM** for Firecracker under WSL. Check that both keep the
+selected tools through sign-in. A failed remote move must never
+start a local VM. Each destination has a separate home and sign-in.
 
 While the Bot is remote, change only its name in Settings. Reopen
 Settings and check that the roster shows the new name and the same

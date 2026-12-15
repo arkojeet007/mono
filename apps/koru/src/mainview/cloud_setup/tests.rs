@@ -29,6 +29,9 @@ fn setup_return_and_viewer_retain_their_selected_bot() {
     let scope = format!("{}{}{}", "1".repeat(96), bot.simple(), "2".repeat(32));
     let selector = format!("m1.{}.{scope}.grok.default", "3".repeat(32));
     assert_eq!(selected_bot(&selector), Some(bot));
+    let hosted = selector.replacen("m1.", "a1.", 1);
+    assert!(is_chat(&hosted));
+    assert_eq!(selected_bot(&hosted), Some(bot));
     assert_eq!(selected_bot(&format!("r1.{}", bot.simple())), Some(bot));
     assert_eq!(selected_bot(&format!("c1.{}", bot.simple())), Some(bot));
     assert_eq!(selected_bot("c1."), None);

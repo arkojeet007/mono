@@ -11,6 +11,30 @@ fn ticket(bot: Uuid, owner: Uuid, paired: bool, treg: bool) -> Vec<u8> {
 }
 
 #[test]
+fn host_choice_accepts_another_bot_but_reserves_one_remote_slot() {
+    let owner = Uuid::new_v4();
+    let bot = Uuid::new_v4();
+    let mut routes = Routes {
+        agent37: true,
+        ..Routes::default()
+    };
+    let local = Uuid::new_v4();
+    assert!(routes.can_move(bot));
+    routes.observe(local, &ticket(local, owner, false, false));
+    assert!(routes.can_move(bot));
+    let remote = serde_json::json!({
+        "owner":owner, "bot":bot, "thread":Uuid::new_v4(),
+        "key":format!("a3700001{}", "b".repeat(56)), "remote":true, "port":32770
+    });
+    routes.observe(bot, &serde_json::to_vec(&remote).unwrap());
+    assert!(routes.can_view(bot) && routes.can_return(bot));
+    assert!(routes.can_view(local));
+    assert!(!routes.can_move(Uuid::new_v4()));
+    routes.agent37 = false;
+    assert!(!routes.can_return(bot));
+}
+
+#[test]
 fn one_selected_pilot_can_join_an_existing_same_owner_computer() {
     let owner = Uuid::new_v4();
     let local = Uuid::new_v4();

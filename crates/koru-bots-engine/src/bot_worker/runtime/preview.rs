@@ -163,7 +163,14 @@ fn read_ticket(bot: Uuid, base: &std::path::Path) -> Result<Option<Ticket>, ()> 
             let mut bytes = Vec::new();
             f.take(2049).read_to_end(&mut bytes).map_err(|_| ())?;
             let ticket = Ticket::decode(bot, &bytes)?;
-            if ticket.remote != base.with_extension("pilot").try_exists().map_err(|_| ())? {
+            let selected = base.with_extension("pilot").try_exists().map_err(|_| ())?;
+            if ticket.remote != selected
+                && !(ticket.remote
+                    && base
+                        .with_file_name("agent37.host")
+                        .try_exists()
+                        .map_err(|_| ())?)
+            {
                 return Err(());
             }
             Ok(Some(ticket))

@@ -564,6 +564,20 @@ impl MainView {
     /// The alternative answer. See [`ConfirmSubject::TrashRuns`].
     fn settle_confirm_alternative(&mut self) -> bool {
         match self.confirm.take() {
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            Some((
+                dialog,
+                ConfirmSubject::SendGrokTest {
+                    tab,
+                    bot,
+                    profile,
+                    selection,
+                },
+            )) if selection.starts_with("a1.") => {
+                let local = selection.replacen("a1.", "m1.", 1);
+                let chosen = super::cloud_setup::grok::select_tools(&local, &dialog);
+                self.confirm_grok_reply(tab, bot, profile, chosen)
+            }
             Some((_, ConfirmSubject::TrashRuns(runs))) => {
                 self.send_run_trash(runs, koru_delegate_core::ArtifactDisposition::Delete)
             }

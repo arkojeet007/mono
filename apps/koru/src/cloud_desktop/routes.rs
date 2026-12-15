@@ -30,6 +30,7 @@ enum State {
 #[derive(Default, Clone, PartialEq, Eq)]
 pub(crate) struct Routes {
     bots: BTreeMap<Uuid, State>,
+    agent37: bool,
     // Discovery only. The companion verifies the operator selection and
     // its pin. Selection alone never marks a Bot as placed.
     pilots: BTreeSet<Uuid>,
@@ -95,6 +96,10 @@ impl Routes {
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
             let name = entry.file_name();
+            if name == "agent37.host" {
+                routes.agent37 = entry.file_type()?.is_file();
+                continue;
+            }
             if let Some(bot) = name.to_str().and_then(pilot_id) {
                 if !routes.pilots.insert(bot) || bot.is_nil() || !entry.file_type()?.is_file() {
                     routes.ambiguous_pilot = true;
@@ -154,12 +159,16 @@ impl Routes {
         !self.ambiguous_pilot && self.pilots.len() == 1 && self.pilots.contains(&bot)
     }
 
+    pub(crate) fn offers_agent37(&self) -> bool {
+        self.agent37 && self.pilots.is_empty() && !self.ambiguous_pilot
+    }
+
     pub(crate) fn can_move(&self, bot: Uuid) -> bool {
         if self.ambiguous_pilot || self.pilots.len() > 1 || self.contains(bot) {
             return false;
         }
         self.bots.is_empty()
-            || self.selected(bot)
+            || (self.selected(bot) || self.offers_agent37())
                 && self.bots.len() == 1
                 && self
                     .bots
@@ -169,7 +178,7 @@ impl Routes {
 
     fn matches_target(&self, bot: Uuid, stamp: &Stamp) -> bool {
         if stamp.remote {
-            self.selected(bot)
+            self.selected(bot) || self.offers_agent37()
         } else {
             !self.pilots.contains(&bot)
         }

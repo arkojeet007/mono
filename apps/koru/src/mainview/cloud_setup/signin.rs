@@ -165,7 +165,7 @@ pub(super) fn run(selector: &str, send: impl Fn(Progress)) -> std::io::Result<St
         .unwrap_or(selector)
         .split('.')
         .collect();
-    let ["m1", _, scope, kind, model, _, _, "0"] = parts.as_slice() else {
+    let ["m1" | "a1", _, scope, kind, model, _, _, "0"] = parts.as_slice() else {
         return Ok(Stage::Failed);
     };
     let Some(identity) = scope.get(..128) else {
@@ -174,7 +174,11 @@ pub(super) fn run(selector: &str, send: impl Fn(Progress)) -> std::io::Result<St
     // The matching companion resolves the same destination as the move.
     // Never try a second sign-in path after a missing or outdated helper.
     let mut child = Command::new(env::current_exe()?.with_file_name("cloud_peer.exe"))
-        .arg("signin")
+        .arg(if selector.starts_with("a1.") {
+            "signin-host"
+        } else {
+            "signin"
+        })
         .arg(format!("v1.{identity}.{kind}.{model}"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

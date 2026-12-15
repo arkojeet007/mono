@@ -157,8 +157,8 @@ impl Stage {
                 "VM session interrupted. Check the last reply before restoring local chat."
             }
             Self::Inspect => "Checking the conversation and Routines…",
-            Self::Allocate => "Reserving a local cloud VM…",
-            Self::Busy => "Another VM test is running. Finish it and try again.",
+            Self::Allocate => "Reserving your bot’s computer…",
+            Self::Busy => "That computer is in use. Move its bot local before trying again.",
             Self::Failed => "Cloud test did not finish. Your Bot stays here.",
         }
     }
@@ -173,11 +173,17 @@ impl Stage {
 
 // Only fixed progress events may reach the UI.
 fn is_chat(request: &str) -> bool {
-    request.starts_with("m1.") || request.starts_with("r1.") || request.starts_with("c1.")
+    request.starts_with("m1.")
+        || request.starts_with("a1.")
+        || request.starts_with("r1.")
+        || request.starts_with("c1.")
 }
 
 fn selected_bot(selector: &str) -> Option<uuid::Uuid> {
-    let id = if let Some(s) = selector.strip_prefix("m1.") {
+    let id = if let Some(s) = selector
+        .strip_prefix("m1.")
+        .or_else(|| selector.strip_prefix("a1."))
+    {
         s.split('.').nth(1)?.get(96..128)?
     } else {
         selector
@@ -224,9 +230,17 @@ fn run_check(selector: String, mut send: impl FnMut(Stage)) -> std::io::Result<S
     };
     let returning = selector.starts_with("r1.");
     let viewing = selector.starts_with("c1.");
-    if selector.starts_with("m1.")
-        && !selected_bot(&selector)
-            .is_some_and(|bot| Routes::read().is_ok_and(|routes| routes.can_move(bot)))
+    if (selector.starts_with("m1.") || selector.starts_with("a1."))
+        && !selected_bot(&selector).is_some_and(|bot| {
+            Routes::read().is_ok_and(|routes| {
+                routes.can_move(bot)
+                    && if selector.starts_with("a1.") {
+                        routes.offers_agent37()
+                    } else {
+                        !routes.offers_agent37() || routes.is_empty()
+                    }
+            })
+        })
     {
         return Ok(Stage::Busy);
     }
