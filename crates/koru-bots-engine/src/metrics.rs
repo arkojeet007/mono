@@ -6,7 +6,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 mod archive;
 mod live;
-pub(crate) mod project;
+mod project;
 mod query;
 mod window;
 pub(crate) use live::live;
@@ -35,7 +35,7 @@ const TOOLS: [&str; 7] = [
     "other",
 ];
 
-pub(crate) fn sanitize_metrics_model(raw: &str) -> Option<String> {
+fn sanitize_metrics_model(raw: &str) -> Option<String> {
     let valid = raw.len() <= 128
         && !raw.contains("..")
         && raw.split('/').count() <= 2

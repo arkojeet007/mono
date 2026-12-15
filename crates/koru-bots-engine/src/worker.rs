@@ -3,11 +3,7 @@
 //! Small worker control surface. The engine actor alone owns SQLite; bounded
 //! connection threads authenticate and pass commands to it without disk I/O.
 
-#[cfg(any(test, all(target_os = "linux", feature = "guest-qualification")))]
-pub(crate) mod enrollment;
 mod server;
-#[cfg(all(feature = "guest-qualification", target_os = "linux"))]
-pub(crate) use server::GuestMetrics;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -166,69 +162,9 @@ pub fn run_supervised_with_policy(
     root: &Path,
     policy: crate::launcher::Policy,
 ) -> Result<(), Error> {
-    supervised(root, policy, crate::launcher::Host::Local)
-}
-
-/// Only the isolated qualification image has this root, marker and delegated
-/// subtree. The normal Agent and launcher never select this path.
-#[cfg(all(target_os = "linux", feature = "guest-qualification"))]
-pub fn run_offline_guest() -> Result<(), Error> {
-    use std::fs;
-    let root = Path::new("/data/proof");
-    if fs::read_to_string("/etc/koru-retirement-fixture")
-        .as_deref()
-        .ok()
-        != Some("offline\n")
-        || fs::read_to_string("/proc/self/cgroup").as_deref().ok() != Some("0::/fixture/trusted\n")
-        || !root.join("routine-recovery-fixture").is_file()
-    {
-        return Err(Error::EngineUnavailable);
-    }
-    let _lock = enrollment::engine_lock()?;
-    // A worker outliving the previous engine must exit before the sweep.
-    let worker =
-        fs::File::open("/run/qualification/worker.lock").map_err(|_| Error::EngineUnavailable)?;
-    worker.try_lock().map_err(|_| Error::EngineUnavailable)?;
-    let connected = if enrollment::configured()? {
-        let proof = enrollment::Proof::current()?;
-        if fs::read_to_string(root.join("routine-recovery-fixture")).ok()
-            != Some(proof.bot.to_string())
-        {
-            return Err(Error::Unauthenticated);
-        }
-        Some(proof)
-    } else {
-        None
-    };
     let mut input = std::io::stdin();
-    let bootstrap = read_bootstrap(root, &mut input)?;
-    if let Some(proof) = connected {
-        proof.check_engine(&bootstrap)?;
-        proof.require_live()?;
-    }
-    koru_session_runtime::providers::RestrictedCodex::reap_stale()
-        .map_err(|_| Error::EngineUnavailable)?;
-    drop(worker);
-    server::serve(
-        bootstrap,
-        input,
-        Default::default(),
-        crate::launcher::Host::OfflineGuest { connected },
-    )
-}
-
-fn supervised(
-    root: &Path,
-    policy: crate::launcher::Policy,
-    host: crate::launcher::Host,
-) -> Result<(), Error> {
-    let mut input = std::io::stdin();
-    let bootstrap = read_bootstrap(root, &mut input)?;
-    server::serve(bootstrap, input, policy, host)
-}
-
-fn read_bootstrap(root: &Path, input: &mut std::io::Stdin) -> Result<Bootstrap, Error> {
-    let bytes = koru_agent_worker::read_bootstrap_line(input).map_err(|_| Error::InvalidRequest)?;
+    let bytes =
+        koru_agent_worker::read_bootstrap_line(&mut input).map_err(|_| Error::InvalidRequest)?;
     let bootstrap: Bootstrap = serde_json::from_slice(&bytes).map_err(|_| Error::InvalidRequest)?;
     if bootstrap.root != root
         || bootstrap.segment != koru_channel::segment()
@@ -238,5 +174,5 @@ fn read_bootstrap(root: &Path, input: &mut std::io::Stdin) -> Result<Bootstrap, 
     {
         return Err(Error::InvalidRequest);
     }
-    Ok(bootstrap)
+    server::serve(bootstrap, input, policy)
 }

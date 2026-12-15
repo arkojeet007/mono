@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
 
-#[cfg(target_os = "linux")]
-mod guest;
-#[cfg(target_os = "linux")]
-pub use guest::{GuestSession, guest_acp_version, probe_guest_acp, probe_guest_session};
 mod claude;
 mod commands;
 mod config;

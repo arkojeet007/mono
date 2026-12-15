@@ -9,7 +9,6 @@ description = "The Koru Agent: owns device integration, supervises the gateway, 
 
 [features]
 default = []
-guest-qualification = ["dep:ed25519-dalek"]
 cloud-bot-preview = ["koru-bots-engine/cloud-bot-preview"]
 
 # A library with a thin binary: the lifecycle gate needs
@@ -25,7 +24,6 @@ name = "koru-agent"
 path = "src/main.rs"
 
 [dependencies]
-ed25519-dalek = { workspace = true, optional = true }
 koru-bots-engine = { path = "../../crates/koru-bots-engine", features = ["provider-runtime"] }
 koru-store-wire = { path = "../../crates/koru-store-wire" }
 koru-socials-publisher = { path = "../../crates/koru-socials-publisher" }

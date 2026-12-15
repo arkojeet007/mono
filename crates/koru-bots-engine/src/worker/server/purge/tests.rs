@@ -169,21 +169,15 @@ impl Case {
             self.pending.push(job);
             pump(self);
         }));
-        super::super::exchange(
-            &mut wire,
-            &identity,
-            actor,
-            crate::launcher::Host::Local,
-            || match queue.try_recv() {
-                Ok(ActorCommand::Purge(job)) => {
-                    pump.borrow_mut().take().unwrap()(job);
-                    start + WAIT
-                }
-                Err(_) if pump.borrow().is_some() => start,
-                Err(_) => start + WAIT,
-                _ => panic!("purge bypassed retirement guard"),
-            },
-        );
+        super::super::exchange(&mut wire, &identity, actor, || match queue.try_recv() {
+            Ok(ActorCommand::Purge(job)) => {
+                pump.borrow_mut().take().unwrap()(job);
+                start + WAIT
+            }
+            Err(_) if pump.borrow().is_some() => start,
+            Err(_) => start + WAIT,
+            _ => panic!("purge bypassed retirement guard"),
+        });
         wire.set_position(reply_offset);
         let (version, reply) = koru_ipc::frame::read_frame(&mut wire).unwrap();
         assert_eq!(version, WIRE_VERSION);
