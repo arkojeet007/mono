@@ -150,7 +150,7 @@ impl Routes {
         }
     }
 
-    fn selected(&self, bot: Uuid) -> bool {
+    pub(crate) fn selected(&self, bot: Uuid) -> bool {
         !self.ambiguous_pilot && self.pilots.len() == 1 && self.pilots.contains(&bot)
     }
 

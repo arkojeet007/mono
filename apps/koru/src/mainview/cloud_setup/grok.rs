@@ -230,22 +230,35 @@ pub(in crate::mainview) fn select_tools(selection: &str, dialog: &koru_ui::Confi
     }
 }
 
-fn move_dialog(name: &str, selection: &str) -> koru_ui::Confirm {
+fn move_dialog(name: &str, selection: &str, remote: bool) -> koru_ui::Confirm {
     let (_, offered) = catalog(selection);
     let disabled = offered
         .iter()
         .enumerate()
         .filter_map(|(i, r)| r.id.is_empty().then_some(i))
         .collect();
-    let body = if offered.is_empty() {
-        "Your bot gets its own browser and files. Keep chatting here and move back anytime.\n\nLocal files stay here. Saved cloud Routines resume and can use your subscription even when Koru is closed."
+    let (title, destination, action) = if remote {
+        (
+            format!("Move {name} to the cloud?"),
+            "Your bot will run on a remote host. Keep this PC online during the preview.",
+            "Move to cloud",
+        )
     } else {
-        "Choose tools for cloud chat. They connect through this PC. Desktop tools can act on your computer. With Full access, tools can use credits and make changes without asking.\n\nKoru Cloud asks you to sign in for read access. Saved Routines resume without these tools."
+        (
+            format!("Run {name} in a local VM?"),
+            "This preview runs in a Firecracker VM on this PC using WSL.",
+            "Use local VM",
+        )
+    };
+    let details = if offered.is_empty() {
+        "Your bot gets its own browser and files. Local files stay here. Saved Routines resume and can use your subscription even when Koru is closed."
+    } else {
+        "Selected tools connect through this PC and can act on it. With Full access, they can use credits and make changes without asking. Koru Cloud requires sign-in for read access. Saved Routines resume without these tools."
     };
     koru_ui::Confirm::asking(
-        format!("Move {name} to the cloud?"),
-        body,
-        "Move to cloud",
+        title,
+        format!("{destination}\n\n{details}"),
+        action,
         "Cancel",
     )
     .with_options(
@@ -360,7 +373,11 @@ impl MainView {
                 self.toast = None;
                 self.confirm = Some((
                     if selection.starts_with("m1.") {
-                        move_dialog(&p.selected.config.name, &selection)
+                        move_dialog(
+                            &p.selected.config.name,
+                            &selection,
+                            self.cloud_watch.routes.selected(p.selected.id.as_uuid()),
+                        )
                     } else {
                         koru_ui::Confirm::asking(
                             "Move local?",

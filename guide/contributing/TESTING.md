@@ -669,7 +669,9 @@ Right-click a local Bot. **Move to cloud** stays visible for an active
 Bot. The preview enables it for Grok, Claude and Codex when the slot
 is free. Check the disabled reason on an unsupported Bot. In workspace Metrics, check that the
 blue cloud appears beside only the placed Bot and clears on Move local,
-including when returning to a cached date range.
+including when returning to a cached date range. Before confirming a
+move, check the destination in the dialog. **Use local VM** runs on
+this PC under WSL. **Move to cloud** uses the selected remote host.
 
 While the Bot is remote, change only its name in Settings. Reopen
 Settings and check that the roster shows the new name and the same

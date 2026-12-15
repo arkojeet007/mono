@@ -77,7 +77,13 @@ fn fixture() -> (Bot, Uuid, thread::Snapshot) {
 #[test]
 fn move_never_adds_an_integration_without_consent_or_silently_drops_one() {
     let offered = r#"m1.test.catalog:[{"id":"koru","label":"Cloud"},{"id":"xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","label":"Desktop"},{"id":"","label":"Unavailable"}]"#;
-    let mut dialog = move_dialog("Bot", offered);
+    let mut dialog = move_dialog("Bot", offered, true);
+    assert!(dialog.body().contains("remote host"));
+    assert!(
+        move_dialog("Bot", offered, false)
+            .body()
+            .contains("on this PC using WSL")
+    );
     assert_eq!(select_tools(offered, &dialog), "m1.test");
     assert!(matches_consent("m1.test", offered));
     dialog.activate_option(0);
@@ -102,7 +108,7 @@ fn move_never_adds_an_integration_without_consent_or_silently_drops_one() {
     ));
     dialog.activate_option(1);
     assert_eq!(select_tools(offered, &dialog), "m1.test");
-    assert!(!move_dialog("Bot", "m1.test").body().contains("Treg"));
+    assert!(!move_dialog("Bot", "m1.test", true).body().contains("Treg"));
 }
 
 #[test]
