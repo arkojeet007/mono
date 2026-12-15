@@ -131,7 +131,11 @@ pub(super) fn serve(
     let mut observations = crate::observations::LiveEvents::default();
     let mut metrics = metrics::Reader::start(&metrics_root, observations.boot())?;
     let mut answers = crate::questions::Transient::default();
-    let mut admission = crate::capacity::Admission::new(launcher.capacity());
+    let mut admission = if host.local() {
+        crate::capacity::Admission::new(launcher.capacity())
+    } else {
+        crate::capacity::Admission::for_guest(launcher.capacity())
+    };
     let mut dispatch = true;
     let mut retry_dispatch = None;
     let mut pending_purges = purge::Pending::default();

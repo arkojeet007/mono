@@ -82,6 +82,20 @@ Also stop after acceptance while the first reply is pending. The worker
 must exit cleanly. The example has no workspace grant or scheduled work.
 Keep any interactive subscription trial separate from automated tests.
 
+Run `cargo test --locked -p koru-bots-engine --lib -- capacity:: worker::server::tests::paired::`
+to exercise guest scheduling in memory. After the first start, the guest
+rotates among eligible Bots, first considering those without an active
+job. Each Bot retains its own chat and Routine priority. A saved,
+resumable session can yield to another Bot, and its slot counts until
+retirement is confirmed. Desktop priority stays unchanged.
+
+The paired tests register two synthetic workers, raise the session
+limit from one to two, then report a stop or unexpected exit during a
+chat. The other Bot must still publish its Routine result and queue
+exactly one occurrence in the next minute. These tests simulate the
+launcher exit event. They do not grant another Bot access to the
+single-Bot qualification guest or establish a safe live concurrency limit.
+
 The separate offline ACP image runs the catalog and initialization
 checks with the service identity, a fixed helper, read-only executables
 and a fresh private home per provider. No network or credentials are

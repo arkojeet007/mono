@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use super::*;
+mod paired;
 
 #[test]
 fn connected_guest_only_accepts_its_own_text_envelopes() {
