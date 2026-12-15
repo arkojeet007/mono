@@ -9,14 +9,7 @@ pub mod bot_database;
 pub mod bot_worker;
 pub mod capacity;
 pub mod carrier;
-#[cfg(all(feature = "guest-qualification", target_os = "linux"))]
-pub mod cloud_clock;
-#[cfg(any(test, all(feature = "guest-qualification", target_os = "linux")))]
-mod cloud_result;
-#[cfg(any(
-    all(feature = "guest-qualification", target_os = "linux"),
-    all(feature = "cloud-bot-preview", windows)
-))]
+#[cfg(all(feature = "cloud-bot-preview", windows))]
 mod cloud_requests;
 #[cfg(all(feature = "cloud-bot-preview", windows, not(test)))]
 mod cloud_route;
@@ -39,14 +32,10 @@ mod ownership;
 pub mod person;
 pub mod questions;
 pub mod references;
-#[cfg(all(feature = "guest-qualification", target_os = "linux"))]
-pub mod resident_fixture;
 pub mod routines;
 pub mod seen;
 #[cfg(any(test, feature = "provider-runtime"))]
 pub mod sessions;
-#[cfg(feature = "guest-qualification")]
-pub mod transfer_fixture;
 pub mod worker;
 pub mod workspace;
 

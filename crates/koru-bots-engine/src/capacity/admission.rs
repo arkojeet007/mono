@@ -16,10 +16,6 @@ mod notices;
 pub struct Admission {
     limit: u32,
     sessions: BTreeMap<SessionKey, Slot>,
-    // Guest computers rotate eligible Bots after each start. The nil
-    // cursor gives the first slot to the normal priority queue. Desktop
-    // admission never uses this cursor. No work lives outside the inbox.
-    guest_cursor: Option<Uuid>,
 }
 
 #[cfg(test)]
@@ -69,14 +65,6 @@ impl Admission {
         Self {
             limit: limit.max(1),
             sessions: BTreeMap::new(),
-            guest_cursor: None,
-        }
-    }
-
-    pub(crate) fn for_guest(limit: u32) -> Self {
-        Self {
-            guest_cursor: Some(Uuid::nil()),
-            ..Self::new(limit)
         }
     }
 
@@ -297,46 +285,16 @@ impl Admission {
     }
 
     pub fn next(&mut self, db: &Database, now: u64) -> Result<Option<Decision>, Error> {
-        self.next_checked(db, now, |_| Ok(()))
-    }
-
-    /// Validate the selected thread before reserving a slot or reusing a
-    /// provider. A refused start must leave the queue and any idle slot intact.
-    pub(crate) fn next_checked(
-        &mut self,
-        db: &Database,
-        now: u64,
-        check: impl Fn(SessionKey) -> Result<(), Error>,
-    ) -> Result<Option<Decision>, Error> {
         if let Some(mut key) = self.candidate(db, now, false, false)? {
-            check(key)?;
             if self.sessions.len() >= self.limit as usize && !self.sessions.contains_key(&key) {
-                // A busy Bot could otherwise keep reusing a warm session
-                // ahead of its neighbor forever. Retire only safe idle
-                // sessions, and wait for one retirement before asking for
-                // another. A stopping provider still owns its slot.
-                if self.guest_cursor.is_some()
-                    && !self
-                        .sessions
-                        .values()
-                        .any(|s| matches!(s.phase, Phase::Stopping))
-                    && let Some(end) = self.end_idle(db, now, true)?
-                {
-                    return Ok(Some(end));
-                }
                 // A blocked oldest request must not hide a lower-ranked request
                 // that can reuse its own slot without exceeding capacity.
                 if let Some(reusable) = self.candidate(db, now, true, false)? {
-                    check(reusable)?;
                     key = reusable;
                 } else {
-                    let ending = if self.guest_cursor.is_none() {
-                        self.end_idle(db, now, true)?
-                    } else {
-                        None
-                    };
+                    let ending = self.end_idle(db, now, true)?;
                     if ending.is_none() {
-                        self.notify_waiters(db, now, check)?;
+                        self.notify_waiters(db, now)?;
                     }
                     return Ok(ending);
                 }
@@ -352,9 +310,6 @@ impl Admission {
             });
             slot.assignment = Uuid::new_v4();
             slot.phase = Phase::Starting;
-            if let Some(cursor) = &mut self.guest_cursor {
-                *cursor = key.bot;
-            }
             return Ok(Some(Decision::Start {
                 reservation: Reservation {
                     key,
@@ -396,13 +351,6 @@ impl Admission {
             })
             .collect();
         let live = serde_json::to_string(&live).map_err(|_| Error::InvalidRequest)?;
-        // On a guest, give Bots without an active job the next slots
-        // in a stable circle, then apply normal chat/Routine priority
-        // inside each Bot. A NULL cursor keeps desktop ordering intact.
-        let cursor = self
-            .guest_cursor
-            .filter(|id| !id.is_nil())
-            .map(|id| id.to_string());
         let row: Option<(String,String)> = db.connection.query_row(
             concat!("WITH live AS (SELECT json_extract(value,'$.bot') bot,json_extract(value,'$.thread') thread,
                json_extract(value,'$.session') session,json_extract(value,'$.idle') idle,json_extract(value,'$.active') active,
@@ -427,11 +375,8 @@ impl Admission {
                AND ", floor::free!("i.thread","i.bot","rf.thread IS NOT NULL"),
              " AND NOT EXISTS(SELECT 1 FROM deliveries d WHERE d.session=l.session AND d.state IN ('offered','unknown'))
              GROUP BY i.bot,i.thread,t.kind
-             ORDER BY CASE WHEN ?5 IS NOT NULL THEN EXISTS(SELECT 1 FROM live a WHERE a.bot=i.bot AND a.active=1) END,
-               CASE WHEN ?5 IS NOT NULL THEN i.bot <= ?5 END,
-               CASE WHEN ?5 IS NOT NULL THEN i.bot END,
-               MIN(CASE WHEN m.sender='routine' THEN 2 ELSE i.priority END),EXISTS(SELECT 1 FROM live a WHERE a.bot=i.bot AND a.active=1),MIN(i.accepted_at_ms),i.bot,i.thread LIMIT 1"),
-            params![live, now.min(i64::MAX as u64) as i64, reuse_only, unnotified_only, cursor], |r| Ok((r.get(0)?, r.get(1)?)),
+             ORDER BY MIN(CASE WHEN m.sender='routine' THEN 2 ELSE i.priority END),EXISTS(SELECT 1 FROM live a WHERE a.bot=i.bot AND a.active=1),MIN(i.accepted_at_ms),i.bot,i.thread LIMIT 1"),
+            params![live, now.min(i64::MAX as u64) as i64, reuse_only, unnotified_only], |r| Ok((r.get(0)?, r.get(1)?)),
         ).optional()?;
         row.map(|(bot, thread)| {
             Ok(SessionKey {

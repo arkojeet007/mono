@@ -5,12 +5,7 @@ use crate::messages::{Content, ReplyTo, next_sequence};
 impl Admission {
     /// One durable notice per waiting period, not per actor tick or queued
     /// message. A thread flag avoids scanning retained history.
-    pub(super) fn notify_waiters(
-        &self,
-        db: &Database,
-        now: u64,
-        check: impl Fn(SessionKey) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+    pub(super) fn notify_waiters(&self, db: &Database, now: u64) -> Result<(), Error> {
         let occupied =
             serde_json::to_string(&self.sessions.keys().map(|key| key.bot).collect::<Vec<_>>())
                 .map_err(|_| Error::InvalidRequest)?;
@@ -18,7 +13,6 @@ impl Admission {
             let Some(key) = self.candidate(db, now, false, true)? else {
                 break;
             };
-            check(key)?;
             let tx = db.connection.unchecked_transaction()?;
             let running = tx.prepare("SELECT DISTINCT b.id,b.name FROM bots b JOIN json_each(?1) live ON live.value=b.id WHERE b.owner=(SELECT owner FROM bots WHERE id=?2) ORDER BY b.id")?
                 .query_map(params![occupied,key.bot.to_string()], |r| Ok(serde_json::json!({"id":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?})))?

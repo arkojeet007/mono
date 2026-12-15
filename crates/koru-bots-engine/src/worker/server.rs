@@ -9,10 +9,7 @@ use std::sync::{
 use super::*;
 use crate::Database;
 mod context;
-mod guest;
 mod metrics;
-#[cfg(all(feature = "guest-qualification", target_os = "linux"))]
-pub(crate) use metrics::GuestMetrics;
 mod purge;
 mod recovery;
 
@@ -56,7 +53,6 @@ pub(super) fn serve(
     bootstrap: Bootstrap,
     input: std::io::Stdin,
     policy: crate::launcher::Policy,
-    host: crate::launcher::Host,
 ) -> Result<(), Error> {
     // Each early step says why it failed. A customer's engine ended within
     // two milliseconds of starting, six times, and the log held only
@@ -72,19 +68,14 @@ pub(super) fn serve(
     let mut database = Database::open(&bootstrap.root).inspect_err(|error| {
         tracing::warn!(target: "koru::bots", event = "engine.start_failed", step = "database", %error);
     })?;
-    let guest = host
-        .connected()
-        .map(|bot| guest::Binding::attach(&database, bot))
-        .transpose()?;
     database.recover_interrupted_turns()?;
     database.connection.execute("DELETE FROM workers", [])?;
     let (worker_requests, worker_commands) = mpsc::sync_channel::<crate::carrier::Request>(64);
-    let launcher = crate::launcher::Launcher::start_on(
+    let launcher = crate::launcher::Launcher::start(
         bootstrap.root.clone(),
         bootstrap.segment.clone(),
         policy,
         worker_requests,
-        host,
     )?;
     let (sender, receiver) = mpsc::sync_channel(64);
     let launch_id = bootstrap.launch_id;
@@ -122,7 +113,7 @@ pub(super) fn serve(
                     .name("koru-bots connection".into())
                     .spawn(move || {
                         let _permit = permit;
-                        handle(stream, &identity, sender, host);
+                        handle(stream, &identity, sender);
                     });
             }
         })
@@ -131,26 +122,18 @@ pub(super) fn serve(
     let mut observations = crate::observations::LiveEvents::default();
     let mut metrics = metrics::Reader::start(&metrics_root, observations.boot())?;
     let mut answers = crate::questions::Transient::default();
-    let mut admission = if host.local() {
-        crate::capacity::Admission::new(launcher.capacity())
-    } else {
-        crate::capacity::Admission::for_guest(launcher.capacity())
-    };
+    let mut admission = crate::capacity::Admission::new(launcher.capacity());
     let mut dispatch = true;
     let mut retry_dispatch = None;
     let mut pending_purges = purge::Pending::default();
     let mut routine_clock = crate::routines::clock::Clock::new();
     loop {
-        // The offline guest has no entitlement, gateway or workspace grant.
-        // Hold the scheduler from the very first scan, including on restart.
-        if host.local() {
-            match routine_clock.poll(&mut database, now_ms(), std::time::Instant::now()) {
-                Ok(changed) => dispatch |= changed,
-                Err(_) => routine_clock.retry(std::time::Instant::now()),
-            }
-            dispatch |= recovery.poll(&mut database, std::time::Instant::now());
-            contexts.poll(&admission);
+        match routine_clock.poll(&mut database, now_ms(), std::time::Instant::now()) {
+            Ok(changed) => dispatch |= changed,
+            Err(_) => routine_clock.retry(std::time::Instant::now()),
         }
+        dispatch |= recovery.poll(&mut database, std::time::Instant::now());
+        contexts.poll(&admission);
         pending.extend(launcher.events());
         while let Some(event) = pending.pop_front() {
             let current = match &event {
@@ -192,25 +175,6 @@ pub(super) fn serve(
         }
         for request in worker_commands.try_iter().take(16) {
             let who = request.worker;
-            if let Some(binding) = &guest
-                && let Err(reason) = binding
-                    .worker(
-                        &database,
-                        &admission,
-                        who,
-                        launcher.registered_incarnation(who.bot),
-                    )
-                    .and_then(|()| {
-                        guest::admit_command(&request.command, &admission, who, || {
-                            host.require_live()
-                        })
-                    })
-            {
-                let _ = request
-                    .reply
-                    .try_send(crate::carrier::Reply::Refused(reason));
-                continue;
-            }
             let context_assignment = match &request.command {
                 crate::carrier::Command::Context { reservation } => Some(*reservation),
                 _ => None,
@@ -248,21 +212,6 @@ pub(super) fn serve(
                     .push(event)
                     .map(|()| crate::carrier::Reply::Done)
                     .unwrap_or_else(crate::carrier::Reply::Refused),
-                crate::carrier::Reply::LoadContext(sources) if host.connected().is_some() => {
-                    // This guest has no Store, context gateway or workspace grants.
-                    if sources.role.is_none()
-                        && sources.memory.is_none()
-                        && sources.knowledge.is_empty()
-                    {
-                        crate::carrier::Reply::Context(crate::workspace::Context {
-                            role: None,
-                            memory: None,
-                            knowledge: vec![],
-                        })
-                    } else {
-                        crate::carrier::Reply::Refused(Error::NotAllowed)
-                    }
-                }
                 crate::carrier::Reply::LoadContext(sources) => contexts.request(
                     who,
                     context_assignment.expect("only Context prepares sources"),
@@ -291,20 +240,14 @@ pub(super) fn serve(
             recovery.changed();
         }
         dispatch |= retry_dispatch.is_some_and(|deadline| std::time::Instant::now() >= deadline);
-        if dispatch && (host.local() || host.connected().is_some()) {
+        if dispatch {
             // A committed Stop remains discoverable even if the first read
             // after its commit fails. Never free a physical slot here.
             admission.set_capacity(launcher.capacity());
-            retry_dispatch = match admission.refresh_stops(&database).and_then(|()| {
-                host.require_live()?;
-                dispatch_work(
-                    &database,
-                    &mut admission,
-                    &launcher,
-                    guest.as_ref(),
-                    now_ms(),
-                )
-            }) {
+            retry_dispatch = match admission
+                .refresh_stops(&database)
+                .and_then(|()| dispatch_work(&database, &mut admission, &launcher, now_ms()))
+            {
                 Ok(()) => None,
                 Err(_) => Some(std::time::Instant::now() + std::time::Duration::from_secs(1)),
             };
@@ -328,14 +271,6 @@ pub(super) fn serve(
             }
             ActorCommand::Purge(request) => pending_purges.push(request),
             ActorCommand::Person(request, reply) => {
-                if let Some(binding) = &guest
-                    && let Err(reason) = host
-                        .require_live()
-                        .and_then(|()| binding.person(&database, &request))
-                {
-                    let _ = reply.try_send(Reply::Refused(reason));
-                    continue;
-                }
                 #[cfg(all(windows, feature = "cloud-bot-preview", not(test)))]
                 let _guards = match crate::cloud_route::guard_changes(&database, &request) {
                     Ok(guards) => guards,
@@ -443,12 +378,6 @@ pub(super) fn serve(
                 });
             }
             ActorCommand::Status(reply) => {
-                if let Some(binding) = &guest
-                    && let Err(reason) = binding.verify(&database)
-                {
-                    let _ = reply.try_send(Reply::Refused(reason));
-                    continue;
-                }
                 let response = database
                     .status()
                     .map(|mut status| {
@@ -468,13 +397,7 @@ pub(super) fn serve(
                 let _ = reply.try_send(response);
             }
             ActorCommand::WakeBot(bot, reply) => {
-                let _ = reply.try_send(wake_bot(&database, bot, || {
-                    if let Some(binding) = &guest {
-                        host.require_live()?;
-                        binding.verify_bot(&database, bot)?;
-                    }
-                    launcher.ensure(bot)
-                }));
+                let _ = reply.try_send(wake_bot(&database, bot, || launcher.ensure(bot)));
                 dispatch = true;
             }
             ActorCommand::StopBot(bot, reply) => {
@@ -495,53 +418,19 @@ impl Drop for Permit {
     }
 }
 
-fn guest_command(bot: Uuid, command: &Command) -> bool {
-    use crate::person::{Command as Person, Query};
-    match command {
-        Command::WakeBot { bot: target } | Command::StopBot { bot: target } => *target == bot,
-        Command::Person(request)
-            if request.owner == guest::OWNER && request.sender == guest::SENDER =>
-        {
-            match &request.command {
-                Person::Send { envelope } => {
-                    envelope.to == bot
-                        && envelope.mentions.is_empty()
-                        && envelope.attachments.is_empty()
-                        && envelope.references.is_empty()
-                        && envelope.in_reply_to.is_none()
-                        && envelope.deadline_ms.is_none()
-                        && envelope.reply_to == crate::messages::ReplyTo::Thread
-                        && !envelope.body.trim().is_empty()
-                        && envelope.body.len() <= 8192
-                }
-                Person::Read {
-                    query: Query::History { .. },
-                } => true,
-                _ => false,
-            }
-        }
-        _ => matches!(
-            command,
-            Command::Hello | Command::Capacity | Command::Status | Command::Stop
-        ),
-    }
-}
-
 fn handle(
     mut stream: koru_ipc::Stream,
     bootstrap: &Bootstrap,
     actor: mpsc::SyncSender<ActorCommand>,
-    host: crate::launcher::Host,
 ) {
     koru_ipc::set_timeouts(&stream, Some(TIMEOUT));
-    exchange(&mut stream, bootstrap, actor, host, std::time::Instant::now);
+    exchange(&mut stream, bootstrap, actor, std::time::Instant::now);
 }
 
 fn exchange(
     stream: &mut (impl std::io::Read + std::io::Write),
     bootstrap: &Bootstrap,
     actor: mpsc::SyncSender<ActorCommand>,
-    host: crate::launcher::Host,
     now: impl Fn() -> std::time::Instant,
 ) {
     let Ok((version, request)) = koru_ipc::frame::read_frame::<_, Request>(stream) else {
@@ -552,22 +441,6 @@ fn exchange(
     }
     let response = if !matches_authority(&request.authority, &bootstrap.authority) {
         Reply::Refused(Error::Unauthenticated)
-    } else if host
-        .connected()
-        .is_some_and(|bot| !guest_command(bot, &request.command))
-        || (!host.local()
-            && host.connected().is_none()
-            && !matches!(
-                request.command,
-                Command::Hello
-                    | Command::Capacity
-                    | Command::Status
-                    | Command::Stop
-                    | Command::WakeBot { .. }
-                    | Command::StopBot { .. }
-            ))
-    {
-        Reply::Refused(Error::InvalidRequest)
     } else {
         match request.command {
             Command::Creation(request) => {
@@ -824,12 +697,9 @@ fn dispatch_work(
     database: &Database,
     admission: &mut crate::capacity::Admission,
     launcher: &crate::launcher::Launcher,
-    guest: Option<&guest::Binding>,
     now: i64,
 ) -> Result<(), Error> {
-    while let Some(decision) = admission.next_checked(database, now.max(0) as u64, |key| {
-        guest.map_or(Ok(()), |binding| binding.start(database, key))
-    })? {
+    while let Some(decision) = admission.next(database, now.max(0) as u64)? {
         match decision {
             crate::capacity::Decision::Start { reservation, .. } => {
                 let bot = reservation.key.bot;

@@ -22,7 +22,6 @@ use uuid::Uuid;
 mod tests;
 
 pub(super) struct Port {
-    restricted: bool,
     instructions: koru_delegate_preamble::session::Configuration,
     assigned: bool,
     provenance: Option<LaunchProvenance>,
@@ -58,7 +57,6 @@ impl Port {
         paths: Arc<super::paths::Paths>,
     ) -> Self {
         Self {
-            restricted: false,
             instructions: Default::default(),
             assigned: false,
             provenance: None,
@@ -71,10 +69,6 @@ impl Port {
             database,
             state: Mutex::new(State::default()),
         }
-    }
-    pub fn with_guest_policy(mut self, restricted: bool) -> Self {
-        self.restricted = restricted;
-        self
     }
     pub fn with_instructions(
         mut self,
@@ -194,28 +188,6 @@ impl sessions::Port for Port {
                 command = Uuid::new_v4();
                 continue;
             };
-            if self.restricted {
-                // Keep the minted session credential inside the trusted worker.
-                // No server is registered for it and the restricted launcher
-                // requires an empty catalog and omits the bearer.
-                return Ok(sessions::SessionGrant {
-                    session: issued
-                        .session
-                        .to_string()
-                        .parse()
-                        .map_err(|_| Error::InvalidRequest)?,
-                    launch: DelegationLaunch {
-                        model: None,
-                        mcp_endpoint: self.endpoint.clone(),
-                        credential: Some(
-                            secret.expose().parse().map_err(|_| Error::InvalidRequest)?,
-                        ),
-                        tools: Default::default(),
-                        resume: None,
-                        children_allowed: false,
-                    },
-                });
-            }
             let port = Arc::new(ToolPort {
                 client: self.client.clone(),
                 reservation: self.reservation,

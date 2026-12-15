@@ -72,22 +72,6 @@ impl CodexControl {
                 return self.reply_error(request_id, -32601, "unsupported request");
             }
         };
-        #[cfg(target_os = "linux")]
-        if self.config.restricted.is_some() {
-            // Only the hosted news factory uses this branch. Do not queue
-            // a human question while nobody is present to answer it.
-            let result = match kind {
-                ApprovalKind::Permissions { .. } => json!({"permissions": {}, "scope": "turn"}),
-                _ => json!({"decision": "decline"}),
-            };
-            self.transport()?
-                .send(&json!({"id": request_id.value(), "result": result}))?;
-            return Err(failure(
-                ErrorCode::ProviderFailed,
-                ProviderStage::Approval,
-                ProviderDiagnostic::InvalidState,
-            ));
-        }
         let Some(turn_id) = self.koru_turn(params.get("turnId")) else {
             self.mark_unknown();
             return self.reply_error(request_id, -32602, "unknown turn");

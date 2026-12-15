@@ -15,101 +15,6 @@ lifetime, registration timeout, wake during shutdown, and nested containment
 with a scripted provider. It opens new engine.db and bot.db files only under
 that fresh root. No Store or account is used; ordinary suite invocation skips it.
 
-For an offline restart check, run
-`cargo run -p koru-bots-engine --example routine_recovery -- create <new-absolute-directory> <bot-uuid>`.
-Run it again with `resume` and the same directory and UUID. It uses synthetic
-time, creates one five-minute Routine, then replays setup across a restart and
-after a pause. It leaves the fixture on disk for inspection. The example never
-dispatches a turn or opens a Store.
-
-The Linux `guest_retirement` example requires a disposable guest with the
-test cgroup, a synthetic provider and the fixed `koru-codex-launch` helper
-built with `--features restricted-codex-helper`. It deliberately kills its own
-worker during a stalled handshake and verifies that a surviving provider tree
-is cleared before the next probe. Keep it out of real service guests.
-
-For the integrated lifecycle check build
-`cargo build -p koru-bots-engine --features guest-qualification --example guest_agent`.
-Only run it in the disposable qualification image as the trusted service user.
-The image supplies the isolated root created by `routine_recovery`, the
-delegated cgroup, the fixed helper, a synthetic provider for `--crash`
-and a read-only pinned CLI for `--pinned`. The supervisor authenticates
-the engine and wakes a real Bot worker. The first check must observe a
-populated provider group **after** worker death, hold a replacement until
-cleanup succeeds, then pass a fresh version probe. The second verifies
-CLI initialization and an empty group on shutdown. The scheduler stays on
-hold throughout. Neither step needs an account or submits a model turn.
-
-The separate `guest_agent --resident` check runs a real engine clock with
-scripted answers in an offline Linux guest. Use a dedicated, persistent
-test disk at `/data` with the filesystem UUID in `/etc/koru-resident`.
-Keep the fixture marker, service UID and trusted cgroup. Never point this
-check at an existing profile. The engine creates three synthetic Bots
-with two UTC minute schedules each. Send `status` on the guest console.
-Expect six replies per minute, each linked to its own occurrence and
-main-thread card. Send `stop` and wait for shutdown before reusing the
-disk. The computer ID and history survive a clean restart. The boot ID
-and per-boot counters change. This exercises scheduling and storage only.
-
-For the connected variant add `provider-runtime` to the engine feature
-list. Build the desktop peer with
-`cargo build -p koru-agent --bin koru-agent --features guest-qualification`.
-The `guest-link` command expects a private operator pipe. It does not
-open a Koru profile. The operator verifies the allocation and boot proof
-against a trusted console before forwarding the guest registration.
-Use a fresh, single-Bot image with an offline Responses fixture for the
-first check. Use the same Bot UUID for enrollment and the
-`routine_recovery create` image. On each boot the engine expects the
-fixture owner and the original synthetic workspace policy. An extra Bot
-or mismatched policy prevents startup. A connected worker can receive
-work only for a conversation between that Bot and the fixture sender.
-Each connection uses a fresh generation-one proof. The guest Agent
-holds the existing temporary enrollment file locked while the connection
-is open. Engine and worker startup each check their own pipe credentials
-against that proof. A stale file cannot authorize another start. Let
-the previous engine stop before restarting this qualification check.
-The in-memory registration and reconnect checks run with
-`cargo test --locked -p koru-bots-engine --lib -- worker::enrollment:: worker::server::guest:: launcher::registration::`.
-On GNU/Linux, add `--features guest-qualification,provider-runtime`
-before `--lib` to exercise process death and restart with real locks on
-anonymous memory files. A replacement must wait for the previous engine
-to exit. Even if the same challenge is accepted again, neither previous
-process can reuse its startup credentials.
-
-Send two prompts. Expect two correlated history replies in
-one thread, then stop and check that no worker or provider group remains.
-Also stop after acceptance while the first reply is pending. The worker
-must exit cleanly. The example has no workspace grant or scheduled work.
-Keep any interactive subscription trial separate from automated tests.
-
-Run `cargo test --locked -p koru-bots-engine --lib -- capacity:: worker::server::tests::paired::`
-to exercise guest scheduling in memory. After the first start, the guest
-rotates among eligible Bots, first considering those without an active
-job. Each Bot retains its own chat and Routine priority. A saved,
-resumable session can yield to another Bot, and its slot counts until
-retirement is confirmed. Desktop priority stays unchanged.
-
-The paired tests register two synthetic workers, raise the session
-limit from one to two, then report a stop or unexpected exit during a
-chat. The other Bot must still publish its Routine result and queue
-exactly one occurrence in the next minute. These tests simulate the
-launcher exit event. They do not grant another Bot access to the
-single-Bot qualification guest or establish a safe live concurrency limit.
-
-The separate offline ACP image runs the catalog and initialization
-checks with the service identity, a fixed helper, read-only executables
-and a fresh private home per provider. No network or credentials are
-needed. The startup probe sends only ACP initialize.
-The optional signed-out session check for OpenCode, Grok and Antigravity
-also sends `session/new` with a scratch directory and no tool servers.
-Check for a nonempty session, a sign-in requirement or a provider refusal.
-A session alone says nothing about access to a model. Never start a login
-or prompt from these checks. A missing image, wrong
-pin, unexpected protocol request or failed retirement cannot pass.
-Run the Linux session runtime library tests and the restricted launcher
-tests when changing this path. Keep the desktop account and ordinary
-provider launch policy independent of this diagnostic.
-
 The Bots session driver's ordinary tests use in-memory databases and scripted
 providers. Its separate Windows proof is opt-in:
 `python crates/koru-bots-engine/tests/session_process.py --run --root <new-absolute-directory> --program <installed-ACP-wrapper>`.
@@ -860,13 +765,6 @@ Check the Routine filter and the run counts in Metrics. The preview reads
 the report from the running guest. Historical reports for a placed Routine
 use the guest clock's calendar. The desktop workspace totals do not yet
 include guest history.
-
-Run `cargo test --locked -p koru-bots-engine --lib -- cloud_result::`
-for the in-memory guest result checks. Replaying publication must yield a
-single turn with 120 tokens, including 40 cached input and 5 reasoning,
-and 1,500 ms active. The tool has a measured empty request and a 17-byte
-result. Also check malformed and oversized results, mismatched work,
-absent fields and multiple items sharing a turn.
 
 For a connected preview, inspect an existing successful web run captured
 by the updated guest. Compare its active time and recorded calls with
