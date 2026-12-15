@@ -50,7 +50,7 @@ fn offline_framebuffer_probe_rejects_a_sibling_desktop() {
 }
 
 #[test]
-fn authenticates_with_two_independent_blocks_and_requests_one_raw_frame() {
+fn authenticates_and_requests_zrle_first_with_raw_fallback() {
     let mut wire = server(1280, 800);
     let frame = connect(&mut wire, b"aaaabbbb").unwrap();
     assert_eq!((frame.width, frame.height), (1280, 800));
@@ -63,7 +63,7 @@ fn authenticates_with_two_independent_blocks_and_requests_one_raw_frame() {
     expected.extend([
         0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 0, 8, 16, 0, 0, 0,
     ]);
-    expected.extend([2, 0, 0, 5, 0, 0, 0, 0]);
+    expected.extend([2, 0, 0, 6, 0, 0, 0, 16, 0, 0, 0, 0]);
     expected.extend(0xc0a1e5ce_u32.to_be_bytes());
     expected.extend((-308_i32).to_be_bytes());
     expected.extend((-223_i32).to_be_bytes());

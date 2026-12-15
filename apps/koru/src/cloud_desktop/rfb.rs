@@ -9,8 +9,8 @@ const ZRLE: i32 = 16;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Encoding {
-    #[default]
     Raw,
+    #[default]
     Zrle,
 }
 use windows::{
@@ -232,7 +232,7 @@ pub(super) fn connect_checked(
     stream.write_all(&[
         0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 0, 8, 16, 0, 0, 0,
     ])?;
-    encodings(stream, true, Encoding::Raw)?;
+    encodings(stream, true, Encoding::default())?;
     let frame = Frame {
         width,
         height,

@@ -696,8 +696,8 @@ viewer supports up to 65,535 UTF-8 bytes including CRLF line endings.
 Files, images and rich formatting do not transfer.
 
 In the Windows native viewer, compare **Raw** and **ZRLE** in the header.
-Each new connection starts on Raw. Select ZRLE for lossless compression,
-scroll the same page, then switch back without closing the viewer.
+Each new connection prefers lossless ZRLE with Raw as a fallback.
+Select Raw, scroll the same page, then switch back without closing the viewer.
 At 1040 logical pixels or wider, **Last update** shows the encoding and
 pixel payload of the last painted update in KiB, excluding transport
 overhead. An unchanged screen keeps the previous reading. The server

@@ -139,12 +139,12 @@ fn switch_compression_in_place_without_granting_control() {
         controlling: Some(false),
         ..Default::default()
     };
-    assert_eq!(viewer.encoding, Raw);
+    assert_eq!(viewer.encoding, Zrle);
     for width in [480, 649, 650, 820, 1120] {
         for full in [false, true] {
             viewer.fullscreen = full;
             viewer.overlay = full;
-            for next in [Zrle, Raw] {
+            for next in [Raw, Zrle] {
                 viewer.draw(key, &mut Scene::new(), &mut engine, width as f32, 480.);
                 let x = (0..width)
                     .find(|x| viewer.header.hit(*x as f32, 19.) == Some(Hit::Encoding(next)))
