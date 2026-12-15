@@ -5163,6 +5163,7 @@ dependencies = [
  "blake3",
  "chrono",
  "emojis",
+ "flate2",
  "image",
  "koru-account-wire",
  "koru-agent-accounts",

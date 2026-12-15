@@ -234,7 +234,8 @@ pub(super) fn connect_checked(
 /// While watching, let the server composite the guest pointer so we can
 /// see activity even when the local mouse is outside the viewer.
 pub(super) fn encodings(stream: &mut impl Write, controlling: bool) -> io::Result<()> {
-    stream.write_all(&[2, 0, 0, 3 + u8::from(controlling), 0, 0, 0, 0])?;
+    stream.write_all(&[2, 0, 0, 4 + u8::from(controlling), 0, 0, 0, 0])?;
+    stream.write_all(&0xc0a1e5ce_u32.to_be_bytes())?; // Extended Clipboard
     stream.write_all(&EXTENDED_DESKTOP_SIZE.to_be_bytes())?;
     stream.write_all(&DESKTOP_SIZE.to_be_bytes())?;
     if controlling {
@@ -259,7 +260,16 @@ impl Frame {
 
     /// Read one complete message. Only a FramebufferUpdate consumes our
     /// request. Any error is terminal, including a partial rectangle.
+    #[cfg(test)]
     pub(super) fn update(&mut self, stream: &mut impl Read) -> io::Result<bool> {
+        self.receive(stream, |_| Ok(()))
+    }
+
+    pub(super) fn receive(
+        &mut self,
+        stream: &mut impl Read,
+        clipboard: impl FnOnce(&[u8]) -> io::Result<()>,
+    ) -> io::Result<bool> {
         self.painted = false;
         self.resized = false;
         match read(stream)? {
@@ -352,7 +362,16 @@ impl Frame {
             [2] => Ok(false), // Bell
             [3] => {
                 read::<3>(stream)?;
-                discard(stream, 65536)?; // ServerCutText
+                let length = i32::from_be_bytes(read(stream)?);
+                let size = length.unsigned_abs();
+                require(length >= 0 || size >= 4)?;
+                require(size <= if length < 0 { 131072 } else { 65536 })?;
+                let mut body = vec![0; size as usize];
+                stream.read_exact(&mut body)?;
+                // Ignore unsolicited legacy clipboard broadcasts.
+                if length < 0 {
+                    clipboard(&body)?;
+                }
                 Ok(false)
             }
             _ => Err(ErrorKind::InvalidData.into()),

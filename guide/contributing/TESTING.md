@@ -686,6 +686,15 @@ Settings and check that the roster shows the new name and the same
 conversation still opens. The working folder and agent stay fixed.
 The rename must not start a new guest or change its sign-in.
 
+In the Windows native viewer, switch to **Control**. Copy a short line of
+plain text in Windows, paste it into a guest editor with Ctrl+V, edit it,
+and press Ctrl+C with the edited text selected. Paste back in Windows.
+Check multiline text and Unicode. Only paste text you want the Bot to
+have. Merely selecting text, switching to **Watch**, and copying in another
+Windows window must leave the other computer's clipboard alone. The
+viewer supports up to 65,535 UTF-8 bytes including CRLF line endings.
+Files, images and rich formatting do not transfer.
+
 Run `cargo test -p koru-bots-engine --features cloud-bot-preview --lib`
 and `cargo test -p koru --features cloud-bot-preview --bin koru` for
 in-memory checks. The Windows `preview_chat` example checks two streamed

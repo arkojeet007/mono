@@ -18,6 +18,32 @@ pub(super) struct Input {
 }
 
 impl Input {
+    pub(super) fn clipboard_key(&self, event: &WindowEvent) -> Option<char> {
+        let WindowEvent::KeyboardInput {
+            event,
+            is_synthetic: false,
+            ..
+        } = event
+        else {
+            return None;
+        };
+        if !event.state.is_pressed()
+            || event.repeat
+            || !self.keys.iter().any(|&(_, key)| key == 0xffe3)
+            || self
+                .keys
+                .iter()
+                .any(|&(_, key)| !matches!(key, 0xffe1 | 0xffe3))
+        {
+            return None;
+        }
+        match keysym(&event.key_without_modifiers())? {
+            67 | 99 => Some('c'),
+            86 | 118 => Some('v'),
+            _ => None,
+        }
+    }
+
     fn point(&self) -> Option<(u16, u16)> {
         let (r, w, h) = self.viewport?;
         let (x, y) = self.cursor?;

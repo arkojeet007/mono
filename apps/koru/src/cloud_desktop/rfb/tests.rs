@@ -63,7 +63,8 @@ fn authenticates_with_two_independent_blocks_and_requests_one_raw_frame() {
     expected.extend([
         0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 0, 8, 16, 0, 0, 0,
     ]);
-    expected.extend([2, 0, 0, 4, 0, 0, 0, 0]);
+    expected.extend([2, 0, 0, 5, 0, 0, 0, 0]);
+    expected.extend(0xc0a1e5ce_u32.to_be_bytes());
     expected.extend((-308_i32).to_be_bytes());
     expected.extend((-223_i32).to_be_bytes());
     expected.extend((-239_i32).to_be_bytes());
@@ -142,9 +143,9 @@ fn local_cursor_shape_does_not_repaint_the_desktop_or_consume_the_next_frame() {
 fn watching_returns_pointer_drawing_to_the_server() {
     let mut watch = Vec::new();
     encodings(&mut watch, false).unwrap();
-    assert_eq!(watch[..4], [2, 0, 0, 3]);
-    assert_eq!(watch.len(), 16);
-    assert_eq!(watch[12..], DESKTOP_SIZE.to_be_bytes());
+    assert_eq!(watch[..4], [2, 0, 0, 4]);
+    assert_eq!(watch.len(), 20);
+    assert_eq!(watch[16..], DESKTOP_SIZE.to_be_bytes());
 }
 
 fn extended(reason: u8, status: u8, width: u16, height: u16) -> Vec<u8> {
@@ -279,6 +280,23 @@ fn ignores_bell_and_clipboard_then_composites_overlapping_rectangles() {
         [1, 2, 3, 255, 4, 5, 6, 255, 1, 2, 3, 255, 8, 9, 10, 255]
     );
     assert!(input.is_empty());
+}
+
+#[test]
+fn extended_clipboard_reads_exactly_one_message() {
+    let mut f = frame();
+    let packet = [3, 0, 0, 0, 255, 255, 255, 252, 8, 0, 0, 1, 2];
+    let mut stream = packet.as_slice();
+    let mut received = Vec::new();
+    let updated = f
+        .receive(&mut stream, |body| {
+            received.extend_from_slice(body);
+            Ok(())
+        })
+        .unwrap();
+    assert!(!updated);
+    assert_eq!(received, [8, 0, 0, 1]);
+    assert_eq!(stream, [2]);
 }
 
 #[test]

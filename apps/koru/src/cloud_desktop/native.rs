@@ -18,7 +18,15 @@ use vello::{
     peniko::{Blob, ImageAlphaType, ImageBrush, ImageData, ImageFormat},
 };
 use winit::{event::WindowEvent, event_loop::EventLoopProxy};
+mod clipboard;
 mod input;
+use clipboard::Transfer;
+use windows::Win32::System::DataExchange::GetClipboardSequenceNumber;
+
+fn sequence() -> u32 {
+    // SAFETY: the Win32 query takes no pointers and does not open the clipboard.
+    unsafe { GetClipboardSequenceNumber() }
+}
 
 pub(super) use super::ticket::{Ticket, ticket};
 
@@ -36,6 +44,7 @@ fn receive(
     latest: Latest,
     tx: SyncSender<Vec<u8>>,
     rx: mpsc::Receiver<Vec<u8>>,
+    transfer: Arc<Mutex<Transfer>>,
 ) -> io::Result<()> {
     let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, ticket.port);
     let mut socket = TcpStream::connect_timeout(&address.into(), Duration::from_secs(3))?;
@@ -58,7 +67,19 @@ fn receive(
     let mut reader = io::BufReader::new(socket);
     let mut first = true;
     loop {
-        if !frame.update(&mut reader)? {
+        if !frame.receive(&mut reader, |body| {
+            let mut reply = Vec::new();
+            let text = transfer.lock().unwrap().receive(body, &mut reply);
+            if !reply.is_empty() {
+                tx.send(reply).map_err(|_| io::ErrorKind::BrokenPipe)?;
+            }
+            if let Some((saved, text)) = text
+                && saved == sequence()
+            {
+                let _ = koru_clipboard::system().set_text(&text);
+            }
+            Ok(())
+        })? {
             continue;
         }
         if frame.painted {
@@ -96,6 +117,7 @@ pub(super) struct Desktop {
     image: Option<ImageBrush>,
     tx: SyncSender<Vec<u8>>,
     input: input::Input,
+    transfer: Arc<Mutex<Transfer>>,
     screen: Option<rfb::Screen>,
     original: Option<(u32, u32)>,
     target: Option<(u32, u32)>,
@@ -110,16 +132,18 @@ impl Desktop {
             image: None,
             tx: tx.clone(),
             input: Default::default(),
+            transfer: Default::default(),
             screen: None,
             original: None,
             target: None,
             requested: None,
         };
         let latest = view.latest.clone();
+        let transfer = view.transfer.clone();
         std::thread::Builder::new()
             .name("desktop-rfb".into())
             .spawn(move || {
-                let _ = receive(ticket, &proxy, latest, tx, rx);
+                let _ = receive(ticket, &proxy, latest, tx, rx, transfer);
                 let _ = proxy.send_event(Wake::Closed);
             })?;
         Ok(view)
@@ -162,17 +186,42 @@ impl Desktop {
         true
     }
     pub(super) fn set_control(&mut self, enabled: bool) -> bool {
+        self.transfer.lock().unwrap().cancel();
         let mut data = Vec::new();
         self.input.release(&mut data);
         rfb::encodings(&mut data, enabled).is_ok() && self.tx.try_send(data).is_ok()
     }
     pub(super) fn release(&mut self) -> bool {
+        self.transfer.lock().unwrap().cancel();
         let mut data = Vec::new();
         self.input.release(&mut data);
         data.is_empty() || self.tx.try_send(data).is_ok()
     }
     pub(super) fn event(&mut self, event: &WindowEvent, scale: f64) -> bool {
         let mut data = Vec::new();
+        match self.input.clipboard_key(event) {
+            Some('c') => self.transfer.lock().unwrap().copy(sequence()),
+            Some('v') => {
+                let supported = {
+                    let mut transfer = self.transfer.lock().unwrap();
+                    transfer.cancel();
+                    transfer.supported()
+                };
+                if supported {
+                    let koru_clipboard::TextPayload::Text(text) = koru_clipboard::system().text()
+                    else {
+                        return true;
+                    };
+                    if !Transfer::paste(&text, &mut data) {
+                        return true;
+                    }
+                }
+            }
+            _ if matches!(event, WindowEvent::Focused(false)) => {
+                self.transfer.lock().unwrap().cancel()
+            }
+            _ => {}
+        }
         self.input.event(event, scale, &mut data);
         data.is_empty() || self.tx.try_send(data).is_ok()
     }
