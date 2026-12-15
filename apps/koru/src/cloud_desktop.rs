@@ -65,6 +65,7 @@ struct Viewer {
     proxy: Option<EventLoopProxy<Wake>>,
     ready: Rc<Cell<bool>>,
     controlling: Option<bool>,
+    encoding: rfb::Encoding,
     header: Header,
     maximized: bool,
     fullscreen: bool,
@@ -431,6 +432,20 @@ impl MultiWindowApp for Viewer {
             }
             Some(Hit::Window(Action::Close)) => self.exit = true,
             Some(Hit::Fullscreen) => self.toggle_fullscreen(),
+            Some(Hit::Encoding(next)) => {
+                let Some(control) = self.controlling else {
+                    return false;
+                };
+                if self.encoding == next
+                    || self
+                        .desktop
+                        .as_ref()
+                        .is_some_and(|view| !view.set_encoding(control, next))
+                {
+                    return false;
+                }
+                self.encoding = next;
+            }
             Some(mode @ (Hit::Watch | Hit::Control)) => {
                 let control = mode == Hit::Control;
                 if self.controlling != Some(!control) {
@@ -450,7 +465,7 @@ impl MultiWindowApp for Viewer {
                 } else {
                     self.controlling = Some(control);
                     if let Some(view) = &mut self.desktop {
-                        self.exit |= !view.set_control(control);
+                        self.exit |= !view.set_control(control, self.encoding);
                     }
                 }
             }
@@ -483,6 +498,8 @@ impl MultiWindowApp for Viewer {
                 self.overlay,
                 self.controlling,
                 self.native_title.as_deref(),
+                self.encoding,
+                self.desktop.as_ref().map(|v| v.last_update.as_str()),
             );
         }
     }

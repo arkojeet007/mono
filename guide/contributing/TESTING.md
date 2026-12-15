@@ -695,6 +695,17 @@ Windows window must leave the other computer's clipboard alone. The
 viewer supports up to 65,535 UTF-8 bytes including CRLF line endings.
 Files, images and rich formatting do not transfer.
 
+In the Windows native viewer, compare **Raw** and **ZRLE** in the header.
+Each new connection starts on Raw. Select ZRLE for lossless compression,
+scroll the same page, then switch back without closing the viewer.
+At 1040 logical pixels or wider, **Last update** shows the encoding and
+pixel payload of the last painted update in KiB, excluding transport
+overhead. An unchanged screen keeps the previous reading. The server
+can still send raw pixels. Compare similar changes at the same resolution.
+Check that switching between Watch and Control preserves compression,
+and that changing compression while watching never takes control.
+In full screen, reveal the same controls at the top edge.
+
 Run `cargo test -p koru-bots-engine --features cloud-bot-preview --lib`
 and `cargo test -p koru --features cloud-bot-preview --bin koru` for
 in-memory checks. The Windows `preview_chat` example checks two streamed

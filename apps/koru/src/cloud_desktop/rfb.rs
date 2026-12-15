@@ -2,6 +2,17 @@
 //! RFB 3.8 for TigerVNC over Koru's private transport. While controlling,
 //! Windows moves the local pointer independently of guest redraws.
 use std::io::{self, ErrorKind, Read, Write};
+#[path = "rfb/zrle.rs"]
+mod zrle;
+
+const ZRLE: i32 = 16;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Encoding {
+    #[default]
+    Raw,
+    Zrle,
+}
 use windows::{
     Win32::Security::Cryptography::{
         BCRYPT_DES_ECB_ALG_HANDLE, BCRYPT_KEY_HANDLE, BCryptEncrypt, BCryptGenerateSymmetricKey,
@@ -107,6 +118,9 @@ pub(super) struct Frame {
     pub rgba: Vec<u8>,
     pub screen: Option<Screen>,
     pub painted: bool,
+    pub pixel_bytes: usize,
+    pub compressed: bool,
+    zrle: zrle::Decoder,
     resized: bool,
 }
 
@@ -218,13 +232,16 @@ pub(super) fn connect_checked(
     stream.write_all(&[
         0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 0, 8, 16, 0, 0, 0,
     ])?;
-    encodings(stream, true)?;
+    encodings(stream, true, Encoding::Raw)?;
     let frame = Frame {
         width,
         height,
         rgba: vec![0; pixels * 4],
         screen: None,
         painted: false,
+        pixel_bytes: 0,
+        compressed: false,
+        zrle: Default::default(),
         resized: false,
     };
     frame.request_area(stream, false)?;
@@ -233,8 +250,17 @@ pub(super) fn connect_checked(
 
 /// While watching, let the server composite the guest pointer so we can
 /// see activity even when the local mouse is outside the viewer.
-pub(super) fn encodings(stream: &mut impl Write, controlling: bool) -> io::Result<()> {
-    stream.write_all(&[2, 0, 0, 4 + u8::from(controlling), 0, 0, 0, 0])?;
+pub(super) fn encodings(
+    stream: &mut impl Write,
+    controlling: bool,
+    encoding: Encoding,
+) -> io::Result<()> {
+    let compressed = encoding == Encoding::Zrle;
+    stream.write_all(&[2, 0, 0, 4 + u8::from(controlling) + u8::from(compressed)])?;
+    if compressed {
+        stream.write_all(&ZRLE.to_be_bytes())?;
+    }
+    stream.write_all(&0_i32.to_be_bytes())?; // Raw is always a legal fallback.
     stream.write_all(&0xc0a1e5ce_u32.to_be_bytes())?; // Extended Clipboard
     stream.write_all(&EXTENDED_DESKTOP_SIZE.to_be_bytes())?;
     stream.write_all(&DESKTOP_SIZE.to_be_bytes())?;
@@ -271,6 +297,8 @@ impl Frame {
         clipboard: impl FnOnce(&[u8]) -> io::Result<()>,
     ) -> io::Result<bool> {
         self.painted = false;
+        self.pixel_bytes = 0;
+        self.compressed = false;
         self.resized = false;
         match read(stream)? {
             [0] => {
@@ -287,7 +315,8 @@ impl Frame {
                     let y = u16::from_be_bytes(read(stream)?);
                     let w = u16::from_be_bytes(read(stream)?);
                     let h = u16::from_be_bytes(read(stream)?);
-                    match i32::from_be_bytes(read(stream)?) {
+                    let encoding = i32::from_be_bytes(read(stream)?);
+                    match encoding {
                         CURSOR => {
                             // RFC 6143 §7.8.1. Keep the system pointer. Drain
                             // RGBX and the row-padded mask without touching
@@ -321,7 +350,7 @@ impl Frame {
                             });
                             continue;
                         }
-                        0 if !extended => {}
+                        0 | ZRLE if !extended => {}
                         _ => return Err(ErrorKind::InvalidData.into()),
                     }
                     require(x < self.width && (1..=self.width - x).contains(&w))?;
@@ -332,12 +361,26 @@ impl Frame {
                     require(bytes <= remaining)?;
                     remaining -= bytes;
                     let start = usize::from(y) * stride + usize::from(x) * 4;
-                    if row == stride {
-                        read_pixels(stream, &mut self.rgba[start..start + bytes])?;
+                    // A previous update can still be in flight after SetEncodings.
+                    // Keep the inflater alive across Raw updates and resizes.
+                    if encoding == ZRLE {
+                        self.pixel_bytes += self.zrle.rectangle(
+                            stream,
+                            &mut self.rgba[start..],
+                            stride,
+                            usize::from(w),
+                            usize::from(h),
+                        )?;
+                        self.compressed = true;
                     } else {
-                        for i in 0..usize::from(h) {
-                            let at = start + i * stride;
-                            read_pixels(stream, &mut self.rgba[at..at + row])?;
+                        self.pixel_bytes += bytes;
+                        if row == stride {
+                            read_pixels(stream, &mut self.rgba[start..start + bytes])?;
+                        } else {
+                            for i in 0..usize::from(h) {
+                                let at = start + i * stride;
+                                read_pixels(stream, &mut self.rgba[at..at + row])?;
+                            }
                         }
                     }
                     self.painted = true;

@@ -36,7 +36,13 @@ pub(super) enum Wake {
     Frame,
     Closed,
 }
-type Latest = Arc<Mutex<Option<(ImageBrush, Option<rfb::Screen>)>>>;
+struct Update {
+    image: ImageBrush,
+    screen: Option<rfb::Screen>,
+    pixel_bytes: usize,
+    compressed: bool,
+}
+type Latest = Arc<Mutex<Option<Update>>>;
 
 fn receive(
     ticket: Ticket,
@@ -98,7 +104,12 @@ fn receive(
             let notify = latest
                 .lock()
                 .unwrap()
-                .replace((image, frame.screen))
+                .replace(Update {
+                    image,
+                    screen: frame.screen,
+                    pixel_bytes: frame.pixel_bytes,
+                    compressed: frame.compressed,
+                })
                 .is_none();
             if notify && proxy.send_event(Wake::Frame).is_err() {
                 return Ok(());
@@ -113,6 +124,7 @@ fn receive(
 }
 
 pub(super) struct Desktop {
+    pub(super) last_update: String,
     latest: Latest,
     image: Option<ImageBrush>,
     tx: SyncSender<Vec<u8>>,
@@ -128,6 +140,7 @@ impl Desktop {
     pub(super) fn start(ticket: Ticket, proxy: EventLoopProxy<Wake>) -> io::Result<Self> {
         let (tx, rx) = mpsc::sync_channel(256);
         let view = Self {
+            last_update: String::new(),
             latest: Latest::default(),
             image: None,
             tx: tx.clone(),
@@ -150,7 +163,18 @@ impl Desktop {
     }
     pub(super) fn refresh(&mut self) {
         let latest = self.latest.lock().unwrap().take();
-        if let Some((image, screen)) = latest {
+        if let Some(Update {
+            image,
+            screen,
+            pixel_bytes,
+            compressed,
+        }) = latest
+        {
+            let format = if compressed { "ZRLE" } else { "Raw" };
+            self.last_update = format!(
+                "Last update  {format}  {:.1} KiB",
+                pixel_bytes as f64 / 1024.
+            );
             self.original
                 .get_or_insert((image.image.width, image.image.height));
             self.screen = screen;
@@ -185,11 +209,15 @@ impl Desktop {
         }
         true
     }
-    pub(super) fn set_control(&mut self, enabled: bool) -> bool {
+    pub(super) fn set_encoding(&self, control: bool, encoding: rfb::Encoding) -> bool {
+        let mut data = Vec::new();
+        rfb::encodings(&mut data, control, encoding).is_ok() && self.tx.try_send(data).is_ok()
+    }
+    pub(super) fn set_control(&mut self, enabled: bool, encoding: rfb::Encoding) -> bool {
         self.transfer.lock().unwrap().cancel();
         let mut data = Vec::new();
         self.input.release(&mut data);
-        rfb::encodings(&mut data, enabled).is_ok() && self.tx.try_send(data).is_ok()
+        rfb::encodings(&mut data, enabled, encoding).is_ok() && self.tx.try_send(data).is_ok()
     }
     pub(super) fn release(&mut self) -> bool {
         self.transfer.lock().unwrap().cancel();

@@ -53,6 +53,7 @@ fn viewer_actions_share_the_caption_without_stealing_window_controls_or_drag_spa
             assert_eq!(hits.contains(&Hit::Control), state.is_some());
             assert_eq!(hits.contains(&Hit::Watch), state.is_some());
             assert!(!hits.contains(&Hit::Fullscreen));
+            assert!(!hits.iter().any(|h| matches!(h, Hit::Encoding(_))));
             assert!(viewer.is_caption(key, 45., 19.));
             assert!(!viewer.is_caption(key, 45., 60.));
             for (i, action) in [Action::Close, Action::ToggleMaximise, Action::Minimise]
@@ -125,6 +126,38 @@ fn native_caption_keeps_the_bot_name_and_actions_at_any_width() {
             Some(Hit::Window(Action::Close))
         );
         assert!(!viewer.exit);
+    }
+}
+
+#[test]
+fn switch_compression_in_place_without_granting_control() {
+    use rfb::Encoding::{Raw, Zrle};
+    let key = WindowKey(1);
+    let mut engine = TextEngine::new();
+    let mut viewer = Viewer {
+        native_title: Some("Grok’s computer".into()),
+        controlling: Some(false),
+        ..Default::default()
+    };
+    assert_eq!(viewer.encoding, Raw);
+    for width in [480, 649, 650, 820, 1120] {
+        for full in [false, true] {
+            viewer.fullscreen = full;
+            viewer.overlay = full;
+            for next in [Zrle, Raw] {
+                viewer.draw(key, &mut Scene::new(), &mut engine, width as f32, 480.);
+                let x = (0..width)
+                    .find(|x| viewer.header.hit(*x as f32, 19.) == Some(Hit::Encoding(next)))
+                    .unwrap() as f32
+                    + 4.;
+                assert!(!viewer.is_caption(key, x, 19.));
+                assert!(viewer.click(key, &mut engine, x, 19., false));
+                assert_eq!(viewer.encoding, next);
+                assert_eq!(viewer.controlling, Some(false));
+                assert!(!viewer.click(key, &mut engine, x, 19., false));
+                assert!(!viewer.exit);
+            }
+        }
     }
 }
 

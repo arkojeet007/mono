@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The viewer's caption also serves as the top-edge overlay in full screen.
+use super::rfb::Encoding;
 use koru_draw::{
     el::{self, FrameCx, Key, TextCache},
     face::Face,
@@ -18,6 +19,8 @@ use vello::{Scene, kurbo::Affine};
 const BAR: Key = Key::surface("bot-computer", "caption");
 const AVATAR: Key = Key::surface("bot-computer", "avatar");
 const MODES: Key = Key::surface("bot-computer", "modes");
+const ENCODINGS: Key = Key::surface("bot-computer", "compression");
+const ENCODING_LABELS: [&str; 2] = ["Raw", "ZRLE"];
 const FULLSCREEN: Key = Key::surface("bot-computer", "fullscreen");
 const HEIGHT: Metric = Metric::new("CAPTION_H", theme::CAPTION_H);
 const GAP: Tagged<Space> = Tagged::new("CAPTION_GAP", Space::S2);
@@ -31,6 +34,7 @@ pub(super) enum Hit {
     Window(caption::Action),
     Watch,
     Control,
+    Encoding(Encoding),
     Fullscreen,
 }
 
@@ -40,6 +44,7 @@ pub(super) struct Header {
     avatar: Option<u8>,
     bar: Option<Rect>,
     modes: Option<Segmented>,
+    encodings: Option<Segmented>,
     fullscreen: Option<Rect>,
     hot: Option<Hit>,
 }
@@ -53,6 +58,13 @@ impl Header {
     }
 
     pub(super) fn hit(&self, x: f32, y: f32) -> Option<Hit> {
+        if let Some(index) = self.encodings.as_ref().and_then(|m| m.segment_at(x, y)) {
+            return Some(Hit::Encoding(if index == 0 {
+                Encoding::Raw
+            } else {
+                Encoding::Zrle
+            }));
+        }
         if self.fullscreen.is_some_and(|r| r.contains(x, y)) {
             return Some(Hit::Fullscreen);
         }
@@ -70,6 +82,7 @@ impl Header {
         self.bar = None;
         self.fullscreen = None;
         self.modes = None;
+        self.encodings = None;
         self.hot = None;
     }
 
@@ -82,6 +95,8 @@ impl Header {
         overlay: bool,
         controlling: Option<bool>,
         native_title: Option<&str>,
+        encoding: Encoding,
+        last_update: Option<&str>,
     ) {
         let hinted = overlay
             .then(|| {
@@ -131,9 +146,38 @@ impl Header {
             .gap(GAP)
             .items_center()
             .pad_end(Space::S2);
+        let compact = native_title.is_some() && width < 650.;
+        let mode_labels = if compact { ["", ""] } else { MODE_LABELS };
         if controlling.is_some() {
-            let mode_width = Segmented::width(engine, &MODE_LABELS)
-                + 2. * (ActionButton::ICON_SIZE + ActionButton::GAP);
+            if native_title.is_some() {
+                if width >= 1040.
+                    && let Some(info) = last_update
+                {
+                    actions = actions.child(
+                        el::text(info)
+                            .role(roles::ROW)
+                            .ink(Ink::Secondary)
+                            .w(Metric::new("VIEWER_STATS_W", 225.))
+                            .truncate(),
+                    );
+                }
+                if width >= 820. {
+                    actions =
+                        actions.child(el::text("Compression").role(roles::ROW).ink(Ink::Secondary));
+                }
+                actions = actions.child(slot(
+                    "Compression",
+                    ENCODINGS,
+                    Segmented::width(engine, &ENCODING_LABELS),
+                    Segmented::H,
+                ));
+            }
+            let mode_width = Segmented::width(engine, &mode_labels)
+                + if compact {
+                    0.
+                } else {
+                    2. * (ActionButton::ICON_SIZE + ActionButton::GAP)
+                };
             actions = actions.child(slot("Watch or control", MODES, mode_width, Segmented::H));
             if native_title.is_some() {
                 actions = actions.child(slot(
@@ -172,7 +216,10 @@ impl Header {
         self.fullscreen = frame.node(FULLSCREEN).map(|node| node.rect);
         self.modes = frame
             .node(MODES)
-            .map(|node| Segmented::layout_in(engine, &MODE_LABELS, node.rect));
+            .map(|node| Segmented::layout_in(engine, &mode_labels, node.rect));
+        self.encodings = frame
+            .node(ENCODINGS)
+            .map(|node| Segmented::layout_in(engine, &ENCODING_LABELS, node.rect));
         frame.paint_with_host(
             &tree,
             scene,
@@ -210,9 +257,27 @@ impl Header {
                             ),
                         );
                     }
+                    Some(ENCODINGS) => {
+                        if let Some(options) = &self.encodings {
+                            let selected = usize::from(encoding == Encoding::Zrle);
+                            let hover = match self.hot {
+                                Some(Hit::Encoding(mode)) if mode != encoding => Some(1 - selected),
+                                _ => None,
+                            };
+                            options.draw(
+                                scene,
+                                root,
+                                engine,
+                                &ENCODING_LABELS,
+                                Some(selected),
+                                hover,
+                                1.,
+                            );
+                        }
+                    }
                     Some(MODES) => {
                         if let (Some(modes), Some(control)) = (&self.modes, controlling) {
-                            draw_modes(modes, scene, root, engine, control, self.hot);
+                            draw_modes(modes, scene, root, engine, control, self.hot, compact);
                         }
                     }
                     Some(FULLSCREEN) => fullscreen.draw_led(
@@ -241,6 +306,7 @@ fn draw_modes(
     engine: &mut TextEngine,
     control: bool,
     hot: Option<Hit>,
+    compact: bool,
 ) {
     let hover = match hot {
         Some(Hit::Watch) if control => Some(0),
@@ -272,6 +338,17 @@ fn draw_modes(
             _ => p.text_dim,
         };
         let icon = engine.icon_layout([icons::EYE, icons::CURSOR][i], ActionButton::ICON_SIZE);
+        if compact {
+            scene::draw_layout(
+                canvas,
+                root,
+                &icon,
+                rect.x + (rect.w - icon.width()) * 0.5,
+                rect.y + (rect.h - icon.height()) * 0.5,
+                Some(ink),
+            );
+            continue;
+        }
         let label = engine.simple_layout(MODE_LABELS[i], theme::role::row());
         let x = rect.x + (rect.w - icon.width() - ActionButton::GAP - label.width()) * 0.5;
         scene::draw_layout(

@@ -115,6 +115,9 @@ fn frame() -> Frame {
         rgba: vec![0; 16],
         screen: None,
         painted: false,
+        pixel_bytes: 0,
+        compressed: false,
+        zrle: Default::default(),
         resized: false,
     }
 }
@@ -142,10 +145,114 @@ fn local_cursor_shape_does_not_repaint_the_desktop_or_consume_the_next_frame() {
 #[test]
 fn watching_returns_pointer_drawing_to_the_server() {
     let mut watch = Vec::new();
-    encodings(&mut watch, false).unwrap();
+    encodings(&mut watch, false, Encoding::Raw).unwrap();
     assert_eq!(watch[..4], [2, 0, 0, 4]);
     assert_eq!(watch.len(), 20);
     assert_eq!(watch[16..], DESKTOP_SIZE.to_be_bytes());
+}
+
+#[test]
+fn compression_preference_preserves_cursor_and_clipboard_negotiation() {
+    for control in [true, false] {
+        let mut raw = Vec::new();
+        let mut compressed = Vec::new();
+        encodings(&mut raw, control, Encoding::Raw).unwrap();
+        encodings(&mut compressed, control, Encoding::Zrle).unwrap();
+        assert_eq!(compressed[3], raw[3] + 1);
+        assert_eq!(compressed[4..8], 16_i32.to_be_bytes());
+        assert_eq!(compressed[8..], raw[4..]);
+    }
+}
+
+#[derive(Default)]
+struct ZrleServer {
+    stream: Option<flate2::write::ZlibEncoder<Vec<u8>>>,
+}
+
+impl ZrleServer {
+    fn send(&mut self, f: &mut Frame, data: &[u8]) -> io::Result<bool> {
+        let encoder = self
+            .stream
+            .get_or_insert_with(|| flate2::write::ZlibEncoder::new(Vec::new(), Default::default()));
+        let start = encoder.get_ref().len();
+        encoder.write_all(data)?;
+        encoder.flush()?;
+        let chunk = &encoder.get_ref()[start..];
+        let mut msg = vec![0, 0, 0, 1, 0, 0, 0, 0];
+        msg.extend(f.width.to_be_bytes());
+        msg.extend(f.height.to_be_bytes());
+        msg.extend(ZRLE.to_be_bytes());
+        msg.extend((chunk.len() as u32).to_be_bytes());
+        msg.extend(chunk);
+        f.update(&mut Wire {
+            input: Cursor::new(msg),
+            output: vec![],
+        })
+    }
+}
+
+#[test]
+fn zrle_stream_survives_raw_fallback_and_resize_with_partial_edge_tiles() {
+    let mut server = ZrleServer::default();
+    let mut f = frame();
+    let a = [1, 2, 3, 255];
+    let b = [4, 5, 6, 255];
+    for (tile, expected) in [
+        (vec![0, 1, 2, 3, 4, 5, 6, 4, 5, 6, 1, 2, 3], [a, b, b, a]),
+        (vec![2, 1, 2, 3, 4, 5, 6, 0x40, 0x80], [a, b, b, a]),
+        (vec![3, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0x10, 0x40], [a, b, b, a]),
+        (
+            vec![5, 1, 2, 3, 4, 5, 6, 7, 8, 9, 1, 1, 1, 2, 2, 2, 0x01, 0x10],
+            [a, b, b, a],
+        ),
+        (vec![128, 1, 2, 3, 2, 4, 5, 6, 0], [a, a, a, b]),
+        (vec![130, 1, 2, 3, 4, 5, 6, 0, 129, 1, 0], [a, b, b, a]),
+    ] {
+        assert!(server.send(&mut f, &tile).unwrap());
+        assert!(f.compressed);
+        assert_eq!(f.rgba, expected.concat());
+    }
+    let raw = [0, 0, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 0, 0, 0, 4, 5, 6, 0];
+    assert!(f.update(&mut raw.as_slice()).unwrap());
+    assert!(!f.compressed);
+    assert_eq!(f.pixel_bytes, 4);
+    assert!(f.update(&mut extended(0, 0, 65, 4).as_slice()).unwrap());
+    assert!(
+        server
+            .send(&mut f, &[128, 1, 2, 3, 255, 0, 1, 4, 5, 6])
+            .unwrap()
+    );
+    for row in f.rgba.chunks_exact(65 * 4) {
+        assert_eq!(row[..64 * 4], a.repeat(64));
+        assert_eq!(row[64 * 4..], b);
+    }
+}
+
+#[test]
+fn zrle_rejects_malformed_or_excess_data() {
+    for bad in [
+        vec![17],
+        vec![127],
+        vec![129],
+        vec![1, 0, 1],
+        vec![1, 0, 1, 2, 3],
+        vec![128, 1, 2, 3, 4],
+        vec![130, 0, 1, 2, 3, 4, 5, 2],
+        vec![3, 0, 1, 2, 3, 4, 5, 6, 7, 8, 0xff, 0],
+        vec![0; 4096],
+    ] {
+        assert!(ZrleServer::default().send(&mut frame(), &bad).is_err());
+    }
+    let oversized = [
+        0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 16, 255, 255, 255, 255,
+    ];
+    assert_eq!(
+        frame()
+            .update(&mut oversized.as_slice())
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidData
+    );
 }
 
 fn extended(reason: u8, status: u8, width: u16, height: u16) -> Vec<u8> {
