@@ -619,6 +619,7 @@ pub(super) const RECORDS: &[Entry] = &[
                         literal("OpenDocument"),
                         literal("Open"),
                         literal("Search"),
+                        literal("Foreground"),
                     ],
                 )],
             ),

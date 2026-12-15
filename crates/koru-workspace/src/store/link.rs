@@ -218,6 +218,7 @@ pub trait Link: Send + Sync {
 // and git has the rest.
 
 mod thread;
+mod waiter;
 pub use thread::ThreadLink;
 
 #[cfg(test)]

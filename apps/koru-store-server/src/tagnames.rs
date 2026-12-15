@@ -107,11 +107,14 @@ impl ListNames for TagSource {
     fn list_names(&self, workspace: WorkspaceId) -> Option<Vec<ListRow>> {
         let ids = {
             let projections = self.projections.lock().ok()?;
-            let ids = systemdoc::system_documents(&projections, workspace);
-            // No system document yet is *not now*, as it is for tags: a
-            // workspace that has one later is asked again.
+            let ids = systemdoc::system_documents_in_listing(&projections, workspace)?;
+            // A mirrored listing with no `koru-system` document genuinely has
+            // no task lists today; returning `None` would make `Indexer` retry
+            // this workspace every `RECONCILE_MILLIS` forever. When a system
+            // document is created later, `Indexer::index_one` refreshes lists
+            // as soon as it projects.
             if ids.is_empty() {
-                return None;
+                return Some(Vec::new());
             }
             ids
         };

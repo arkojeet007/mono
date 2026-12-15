@@ -134,6 +134,29 @@ impl Connection {
         })
     }
 
+    /// Underlying plain TCP stream, when this connection is not wrapped in TLS.
+    pub fn tcp_stream(&self) -> Option<&TcpStream> {
+        match self.socket.get_ref() {
+            MaybeTlsStream::Plain(stream) => Some(stream),
+            _ => None,
+        }
+    }
+
+    /// Toggle non-blocking mode on a plain TCP stream.
+    ///
+    /// Returns `Ok(true)` when switched, or `Ok(false)` when the stream is not
+    /// plain TCP.
+    pub fn set_nonblocking(&mut self, nonblocking: bool) -> Result<bool> {
+        let stream = match self.socket.get_ref() {
+            MaybeTlsStream::Plain(stream) => stream,
+            _ => return Ok(false),
+        };
+        stream
+            .set_nonblocking(nonblocking)
+            .map_err(|e| Error::new(Code::StorageFailed, format!("nonblocking mode: {e}")))?;
+        Ok(true)
+    }
+
     /// How long to wait for a frame before [`next_event`] gives up.
     ///
     /// [`next_event`]: Self::next_event
@@ -433,6 +456,9 @@ impl Connection {
     /// gone; `false` when the budget ran out first.
     pub fn close(&mut self, budget: Duration) -> bool {
         let deadline = std::time::Instant::now() + budget;
+        // Restore blocking mode so short read timeouts apply cleanly even if
+        // the caller drove reads in non-blocking event-wait mode.
+        let _ = self.set_nonblocking(false);
         // Short reads, so the budget is honoured whatever the store is doing.
         let _ = self.set_read_timeout(Some(Duration::from_millis(20)));
         if self.socket.close(None).is_err() {

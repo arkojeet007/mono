@@ -86,6 +86,8 @@ struct Host {
     signed_out: bool,
     /// The chat's context use, for the *Context* row.
     report: Option<crate::picker::report::Report>,
+    /// Additional ready agents for multi-page rail tests.
+    extra_agents: Vec<(&'static str, &'static str)>,
 }
 
 impl Host {
@@ -107,6 +109,7 @@ impl Host {
             switched: false,
             signed_out: false,
             report: None,
+            extra_agents: Vec::new(),
         }
     }
 
@@ -152,6 +155,17 @@ impl Host {
                 readiness: Some(Readiness::SignedOut),
                 hidden: false,
                 listing: Listing::Loading,
+            });
+        }
+        for &(id, label) in &self.extra_agents {
+            agents.push(Agent {
+                id: id.to_owned(),
+                key: Some(id),
+                label,
+                mark: ProfileMark::Glyph(icons::ROBOT),
+                readiness: Some(Readiness::Ready),
+                hidden: false,
+                listing: Listing::Listed(self.models.clone()),
             });
         }
         Inputs {
@@ -1368,4 +1382,70 @@ fn popover_opened_above_stays_above_when_switching_to_a_shorter_agent() {
         reopened_codex.y >= anchor.y + anchor.h,
         "fresh open on Codex should fit below: {reopened_codex:?} vs {anchor:?}"
     );
+}
+
+#[test]
+fn rail_tooltips_on_second_page_match_visible_marks_and_skip_page_controls() {
+    let (mut host, mut lent) = (Host::new(), Lent::new());
+    host.favorites.clear();
+    host.handoff = true;
+    host.extra_agents = vec![
+        ("opencode", "OpenCode"),
+        ("kimi", "Kimi"),
+        ("grok", "Grok"),
+        ("copilot", "GitHub Copilot"),
+        ("antigravity", "Antigravity"),
+        ("muse", "Muse"),
+        ("devin", "Devin"),
+    ];
+    open(&mut host, &mut lent);
+
+    // Page forward onto the second rail page (where the `^` previous-page
+    // chevron sits above the first mark on page 2).
+    press(&mut host, &mut lent, elements::RAIL_NEXT_KEY);
+
+    let (geometry, frame, visible) = read(&host, &lent, |picker| {
+        let (geometry, _, frame) = picker.frame().expect("open picker frame");
+        (geometry, frame, picker.visible_rail())
+    });
+    assert!(
+        visible.len() >= 4,
+        "second page should hold the remaining agents: {visible:?}"
+    );
+    assert!(
+        matches!(&visible[0], RailEntry::Agent(id) if id == "copilot"),
+        "first entry on page 2 should be GitHub Copilot, got {visible:?}"
+    );
+
+    // Hovering each visible mark on page 2 reports that mark's own name and rect.
+    for (entry, expected) in [
+        (&visible[0], "GitHub Copilot"),
+        (&visible[1], "Antigravity"),
+        (&visible[2], "Muse"),
+        (&visible[3], "Devin"),
+    ] {
+        let rect = frame
+            .node(elements::mark_key(entry))
+            .expect("visible rail mark in frame")
+            .rect;
+        let tip = read(&host, &lent, |picker| {
+            picker.tooltip_at(&geometry, rect.x + rect.w * 0.5, rect.y + rect.h * 0.5)
+        })
+        .expect("rail mark tooltip");
+        assert_eq!(tip.label, expected);
+        assert_eq!(tip.anchor, rect);
+    }
+
+    // Hovering the previous-page chevron or the `+` manage button does not
+    // misreport an agent tooltip from page 1.
+    for control in [elements::RAIL_PREVIOUS_KEY, elements::MANAGE_KEY] {
+        let rect = frame.node(control).expect("rail control in frame").rect;
+        let tip = read(&host, &lent, |picker| {
+            picker.tooltip_at(&geometry, rect.x + rect.w * 0.5, rect.y + rect.h * 0.5)
+        });
+        assert!(
+            tip.is_none(),
+            "rail control {control:?} must not show an agent tooltip, got {tip:?}"
+        );
+    }
 }

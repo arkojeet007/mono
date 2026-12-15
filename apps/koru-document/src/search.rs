@@ -2642,4 +2642,32 @@ mod tests {
             "opening find on a far match must scroll to it"
         );
     }
+
+    #[test]
+    fn opening_find_centers_a_mid_document_match_in_the_viewport() {
+        let rows: Vec<_> = (0..200)
+            .map(|i| {
+                if i == 100 {
+                    Node::paragraph("JIRA alternative MCP, this would be great. Tasks, timelines")
+                        .unwrap()
+                } else {
+                    Node::paragraph(&format!("line {i}")).unwrap()
+                }
+            })
+            .collect();
+        let (_ws, mut editor, mut search, _) = document_editor(&rows);
+        editor.set_viewport(900.0, 400.0);
+        search.query.set_text(&mut editor.view.engine, "Tasks");
+        search.open(&mut editor, false);
+
+        let row = editor.body.focused().expect("matched row");
+        assert!(row.text.contains("Tasks"));
+        let row_center = row.y - editor.view.scroll + row.height / 2.0;
+        let (band_top, band_bottom) = editor.view.scroll_band();
+        let band_center = (band_top + band_bottom) / 2.0;
+        assert!(
+            (row_center - band_center).abs() < 2.0,
+            "expected match center ({row_center}) near viewport middle ({band_center})"
+        );
+    }
 }

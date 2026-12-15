@@ -49,7 +49,9 @@ where
         .collect::<Vec<_>>();
     for page in entries.chunks(CLOUD_COMPARE_LIMIT) {
         if let Some(rooms) = rooms {
-            outcome.remote_hint |= rooms.drain(sync, deferrals, versions, progress).await?;
+            outcome.remote_hint |= rooms
+                .drain_flushing(sync, deferrals, versions, progress)
+                .await?;
         }
         let request = page
             .iter()
@@ -105,7 +107,9 @@ where
                 });
             } else {
                 if let Some(rooms) = rooms {
-                    outcome.remote_hint |= rooms.drain(sync, deferrals, versions, progress).await?;
+                    outcome.remote_hint |= rooms
+                        .drain_flushing(sync, deferrals, versions, progress)
+                        .await?;
                 }
                 ensure_document(worker, workspace, *document).await?;
                 drive_unit(sync, unit, deferrals, versions, outcome, progress).await?;

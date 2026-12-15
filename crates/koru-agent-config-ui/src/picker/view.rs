@@ -54,8 +54,8 @@ use super::{
     FavoriteModel, Geometry, LIST_ROWS, PickerFocus, PickerState, RAIL_PAGE, ROW_H, RailEntry, Row,
     TOOLTIP_ACCOUNT, TOOLTIP_ACCOUNT_SETTINGS, TOOLTIP_ADD_ACCOUNT, TOOLTIP_CONTEXT_LOCKED,
     TOOLTIP_LOCKED, TOOLTIP_NOTE_INFO, TOOLTIP_RAIL, TOOLTIP_REFRESH, context, matches,
-    rail_dividers, rail_height, rail_rects, readout, row_id, scroll_into_view, size,
-    step_highlight, toggled, words_id,
+    rail_dividers, rail_height, readout, row_id, scroll_into_view, size, step_highlight, toggled,
+    words_id,
 };
 use crate::effort::{self, Effort};
 
@@ -925,28 +925,38 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
             return None;
         }
         let lang = self.lang();
-        let rail = self.marks();
-        for (index, rect) in rail_rects(geometry.rail, rail.len(), &rail_dividers(&rail))
-            .into_iter()
-            .enumerate()
+        let laid_out = std::cell::OnceCell::new();
+        let frame = || {
+            laid_out
+                .get_or_init(|| self.frame().map(|(_, _, frame)| frame))
+                .as_ref()
+        };
+        if geometry.rail.contains(x, y)
+            && let Some(frame) = frame()
         {
-            if rect.contains(x, y) {
-                let entry = &rail[index];
-                let name = self.entry_name(entry);
-                let word = entry
-                    .provider()
-                    .and_then(|provider| self.inputs.readiness(provider))
-                    .and_then(|status| status.word(lang))
-                    .filter(|_| matches!(entry, RailEntry::Agent(_)));
-                let label = match word {
-                    Some(word) => format!("{name} — {word}"),
-                    None => name,
+            let all = self.marks();
+            let start = self.rail_page_start(all.len());
+            for (page_index, entry) in all.iter().skip(start).take(RAIL_PAGE).enumerate() {
+                let Some(node) = frame.node(elements::mark_key(entry)) else {
+                    continue;
                 };
-                return Some(TooltipContent::new(
-                    TOOLTIP_RAIL + index as u64,
-                    rect,
-                    label,
-                ));
+                if node.rect.contains(x, y) {
+                    let name = self.entry_name(entry);
+                    let word = entry
+                        .provider()
+                        .and_then(|provider| self.inputs.readiness(provider))
+                        .and_then(|status| status.word(lang))
+                        .filter(|_| matches!(entry, RailEntry::Agent(_)));
+                    let label = match word {
+                        Some(word) => format!("{name} — {word}"),
+                        None => name,
+                    };
+                    return Some(TooltipContent::new(
+                        TOOLTIP_RAIL + (start + page_index) as u64,
+                        node.rect,
+                        label,
+                    ));
+                }
             }
         }
         if geometry.refresh.contains(x, y) && matches!(self.entry(), Some(RailEntry::Agent(_))) {
@@ -968,7 +978,7 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
         }
         // Account strip tiles, *Add account*, and header settings button.
         if let Some(accounts) = self.accounts_spec()
-            && let Some((_, _, frame)) = self.frame()
+            && let Some(frame) = frame()
         {
             for (index, row) in accounts.rows.iter().enumerate() {
                 if let Some(node) = frame.node(row.key)
@@ -1010,7 +1020,7 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
             .switch
             .as_ref()
             .and_then(|offer| offer.note_hint.as_ref())
-            && let Some((_, _, frame)) = self.frame()
+            && let Some(frame) = frame()
             && let Some(node) = frame.node(elements::NOTE_INFO_KEY)
             && node.rect.contains(x, y)
         {
@@ -1503,6 +1513,7 @@ impl<'v, 'a, P: AgentId> ModelPicker<'v, 'a, P> {
             start.saturating_sub(RAIL_PAGE)
         };
         self.state.focus = PickerFocus::Rail;
+        self.tooltip.clear();
     }
 
     /// **Expand or collapse *Legacy models (N)*** (M4): the agent's older

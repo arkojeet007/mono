@@ -28,6 +28,24 @@ use koru_store_api::state::AppState;
 use koru_store_core::ids::{DocumentId, WorkspaceId};
 
 /// Which documents hold one workspace's definitions and tag table, **canonical
+/// first**, distinguishing *listing not mirrored yet* (`None`) from *listing
+/// mirrored with no system document* (`Some(vec![])`).
+pub fn system_documents_in_listing(
+    projections: &Projections,
+    workspace: WorkspaceId,
+) -> Option<Vec<DocumentId>> {
+    let listing = projections.listing(workspace).ok()??;
+    let mut ids: Vec<DocumentId> = listing
+        .documents
+        .iter()
+        .filter(|d| d.kind == KIND_SYSTEM)
+        .map(|d| d.document)
+        .collect();
+    ids.sort_unstable();
+    Some(ids)
+}
+
+/// Which documents hold one workspace's definitions and tag table, **canonical
 /// first**.
 ///
 /// From the projection's listing rather than by opening every workspace's
@@ -38,17 +56,7 @@ use koru_store_core::ids::{DocumentId, WorkspaceId};
 /// The lowest `DocumentId` is every peer's pick — `SystemDoc::canonical_document`'s
 /// rule, at the document level — and the rest are absorbed into it.
 pub fn system_documents(projections: &Projections, workspace: WorkspaceId) -> Vec<DocumentId> {
-    let Ok(Some(listing)) = projections.listing(workspace) else {
-        return Vec::new();
-    };
-    let mut ids: Vec<DocumentId> = listing
-        .documents
-        .iter()
-        .filter(|d| d.kind == KIND_SYSTEM)
-        .map(|d| d.document)
-        .collect();
-    ids.sort_unstable();
-    ids
+    system_documents_in_listing(projections, workspace).unwrap_or_default()
 }
 
 /// One workspace's system document, unioned across duplicates.
@@ -106,4 +114,58 @@ pub fn tag_aliases(system: &SystemDoc) -> Vec<(String, String)> {
             (into != id).then(|| (id.to_storage(), into.to_storage()))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use koru_projection::model::ListedDocument;
+
+    #[test]
+    fn system_documents_in_listing_distinguishes_absent_listing_from_no_system_doc() {
+        let mut projections = Projections::in_memory().unwrap();
+        let workspace = WorkspaceId::new();
+        assert_eq!(system_documents_in_listing(&projections, workspace), None);
+
+        let page = DocumentId::new();
+        let entry = |document: DocumentId, title: &str, kind: &str, ordinal: u32| ListedDocument {
+            document,
+            title: title.into(),
+            kind: kind.into(),
+            parent: None,
+            ordinal,
+            mime: None,
+            trashed_at: None,
+            trashed_by: None,
+        };
+        projections
+            .set_listing(
+                workspace,
+                "Plain",
+                &[entry(page, "Notes", "document", 0)],
+                1,
+            )
+            .unwrap();
+        assert_eq!(
+            system_documents_in_listing(&projections, workspace),
+            Some(Vec::new())
+        );
+
+        let sys = DocumentId::new();
+        projections
+            .set_listing(
+                workspace,
+                "Plain",
+                &[
+                    entry(page, "Notes", "document", 0),
+                    entry(sys, "", KIND_SYSTEM, 1),
+                ],
+                2,
+            )
+            .unwrap();
+        assert_eq!(
+            system_documents_in_listing(&projections, workspace),
+            Some(vec![sys])
+        );
+    }
 }

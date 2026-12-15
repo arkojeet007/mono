@@ -655,3 +655,34 @@ fn context_library_accessible_bounds_follow_clipping_and_focus_reveals() {
     assert!(bounds.h > 0.0);
     assert!(v.bot_context.scroll > offset);
 }
+
+#[test]
+fn context_library_reuses_cached_layout_across_hits_semantics_and_paint() {
+    let (mut v, _w) = on_document();
+    let b = bot();
+    let _link = install(&mut v, &b, vec![page(&b), page(&b)], None);
+    let area = v.bot_context.area;
+    let x = area.x + area.w / 2.0;
+    let y = area.y + 40.0;
+
+    let before = v.bot_context.layout_builds();
+    let _ = v.bot_context.hit(x, y);
+    let _ = v.bot_context.hit(x + 1.0, y);
+    let _ = v.bot_context.with_frame(|frame| frame.nodes.len());
+    let mut scene = vello::Scene::new();
+    v.bot_context
+        .paint(&mut v.engine, &mut scene, vello::kurbo::Affine::IDENTITY);
+    assert_eq!(
+        v.bot_context.layout_builds(),
+        before + 1,
+        "repeated hits, frame reads and paints share one layout while unchanged"
+    );
+
+    v.bot_context.hot = Some(ARTIFACTS_SECTION);
+    let _ = v.bot_context.hit(x, y);
+    assert_eq!(
+        v.bot_context.layout_builds(),
+        before + 2,
+        "changing hover state invalidates the cached layout"
+    );
+}

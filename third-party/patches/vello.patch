@@ -66,3 +66,15 @@ index 99b67a2..f4202ba 100644
          // Glyph run resolve step affects transform and style state in a way
          // that is opaque to the current encoding.
          // See <https://github.com/linebender/vello/issues/424>
+diff --git a/src/util.rs b/src/util.rs
+index 3543bc6..b6b3c8b 100644
+--- a/src/util.rs
++++ b/src/util.rs
+@@ -172,6 +172,7 @@ impl RenderContext {
+                 label: None,
+                 required_features: features & maybe_features,
+                 required_limits: limits,
++                memory_hints: wgpu::MemoryHints::MemoryUsage,
+                 ..Default::default()
+             })
+             .await

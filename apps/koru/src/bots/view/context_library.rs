@@ -119,6 +119,36 @@ impl BotView {
             routines: None,
         })
     }
+    pub(crate) fn context_identity(
+        &self,
+        tab: u64,
+        section: Section,
+    ) -> Option<(u64, BotId, u64, u64, Section, Option<u64>)> {
+        let subject = self.context_subject(tab)?;
+        let (revision, section, routines_revision) = match section {
+            Section::Threads => (subject.revision, Section::Threads, None),
+            Section::Routines => (
+                subject.revision,
+                Section::Routines,
+                Some(self.routines.revision),
+            ),
+            _ => (
+                subject
+                    .revision
+                    .wrapping_add(self.artifacts.generation() << 32),
+                Section::Artifacts,
+                None,
+            ),
+        };
+        Some((
+            subject.tab,
+            subject.bot,
+            subject.instance,
+            revision,
+            section,
+            routines_revision,
+        ))
+    }
     pub(crate) fn context_threads(&self, tab: u64) -> Option<Data> {
         let mut data = self.context_subject(tab)?;
         data.section = Section::Threads;
@@ -262,6 +292,27 @@ impl BotView {
     }
 }
 
+#[derive(PartialEq)]
+struct LayoutKey {
+    area: [u32; 4],
+    scroll: u32,
+    hot: Option<Key>,
+    pressed: Option<Key>,
+    focus: Option<Key>,
+    floating: bool,
+    profile: koru_draw::theme::Profile,
+    font: koru_draw::theme::FontChoice,
+    density: koru_draw::theme::Density,
+    palette_ptr: usize,
+}
+
+struct CachedLayout {
+    key: LayoutKey,
+    data: Data,
+    tree: El,
+    frame: Frame,
+}
+
 pub(crate) struct Surface {
     pub(crate) live_face: Option<crate::bots::faces::LiveFacePose>,
     pub data: Option<Data>,
@@ -273,6 +324,9 @@ pub(crate) struct Surface {
     pub floating: bool,
     pub drag: Option<f32>,
     cache: RefCell<TextCache>,
+    cached_frame: RefCell<Option<CachedLayout>>,
+    #[cfg(test)]
+    layout_builds: std::cell::Cell<usize>,
     occurrences: HashMap<Key, u64>,
 }
 impl Default for Surface {
@@ -288,6 +342,9 @@ impl Default for Surface {
             floating: false,
             drag: None,
             cache: RefCell::default(),
+            cached_frame: RefCell::new(None),
+            #[cfg(test)]
+            layout_builds: std::cell::Cell::new(0),
             occurrences: HashMap::new(),
         }
     }
@@ -317,6 +374,9 @@ impl Surface {
         self.data = data;
         self.area = area;
         self.floating = floating;
+        if self.data.is_none() {
+            *self.cached_frame.borrow_mut() = None;
+        }
         let mut keys = self.keys();
         if let Some(routines) = self.data.as_ref().and_then(|d| d.routines.as_ref()) {
             keys.extend(routines.all_keys());
@@ -630,8 +690,28 @@ impl Surface {
         content
     }
 
-    pub(crate) fn layout(&self, engine: &mut TextEngine) -> Option<(El, Frame)> {
-        let data = self.data.as_ref()?;
+    fn layout_key(&self) -> LayoutKey {
+        let cx = FrameCx::root();
+        LayoutKey {
+            area: [
+                self.area.x.to_bits(),
+                self.area.y.to_bits(),
+                self.area.w.to_bits(),
+                self.area.h.to_bits(),
+            ],
+            scroll: self.scroll.to_bits(),
+            hot: self.hot,
+            pressed: self.pressed,
+            focus: self.focus,
+            floating: self.floating,
+            profile: cx.profile,
+            font: koru_draw::theme::ui_font(),
+            density: koru_draw::theme::density(),
+            palette_ptr: koru_draw::theme::p() as *const _ as usize,
+        }
+    }
+
+    fn build_layout(&self, engine: &mut TextEngine, data: &Data) -> (El, Frame) {
         let content = if data.section == Section::Threads {
             self.threads_content(engine, data)
         } else if let Some(routines) = &data.routines {
@@ -779,10 +859,56 @@ impl Surface {
                 frame.nodes.push(segment);
             }
         }
-        Some((tree, frame))
+        (tree, frame)
     }
+
+    fn with_cached_layout<R>(
+        &self,
+        engine: &mut TextEngine,
+        read: impl FnOnce(&El, &Frame, &mut TextEngine) -> R,
+    ) -> Option<R> {
+        let data = self.data.as_ref()?;
+        let key = self.layout_key();
+        {
+            let mut slot = self.cached_frame.borrow_mut();
+            let hit = slot
+                .as_ref()
+                .is_some_and(|cached| cached.key == key && cached.data == *data);
+            if !hit {
+                let (tree, frame) = self.build_layout(engine, data);
+                #[cfg(test)]
+                self.layout_builds.set(self.layout_builds.get() + 1);
+                *slot = Some(CachedLayout {
+                    key,
+                    data: data.clone(),
+                    tree,
+                    frame,
+                });
+            }
+        }
+        let slot = self.cached_frame.borrow();
+        let cached = slot.as_ref()?;
+        Some(read(&cached.tree, &cached.frame, engine))
+    }
+
+    pub(crate) fn paint(
+        &self,
+        engine: &mut TextEngine,
+        scene_out: &mut vello::Scene,
+        root: vello::kurbo::Affine,
+    ) {
+        self.with_cached_layout(engine, |tree, frame, engine| {
+            frame.paint(tree, scene_out, root, engine);
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn layout_builds(&self) -> usize {
+        self.layout_builds.get()
+    }
+
     pub(crate) fn with_frame<R>(&self, f: impl FnOnce(&Frame) -> R) -> Option<R> {
-        crate::input_engine::with(|engine| self.layout(engine).map(|(_, frame)| f(&frame)))
+        crate::input_engine::with(|engine| self.with_cached_layout(engine, |_, frame, _| f(frame)))
     }
     pub(crate) fn hit(&self, x: f32, y: f32) -> Option<Key> {
         self.with_frame(|frame| frame.hit_at(x, y)).flatten()

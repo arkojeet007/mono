@@ -476,6 +476,9 @@ mod windows_impl {
                     NEW_DOCUMENT.store(true, Ordering::Release);
                     acted = true;
                     foreground_owed = true;
+                } else if line == "foreground" {
+                    acted = true;
+                    foreground_owed = true;
                 } else if line == "search" {
                     SEARCH.store(true, Ordering::Release);
                     acted = true;
@@ -866,6 +869,7 @@ fn search_task_title(shortcut: Option<&str>) -> String {
 // Only `line()` reads the payload, and only Windows has the jump list that
 // sends one.
 #[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Debug, PartialEq, Eq)]
 pub enum Activation {
     NewDocument,
     /// A stable document id, resolved through the store (the Jump List's Recent
@@ -878,6 +882,10 @@ pub enum Activation {
     /// Open the global search overlay, as though the agent's hotkey had been
     /// pressed. The taskbar's *Search* task asks for this.
     Search,
+    /// Restore and focus the running process instead of spawning a duplicate
+    /// default instance when Koru is launched plain (for example from the
+    /// Start menu or taskbar while the existing window is hidden in the tray).
+    Foreground,
 }
 
 impl Activation {
@@ -890,7 +898,33 @@ impl Activation {
             Self::OpenDocument(id) => format!("open-document {}", id.to_storage()),
             Self::Open(id) => format!("open {}", id.to_storage()),
             Self::Search => "search".to_string(),
+            Self::Foreground => "foreground".to_string(),
         }
+    }
+}
+
+/// Decide what activation request a launch should hand off to an already
+/// running instance of the same build.
+///
+/// Explicit Jump List verbs always win. A plain launch with no CLI arguments
+/// and no custom root hands off [`Activation::Foreground`] so reopening Koru
+/// from the Start menu or taskbar restores an existing (possibly hidden-in-tray)
+/// window instead of spawning a duplicate background process.
+pub(crate) fn resolve_launch_activation(
+    search: bool,
+    new_document: bool,
+    open_document: Option<koru_core::DocumentId>,
+    open: Option<koru_core::NodeId>,
+    has_extra_args: bool,
+    custom_root: bool,
+) -> Option<Activation> {
+    match (search, new_document, open_document, open) {
+        (true, _, _, _) => Some(Activation::Search),
+        (_, true, _, _) => Some(Activation::NewDocument),
+        (_, _, Some(id), _) => Some(Activation::OpenDocument(id)),
+        (_, _, _, Some(id)) => Some(Activation::Open(id)),
+        _ if !has_extra_args && !custom_root => Some(Activation::Foreground),
+        _ => None,
     }
 }
 
@@ -1106,5 +1140,30 @@ mod tests {
     fn the_search_activation_writes_its_own_line() {
         assert_eq!(Activation::Search.line(), "search");
         assert_eq!(Activation::NewDocument.line(), "new");
+        assert_eq!(Activation::Foreground.line(), "foreground");
+    }
+
+    #[test]
+    fn plain_launch_hands_off_foreground_while_custom_launches_stay_separate() {
+        assert_eq!(
+            resolve_launch_activation(false, false, None, None, false, false),
+            Some(Activation::Foreground),
+        );
+        assert_eq!(
+            resolve_launch_activation(false, false, None, None, true, false),
+            None,
+        );
+        assert_eq!(
+            resolve_launch_activation(false, false, None, None, false, true),
+            None,
+        );
+        assert_eq!(
+            resolve_launch_activation(true, false, None, None, true, false),
+            Some(Activation::Search),
+        );
+        assert_eq!(
+            resolve_launch_activation(false, true, None, None, true, false),
+            Some(Activation::NewDocument),
+        );
     }
 }

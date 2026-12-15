@@ -290,9 +290,15 @@ pub struct Indexer {
     unread: HashMap<WorkspaceId, HashMap<DocumentId, Vec<String>>>,
     /// Where a workspace's task lists come from. `None` indexes no list.
     lists: Option<Box<dyn ListNames>>,
-    /// Workspaces whose lists and page-task markers this process has brought
-    /// up to date once ([`bootstrap`](Self::bootstrap)).
-    bootstrapped: HashSet<WorkspaceId>,
+    /// Workspaces whose task lists this process has bootstrapped once
+    /// ([`bootstrap`](Self::bootstrap)). Tracked separately from
+    /// [`task_roots_bootstrapped`](Self::task_roots_bootstrapped) so a
+    /// transiently unavailable list source does not re-run
+    /// `task_root_documents` every `RECONCILE_MILLIS`.
+    lists_bootstrapped: HashSet<WorkspaceId>,
+    /// Workspaces whose page-task root markers this process has checked once
+    /// ([`bootstrap`](Self::bootstrap)).
+    task_roots_bootstrapped: HashSet<WorkspaceId>,
 }
 
 impl Indexer {
@@ -309,7 +315,8 @@ impl Indexer {
             readings: None,
             unread: HashMap::new(),
             lists: None,
-            bootstrapped: HashSet::new(),
+            lists_bootstrapped: HashSet::new(),
+            task_roots_bootstrapped: HashSet::new(),
         }
     }
 
@@ -416,6 +423,9 @@ impl Indexer {
             Ok(None) => {
                 if let Err(why) = self.index.remove_workspace(&workspace.to_storage()) {
                     self.failed(why.0);
+                } else {
+                    self.lists_bootstrapped.remove(&workspace);
+                    self.task_roots_bootstrapped.remove(&workspace);
                 }
             }
             Err(why) => self.failed(why.0),
@@ -520,7 +530,9 @@ impl Indexer {
         if listed.kind == KIND_SYSTEM {
             self.refresh_tags(workspace);
             // The list table is in the same document, and this is it changing.
-            self.refresh_lists(workspace);
+            if self.refresh_lists(workspace) {
+                self.lists_bootstrapped.insert(workspace);
+            }
         }
         let tags = self.tag_table(workspace);
         // **The `TagNames` shape, for the words read out of this document's
@@ -783,12 +795,16 @@ impl Indexer {
     /// never a workspace walk. A read that fails does nothing and is tried
     /// again at the next reconcile.
     fn bootstrap(&mut self, workspace: WorkspaceId) -> usize {
-        if self.bootstrapped.contains(&workspace) {
+        if !self.lists_bootstrapped.contains(&workspace) {
+            // No source wired at all: nothing will ever answer, and asking every
+            // two seconds for ever is the loop `compare` warns about.
+            if self.lists.is_none() || self.refresh_lists(workspace) {
+                self.lists_bootstrapped.insert(workspace);
+            }
+        }
+        if self.task_roots_bootstrapped.contains(&workspace) {
             return 0;
         }
-        // No source wired at all: nothing will ever answer, and asking every
-        // two seconds for ever is the loop `compare` warns about.
-        let lists_done = self.lists.is_none() || self.refresh_lists(workspace);
         let roots = match self.projections.task_root_documents(workspace) {
             Ok(roots) => roots,
             Err(why) => {
@@ -810,15 +826,14 @@ impl Indexer {
                 }
             }
         }
-        if lists_done {
-            self.bootstrapped.insert(workspace);
-            tracing::debug!(
-                target: "koru_search",
-                %workspace,
-                pages = queued,
-                "bootstrapped task lists and page-task markers"
-            );
-        }
+        self.task_roots_bootstrapped.insert(workspace);
+        tracing::debug!(
+            target: "koru_search",
+            %workspace,
+            pages = queued,
+            lists = self.lists_bootstrapped.contains(&workspace),
+            "bootstrapped page-task markers"
+        );
         queued
     }
 

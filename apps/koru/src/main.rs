@@ -883,14 +883,19 @@ fn main() {
         force_new_window,
         "taskbar launch parsed"
     );
-    let request = match (search, new_document, open_document, open) {
-        (true, _, _, _) => Some(taskbar::Activation::Search),
-        (_, true, _, _) => Some(taskbar::Activation::NewDocument),
-        (_, _, Some(id), _) => Some(taskbar::Activation::OpenDocument(id)),
-        (_, _, _, Some(id)) => Some(taskbar::Activation::Open(id)),
-        _ => None,
-    };
     let picked_root = koru_workspace_host::cli::selected_root().is_some();
+    let custom_root = picked_root
+        || koru_workspace_host::cli::root_from_args().is_some()
+        || koru_env::value(koru_env::name::KORU_ROOT).is_some();
+    let has_extra_args = std::env::args().nth(1).is_some();
+    let request = taskbar::resolve_launch_activation(
+        search,
+        new_document,
+        open_document,
+        open,
+        has_extra_args,
+        custom_root,
+    );
     let span = koru_core::timing::Span::start("taskbar");
     let handed_off = run && !force_new_window && !picked_root && taskbar::prepare(request);
     tracing::info!(

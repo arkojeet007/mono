@@ -22,7 +22,10 @@ opacity and clip/paint order, and does not filter shapes, images or clip masks.
 Color emoji and non-solid glyph brushes retain upstream behavior.
 
 The Vello and encoding patches also remove obsolete `single_use_lifetimes`
-lint expectations that produce warnings on the current Rust toolchain.
+lint expectations that produce warnings on the current Rust toolchain, and
+Vello's `RenderContext::new_device` requests `wgpu::MemoryHints::MemoryUsage`
+instead of `Performance` so DX12 suballocation uses 8 MB / 4 MB minimum blocks
+rather than reserving 128 MB / 64 MB heaps per process.
 
 Regression coverage lives beside `koru-window::renderer::text_raster`: scene
 append/DPI/caching checks and a GPU pixel test comparing shapes, partial glyph

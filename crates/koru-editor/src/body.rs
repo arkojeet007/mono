@@ -984,6 +984,8 @@ impl Body {
             r.text.is_empty()
                 && r.range().is_empty()
                 && r.at_start()
+                && r.list_style.is_none()
+                && r.callout.is_none()
                 && r.image.is_none()
                 && r.kind != koru_core::node::Kind::Divider
                 && r.kind != koru_core::node::Kind::Image
@@ -3748,6 +3750,75 @@ mod sync_tests {
         assert!(
             !body.is_stale(),
             "a local rebuild must not leave its own structural flag in the tracker"
+        );
+    }
+
+    /// Backspacing at the start of an outermost bullet with nested children
+    /// turns only that bullet into a plain paragraph and promotes its children
+    /// one level left inside the list instead of flattening the whole subtree.
+    #[test]
+    fn backspacing_first_bullet_shifts_nested_list_left_without_flattening() {
+        let mut ws = WorkspaceDoc::create(WorkspaceId::new(), "List").unwrap();
+        let doc = ws
+            .insert(Parent::Root, Node::document("Notes").unwrap())
+            .unwrap();
+        let first = ws
+            .insert(Parent::Node(doc), Node::paragraph("").unwrap())
+            .unwrap();
+        ws.wrap_in_list_block(first, koru_core::ListStyle::Bullet)
+            .unwrap();
+        let link = ws
+            .insert(Parent::Node(first), Node::paragraph("link").unwrap())
+            .unwrap();
+        let topic = ws
+            .insert(Parent::Node(first), Node::paragraph("topic").unwrap())
+            .unwrap();
+        let nested = ws
+            .insert(Parent::Node(topic), Node::paragraph("nested").unwrap())
+            .unwrap();
+        let deep = ws
+            .insert(Parent::Node(nested), Node::paragraph("deep").unwrap())
+            .unwrap();
+
+        let mut body = Body::empty_over(&ws);
+        body.root = Some(doc);
+        body.flat = true;
+        body.rebuild(&ws);
+        body.focus_on(first);
+        body.focused_mut().unwrap().place_caret(0);
+
+        let before: Vec<_> = body
+            .rows
+            .iter()
+            .map(|r| (r.id, r.list_style, r.depth))
+            .collect();
+        assert_eq!(
+            before,
+            vec![
+                (first, Some(koru_core::ListStyle::Bullet), 1),
+                (link, Some(koru_core::ListStyle::Bullet), 2),
+                (topic, Some(koru_core::ListStyle::Bullet), 2),
+                (nested, Some(koru_core::ListStyle::Bullet), 3),
+                (deep, Some(koru_core::ListStyle::Bullet), 4),
+            ]
+        );
+
+        assert_eq!(body.merge(&mut ws, true), Some(0));
+
+        let after: Vec<_> = body
+            .rows
+            .iter()
+            .map(|r| (r.id, r.list_style, r.depth))
+            .collect();
+        assert_eq!(
+            after,
+            vec![
+                (first, None, 0),
+                (link, Some(koru_core::ListStyle::Bullet), 1),
+                (topic, Some(koru_core::ListStyle::Bullet), 1),
+                (nested, Some(koru_core::ListStyle::Bullet), 2),
+                (deep, Some(koru_core::ListStyle::Bullet), 3),
+            ]
         );
     }
 }

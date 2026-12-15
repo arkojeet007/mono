@@ -68,19 +68,19 @@ use koru_api_client::{Client, Connection, Discovery};
 use koru_store_core::errors::{Code, Error, Result};
 use loro_protocol::BatchId;
 
+use super::waiter::{SocketWaiter, WakeSignal};
 use super::{Inbound, Link, LinkState, Waker};
 use crate::store::ClientFactory;
 
-/// How long the socket thread waits for a frame before looking at its outbound
-/// queue.
-///
-/// **Not the old `POLL_READ` moved to another thread.** That one was a blocking
-/// read on the event loop, once per session per frame; this is a sleeping
-/// thread. What it bounds is how long a queued update waits before it is
-/// written — a third of a frame, so an edit is on the wire before the frame that
-/// produced it is on the glass — and how long a teardown takes when there is no
-/// abort handle.
+/// Fallback read timeout when the underlying socket is not plain TCP (or when
+/// OS event-wait initialization fails). On normal plain-TCP local connections,
+/// [`SocketWaiter`] blocks in the OS kernel with zero idle polling and wakes
+/// immediately on inbound frames, outbound commands, or shutdown.
 const SOCKET_READ: Duration = Duration::from_millis(5);
+
+/// How long a freshly restored connection must stay live before clearing the
+/// last failure diagnostic.
+const STABLE_AFTER: Duration = Duration::from_secs(1);
 
 /// How many inbound events are held before the thread stops reading.
 ///
@@ -153,6 +153,9 @@ pub struct ThreadLink {
     /// on every inbound frame — a lock on that path would be a lock the UI
     /// thread contends with for nothing.
     waker: Arc<std::sync::OnceLock<Waker>>,
+    /// Wakes the socket thread immediately when outbound work, inbox space, or
+    /// shutdown arrives — eliminating idle 5 ms timeout polling.
+    wake: Option<WakeSignal>,
     /// The thread says here that it has written everything queued and is about
     /// to end. `JoinHandle::join` cannot be given a deadline, and a teardown
     /// needs one.
@@ -193,7 +196,13 @@ impl ThreadLink {
         // window that opened anyway would be the empty-window failure this
         // codebase has a rule about.
         let mut connection = Connection::open(&finder.discover()?)?;
-        connection.set_read_timeout(Some(SOCKET_READ))?;
+        let (waiter, wake) = match SocketWaiter::new() {
+            Some((waiter, wake)) => (Some(waiter), Some(wake)),
+            None => (None, None),
+        };
+        if waiter.is_none() {
+            connection.set_read_timeout(Some(SOCKET_READ))?;
+        }
         let abort = connection.abort_handle();
 
         let (outbound, commands) = channel::<Command>();
@@ -221,6 +230,7 @@ impl ThreadLink {
                         queued,
                         state,
                         waker,
+                        waiter,
                         connected_at: Instant::now(),
                         last_reported_failure: None,
                     });
@@ -239,6 +249,7 @@ impl ThreadLink {
             shutdown,
             state,
             waker,
+            wake,
             finished: Mutex::new(finished),
             abort,
             thread: Some(thread),
@@ -253,7 +264,11 @@ impl ThreadLink {
     }
 
     fn queue(&self, command: Command) -> Result<()> {
-        self.outbound.send(command).map_err(|_| Self::gone())
+        self.outbound.send(command).map_err(|_| Self::gone())?;
+        if let Some(wake) = &self.wake {
+            wake.signal();
+        }
+        Ok(())
     }
 }
 
@@ -303,6 +318,15 @@ impl Link for ThreadLink {
         let remaining = before.saturating_sub(taken);
         drop(inbound);
 
+        // If the inbox had hit its backpressure ceiling, wake the socket
+        // thread so it resumes reading now that space has opened up.
+        if before >= INBOX as u64
+            && remaining < INBOX as u64
+            && let Some(wake) = &self.wake
+        {
+            wake.signal();
+        }
+
         // `take` is deliberately bounded. If it stopped at `max`, the inbox
         // still contains work but no new socket read is required to trigger a
         // wake. Rearming above without announcing that backlog leaves the
@@ -340,6 +364,9 @@ impl Link for ThreadLink {
 impl Drop for ThreadLink {
     fn drop(&mut self) {
         self.shutdown.store(true, Ordering::Release);
+        if let Some(wake) = &self.wake {
+            wake.signal();
+        }
         // **Ask, wait, then insist.** The thread answers by writing everything
         // still queued and reporting that it is done; only a thread that does
         // not answer in time has its socket taken away. Doing that
@@ -374,6 +401,7 @@ struct Worker {
     queued: Arc<AtomicU64>,
     state: Arc<Mutex<LinkState>>,
     waker: Arc<std::sync::OnceLock<Waker>>,
+    waiter: Option<SocketWaiter>,
     /// Console diagnostics are transitions, not retry-loop telemetry. Keep the
     /// last distinct cause until a connection has stayed healthy long enough
     /// to count as recovered, or a 100 ms reconnect loop would flood stdout in
@@ -419,15 +447,18 @@ impl Worker {
     }
 
     fn report_stable(&mut self) {
-        if self.last_reported_failure.is_some()
-            && self.connected_at.elapsed() >= Duration::from_secs(1)
-        {
+        if self.last_reported_failure.is_some() && self.connected_at.elapsed() >= STABLE_AFTER {
             super::diagnostic(
                 super::DiagnosticLevel::Info,
                 "[Koru][store-sync] connection restored",
             );
             self.last_reported_failure = None;
         }
+    }
+
+    fn stable_wait_remaining(&self) -> Option<Duration> {
+        self.last_reported_failure.as_ref()?;
+        Some(STABLE_AFTER.saturating_sub(self.connected_at.elapsed()))
     }
 }
 
@@ -443,6 +474,9 @@ impl Worker {
 fn run(mut w: Worker) {
     let started = Instant::now();
     let why = run_loop(&mut w);
+    if let Some(waiter) = w.waiter.as_mut() {
+        waiter.detach_for_write(&mut w.connection);
+    }
     // The connection ends with a Close frame and the store's answer read, not
     // dropped: a socket dropped with the store's replies unread is reset on
     // Windows, which the gateway logged as *forcibly closed* once per session —
@@ -458,50 +492,124 @@ fn run(mut w: Worker) {
     );
 }
 
+fn attach_connection(w: &mut Worker) -> bool {
+    if let Some(waiter) = w.waiter.as_mut()
+        && waiter.attach(&mut w.connection)
+    {
+        return true;
+    }
+    let _ = w.connection.set_read_timeout(Some(SOCKET_READ));
+    false
+}
+
 /// The loop of [`run`], returning why it ended.
 fn run_loop(w: &mut Worker) -> &'static str {
     // Bytes queued before the session was told the connection died are deltas
     // against a position it is about to rewind past. Dropped until it says
     // `Join`, which is how it announces that it has rewound.
     let mut stale = false;
+    let mut attached = attach_connection(w);
 
     loop {
+        if let Some(waiter) = w.waiter.as_mut() {
+            waiter.clear_wake();
+        }
         let stopping = w.stopping();
 
-        match write_queued(&mut w.connection, &w.commands, &mut stale) {
-            Wrote::Everything => {}
-            Wrote::LinkGone => return "the session dropped its link",
-            Wrote::SocketDied(why) => {
-                if !reconnect(w, why) {
-                    return "reconnect gave up after a write failed";
+        let first = match w.commands.try_recv() {
+            Ok(command) => Some(command),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => return "the session dropped its link",
+        };
+        if let Some(first) = first {
+            if attached && let Some(waiter) = w.waiter.as_mut() {
+                waiter.detach_for_write(&mut w.connection);
+            }
+            match write_queued(&mut w.connection, first, &w.commands, &mut stale) {
+                Wrote::Everything => {
+                    if attached {
+                        attached = attach_connection(w);
+                    }
                 }
-                stale = true;
-                continue;
+                Wrote::LinkGone => return "the session dropped its link",
+                Wrote::SocketDied(why) => {
+                    if !reconnect(w, why) {
+                        return "reconnect gave up after a write failed";
+                    }
+                    attached = attach_connection(w);
+                    stale = true;
+                    continue;
+                }
             }
         }
         if stopping {
             return "shutdown requested, queue flushed";
         }
 
-        // Full inbox: keep writing, stop reading. See `INBOX`.
+        // Full inbox: keep writing, stop reading until `take` makes room.
         if w.queued.load(Ordering::Acquire) >= INBOX as u64 {
-            std::thread::sleep(SOCKET_READ);
+            let timeout = w.stable_wait_remaining();
+            if let Some(waiter) = w.waiter.as_mut() {
+                waiter.wait(None, timeout);
+            } else {
+                std::thread::sleep(SOCKET_READ);
+            }
+            w.report_stable();
             continue;
         }
 
-        match w.connection.next_event() {
-            Ok(None) => w.report_stable(),
-            Ok(Some(event)) => {
-                w.report_stable();
-                if !w.report(Inbound::Event(event)) {
-                    return "nobody is listening to events";
+        if attached {
+            if let Some(waiter) = w.waiter.as_mut() {
+                waiter.before_socket_drain(&w.connection);
+            }
+            let mut disconnected = false;
+            loop {
+                if w.stopping() || w.queued.load(Ordering::Acquire) >= INBOX as u64 {
+                    break;
+                }
+                match w.connection.next_event() {
+                    Ok(None) => break,
+                    Ok(Some(event)) => {
+                        w.report_stable();
+                        if !w.report(Inbound::Event(event)) {
+                            return "nobody is listening to events";
+                        }
+                    }
+                    Err(e) => {
+                        disconnected = true;
+                        if !reconnect(w, e.to_string()) {
+                            return "reconnect gave up after a read failed";
+                        }
+                        attached = attach_connection(w);
+                        stale = true;
+                        break;
+                    }
                 }
             }
-            Err(e) => {
-                if !reconnect(w, e.to_string()) {
-                    return "reconnect gave up after a read failed";
+            if disconnected || w.stopping() || w.queued.load(Ordering::Acquire) >= INBOX as u64 {
+                continue;
+            }
+            w.report_stable();
+            let timeout = w.stable_wait_remaining();
+            if let Some(waiter) = w.waiter.as_mut() {
+                waiter.wait(Some(&w.connection), timeout);
+            }
+        } else {
+            match w.connection.next_event() {
+                Ok(None) => w.report_stable(),
+                Ok(Some(event)) => {
+                    w.report_stable();
+                    if !w.report(Inbound::Event(event)) {
+                        return "nobody is listening to events";
+                    }
                 }
-                stale = true;
+                Err(e) => {
+                    if !reconnect(w, e.to_string()) {
+                        return "reconnect gave up after a read failed";
+                    }
+                    attached = attach_connection(w);
+                    stale = true;
+                }
             }
         }
     }
@@ -512,6 +620,9 @@ fn run_loop(w: &mut Worker) -> &'static str {
 /// `false` when the thread should end instead — the window is closing, or
 /// nobody is listening to what it reports any more.
 fn reconnect(w: &mut Worker, why: String) -> bool {
+    if let Some(waiter) = w.waiter.as_mut() {
+        waiter.detach_for_write(&mut w.connection);
+    }
     w.report_failure(&why);
     if !w.report(Inbound::Lost { why: why.clone() }) {
         return false;
@@ -527,22 +638,31 @@ fn reconnect(w: &mut Worker, why: String) -> bool {
         if w.stopping() {
             return false;
         }
-        // Slept in slices so a shutdown is noticed within one, rather than after
-        // however long the backoff had grown to.
+        // Wait for either the backoff deadline or an immediate shutdown wake.
         let until = Instant::now() + wait;
         while Instant::now() < until {
+            if let Some(waiter) = w.waiter.as_mut() {
+                waiter.clear_wake();
+            }
             if w.stopping() {
                 return false;
             }
-            std::thread::sleep(SOCKET_READ);
+            let remaining = until.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            if let Some(waiter) = w.waiter.as_mut() {
+                waiter.wait(None, Some(remaining));
+            } else {
+                std::thread::sleep(remaining.min(SOCKET_READ));
+            }
         }
 
         // **Discovery every time, not the address we had.** A restarted store is
         // a new process on a new port; the endpoint is how it is found, and a
         // remembered port is a promise nobody made.
         if let Ok(found) = w.finder.discover()
-            && let Ok(mut fresh) = Connection::open(&found)
-            && fresh.set_read_timeout(Some(SOCKET_READ)).is_ok()
+            && let Ok(fresh) = Connection::open(&found)
         {
             w.connection = fresh;
             w.connected_at = Instant::now();
@@ -574,35 +694,35 @@ enum Wrote {
 /// `Join` — which only `publish` sends, and only after rewinding — ends that.
 fn write_queued(
     connection: &mut Connection,
+    first: Command,
     commands: &Receiver<Command>,
     stale: &mut bool,
 ) -> Wrote {
-    loop {
-        match commands.try_recv() {
-            Ok(Command::Join(room, version)) => {
+    let mut next = Some(first);
+    while let Some(command) = next {
+        match command {
+            Command::Join(room, version) => {
                 *stale = false;
                 if let Err(e) = connection.join(&room, &version) {
                     return Wrote::SocketDied(e.to_string());
                 }
             }
-            Ok(Command::Update(room, bytes, batch)) => {
-                if *stale {
-                    continue;
-                }
-                if let Err(e) = connection.send_update_as(&room, bytes, batch) {
+            Command::Update(room, bytes, batch) => {
+                if !*stale && let Err(e) = connection.send_update_as(&room, bytes, batch) {
                     return Wrote::SocketDied(e.to_string());
                 }
             }
-            Ok(Command::Leave(room)) => {
-                if *stale {
-                    continue;
-                }
-                if let Err(e) = connection.leave(&room) {
+            Command::Leave(room) => {
+                if !*stale && let Err(e) = connection.leave(&room) {
                     return Wrote::SocketDied(e.to_string());
                 }
             }
-            Err(TryRecvError::Empty) => return Wrote::Everything,
-            Err(TryRecvError::Disconnected) => return Wrote::LinkGone,
         }
+        next = match commands.try_recv() {
+            Ok(cmd) => Some(cmd),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => return Wrote::LinkGone,
+        };
     }
+    Wrote::Everything
 }

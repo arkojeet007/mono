@@ -27,6 +27,7 @@ name: ci
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -127,7 +128,7 @@ jobs:
   # a build that does not compile.
   linux-check:
     name: linux-check
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -183,7 +184,7 @@ jobs:
   # job is the backstop that builds the whole app.
   macos-check:
     name: macos-check
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     runs-on: macos-15
     timeout-minutes: 60
     env:
@@ -227,7 +228,7 @@ jobs:
   # job would build (release-build.yml, which this mirrors).
   android-check:
     name: android-check
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
@@ -339,7 +340,7 @@ jobs:
       # MSRV runs after a merge, on main only (5 shards); pull requests get the
       # 10 pinned shards alone.
       matrix:
-        include: ${{ fromJSON(github.event_name == 'push' && github.ref == 'refs/heads/main' && '[{"name":"test (windows, 1/10)","toolchain":"pinned","shard":1,"total":10},{"name":"test (windows, 2/10)","toolchain":"pinned","shard":2,"total":10},{"name":"test (windows, 3/10)","toolchain":"pinned","shard":3,"total":10},{"name":"test (windows, 4/10)","toolchain":"pinned","shard":4,"total":10},{"name":"test (windows, 5/10)","toolchain":"pinned","shard":5,"total":10},{"name":"test (windows, 6/10)","toolchain":"pinned","shard":6,"total":10},{"name":"test (windows, 7/10)","toolchain":"pinned","shard":7,"total":10},{"name":"test (windows, 8/10)","toolchain":"pinned","shard":8,"total":10},{"name":"test (windows, 9/10)","toolchain":"pinned","shard":9,"total":10},{"name":"test (windows, 10/10)","toolchain":"pinned","shard":10,"total":10},{"name":"MSRV (windows, 1/5)","toolchain":"msrv","shard":1,"total":5},{"name":"MSRV (windows, 2/5)","toolchain":"msrv","shard":2,"total":5},{"name":"MSRV (windows, 3/5)","toolchain":"msrv","shard":3,"total":5},{"name":"MSRV (windows, 4/5)","toolchain":"msrv","shard":4,"total":5},{"name":"MSRV (windows, 5/5)","toolchain":"msrv","shard":5,"total":5}]' || '[{"name":"test (windows, 1/10)","toolchain":"pinned","shard":1,"total":10},{"name":"test (windows, 2/10)","toolchain":"pinned","shard":2,"total":10},{"name":"test (windows, 3/10)","toolchain":"pinned","shard":3,"total":10},{"name":"test (windows, 4/10)","toolchain":"pinned","shard":4,"total":10},{"name":"test (windows, 5/10)","toolchain":"pinned","shard":5,"total":10},{"name":"test (windows, 6/10)","toolchain":"pinned","shard":6,"total":10},{"name":"test (windows, 7/10)","toolchain":"pinned","shard":7,"total":10},{"name":"test (windows, 8/10)","toolchain":"pinned","shard":8,"total":10},{"name":"test (windows, 9/10)","toolchain":"pinned","shard":9,"total":10},{"name":"test (windows, 10/10)","toolchain":"pinned","shard":10,"total":10}]') }}
+        include: ${{ fromJSON((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && '[{"name":"test (windows, 1/10)","toolchain":"pinned","shard":1,"total":10},{"name":"test (windows, 2/10)","toolchain":"pinned","shard":2,"total":10},{"name":"test (windows, 3/10)","toolchain":"pinned","shard":3,"total":10},{"name":"test (windows, 4/10)","toolchain":"pinned","shard":4,"total":10},{"name":"test (windows, 5/10)","toolchain":"pinned","shard":5,"total":10},{"name":"test (windows, 6/10)","toolchain":"pinned","shard":6,"total":10},{"name":"test (windows, 7/10)","toolchain":"pinned","shard":7,"total":10},{"name":"test (windows, 8/10)","toolchain":"pinned","shard":8,"total":10},{"name":"test (windows, 9/10)","toolchain":"pinned","shard":9,"total":10},{"name":"test (windows, 10/10)","toolchain":"pinned","shard":10,"total":10},{"name":"MSRV (windows, 1/5)","toolchain":"msrv","shard":1,"total":5},{"name":"MSRV (windows, 2/5)","toolchain":"msrv","shard":2,"total":5},{"name":"MSRV (windows, 3/5)","toolchain":"msrv","shard":3,"total":5},{"name":"MSRV (windows, 4/5)","toolchain":"msrv","shard":4,"total":5},{"name":"MSRV (windows, 5/5)","toolchain":"msrv","shard":5,"total":5}]' || '[{"name":"test (windows, 1/10)","toolchain":"pinned","shard":1,"total":10},{"name":"test (windows, 2/10)","toolchain":"pinned","shard":2,"total":10},{"name":"test (windows, 3/10)","toolchain":"pinned","shard":3,"total":10},{"name":"test (windows, 4/10)","toolchain":"pinned","shard":4,"total":10},{"name":"test (windows, 5/10)","toolchain":"pinned","shard":5,"total":10},{"name":"test (windows, 6/10)","toolchain":"pinned","shard":6,"total":10},{"name":"test (windows, 7/10)","toolchain":"pinned","shard":7,"total":10},{"name":"test (windows, 8/10)","toolchain":"pinned","shard":8,"total":10},{"name":"test (windows, 9/10)","toolchain":"pinned","shard":9,"total":10},{"name":"test (windows, 10/10)","toolchain":"pinned","shard":10,"total":10}]') }}
     env:
       RUSTC_WRAPPER: sccache
       SHERPA_ONNX_ARCHIVE_DIR: ${{ github.workspace }}\third-party\sherpa-onnx\1.13.6
@@ -436,6 +437,13 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $packages.Count -eq 0) {
             throw 'Failed to select test shard ${{ matrix.shard }}/${{ matrix.total }}'
           }
+          if ($packages -contains 'koru-store-server') {
+            # `koru-store-server --test reading_privacy` spawns the sibling
+            # `koru-read-worker` binary from `target/debug/`; sharded runs
+            # do not build it unless it happens to share this shard.
+            cargo build -p koru-read-worker --locked
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
           $pkgArgs = @()
           foreach ($pkg in $packages) { $pkgArgs += @('-p', $pkg) }
           Write-Host "Running cargo test for $($packages.Count) packages in shard ${{ matrix.shard }}/${{ matrix.total }}"
@@ -450,7 +458,7 @@ jobs:
   # after them.
   package:
     name: package (windows)
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     runs-on: windows-latest
     timeout-minutes: 90
     env:

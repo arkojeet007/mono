@@ -12242,8 +12242,8 @@ fn unchanged_reminders_page_settles_do_not_clone_the_global_projection() {
     assert!(settle.contains("let global = self.reminders.global();"));
     assert!(settle.contains("view.set_global_borrowed(global, locale, display_rules)"));
     assert!(
-        !settle.contains("global().clone()"),
-        "an idle settle must not copy every reminder"
+        !settle.contains("global().clone()") && !settle.contains("reminder_environment.clone()"),
+        "an idle settle must not copy every reminder or the reminder environment"
     );
 }
 

@@ -16962,13 +16962,19 @@ Nothing was written. The store starts on demand, so this usually means it could 
         // finds are still ordered out, so Koru comes forward with its menu bar
         // and nothing else on screen. Exactly what the bug report showed.
         if !cfg!(target_os = "macos") {
-            for pane in self.panes.values() {
+            for pane in self.panes.values_mut() {
                 pane.window.set_visible(false);
+                pane.retained = None;
                 if let Some(native) = pane.inspector_window.as_ref() {
                     native.set_visible(false);
                 }
             }
+        } else {
+            for pane in self.panes.values_mut() {
+                pane.retained = None;
+            }
         }
+        self.patch_scratch.clear();
         hide_application(true);
         // Not hidden *yet*: `hide:` is asynchronous.
         self.seen_hidden = false;
@@ -20561,6 +20567,10 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                         self.search_geometry.resized(height as f32);
                     }
                     self.recover_collapsed_pane(id);
+                } else if let Some(pane) = self.panes.get_mut(&id) {
+                    // Minimized: drop the full-window retained texture so hidden
+                    // windows do not keep extra GPU render targets pinned.
+                    pane.retained = None;
                 }
                 self.sync_viewport(id);
                 // AppKit lays its titlebar out again on every resize and on

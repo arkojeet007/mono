@@ -123,3 +123,73 @@ fn the_animated_styles_move_and_stay_the_same_face() {
         }
     }
 }
+
+/// Cached still scenes and compiled moving display lists match uncached
+/// drawing across every style and face, including backgrounds and transforms.
+#[test]
+fn cached_still_and_moving_faces_match_uncached_drawing() {
+    let at = Affine::translate((12.5, 24.0)) * Affine::scale(1.5);
+    for (index, (label, _)) in STYLES.iter().enumerate() {
+        let def = definition(index).unwrap();
+        let mot = motion(index);
+        for face in 0..FACES_PER_STYLE {
+            let expected_bg = background_from(def, &choose(index, face, def, false));
+            assert_eq!(background(index, face), expected_bg, "{label} {face} bg");
+
+            let mut cached_still = Scene::new();
+            draw(&mut cached_still, at, 46.0, index, face, None);
+            let mut uncached_still = Scene::new();
+            draw_uncached(&mut uncached_still, at, 46.0, index, face, None);
+            assert!(
+                cached_still.encoding().draw_tags == uncached_still.encoding().draw_tags,
+                "{label} {face} still draw_tags"
+            );
+            assert_eq!(
+                cached_still.encoding().draw_data,
+                uncached_still.encoding().draw_data,
+                "{label} {face} still draw_data"
+            );
+            assert_eq!(
+                cached_still.encoding().n_paths,
+                uncached_still.encoding().n_paths,
+                "{label} {face} still n_paths"
+            );
+            assert_eq!(
+                cached_still.encoding().n_clips,
+                uncached_still.encoding().n_clips,
+                "{label} {face} still n_clips"
+            );
+
+            let mut cached_moving = Scene::new();
+            draw(&mut cached_moving, at, 46.0, index, face, Some(1234));
+            let mut uncached_moving = Scene::new();
+            draw_uncached(
+                &mut uncached_moving,
+                at,
+                46.0,
+                index,
+                face,
+                (!mot.is_empty()).then_some((mot, 1234)),
+            );
+            assert!(
+                cached_moving.encoding().draw_tags == uncached_moving.encoding().draw_tags,
+                "{label} {face} moving draw_tags"
+            );
+            assert_eq!(
+                cached_moving.encoding().draw_data,
+                uncached_moving.encoding().draw_data,
+                "{label} {face} moving draw_data"
+            );
+            assert_eq!(
+                cached_moving.encoding().n_paths,
+                uncached_moving.encoding().n_paths,
+                "{label} {face} moving n_paths"
+            );
+            assert_eq!(
+                cached_moving.encoding().n_clips,
+                uncached_moving.encoding().n_clips,
+                "{label} {face} moving n_clips"
+            );
+        }
+    }
+}

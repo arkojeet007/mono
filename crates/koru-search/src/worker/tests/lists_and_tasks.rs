@@ -797,7 +797,8 @@ fn only_unmarked_page_tasks_are_re_walked_after_an_upgrade() {
     );
 
     // A new process: it has bootstrapped nothing yet.
-    world.indexer.bootstrapped.clear();
+    world.indexer.lists_bootstrapped.clear();
+    world.indexer.task_roots_bootstrapped.clear();
     let before = world.indexed();
     world.settle();
     assert_eq!(world.indexed(), before + 1, "the one page that is a task");
@@ -921,4 +922,131 @@ fn two_ideographs_are_a_word_and_search_body_text() {
     world.settle();
     let hits = world.find("計画", false, false);
     assert!(hits.iter().any(|hit| hit.field == field::BODY));
+}
+
+#[test]
+fn an_empty_list_source_bootstraps_once_and_updates_when_system_doc_arrives() {
+    #[derive(Clone, Default)]
+    struct CountingLists {
+        rows: Arc<Mutex<Option<Vec<ListRow>>>>,
+        calls: Arc<Mutex<usize>>,
+    }
+    impl ListNames for CountingLists {
+        fn list_names(&self, _workspace: WorkspaceId) -> Option<Vec<ListRow>> {
+            *self.calls.lock().unwrap() += 1;
+            self.rows.lock().unwrap().clone()
+        }
+    }
+
+    let workspace = WorkspaceId::new();
+    let lists = CountingLists {
+        rows: Arc::new(Mutex::new(Some(Vec::new()))),
+        calls: Arc::new(Mutex::new(0)),
+    };
+    let mut indexer = Indexer::new(
+        SearchIndex::in_memory().unwrap(),
+        Projections::in_memory().unwrap(),
+        Queue::default(),
+    )
+    .with_list_names(Box::new(lists.clone()));
+
+    let page = DocumentId::new();
+    let mut listing = vec![listed(page, "Notes")];
+    indexer
+        .projections
+        .set_listing(workspace, "Acme", &listing, 1)
+        .unwrap();
+    indexer
+        .projections
+        .replace(
+            &DocumentProjection {
+                workspace,
+                document: page,
+                source_revision: vec![1],
+                nodes: vec![a_node("plain notes")],
+            },
+            1,
+            None,
+        )
+        .unwrap();
+
+    // First settle mirrors the listing and indexes the page; second runs bootstrap.
+    settle(&mut indexer, RECONCILE_MILLIS);
+    settle(&mut indexer, 3 * RECONCILE_MILLIS);
+    assert_eq!(*lists.calls.lock().unwrap(), 1);
+    assert!(indexer.lists_bootstrapped.contains(&workspace));
+    assert!(indexer.task_roots_bootstrapped.contains(&workspace));
+
+    // Repeated idle reconciles must not poll the list source or re-bootstrap.
+    for step in 3..=6 {
+        assert!(!indexer.tick(step * RECONCILE_MILLIS * 2));
+    }
+    assert_eq!(*lists.calls.lock().unwrap(), 1);
+
+    // A system document created later refreshes lists when it projects.
+    let system = DocumentId::new();
+    listing.push(system_entry(system));
+    indexer
+        .projections
+        .set_listing(workspace, "Acme", &listing, 2)
+        .unwrap();
+    *lists.rows.lock().unwrap() = Some(vec![a_list("l-later", None, "Later")]);
+    indexer
+        .projections
+        .replace(
+            &DocumentProjection {
+                workspace,
+                document: system,
+                source_revision: vec![2],
+                nodes: Vec::new(),
+            },
+            2,
+            None,
+        )
+        .unwrap();
+    settle(&mut indexer, 20 * RECONCILE_MILLIS);
+    let hits = indexer
+        .index()
+        .query(
+            &SearchQuery {
+                workspaces: vec![workspace],
+                text: "later".into(),
+                include_lists: true,
+                ..SearchQuery::default()
+            },
+            &[],
+        )
+        .unwrap()
+        .hits;
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].title, "Later");
+}
+
+#[test]
+fn a_transiently_unavailable_list_source_does_not_repeat_task_root_bootstrap() {
+    let mut world = World::new();
+    world.lists.set(None);
+    world.page("Notes", vec![task("t1", "follow up")]);
+    // First settle mirrors the listing; second runs bootstrap while lists is None.
+    world.settle();
+    world.settle();
+
+    assert!(
+        world
+            .indexer
+            .task_roots_bootstrapped
+            .contains(&world.workspace),
+        "task-root bootstrap finishes once even while the list source is not ready"
+    );
+    assert!(
+        !world.indexer.lists_bootstrapped.contains(&world.workspace),
+        "list bootstrap stays pending until the list source answers"
+    );
+
+    world
+        .lists
+        .set(Some(vec![a_list("l-ready", None, "Ready")]));
+    world.settle();
+    assert!(world.indexer.lists_bootstrapped.contains(&world.workspace));
+    assert_eq!(world.find("ready", true, false).len(), 1);
 }

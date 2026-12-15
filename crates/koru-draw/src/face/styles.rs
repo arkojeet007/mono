@@ -87,18 +87,14 @@ pub const STYLES: [(&str, &str); 15] = [
 /// The faces of every style together.
 pub const STYLED_FACES: u16 = STYLES.len() as u16 * FACES_PER_STYLE as u16;
 
-/// A parsed definition, kept for the process: parsing the larger files
-/// costs milliseconds, and every face of the style shares it.
+/// A parsed definition, kept for the process and parsed per style on first use
+/// so opening one Bot never pays to parse all fifteen files up front.
 fn definition(style: usize) -> Option<&'static Value> {
-    static PARSED: OnceLock<Vec<Option<Value>>> = OnceLock::new();
+    static PARSED: [OnceLock<Option<Value>>; STYLES.len()] =
+        [const { OnceLock::new() }; STYLES.len()];
     PARSED
-        .get_or_init(|| {
-            STYLES
-                .iter()
-                .map(|(_, json)| serde_json::from_str(json).ok())
-                .collect()
-        })
         .get(style)?
+        .get_or_init(|| serde_json::from_str(STYLES[style].1).ok())
         .as_ref()
 }
 
@@ -147,25 +143,27 @@ struct Chosen<'a> {
     colors: HashMap<&'a str, Color>,
 }
 
-/// **A style's motion**, read once: the CSS of its *animation* component's
-/// `medium` variant, the speed a face plays at. Empty for a still style.
+/// **A style's motion**, read once per style on first use: the CSS of its
+/// *animation* component's `medium` variant, the speed a face plays at. Empty
+/// for a still style.
 fn motion(style: usize) -> &'static super::motion::Motion {
-    static READ: OnceLock<Vec<super::motion::Motion>> = OnceLock::new();
-    &READ.get_or_init(|| {
-        (0..STYLES.len())
-            .map(|style| {
-                let Some(definition) = definition(style) else {
-                    return super::motion::Motion::default();
-                };
-                let mut css = Vec::new();
-                css_in(
-                    &definition["components"]["animation"]["variants"][PLAYED],
-                    &mut css,
-                );
-                super::motion::Motion::parse(&css)
-            })
-            .collect()
-    })[style]
+    static READ: [OnceLock<super::motion::Motion>; STYLES.len()] =
+        [const { OnceLock::new() }; STYLES.len()];
+    static EMPTY: OnceLock<super::motion::Motion> = OnceLock::new();
+    let Some(slot) = READ.get(style) else {
+        return EMPTY.get_or_init(super::motion::Motion::default);
+    };
+    slot.get_or_init(|| {
+        let Some(definition) = definition(style) else {
+            return super::motion::Motion::default();
+        };
+        let mut css = Vec::new();
+        css_in(
+            &definition["components"]["animation"]["variants"][PLAYED],
+            &mut css,
+        );
+        super::motion::Motion::parse(&css)
+    })
 }
 
 /// The animation variant a moving face draws: DiceBear's middle speed.
@@ -539,23 +537,7 @@ impl<'a> Painter<'a> {
     }
 
     fn paint_shape(&self, scene: &mut Scene, at: Affine, shape: &BezPath, paint: &Paint) {
-        let fade = |color: Color, alpha: f32| color.multiply_alpha(alpha * paint.opacity);
-        if let Some(fill) = paint.fill {
-            let rule = if paint.even_odd {
-                Fill::EvenOdd
-            } else {
-                Fill::NonZero
-            };
-            scene.fill(rule, at, fade(fill, paint.fill_opacity), None, shape);
-        }
-        if let Some(stroke) = paint.stroke
-            && paint.stroke_width > 0.0
-        {
-            let style = Stroke::new(paint.stroke_width)
-                .with_caps(paint.cap)
-                .with_join(paint.join);
-            scene.stroke(&style, at, fade(stroke, paint.stroke_opacity), None, shape);
-        }
+        paint_shape_with_opacity(scene, at, shape, paint, paint.opacity);
     }
 
     /// The box of everything `node` draws, in its own space (before its
@@ -703,6 +685,273 @@ fn transform(text: &str) -> Affine {
     result
 }
 
+/// A still styled face, encoded once in its own canvas coordinates so painting
+/// it on every frame is a scene append rather than a JSON and SVG walk.
+struct StillFace {
+    background: Option<Color>,
+    width: f64,
+    height: f64,
+    scene: Scene,
+}
+
+/// Pre-parsed display list for an animated styled face so 60 fps motion frames
+/// only evaluate CSS keyframes and emit already-parsed paths.
+struct MovingFace {
+    width: f64,
+    height: f64,
+    root_opacity: f32,
+    nodes: Vec<CompiledNode>,
+}
+
+struct CompiledNode {
+    transform: Affine,
+    class: Option<String>,
+    bounds: Option<Rect>,
+    own_opacity: f32,
+    clip: Option<BezPath>,
+    kind: CompiledKind,
+}
+
+enum CompiledKind {
+    Group(Vec<CompiledNode>),
+    Shape { shape: BezPath, paint: Paint },
+}
+
+fn paint_shape_with_opacity(
+    scene: &mut Scene,
+    at: Affine,
+    shape: &BezPath,
+    paint: &Paint,
+    opacity: f32,
+) {
+    let fade = |color: Color, alpha: f32| color.multiply_alpha(alpha * opacity);
+    if let Some(fill) = paint.fill {
+        let rule = if paint.even_odd {
+            Fill::EvenOdd
+        } else {
+            Fill::NonZero
+        };
+        scene.fill(rule, at, fade(fill, paint.fill_opacity), None, shape);
+    }
+    if let Some(stroke) = paint.stroke
+        && paint.stroke_width > 0.0
+    {
+        let style = Stroke::new(paint.stroke_width)
+            .with_caps(paint.cap)
+            .with_join(paint.join);
+        scene.stroke(&style, at, fade(stroke, paint.stroke_opacity), None, shape);
+    }
+}
+
+fn canvas_size(definition: &Value) -> (f64, f64) {
+    let canvas = &definition["canvas"];
+    (
+        canvas["width"].as_f64().unwrap_or(100.0).max(1.0),
+        canvas["height"].as_f64().unwrap_or(100.0).max(1.0),
+    )
+}
+
+fn fit_transform(at: Affine, size: f64, width: f64, height: f64) -> Affine {
+    let fit = size / width.max(height);
+    at * Affine::translate(((size - width * fit) * 0.5, (size - height * fit) * 0.5))
+        * Affine::scale(fit)
+}
+
+fn slot(style: usize, face: u8) -> Option<usize> {
+    (style < STYLES.len() && face < FACES_PER_STYLE)
+        .then(|| style * usize::from(FACES_PER_STYLE) + usize::from(face))
+}
+
+fn background_from(definition: &Value, chosen: &Chosen<'_>) -> Option<Color> {
+    let choices = definition["colors"]["background"]["values"]
+        .as_array()
+        .map_or(0, Vec::len);
+    if choices < 2 {
+        return None;
+    }
+    chosen.colors.get("background").copied()
+}
+
+fn build_still_face(style: usize, face: u8) -> Option<StillFace> {
+    let definition = definition(style)?;
+    let chosen = choose(style, face, definition, false);
+    let background = background_from(definition, &chosen);
+    let (width, height) = canvas_size(definition);
+    let elements = definition["canvas"]["elements"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let mut ids = HashMap::new();
+    index_ids(elements, &mut ids);
+    for (elements, _) in chosen.components.values() {
+        index_ids(elements, &mut ids);
+    }
+    let painter = Painter {
+        chosen: &chosen,
+        ids,
+        motion: None,
+    };
+    let root = painter.inherit(&definition["attributes"], &Paint::default());
+    let mut scene = Scene::new();
+    painter.draw_all(&mut scene, Affine::IDENTITY, elements, &root);
+    Some(StillFace {
+        background,
+        width,
+        height,
+        scene,
+    })
+}
+
+fn still_face(style: usize, face: u8) -> Option<&'static StillFace> {
+    static STILL: [OnceLock<Option<StillFace>>; STYLED_FACES as usize] =
+        [const { OnceLock::new() }; STYLED_FACES as usize];
+    let index = slot(style, face)?;
+    STILL[index]
+        .get_or_init(|| build_still_face(style, face))
+        .as_ref()
+}
+
+fn compile_nodes(painter: &Painter<'_>, nodes: &[Value], outer: &Paint) -> Vec<CompiledNode> {
+    nodes
+        .iter()
+        .filter_map(|node| compile_node(painter, node, outer))
+        .collect()
+}
+
+fn compile_node(painter: &Painter<'_>, node: &Value, outer: &Paint) -> Option<CompiledNode> {
+    let attributes = &node["attributes"];
+    let transform = attributes
+        .get("transform")
+        .and_then(Value::as_str)
+        .map_or(Affine::IDENTITY, transform);
+    let own_opacity = attributes
+        .get("opacity")
+        .and_then(attribute_number)
+        .map_or(1.0, |v| v as f32);
+    let paint = painter.inherit(attributes, outer);
+    let class = attributes
+        .get("class")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let bounds = class.as_ref().and_then(|_| painter.bounds(node));
+    let clip = ["clip-path", "mask"]
+        .into_iter()
+        .filter_map(|key| attributes.get(key).and_then(Value::as_str))
+        .find_map(|reference| painter.clip_shape(reference));
+    let kind = match (node["type"].as_str(), node["name"].as_str()) {
+        (Some("component"), Some(name)) => {
+            let (elements, placed) = painter.chosen.components.get(name)?;
+            let children = compile_nodes(painter, elements, &paint);
+            if *placed == Affine::IDENTITY {
+                CompiledKind::Group(children)
+            } else {
+                CompiledKind::Group(vec![CompiledNode {
+                    transform: *placed,
+                    class: None,
+                    bounds: None,
+                    own_opacity: 1.0,
+                    clip: None,
+                    kind: CompiledKind::Group(children),
+                }])
+            }
+        }
+        (Some("element"), Some("g")) => {
+            let children = node["children"]
+                .as_array()
+                .map(|children| compile_nodes(painter, children, &paint))
+                .unwrap_or_default();
+            CompiledKind::Group(children)
+        }
+        (Some("element"), Some(name)) => {
+            let shape = element_shape(name, attributes)?;
+            CompiledKind::Shape { shape, paint }
+        }
+        _ => return None,
+    };
+    Some(CompiledNode {
+        transform,
+        class,
+        bounds,
+        own_opacity,
+        clip,
+        kind,
+    })
+}
+
+fn build_moving_face(style: usize, face: u8) -> Option<MovingFace> {
+    let definition = definition(style)?;
+    let chosen = choose(style, face, definition, true);
+    let (width, height) = canvas_size(definition);
+    let elements = definition["canvas"]["elements"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let mut ids = HashMap::new();
+    index_ids(elements, &mut ids);
+    for (elements, _) in chosen.components.values() {
+        index_ids(elements, &mut ids);
+    }
+    let painter = Painter {
+        chosen: &chosen,
+        ids,
+        motion: None,
+    };
+    let root = painter.inherit(&definition["attributes"], &Paint::default());
+    let nodes = compile_nodes(&painter, elements, &root);
+    Some(MovingFace {
+        width,
+        height,
+        root_opacity: root.opacity,
+        nodes,
+    })
+}
+
+fn moving_face(style: usize, face: u8) -> Option<&'static MovingFace> {
+    static MOVING: [OnceLock<Option<MovingFace>>; STYLED_FACES as usize] =
+        [const { OnceLock::new() }; STYLED_FACES as usize];
+    let index = slot(style, face)?;
+    MOVING[index]
+        .get_or_init(|| build_moving_face(style, face))
+        .as_ref()
+}
+
+fn draw_compiled(
+    scene: &mut Scene,
+    at: Affine,
+    nodes: &[CompiledNode],
+    outer_opacity: f32,
+    motion: &super::motion::Motion,
+    elapsed: f64,
+) {
+    for node in nodes {
+        let mut here = at * node.transform;
+        let mut opacity = outer_opacity * node.own_opacity;
+        if let Some(class) = node.class.as_deref() {
+            let moved = motion.moved(class, elapsed, || node.bounds);
+            if let Some(transform) = moved.transform {
+                here *= transform;
+            }
+            if let Some(moved_opacity) = moved.opacity {
+                opacity = outer_opacity * moved_opacity as f32;
+            }
+        }
+        if let Some(clip) = &node.clip {
+            scene.push_clip_layer(Fill::NonZero, here, clip);
+        }
+        match &node.kind {
+            CompiledKind::Group(children) => {
+                draw_compiled(scene, here, children, opacity, motion, elapsed);
+            }
+            CompiledKind::Shape { shape, paint } => {
+                paint_shape_with_opacity(scene, here, shape, paint, opacity);
+            }
+        }
+        if node.clip.is_some() {
+            scene.pop_layer();
+        }
+    }
+}
+
 /// The style a styled face belongs to, and its number within it.
 pub fn split(styled: u16) -> Option<(usize, u8)> {
     (styled < STYLED_FACES).then(|| {
@@ -719,17 +968,12 @@ pub fn split(styled: u16) -> Option<(usize, u8)> {
 /// paper) takes the tone instead: one fixed light tile would vanish on a
 /// light page and glare on a dark one, and would make every face alike.
 pub fn background(style: usize, face: u8) -> Option<Color> {
-    let definition = definition(style)?;
-    let choices = definition["colors"]["background"]["values"]
-        .as_array()
-        .map_or(0, Vec::len);
-    if choices < 2 {
-        return None;
+    if slot(style, face).is_some() {
+        return still_face(style, face)?.background;
     }
-    choose(style, face, definition, false)
-        .colors
-        .get("background")
-        .copied()
+    let definition = definition(style)?;
+    let chosen = choose(style, face, definition, false);
+    background_from(definition, &chosen)
 }
 
 /// **Draw face `face` of style `style`** filling the square `size` at `at`
@@ -743,22 +987,49 @@ pub fn draw(
     face: u8,
     elapsed_ms: Option<u64>,
 ) {
+    let motion = motion(style);
+    let moving = elapsed_ms.filter(|_| !motion.is_empty());
+    if slot(style, face).is_some() {
+        if let Some(elapsed) = moving {
+            let Some(compiled) = moving_face(style, face) else {
+                return;
+            };
+            let placed = fit_transform(at, size, compiled.width, compiled.height);
+            draw_compiled(
+                scene,
+                placed,
+                &compiled.nodes,
+                compiled.root_opacity,
+                motion,
+                elapsed as f64,
+            );
+        } else {
+            let Some(cached) = still_face(style, face) else {
+                return;
+            };
+            let placed = fit_transform(at, size, cached.width, cached.height);
+            scene.append(&cached.scene, Some(placed));
+        }
+        return;
+    }
+    draw_uncached(scene, at, size, style, face, moving.map(|e| (motion, e)));
+}
+
+fn draw_uncached(
+    scene: &mut Scene,
+    at: Affine,
+    size: f64,
+    style: usize,
+    face: u8,
+    moving: Option<(&super::motion::Motion, u64)>,
+) {
     let Some(definition) = definition(style) else {
         return;
     };
-    let motion = motion(style);
-    let moving = elapsed_ms.filter(|_| !motion.is_empty());
     let chosen = choose(style, face, definition, moving.is_some());
-    let canvas = &definition["canvas"];
-    let (w, h) = (
-        canvas["width"].as_f64().unwrap_or(100.0).max(1.0),
-        canvas["height"].as_f64().unwrap_or(100.0).max(1.0),
-    );
-    let fit = size / w.max(h);
-    let placed = at
-        * Affine::translate(((size - w * fit) * 0.5, (size - h * fit) * 0.5))
-        * Affine::scale(fit);
-    let elements = canvas["elements"]
+    let (w, h) = canvas_size(definition);
+    let placed = fit_transform(at, size, w, h);
+    let elements = definition["canvas"]["elements"]
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or(&[]);
@@ -770,7 +1041,7 @@ pub fn draw(
     let painter = Painter {
         chosen: &chosen,
         ids,
-        motion: moving.map(|elapsed| (motion, elapsed as f64)),
+        motion: moving.map(|(motion, elapsed)| (motion, elapsed as f64)),
     };
     let root = painter.inherit(&definition["attributes"], &Paint::default());
     painter.draw_all(scene, placed, elements, &root);

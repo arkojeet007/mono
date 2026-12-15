@@ -8258,6 +8258,7 @@ dependencies = [
  "koru-env",
  "koru-replication",
  "koru-store-core",
+ "libc",
  "loro",
  "loro-protocol",
  "serde",

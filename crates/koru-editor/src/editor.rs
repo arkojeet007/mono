@@ -2032,24 +2032,15 @@ pub trait Editing {
     /// which deliberately avoids moving an already-visible row.
     fn center_row_in_view(&mut self, i: usize) {
         self.shape_row_now(i);
-        let (body, view) = self.parts();
-        let Some(row) = body.rows.get(i) else {
+        let Some((top, bottom)) = self
+            .body()
+            .rows
+            .get(i)
+            .map(|row| (row.y, row.y + row.height))
+        else {
             return;
         };
-        let band_top = view.chrome_h + theme::MARGIN_TOP;
-        let band_bottom = view.viewport.1 - theme::STATUS_H - 8.0;
-        let band_height = (band_bottom - band_top).max(0.0);
-        let content_h = rowlayout::content_height(body);
-        let max = (content_h - view.content_viewport_h()).max(0.0);
-        let target = if row.height >= band_height {
-            row.y - band_top
-        } else {
-            row.y + row.height / 2.0 - (band_top + band_bottom) / 2.0
-        };
-        // Opening a search result is a discrete navigation, not an animated
-        // page movement. An old animation must not pull it away next frame.
-        view.scroll_anim = None;
-        view.scroll = target.clamp(0.0, max);
+        self.scroll_search_band_into_view(top, bottom);
     }
 
     /// Focus `id` and scroll it into view. `false` if it is not a row here.
@@ -2293,19 +2284,24 @@ pub trait Editing {
         true
     }
 
+    /// Scroll a search match band to the middle of the usable document band
+    /// when possible, clamping at the document's top and bottom edges.
     fn scroll_search_band_into_view(&mut self, top: f32, bottom: f32) {
         let content_h = rowlayout::content_height(self.body());
         let view = self.view_mut();
         let (band_top, band_bottom) = view.scroll_band();
+        let band_height = (band_bottom - band_top).max(0.0);
         let max = (content_h - view.content_viewport_h()).max(0.0);
-        let visible_top = top - view.scroll;
-        let visible_bottom = bottom - view.scroll;
+        let height = (bottom - top).max(0.0);
+        let target = if height >= band_height {
+            top - band_top
+        } else {
+            (top + bottom) / 2.0 - (band_top + band_bottom) / 2.0
+        };
+        // Landing on a search match is a discrete navigation, not an animated
+        // page movement. An old animation must not pull it away next frame.
         view.scroll_anim = None;
-        if visible_top < band_top {
-            view.scroll = (top - band_top).clamp(0.0, max);
-        } else if visible_bottom > band_bottom {
-            view.scroll = (bottom - band_bottom).clamp(0.0, max);
-        }
+        view.scroll = target.clamp(0.0, max);
     }
 
     fn search_flash_deadline(&self) -> Option<Instant> {
@@ -3780,10 +3776,16 @@ pub trait Editing {
         }
         // Empty first body row under the title: collapse into the title rather
         // than no-op at the title seam (must not merge non-empty text into the
-        // document name).
+        // document name, and must not delete a row that owns children).
         if backwards && self.body().empty_first_body_at_start() {
-            self.delete_focused_block(ws);
-            return;
+            let childless = self.body().focused().is_some_and(|row| {
+                ws.children(Parent::Node(row.id))
+                    .is_ok_and(|c| c.is_empty())
+            });
+            if childless {
+                self.delete_focused_block(ws);
+                return;
+            }
         }
         // A multi-line code block cannot merge its text backwards into a
         // one-line node: the structural merge would have to move a `\n` into a
@@ -11593,6 +11595,90 @@ mod tests {
         assert_eq!(e.body.rows.len(), 1, "only the title remains");
         assert!(e.body.focus_is_title());
         assert_eq!(e.body.focused().map(|r| r.caret()), Some(4)); // "Spec"
+    }
+
+    /// Empty first bullet under the title with nested children: Backspace must
+    /// strip the bullet and shift the nested list left rather than deleting the
+    /// whole subtree onto the title. A second Backspace deletes only the now-
+    /// empty plain paragraph and leaves the list intact.
+    #[test]
+    fn backspace_on_empty_first_bullet_under_title_shifts_list_left_without_deleting() {
+        let mut ws = WorkspaceDoc::create(WorkspaceId::new(), "t").unwrap();
+        let doc = ws
+            .insert(Parent::Root, Node::document("Test Bullets").unwrap())
+            .unwrap();
+        let first = ws
+            .insert(Parent::Node(doc), Node::paragraph("").unwrap())
+            .unwrap();
+        ws.wrap_in_list_block(first, ListStyle::Bullet).unwrap();
+        let one = ws
+            .insert(Parent::Node(first), Node::paragraph("One").unwrap())
+            .unwrap();
+        let two = ws
+            .insert(Parent::Node(first), Node::paragraph("Two").unwrap())
+            .unwrap();
+        let three = ws
+            .insert(Parent::Node(two), Node::paragraph("Three").unwrap())
+            .unwrap();
+        let four = ws
+            .insert(Parent::Node(three), Node::paragraph("Four").unwrap())
+            .unwrap();
+        ws.enable_undo();
+
+        let mut e = Editor::rooted_at(&ws, doc, true);
+        e.body.title_row = true;
+        e.body.rebuild(&ws);
+        e.set_viewport(900.0, 560.0);
+        e.body.focus_on(first);
+        e.place_caret(0);
+        e.reflow();
+
+        assert!(!e.body.empty_first_body_at_start());
+        assert!(e.act(&mut ws, Action::DeleteBack { by_word: false }));
+
+        assert_eq!(e.body.focused_id(), Some(first));
+        let rows: Vec<_> = e
+            .body
+            .rows
+            .iter()
+            .skip(1)
+            .map(|r| (r.id, r.list_style, r.depth))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                (first, None, 0),
+                (one, Some(ListStyle::Bullet), 1),
+                (two, Some(ListStyle::Bullet), 1),
+                (three, Some(ListStyle::Bullet), 2),
+                (four, Some(ListStyle::Bullet), 3),
+            ]
+        );
+
+        // Second Backspace removes only the empty plain paragraph and lands on
+        // the title while keeping the promoted bullet list intact.
+        assert!(e.act(&mut ws, Action::DeleteBack { by_word: false }));
+        assert!(e.body.focus_is_title());
+        assert_eq!(
+            e.body.focused().map(|r| r.caret()),
+            Some("Test Bullets".len())
+        );
+        let remaining: Vec<_> = e
+            .body
+            .rows
+            .iter()
+            .skip(1)
+            .map(|r| (r.id, r.list_style, r.depth))
+            .collect();
+        assert_eq!(
+            remaining,
+            vec![
+                (one, Some(ListStyle::Bullet), 1),
+                (two, Some(ListStyle::Bullet), 1),
+                (three, Some(ListStyle::Bullet), 2),
+                (four, Some(ListStyle::Bullet), 3),
+            ]
+        );
     }
 
     /// A document with a title row and `body` paragraphs, the empty one

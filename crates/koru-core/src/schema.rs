@@ -2050,6 +2050,12 @@ impl WorkspaceDoc {
     /// it visually. An interior item splits the list into two containers; a
     /// first or last item simply leaves one side absent. Both containers keep
     /// the original style, so a numbered suffix restarts at 1.
+    ///
+    /// Any nested children of `item` stay in the list instead of traveling out
+    /// with `item` and flattening into plain paragraphs: ordinary children are
+    /// promoted into the following list container (ahead of any trailing
+    /// siblings), and any nested `Kind::ListBlock` child becomes a direct
+    /// sibling under `parent` in document order.
     pub fn extract_list_item(&mut self, item: NodeId) -> Result<bool> {
         self.atomic(|ws| {
             let Parent::Node(block) = ws.parent(item)? else {
@@ -2065,6 +2071,7 @@ impl WorkspaceDoc {
                 return Err(StoreError::NoSuchNode(item));
             };
             let trailing = children[item_at + 1..].to_vec();
+            let item_children = ws.children(Parent::Node(item))?;
             let parent = ws.parent(block)?;
             let block_at = ws.sibling_index(block)?;
 
@@ -2074,14 +2081,66 @@ impl WorkspaceDoc {
                 ws.move_node(item, parent, block_at + 1)?;
             }
 
-            if item_at > 0 && !trailing.is_empty() {
-                let suffix = ws.insert(parent, Node::list_block()?)?;
-                ws.move_node(suffix, parent, block_at + 2)?;
-                ws.set_list_style(suffix, Some(style))?;
-                for (offset, child) in trailing.into_iter().enumerate() {
-                    ws.move_node(child, Parent::Node(suffix), offset)?;
+            enum Segment {
+                Items(Vec<NodeId>),
+                Block(NodeId),
+            }
+            let mut segments: Vec<Segment> = Vec::new();
+            for child in item_children {
+                let is_list_block = ws
+                    .read(child)
+                    .is_ok_and(|child_node| child_node.kind == Kind::ListBlock);
+                if is_list_block {
+                    segments.push(Segment::Block(child));
+                } else if let Some(Segment::Items(run)) = segments.last_mut() {
+                    run.push(child);
+                } else {
+                    segments.push(Segment::Items(vec![child]));
                 }
             }
+
+            let mut insert_at = if item_at == 0 {
+                // `item` sits at `block_at` and `block` (still holding
+                // `trailing`) sits at `block_at + 1`. Prepend a trailing run
+                // of ordinary children directly into `block` so it keeps its
+                // identity and stays merged with `trailing`.
+                if let Some(Segment::Items(last_run)) = segments.last() {
+                    let last_run = last_run.clone();
+                    segments.pop();
+                    for (offset, child) in last_run.into_iter().enumerate() {
+                        ws.move_node(child, Parent::Node(block), offset)?;
+                    }
+                }
+                block_at + 1
+            } else {
+                if !trailing.is_empty() {
+                    if let Some(Segment::Items(run)) = segments.last_mut() {
+                        run.extend(trailing);
+                    } else {
+                        segments.push(Segment::Items(trailing));
+                    }
+                }
+                block_at + 2
+            };
+
+            for segment in segments {
+                match segment {
+                    Segment::Items(run) => {
+                        let suffix = ws.insert(parent, Node::list_block()?)?;
+                        ws.move_node(suffix, parent, insert_at)?;
+                        ws.set_list_style(suffix, Some(style))?;
+                        for (offset, child) in run.into_iter().enumerate() {
+                            ws.move_node(child, Parent::Node(suffix), offset)?;
+                        }
+                        insert_at += 1;
+                    }
+                    Segment::Block(nested) => {
+                        ws.move_node(nested, parent, insert_at)?;
+                        insert_at += 1;
+                    }
+                }
+            }
+
             if ws.children(Parent::Node(block))?.is_empty() {
                 ws.delete(block)?;
             }
@@ -5520,5 +5579,122 @@ mod schema_marker_tests {
             WorkspaceDoc::from_snapshot(&original.export_snapshot().unwrap()).unwrap();
         shallow.restore_snapshot_forward(&target).unwrap();
         assert_eq!(shallow.read(line).unwrap().content.as_text(), Some("old"));
+    }
+
+    #[test]
+    fn extract_list_item_keeps_nested_children_in_the_list() {
+        let mut ws = WorkspaceDoc::create(WorkspaceId::new(), "Lists").unwrap();
+        let doc = ws
+            .insert(Parent::Root, Node::document("Doc").unwrap())
+            .unwrap();
+        let first = ws
+            .insert(Parent::Node(doc), Node::paragraph("").unwrap())
+            .unwrap();
+        let block = ws.wrap_in_list_block(first, ListStyle::Bullet).unwrap();
+        let child_a = ws
+            .insert(Parent::Node(first), Node::paragraph("a").unwrap())
+            .unwrap();
+        let child_b = ws
+            .insert(Parent::Node(first), Node::paragraph("b").unwrap())
+            .unwrap();
+        let grandchild = ws
+            .insert(Parent::Node(child_b), Node::paragraph("b.1").unwrap())
+            .unwrap();
+
+        ws.enable_undo();
+        assert!(ws.extract_list_item(first).unwrap());
+
+        assert_eq!(ws.children(Parent::Node(doc)).unwrap(), vec![first, block]);
+        assert!(ws.children(Parent::Node(first)).unwrap().is_empty());
+        assert_eq!(
+            ws.children(Parent::Node(block)).unwrap(),
+            vec![child_a, child_b]
+        );
+        assert_eq!(
+            ws.children(Parent::Node(child_b)).unwrap(),
+            vec![grandchild]
+        );
+
+        assert!(ws.undo().unwrap());
+        assert_eq!(ws.children(Parent::Node(doc)).unwrap(), vec![block]);
+        assert_eq!(ws.children(Parent::Node(block)).unwrap(), vec![first]);
+        assert_eq!(
+            ws.children(Parent::Node(first)).unwrap(),
+            vec![child_a, child_b]
+        );
+    }
+
+    #[test]
+    fn extract_list_item_preserves_order_with_trailing_and_interior_items() {
+        let mut ws = WorkspaceDoc::create(WorkspaceId::new(), "Lists").unwrap();
+        let doc = ws
+            .insert(Parent::Root, Node::document("Doc").unwrap())
+            .unwrap();
+        let one = ws
+            .insert(Parent::Node(doc), Node::paragraph("one").unwrap())
+            .unwrap();
+        let two = ws
+            .insert(Parent::Node(doc), Node::paragraph("two").unwrap())
+            .unwrap();
+        let three = ws
+            .insert(Parent::Node(doc), Node::paragraph("three").unwrap())
+            .unwrap();
+        let block = ws
+            .wrap_in_list_block_many(&[one, two, three], ListStyle::Numbered)
+            .unwrap();
+        let sub = ws
+            .insert(Parent::Node(two), Node::paragraph("two.a").unwrap())
+            .unwrap();
+
+        assert!(ws.extract_list_item(two).unwrap());
+
+        let doc_children = ws.children(Parent::Node(doc)).unwrap();
+        assert_eq!(doc_children.len(), 3);
+        assert_eq!(doc_children[0], block);
+        assert_eq!(doc_children[1], two);
+        let suffix = doc_children[2];
+        assert_eq!(ws.read(suffix).unwrap().kind, Kind::ListBlock);
+        assert_eq!(
+            ws.read(suffix).unwrap().meta.list_style,
+            Some(ListStyle::Numbered)
+        );
+        assert_eq!(ws.children(Parent::Node(block)).unwrap(), vec![one]);
+        assert!(ws.children(Parent::Node(two)).unwrap().is_empty());
+        assert_eq!(ws.children(Parent::Node(suffix)).unwrap(), vec![sub, three]);
+    }
+
+    #[test]
+    fn extract_list_item_lifts_nested_list_block_as_sibling() {
+        let mut ws = WorkspaceDoc::create(WorkspaceId::new(), "Lists").unwrap();
+        let doc = ws
+            .insert(Parent::Root, Node::document("Doc").unwrap())
+            .unwrap();
+        let first = ws
+            .insert(Parent::Node(doc), Node::paragraph("top").unwrap())
+            .unwrap();
+        let trailing = ws
+            .insert(Parent::Node(doc), Node::paragraph("after").unwrap())
+            .unwrap();
+        let block = ws
+            .wrap_in_list_block_many(&[first, trailing], ListStyle::Bullet)
+            .unwrap();
+        let nested_item = ws
+            .insert(Parent::Node(first), Node::paragraph("num").unwrap())
+            .unwrap();
+        let nested_block = ws
+            .wrap_in_list_block(nested_item, ListStyle::Numbered)
+            .unwrap();
+
+        assert!(ws.extract_list_item(first).unwrap());
+
+        assert_eq!(
+            ws.children(Parent::Node(doc)).unwrap(),
+            vec![first, nested_block, block]
+        );
+        assert_eq!(
+            ws.children(Parent::Node(nested_block)).unwrap(),
+            vec![nested_item]
+        );
+        assert_eq!(ws.children(Parent::Node(block)).unwrap(), vec![trailing]);
     }
 }

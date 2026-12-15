@@ -80,7 +80,7 @@ impl MainView {
         self.snapshot_target_agrees() || self.has_bot_context()
     }
     pub(super) fn bot_context_stands(&self) -> bool {
-        self.context.is_open() && self.active_context_library().is_some()
+        self.context.is_open() && self.has_bot_context()
     }
     pub(super) fn bot_context_unobstructed(&self) -> bool {
         !self.blockers().is_blocking()
@@ -88,17 +88,16 @@ impl MainView {
             && !self.explore.popover_open()
     }
     pub(super) fn bot_context_current(&self) -> bool {
-        self.bot_context_stands()
-            && self.active_context_library().as_ref().map(|d| {
-                (
-                    d.tab,
-                    d.bot,
-                    d.instance,
-                    d.revision,
-                    d.section,
-                    d.routines.as_ref().map(|r| r.revision),
-                )
-            }) == self.bot_context.data.as_ref().map(|d| {
+        if !self.bot_context_stands() {
+            return false;
+        }
+        let tab = self.tabs().active_tab();
+        let active = match &tab.view {
+            TabView::Bot(view) => view.context_identity(tab.id, self.context_view.section()),
+            _ => None,
+        };
+        active
+            == self.bot_context.data.as_ref().map(|d| {
                 (
                     d.tab,
                     d.bot,
@@ -247,9 +246,7 @@ impl MainView {
                 &scene::rect(area.x, area.y, 0.5, area.h),
             );
         }
-        if let Some((tree, frame)) = self.bot_context.layout(&mut self.engine) {
-            frame.paint(&tree, scene_out, root, &mut self.engine);
-        }
+        self.bot_context.paint(&mut self.engine, scene_out, root);
     }
     pub(super) fn focus_bot_context(&mut self) -> bool {
         self.sync_bot_context();
