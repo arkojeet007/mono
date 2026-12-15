@@ -35,7 +35,7 @@ pub(crate) fn guard_changes(
 ) -> Result<Vec<Placement>, Error> {
     use person::{Change, Command};
     let mut guards = vec![];
-    let mut guard = |bot| {
+    let mut guard = |bot| -> Result<(), Error> {
         let p = placement(bot).map_err(|_| Error::EngineUnavailable)?;
         if let Some(ticket) = &p.ticket {
             req.check_placed_rename(db, ticket.bot, ticket.owner)?;
