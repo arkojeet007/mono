@@ -14,21 +14,25 @@ mod preview;
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
-        [] => run(0x44, 0x66, "", false),
-        [mode] if matches!(mode.as_str(), "paired" | "shared") => std::thread::scope(|scope| {
-            let shared = mode == "shared";
-            scope.spawn(move || run(0x44, 0x66, "alpha ", shared));
-            scope.spawn(move || run(0x77, 0x88, "beta ", shared));
-            if shared {
-                scope.spawn(|| run(0x99, 0xbb, "gamma ", true));
-            }
-        }),
-        _ => panic!("expected no arguments, paired or shared"),
+        [] => run(0x44, 0x66, "", false, 0),
+        [mode] if matches!(mode.as_str(), "paired" | "shared" | "rejoined") => {
+            std::thread::scope(|scope| {
+                let shared = mode != "paired";
+                // After returning and rejoining Alpha, only Alpha starts at one.
+                let previous = if mode == "rejoined" { 2 } else { 0 };
+                scope.spawn(move || run(0x44, 0x66, "alpha ", shared, 0));
+                scope.spawn(move || run(0x77, 0x88, "beta ", shared, previous));
+                if shared {
+                    scope.spawn(move || run(0x99, 0xbb, "gamma ", true, previous));
+                }
+            })
+        }
+        _ => panic!("expected no arguments, paired, shared or rejoined"),
     }
 }
 
 #[cfg(windows)]
-fn run(bot_byte: u8, thread_byte: u8, label: &'static str, shared: bool) {
+fn run(bot_byte: u8, thread_byte: u8, label: &'static str, shared: bool, previous: u64) {
     use koru_bots_engine::{Error, bot_database::BotDatabase, sessions::*};
     use koru_session_protocol::{AgentEvent, DelegationLaunch, SessionId};
     use koru_session_runtime::providers::*;
@@ -54,6 +58,7 @@ fn run(bot_byte: u8, thread_byte: u8, label: &'static str, shared: bool) {
         human: String,
         bot: Uuid,
         round: u64,
+        previous: u64,
         result: Mutex<(usize, String)>,
     }
     impl Port for Probe {
@@ -114,7 +119,7 @@ fn run(bot_byte: u8, thread_byte: u8, label: &'static str, shared: bool) {
                 context.push(message(
                     4,
                     self.bot.to_string(),
-                    &format!("Offline echo 1 · {}probe 1", self.label),
+                    &format!("Offline echo {} · {}probe 1", self.previous + 1, self.label),
                 ));
             }
             for reply in context
@@ -177,7 +182,9 @@ fn run(bot_byte: u8, thread_byte: u8, label: &'static str, shared: bool) {
                 body,
                 format!(
                     "Offline echo {} · {}probe {}",
-                    self.round, self.label, self.round
+                    self.previous + self.round,
+                    self.label,
+                    self.round
                 )
             );
             assert_eq!(result.0, 3);
@@ -200,6 +207,7 @@ fn run(bot_byte: u8, thread_byte: u8, label: &'static str, shared: bool) {
         );
         let port = Arc::new(Probe {
             label,
+            previous,
             worker,
             human: format!("person:{owner}"),
             bot,

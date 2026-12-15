@@ -744,6 +744,8 @@ frame before reporting `READY`. It sends no keyboard or pointer input.
 In a separate shared test directory, have the operator prepare all
 three synthetic routes before running `preview_chat.exe shared`. Expect two
 streamed replies per Bot, labeled Alpha, Beta and Gamma respectively.
+Return Alpha alone, then rejoin Alpha and run `preview_chat.exe rejoined`.
+Alpha must restart at turn one while Beta and Gamma continue at turn three.
 Have the operator launch `preview_desktop.exe shared` once per route.
 Each guest uses the same desktop name. A decoded frame checks display
 availability. Verify the workspace and browser markers separately to
