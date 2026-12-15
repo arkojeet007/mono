@@ -42,7 +42,7 @@ fn main() -> std::io::Result<()> {
         if Instant::now() >= deadline {
             break;
         }
-        if frame.update(&mut stream)? {
+        if frame.receive(&mut stream, |_| Ok(()))? {
             if frame.painted {
                 let mut out = io::stdout().lock();
                 out.write_all(b"READY\n")?;
