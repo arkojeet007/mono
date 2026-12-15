@@ -110,6 +110,7 @@ pub(super) enum Stage {
     ChatReady,
     ChatStopped,
     ChatFailed,
+    ProviderStartFailed,
     ChatHeld,
     ChatUnavailable,
     IntegrationUnavailable,
@@ -146,6 +147,9 @@ impl Stage {
             Self::ChatStopped => "The VM is off. Chat is back on Windows.",
             Self::ChatFailed => {
                 "Could not start cloud chat. Check the local cloud service and try again."
+            }
+            Self::ProviderStartFailed => {
+                "The VM started, but the agent couldn’t open a chat. Your bot stayed here. Try Move to cloud again."
             }
             Self::IntegrationUnavailable => {
                 "Couldn’t connect all selected tools. Your bot stayed here. Check the connections or choose fewer tools."
@@ -208,6 +212,7 @@ fn chat_progress(
             (Stage::Allocate, "local") if returning => Stage::ChatStopped,
             (Stage::Allocate, "closing") if returning => Stage::ChatClosing,
             (Stage::ChatStarting, "unavailable") => Stage::ChatUnavailable,
+            (Stage::ChatStarting, "provider-start") => Stage::ProviderStartFailed,
             (Stage::ChatStarting, "integration") => Stage::IntegrationUnavailable,
             (Stage::ChatStarting, "busy") => Stage::Busy,
             (Stage::Allocate | Stage::ChatStarting | Stage::ChatReady, "held") => Stage::ChatHeld,
@@ -322,6 +327,7 @@ fn run_check(selector: String, mut send: impl FnMut(Stage)) -> std::io::Result<S
         Stage::ChatStopped if status.success() && !viewing => Stage::ChatStopped,
         Stage::ChatClosing if status.success() && returning => Stage::ChatClosing,
         Stage::ChatUnavailable if status.code() == Some(3) => Stage::ChatUnavailable,
+        Stage::ProviderStartFailed if status.code() == Some(7) => Stage::ProviderStartFailed,
         Stage::IntegrationUnavailable if status.code() == Some(6) => Stage::IntegrationUnavailable,
         Stage::ChatHeld => Stage::ChatHeld,
         Stage::Busy if status.code() == Some(75) => Stage::Busy,

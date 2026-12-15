@@ -118,6 +118,11 @@ fn vm_chat_progress_requires_ready_and_clean_return() {
     let run = |raw: &str, returning| chat_progress(raw.as_bytes(), returning, &mut |_| {}).unwrap();
     assert_eq!(run("starting\nready\n", false), Stage::ChatReady);
     assert_eq!(
+        run("starting\nprovider-start\n", false),
+        Stage::ProviderStartFailed
+    );
+    assert_eq!(run("provider-start\n", true), Stage::Failed);
+    assert_eq!(
         run("starting\nintegration\n", false),
         Stage::IntegrationUnavailable
     );

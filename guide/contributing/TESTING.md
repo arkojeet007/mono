@@ -676,6 +676,11 @@ both destinations, choose **Use Agent37** for the remote host or
 selected tools through sign-in. A failed remote move must never
 start a local VM. Each destination has a separate home and sign-in.
 
+Wait for the move to finish before sending a message. If the agent fails
+to open a session and the guest confirms shutdown, check that Koru says
+the Bot stayed here and offers **Move to cloud** again. A lost connection
+without shutdown confirmation must still block a second placement.
+
 While the Bot is remote, change only its name in Settings. Reopen
 Settings and check that the roster shows the new name and the same
 conversation still opens. The working folder and agent stay fixed.
