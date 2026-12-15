@@ -663,7 +663,7 @@ fn bots(
                 .iter()
                 .find(|(bot, _)| *bot == id)
                 .map(|(_, v)| v);
-            let heading = if state.cloud_bot == Some(id) {
+            let heading = if state.cloud_bots.contains(&id.as_uuid()) {
                 let cloud =
                     koru_draw::el::icon(koru_draw::icons::CLOUD, koru_draw::theme::IconSize::S)
                         .decorative()
@@ -751,7 +751,7 @@ fn bots(
         };
         line = line.pad_y(Space::S2).radius(Radius::M);
         if let Some(id) = b.bot_id {
-            let label = if state.cloud_bot == Some(id) {
+            let label = if state.cloud_bots.contains(&id.as_uuid()) {
                 format!("{label} · {}", t(l, BotsNewBotCloud))
             } else {
                 label

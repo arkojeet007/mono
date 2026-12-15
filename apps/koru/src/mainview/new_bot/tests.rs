@@ -827,11 +827,47 @@ fn only_the_connected_bot_offers_move_local_until_confirmed_shutdown() {
         receiver,
         signin: None,
         resume: None,
-        bot: None,
+        bot: Some(bot),
     });
     send.send(Progress::Stage(Stage::ChatStopped)).unwrap();
     assert!(v.maintain_cloud_check());
     assert!(v.chat_move_enabled(bot, MenuAction::RouteGrokChat));
+}
+
+#[test]
+#[cfg(all(windows, feature = "cloud-bot-preview"))]
+fn returning_one_of_two_cloud_bots_leaves_the_other_available() {
+    use crate::mainview::cloud_setup::{Check, Progress, Stage};
+    let (mut v, _) = on_bots();
+    let alpha = BotId::mint().as_uuid();
+    let beta = BotId::mint().as_uuid();
+    for (id, stage) in [
+        (Some(alpha), Stage::ChatReady),
+        (Some(beta), Stage::ChatReady),
+        (Some(alpha), Stage::Opened),
+        (None, Stage::ChatStopped),
+        (Some(alpha), Stage::ChatStopped),
+    ] {
+        let (send, receiver) = std::sync::mpsc::channel();
+        v.cloud_check = Some(Check::Startup {
+            receiver,
+            signin: None,
+            resume: None,
+            bot: id,
+        });
+        send.send(Progress::Stage(stage)).unwrap();
+        assert!(v.maintain_cloud_check());
+        if v.chat_connected(beta) {
+            assert!(v.chat_move_enabled(beta, MenuAction::ControlCloud));
+        }
+        if id.is_none() {
+            assert!(v.chat_connected(alpha) && v.chat_connected(beta));
+        }
+    }
+    assert!(!v.chat_connected(alpha));
+    assert!(v.chat_connected(beta));
+    assert!(!v.chat_move_enabled(alpha, MenuAction::ControlCloud));
+    assert!(v.chat_move_enabled(beta, MenuAction::MoveLocal));
 }
 
 #[test]

@@ -757,6 +757,25 @@ and `cargo test -p koru --features cloud-bot-preview --bin koru` for
 in-memory checks. The Windows `preview_chat` example checks two streamed
 turns with an offline guest. Run it only with the separate operator probe.
 
+For the two-Bot check, build the same example with the preview feature
+and use a separate disposable paired operator directory. Leave any
+existing companion and its tickets in place. Run `preview_chat.exe paired`
+there. Expect two matching streamed replies each for Alpha and Beta,
+with each name appearing only in its own replies. The two workers use
+separate in-memory session pools. The check refuses a singleton route.
+Switch the native viewer from Alpha to Beta and back. Check the distinct
+browser markers and workspaces, close the viewer and verify both workers
+remain available. A revoked route must refuse new requests. Only the
+paired test operator can stop this computer. Move local stays disabled
+for the pair. This probe uses synthetic local identities and does not
+establish remote account access.
+
+For a headless check, build `cargo build -p koru --features cloud-bot-preview --example preview_desktop`.
+Have the paired operator launch `preview_desktop.exe alpha` or
+`preview_desktop.exe beta` and supply a one-use viewer ticket on stdin.
+The probe checks the expected desktop name and waits for a painted
+frame before reporting `READY`. It sends no keyboard or pointer input.
+
 Use a Grok, Claude or Codex test Bot with a short main chat and no local
 Routines. Choose **Move to cloud**. On a fresh disk, cancel the sign-in
 dialog first. Confirm the menu still says **Move to cloud**. Retry and

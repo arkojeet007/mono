@@ -42,6 +42,14 @@ fn server(width: u16, height: u16) -> Wire {
 }
 
 #[test]
+fn offline_framebuffer_probe_rejects_a_sibling_desktop() {
+    assert!(connect_checked(&mut server(4, 4), b"aaaabbbb", Some(b"test")).is_ok());
+    for name in [b"beta".as_slice(), b"longer"] {
+        assert!(connect_checked(&mut server(4, 4), b"aaaabbbb", Some(name)).is_err());
+    }
+}
+
+#[test]
 fn authenticates_with_two_independent_blocks_and_requests_one_raw_frame() {
     let mut wire = server(1280, 800);
     let frame = connect(&mut wire, b"aaaabbbb").unwrap();

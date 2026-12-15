@@ -75,10 +75,13 @@ pub(crate) fn remote(req: &person::Request) -> Option<Result<person::Reply, Erro
     static ROUTES: std::sync::Mutex<Destinations> = std::sync::Mutex::new(Destinations::new());
     let metrics = metrics_routine(&req.command);
     let bot = if let Some(id) = metrics {
-        ROUTES
-            .lock()
-            .ok()?
-            .bot(Uuid::parse_str(&req.owner).ok()?, id)?
+        let Ok(routes) = ROUTES.lock() else {
+            return Some(Err(Error::EngineUnavailable));
+        };
+        match routes.bot(Uuid::parse_str(&req.owner).ok()?, id) {
+            Ok(bot) => bot?,
+            Err(reason) => return Some(Err(reason)),
+        }
     } else {
         routine_bot(&req.command)?
     };

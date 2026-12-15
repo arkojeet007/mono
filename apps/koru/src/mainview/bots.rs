@@ -1189,11 +1189,11 @@ impl MainView {
                     {
                         let placed = view
                             .bot()
-                            .is_some_and(|id| self.cloud_bot == Some(id.as_uuid()));
+                            .is_some_and(|id| self.cloud_watch.routes.contains(id.as_uuid()));
                         let treg = placed
                             && view
                                 .bot()
-                                .is_some_and(|id| self.cloud_watch.treg_bot == Some(id.as_uuid()));
+                                .is_some_and(|id| self.cloud_watch.routes.treg(id.as_uuid()));
                         moved |= view.set_cloud_route(placed, treg);
                     }
                     // A conversation's work moved (started, stopped, asked):

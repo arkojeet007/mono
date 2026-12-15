@@ -198,13 +198,13 @@ impl MetricsView {
         self.focus = None;
     }
     #[cfg(any(test, all(windows, feature = "cloud-bot-preview")))]
-    pub(crate) fn set_cloud_bot(&mut self, bot: Option<BotId>) -> bool {
-        if self.state.cloud_bot == bot {
+    pub(crate) fn set_cloud_bots(&mut self, bots: impl Iterator<Item = Uuid> + Clone) -> bool {
+        if self.state.cloud_bots.iter().copied().eq(bots.clone()) {
             return false;
         }
         // Placement changes independently of the usage snapshot. Keep range,
         // sort and scroll, but rebuild the row and its accessible name.
-        self.state.cloud_bot = bot;
+        self.state.cloud_bots = bots.collect();
         self.layouts = Default::default();
         self.frame = None;
         true

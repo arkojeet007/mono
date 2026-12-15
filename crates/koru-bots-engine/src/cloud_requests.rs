@@ -31,7 +31,7 @@ pub(crate) fn metrics_routine(command: &Command) -> Option<Uuid> {
 /// This is a routing hint only. The guest authorizes each read again.
 #[cfg(any(windows, test))]
 #[derive(Default)]
-pub(crate) struct Destinations(VecDeque<(Uuid, Uuid, Uuid)>);
+pub(crate) struct Destinations(VecDeque<(Uuid, Uuid, Option<Uuid>)>);
 
 #[cfg(any(windows, test))]
 impl Destinations {
@@ -39,11 +39,12 @@ impl Destinations {
         Self(VecDeque::new())
     }
 
-    pub(crate) fn bot(&self, owner: Uuid, routine: Uuid) -> Option<Uuid> {
+    pub(crate) fn bot(&self, owner: Uuid, routine: Uuid) -> Result<Option<Uuid>, crate::Error> {
         self.0
             .iter()
             .find(|&&(o, r, _)| (o, r) == (owner, routine))
-            .map(|&(_, _, b)| b)
+            .map(|&(_, _, b)| b.ok_or(crate::Error::NotAllowed))
+            .transpose()
     }
 
     pub(crate) fn observe(&mut self, owner: Uuid, bot: Uuid, reply: &serde_json::Value) {
@@ -53,8 +54,15 @@ impl Destinations {
                 .and_then(|s| Uuid::parse_str(s).ok())
                 .filter(|id| !id.is_nil())
             {
+                // A metrics read has no Bot ID to disambiguate two guests
+                // reporting the same Routine. Never route to the last writer.
+                let target = match self.bot(owner, id) {
+                    Ok(None) => Some(bot),
+                    Ok(Some(previous)) if previous == bot => Some(bot),
+                    _ => None,
+                };
                 self.0.retain(|&(o, r, _)| (o, r) != (owner, id));
-                self.0.push_front((owner, id, bot));
+                self.0.push_front((owner, id, target));
                 self.0.truncate(1024);
             }
         };

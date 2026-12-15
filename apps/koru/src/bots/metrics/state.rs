@@ -45,7 +45,7 @@ pub(super) struct ToolExpansion {
 }
 
 pub(super) struct State {
-    pub cloud_bot: Option<BotId>,
+    pub cloud_bots: std::collections::BTreeSet<Uuid>,
     pub workspace: WorkspaceId,
     pub scope: MetricsScope,
     pub range: MetricsRange,
@@ -73,7 +73,7 @@ pub(super) struct State {
 impl State {
     pub fn new(workspace: WorkspaceId, scope: MetricsScope) -> Self {
         Self {
-            cloud_bot: None,
+            cloud_bots: Default::default(),
             workspace,
             scope,
             range: MetricsRange::Month,

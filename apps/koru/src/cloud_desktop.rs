@@ -3,6 +3,8 @@
 //! serving a desktop can still launch the previous local WebView viewer.
 mod native;
 mod rfb;
+pub(crate) mod routes;
+mod ticket;
 use native::{Desktop, Wake};
 mod header;
 use header::{Header, Hit};
@@ -500,7 +502,7 @@ pub fn run() -> bool {
     let header = Header::new(ticket.as_ref().and_then(|t| t.avatar));
     if ticket.is_some() {
         url.clear();
-    } else if !allowed(&url) {
+    } else if !allowed(&url) || !routes::Routes::read().is_ok_and(|r| r.legacy_viewer_allowed()) {
         return false;
     }
     let ready = Rc::new(Cell::new(false));

@@ -4,22 +4,35 @@ use koru_ai_core::bots::{BotId, BotRequestId, DeviceId};
 use koru_store_core::ids::WorkspaceId;
 
 #[test]
-fn same_bot_replacement_is_detected_even_if_the_gap_was_missed() {
-    let bot = uuid::Uuid::new_v4();
-    let first = Some((bot, std::time::UNIX_EPOCH, false));
-    let second = Some((
-        bot,
-        std::time::UNIX_EPOCH + std::time::Duration::from_secs(1),
-        true,
-    ));
-    assert_eq!(replacement(first, first), None);
-    assert_eq!(replacement(first, None), Some(None));
-    assert_eq!(replacement(None, second), Some(Some(bot)));
-    assert_eq!(replacement(first, second), Some(Some(bot)));
-    assert_eq!(
-        replacement(first, Some((bot, std::time::UNIX_EPOCH, true))),
-        Some(Some(bot))
+fn transient_scan_errors_retry_without_polling_healthy_or_forgetting_unreadable_routes() {
+    let mut attempts = 0;
+    let recovered = rescan(
+        || {
+            attempts += 1;
+            if attempts == 1 {
+                Err(std::io::ErrorKind::PermissionDenied.into())
+            } else {
+                Ok(Routes::default())
+            }
+        },
+        |_| {},
     );
+    assert!(recovered.is_some_and(|r| r.is_empty()));
+    assert_eq!(attempts, 2);
+    let failed = rescan(|| Err(std::io::ErrorKind::PermissionDenied.into()), |_| {});
+    assert!(failed.is_none());
+}
+
+#[test]
+fn setup_return_and_viewer_retain_their_selected_bot() {
+    let bot = uuid::Uuid::new_v4();
+    let scope = format!("{}{}{}", "1".repeat(96), bot.simple(), "2".repeat(32));
+    let selector = format!("m1.{}.{scope}.grok.default", "3".repeat(32));
+    assert_eq!(selected_bot(&selector), Some(bot));
+    assert_eq!(selected_bot(&format!("r1.{}", bot.simple())), Some(bot));
+    assert_eq!(selected_bot(&format!("c1.{}", bot.simple())), Some(bot));
+    assert_eq!(selected_bot("c1."), None);
+    assert_eq!(selected_bot("r1.invalid"), None);
 }
 
 #[test]

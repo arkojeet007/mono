@@ -167,6 +167,14 @@ fn answer(password: &[u8; 8], challenge: &[u8; 16]) -> io::Result<[u8; 16]> {
 }
 
 pub(super) fn connect(stream: &mut (impl Read + Write), password: &[u8; 8]) -> io::Result<Frame> {
+    connect_checked(stream, password, None)
+}
+
+pub(super) fn connect_checked(
+    stream: &mut (impl Read + Write),
+    password: &[u8; 8],
+    expected_name: Option<&[u8]>,
+) -> io::Result<Frame> {
     require(&read::<12>(stream)? == VERSION)?;
     stream.write_all(VERSION)?;
     stream.flush()?;
@@ -193,7 +201,17 @@ pub(super) fn connect(stream: &mut (impl Read + Write), password: &[u8; 8]) -> i
     require(valid_size(width.into(), height.into()))?;
     let pixels = usize::from(width) * usize::from(height);
     read::<16>(stream)?; // Server's default format is replaced below.
-    discard(stream, 4096)?; // The desktop name is untrusted and never displayed.
+    // Only the synthetic probe checks the server's marker. It is never
+    // displayed or used for authorization in the real viewer.
+    if let Some(expected) = expected_name {
+        let length = u32::from_be_bytes(read(stream)?) as usize;
+        require(length <= 4096 && length == expected.len())?;
+        let mut name = vec![0; length];
+        stream.read_exact(&mut name)?;
+        require(name == expected)?;
+    } else {
+        discard(stream, 4096)?;
+    }
 
     // SetPixelFormat: true color, 32 bits, little endian RGBX. Unknown
     // pseudo-encodings are ignored by fixed-size servers.
@@ -364,4 +382,5 @@ pub(super) fn key(stream: &mut impl Write, down: bool, keysym: u32) -> io::Resul
 }
 
 #[cfg(test)]
+#[path = "rfb/tests.rs"]
 mod tests;

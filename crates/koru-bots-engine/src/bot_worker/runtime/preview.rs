@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Windows test build only. A local operator may place a single Grok Bot
-//! and its peer conversations on the companion's pinned guest. Keep the normal engine journal,
+//! Windows test build only. A local operator assigns each Bot and its peer
+//! conversations to a private listener. Keep the normal engine journal,
 //! claims, observation stream, cancellation and Publish transaction.
 use crate::messages::Delivery;
 use hmac::{Hmac, Mac};
@@ -42,7 +42,7 @@ pub(crate) struct Placement {
     _guard: fs::File,
     pub(crate) ticket: Option<Ticket>,
 }
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Ticket {
     #[serde(default)]
@@ -59,6 +59,52 @@ pub(crate) struct Ticket {
 
 fn legacy_provider() -> String {
     "grok".into()
+}
+
+impl Ticket {
+    fn decode(bot: Uuid, bytes: &[u8]) -> Result<Self, ()> {
+        if bytes.len() > 2048 {
+            return Err(());
+        }
+        let ticket: Self = serde_json::from_slice(bytes).map_err(|_| ())?;
+        if bot.is_nil()
+            || ticket.bot != bot
+            || ticket.owner.is_nil()
+            || ticket.thread.is_nil()
+            || ticket.port == 0
+            || ticket.key.len() != 64
+            || !ticket
+                .key
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            || !matches!(ticket.provider.as_str(), "grok" | "claude" | "codex")
+        {
+            return Err(());
+        }
+        Ok(ticket)
+    }
+
+    pub(crate) fn paired(&self) -> bool {
+        self.key.starts_with("b11a0001")
+    }
+
+    // A paired listener proves the precise Bot even if a sibling's port and
+    // key were copied into its ticket. Never retry using a singleton proof.
+    fn proof(&self, side: &[u8], challenge: &Uuid, nonce: &[u8; 32]) -> Hmac<Sha256> {
+        let mut mac = Hmac::<Sha256>::new_from_slice(self.key.as_bytes()).unwrap();
+        if self.paired() {
+            mac.update(b"koru/resident-pair/v1\0");
+        }
+        mac.update(side);
+        mac.update(challenge.as_bytes());
+        mac.update(nonce);
+        if self.paired() {
+            mac.update(self.owner.as_bytes());
+            mac.update(self.bot.as_bytes());
+            mac.update(self.thread.as_bytes());
+        }
+        mac
+    }
 }
 
 pub(super) fn wrap(
@@ -98,22 +144,23 @@ pub(crate) fn placement(bot: Uuid) -> Result<Placement, ()> {
         .open(base.with_extension("lock"))
         .map_err(|_| ())?;
     guard.try_lock_shared().map_err(|_| ())?;
-    let ticket = match fs::File::open(base.with_extension("json")) {
-        Err(e) if e.kind() == ErrorKind::NotFound => None,
-        Ok(f) => {
-            let mut bytes = Vec::new();
-            f.take(2049).read_to_end(&mut bytes).map_err(|_| ())?;
-            if bytes.len() > 2048 {
-                return Err(());
-            }
-            Some(serde_json::from_slice(&bytes).map_err(|_| ())?)
-        }
-        Err(_) => return Err(()),
-    };
+    let ticket = read_ticket(bot, &base)?;
     Ok(Placement {
         _guard: guard,
         ticket,
     })
+}
+
+fn read_ticket(bot: Uuid, base: &std::path::Path) -> Result<Option<Ticket>, ()> {
+    match fs::File::open(base.with_extension("json")) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Ok(f) => {
+            let mut bytes = Vec::new();
+            f.take(2049).read_to_end(&mut bytes).map_err(|_| ())?;
+            Ticket::decode(bot, &bytes).map(Some)
+        }
+        Err(_) => Err(()),
+    }
 }
 
 impl ManagedProviderFactory for Router {
@@ -128,14 +175,10 @@ impl ManagedProviderFactory for Router {
             .and_then(|s| s.model.as_ref())
             .map_or("default", |m| m.as_str());
         if ticket.bot != self.bot
-            || !matches!(ticket.provider.as_str(), "grok" | "claude" | "codex")
             || request.provider.as_str() != ticket.provider
             // Side threads seed their own defaults. They use the pinned guest
             // session model and must pass the peer-only projection below.
             || (ticket.thread == self.thread && ticket.model != model)
-            || ticket.key.len() != 64
-            || ticket.port == 0
-            || ticket.owner.is_nil()
             || request
                 .delegation
                 .as_ref()
@@ -186,38 +229,88 @@ impl ProviderWake for Wake {
     fn wake(&self) {}
 }
 
+// Legacy listeners don't bind a Bot into their proof. Refuse them when
+// another placement exists, including an incomplete or unreadable sibling.
+fn unique_route(
+    ticket: &Ticket,
+    names: impl Iterator<Item = std::io::Result<std::ffi::OsString>>,
+) -> std::io::Result<()> {
+    let mut found = false;
+    for name in names {
+        let name = name?;
+        let Some(name) = name.to_str() else { continue };
+        if name.len() != 40
+            || !name.is_ascii()
+            || !name[..3].eq_ignore_ascii_case("vm-")
+            || !name[35..].eq_ignore_ascii_case(".json")
+        {
+            continue;
+        }
+        let Ok(bot) = Uuid::parse_str(&name[3..35]) else {
+            continue;
+        };
+        if bot == ticket.bot && !found {
+            found = true;
+        } else if bot == ticket.bot || !ticket.paired() {
+            return Err(ErrorKind::PermissionDenied.into());
+        }
+    }
+    found
+        .then_some(())
+        .ok_or_else(|| ErrorKind::PermissionDenied.into())
+}
+
 // Authenticate both ends before any text leaves the worker. Use independent
 // challenges so a captured client proof cannot be used on a new connection.
 pub(crate) fn authenticate(ticket: &Ticket, purpose: &[u8]) -> std::io::Result<TcpStream> {
+    // A pooled worker can outlive its connection. Recheck the local fence
+    // before dialing. The operator checks expiry and revocation at admission.
+    let base = std::env::current_exe()?.with_file_name(format!("vm-{}", ticket.bot.simple()));
+    let dir = base.parent().ok_or(ErrorKind::NotFound)?;
+    unique_route(
+        ticket,
+        fs::read_dir(dir)?.map(|entry| entry.map(|e| e.file_name())),
+    )?;
+    if read_ticket(ticket.bot, &base).ok().flatten().as_ref() != Some(ticket) {
+        return Err(ErrorKind::PermissionDenied.into());
+    }
     let mut socket = TcpStream::connect_timeout(
         &SocketAddrV4::new(Ipv4Addr::LOCALHOST, ticket.port).into(),
         Duration::from_secs(2),
     )?;
     socket.set_write_timeout(Some(Duration::from_secs(3)))?;
     socket.set_read_timeout(Some(Duration::from_secs(4)))?;
-    let challenge = Uuid::new_v4();
+    handshake(&mut socket, ticket, purpose, Uuid::new_v4())?;
+    Ok(socket)
+}
+
+fn handshake(
+    socket: &mut (impl Read + Write),
+    ticket: &Ticket,
+    purpose: &[u8],
+    challenge: Uuid,
+) -> std::io::Result<()> {
     socket.write_all(challenge.as_bytes())?;
     let mut nonce = [0; 32];
     let mut proof = [0; 32];
     socket.read_exact(&mut nonce)?;
     socket.read_exact(&mut proof)?;
-    let mac = |side: &[u8]| {
-        let mut mac = Hmac::<Sha256>::new_from_slice(ticket.key.as_bytes()).unwrap();
-        mac.update(side);
-        mac.update(challenge.as_bytes());
-        mac.update(&nonce);
-        mac
-    };
-    mac(b"operator")
+    ticket
+        .proof(b"operator", &challenge, &nonce)
         .verify_slice(&proof)
         .map_err(|_| ErrorKind::PermissionDenied)?;
-    socket.write_all(&mac(purpose).finalize().into_bytes())?;
+    socket.write_all(
+        &ticket
+            .proof(purpose, &challenge, &nonce)
+            .finalize()
+            .into_bytes(),
+    )?;
     let mut ready = [0];
     socket.read_exact(&mut ready)?;
     if ready != [1] {
         return Err(ErrorKind::InvalidData.into());
     }
-    Ok(socket)
+    Ok(())
 }
 
 struct Guest {

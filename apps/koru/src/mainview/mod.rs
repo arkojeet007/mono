@@ -850,8 +850,6 @@ pub struct MainView {
     cloud_check: Option<cloud_setup::Check>,
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
     cloud_watch: cloud_setup::Watch,
-    #[cfg(all(windows, feature = "cloud-bot-preview"))]
-    cloud_bot: Option<uuid::Uuid>,
     /// **The trashed Bots and Bot conversations, for the Trash tab** (S14):
     /// read only while a Trash tab is in front, off the window thread.
     bot_trash: crate::bots::trash::BotTrash,
@@ -2112,7 +2110,7 @@ impl MainView {
         content_services: bool,
     ) -> Self {
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
-        let (cloud_watch, cloud_bot) = cloud_setup::Watch::start(content_services.then_some(&agent));
+        let cloud_watch = cloud_setup::Watch::start(content_services.then_some(&agent));
         Self {
             panes: panes::PaneTree::new(Tab::welcome()),
             viewport: (900.0, 560.0),
@@ -2152,8 +2150,6 @@ impl MainView {
             bot_roster_action: None,
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             cloud_check: None,
-            #[cfg(all(windows, feature = "cloud-bot-preview"))]
-            cloud_bot,
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             cloud_watch,
             bot_trash: crate::bots::trash::BotTrash::default(),
@@ -5408,7 +5404,7 @@ impl MainView {
                         && self.chat_move_enabled(bot.as_uuid(), action)
                 }
                 #[cfg(all(windows, feature = "cloud-bot-preview"))]
-                (None, MenuAction::BotTeamPause(_)) if self.cloud_bot.is_some() => false,
+                (None, MenuAction::BotTeamPause(_)) if !self.cloud_watch.routes.is_empty() => false,
                 #[cfg(all(windows, feature = "cloud-bot-preview"))]
                 (
                     Some(bot),

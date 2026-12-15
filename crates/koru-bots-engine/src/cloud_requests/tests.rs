@@ -28,12 +28,32 @@ fn only_known_guest_routine_metrics_follow_the_owner() {
         serde_json::json!({"routine":{"id":routine}}),
     ] {
         let mut routes = Destinations::new();
-        assert_eq!(routes.bot(owner, routine), None);
+        assert_eq!(routes.bot(owner, routine).unwrap(), None);
         routes.observe(owner, bot, &report);
-        assert_eq!(routes.bot(owner, routine), Some(bot));
-        assert_eq!(routes.bot(Uuid::new_v4(), routine), None);
-        assert_eq!(routes.bot(owner, Uuid::new_v4()), None);
+        assert_eq!(routes.bot(owner, routine).unwrap(), Some(bot));
+        assert_eq!(routes.bot(Uuid::new_v4(), routine).unwrap(), None);
+        assert_eq!(routes.bot(owner, Uuid::new_v4()).unwrap(), None);
     }
+}
+
+#[test]
+fn colliding_routine_ids_cannot_redirect_metrics_between_bots() {
+    let mut routes = Destinations::new();
+    let owner = Uuid::new_v4();
+    let (alpha, beta) = (Uuid::new_v4(), Uuid::new_v4());
+    let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+    let report = |id| serde_json::json!({"routine":{"id":id}});
+    routes.observe(owner, alpha, &report(a));
+    routes.observe(owner, beta, &report(b));
+    assert_eq!(routes.bot(owner, a).unwrap(), Some(alpha));
+    assert_eq!(routes.bot(owner, b).unwrap(), Some(beta));
+    routes.observe(owner, beta, &report(a));
+    routes.observe(owner, alpha, &report(a));
+    assert!(matches!(
+        routes.bot(owner, a),
+        Err(crate::Error::NotAllowed)
+    ));
+    assert_eq!(routes.bot(owner, b).unwrap(), Some(beta));
 }
 
 #[test]

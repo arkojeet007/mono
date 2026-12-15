@@ -2,6 +2,142 @@
 use super::*;
 use crate::messages::{Content, InputMessage, Turn};
 
+fn route(bot: u8, thread: u8, key: &str) -> Ticket {
+    let bot = Uuid::from_bytes([bot; 16]);
+    let bytes = serde_json::to_vec(&json!({
+        "owner": Uuid::from_bytes([0x11; 16]), "bot": bot,
+        "thread": Uuid::from_bytes([thread; 16]),
+        "provider": "grok", "model": "default", "port": 32145, "key": key
+    }))
+    .unwrap();
+    assert!(Ticket::decode(Uuid::new_v4(), &bytes).is_err());
+    Ticket::decode(bot, &bytes).unwrap()
+}
+
+#[test]
+fn legacy_auth_requires_a_single_unambiguous_placement() {
+    let old = route(0x44, 0x66, &"a".repeat(64));
+    let paired = route(0x44, 0x66, &format!("b11a0001{}", "a".repeat(56)));
+    let alpha = format!("vm-{}.json", old.bot.simple());
+    let beta = format!("vm-{}.json", Uuid::new_v4().simple());
+    let allowed = |ticket: &Ticket, names: &[&str]| {
+        unique_route(ticket, names.iter().map(|s| Ok((*s).into()))).is_ok()
+    };
+    assert!(allowed(&old, &[&alpha, "koru.exe", "vm-preview.lock"]));
+    assert!(!allowed(&old, &[&alpha, &beta]));
+    assert!(allowed(&paired, &[&beta, &alpha]));
+    for t in [old, paired] {
+        assert!(!allowed(&t, &[&beta]));
+        assert!(!allowed(&t, &[&alpha, &alpha.to_ascii_uppercase()]));
+    }
+}
+
+#[test]
+fn paired_proof_binds_both_directions_to_the_owner_bot_and_thread() {
+    let secret = format!("b11a0001{}", "a".repeat(56));
+    let alpha = route(0x44, 0x66, &secret);
+    let beta = route(0x77, 0x88, &secret);
+    let challenge = Uuid::from_bytes([2; 16]);
+    let nonce = [3; 32];
+    let proof = alpha
+        .proof(b"operator", &challenge, &nonce)
+        .finalize()
+        .into_bytes();
+    assert_eq!(
+        format!("{proof:x}"),
+        "244bc9dfcb96a368530c10518e242bdfbe94d2df2ba06ebfcd2e40f16687b28e"
+    );
+    for changed in [
+        Ticket {
+            bot: beta.bot,
+            ..alpha.clone()
+        },
+        Ticket {
+            thread: beta.thread,
+            ..alpha.clone()
+        },
+        Ticket {
+            owner: Uuid::new_v4(),
+            ..alpha.clone()
+        },
+        beta,
+    ] {
+        for side in [b"operator".as_slice(), b"worker", b"routine"] {
+            let mac = alpha
+                .proof(side, &challenge, &nonce)
+                .finalize()
+                .into_bytes();
+            assert!(
+                changed
+                    .proof(side, &challenge, &nonce)
+                    .verify_slice(&mac)
+                    .is_err()
+            );
+        }
+    }
+    let legacy = route(0x44, 0x66, &"a".repeat(64));
+    let legacy_proof = |key: &str| {
+        let mut mac = Hmac::<Sha256>::new_from_slice(key.as_bytes()).unwrap();
+        mac.update(b"operator");
+        mac.update(challenge.as_bytes());
+        mac.update(&nonce);
+        mac.finalize().into_bytes()
+    };
+    assert!(
+        alpha
+            .proof(b"operator", &challenge, &nonce)
+            .verify_slice(&legacy_proof(&secret))
+            .is_err()
+    );
+    legacy
+        .proof(b"operator", &challenge, &nonce)
+        .verify_slice(&legacy_proof(&legacy.key))
+        .unwrap();
+}
+
+#[test]
+fn stale_and_revoked_routes_stop_before_the_prompt() {
+    struct Wire {
+        input: std::io::Cursor<Vec<u8>>,
+        sent: Vec<u8>,
+    }
+    impl Read for Wire {
+        fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+            self.input.read(bytes)
+        }
+    }
+    impl Write for Wire {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.sent.write(bytes)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let ticket = route(0x44, 0x66, &format!("b11a0001{}", "b".repeat(56)));
+    let nonce = [5; 32];
+    let fresh = Uuid::new_v4();
+    let mac = ticket
+        .proof(b"operator", &fresh, &nonce)
+        .finalize()
+        .into_bytes();
+    for (challenge, ready, accepts, bytes) in [
+        (Uuid::new_v4(), 1, false, 16),
+        (fresh, 0, false, 48),
+        (fresh, 1, true, 48),
+    ] {
+        let mut wire = Wire {
+            input: std::io::Cursor::new([&nonce[..], &mac[..], &[ready]].concat()),
+            sent: Vec::new(),
+        };
+        assert_eq!(
+            handshake(&mut wire, &ticket, b"worker", challenge).is_ok(),
+            accepts
+        );
+        assert_eq!(wire.sent.len(), bytes);
+    }
+}
+
 #[test]
 fn vm_review_round_trip_preserves_stream_and_matches_turn_and_nonce() {
     use std::io::{BufRead, BufReader};

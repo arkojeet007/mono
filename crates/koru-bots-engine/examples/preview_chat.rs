@@ -12,6 +12,19 @@ use koru_bots_engine::messages;
 mod preview;
 #[cfg(windows)]
 fn main() {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    match args.as_slice() {
+        [] => run(0x44, 0x66, ""),
+        [mode] if mode == "paired" => std::thread::scope(|scope| {
+            scope.spawn(|| run(0x44, 0x66, "alpha "));
+            scope.spawn(|| run(0x77, 0x88, "beta "));
+        }),
+        _ => panic!("expected no arguments or paired"),
+    }
+}
+
+#[cfg(windows)]
+fn run(bot_byte: u8, thread_byte: u8, label: &'static str) {
     use koru_bots_engine::{Error, bot_database::BotDatabase, sessions::*};
     use koru_session_protocol::{AgentEvent, DelegationLaunch, SessionId};
     use koru_session_runtime::providers::*;
@@ -22,8 +35,8 @@ fn main() {
     };
     use uuid::Uuid;
     let owner = Uuid::from_bytes([0x11; 16]);
-    let bot = Uuid::from_bytes([0x44; 16]);
-    let thread = Uuid::from_bytes([0x66; 16]);
+    let bot = Uuid::from_bytes([bot_byte; 16]);
+    let thread = Uuid::from_bytes([thread_byte; 16]);
     let worker = Uuid::new_v4();
     struct Deny;
     impl ManagedProviderFactory for Deny {
@@ -32,6 +45,7 @@ fn main() {
         }
     }
     struct Probe {
+        label: &'static str,
         worker: Uuid,
         human: String,
         bot: Uuid,
@@ -88,8 +102,16 @@ fn main() {
                 message(2, self.bot.to_string(), "OK"),
             ];
             if self.round == 2 {
-                context.push(message(3, self.human.clone(), "probe 1"));
-                context.push(message(4, self.bot.to_string(), "Offline echo 1 · probe 1"));
+                context.push(message(
+                    3,
+                    self.human.clone(),
+                    &format!("{}probe 1", self.label),
+                ));
+                context.push(message(
+                    4,
+                    self.bot.to_string(),
+                    &format!("Offline echo 1 · {}probe 1", self.label),
+                ));
             }
             for reply in context
                 .iter_mut()
@@ -113,7 +135,7 @@ fn main() {
                 work: vec![message(
                     2 * self.round + 1,
                     self.human.clone(),
-                    &format!("probe {}", self.round),
+                    &format!("{}probe {}", self.label, self.round),
                 )],
                 older_history_available: false,
                 continuation: false,
@@ -149,7 +171,10 @@ fn main() {
             assert_eq!(result.1, body);
             assert_eq!(
                 body,
-                format!("Offline echo {} · probe {}", self.round, self.round)
+                format!(
+                    "Offline echo {} · {}probe {}",
+                    self.round, self.label, self.round
+                )
             );
             assert_eq!(result.0, 3);
             result.0 = 4;
@@ -161,7 +186,15 @@ fn main() {
     }
     let mut pool = Pool::new(worker, BotDatabase::in_memory().unwrap()).unwrap();
     for round in 1..=2 {
+        let placement = preview::placement(bot).expect("invalid placement");
+        let ticket = placement.ticket.as_ref().expect("missing fixture route");
+        assert!(
+            ticket.owner == owner
+                && ticket.thread == thread
+                && ticket.paired() == !label.is_empty()
+        );
         let port = Arc::new(Probe {
+            label,
             worker,
             human: format!("person:{owner}"),
             bot,
@@ -183,14 +216,7 @@ fn main() {
                 questions: false,
                 account: None,
             },
-            factory: preview::wrap(
-                Arc::new(Deny),
-                None,
-                bot,
-                thread,
-                preview::placement(bot),
-                None,
-            ),
+            factory: preview::wrap(Arc::new(Deny), None, bot, thread, Ok(placement), None),
             port: port.clone(),
         })
         .unwrap();
@@ -205,6 +231,8 @@ fn main() {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(port.result.lock().unwrap().0, 4);
-        println!("Turn {round} passed with two streamed chunks and one matching publication.");
+        println!(
+            "{label}Turn {round} passed with two streamed chunks and one matching publication."
+        );
     }
 }

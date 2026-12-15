@@ -4,6 +4,7 @@
 pub(super) mod grok;
 mod signin;
 use super::{Instant, MainView, ToastPayload};
+use crate::cloud_desktop::routes::Routes;
 use koru_ai_core::bots::{Bot, BotLifecycle};
 pub(super) use signin::Progress;
 use signin::SignIn;
@@ -175,6 +176,17 @@ fn is_chat(request: &str) -> bool {
     request.starts_with("m1.") || request.starts_with("r1.") || request.starts_with("c1.")
 }
 
+fn selected_bot(selector: &str) -> Option<uuid::Uuid> {
+    let id = if let Some(s) = selector.strip_prefix("m1.") {
+        s.split('.').nth(1)?.get(96..128)?
+    } else {
+        selector
+            .strip_prefix("r1.")
+            .or_else(|| selector.strip_prefix("c1."))?
+    };
+    uuid::Uuid::parse_str(id).ok().filter(|id| !id.is_nil())
+}
+
 fn chat_progress(
     reader: impl std::io::BufRead,
     returning: bool,
@@ -212,6 +224,18 @@ fn run_check(selector: String, mut send: impl FnMut(Stage)) -> std::io::Result<S
     };
     let returning = selector.starts_with("r1.");
     let viewing = selector.starts_with("c1.");
+    if returning
+        && !selected_bot(&selector)
+            .is_some_and(|bot| Routes::read().is_ok_and(|routes| routes.can_return(bot)))
+    {
+        return Ok(Stage::ChatWorking);
+    }
+    if viewing
+        && !selected_bot(&selector)
+            .is_some_and(|bot| Routes::read().is_ok_and(|routes| routes.can_view(bot)))
+    {
+        return Ok(Stage::ViewerFailed);
+    }
     let helper = env::current_exe()?.with_file_name("koru-cloud-prepare.ps1");
     let system = env::var_os("SystemRoot")
         .map(PathBuf::from)
@@ -275,7 +299,7 @@ fn run_check(selector: String, mut send: impl FnMut(Stage)) -> std::io::Result<S
     Ok(match result {
         Stage::ChatReady if status.success() && !viewing && !returning => Stage::ChatReady,
         Stage::Opened if status.success() && viewing => Stage::Opened,
-        Stage::ChatStopped if status.success() => Stage::ChatStopped,
+        Stage::ChatStopped if status.success() && !viewing => Stage::ChatStopped,
         Stage::ChatClosing if status.success() && returning => Stage::ChatClosing,
         Stage::ChatUnavailable if status.code() == Some(3) => Stage::ChatUnavailable,
         Stage::IntegrationUnavailable if status.code() == Some(6) => Stage::IntegrationUnavailable,
@@ -295,71 +319,47 @@ pub(super) enum Check {
     Grok(grok::Pending),
 }
 
-// A replaced ticket is only an invalidation signal. Neither credentials nor
-// the VM's port belong in the UI. Every read still authenticates the owner.
-type TicketStamp = (uuid::Uuid, std::time::SystemTime, bool);
-fn ticket_stamp() -> Option<TicketStamp> {
-    #[cfg(not(test))]
-    {
-        let base = std::env::current_exe().ok()?;
-        for entry in std::fs::read_dir(base.parent()?).ok()?.flatten() {
-            let name = entry.file_name();
-            if let Some(id) = name
-                .to_str()
-                .and_then(|n| n.strip_prefix("vm-"))
-                .and_then(|n| n.strip_suffix(".json"))
-                .filter(|id| id.len() == 32)
-                .and_then(|id| uuid::Uuid::parse_str(id).ok())
-            {
-                // The operator fences local execution with a small starting
-                // marker. Only a full ticket represents a connected computer.
-                let metadata = entry.metadata().ok()?;
-                if metadata.len() >= 128 {
-                    #[derive(serde::Deserialize)]
-                    struct Integration {
-                        #[serde(default)]
-                        treg: bool,
-                    }
-                    let treg = metadata.len() <= 4096
-                        && std::fs::File::open(entry.path())
-                            .ok()
-                            .and_then(|file| {
-                                serde_json::from_reader::<_, Integration>(std::io::Read::take(
-                                    file, 4096,
-                                ))
-                                .ok()
-                            })
-                            .is_some_and(|i| i.treg);
-                    return Some((id, metadata.modified().ok()?, treg));
-                }
-            }
-        }
-    }
-    None
-}
-
 pub(super) struct Watch {
-    changes: std::sync::mpsc::Receiver<(Option<uuid::Uuid>, bool)>,
-    pub(super) treg_bot: Option<uuid::Uuid>,
+    changes: std::sync::mpsc::Receiver<Routes>,
+    pub(super) routes: Routes,
+    ready: bool,
     _live: std::sync::Arc<()>,
 }
 
+// Writers can still hold a ticket exclusively after the final notification.
+// Retry these short races off the event thread. Never poll a healthy folder.
+fn rescan(
+    mut read: impl FnMut() -> std::io::Result<Routes>,
+    mut pause: impl FnMut(std::time::Duration),
+) -> Option<Routes> {
+    let mut last = read().ok();
+    for ms in [50, 150, 500, 1000] {
+        if last.as_ref().is_some_and(|r| !r.needs_retry()) {
+            break;
+        }
+        pause(std::time::Duration::from_millis(ms));
+        if let Ok(current) = read() {
+            last = Some(current);
+        }
+    }
+    last
+}
+
 impl Watch {
-    pub(super) fn start(agent: Option<&crate::agent::AgentLink>) -> (Self, Option<uuid::Uuid>) {
+    pub(super) fn start(agent: Option<&crate::agent::AgentLink>) -> Self {
         let (send, changes) = std::sync::mpsc::channel();
         let live = std::sync::Arc::new(());
-        let initial = agent.and_then(|_| ticket_stamp());
         if let Some(agent) = agent.filter(|_| !cfg!(test)) {
             let open = std::sync::Arc::downgrade(&live);
-            // The shell may install its event-loop proxy after this view opens.
             let agent = agent.clone();
             let _ = std::thread::Builder::new()
                 .name("bot-placement".into())
                 .spawn(move || {
                     use windows::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
                     use windows::Win32::Storage::FileSystem::{
-                        FILE_NOTIFY_CHANGE_FILE_NAME, FindCloseChangeNotification,
-                        FindFirstChangeNotificationW, FindNextChangeNotification,
+                        FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE,
+                        FindCloseChangeNotification, FindFirstChangeNotificationW,
+                        FindNextChangeNotification,
                     };
                     use windows::Win32::System::Threading::WaitForSingleObject;
                     let Ok(exe) = std::env::current_exe() else {
@@ -367,69 +367,80 @@ impl Watch {
                     };
                     let Some(dir) = exe.parent() else { return };
                     let path = windows::core::HSTRING::from(dir.as_os_str());
-                    // SAFETY: this worker owns the directory notification handle
-                    // until the final close. No I/O runs on the window thread.
-                    let Ok(handle) = (unsafe {
-                        FindFirstChangeNotificationW(&path, false, FILE_NOTIFY_CHANGE_FILE_NAME)
-                    }) else {
-                        return;
+                    // Register notifications before the first scan so a ticket
+                    // replaced during startup is observed on the next pass.
+                    // SAFETY: this worker owns the handle until the final close.
+                    let subscribe = || unsafe {
+                        FindFirstChangeNotificationW(
+                            &path,
+                            false,
+                            FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE,
+                        )
                     };
-                    let mut seen = initial;
+                    let mut handle = subscribe();
+                    let mut seen = None;
                     let mut check = true;
                     while open.strong_count() > 0 {
                         if check {
-                            let current = ticket_stamp();
-                            if let Some(bot) = replacement(seen, current) {
-                                if send.send((bot, current.is_some_and(|s| s.2))).is_err() {
+                            let next = rescan(Routes::read, std::thread::sleep);
+                            check = next.is_none();
+                            if let Some(routes) = next
+                                && seen.as_ref() != Some(&routes)
+                            {
+                                if send.send(routes.clone()).is_err() {
                                     break;
                                 }
                                 agent.wake_loop();
+                                seen = Some(routes);
                             }
-                            seen = current;
                         }
-                        check = match unsafe { WaitForSingleObject(handle, 5000) } {
-                            WAIT_TIMEOUT => false,
-                            WAIT_OBJECT_0
-                                if unsafe { FindNextChangeNotification(handle) }.is_ok() =>
-                            {
-                                true
+                        if let Ok(active) = &handle {
+                            match unsafe { WaitForSingleObject(*active, 5000) } {
+                                WAIT_TIMEOUT => continue,
+                                WAIT_OBJECT_0
+                                    if unsafe { FindNextChangeNotification(*active) }.is_ok() =>
+                                {
+                                    check = true;
+                                    continue;
+                                }
+                                _ => {
+                                    let _ = unsafe { FindCloseChangeNotification(*active) };
+                                }
                             }
-                            _ => break,
-                        };
+                        }
+                        // Losing the notification subscription must not freeze
+                        // the placement snapshot for the rest of this session.
+                        std::thread::sleep(std::time::Duration::from_secs(5));
+                        handle = subscribe();
+                        check = true;
                     }
-                    let _ = unsafe { FindCloseChangeNotification(handle) };
+                    if let Ok(handle) = handle {
+                        let _ = unsafe { FindCloseChangeNotification(handle) };
+                    }
                 });
         }
-        (
-            Self {
-                changes,
-                treg_bot: initial.filter(|s| s.2).map(|s| s.0),
-                _live: live,
-            },
-            initial.map(|t| t.0),
-        )
+        Self {
+            changes,
+            routes: Routes::default(),
+            ready: cfg!(test) || agent.is_none(),
+            _live: live,
+        }
     }
-}
-
-fn replacement(
-    previous: Option<TicketStamp>,
-    current: Option<TicketStamp>,
-) -> Option<Option<uuid::Uuid>> {
-    (previous != current).then(|| current.map(|stamp| stamp.0))
 }
 
 impl MainView {
     pub(super) fn maintain_cloud_placement(&mut self) -> bool {
-        let Some((next, treg)) = self.cloud_watch.changes.try_iter().last() else {
+        let Some(next) = self.cloud_watch.changes.try_iter().last() else {
             return false;
         };
-        self.cloud_watch.treg_bot = next.filter(|_| treg);
-        let old = std::mem::replace(&mut self.cloud_bot, next);
+        self.cloud_watch.ready = true;
+        let changed = self.cloud_watch.routes.changed(&next);
+        self.cloud_watch.routes = next;
         for (_, group) in self.panes.iter_groups_mut() {
             for tab in group.tabs_mut().iter_mut() {
                 if let super::TabView::Bot(view) = &mut tab.view
                     && let Some(bot) = view.bot()
-                    && [old, next].contains(&Some(bot.as_uuid()))
+                    && changed.contains(&bot.as_uuid())
                 {
                     if let Some(chat) = view.conversation_mut() {
                         chat.bot_connection_changed(bot);
@@ -442,7 +453,7 @@ impl MainView {
     }
 
     pub(super) fn chat_connected(&self, id: uuid::Uuid) -> bool {
-        self.cloud_bot == Some(id)
+        self.cloud_watch.routes.contains(id)
     }
 
     pub(super) fn chat_move_action(&self, id: uuid::Uuid) -> super::MenuAction {
@@ -456,10 +467,13 @@ impl MainView {
     pub(super) fn chat_move_enabled(&self, bot: uuid::Uuid, action: super::MenuAction) -> bool {
         self.cloud_check.is_none()
             && match action {
-                super::MenuAction::RouteGrokChat => self.cloud_bot.is_none(),
-                super::MenuAction::MoveLocal | super::MenuAction::ControlCloud => {
-                    self.chat_connected(bot)
+                // Only the explicit paired fixture can admit a second Bot.
+                // A general second move still requires a transfer decision.
+                super::MenuAction::RouteGrokChat => {
+                    self.cloud_watch.ready && self.cloud_watch.routes.is_empty()
                 }
+                super::MenuAction::MoveLocal => self.cloud_watch.routes.can_return(bot),
+                super::MenuAction::ControlCloud => self.cloud_watch.routes.can_view(bot),
                 _ => false,
             }
     }
@@ -496,11 +510,7 @@ impl MainView {
         } else {
             Stage::Allocate
         };
-        let bot = selector
-            .strip_prefix("m1.")
-            .and_then(|s| s.split('.').nth(1))
-            .and_then(|scope| scope.get(96..128))
-            .and_then(|id| uuid::Uuid::parse_str(id).ok());
+        let bot = selected_bot(&selector);
         let resume = tab
             .filter(|_| bot.is_some())
             .map(|tab| (tab, selector.clone()));
@@ -613,10 +623,12 @@ impl MainView {
                 selection,
             );
         }
-        match stage {
-            Stage::ChatReady | Stage::ChatHeld => self.cloud_bot = *bot,
-            Stage::ChatStopped => self.cloud_bot = None,
-            _ => {}
+        if let Some(id) = *bot {
+            match stage {
+                Stage::ChatReady | Stage::ChatHeld => self.cloud_watch.routes.mark(id, true),
+                Stage::ChatStopped => self.cloud_watch.routes.mark(id, false),
+                _ => {}
+            }
         }
         if !stage.running() {
             self.cloud_check = None;

@@ -139,7 +139,8 @@ fn placement_updates_the_cached_row_without_changing_the_report() {
     let bot = data.bots.rows[0].bot_id.unwrap();
     v.set_viewport(1220., 720.);
     for placement in [None, Some(bot), None] {
-        v.set_cloud_bot(placement);
+        let ids = placement.into_iter().map(|id| id.as_uuid());
+        v.set_cloud_bots(ids.clone());
         v.paint_report(&mut Scene::new(), Affine::IDENTITY, Lang::En);
         assert_eq!(
             v.frame.as_ref().unwrap().named("Cloud Bot").count(),
@@ -155,7 +156,7 @@ fn placement_updates_the_cached_row_without_changing_the_report() {
             matches!(&row.label, Some(koru_draw::el::Name::Text(s)) if s.contains("Cloud")),
             placement.is_some()
         );
-        assert!(!v.set_cloud_bot(placement));
+        assert!(!v.set_cloud_bots(ids));
         assert!(Arc::ptr_eq(&data, v.state.data.as_ref().unwrap()));
     }
 }
