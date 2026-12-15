@@ -224,6 +224,12 @@ fn run_check(selector: String, mut send: impl FnMut(Stage)) -> std::io::Result<S
     };
     let returning = selector.starts_with("r1.");
     let viewing = selector.starts_with("c1.");
+    if selector.starts_with("m1.")
+        && !selected_bot(&selector)
+            .is_some_and(|bot| Routes::read().is_ok_and(|routes| routes.can_move(bot)))
+    {
+        return Ok(Stage::Busy);
+    }
     if returning
         && !selected_bot(&selector)
             .is_some_and(|bot| Routes::read().is_ok_and(|routes| routes.can_return(bot)))
@@ -467,10 +473,8 @@ impl MainView {
     pub(super) fn chat_move_enabled(&self, bot: uuid::Uuid, action: super::MenuAction) -> bool {
         self.cloud_check.is_none()
             && match action {
-                // Only the explicit paired fixture can admit a second Bot.
-                // A general second move still requires a transfer decision.
                 super::MenuAction::RouteGrokChat => {
-                    self.cloud_watch.ready && self.cloud_watch.routes.is_empty()
+                    self.cloud_watch.ready && self.cloud_watch.routes.can_move(bot)
                 }
                 super::MenuAction::MoveLocal => self.cloud_watch.routes.can_return(bot),
                 super::MenuAction::ControlCloud => self.cloud_watch.routes.can_view(bot),

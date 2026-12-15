@@ -7,7 +7,8 @@ fn route(bot: u8, thread: u8, key: &str) -> Ticket {
     let bytes = serde_json::to_vec(&json!({
         "owner": Uuid::from_bytes([0x11; 16]), "bot": bot,
         "thread": Uuid::from_bytes([thread; 16]),
-        "provider": "grok", "model": "default", "port": 32145, "key": key
+        "provider": "grok", "model": "default", "port": 32145, "key": key,
+        "remote": key.starts_with("a3700001")
     }))
     .unwrap();
     assert!(Ticket::decode(Uuid::new_v4(), &bytes).is_err());
@@ -21,7 +22,16 @@ fn legacy_auth_requires_a_single_unambiguous_placement() {
     let alpha = format!("vm-{}.json", old.bot.simple());
     let beta = format!("vm-{}.json", Uuid::new_v4().simple());
     let allowed = |ticket: &Ticket, names: &[&str]| {
-        unique_route(ticket, names.iter().map(|s| Ok((*s).into()))).is_ok()
+        unique_route(ticket, names.iter().map(|s| Ok((*s).into())), |bot| {
+            Some(Ticket {
+                bot,
+                key: format!("b11a0001{}", "b".repeat(56)),
+                thread: Uuid::new_v4(),
+                port: 32146,
+                ..ticket.clone()
+            })
+        })
+        .is_ok()
     };
     assert!(allowed(&old, &[&alpha, "koru.exe", "vm-preview.lock"]));
     assert!(!allowed(&old, &[&alpha, &beta]));
@@ -29,6 +39,56 @@ fn legacy_auth_requires_a_single_unambiguous_placement() {
     for t in [old, paired] {
         assert!(!allowed(&t, &[&beta]));
         assert!(!allowed(&t, &[&alpha, &alpha.to_ascii_uppercase()]));
+    }
+}
+
+#[test]
+fn one_bound_remote_per_owner_can_coexist_with_one_existing_local_operator() {
+    let remote = route(0x44, 0x66, &format!("a3700001{}", "a".repeat(56)));
+    let mut local = route(0x77, 0x88, &"b".repeat(64));
+    local.port += 1;
+    let proof = remote
+        .proof(b"worker", &Uuid::from_bytes([b'c'; 16]), &[b'n'; 32])
+        .finalize()
+        .into_bytes();
+    assert_eq!(
+        format!("{proof:x}"),
+        "23e28d4afece6f78b6c57b20e122a1139f541a603f76b11e2a26e2d057bbaec3"
+    );
+    let allowed = |a: &Ticket, b: &Ticket| {
+        unique_route(
+            a,
+            [a, b]
+                .into_iter()
+                .map(|t| Ok(format!("vm-{}.json", t.bot.simple()).into())),
+            |_| Some(b.clone()),
+        )
+        .is_ok()
+    };
+    assert!(allowed(&remote, &local) && allowed(&local, &remote));
+    for bad in [
+        Ticket {
+            owner: Uuid::new_v4(),
+            ..local.clone()
+        },
+        Ticket {
+            thread: remote.thread,
+            ..local.clone()
+        },
+        Ticket {
+            port: remote.port,
+            ..local.clone()
+        },
+        Ticket {
+            remote: true,
+            ..local.clone()
+        },
+        Ticket {
+            key: format!("b11a0001{}", "a".repeat(56)),
+            ..local.clone()
+        },
+    ] {
+        assert!(!allowed(&remote, &bad));
     }
 }
 
@@ -153,6 +213,7 @@ fn vm_review_round_trip_preserves_stream_and_matches_turn_and_nonce() {
         full_access: Box::new(|| false),
         socket: Some(socket),
         ticket: Ticket {
+            remote: false,
             treg: false,
             provider: "grok".into(),
             bot,

@@ -46,6 +46,8 @@ pub(crate) struct Placement {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Ticket {
     #[serde(default)]
+    remote: bool,
+    #[serde(default)]
     treg: bool,
     #[serde(default = "legacy_provider")]
     provider: String,
@@ -72,6 +74,7 @@ impl Ticket {
             || ticket.owner.is_nil()
             || ticket.thread.is_nil()
             || ticket.port == 0
+            || ticket.remote != ticket.key.starts_with("a3700001")
             || ticket.key.len() != 64
             || !ticket
                 .key
@@ -88,17 +91,19 @@ impl Ticket {
         self.key.starts_with("b11a0001")
     }
 
-    // A paired listener proves the precise Bot even if a sibling's port and
-    // key were copied into its ticket. Never retry using a singleton proof.
+    // A paired or remote listener proves the precise Bot even if a sibling's
+    // port and key were copied into its ticket. Never retry a legacy proof.
     fn proof(&self, side: &[u8], challenge: &Uuid, nonce: &[u8; 32]) -> Hmac<Sha256> {
         let mut mac = Hmac::<Sha256>::new_from_slice(self.key.as_bytes()).unwrap();
-        if self.paired() {
+        if self.remote {
+            mac.update(b"koru/resident-remote/v1\0");
+        } else if self.paired() {
             mac.update(b"koru/resident-pair/v1\0");
         }
         mac.update(side);
         mac.update(challenge.as_bytes());
         mac.update(nonce);
-        if self.paired() {
+        if self.paired() || self.remote {
             mac.update(self.owner.as_bytes());
             mac.update(self.bot.as_bytes());
             mac.update(self.thread.as_bytes());
@@ -157,7 +162,11 @@ fn read_ticket(bot: Uuid, base: &std::path::Path) -> Result<Option<Ticket>, ()> 
         Ok(f) => {
             let mut bytes = Vec::new();
             f.take(2049).read_to_end(&mut bytes).map_err(|_| ())?;
-            Ticket::decode(bot, &bytes).map(Some)
+            let ticket = Ticket::decode(bot, &bytes)?;
+            if ticket.remote != base.with_extension("pilot").try_exists().map_err(|_| ())? {
+                return Err(());
+            }
+            Ok(Some(ticket))
         }
         Err(_) => Err(()),
     }
@@ -229,13 +238,15 @@ impl ProviderWake for Wake {
     fn wake(&self) {}
 }
 
-// Legacy listeners don't bind a Bot into their proof. Refuse them when
-// another placement exists, including an incomplete or unreadable sibling.
+// A legacy listener can coexist only with an independently bound remote
+// listener for a different Bot and thread belonging to the same owner.
 fn unique_route(
     ticket: &Ticket,
     names: impl Iterator<Item = std::io::Result<std::ffi::OsString>>,
+    read: impl FnOnce(Uuid) -> Option<Ticket>,
 ) -> std::io::Result<()> {
     let mut found = false;
+    let mut sibling = None;
     for name in names {
         let name = name?;
         let Some(name) = name.to_str() else { continue };
@@ -251,7 +262,21 @@ fn unique_route(
         };
         if bot == ticket.bot && !found {
             found = true;
-        } else if bot == ticket.bot || !ticket.paired() {
+        } else if bot == ticket.bot || sibling.replace(bot).is_some() {
+            return Err(ErrorKind::PermissionDenied.into());
+        }
+    }
+    if let Some(bot) = sibling {
+        let other = read(bot).ok_or(ErrorKind::PermissionDenied)?;
+        let pair = ticket.paired() && other.paired();
+        let mixed = !ticket.paired() && !other.paired() && ticket.remote != other.remote;
+        if !(pair || mixed)
+            || other.bot != bot
+            || other.owner != ticket.owner
+            || other.thread == ticket.thread
+            || other.port == ticket.port
+            || other.key == ticket.key
+        {
             return Err(ErrorKind::PermissionDenied.into());
         }
     }
@@ -270,6 +295,11 @@ pub(crate) fn authenticate(ticket: &Ticket, purpose: &[u8]) -> std::io::Result<T
     unique_route(
         ticket,
         fs::read_dir(dir)?.map(|entry| entry.map(|e| e.file_name())),
+        |bot| {
+            read_ticket(bot, &dir.join(format!("vm-{}", bot.simple())))
+                .ok()
+                .flatten()
+        },
     )?;
     if read_ticket(ticket.bot, &base).ok().flatten().as_ref() != Some(ticket) {
         return Err(ErrorKind::PermissionDenied.into());

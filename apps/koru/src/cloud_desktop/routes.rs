@@ -12,6 +12,8 @@ struct Stamp {
     listener: blake3::Hash,
     owner: Uuid,
     thread: Uuid,
+    port: u16,
+    remote: bool,
     paired: bool,
     treg: bool,
 }
@@ -28,6 +30,10 @@ enum State {
 #[derive(Default, Clone, PartialEq, Eq)]
 pub(crate) struct Routes {
     bots: BTreeMap<Uuid, State>,
+    // Discovery only. The companion verifies the operator selection and
+    // its pin. Selection alone never marks a Bot as placed.
+    pilots: BTreeSet<Uuid>,
+    ambiguous_pilot: bool,
 }
 
 impl Routes {
@@ -46,6 +52,8 @@ impl Routes {
             key: &'a str,
             port: u16,
             #[serde(default)]
+            remote: bool,
+            #[serde(default)]
             treg: bool,
         }
         let stamp = serde_json::from_slice::<Ticket>(bytes)
@@ -57,6 +65,7 @@ impl Routes {
                     && !t.owner.is_nil()
                     && !t.thread.is_nil()
                     && t.port != 0
+                    && t.remote == t.key.starts_with("a3700001")
                     && t.key.len() == 64
                     && t.key
                         .bytes()
@@ -67,6 +76,8 @@ impl Routes {
                 listener: blake3::hash(t.key.as_bytes()),
                 owner: t.owner,
                 thread: t.thread,
+                port: t.port,
+                remote: t.remote,
                 paired: t.key.starts_with("b11a0001"),
                 treg: t.treg,
             });
@@ -84,6 +95,12 @@ impl Routes {
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
             let name = entry.file_name();
+            if let Some(bot) = name.to_str().and_then(pilot_id) {
+                if !routes.pilots.insert(bot) || bot.is_nil() || !entry.file_type()?.is_file() {
+                    routes.ambiguous_pilot = true;
+                }
+                continue;
+            }
             let Some(bot) = name.to_str().and_then(ticket_id) else {
                 continue;
             };
@@ -133,26 +150,54 @@ impl Routes {
         }
     }
 
+    fn selected(&self, bot: Uuid) -> bool {
+        !self.ambiguous_pilot && self.pilots.len() == 1 && self.pilots.contains(&bot)
+    }
+
+    pub(crate) fn can_move(&self, bot: Uuid) -> bool {
+        if self.ambiguous_pilot || self.pilots.len() > 1 || self.contains(bot) {
+            return false;
+        }
+        self.bots.is_empty()
+            || self.selected(bot)
+                && self.bots.len() == 1
+                && self
+                    .bots
+                    .values()
+                    .all(|s| matches!(s,State::Active(t) if !t.paired && !t.remote))
+    }
+
+    fn matches_target(&self, bot: Uuid, stamp: &Stamp) -> bool {
+        if stamp.remote {
+            self.selected(bot)
+        } else {
+            !self.pilots.contains(&bot)
+        }
+    }
+
     pub(crate) fn can_view(&self, bot: Uuid) -> bool {
         let selected = match self.bots.get(&bot) {
-            Some(State::Active(selected)) => selected,
+            Some(State::Active(selected)) if self.matches_target(bot, selected) => selected,
             Some(State::Acknowledged) => return true,
             _ => return false,
         };
-        self.bots.iter().all(|(id, other)| {
-            *id == bot
-                || matches!(other, State::Active(s) if s.paired
-                        && selected.paired
+        self.bots.len() <= 2
+            && self.bots.iter().all(|(id, other)| {
+                *id == bot
+                    || matches!(other, State::Active(s) if self.matches_target(*id,s)
+                        && ((s.paired && selected.paired) ||
+                            (!s.paired && !selected.paired && s.remote != selected.remote))
                         && s.owner == selected.owner
+                        && s.port != selected.port
                         && s.listener != selected.listener
                         && s.thread != selected.thread)
-        })
+            })
     }
 
     // The offline paired computer is retired by its operator as a unit.
     // Never hand either Bot to a legacy singleton return helper.
     pub(crate) fn can_return(&self, bot: Uuid) -> bool {
-        self.bots.len() == 1
+        self.can_view(bot)
             && matches!(
                 self.bots.get(&bot),
                 Some(State::Acknowledged | State::Active(Stamp { paired: false, .. }))
@@ -164,7 +209,7 @@ impl Routes {
             && self
                 .bots
                 .values()
-                .all(|s| matches!(s, State::Active(t) if !t.paired))
+                .all(|s| matches!(s, State::Active(t) if !t.paired && !t.remote))
     }
 }
 
@@ -173,6 +218,17 @@ fn ticket_id(name: &str) -> Option<Uuid> {
         || !name.is_ascii()
         || !name[..3].eq_ignore_ascii_case("vm-")
         || !name[35..].eq_ignore_ascii_case(".json")
+    {
+        return None;
+    }
+    Uuid::parse_str(&name[3..35]).ok()
+}
+
+fn pilot_id(name: &str) -> Option<Uuid> {
+    if name.len() != 41
+        || !name.is_ascii()
+        || !name[..3].eq_ignore_ascii_case("vm-")
+        || !name[35..].eq_ignore_ascii_case(".pilot")
     {
         return None;
     }

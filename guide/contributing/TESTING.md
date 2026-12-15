@@ -790,6 +790,21 @@ Have the paired operator launch `preview_desktop.exe alpha` or
 The probe checks the expected desktop name and waits for a painted
 frame before reporting `READY`. It sends no keyboard or pointer input.
 
+An optional operator can select one test Bot for an independent remote
+computer. Use a matching preview companion with a `signin` command and
+its own setup instructions. Koru discovers the operator's
+`vm-<bot>.pilot` marker. Selection alone leaves the Bot on this device.
+One already placed Bot can stay on its original computer if the Bots
+have the same owner and separate main conversations. The offline pair
+uses a different mode and cannot share this directory.
+
+Choose **Move to cloud** for the selected test Bot. Complete sign-in
+in your browser, reopen Koru and use **Take control** on each Bot.
+Confirm that the files and chat replies stay separate. Close the viewer
+and choose **Move local** on the test Bot. The original Bot should
+remain available. If the connection breaks, keep the ticket in place
+until the operator confirms the remote computer has stopped.
+
 Use a Grok, Claude or Codex test Bot with a short main chat and no local
 Routines. Choose **Move to cloud**. On a fresh disk, cancel the sign-in
 dialog first. Confirm the menu still says **Move to cloud**. Retry and

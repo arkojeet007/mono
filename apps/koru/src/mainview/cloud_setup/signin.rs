@@ -156,7 +156,6 @@ pub(super) fn run(selector: &str, send: impl Fn(Progress)) -> std::io::Result<St
         env,
         io::{self, BufRead, Read, Write},
         os::windows::process::CommandExt,
-        path::PathBuf,
         process::{Command, Stdio},
         time::{Duration, Instant},
     };
@@ -172,22 +171,10 @@ pub(super) fn run(selector: &str, send: impl Fn(Progress)) -> std::io::Result<St
     let Some(identity) = scope.get(..128) else {
         return Ok(Stage::Failed);
     };
-    let system = env::var_os("SystemRoot")
-        .map(PathBuf::from)
-        .filter(|s| s.is_absolute())
-        .ok_or(io::ErrorKind::NotFound)?;
-    let mut child = Command::new(system.join(r"System32\wsl.exe"))
-        .args([
-            "-d",
-            "KoruCloudBots",
-            "-u",
-            "root",
-            "--cd",
-            "/opt/koru-cloud-bots",
-            "--exec",
-            "./cloud-bot",
-            "signin",
-        ])
+    // The matching companion resolves the same destination as the move.
+    // Never try a second sign-in path after a missing or outdated helper.
+    let mut child = Command::new(env::current_exe()?.with_file_name("cloud_peer.exe"))
+        .arg("signin")
         .arg(format!("v1.{identity}.{kind}.{model}"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
