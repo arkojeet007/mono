@@ -37,8 +37,8 @@ pub(crate) fn guard_changes(
     let mut guards = vec![];
     let mut guard = |bot| {
         let p = placement(bot).map_err(|_| Error::EngineUnavailable)?;
-        if p.ticket.is_some() {
-            return Err(Error::NotAllowed);
+        if let Some(ticket) = &p.ticket {
+            req.check_placed_rename(db, ticket.bot, ticket.owner)?;
         }
         guards.push(p);
         Ok(())

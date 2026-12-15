@@ -735,6 +735,52 @@ fn owner(connection: &rusqlite::Connection, who: &Person, bot: Uuid) -> Result<(
     }
 }
 impl Request {
+    /// A remote Bot keeps its Windows identity. Settings submits the entire
+    /// form even for a rename. Check every other field against the owned Bot
+    /// while the actor holds placement, then use the normal revision and
+    /// receipt checks for the write.
+    #[cfg(any(test, all(windows, feature = "cloud-bot-preview")))]
+    pub(crate) fn check_placed_rename(
+        &self,
+        db: &Database,
+        placed: Uuid,
+        owner: Uuid,
+    ) -> Result<(), Error> {
+        let Command::Change {
+            action:
+                Change::Configure {
+                    bot,
+                    avatar,
+                    configuration,
+                    role,
+                    ..
+                },
+            ..
+        } = &self.command
+        else {
+            return Err(Error::NotAllowed);
+        };
+        if *bot != placed
+            || owner.is_nil()
+            || self.owner != owner.to_string()
+            || self.sender != format!("person:{owner}")
+        {
+            return Err(Error::Unauthenticated);
+        }
+        let who = Person {
+            owner: self.owner.clone(),
+            sender: self.sender.clone(),
+        };
+        let current = read::bot(&db.connection, &who, *bot)?.definition;
+        if *avatar != current.avatar
+            || *configuration != current.configuration
+            || role.is_some() && *role != current.role
+        {
+            return Err(Error::NotAllowed);
+        }
+        Ok(())
+    }
+
     pub(crate) fn validate(&self) -> Result<(), Error> {
         if self.owner.is_empty()
             || self.sender.is_empty()

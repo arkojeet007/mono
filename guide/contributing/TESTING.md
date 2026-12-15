@@ -671,6 +671,11 @@ is free. Check the disabled reason on an unsupported Bot. In workspace Metrics, 
 blue cloud appears beside only the placed Bot and clears on Move local,
 including when returning to a cached date range.
 
+While the Bot is remote, change only its name in Settings. Reopen
+Settings and check that the roster shows the new name and the same
+conversation still opens. The working folder and agent stay fixed.
+The rename must not start a new guest or change its sign-in.
+
 Run `cargo test -p koru-bots-engine --features cloud-bot-preview --lib`
 and `cargo test -p koru --features cloud-bot-preview --bin koru` for
 in-memory checks. The Windows `preview_chat` example checks two streamed

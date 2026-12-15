@@ -33,7 +33,16 @@ impl Gateway {
             mode: config.mode,
             fast: config.fast,
         };
-        let configuration = configured(&creation, folder)?;
+        let mut configuration = configured(&creation, folder)?;
+        // The settings form only contains user choices. A rename must keep
+        // the engine's session boundaries after a folder or agent change.
+        let saved = &current.definition.configuration;
+        if configuration.provider == saved.provider
+            && configuration.selection == saved.selection
+            && configuration.working_folder == saved.working_folder
+        {
+            configuration = saved.clone();
+        }
         Ok(Change::Configure {
             bot: bot_id.as_uuid(),
             revision: expected_revision,

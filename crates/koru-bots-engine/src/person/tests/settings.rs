@@ -2,6 +2,98 @@
 use super::*;
 use crate::configuration::{self, ConversationSettings};
 
+#[test]
+fn placed_rename_preserves_runtime_and_rejects_unrelated_changes() {
+    let mut f = Fixture::new();
+    let bot = f.bot.id;
+    let owner = Uuid::parse_str(&f.who.owner).unwrap();
+    let mut req = Request {
+        owner: f.who.owner.clone(),
+        sender: format!("person:{owner}"),
+        command: Command::Change {
+            id: Uuid::new_v4(),
+            action: Change::Configure {
+                bot,
+                revision: f.bot.revision,
+                name: "Bot Claude".into(),
+                avatar: f.bot.definition.avatar,
+                role: f.bot.definition.role,
+                configuration: f.bot.definition.configuration.clone(),
+            },
+        },
+    };
+    assert_eq!(
+        req.check_placed_rename(&f.db, bot, Uuid::new_v4()),
+        Err(Error::Unauthenticated)
+    );
+    assert_eq!(
+        req.check_placed_rename(&f.db, Uuid::new_v4(), owner),
+        Err(Error::Unauthenticated)
+    );
+    let mut wrong_sender = req.clone();
+    wrong_sender.sender = "other".into();
+    assert_eq!(
+        wrong_sender.check_placed_rename(&f.db, bot, owner),
+        Err(Error::Unauthenticated)
+    );
+    for field in ["role", "avatar", "folder", "model", "pause"] {
+        let mut other = req.clone();
+        let Command::Change { action, .. } = &mut other.command else {
+            unreachable!()
+        };
+        let Change::Configure {
+            role,
+            avatar,
+            configuration,
+            ..
+        } = action
+        else {
+            unreachable!()
+        };
+        match field {
+            "role" => *role = Some(Uuid::new_v4()),
+            "avatar" => *avatar = Some(7),
+            "folder" => configuration.working_folder = Some("other".into()),
+            "model" => configuration.selection.model = Some("other".parse().unwrap()),
+            _ => {
+                *action = Change::Pause {
+                    bot,
+                    revision: 1,
+                    paused: true,
+                }
+            }
+        }
+        assert_eq!(
+            other.check_placed_rename(&f.db, bot, owner),
+            Err(Error::NotAllowed),
+            "{field}"
+        );
+    }
+    req.check_placed_rename(&f.db, bot, owner).unwrap();
+    let who = Person {
+        owner: req.owner.clone(),
+        sender: req.sender.clone(),
+    };
+    let Command::Change { id, action } = &mut req.command else {
+        unreachable!()
+    };
+    change::apply(&mut f.db, &who, *id, action, 3).unwrap();
+    let saved = read::bot(&f.db.connection, &who, bot).unwrap();
+    assert_eq!(saved.definition.name, "Bot Claude");
+    assert_eq!(saved.main_thread, f.bot.main_thread);
+    assert_eq!(saved.revision, f.bot.revision + 1);
+    assert!(saved.definition.configuration == f.bot.definition.configuration);
+    assert!(
+        change::apply(&mut f.db, &who, *id, action, 4)
+            .unwrap()
+            .replayed
+    );
+    assert_eq!(
+        change::apply(&mut f.db, &who, Uuid::new_v4(), action, 5).err(),
+        Some(Error::RevisionConflict)
+    );
+}
+
 fn saved(f: &Fixture, thread: Uuid) -> ConversationSettings {
     configuration::conversation(&f.db.connection, f.bot.id, thread).unwrap()
 }
