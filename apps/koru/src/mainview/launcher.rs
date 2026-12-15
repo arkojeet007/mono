@@ -356,7 +356,7 @@ impl MainView {
             NewKind::Document => self.new_document_tab(split),
             NewKind::Task => self.new_task(split),
             NewKind::Chat => self.new_chat(split),
-            NewKind::Bot => self.open_new_bot_dialog(super::new_bot::Opener::Elsewhere),
+            NewKind::Bot => self.open_new_bot_dialog(),
             NewKind::Import => self.open_import_list(self.next_ask_at(false)),
             NewKind::MiniApp => self.open_mini_app_fixture(),
             NewKind::Agent | NewKind::Shell => match self.default_profile(kind) {

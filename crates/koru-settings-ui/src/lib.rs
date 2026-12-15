@@ -785,9 +785,12 @@ impl SettingsSurface {
             self.availability = Availability::Live;
             moved |= self.adopt_terminal(&section);
         }
-        if self.links.is_overdue() && !self.availability.is_down() {
-            self.availability = Availability::Down;
-            moved = true;
+        if self.links.is_overdue() {
+            if !self.availability.is_down() {
+                self.availability = Availability::Down;
+                moved = true;
+            }
+            self.links.acknowledge_overdue();
         }
         moved
     }

@@ -20,8 +20,8 @@
 //! - **The service did not answer**: it says so, **over what it showed
 //!   before** — a failed read is never *you have no Bots*.
 //! - **The service answered with none**: one short line, *No bots yet*
-//!   (QUESTIONS O155). What a Bot is and the *New bot* button are the main
-//!   area's while there is none (`bots::empty`), and the navigator heading
+//!   (QUESTIONS O155). The main area embeds the *New bot* surface directly
+//!   while there is none (`bots::view::new_bot`), and the navigator heading
 //!   keeps its `+`.
 //!
 //! ## Unfinished creations (S8)

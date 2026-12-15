@@ -57,6 +57,11 @@ pub(crate) struct Reconciliation {
     replacements: Vec<(DocumentId, DocumentId)>,
     closed: Vec<DocumentId>,
     buffered: BTreeMap<DocumentId, loro::VersionVector>,
+    /// Last inspected `(system_frontiers, pages_durable)` when no purge worker
+    /// or open purged document needed active polling, plus the purged ids seen
+    /// in that snapshot so opening one breaks the fast path immediately.
+    clean_state: Option<(Option<loro::Frontiers>, bool)>,
+    purged_ids: Vec<DocumentId>,
 }
 
 #[derive(Clone)]
@@ -336,6 +341,29 @@ impl Workspace {
                 ..Default::default()
             };
         }
+        let sys_frontiers = self.system.as_ref().and_then(|s| s.frontiers());
+        let durable = self
+            .system
+            .as_ref()
+            .is_some_and(|system| system.pages_durable());
+        let has_active_work = self.document_purges.records.iter().any(|(id, record)| {
+            matches!(record.phase, Phase::Checking(_) | Phase::Working(_))
+                || (matches!(record.phase, Phase::Settled(_)) && self.page_doc(*id).is_some())
+        }) || self
+            .document_purges
+            .purged_ids
+            .iter()
+            .any(|id| self.doc_sessions.contains_key(id) || self.has_page_entry(*id));
+        if !has_active_work
+            && sys_frontiers.is_some()
+            && self
+                .document_purges
+                .clean_state
+                .as_ref()
+                .is_some_and(|(f, d)| *f == sys_frontiers && *d == durable)
+        {
+            return false;
+        }
         let Ok(Some(events)) = self.document_purge_events() else {
             return false;
         };
@@ -346,6 +374,7 @@ impl Workspace {
                 .or_default()
                 .push(event);
         }
+        self.document_purges.purged_ids = grouped.keys().copied().collect();
         // Freeze before any ordinary document session can publish this turn.
         for id in grouped.keys() {
             if let Some(session) = self.doc_sessions.remove(id) {
@@ -353,11 +382,8 @@ impl Workspace {
             }
             self.quiesce_purged_page(*id);
         }
-        if !self
-            .system
-            .as_ref()
-            .is_some_and(|system| system.pages_durable())
-        {
+        if !durable {
+            self.document_purges.clean_state = Some((sys_frontiers, false));
             return false;
         }
         for (id, events) in grouped {
@@ -479,6 +505,21 @@ impl Workspace {
             if let Some(record) = self.document_purges.records.get_mut(&id) {
                 record.phase = phase;
             }
+        }
+        let still_active = self
+            .document_purges
+            .records
+            .values()
+            .any(|record| matches!(record.phase, Phase::Checking(_) | Phase::Working(_)));
+        if !still_active {
+            self.document_purges.clean_state = Some((
+                self.system.as_ref().and_then(|s| s.frontiers()),
+                self.system
+                    .as_ref()
+                    .is_some_and(|system| system.pages_durable()),
+            ));
+        } else {
+            self.document_purges.clean_state = None;
         }
         changed
     }

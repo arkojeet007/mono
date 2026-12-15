@@ -770,10 +770,12 @@ fn exited_and_failed_sessions_never_linger_in_code_projection() {
 }
 
 #[test]
-fn code_home_step_transitions_non_clickable_cards_and_existing_folder() {
+fn code_home_open_project_chooser_and_existing_folder_setup() {
     use std::path::PathBuf;
 
     use koru_workspace_host::View;
+    use vello::Scene;
+    use vello::kurbo::Affine;
     use winit::keyboard::{Key, ModifiersState, NamedKey};
 
     use super::dialog::AgentOption;
@@ -785,64 +787,78 @@ fn code_home_step_transitions_non_clickable_cards_and_existing_folder() {
         model: "default".to_owned(),
         mode: "agent".to_owned(),
         ready: true,
+        readiness: koru_ai_ui::agent_catalog::config::picker::Readiness::Ready,
         reasoning: koru_ai_core::ReasoningChoice::Default,
         fast: None,
     }];
     let mut home = CodeHomeView::new(agents);
     let mut ws =
         koru_core::schema::WorkspaceDoc::create(koru_core::WorkspaceId::new(), "t").unwrap();
+    let workspace = koru_workspace::Workspace::new(
+        koru_core::schema::WorkspaceDoc::create(koru_core::WorkspaceId::new(), "t").unwrap(),
+    );
+    let images = koru_draw::ImageCache::new();
     home.set_viewport(1100.0, 800.0);
 
     assert_eq!(home.step(), CodeHomeStep::Start);
+    assert_eq!(home.tab_title(), "Open project");
     assert_eq!(home.source(), FolderSource::NewFolder);
     assert_eq!(home.start_in(), StartSurface::Chat);
 
-    // Type a prompt and press Enter -> moves to Step 2 (Set up project) with slugged name.
-    home.key(
-        &mut ws,
-        &Key::Character("Pottery studio site".into()),
-        Some("Pottery studio site"),
-        ModifiersState::empty(),
+    // Draw the chooser and verify the standard primary "Open a folder" button.
+    let mut scene = Scene::new();
+    home.draw(
+        &mut scene,
+        &workspace,
+        &images,
+        Affine::IDENTITY,
+        false,
+        (0.0, 0.0),
     );
-    home.key(
+    let open_rect = home.start_open_folder_rect();
+    assert!(open_rect.w >= koru_ui::button::MIN_W && open_rect.h == koru_ui::button::H);
+    assert!(((open_rect.x + open_rect.w * 0.5) - 550.0).abs() < 1.0);
+
+    // Clicking "Open a folder" asks for the native folder picker.
+    assert!(home.mouse_down(
+        &mut ws,
+        open_rect.x + open_rect.w * 0.5,
+        open_rect.y + open_rect.h * 0.5,
+        false,
+    ));
+    assert_eq!(
+        home.take_action(),
+        Some(CodeHomeAction::PickFolder {
+            open_existing: true,
+            start: None,
+        })
+    );
+
+    // Pressing Enter on Start triggers the same "Open a folder" action.
+    assert!(home.key(
         &mut ws,
         &Key::Named(NamedKey::Enter),
         None,
         ModifiersState::empty(),
+    ));
+    assert_eq!(
+        home.take_action(),
+        Some(CodeHomeAction::PickFolder {
+            open_existing: true,
+            start: None,
+        })
     );
-    assert_eq!(home.step(), CodeHomeStep::Setup);
-    assert!(home.take_action().is_none());
 
-    // Ctrl+Enter submits CreateProject with NewFolder + Chat.
+    // Applying an "Open a folder" pick enters Step 2 in ExistingFolder mode.
+    home.apply_picked_folder(PathBuf::from("D:/repos/my-existing-app"), true);
+    assert_eq!(home.step(), CodeHomeStep::Setup);
+    assert_eq!(home.tab_title(), "New project");
+    assert_eq!(home.source(), FolderSource::ExistingFolder);
+
     #[cfg(target_os = "macos")]
     let primary = ModifiersState::SUPER;
     #[cfg(not(target_os = "macos"))]
     let primary = ModifiersState::CONTROL;
-
-    home.key(&mut ws, &Key::Named(NamedKey::Enter), None, primary);
-    let action = home.take_action().expect("expected CreateProject action");
-    match action {
-        CodeHomeAction::CreateProject {
-            name,
-            create_new_folder,
-            task,
-            start_in,
-            ..
-        } => {
-            assert_eq!(name, "pottery-studio-site");
-            assert!(create_new_folder);
-            assert_eq!(task.as_deref(), Some("Pottery studio site"));
-            assert_eq!(start_in, StartSurface::Chat);
-        }
-        other => panic!("unexpected action: {other:?}"),
-    }
-
-    // Resetting and applying an "Open a folder" pick enters Step 2 in ExistingFolder mode.
-    home.reset_to_start();
-    assert_eq!(home.step(), CodeHomeStep::Start);
-    home.apply_picked_folder(PathBuf::from("D:/repos/my-existing-app"), true);
-    assert_eq!(home.step(), CodeHomeStep::Setup);
-    assert_eq!(home.source(), FolderSource::ExistingFolder);
 
     home.key(&mut ws, &Key::Named(NamedKey::Enter), None, primary);
     let existing_action = home
@@ -853,14 +869,23 @@ fn code_home_step_transitions_non_clickable_cards_and_existing_folder() {
             name,
             folder,
             create_new_folder,
+            task,
+            start_in,
             ..
         } => {
             assert_eq!(name, "my-existing-app");
             assert_eq!(folder, PathBuf::from("D:/repos/my-existing-app"));
             assert!(!create_new_folder);
+            assert!(task.is_none());
+            assert_eq!(start_in, StartSurface::Chat);
         }
         other => panic!("unexpected action: {other:?}"),
     }
+
+    // Resetting returns to Start with "Open project" tab title.
+    home.reset_to_start();
+    assert_eq!(home.step(), CodeHomeStep::Start);
+    assert_eq!(home.tab_title(), "Open project");
 }
 
 #[test]
@@ -882,6 +907,7 @@ fn code_home_new_worktree_defaults_to_dot_wt_and_accepts_custom_location() {
         model: "default".into(),
         mode: String::new(),
         ready: true,
+        readiness: koru_ai_ui::agent_catalog::config::picker::Readiness::Ready,
         reasoning: koru_ai_core::ReasoningChoice::Default,
         fast: None,
     }];
@@ -894,9 +920,9 @@ fn code_home_new_worktree_defaults_to_dot_wt_and_accepts_custom_location() {
         NewWorktreeContext {
             project_id,
             project_name: "Koru".into(),
-            project_root: PathBuf::from("D:/projects/koru-mono"),
+            project_root: PathBuf::from("D:/work/koru-mono"),
             base: "origin/main".into(),
-            parent_folder: PathBuf::from("D:/projects/koru-mono/.wt"),
+            parent_folder: PathBuf::from("D:/work/koru-mono/.wt"),
             custom_folder: false,
         },
         None,
@@ -982,17 +1008,17 @@ fn worktree_session_discovery_helpers_and_cache() {
 
     // Path normalization strips Windows verbatim prefixes and matches file:/// URIs.
     assert!(same_worktree_path(
-        r"\\?\D:\projects\orca-workspaces\koru-mono\drive",
-        "D:/projects/orca-workspaces/koru-mono/drive",
+        r"\\?\D:\work\orca-workspaces\koru-mono\drive",
+        "D:/work/orca-workspaces/koru-mono/drive",
         true,
     ));
     assert_eq!(
-        file_uri_to_path("file:///D:/projects/orca-workspaces/koru-mono/drive").as_deref(),
-        Some("D:/projects/orca-workspaces/koru-mono/drive")
+        file_uri_to_path("file:///D:/work/orca-workspaces/koru-mono/drive").as_deref(),
+        Some("D:/work/orca-workspaces/koru-mono/drive")
     );
     assert_eq!(
-        encode_claude_project_dir(r"D:\projects\orca-workspaces\koru-mono\drive"),
-        "D--projects-orca-workspaces-koru-mono-drive"
+        encode_claude_project_dir(r"D:\work\orca-workspaces\koru-mono\drive"),
+        "D--work-orca-workspaces-koru-mono-drive"
     );
     // Long paths match both full bucket names and Claude's `<first 200 chars>-<hash>` cut.
     let long_encoded = "a".repeat(220);
@@ -1051,11 +1077,11 @@ fn worktree_session_discovery_helpers_and_cache() {
 
     // Per-worktree cache stores non-live sessions, stays fresh, and invalidates cleanly.
     let mut state = super::CodeState::default();
-    let wt = "D:/projects/orca-workspaces/koru-mono/drive";
+    let wt = "D:/work/orca-workspaces/koru-mono/drive";
     assert!(state.cached_worktree_sessions(wt).is_none());
     state.cache_worktree_sessions(wt, &[codex_for_cache]);
     let (cached, fresh, _age) = state
-        .cached_worktree_sessions(r"D:\projects\orca-workspaces\koru-mono\drive")
+        .cached_worktree_sessions(r"D:\work\orca-workspaces\koru-mono\drive")
         .expect("cache hit across separator normalization");
     assert!(fresh);
     assert_eq!(cached.len(), 1);
@@ -1308,10 +1334,10 @@ fn footer_folder_path_abbreviates_in_middle_to_20_chars() {
     use crate::code::header::abbreviate_middle;
 
     assert_eq!(abbreviate_middle("D:/repo", 20), "D:/repo");
-    let long = "D:/projects/orca-workspaces/koru-mono/bots";
+    let long = "D:/work/orca-workspaces/koru-mono/bots";
     let short = abbreviate_middle(long, 20);
     assert_eq!(short.chars().count(), 20);
-    assert!(short.starts_with("D:/pro"), "{short}");
+    assert!(short.starts_with("D:/wor"), "{short}");
     assert!(short.contains('…'), "{short}");
     assert!(
         short.ends_with("koru-mono/bots") || short.ends_with("oru-mono/bots"),
@@ -1342,6 +1368,7 @@ fn agent_model_popover_opens_searches_across_agents_and_selects_model() {
             model: koru_ai_core::AGENT_DEFAULT_MODEL.to_owned(),
             mode: "agent".to_owned(),
             ready: true,
+            readiness: koru_ai_ui::agent_catalog::config::picker::Readiness::Ready,
             reasoning: koru_ai_core::ReasoningChoice::Default,
             fast: None,
         },
@@ -1351,6 +1378,7 @@ fn agent_model_popover_opens_searches_across_agents_and_selects_model() {
             model: koru_ai_core::AGENT_DEFAULT_MODEL.to_owned(),
             mode: "agent".to_owned(),
             ready: true,
+            readiness: koru_ai_ui::agent_catalog::config::picker::Readiness::Ready,
             reasoning: koru_ai_core::ReasoningChoice::Default,
             fast: None,
         },
@@ -1452,6 +1480,7 @@ fn agent_model_popover_exposes_effort_and_fast_controls() {
         model: "gpt-6.2-astra".to_owned(),
         mode: "agent".to_owned(),
         ready: true,
+        readiness: koru_ai_ui::agent_catalog::config::picker::Readiness::Ready,
         reasoning: ReasoningChoice::Default,
         fast: None,
     }];
@@ -1699,6 +1728,7 @@ fn worktree_overview_empty_and_sessions_actions_and_state_mapping() {
                 model: "default".into(),
                 mode: "agent".into(),
                 ready: true,
+                readiness: koru_ai_ui::agent_catalog::config::picker::Readiness::Ready,
                 reasoning: koru_ai_core::ReasoningChoice::Default,
                 fast: None,
             },
@@ -1708,6 +1738,7 @@ fn worktree_overview_empty_and_sessions_actions_and_state_mapping() {
                 model: "default".into(),
                 mode: "agent".into(),
                 ready: true,
+                readiness: koru_ai_ui::agent_catalog::config::picker::Readiness::Ready,
                 reasoning: koru_ai_core::ReasoningChoice::Default,
                 fast: None,
             },

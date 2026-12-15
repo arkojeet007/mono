@@ -19,7 +19,7 @@ use koru_ai_ui::agent_catalog::{
     self, CatalogListing,
     config::picker::{
         Agent, AgentAccounts, Applies, Current, FavoriteModel, FooterOffer, Inputs, Listing, MAX_W,
-        ModelPicker, Outcome, Picker, PickerState, Place, Readiness,
+        ModelPicker, Outcome, Picker, PickerState, Place,
         inputs::{default_model_label, model_label},
     },
 };
@@ -105,6 +105,7 @@ pub struct AgentModelPopover {
     listings: HashMap<AiProviderId, AgentModelsState>,
     loading_agents: HashSet<AiProviderId>,
     favorites: Vec<FavoriteModel>,
+    open_settings_requested: bool,
     #[cfg_attr(test, allow(dead_code))]
     tx: mpsc::Sender<ModelsReply>,
     rx: mpsc::Receiver<ModelsReply>,
@@ -129,6 +130,7 @@ impl Default for AgentModelPopover {
             listings: HashMap::new(),
             loading_agents: HashSet::new(),
             favorites: Vec::new(),
+            open_settings_requested: false,
             tx,
             rx,
             wake: None,
@@ -145,10 +147,30 @@ impl AgentModelPopover {
         self.open
     }
 
+    pub fn take_open_settings_request(&mut self) -> bool {
+        std::mem::take(&mut self.open_settings_requested)
+    }
+
+    /// Clear stale failed listings whenever an agent's readiness settles to
+    /// `Ready`, and prefetch its models immediately if the picker is open.
+    pub fn on_agents_updated(&mut self, agents: &[AgentOption]) {
+        for agent in agents.iter().filter(|a| a.ready) {
+            if let Some(provider) = parse_provider(&agent.id) {
+                if matches!(self.listings.get(&provider), Some(AgentModelsState::Failed)) {
+                    self.listings.remove(&provider);
+                }
+                if self.open {
+                    self.ensure_models_requested(&provider, false);
+                }
+            }
+        }
+    }
+
     pub fn close(&mut self) {
         self.open = false;
         if let Some(state) = self.state.as_mut() {
             state.release_drag();
+            state.reset_placement();
         }
         self.tooltip.clear();
     }
@@ -169,6 +191,9 @@ impl AgentModelPopover {
         self.selected_agent = selected_agent.min(agents.len().saturating_sub(1));
         self.favorites = load_favorite_models();
         let _ = self.state.get_or_insert_with(|| PickerState::new(engine));
+        // Clear any stale failures so reopening retries previously unavailable agents.
+        self.listings
+            .retain(|_, state| !matches!(state, AgentModelsState::Failed));
         // Prefetch every ready agent's model list so cross-agent search is ready immediately.
         for agent in agents.iter().filter(|a| a.ready) {
             if let Some(provider) = parse_provider(&agent.id) {
@@ -490,9 +515,11 @@ impl AgentModelPopover {
                         #[cfg(test)]
                         let _ = (provider, account);
                     }
+                    Outcome::Setup => {
+                        self.open_settings_requested = true;
+                    }
                     Outcome::BuiltinModel(_)
                     | Outcome::EffortLocked
-                    | Outcome::Setup
                     | Outcome::AddAccount(_)
                     | Outcome::SignIn(_)
                     | Outcome::Compact
@@ -568,7 +595,12 @@ impl AgentModelPopover {
         }
         #[cfg(not(test))]
         {
-            if !force_refresh && self.listings.contains_key(provider) {
+            if !force_refresh
+                && matches!(
+                    self.listings.get(provider),
+                    Some(AgentModelsState::Listed(_) | AgentModelsState::Pending)
+                )
+            {
                 return;
             }
             if !self.loading_agents.insert(provider.clone()) {
@@ -702,11 +734,7 @@ fn build_inputs<'a>(
         };
         let key = a.id.strip_prefix("agent-").filter(|k| !k.is_empty());
         let mark = agent_catalog::mark(&id);
-        let readiness = Some(if a.ready {
-            Readiness::Ready
-        } else {
-            Readiness::Unavailable
-        });
+        let readiness = Some(a.readiness);
         let listing = match listings.get(&id) {
             Some(AgentModelsState::Listed(cat)) => Listing::Listed(cat.records()),
             Some(AgentModelsState::Failed) => Listing::Failed,
@@ -741,7 +769,7 @@ fn build_inputs<'a>(
         switch: None,
         preferred: Some(current_provider.clone()),
         favorites,
-        manage: false,
+        manage: true,
         footer,
         report: None,
         accounts,

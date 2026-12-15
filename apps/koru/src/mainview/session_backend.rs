@@ -1219,6 +1219,7 @@ impl MainView {
                 t(lang, I18nKey::TerminalInputFailed).into()
             }
             ErrorCode::Backpressure => t(lang, I18nKey::TerminalBackpressure).into(),
+            ErrorCode::ProjectHasSessions => t(lang, I18nKey::TerminalDeleteProjectRunning).into(),
             _ => t(lang, I18nKey::TerminalFailed).into(),
         }
     }
@@ -1404,8 +1405,51 @@ impl MainView {
             // only reach the screen; every mutation verb stays with the
             // session host (Q-E4).
             BackendEvent::Projects(projects) => {
+                let live_ids: std::collections::HashSet<ProjectId> =
+                    projects.iter().map(|p| p.id).collect();
                 let mut changed = self.explore.set_agent_projects(projects);
+                if self.code.prune_deleted_projects(&live_ids) {
+                    changed = true;
+                }
+                // Close orphaned Worktree Overview tabs and reset New Worktree /
+                // New Session tabs targeting a removed project.
+                let mut gone_tabs = Vec::new();
+                for (_, group) in self.panes.iter_groups_mut() {
+                    for tab in group.tabs_mut().iter_mut() {
+                        match &mut tab.view {
+                            TabView::CodeWorktree(wt) if !live_ids.contains(&wt.project_id()) => {
+                                gone_tabs.push(tab.id);
+                            }
+                            TabView::CodeHome(home)
+                                if home
+                                    .target_project_id()
+                                    .is_some_and(|pid| !live_ids.contains(&pid)) =>
+                            {
+                                home.reset_to_start();
+                                tab.label = home.tab_title().to_owned();
+                                changed = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                for tab_id in gone_tabs {
+                    let found = self.panes.iter_groups().find_map(|(path, group)| {
+                        group
+                            .tabs()
+                            .iter()
+                            .position(|tab| tab.id == tab_id)
+                            .map(|index| (path, index))
+                    });
+                    if let Some((path, index)) = found {
+                        self.panes.set_focus(path);
+                        changed |= self.close(index);
+                    }
+                }
                 if self.sync_code_project_github_icons() {
+                    changed = true;
+                }
+                if self.sync_code_surfaces() {
                     changed = true;
                 }
                 self.trigger_code_refresh();
@@ -1734,6 +1778,13 @@ impl MainView {
                     },
                 };
                 let Some(view) = view else {
+                    if operation == "delete_project" {
+                        self.toast = Some((
+                            koru_ui::Toast::new(notice, None, std::time::Instant::now()),
+                            super::ToastPayload::None,
+                        ));
+                        return true;
+                    }
                     return false;
                 };
                 if launch {

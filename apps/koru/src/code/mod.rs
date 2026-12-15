@@ -247,6 +247,49 @@ impl Default for CodeState {
 }
 
 impl CodeState {
+    /// Drop cached per-project state and modals for projects removed from the
+    /// session host's registry. Returns true if anything changed.
+    pub fn prune_deleted_projects(&mut self, live: &HashSet<ProjectId>) -> bool {
+        let mut changed = false;
+        let before = self.worktrees.len();
+        self.worktrees.retain(|pid, _| live.contains(pid));
+        changed |= self.worktrees.len() != before;
+
+        let before = self.project_settings.len();
+        self.project_settings.retain(|pid, _| live.contains(pid));
+        changed |= self.project_settings.len() != before;
+
+        let before = self.project_agents.len();
+        self.project_agents.retain(|pid, _| live.contains(pid));
+        changed |= self.project_agents.len() != before;
+
+        let before = self.project_github_urls.len();
+        self.project_github_urls.retain(|pid, _| live.contains(pid));
+        changed |= self.project_github_urls.len() != before;
+
+        let before = self.project_chats.len();
+        self.project_chats.retain(|_, (pid, _)| live.contains(pid));
+        changed |= self.project_chats.len() != before;
+
+        if self
+            .remove_dialog
+            .as_ref()
+            .is_some_and(|d| !live.contains(&d.project_id))
+        {
+            self.remove_dialog = None;
+            changed = true;
+        }
+        if self
+            .settings_dialog
+            .as_ref()
+            .is_some_and(|d| !live.contains(&d.project_id))
+        {
+            self.settings_dialog = None;
+            changed = true;
+        }
+        changed
+    }
+
     /// Cached GitHub repository URL (`https://github.com/<owner>/<repo>`) for
     /// `project_id` rooted at `root`. Reads `.git/config` at most once per
     /// `(project_id, root)` pair and never touches disk in unit tests.
@@ -525,6 +568,7 @@ impl CodeState {
                         model: "default".to_owned(),
                         mode: String::new(),
                         ready: true,
+                        readiness: koru_ai_ui::agent_catalog::config::picker::Readiness::Ready,
                         reasoning: ReasoningChoice::Default,
                         fast: None,
                     });

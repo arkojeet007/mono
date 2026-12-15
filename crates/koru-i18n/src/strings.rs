@@ -4336,14 +4336,8 @@ pub enum Key {
     BotsCreateAgentNotReady,
     /// Create was refused because the chosen agent (`{}`) is still listing its models (`agent_models_listing`). Non-English columns machine-written, awaiting a native read.
     BotsCreateAgentStillListing,
-    /// The Bots panel's one line while the person has no Bot (first-bot piece 2). The pitch is in the main area. Non-English columns machine-written, awaiting a native read.
+    /// The Bots panel's one line while the person has no Bot (first-bot piece 2). Non-English columns machine-written, awaiting a native read.
     BotsNoneYet,
-    /// The heading of the main area's empty view while the person has no Bot. Non-English columns machine-written, awaiting a native read.
-    BotsIntroTitle,
-    /// The empty view's paragraph. Says only what is true: a Bot runs on this computer while Koru is open (no cloud Bot exists). Non-English columns machine-written, awaiting a native read.
-    BotsIntroBody,
-    /// The empty view's examples line: jobs, never schedules or triggers (a new Bot does neither without a Routine). Non-English columns machine-written, awaiting a native read.
-    BotsIntroExamples,
     /// The *New bot* dialog's close button, by name. Non-English columns machine-written, awaiting a native read.
     BotsNewBotClose,
     /// The *New bot* dialog's name field: its placeholder and its accessible name. Non-English columns machine-written, awaiting a native read.
@@ -6061,7 +6055,7 @@ pub enum Key {
     ImportNoticeSucceededKnownOne,
     /// `{}` files.
     ImportNoticeSucceededKnown,
-    /// `FAILED` is the name of the page the import writes, and stays as it is.
+    /// `Import report` is the name of the page the import writes, and stays as it is.
     ImportNoticeSucceededFailed,
     ImportNoticeSucceededKnownOneFailed,
     /// `{}` files.
@@ -6241,7 +6235,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4574] = [
+    pub const ALL: [Key; 4571] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -9255,9 +9249,6 @@ impl Key {
         Key::BotsCreateAgentNotReady,
         Key::BotsCreateAgentStillListing,
         Key::BotsNoneYet,
-        Key::BotsIntroTitle,
-        Key::BotsIntroBody,
-        Key::BotsIntroExamples,
         Key::BotsNewBotClose,
         Key::BotsNewBotNamePlaceholder,
         Key::BotsNewBotPreview,
@@ -16470,14 +16461,14 @@ pub const ROWS: &[Row] = &[
     },
     Row {
         key: Key::ImportFailedIntro,
-        en: "Some content from this source could not be imported.",
-        es: "No se pudo importar parte del contenido de esta fuente.",
-        pt_br: "Não foi possível importar parte do conteúdo desta origem.",
-        de: "Einige Inhalte aus dieser Quelle konnten nicht importiert werden.",
-        fr: "Une partie du contenu de cette source n’a pas pu être importée.",
-        ar: "تعذّر استيراد بعض المحتوى من هذا المصدر.",
-        zh_hans: "无法导入此来源中的部分内容。",
-        ja: "この読み込み元の一部の内容をインポートできませんでした。",
+        en: "Notes from this import that were adjusted or could not be imported in full.",
+        es: "Notas de esta importación que se ajustaron o no se pudieron importar por completo.",
+        pt_br: "Notas desta importação que foram ajustadas ou não puderam ser importadas por completo.",
+        de: "Notizen aus diesem Import, die angepasst wurden oder nicht vollständig importiert werden konnten.",
+        fr: "Notes de cette importation qui ont été ajustées ou n’ont pas pu être importées entièrement.",
+        ar: "ملاحظات من هذا الاستيراد تم تعديلها أو تعذّر استيرادها بالكامل.",
+        zh_hans: "本次导入中经过调整或未能完整导入的笔记。",
+        ja: "このインポートで調整された、または完全にはインポートできなかったノートです。",
     },
     Row {
         key: Key::ImportWarningEnexEnvelopeTruncated,
@@ -16580,25 +16571,25 @@ pub const ROWS: &[Row] = &[
     },
     Row {
         key: Key::ImportWarningEvernoteMimeMismatch,
-        en: "An attachment’s declared type did not match its content.",
-        es: "El tipo declarado de un archivo adjunto no coincidía con su contenido.",
-        pt_br: "O tipo declarado de um anexo não correspondia ao conteúdo.",
-        de: "Der angegebene Typ eines Anhangs stimmte nicht mit seinem Inhalt überein.",
-        fr: "Le type déclaré d’une pièce jointe ne correspondait pas à son contenu.",
-        ar: "لم يتطابق النوع المعلن للمرفق مع محتواه.",
-        zh_hans: "一个附件声明的类型与其内容不匹配。",
-        ja: "添付ファイルの宣言された種類が内容と一致しませんでした。",
+        en: "An attachment’s file type did not match its label; it was imported using its detected type.",
+        es: "El tipo de archivo de un adjunto no coincidía con su etiqueta; se importó con el tipo detectado.",
+        pt_br: "O tipo de arquivo de um anexo não correspondia ao rótulo; ele foi importado com o tipo detectado.",
+        de: "Der Dateityp eines Anhangs stimmte nicht mit seiner Angabe überein; er wurde mit dem erkannten Typ importiert.",
+        fr: "Le type de fichier d’une pièce jointe ne correspondait pas à son libellé ; elle a été importée avec le type détecté.",
+        ar: "لم يتطابق نوع ملف المرفق مع تسميته؛ تم استيراده باستخدام النوع المكتشف.",
+        zh_hans: "一个附件的文件类型与其标注不匹配；已按检测到的类型导入。",
+        ja: "添付ファイルの形式が宣言と一致しませんでしたが、検出された形式でインポートされました。",
     },
     Row {
         key: Key::ImportWarningEvernoteUnknownElement,
-        en: "An unsupported Evernote element was simplified.",
-        es: "Se simplificó un elemento de Evernote no compatible.",
-        pt_br: "Um elemento não compatível do Evernote foi simplificado.",
-        de: "Ein nicht unterstütztes Evernote-Element wurde vereinfacht.",
-        fr: "Un élément Evernote non pris en charge a été simplifié.",
-        ar: "تم تبسيط عنصر Evernote غير مدعوم.",
-        zh_hans: "一个不受支持的 Evernote 元素已被简化。",
-        ja: "未対応の Evernote 要素を簡略化しました。",
+        en: "An unsupported Evernote element was simplified; its content was kept.",
+        es: "Se simplificó un elemento de Evernote no compatible; se conservó su contenido.",
+        pt_br: "Um elemento não compatível do Evernote foi simplificado; seu conteúdo foi mantido.",
+        de: "Ein nicht unterstütztes Evernote-Element wurde vereinfacht; sein Inhalt wurde beibehalten.",
+        fr: "Un élément Evernote non pris en charge a été simplifié ; son contenu a été conservé.",
+        ar: "تم تبسيط عنصر Evernote غير مدعوم؛ وتم الاحتفاظ بمحتواه.",
+        zh_hans: "一个不受支持的 Evernote 元素已被简化；其内容已保留。",
+        ja: "未対応の Evernote 要素を簡略化しましたが、内容は保持されました。",
     },
     Row {
         key: Key::ImportWarningEvernoteMergedTableCells,
@@ -26328,11 +26319,8 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::BotsAgentReadinessUnknown, en: "Koru couldn't tell whether {} is ready on this computer. Check that it's installed and signed in, then try again.", es: "Koru no pudo saber si {} está listo en este equipo. Comprueba que esté instalado y con la sesión iniciada, y vuelve a intentarlo.", pt_br: "O Koru não conseguiu saber se {} está pronto neste computador. Verifique se está instalado e com a sessão iniciada e tente de novo.", de: "Koru konnte nicht feststellen, ob {} auf diesem Computer bereit ist. Prüfen Sie, ob es installiert und angemeldet ist, und versuchen Sie es erneut.", fr: "Koru n'a pas pu déterminer si {} est prêt sur cet ordinateur. Vérifiez qu'il est installé et connecté, puis réessayez.", ar: "تعذّر على Koru معرفة ما إذا كان {} جاهزًا على هذا الكمبيوتر. تحقّق من أنه مثبّت وأنك سجّلت الدخول فيه، ثم حاول مرة أخرى.", zh_hans: "Koru 无法确定 {} 在这台电脑上是否已就绪。请检查它是否已安装并已登录，然后重试。", ja: "Koru は、{} がこのコンピューターで準備できているかを確認できませんでした。インストールされ、サインインしているかを確認してから、もう一度お試しください。" },
     Row { key: Key::BotsCreateAgentNotReady, en: "{} isn't ready on this computer, so the bot wasn't created. Set it up, then create the bot again.", es: "{} no está listo en este equipo, así que el bot no se creó. Configúralo y vuelve a crear el bot.", pt_br: "{} não está pronto neste computador, então o bot não foi criado. Configure-o e crie o bot de novo.", de: "{} ist auf diesem Computer nicht bereit, daher wurde der Bot nicht erstellt. Richten Sie es ein und erstellen Sie den Bot erneut.", fr: "{} n'est pas prêt sur cet ordinateur, le bot n'a donc pas été créé. Configurez-le, puis créez à nouveau le bot.", ar: "{} غير جاهز على هذا الكمبيوتر، لذا لم يُنشأ البوت. أعدّه ثم أنشئ البوت مرة أخرى.", zh_hans: "{} 在这台电脑上尚未就绪，因此未创建机器人。请先设置它，然后重新创建机器人。", ja: "{} はこのコンピューターで準備ができていないため、ボットは作成されませんでした。設定してから、もう一度ボットを作成してください。" },
     Row { key: Key::BotsCreateAgentStillListing, en: "{} is still listing its models, so the bot wasn't created. Try again in a moment.", es: "{} todavía está obteniendo la lista de sus modelos, así que el bot no se creó. Inténtalo de nuevo en un momento.", pt_br: "{} ainda está listando os modelos, então o bot não foi criado. Tente de novo em instantes.", de: "{} listet seine Modelle noch auf, daher wurde der Bot nicht erstellt. Versuchen Sie es gleich noch einmal.", fr: "{} est encore en train de lister ses modèles, le bot n'a donc pas été créé. Réessayez dans un instant.", ar: "لا يزال {} يعرض قائمة نماذجه، لذا لم يُنشأ البوت. حاول مجددًا بعد لحظة.", zh_hans: "{} 仍在列出其模型，因此未创建机器人。请稍后再试。", ja: "{} はまだモデルを一覧にしているため、ボットは作成されませんでした。少し待ってからもう一度お試しください。" },
-    // ------------------------------------------- Bots: the first-bot experience (QUESTIONS O155), piece 2: the empty view and the New bot dialog
+    // ------------------------------------------- Bots: the first-bot experience (QUESTIONS O155), piece 2: the New bot surface
     Row { key: Key::BotsNoneYet, en: "No bots yet", es: "Aún no hay bots", pt_br: "Ainda não há bots", de: "Noch keine Bots", fr: "Aucun bot pour l’instant", ar: "لا توجد بوتات بعد", zh_hans: "还没有机器人", ja: "ボットはまだありません" },
-    Row { key: Key::BotsIntroTitle, en: "A bot is a chat that works on its own", es: "Un bot es un chat que trabaja por su cuenta", pt_br: "Um bot é uma conversa que trabalha por conta própria", de: "Ein Bot ist ein Chat, der selbstständig arbeitet", fr: "Un bot est une discussion qui travaille toute seule", ar: "البوت محادثة تعمل من تلقاء نفسها", zh_hans: "机器人是能自行工作的对话", ja: "ボットは、自分で作業を進めるチャットです" },
-    Row { key: Key::BotsIntroBody, en: "Give it a job and it keeps at it on this computer while Koru is open. What it makes lands in your workspace.", es: "Dale un trabajo y seguirá con él en este equipo mientras Koru esté abierto. Lo que produce llega a tu espacio de trabajo.", pt_br: "Dê a ele uma tarefa e ele continua nela neste computador enquanto o Koru estiver aberto. O que ele produz vai para o seu espaço de trabalho.", de: "Gib ihm eine Aufgabe, und er bleibt auf diesem Computer daran, solange Koru geöffnet ist. Was er erstellt, landet in deinem Arbeitsbereich.", fr: "Confiez-lui une mission et il s’y tient sur cet ordinateur tant que Koru est ouvert. Ce qu’il produit arrive dans votre espace de travail.", ar: "أعطه مهمة وسيواصل العمل عليها على هذا الكمبيوتر ما دام Koru مفتوحًا. ما ينتجه يصل إلى مساحة عملك.", zh_hans: "给它一项任务，只要 Koru 开着，它就会在这台电脑上持续处理。它的成果会放进你的工作区。", ja: "仕事を任せると、Koru を開いている間、このコンピューターで作業を続けます。作ったものはワークスペースに届きます。" },
-    Row { key: Key::BotsIntroExamples, en: "People use bots to put together a research digest, turn notes into tasks, or review a spec.", es: "La gente usa bots para preparar un resumen de investigación, convertir notas en tareas o revisar una especificación.", pt_br: "As pessoas usam bots para montar um resumo de pesquisa, transformar notas em tarefas ou revisar uma especificação.", de: "Bots werden zum Beispiel genutzt, um eine Recherche zusammenzufassen, Notizen in Aufgaben zu verwandeln oder eine Spezifikation zu prüfen.", fr: "On utilise des bots pour préparer une synthèse de recherche, transformer des notes en tâches ou relire une spécification.", ar: "يستخدم الناس البوتات لإعداد ملخص بحثي، أو تحويل الملاحظات إلى مهام، أو مراجعة مواصفة.", zh_hans: "人们用机器人整理研究摘要、把笔记变成任务，或审阅规格文档。", ja: "ボットは、調査のまとめの作成、メモからのタスク作成、仕様書のレビューなどに使われています。" },
     Row { key: Key::BotsNewBotClose, en: "Close", es: "Cerrar", pt_br: "Fechar", de: "Schließen", fr: "Fermer", ar: "إغلاق", zh_hans: "关闭", ja: "閉じる" },
     Row { key: Key::BotsNewBotNamePlaceholder, en: "Name your bot", es: "Ponle nombre a tu bot", pt_br: "Dê um nome ao seu bot", de: "Gib deinem Bot einen Namen", fr: "Nommez votre bot", ar: "سمِّ البوت", zh_hans: "给机器人起个名字", ja: "ボットに名前を付ける" },
     Row { key: Key::BotsNewBotPreview, en: "Selected avatar", es: "Avatar seleccionado", pt_br: "Avatar selecionado", de: "Ausgewählter Avatar", fr: "Avatar sélectionné", ar: "الصورة الرمزية المحددة", zh_hans: "已选头像", ja: "選択中のアバター" },
@@ -27747,16 +27735,16 @@ Row { key: Key::MiniAppPreviousPins, en: "Previous pins", es: "Accesos anteriore
     Row { key: Key::SettingsReaderPagesRead, en: "First {} pages read", es: "Primeras {} páginas leídas", pt_br: "Primeiras {} páginas lidas", de: "Erste {} Seiten gelesen", fr: "{} premières pages lues", ar: "تمت قراءة أول {} صفحة", zh_hans: "已读取前 {} 页", ja: "最初の {} ページを読み取り済み" },
     Row { key: Key::SettingsReaderPagesReadOne, en: "First page read", es: "Primera página leída", pt_br: "Primeira página lida", de: "Erste Seite gelesen", fr: "Première page lue", ar: "تمت قراءة الصفحة الأولى", zh_hans: "已读取第一页", ja: "最初のページを読み取り済み" },
     Row { key: Key::SettingsReaderReadingRest, en: "Reading all pages: {} read so far", es: "Leyendo todas las páginas: {} leídas hasta ahora", pt_br: "Lendo todas as páginas: {} lidas até agora", de: "Alle Seiten werden gelesen: bisher {}", fr: "Lecture de toutes les pages : {} lues pour l’instant", ar: "تجري قراءة كل الصفحات: تمت قراءة {} حتى الآن", zh_hans: "正在读取所有页面：目前已读取 {} 页", ja: "すべてのページを読み取り中: これまでに {} ページ" },
-    // An import's summary notice and its failure (OCR Plan 3.5). FAILED is
-    // the title of the page the import writes, and is not translated.
+    // An import's summary notice and its failure (OCR Plan 3.5). Import report
+    // is the title of the page the import writes, and is not translated.
     Row { key: Key::ImportNoticeSucceeded, en: "Import succeeded.", es: "La importación se completó.", pt_br: "A importação foi concluída.", de: "Import abgeschlossen.", fr: "Importation réussie.", ar: "تم الاستيراد بنجاح.", zh_hans: "导入成功。", ja: "インポートが完了しました。" },
     Row { key: Key::ImportNoticeKnownOne, en: "File is already known.", es: "El archivo ya se conocía.", pt_br: "O arquivo já era conhecido.", de: "Die Datei ist bereits bekannt.", fr: "Le fichier est déjà connu.", ar: "الملف معروف بالفعل.", zh_hans: "该文件已存在。", ja: "このファイルはすでにあります。" },
     Row { key: Key::ImportNoticeKnown, en: "{} files are already known.", es: "{} archivos ya se conocían.", pt_br: "{} arquivos já eram conhecidos.", de: "{} Dateien sind bereits bekannt.", fr: "{} fichiers sont déjà connus.", ar: "{} من الملفات معروفة بالفعل.", zh_hans: "{} 个文件已存在。", ja: "{} 件のファイルはすでにあります。" },
     Row { key: Key::ImportNoticeSucceededKnownOne, en: "Import succeeded. One file was already known.", es: "La importación se completó. Un archivo ya se conocía.", pt_br: "A importação foi concluída. Um arquivo já era conhecido.", de: "Import abgeschlossen. Eine Datei war bereits bekannt.", fr: "Importation réussie. Un fichier était déjà connu.", ar: "تم الاستيراد بنجاح. كان ملف واحد معروفًا بالفعل.", zh_hans: "导入成功。有 1 个文件已存在。", ja: "インポートが完了しました。1 件のファイルはすでにありました。" },
     Row { key: Key::ImportNoticeSucceededKnown, en: "Import succeeded. {} files were already known.", es: "La importación se completó. {} archivos ya se conocían.", pt_br: "A importação foi concluída. {} arquivos já eram conhecidos.", de: "Import abgeschlossen. {} Dateien waren bereits bekannt.", fr: "Importation réussie. {} fichiers étaient déjà connus.", ar: "تم الاستيراد بنجاح. كان {} من الملفات معروفًا بالفعل.", zh_hans: "导入成功。有 {} 个文件已存在。", ja: "インポートが完了しました。{} 件のファイルはすでにありました。" },
-    Row { key: Key::ImportNoticeSucceededFailed, en: "Import succeeded. See FAILED for items that need attention.", es: "La importación se completó. Consulta FAILED para ver los elementos que requieren atención.", pt_br: "A importação foi concluída. Veja FAILED para os itens que precisam de atenção.", de: "Import abgeschlossen. Elemente, die Aufmerksamkeit brauchen, stehen in FAILED.", fr: "Importation réussie. Consultez FAILED pour les éléments qui demandent votre attention.", ar: "تم الاستيراد بنجاح. راجع FAILED للعناصر التي تحتاج إلى انتباه.", zh_hans: "导入成功。需要处理的项目见 FAILED。", ja: "インポートが完了しました。対応が必要な項目は FAILED を参照してください。" },
-    Row { key: Key::ImportNoticeSucceededKnownOneFailed, en: "Import succeeded. One file was already known. See FAILED for items that need attention.", es: "La importación se completó. Un archivo ya se conocía. Consulta FAILED para ver los elementos que requieren atención.", pt_br: "A importação foi concluída. Um arquivo já era conhecido. Veja FAILED para os itens que precisam de atenção.", de: "Import abgeschlossen. Eine Datei war bereits bekannt. Elemente, die Aufmerksamkeit brauchen, stehen in FAILED.", fr: "Importation réussie. Un fichier était déjà connu. Consultez FAILED pour les éléments qui demandent votre attention.", ar: "تم الاستيراد بنجاح. كان ملف واحد معروفًا بالفعل. راجع FAILED للعناصر التي تحتاج إلى انتباه.", zh_hans: "导入成功。有 1 个文件已存在。需要处理的项目见 FAILED。", ja: "インポートが完了しました。1 件のファイルはすでにありました。対応が必要な項目は FAILED を参照してください。" },
-    Row { key: Key::ImportNoticeSucceededKnownFailed, en: "Import succeeded. {} files were already known. See FAILED for items that need attention.", es: "La importación se completó. {} archivos ya se conocían. Consulta FAILED para ver los elementos que requieren atención.", pt_br: "A importação foi concluída. {} arquivos já eram conhecidos. Veja FAILED para os itens que precisam de atenção.", de: "Import abgeschlossen. {} Dateien waren bereits bekannt. Elemente, die Aufmerksamkeit brauchen, stehen in FAILED.", fr: "Importation réussie. {} fichiers étaient déjà connus. Consultez FAILED pour les éléments qui demandent votre attention.", ar: "تم الاستيراد بنجاح. كان {} من الملفات معروفًا بالفعل. راجع FAILED للعناصر التي تحتاج إلى انتباه.", zh_hans: "导入成功。有 {} 个文件已存在。需要处理的项目见 FAILED。", ja: "インポートが完了しました。{} 件のファイルはすでにありました。対応が必要な項目は FAILED を参照してください。" },
+    Row { key: Key::ImportNoticeSucceededFailed, en: "Import succeeded. See Import report for items that need attention.", es: "La importación se completó. Consulta Import report para ver los elementos que requieren atención.", pt_br: "A importação foi concluída. Veja Import report para os itens que precisam de atenção.", de: "Import abgeschlossen. Elemente, die Aufmerksamkeit brauchen, stehen in Import report.", fr: "Importation réussie. Consultez Import report pour les éléments qui demandent votre attention.", ar: "تم الاستيراد بنجاح. راجع Import report للعناصر التي تحتاج إلى انتباه.", zh_hans: "导入成功。需要处理的项目见 Import report。", ja: "インポートが完了しました。対応が必要な項目は Import report を参照してください。" },
+    Row { key: Key::ImportNoticeSucceededKnownOneFailed, en: "Import succeeded. One file was already known. See Import report for items that need attention.", es: "La importación se completó. Un archivo ya se conocía. Consulta Import report para ver los elementos que requieren atención.", pt_br: "A importação foi concluída. Um arquivo já era conhecido. Veja Import report para os itens que precisam de atenção.", de: "Import abgeschlossen. Eine Datei war bereits bekannt. Elemente, die Aufmerksamkeit brauchen, stehen in Import report.", fr: "Importation réussie. Un fichier était déjà connu. Consultez Import report pour les éléments qui demandent votre attention.", ar: "تم الاستيراد بنجاح. كان ملف واحد معروفًا بالفعل. راجع Import report للعناصر التي تحتاج إلى انتباه.", zh_hans: "导入成功。有 1 个文件已存在。需要处理的项目见 Import report。", ja: "インポートが完了しました。1 件のファイルはすでにありました。対応が必要な項目は Import report を参照してください。" },
+    Row { key: Key::ImportNoticeSucceededKnownFailed, en: "Import succeeded. {} files were already known. See Import report for items that need attention.", es: "La importación se completó. {} archivos ya se conocían. Consulta Import report para ver los elementos que requieren atención.", pt_br: "A importação foi concluída. {} arquivos já eram conhecidos. Veja Import report para os itens que precisam de atenção.", de: "Import abgeschlossen. {} Dateien waren bereits bekannt. Elemente, die Aufmerksamkeit brauchen, stehen in Import report.", fr: "Importation réussie. {} fichiers étaient déjà connus. Consultez Import report pour les éléments qui demandent votre attention.", ar: "تم الاستيراد بنجاح. كان {} من الملفات معروفًا بالفعل. راجع Import report للعناصر التي تحتاج إلى انتباه.", zh_hans: "导入成功。有 {} 个文件已存在。需要处理的项目见 Import report。", ja: "インポートが完了しました。{} 件のファイルはすでにありました。対応が必要な項目は Import report を参照してください。" },
     Row { key: Key::ImportNoticeViewNotebook, en: "View Notebook", es: "Ver cuaderno", pt_br: "Ver caderno", de: "Notizbuch anzeigen", fr: "Voir le carnet", ar: "عرض الدفتر", zh_hans: "查看笔记本", ja: "ノートブックを表示" },
     Row { key: Key::ImportNoticeViewFile, en: "View file", es: "Ver archivo", pt_br: "Ver arquivo", de: "Datei anzeigen", fr: "Voir le fichier", ar: "عرض الملف", zh_hans: "查看文件", ja: "ファイルを表示" },
     Row { key: Key::ImportContentFailedTitle, en: "The content could not be imported", es: "No se pudo importar el contenido", pt_br: "Não foi possível importar o conteúdo", de: "Der Inhalt konnte nicht importiert werden", fr: "Le contenu n’a pas pu être importé", ar: "تعذّر استيراد المحتوى", zh_hans: "无法导入内容", ja: "内容をインポートできませんでした" },

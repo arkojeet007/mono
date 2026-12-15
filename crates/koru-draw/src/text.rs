@@ -11,6 +11,9 @@
 //! crate ever needs to know the scale factor.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
@@ -27,6 +30,65 @@ use peniko::Blob;
 use crate::pill::{PillCache, PillKind, PillTextStyle, PillVisual};
 use crate::theme::{self, Brush};
 
+const ELIDED_LAYOUT_CACHE_CAP: usize = 512;
+const ICON_LAYOUT_CACHE_CAP: usize = 256;
+
+#[derive(Copy, Clone, PartialEq, Eq)]
+struct ElidedCacheEpoch {
+    ui_font: theme::FontChoice,
+    text_rgba: [u8; 4],
+}
+
+impl ElidedCacheEpoch {
+    fn now() -> Self {
+        Self {
+            ui_font: theme::ui_font(),
+            text_rgba: theme::p().text.to_rgba8().to_u8_array(),
+        }
+    }
+}
+
+struct ElidedCacheKey {
+    text: String,
+    size_bits: u32,
+    line_height_bits: u32,
+    weight_bits: u32,
+    max_w_bits: u32,
+}
+
+impl ElidedCacheKey {
+    fn hash_parts(
+        text: &str,
+        size_bits: u32,
+        line_height_bits: u32,
+        weight_bits: u32,
+        max_w_bits: u32,
+    ) -> u64 {
+        let mut h = DefaultHasher::new();
+        text.hash(&mut h);
+        size_bits.hash(&mut h);
+        line_height_bits.hash(&mut h);
+        weight_bits.hash(&mut h);
+        max_w_bits.hash(&mut h);
+        h.finish()
+    }
+
+    fn matches(
+        &self,
+        text: &str,
+        size_bits: u32,
+        line_height_bits: u32,
+        weight_bits: u32,
+        max_w_bits: u32,
+    ) -> bool {
+        self.size_bits == size_bits
+            && self.line_height_bits == line_height_bits
+            && self.weight_bits == weight_bits
+            && self.max_w_bits == max_w_bits
+            && self.text == text
+    }
+}
+
 pub struct TextEngine {
     pub font_cx: FontContext,
     pub layout_cx: LayoutContext<Brush>,
@@ -35,6 +97,12 @@ pub struct TextEngine {
     /// cache-per-view contract as `pills`, so drawing a frame never shapes
     /// chip text.
     pub attr_chips: crate::chip::ChipCache,
+    /// Bounded cache of single-line elided UI layouts so hovering over large
+    /// sidebars and tab strips does not re-run Parley shaping every frame.
+    elided_epoch: Option<ElidedCacheEpoch>,
+    elided_layouts: HashMap<u64, (ElidedCacheKey, Arc<Layout<Brush>>)>,
+    icon_epoch: Option<[u8; 4]>,
+    icon_layouts: HashMap<(char, u32, bool), Arc<Layout<Brush>>>,
 }
 
 impl TextEngine {
@@ -44,11 +112,19 @@ impl TextEngine {
     /// fonts, and there is a `TextEngine` per *view* — so it is paid on every
     /// tab open, not once. See [`prototype`] for the measurement.
     pub fn new() -> Self {
+        Self::from_font_cx(prototype().clone())
+    }
+
+    pub(crate) fn from_font_cx(font_cx: FontContext) -> Self {
         Self {
-            font_cx: prototype().clone(),
+            font_cx,
             layout_cx: LayoutContext::new(),
             pills: PillCache::default(),
             attr_chips: crate::chip::ChipCache::default(),
+            elided_epoch: None,
+            elided_layouts: HashMap::new(),
+            icon_epoch: None,
+            icon_layouts: HashMap::new(),
         }
     }
 
@@ -262,6 +338,37 @@ impl TextEngine {
             return self.vector_icon_layout(icon, size, false);
         }
         self.icon_layout_in(crate::icons::FAMILY, icon, size)
+    }
+
+    /// Cached icon layout, keyed by `(icon, size, filled)` and invalidated
+    /// automatically when the palette's text ink changes. Keeps the exact same
+    /// Parley layout (and inspector record) without re-running `ranged_builder`
+    /// for every visible sidebar row and tab icon each frame.
+    pub fn icon_layout_cached(
+        &mut self,
+        icon: char,
+        size: f32,
+        filled: bool,
+    ) -> Arc<Layout<Brush>> {
+        let epoch = theme::p().text.to_rgba8().to_u8_array();
+        if self.icon_epoch != Some(epoch) {
+            self.icon_layouts.clear();
+            self.icon_epoch = Some(epoch);
+        }
+        let key = (icon, size.to_bits(), filled);
+        if let Some(layout) = self.icon_layouts.get(&key) {
+            return Arc::clone(layout);
+        }
+        let layout = Arc::new(if filled {
+            self.icon_layout_filled(icon, size)
+        } else {
+            self.icon_layout(icon, size)
+        });
+        if self.icon_layouts.len() >= ICON_LAYOUT_CACHE_CAP {
+            self.icon_layouts.clear();
+        }
+        self.icon_layouts.insert(key, Arc::clone(&layout));
+        layout
     }
 
     /// Use the pack's filled variant, or a heavier outline when none exists.
@@ -978,6 +1085,52 @@ impl TextEngine {
     /// never sliced in half.
     pub fn elided(&mut self, text: &str, style: theme::TextStyle, max_w: f32) -> String {
         self.elided_in(text, style, theme::ui_stack(), max_w)
+    }
+
+    /// Elide `text` to `max_w` and shape it as a single UI-stack line, caching
+    /// the resulting [`Layout`] on this engine. Hits allocate nothing and skip
+    /// all Parley shaping; font or palette changes invalidate automatically.
+    pub fn elided_layout(
+        &mut self,
+        text: &str,
+        style: theme::TextStyle,
+        max_w: f32,
+    ) -> Arc<Layout<Brush>> {
+        let epoch = ElidedCacheEpoch::now();
+        if self.elided_epoch != Some(epoch) {
+            self.elided_layouts.clear();
+            self.elided_epoch = Some(epoch);
+        }
+        let size_bits = style.metrics.size.to_bits();
+        let line_height_bits = style.metrics.line_height.to_bits();
+        let weight_bits = style.weight.value().to_bits();
+        let max_w_bits = max_w.to_bits();
+        let hash =
+            ElidedCacheKey::hash_parts(text, size_bits, line_height_bits, weight_bits, max_w_bits);
+        if let Some((key, layout)) = self.elided_layouts.get(&hash)
+            && key.matches(text, size_bits, line_height_bits, weight_bits, max_w_bits)
+        {
+            return Arc::clone(layout);
+        }
+        let fitted = self.elided(text, style, max_w);
+        let layout = Arc::new(self.simple_layout(&fitted, style));
+        if self.elided_layouts.len() >= ELIDED_LAYOUT_CACHE_CAP {
+            self.elided_layouts.clear();
+        }
+        self.elided_layouts.insert(
+            hash,
+            (
+                ElidedCacheKey {
+                    text: text.to_owned(),
+                    size_bits,
+                    line_height_bits,
+                    weight_bits,
+                    max_w_bits,
+                },
+                Arc::clone(&layout),
+            ),
+        );
+        layout
     }
 
     /// One measured line retaining both ends. Paths and commands keep more

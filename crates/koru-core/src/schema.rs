@@ -1366,6 +1366,10 @@ impl WorkspaceDoc {
         self.doc.oplog_vv()
     }
 
+    pub fn frontiers(&self) -> loro::Frontiers {
+        self.doc.oplog_frontiers()
+    }
+
     /// Merge another replica's changes. Idempotent — Loro's version vectors
     /// discard anything already seen, so re-importing is harmless.
     ///

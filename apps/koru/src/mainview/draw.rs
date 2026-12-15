@@ -134,6 +134,9 @@ impl MainView {
                 scene::rect(pane.x, pane.y, pane.w, pane.h),
                 |_| {},
             );
+            if self.menu.is_none() {
+                self.explore.close_row_menu();
+            }
             self.explore.draw(scene, root, &mut self.engine, pane);
         }
         self.draw_lane(scene, root, sidebar);
@@ -284,20 +287,32 @@ impl MainView {
         );
         scene.push_clip_layer(Fill::NonZero, root, &clip);
         let inspect_content_clip = koru_draw::inspect::clip(root, clip);
-        let recent_chat_documents: Vec<_> = self
-            .recent_documents()
-            .into_iter()
-            .map(|(title, document)| {
-                (
-                    koru_store_core::ids::DocumentId::from_uuid(document.as_uuid()),
-                    title,
-                )
-            })
-            .collect();
+        let needs_recent_chat_documents = (self.ai_rect().w > 0.0 && !self.assignment_slot.open())
+            || (!self.profile_wait_visible()
+                && !self.bots_empty_visible()
+                && self.panes.iter_groups().any(|(_, group)| {
+                    matches!(
+                        group.tabs().active_tab().view,
+                        TabView::AiChat(_) | TabView::Bot(_)
+                    )
+                }));
+        let recent_chat_documents: Vec<_> = if needs_recent_chat_documents {
+            self.recent_documents()
+                .into_iter()
+                .map(|(title, document)| {
+                    (
+                        koru_store_core::ids::DocumentId::from_uuid(document.as_uuid()),
+                        title,
+                    )
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         if self.profile_wait_visible() {
             self.draw_profile_wait(scene, root);
         } else if self.bots_empty_visible() {
-            // No Bot yet (O155): what a Bot is, in the tabs' place.
+            // No Bot yet (O155): the embedded New bot surface, in the tabs' place.
             self.draw_bots_empty(scene, root);
         } else {
             for (path, rect) in self.panes.leaf_rects(self.content()) {
@@ -601,6 +616,9 @@ impl MainView {
                 // A chat row being renamed stands aside for the field drawn
                 // over it (koru-ai D89), said from the one field the window
                 // holds.
+                if self.menu.is_none() {
+                    self.explore.close_row_menu();
+                }
                 self.explore.draw(scene, root, &mut self.engine, pane);
             }
             // The lane, over the column's top band: window chrome, so it is
@@ -748,6 +766,9 @@ impl MainView {
                     .borderless(),
             );
             scene.push_clip_layer(Fill::NonZero, root, &shape);
+            if self.menu.is_none() {
+                self.explore.close_row_menu();
+            }
             self.explore.draw(scene, root, &mut self.engine, drawn);
             scene.pop_layer();
             scene::stroke(

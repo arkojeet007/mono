@@ -619,8 +619,9 @@ impl HomePage {
             .simple_layout(&row.breadcrumb, theme::role::meta());
         let crumb_w = crumb.width().min(r.w * 0.4);
         let title_w = (r.w - 26.0 - crumb_w - 12.0).max(1.0);
-        let title = self.engine.elided(&row.title, theme::role::row(), title_w);
-        let title = self.engine.simple_layout(&title, theme::role::row());
+        let title = self
+            .engine
+            .elided_layout(&row.title, theme::role::row(), title_w);
         scene::draw_layout_first_line(
             scene,
             root,
@@ -629,10 +630,9 @@ impl HomePage {
             scene::centre_y_in(&title, r),
             Some(p.text),
         );
-        let crumb_text = self
+        let crumb = self
             .engine
-            .elided(&row.breadcrumb, theme::role::meta(), crumb_w);
-        let crumb = self.engine.simple_layout(&crumb_text, theme::role::meta());
+            .elided_layout(&row.breadcrumb, theme::role::meta(), crumb_w);
         scene::draw_layout_first_line(
             scene,
             root,
@@ -687,11 +687,11 @@ impl HomePage {
         );
         let text_x = r.x + 14.0 + 18.0 + 12.0;
         let text_w = (r.x + r.w - text_x - 14.0).max(1.0);
-        let title = self.engine.elided(title, theme::role::row(), text_w);
-        let title = self.engine.simple_layout(&title, theme::role::row());
+        let title = self.engine.elided_layout(title, theme::role::row(), text_w);
         scene::draw_layout_first_line(scene, root, &title, text_x, r.y + 10.0, Some(p.text));
-        let subtitle = self.engine.elided(subtitle, theme::role::meta(), text_w);
-        let subtitle = self.engine.simple_layout(&subtitle, theme::role::meta());
+        let subtitle = self
+            .engine
+            .elided_layout(subtitle, theme::role::meta(), text_w);
         scene::draw_layout_first_line(
             scene,
             root,

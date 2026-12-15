@@ -330,13 +330,21 @@ fn commit_body_source<R: std::io::BufRead + Seek>(
     // thousand behind. Only the envelope can refuse the source. A note that
     // cannot be imported is decided below, where it is left out on its own.
     let mut input = input;
-    let security_pass =
-        parse_enex_content(&mut input, &plan.path, &NoExternalEntityFetcher, |_, _| {
+    let total_notes = plan.notes.len();
+    let security_pass = parse_enex_content(
+        &mut input,
+        &plan.path,
+        &NoExternalEntityFetcher,
+        |note, _| {
+            if let Some(progress) = progress {
+                progress.update(ImportStage::Inspecting, note.ordinal, Some(total_notes));
+            }
             if progress.is_some_and(ImportProgress::cancelled) {
                 return Err(ImportError::cancelled());
             }
             Ok(())
-        })?;
+        },
+    )?;
 
     if plan.outcome == SourceOutcome::SecurityRejected
         || security_pass.outcome == SourceOutcome::SecurityRejected
@@ -369,6 +377,8 @@ fn commit_body_source<R: std::io::BufRead + Seek>(
         ImportError::new(format!("could not rewind {}: {error}", plan.path.display()))
     })?;
 
+    let notes_by_ordinal: std::collections::HashMap<usize, &PlannedNote> =
+        plan.notes.iter().map(|note| (note.ordinal, note)).collect();
     let parsed = parse_enex_content(
         &mut input,
         &plan.path,
@@ -384,11 +394,7 @@ fn commit_body_source<R: std::io::BufRead + Seek>(
             if progress.is_some_and(ImportProgress::cancelled) {
                 return Err(ImportError::cancelled());
             }
-            let Some(note) = plan
-                .notes
-                .iter()
-                .find(|note| note.ordinal == parsed_note.ordinal)
-            else {
+            let Some(&note) = notes_by_ordinal.get(&parsed_note.ordinal) else {
                 return Ok(());
             };
             debug::note(note.ordinal);

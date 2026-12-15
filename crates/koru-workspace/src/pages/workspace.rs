@@ -213,6 +213,31 @@ impl Workspace {
     /// keystroke lands in the real document. A listed page is opened
     /// off-thread. Nothing is registered until something is written.
     pub fn ensure_page(&mut self, page: PageKey) -> Option<PageState> {
+        let workspace = self.current?;
+        let system_frontiers = self
+            .system
+            .as_ref()
+            .and_then(crate::system::SystemSession::frontiers);
+        let manifest_frontiers = self.manifest.as_ref().map(|m| m.frontiers());
+        if let Some(cached) = self.pages.state_cache.get(&page)
+            && cached.workspace == workspace
+            && cached.system == system_frontiers
+            && cached.manifest == manifest_frontiers
+            && (self.active == Some(cached.document) || self.others.contains_key(&cached.document))
+            && self
+                .pages
+                .entries
+                .get(&cached.document)
+                .is_some_and(|entry| {
+                    entry.workspace == workspace
+                        && entry.generation == cached.generation
+                        && entry.phase == cached.phase
+                        && entry.held.is_none()
+                        && entry.session.is_none()
+                })
+        {
+            return Some(cached.state.clone());
+        }
         let mut state = self.ensure_page_inner(page)?;
         state.conflict = matches!(
             self.page_resolution(page),
@@ -221,6 +246,28 @@ impl Workspace {
         if let Some(system) = &self.system {
             state.note_shown = system.page_note_shown(page).unwrap_or(false);
             state.attachments = system.page_attachments(page).unwrap_or_default();
+        }
+        if (self.active == Some(state.document) || self.others.contains_key(&state.document))
+            && self
+                .pages
+                .entries
+                .get(&state.document)
+                .is_some_and(|entry| {
+                    entry.workspace == workspace && entry.held.is_none() && entry.session.is_none()
+                })
+        {
+            self.pages.state_cache.insert(
+                page,
+                super::CachedPageState {
+                    workspace,
+                    system: system_frontiers,
+                    manifest: manifest_frontiers,
+                    document: state.document,
+                    generation: state.generation,
+                    phase: state.phase.clone(),
+                    state: state.clone(),
+                },
+            );
         }
         Some(state)
     }
@@ -337,6 +384,10 @@ impl Workspace {
     }
 
     // ---------------------------------------------------------- the turn
+
+    pub(crate) fn has_page_entry(&self, id: DocumentId) -> bool {
+        self.pages.entries.contains_key(&id)
+    }
 
     pub(crate) fn page_doc(&self, id: DocumentId) -> Option<&WorkspaceDoc> {
         if self.active == Some(id) {

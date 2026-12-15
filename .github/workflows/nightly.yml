@@ -59,11 +59,13 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     env:
-      SCCACHE_GHA_ENABLED: "true"
+      CARGO_BUILD_JOBS: "4"
+      RUST_TEST_THREADS: "4"
       RUSTC_WRAPPER: sccache
     outputs:
       build: ${{ steps.clock.outputs.build }}
       version: ${{ steps.version.outputs.version }}
+      notes: ${{ steps.version.outputs.notes }}
     steps:
       - id: clock
         run: echo "build=$(date -u +%Y%m%d%H%M)" >> "$GITHUB_OUTPUT"
@@ -72,23 +74,39 @@ jobs:
         with:
           persist-credentials: false
           submodules: false
+          # Selecting the nightly's notes diffs the tag's previous commit
+          # against this one once here rather than on every platform runner.
+          fetch-depth: 0
       - name: System packages
         run: sudo apt-get update && sudo apt-get install -y pkg-config libfontconfig-dev libssl-dev
       - name: Fetch third-party code
         run: bash scripts/setup/fetch-third-party.sh
+      - name: Configure sccache
+        env:
+          R2_ENDPOINT: ${{ vars.SCCACHE_R2_ENDPOINT }}
+          R2_BUCKET: ${{ vars.SCCACHE_R2_BUCKET }}
+          R2_KEY_PREFIX: ${{ vars.SCCACHE_R2_KEY_PREFIX }}
+          R2_ACCESS_KEY_ID: ${{ secrets.SCCACHE_R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_R2_SECRET_ACCESS_KEY }}
+        run: python3 scripts/ci/configure-sccache.py
       # mozilla-actions/sccache-action v0.0.11
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
       - id: version
         env:
           BUILD: ${{ steps.clock.outputs.build }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
         run: |
           set -euo pipefail
-          version="$(./koru.sh release-tool nightly-version --build "$BUILD" | tail -n 1)"
+          version="$(cargo run --locked -q -p koru-release -- nightly-version --build "$BUILD" | tail -n 1)"
           case "$version" in
             *-nightly.*+*) ;;
             *) echo "::error::not a nightly version: $version"; exit 1 ;;
           esac
+          notes="$(cargo run --locked -q -p koru-release -- nightly-notes --select "$BEFORE" "$AFTER" | tail -n 1)"
+          test -f "$notes" || { echo "::error::$notes is not in the tagged commit: a release needs its notes"; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "notes=$notes" >> "$GITHUB_OUTPUT"
 
   # One call of the shared build per platform (STABLE S6), so each platform's
   # result is its own and the publish below can tell them apart.
@@ -107,6 +125,7 @@ jobs:
       with-cloud: true
       build: ${{ needs.plan.outputs.build }}
       version: ${{ needs.plan.outputs.version }}
+      notes: ${{ needs.plan.outputs.notes }}
       download-base: https://github.com/${{ github.repository }}/releases/download/nightly
 
   build-windows:
@@ -124,6 +143,7 @@ jobs:
       with-cloud: true
       build: ${{ needs.plan.outputs.build }}
       version: ${{ needs.plan.outputs.version }}
+      notes: ${{ needs.plan.outputs.notes }}
       download-base: https://github.com/${{ github.repository }}/releases/download/nightly
 
   # macOS builds every nightly; it is published once it is signed (rev2 §6,
@@ -143,6 +163,7 @@ jobs:
       with-cloud: true
       build: ${{ needs.plan.outputs.build }}
       version: ${{ needs.plan.outputs.version }}
+      notes: ${{ needs.plan.outputs.notes }}
       download-base: https://github.com/${{ github.repository }}/releases/download/nightly
 
   # Android builds every nightly too, and is published once it is signed
@@ -163,6 +184,7 @@ jobs:
       with-cloud: true
       build: ${{ needs.plan.outputs.build }}
       version: ${{ needs.plan.outputs.version }}
+      notes: ${{ needs.plan.outputs.notes }}
       download-base: https://github.com/${{ github.repository }}/releases/download/nightly
 
   # iOS builds every nightly and uploads it to TestFlight, not to this
@@ -190,6 +212,7 @@ jobs:
       with-cloud: true
       build: ${{ needs.plan.outputs.build }}
       version: ${{ needs.plan.outputs.version }}
+      notes: ${{ needs.plan.outputs.notes }}
       download-base: https://github.com/${{ github.repository }}/releases/download/nightly
 
   publish:

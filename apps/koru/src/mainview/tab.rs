@@ -56,7 +56,7 @@ pub enum TabView {
     /// Link dialog's Linked devices tab (ADR-449-onemanagetab).
     /// Send feedback — a form, never a document.
     Feedback(crate::feedback::FeedbackView),
-    /// Koru Code home (*What do you want to build?* / *Set up project*).
+    /// Koru Code home (*Open a project* / *Set up project*).
     CodeHome(crate::code::home::CodeHomeView),
     /// Koru Code Worktree Overview (*Worktree · Sessions* / *No sessions*).
     CodeWorktree(crate::code::worktree_view::WorktreeOverviewView),
@@ -1000,7 +1000,7 @@ impl TabView {
     pub fn maintenance_clock(&self) -> Option<(std::time::Instant, &'static str)> {
         match self {
             Self::MiniApp(app) => View::maintenance_clock(app.as_ref()),
-            Self::Ocr(o) => View::maintenance_clock(o),
+            Self::Ocr(o) => View::maintenance_deadline(o).map(|at| (at, "tab:ocr")),
             Self::Welcome(_)
             | Self::Trash(_)
             | Self::Diff(_)
@@ -1018,22 +1018,27 @@ impl TabView {
             // the Cloud progress it is showing.
             // The snooze chooser's minute tick, asked only of the tab in
             // front — the deadline list reads the active tab alone.
-            Self::Reminders(r) => View::maintenance_clock(r),
+            Self::Reminders(r) => View::maintenance_deadline(r).map(|at| (at, "tab:reminders")),
             // The Terminal section's link, and the deadline that turns silence
             // from the authority into the read-only state.
             Self::Settings(s) => View::maintenance_clock(s),
             Self::AiChat(a) => View::maintenance_clock(a),
             Self::Bot(b) => View::maintenance_clock(b),
-            Self::Socials(a) => View::maintenance_clock(a),
+            Self::Socials(a) => View::maintenance_deadline(a).map(|at| (at, "tab:socials")),
             // The caret's quiet interval — and `None` for every inactive
             // session tab, which is what keeps a hidden one costing no wake.
-            Self::Session(s) => View::maintenance_clock(s),
-            Self::BotMetrics(f) => koru_workspace_host::View::maintenance_clock(f.as_ref()),
-            Self::Feedback(f) => View::maintenance_clock(f),
-            Self::CodeHome(c) => View::maintenance_clock(c),
-            Self::CodeWorktree(c) => View::maintenance_clock(c),
-            Self::CodeFile(c) => View::maintenance_clock(c),
-            Self::Canvas(c) => View::maintenance_clock(c),
+            Self::Session(s) => View::maintenance_deadline(s).map(|at| (at, "tab:session")),
+            Self::BotMetrics(f) => {
+                koru_workspace_host::View::maintenance_deadline(f.as_ref())
+                    .map(|at| (at, "tab:bot_metrics"))
+            }
+            Self::Feedback(f) => View::maintenance_deadline(f).map(|at| (at, "tab:feedback")),
+            Self::CodeHome(c) => View::maintenance_deadline(c).map(|at| (at, "tab:code_home")),
+            Self::CodeWorktree(c) => {
+                View::maintenance_deadline(c).map(|at| (at, "tab:code_worktree"))
+            }
+            Self::CodeFile(c) => View::maintenance_deadline(c).map(|at| (at, "tab:code_file")),
+            Self::Canvas(c) => View::maintenance_deadline(c).map(|at| (at, "tab:canvas")),
             Self::Leaf(l) => View::maintenance_clock(l),
         }
     }
@@ -1308,8 +1313,9 @@ impl Tab {
 
     pub fn code_home(agents: Vec<crate::code::dialog::AgentOption>) -> Self {
         let mut tab = Self::welcome();
-        tab.view = TabView::CodeHome(crate::code::home::CodeHomeView::new(agents));
-        tab.label = "New project".to_string();
+        let view = crate::code::home::CodeHomeView::new(agents);
+        tab.label = view.tab_title().to_string();
+        tab.view = TabView::CodeHome(view);
         tab
     }
 

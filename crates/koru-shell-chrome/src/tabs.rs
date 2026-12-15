@@ -653,8 +653,8 @@ fn draw_tab(
     let icon_x = icon_slot_x(pill, tab.is_icon_only(), tab.closable);
     let colour = if selected { p.text } else { p.text_dim };
     let label = if text_w > 0.0 && !tab.label.is_empty() {
-        let fitted = engine.elided(tab.label, theme::role::row(), text_w);
-        (!fitted.is_empty()).then(|| engine.simple_layout(&fitted, theme::role::row()))
+        let layout = engine.elided_layout(tab.label, theme::role::row(), text_w);
+        (layout.width() > 0.0).then_some(layout)
     } else {
         None
     };
@@ -916,11 +916,7 @@ fn draw_icon_weight(
     colour: peniko::Color,
     filled: bool,
 ) {
-    let layout = if filled {
-        engine.icon_layout_filled(glyph, theme::CAPTION_ICON)
-    } else {
-        engine.icon_layout(glyph, theme::CAPTION_ICON)
-    };
+    let layout = engine.icon_layout_cached(glyph, theme::CAPTION_ICON, filled);
     let (w, h) = (layout.width(), layout.height());
     scene::draw_layout(
         scene,

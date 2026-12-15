@@ -461,7 +461,10 @@ impl SessionView {
                 return Some(true);
             }
             Key::Named(NamedKey::Backspace) => return Some(self.surface.pending.backspace()),
-            Key::Named(NamedKey::Enter) if !mods.shift_key() => {
+            Key::Named(NamedKey::Enter) if mods.shift_key() || mods.alt_key() => {
+                return Some(self.surface.pending.insert_text("\n"));
+            }
+            Key::Named(NamedKey::Enter) => {
                 let composer = self.surface.split().1;
                 let (x, y) = self.surface.pending.layout(composer).send.centre();
                 return Some(self.surface.pending.click(composer, x, y));
@@ -1465,6 +1468,83 @@ mod tests {
                 RawCommand::Interrupt
             )))
         ));
+    }
+
+    #[test]
+    fn shift_enter_and_alt_enter_insert_newline_in_terminal_and_composer() {
+        use koru_session_backend::BackendCommand;
+        use koru_session_protocol::RawCommand;
+        use koru_session_view::TerminalIntent;
+
+        let (sender, commands) = koru_session_backend::channel();
+        let mut v = SessionView::new(&SessionSender(sender), None);
+        v.surface.status = PaneStatus::Running;
+        v.surface.bounds = Rect::new(0.0, 0.0, 640.0, 320.0);
+        let mut ws = koru_core::schema::WorkspaceDoc::create(koru_core::WorkspaceId::new(), "t")
+            .expect("create");
+
+        // In the running terminal, Shift+Enter and Alt+Enter both reach the
+        // runtime as Enter with their modifiers intact so encode_key turns
+        // them into ESC+CR without submitting.
+        assert!(View::key(
+            &mut v,
+            &mut ws,
+            &Key::Named(NamedKey::Enter),
+            Some("\r"),
+            ModifiersState::SHIFT,
+        ));
+        match commands.try_recv() {
+            Ok(BackendCommand::Intent(TerminalIntent::Raw(RawCommand::SendKey { key }))) => {
+                assert_eq!(key.key, TerminalKey::Enter);
+                assert!(key.modifiers.shift);
+                assert!(!key.modifiers.alt);
+            }
+            other => panic!("expected Shift+Enter SendKey, got {other:?}"),
+        }
+
+        assert!(View::key(
+            &mut v,
+            &mut ws,
+            &Key::Named(NamedKey::Enter),
+            Some("\r"),
+            ModifiersState::ALT,
+        ));
+        match commands.try_recv() {
+            Ok(BackendCommand::Intent(TerminalIntent::Raw(RawCommand::SendKey { key }))) => {
+                assert_eq!(key.key, TerminalKey::Enter);
+                assert!(key.modifiers.alt);
+                assert!(!key.modifiers.shift);
+            }
+            other => panic!("expected Alt+Enter SendKey, got {other:?}"),
+        }
+
+        // In the pending-input composer, both Shift+Enter and Alt+Enter append
+        // a newline to the draft without submitting.
+        v.surface.composer_visible = true;
+        v.surface.focus = SurfaceFocus::Composer;
+        v.surface.pending.set_focused(true);
+        v.surface.pending.insert_text("line1");
+        assert!(View::key(
+            &mut v,
+            &mut ws,
+            &Key::Named(NamedKey::Enter),
+            Some("\r"),
+            ModifiersState::SHIFT,
+        ));
+        v.surface.pending.insert_text("line2");
+        assert!(View::key(
+            &mut v,
+            &mut ws,
+            &Key::Named(NamedKey::Enter),
+            Some("\r"),
+            ModifiersState::ALT,
+        ));
+        v.surface.pending.insert_text("line3");
+        assert_eq!(v.surface.pending.model().draft(), "line1\nline2\nline3");
+        assert!(
+            commands.try_recv().is_err(),
+            "modified Enter must not submit the composer draft"
+        );
     }
 }
 

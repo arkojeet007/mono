@@ -427,29 +427,41 @@ impl View for BuiltInDocument {
     }
 
     fn maintenance_deadline(&self) -> Option<Instant> {
+        self.maintenance_clock().map(|(at, _)| at)
+    }
+
+    fn maintenance_clock(&self) -> Option<(Instant, &'static str)> {
         [
-            self.editor.search_flash_deadline(),
-            self.editor.table_controls_maintenance_deadline(),
-            self.editor.copy_affordance_maintenance_deadline(),
-            self.editor.task_warning_maintenance_deadline(),
-            self.search.maintenance_deadline(),
-            self.spelling.maintenance_deadline(),
+            self.editor
+                .search_flash_deadline()
+                .map(|at| (at, "doc:search_flash")),
+            self.editor
+                .table_controls_maintenance_deadline()
+                .map(|at| (at, "doc:table_controls")),
+            self.editor
+                .copy_affordance_maintenance_deadline()
+                .map(|at| (at, "doc:copy_affordance")),
+            self.editor
+                .task_warning_maintenance_deadline()
+                .map(|at| (at, "doc:task_warning")),
+            self.search
+                .maintenance_deadline()
+                .map(|at| (at, "doc:search")),
+            (!self.spelling_paused)
+                .then(|| self.spelling.maintenance_deadline())
+                .flatten()
+                .map(|at| (at, "doc:spelling")),
             self.viewer
                 .as_ref()
-                .and_then(|viewer| viewer.maintenance_deadline()),
+                .and_then(|viewer| viewer.maintenance_deadline())
+                .map(|at| (at, "doc:viewer")),
         ]
         .into_iter()
         .flatten()
-        .min()
+        .min_by_key(|(at, _)| *at)
     }
 
     fn maintain(&mut self, ws: &mut WorkspaceDoc, now: Instant) -> bool {
-        if self
-            .document_id
-            .is_some_and(|id| ws.stamped_document_id() != Some(id))
-        {
-            return false;
-        }
         let search = self.editor.maintain_search_flash(now);
         let table = self.editor.maintain_table_controls(now);
         let copy = self.editor.maintain_copy_affordance(now);
@@ -460,7 +472,11 @@ impl View for BuiltInDocument {
             .viewer
             .as_mut()
             .is_some_and(|viewer| viewer.maintain(now));
-        let spelling = self.spelling.maintain(&mut self.editor, ws, now);
+        let ws_matches = self
+            .document_id
+            .is_none_or(|id| ws.stamped_document_id() == Some(id));
+        self.spelling_paused = !ws_matches;
+        let spelling = ws_matches && self.spelling.maintain(&mut self.editor, ws, now);
         // The layouts the last reflow asked for go out; the drawings that
         // came back land, and the next frame takes its heights from them.
         let diagrams = self.diagrams.maintain(&mut self.editor);

@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! **The *New bot* dialog** (QUESTIONS O155, the first-bot experience): a
-//! small modal over the Bots view that asks for a name, a face and where
-//! the Bot runs, and creates the Bot.
+//! **The *New bot* surface** (QUESTIONS O155, the first-bot experience): asks
+//! for a name, a face and where the Bot runs, and creates the Bot. It is shown
+//! in two presentations from the same element tree:
+//!
+//! - **Modal** over the window, opened from `+`, the launcher, or the menu
+//!   once a workspace has Bots (or while another view is in front).
+//! - **Embedded** in the content area as the default Bots page when the
+//!   workspace has no Bots yet — painted flat on the content sheet background
+//!   (`theme::p().bg`) with no scrim, border, shadow, or dismiss controls.
 //!
 //! ```text
 //! col  New bot dialog                    the panel (the window draws the scrim and the floating panel)
@@ -33,7 +39,7 @@
 //! dialog closes and the new Bot's chat is in front.
 //!
 //! **What it decides that the form does not** is in `bots::first_bot`: the
-//! first agent of the person's list, the agent's automatic mode, a folder
+//! first agent on the person's list, Full access when offered, and a folder
 //! of its own under Koru's local data. A face is always picked, the default
 //! one (`koru_ai_core::bots::DEFAULT_AVATAR`, the first of the table) until
 //! the person picks another.
@@ -66,6 +72,8 @@
 //! makes it with the Bot.
 
 use std::cell::{Cell, RefCell};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 
 use koru_ai_core::bots::{BotId, DEFAULT_AVATAR};
@@ -100,6 +108,7 @@ use crate::bots::settings::ModelDraft;
 
 mod folder;
 mod runtime;
+pub(crate) use runtime::AGENT_PART;
 use runtime::agent_key;
 
 /// The surface every key below belongs to.
@@ -375,11 +384,48 @@ pub(crate) struct Published {
     pub(crate) focus: Key,
 }
 
+/// How the *New bot* surface is presented: a modal dialog over the whole
+/// window, or the same card embedded in the content area when the workspace
+/// has no Bots yet.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+enum Presentation {
+    Modal,
+    Embedded,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct NewBotLayoutKey {
+    area: (u32, u32, u32, u32),
+    presentation: Presentation,
+    lang: Lang,
+    scroll: u32,
+    reveal: bool,
+    shown_set: u8,
+    style_menu_open: bool,
+    focus: Key,
+    keyboard_active: bool,
+    theme: &'static str,
+    contrast: koru_draw::theme::Contrast,
+    profile: koru_draw::theme::tokens::Profile,
+    font: koru_draw::theme::FontChoice,
+    density: koru_draw::theme::Density,
+    palette_ptr: usize,
+    content_hash: u64,
+}
+
+struct CachedNewBotFrame {
+    key: NewBotLayoutKey,
+    frame: Frame,
+    panel: Rect,
+}
+
 pub(crate) struct NewBotDialog {
     /// The create tab behind the dialog: the draft, its link and its agent
     /// catalog. Not in the strip until the Bot is made, or the dialog is
     /// closed while the owner may hold the creation.
     host: BotView,
+    /// Modal over the whole window, or embedded inside the content area.
+    presentation: Presentation,
     /// This window's channel root, read once when the dialog opened: what
     /// the folder it shows is worked out from. `None` when the environment
     /// names none, and then the dialog says a managed folder in words.
@@ -387,13 +433,20 @@ pub(crate) struct NewBotDialog {
     /// Which twelve faces the grid shows: 0 or 1.
     set: u8,
     focus: Key,
+    /// Whether the surface currently owns keyboard focus (always `true` when
+    /// modal; cleared in embedded mode while the sidebar, AI pane, or a modal
+    /// holds the keyboard so no competing caret or focus ring is drawn).
+    keyboard_active: bool,
     hot: Option<Key>,
     pressed: Option<Key>,
     scroll: Cell<f32>,
     /// The keyboard moved: the next layout brings its control into view.
     reveal: Cell<bool>,
-    viewport: (f32, f32),
+    /// The bounds the panel is centered inside: `(0, 0, vw, vh)` when modal,
+    /// or the window's content area when embedded.
+    area: Rect,
     cache: RefCell<TextCache>,
+    cached_frame: RefCell<Option<CachedNewBotFrame>>,
     lang: Lang,
     /// A pass has run: the catalog was asked for the agents at least once.
     passed: bool,
@@ -407,8 +460,8 @@ pub(crate) struct NewBotDialog {
 }
 
 impl NewBotDialog {
-    /// **A new dialog for `home`**: a fresh draft, the default face picked,
-    /// the keyboard in the name field.
+    /// **A new modal dialog for `home`**: a fresh draft, the default face
+    /// picked, the keyboard in the name field.
     pub(crate) fn open(
         home: WorkspaceId,
         home_name: Option<String>,
@@ -418,11 +471,37 @@ impl NewBotDialog {
         Self::over(BotView::creating(home, home_name), channel_root, viewport)
     }
 
-    /// The dialog over `host`, a create tab nothing was typed into.
-    pub(crate) fn over(
-        mut host: BotView,
+    /// **An embedded create surface for `home`** inside `area`: the same form
+    /// as the modal, shown as the default Bots page when there are no Bots.
+    pub(crate) fn embedded(
+        home: WorkspaceId,
+        home_name: Option<String>,
         channel_root: Option<PathBuf>,
-        viewport: (f32, f32),
+        area: Rect,
+    ) -> Self {
+        Self::over_embedded(BotView::creating(home, home_name), channel_root, area)
+    }
+
+    /// The modal dialog over `host`, a create tab nothing was typed into.
+    pub(crate) fn over(host: BotView, channel_root: Option<PathBuf>, viewport: (f32, f32)) -> Self {
+        Self::with_presentation(
+            host,
+            Presentation::Modal,
+            channel_root,
+            Rect::new(0.0, 0.0, viewport.0, viewport.1),
+        )
+    }
+
+    /// The embedded surface over `host`, laid out inside `area`.
+    pub(crate) fn over_embedded(host: BotView, channel_root: Option<PathBuf>, area: Rect) -> Self {
+        Self::with_presentation(host, Presentation::Embedded, channel_root, area)
+    }
+
+    fn with_presentation(
+        mut host: BotView,
+        presentation: Presentation,
+        channel_root: Option<PathBuf>,
+        area: Rect,
     ) -> Self {
         if let Some(create) = host.create.as_deref_mut() {
             create.first_bot = true;
@@ -431,20 +510,27 @@ impl NewBotDialog {
         let lang = host.lang;
         Self {
             host,
+            presentation,
             channel_root,
             set: 0,
             focus: NAME,
+            keyboard_active: true,
             hot: None,
             pressed: None,
             scroll: Cell::new(0.0),
             reveal: Cell::new(false),
-            viewport,
+            area,
             cache: RefCell::new(TextCache::default()),
+            cached_frame: RefCell::new(None),
             lang,
             passed: false,
             face_clock: FaceClock::new(),
             style_menu: None,
         }
+    }
+
+    pub(crate) fn is_modal(&self) -> bool {
+        self.presentation == Presentation::Modal
     }
 
     fn form(&self) -> Option<&CreateForm> {
@@ -513,7 +599,31 @@ impl NewBotDialog {
     }
 
     pub(crate) fn set_viewport(&mut self, viewport: (f32, f32)) {
-        self.viewport = viewport;
+        self.area = Rect::new(0.0, 0.0, viewport.0, viewport.1);
+    }
+
+    pub(crate) fn set_area(&mut self, area: Rect) {
+        self.area = area;
+    }
+
+    pub(crate) fn set_keyboard_active(&mut self, active: bool) {
+        self.keyboard_active = self.is_modal() || active;
+    }
+
+    pub(crate) fn focus_name(&mut self) {
+        self.set_focus(NAME);
+    }
+
+    pub(crate) fn close_style_menu(&mut self) -> bool {
+        self.style_menu.take().is_some()
+    }
+
+    pub(crate) fn clear_hover(&mut self) -> bool {
+        self.hot.take().is_some()
+    }
+
+    pub(crate) fn is_dragging(&self) -> bool {
+        self.pressed.is_some()
     }
 
     /// **The owner may hold this draft's creation**: a command is with the
@@ -665,7 +775,13 @@ impl NewBotDialog {
     ) -> El {
         leaf(
             name,
-            ButtonLeaf::new(engine, label.clone(), style, disabled, self.focus == key),
+            ButtonLeaf::new(
+                engine,
+                label.clone(),
+                style,
+                disabled,
+                self.keyboard_active && self.focus == key,
+            ),
         )
         .semantic()
         .id(key)
@@ -736,7 +852,7 @@ impl NewBotDialog {
                         label: label.into(),
                         width,
                         open: self.style_menu.is_some(),
-                        focused: self.focus == STYLE,
+                        focused: self.keyboard_active && self.focus == STYLE,
                     },
                 )
                 .semantic()
@@ -861,11 +977,19 @@ impl NewBotDialog {
         // One instant for the whole frame: the preview and the picked tile
         // are the same face in the same pose.
         let now = std::time::Instant::now();
-        let header = row("New bot header")
+        let mut header = row("New bot header")
             .id(HEADER)
             .pad_start(Space::S5)
-            .pad_end(Space::S3)
-            .pad_top(Space::S3)
+            .pad_end(if self.is_modal() {
+                Space::S3
+            } else {
+                Space::S5
+            })
+            .pad_top(if self.is_modal() {
+                Space::S3
+            } else {
+                Space::S4
+            })
             .pad_bottom(Space::S1)
             .gap(Space::S2)
             .items_center()
@@ -879,8 +1003,9 @@ impl NewBotDialog {
                     .truncate()
                     .semantics(Role::Heading)
                     .name(Words::BotsNewBot),
-            )
-            .child(
+            );
+        if self.is_modal() {
+            header = header.child(
                 leaf(
                     "New bot close",
                     IconLeaf {
@@ -899,6 +1024,7 @@ impl NewBotDialog {
                 .semantics(Role::Button)
                 .name(Words::BotsNewBotClose),
             );
+        }
 
         let mut content = col("New bot content")
             .pad_x(Space::S6)
@@ -932,7 +1058,7 @@ impl NewBotDialog {
                     FieldLeaf {
                         input: self.host.name_input_with(engine),
                         placeholder: self.words(Words::BotsNewBotNamePlaceholder),
-                        focused: self.focus == NAME,
+                        focused: self.keyboard_active && self.focus == NAME,
                     },
                 )
                 .semantic()
@@ -1033,20 +1159,22 @@ impl NewBotDialog {
                 false,
             ));
         }
-        // Closing a dialog whose creation the owner may hold cancels
-        // nothing, and the button says so.
-        footer = footer.child(self.button(
-            engine,
-            "New bot cancel",
-            CANCEL,
-            self.words(if locked {
-                Words::BotsNewBotClose
-            } else {
-                Words::BotsDialogCancel
-            }),
-            ActionStyle::Secondary,
-            false,
-        ));
+        if self.is_modal() {
+            // Closing a dialog whose creation the owner may hold cancels
+            // nothing, and the button says so.
+            footer = footer.child(self.button(
+                engine,
+                "New bot cancel",
+                CANCEL,
+                self.words(if locked {
+                    Words::BotsNewBotClose
+                } else {
+                    Words::BotsDialogCancel
+                }),
+                ActionStyle::Secondary,
+                false,
+            ));
+        }
         if form.live().is_none() {
             footer = footer.child(self.button(
                 engine,
@@ -1078,16 +1206,16 @@ impl NewBotDialog {
         Interaction {
             hot: self.hot,
             pressed: self.pressed,
-            focused: Some(self.focus),
+            focused: self.keyboard_active.then_some(self.focus),
         }
     }
 
-    /// **The panel's place**: the design's width or what the window leaves,
-    /// as tall as its content or what the window leaves, in the middle.
+    /// **The panel's place**: the design's width or what the available area
+    /// leaves, as tall as its content or what the area leaves, in the middle.
     fn panel(&self, tree: &El, engine: &mut TextEngine) -> Rect {
         let margin = Space::S4.px(koru_draw::theme::Profile::Desktop);
         let w = self.panel_width();
-        let room = (self.viewport.1 - margin * 2.0).max(DIALOG_MIN_H.value.min(self.viewport.1));
+        let room = (self.area.h - margin * 2.0).max(DIALOG_MIN_H.value.min(self.area.h));
         let probe = tree.layout(
             engine,
             &mut self.cache.borrow_mut(),
@@ -1101,17 +1229,141 @@ impl NewBotDialog {
             .map_or(0.0, |(extent, _)| extent);
         let h = (part(HEADER) + body + part(FOOTER)).min(room);
         Rect::new(
-            ((self.viewport.0 - w) * 0.5).max(0.0),
-            ((self.viewport.1 - h) * 0.5).max(0.0),
+            self.area.x + ((self.area.w - w) * 0.5).max(0.0),
+            self.area.y + ((self.area.h - h) * 0.5).max(0.0),
             w,
             h,
         )
     }
 
+    fn layout_key(&self) -> NewBotLayoutKey {
+        let mut h = DefaultHasher::new();
+        self.passed.hash(&mut h);
+        self.channel_root.hash(&mut h);
+        if let Some(form) = self.form() {
+            true.hash(&mut h);
+            let draft = form.draft();
+            draft.name.hash(&mut h);
+            draft.avatar.hash(&mut h);
+            draft.folder.hash(&mut h);
+            form.editable().hash(&mut h);
+            form.in_flight()
+                .map(|s| std::mem::discriminant(&s))
+                .hash(&mut h);
+            if let Some(live) = form.live() {
+                true.hash(&mut h);
+                std::mem::discriminant(&live.stage).hash(&mut h);
+                live.retryable.hash(&mut h);
+            } else {
+                false.hash(&mut h);
+            }
+            form.can_start_over().hash(&mut h);
+            self.can_create().hash(&mut h);
+            let chosen = self.host.agent_provider();
+            chosen.as_ref().map(|p| p.as_str()).hash(&mut h);
+            for agent in self
+                .host
+                .catalog
+                .control_agents(&self.host.agent_settings)
+                .into_iter()
+                .filter(|agent| !agent.hidden)
+            {
+                agent.id.as_str().hash(&mut h);
+                agent.label.hash(&mut h);
+            }
+            self.agent_problem().hash(&mut h);
+            chosen
+                .as_ref()
+                .is_some_and(|provider| {
+                    matches!(
+                        self.host.catalog.standing(provider),
+                        crate::bots::catalog::Standing::Checking
+                    )
+                })
+                .hash(&mut h);
+            for line in ENDED_LINES {
+                self.host.create_line_words(line).hash(&mut h);
+            }
+            for line in STAGE_LINES {
+                self.host.create_line_words(line).hash(&mut h);
+            }
+            self.host.create_line_words(CREATE_NOTICE).hash(&mut h);
+            form.notice()
+                .is_some_and(crate::bots::creation::names_the_agent)
+                .hash(&mut h);
+            self.problem().hash(&mut h);
+            self.folder_path().hash(&mut h);
+        } else {
+            false.hash(&mut h);
+        }
+        let cx = FrameCx::root();
+        NewBotLayoutKey {
+            area: (
+                self.area.x.to_bits(),
+                self.area.y.to_bits(),
+                self.area.w.to_bits(),
+                self.area.h.to_bits(),
+            ),
+            presentation: self.presentation,
+            lang: self.lang,
+            scroll: self.scroll.get().to_bits(),
+            reveal: self.reveal.get(),
+            shown_set: self.shown_set(),
+            style_menu_open: self.style_menu.is_some(),
+            focus: self.focus,
+            keyboard_active: self.keyboard_active,
+            theme: cx.theme.key,
+            contrast: cx.contrast,
+            profile: cx.profile,
+            font: koru_draw::theme::ui_font(),
+            density: koru_draw::theme::density(),
+            palette_ptr: koru_draw::theme::p() as *const _ as usize,
+            content_hash: h.finish(),
+        }
+    }
+
+    /// Fold everything a screen reader or hit-test depends on without running
+    /// a layout pass. Changes whenever any published control, name, focus, or
+    /// geometry would change.
+    pub(crate) fn revise(&self, rev: &mut koru_workspace_host::accessibility::Revision) {
+        let key = self.layout_key();
+        rev.u64(u64::from(key.area.0))
+            .u64(u64::from(key.area.1))
+            .u64(u64::from(key.area.2))
+            .u64(u64::from(key.area.3))
+            .byte(u8::from(key.presentation == Presentation::Modal))
+            .u64(u64::from(key.scroll))
+            .bool(key.reveal)
+            .byte(key.shown_set)
+            .bool(key.style_menu_open);
+        match key.focus.object {
+            koru_draw::el::Object::Surface(name) => {
+                rev.byte(0).str(name);
+            }
+            koru_draw::el::Object::Model(id) => {
+                rev.byte(1).u64(id as u64).u64((id >> 64) as u64);
+            }
+        }
+        rev.str(key.focus.part)
+            .bool(key.keyboard_active)
+            .u64(key.content_hash)
+            .u64(key.palette_ptr as u64);
+    }
+
     fn layout(&self, engine: &mut TextEngine) -> (El, Frame, Rect) {
-        let lay = |engine: &mut TextEngine| {
+        let key = self.layout_key();
+        let cached_panel = (!self.reveal.get())
+            .then(|| {
+                self.cached_frame
+                    .borrow()
+                    .as_ref()
+                    .filter(|cached| cached.key == key)
+                    .map(|cached| cached.panel)
+            })
+            .flatten();
+        let lay = |engine: &mut TextEngine, known_panel: Option<Rect>| {
             let tree = self.tree(engine);
-            let panel = self.panel(&tree, engine);
+            let panel = known_panel.unwrap_or_else(|| self.panel(&tree, engine));
             let frame = tree.layout(
                 engine,
                 &mut self.cache.borrow_mut(),
@@ -1120,14 +1372,14 @@ impl NewBotDialog {
             );
             (tree, frame, panel)
         };
-        let mut laid = lay(engine);
+        let mut laid = lay(engine, cached_panel);
         // The keyboard moved: its control comes into view.
         if self.reveal.replace(false)
             && let Some((_, offset)) = laid.1.reveal(self.focus)
             && offset != self.scroll.get()
         {
             self.scroll.set(offset);
-            laid = lay(engine);
+            laid = lay(engine, Some(laid.2));
         }
         if let Some((_, offset)) = laid.1.node(BODY).and_then(|node| node.scroll) {
             self.scroll.set(offset);
@@ -1135,39 +1387,100 @@ impl NewBotDialog {
         laid
     }
 
-    /// The frame as input, accessibility and a test read it.
+    /// The frame as input, accessibility and a test read it. Reuses the last
+    /// laid-out frame whenever nothing structural changed so pointer moves and
+    /// cursor queries pay zero Parley shaping passes.
     pub(crate) fn with_frame<R>(&self, read: impl FnOnce(&Frame, Rect) -> R) -> R {
-        let (_, frame, panel) = crate::input_engine::with(|engine| self.layout(engine));
-        read(&frame, panel)
+        let key = self.layout_key();
+        let miss = self
+            .cached_frame
+            .borrow()
+            .as_ref()
+            .is_none_or(|cached| cached.key != key);
+        if miss {
+            let (_, frame, panel) = crate::input_engine::with(|engine| self.layout(engine));
+            let settled = self.layout_key();
+            *self.cached_frame.borrow_mut() = Some(CachedNewBotFrame {
+                key: settled,
+                frame,
+                panel,
+            });
+        }
+        let slot = self.cached_frame.borrow();
+        let cached = slot.as_ref().expect("cached new-bot frame populated");
+        read(&cached.frame, cached.panel)
     }
 
-    /// Paint the dialog: the shared scrim, the floating panel every modal
-    /// is drawn on, and the frame.
-    pub(crate) fn draw(&self, scene_out: &mut Scene, root: Affine, engine: &mut TextEngine) {
-        let (tree, frame, panel) = self.layout(engine);
-        let radius = Radius::XL.px(koru_draw::theme::Profile::Desktop, panel.w, panel.h);
-        koru_ui::modal::draw(scene_out, root, self.viewport, |canvas| {
-            let _panel = scene::floating_panel_scope(
-                canvas,
-                root,
-                panel.x,
-                panel.y,
-                panel.w,
-                panel.h,
-                &scene::Panel::popover(radius),
-            );
-            frame.paint(&tree, canvas, root, engine);
-            if let Some(menu) = &self.style_menu {
-                let enabled = vec![true; menu.items().len()];
-                menu.draw(canvas, root, engine, self.viewport, &enabled);
-                let name = self.name();
-                for (index, (_, page)) in style_pages().into_iter().enumerate() {
-                    if let Some(at) = menu.lead_rect(self.viewport, index) {
-                        Face::new(page * SET, &name).draw(canvas, root, engine, at);
-                    }
+    fn draw_style_menu(&self, canvas: &mut Scene, root: Affine, engine: &mut TextEngine) {
+        if let Some(menu) = &self.style_menu {
+            let menu_root = root * Affine::translate((self.area.x as f64, self.area.y as f64));
+            let bounds = (self.area.w, self.area.h);
+            let enabled = vec![true; menu.items().len()];
+            menu.draw(canvas, menu_root, engine, bounds, &enabled);
+            let name = self.name();
+            for (index, (_, page)) in style_pages().into_iter().enumerate() {
+                if let Some(at) = menu.lead_rect(bounds, index) {
+                    Face::new(page * SET, &name).draw(canvas, menu_root, engine, at);
                 }
             }
-        });
+        }
+    }
+
+    /// Paint the surface: as a modal (the shared scrim and the floating card),
+    /// or embedded flat directly on the content area's page background (no
+    /// scrim, no border, no shadow).
+    pub(crate) fn draw(&self, scene_out: &mut Scene, root: Affine, engine: &mut TextEngine) {
+        let (tree, frame, panel) = self.layout(engine);
+        match self.presentation {
+            Presentation::Modal => {
+                let radius = Radius::XL.px(koru_draw::theme::Profile::Desktop, panel.w, panel.h);
+                koru_ui::modal::draw(scene_out, root, (self.area.w, self.area.h), |canvas| {
+                    let _panel = scene::floating_panel_scope(
+                        canvas,
+                        root,
+                        panel.x,
+                        panel.y,
+                        panel.w,
+                        panel.h,
+                        &scene::Panel::popover(radius),
+                    );
+                    frame.paint(&tree, canvas, root, engine);
+                    self.draw_style_menu(canvas, root, engine);
+                });
+            }
+            Presentation::Embedded => {
+                let _surface = koru_draw::inspect::scope(
+                    "Bots empty view",
+                    "container",
+                    root,
+                    scene::rect(self.area.x, self.area.y, self.area.w, self.area.h),
+                    |r| {
+                        r.property("surface", "theme::p().bg", "embedded New bot surface");
+                    },
+                );
+                scene::fill(
+                    scene_out,
+                    root,
+                    koru_draw::theme::p().bg,
+                    &scene::rect(self.area.x, self.area.y, self.area.w, self.area.h),
+                );
+                frame.paint(&tree, scene_out, root, engine);
+                self.draw_style_menu(scene_out, root, engine);
+            }
+        }
+        let settled = self.layout_key();
+        let miss = self
+            .cached_frame
+            .borrow()
+            .as_ref()
+            .is_none_or(|cached| cached.key != settled);
+        if miss {
+            *self.cached_frame.borrow_mut() = Some(CachedNewBotFrame {
+                key: settled,
+                frame,
+                panel,
+            });
+        }
     }
 
     /// Open the style list under the field, on the style shown.
@@ -1189,7 +1502,7 @@ impl NewBotDialog {
             crate::input_engine::with(|engine| koru_ui::menu::measure_width(engine, &options))
                 .max(field.w);
         let mut menu = koru_ui::menu::Menu::at_width(
-            (field.x, field.y + field.h + 4.0),
+            (field.x - self.area.x, field.y - self.area.y + field.h + 4.0),
             options,
             koru_ui::menu::Anchor::Cursor,
             width,
@@ -1305,11 +1618,11 @@ impl NewBotDialog {
             return;
         }
         let stops = self.tab_stops();
-        self.focus = [RETRY, START_OVER, CANCEL]
+        self.focus = [RETRY, START_OVER, CANCEL, CREATE, NAME]
             .into_iter()
             .find(|key| stops.contains(key))
             .or_else(|| stops.first().copied())
-            .unwrap_or(CANCEL);
+            .unwrap_or(if self.is_modal() { CANCEL } else { NAME });
         self.reveal.set(true);
     }
 
@@ -1534,7 +1847,13 @@ impl NewBotDialog {
             return outcome;
         }
         match key {
-            WinitKey::Named(NamedKey::Escape) => return self.dismiss(),
+            WinitKey::Named(NamedKey::Escape) => {
+                return if self.is_modal() {
+                    self.dismiss()
+                } else {
+                    Outcome::Ignored
+                };
+            }
             WinitKey::Named(NamedKey::Tab) if !chord => {
                 self.step_focus(mods.shift_key());
                 return Outcome::Changed;
@@ -1587,7 +1906,9 @@ impl NewBotDialog {
     pub(crate) fn mouse_down(&mut self, x: f32, y: f32) -> Outcome {
         // The open list takes the press: a style chosen, or the list closed.
         if let Some(menu) = self.style_menu.take() {
-            if let Some(index) = menu.item_at(self.viewport, x, y) {
+            if let Some(index) =
+                menu.item_at((self.area.w, self.area.h), x - self.area.x, y - self.area.y)
+            {
                 self.choose_style(index);
             }
             return Outcome::Changed;
@@ -1623,7 +1944,7 @@ impl NewBotDialog {
 
     pub(crate) fn mouse_move(&mut self, x: f32, y: f32) -> bool {
         if let Some(menu) = self.style_menu.as_mut() {
-            let hover = menu.item_at(self.viewport, x, y);
+            let hover = menu.item_at((self.area.w, self.area.h), x - self.area.x, y - self.area.y);
             let changed = hover.is_some() && menu.hover != hover;
             if hover.is_some() {
                 menu.hover = hover;
@@ -1663,6 +1984,16 @@ impl NewBotDialog {
     }
 
     pub(crate) fn cursor(&self, x: f32, y: f32) -> CursorIcon {
+        if let Some(menu) = &self.style_menu {
+            return if menu
+                .item_at((self.area.w, self.area.h), x - self.area.x, y - self.area.y)
+                .is_some()
+            {
+                koru_ui::cursor::PRESS
+            } else {
+                CursorIcon::Default
+            };
+        }
         match self.with_frame(|frame, _| frame.hit_at(x, y)) {
             Some(key) if key == NAME => CursorIcon::Text,
             Some(key) if key != BODY => koru_ui::cursor::PRESS,

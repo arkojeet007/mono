@@ -249,7 +249,14 @@ impl InteractionSender {
     }
 
     pub fn delete_project(&self, project_id: ProjectId) {
-        self.try_command(BackendCommand::DeleteProject { project_id });
+        self.delete_project_with_sessions(project_id, false);
+    }
+
+    pub fn delete_project_with_sessions(&self, project_id: ProjectId, terminate_sessions: bool) {
+        self.try_command(BackendCommand::DeleteProject {
+            project_id,
+            terminate_sessions,
+        });
     }
 
     pub fn assign_project(&self, session_id: SessionId, project_id: Option<ProjectId>) {
@@ -475,6 +482,7 @@ pub enum BackendCommand {
     },
     DeleteProject {
         project_id: ProjectId,
+        terminate_sessions: bool,
     },
     AssignProject {
         session_id: SessionId,
@@ -975,12 +983,16 @@ fn run<S: BackendSink>(
                 .set_project_scope(project_id, workspace_scope)
                 .map(|_| ())
                 .and_then(|()| publish_projects(&connection.client, &sink)),
-            BackendCommand::DeleteProject { project_id } => {
-                connection.client.delete_project(project_id).and_then(|()| {
+            BackendCommand::DeleteProject {
+                project_id,
+                terminate_sessions,
+            } => connection
+                .client
+                .delete_project_with_sessions(project_id, terminate_sessions)
+                .and_then(|()| {
                     send(&sink, BackendEvent::Sessions(connection.client.list()?));
                     publish_projects(&connection.client, &sink)
-                })
-            }
+                }),
             BackendCommand::AssignProject {
                 session_id,
                 project_id,

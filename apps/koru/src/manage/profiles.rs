@@ -600,21 +600,36 @@ impl ProfilesController {
     /// deletion preview it asked for is unanswered or the Cloud progress
     /// section is showing.
     pub fn maintenance_deadline(&self) -> Option<std::time::Instant> {
-        let preview = self
-            .preview_request
-            .is_some()
-            .then(|| std::time::Instant::now() + std::time::Duration::from_millis(16));
+        self.maintenance_clock().map(|(at, _)| at)
+    }
+
+    pub fn maintenance_clock(&self) -> Option<(std::time::Instant, &'static str)> {
+        let preview = self.preview_request.is_some().then(|| {
+            (
+                std::time::Instant::now() + std::time::Duration::from_millis(16),
+                "manage:preview",
+            )
+        });
         [
             preview,
-            self.progress.deadline(),
-            self.sync_modes.deadline(),
-            self.cloud_storage_deadline(),
-            self.cloud.inventory.deadline(),
-            self.cloud.inspection.deadline(),
+            self.progress.deadline().map(|at| (at, "manage:progress")),
+            self.sync_modes
+                .deadline()
+                .map(|at| (at, "manage:sync_modes")),
+            self.cloud_storage_deadline()
+                .map(|at| (at, "manage:cloud_storage")),
+            self.cloud
+                .inventory
+                .deadline()
+                .map(|at| (at, "manage:cloud_inventory")),
+            self.cloud
+                .inspection
+                .deadline()
+                .map(|at| (at, "manage:cloud_inspection")),
         ]
         .into_iter()
         .flatten()
-        .min()
+        .min_by_key(|(at, _)| *at)
     }
 
     pub fn maintain(&mut self, now: std::time::Instant) -> bool {

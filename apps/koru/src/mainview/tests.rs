@@ -11453,12 +11453,12 @@ fn ctrl_shift_e_in_project_session_switches_to_code_and_selects_session() {
     let (mut v, w) = on_tasks();
     let project_id = ProjectId::mint();
     let session_id = SessionId::mint();
-    let wt_path = "D:/projects/koru-mono/drive".to_owned();
+    let wt_path = "D:/work/koru-mono/drive".to_owned();
 
     v.explore.set_agent_projects(vec![ProjectSummary {
         id: project_id,
         name: "Koru".into(),
-        root_directory: Some("D:/projects/koru-mono/main".into()),
+        root_directory: Some("D:/work/koru-mono/main".into()),
         workspace_scope: None,
         created_at_ms: 1,
     }]);
@@ -11468,7 +11468,7 @@ fn ctrl_shift_e_in_project_session_switches_to_code_and_selects_session() {
         WorktreeListOutcome::Worktrees {
             worktrees: vec![
                 WorktreeSummary {
-                    path: "D:/projects/koru-mono/main".into(),
+                    path: "D:/work/koru-mono/main".into(),
                     name: "main".into(),
                     home: true,
                     locked: false,
@@ -12240,7 +12240,7 @@ fn unchanged_reminders_page_settles_do_not_clone_the_global_projection() {
     let settle = &source[start..end];
 
     assert!(settle.contains("let global = self.reminders.global();"));
-    assert!(settle.contains("view.set_global(global, environment)"));
+    assert!(settle.contains("view.set_global_borrowed(global, locale, display_rules)"));
     assert!(
         !settle.contains("global().clone()"),
         "an idle settle must not copy every reminder"

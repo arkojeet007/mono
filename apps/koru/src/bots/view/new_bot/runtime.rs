@@ -7,8 +7,10 @@ use koru_draw::brand::ProfileMark;
 use koru_draw::theme::Profile;
 use koru_ui::chip::Chip;
 
+pub(crate) const AGENT_PART: &str = "new-bot-agent";
+
 pub(super) fn agent_key(provider: &AiProviderId) -> Key {
-    Key::model(stable_id(provider.as_str()), "new-bot-agent")
+    Key::model(stable_id(provider.as_str()), AGENT_PART)
 }
 
 struct AgentChip {
@@ -103,9 +105,7 @@ impl NewBotDialog {
 
     pub(super) fn panel_width(&self) -> f32 {
         let margin = Space::S4.px(Profile::Desktop);
-        DIALOG_W
-            .value
-            .min((self.viewport.0 - margin * 2.0).max(0.0))
+        DIALOG_W.value.min((self.area.w - margin * 2.0).max(0.0))
     }
 
     pub(super) fn agent_of(&self, key: Key) -> Option<usize> {

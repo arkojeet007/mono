@@ -1524,10 +1524,11 @@ fn handle_request(
                 .map(|project| Response::Project { project })
                 .map_err(failure)
         }),
-        Request::DeleteProject { project_id } => require_projects(protocol).and_then(|()| {
-            state
-                .projects
-                .delete(project_id, &|| state.registry.list())
+        Request::DeleteProject {
+            project_id,
+            terminate_sessions,
+        } => require_projects(protocol).and_then(|()| {
+            delete_project(state, project_id, terminate_sessions)
                 .map(|()| Response::Ok)
                 .map_err(failure)
         }),
@@ -2144,6 +2145,45 @@ fn decorate_lookup(
 /// Sessions are collected under the project registry's lock and terminated
 /// after it is released; a session that exited in between is skipped, so the
 /// answer names the terminals this call actually closed. Closing none is `Ok`.
+/// Delete a project, optionally terminating its running sessions first when
+/// explicitly confirmed by the user (`terminate_sessions: true`).
+fn delete_project(
+    state: &Arc<HostState>,
+    project_id: koru_session_protocol::ProjectId,
+    terminate_sessions: bool,
+) -> Result<(), ErrorCode> {
+    if !terminate_sessions {
+        return state.projects.delete(project_id, &|| state.registry.list());
+    }
+    if !state.projects.contains(project_id) {
+        return Err(ErrorCode::ProjectNotFound);
+    }
+    let targets = state
+        .projects
+        .sessions_in_project(project_id, &state.registry.list());
+    for session_id in &targets {
+        if let Ok(session) = state.registry.get(*session_id) {
+            let _ = session.terminate_for_lifecycle();
+        }
+    }
+    if !targets.is_empty() {
+        let deadline = Instant::now() + crate::code::STOP_SESSIONS_TIMEOUT;
+        loop {
+            let remaining = state
+                .projects
+                .sessions_in_project(project_id, &state.registry.list());
+            if remaining.is_empty() {
+                break;
+            }
+            if Instant::now() >= deadline {
+                return Err(ErrorCode::ProjectHasSessions);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+    }
+    state.projects.delete(project_id, &|| state.registry.list())
+}
+
 fn terminate_workspace_sessions(
     state: &Arc<HostState>,
     authority: &str,

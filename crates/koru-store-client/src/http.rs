@@ -1541,7 +1541,7 @@ impl Client {
     ///
     /// Importers normally preserve their source order by registering parents
     /// before children and appending each child. Synthetic diagnostics are the
-    /// exception: `FAILED` belongs first beneath the imported root so it is not
+    /// exception: `Import report` belongs first beneath the imported root so it is not
     /// buried after a large notebook.
     #[allow(clippy::too_many_arguments)]
     pub fn import_document_at_position(

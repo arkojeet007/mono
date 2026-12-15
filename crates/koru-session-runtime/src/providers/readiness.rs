@@ -11,7 +11,7 @@ use super::{
 use koru_session_protocol::{ErrorCode, ExecutableAvailability, ProviderKind, ProviderReadiness};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 
 const SUBSCRIBER_CAPACITY: usize = 32;
 
@@ -47,12 +47,66 @@ struct State {
 /// this is past their sum.
 const DISCOVERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// Per-step budget (version print, handshake, session/new, shutdown) for a
+/// readiness probe. `ProbeLimits::default()` (5 s) was too tight on Windows
+/// startup when multiple Node/Go/Electron agent CLIs cold-start alongside GPU
+/// shader compilation (Claude alone took 5.3–5.6 s and timed out at
+/// `Initialize`; Antigravity/Muse/OpenCode timed out in `--version`).
+const PROBE_STEP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Bound simultaneous startup/refresh probes so `refresh_all()` does not
+/// stampede 10 agent CLIs into CPU and disk contention at once.
+const MAX_CONCURRENT_PROBES: usize = 3;
+
+struct ProbeSlots {
+    active: Mutex<usize>,
+    freed: Condvar,
+    limit: usize,
+}
+
+struct ProbePermit<'a>(&'a ProbeSlots);
+
+impl ProbeSlots {
+    fn new(limit: usize) -> Self {
+        Self {
+            active: Mutex::new(0),
+            freed: Condvar::new(),
+            limit: limit.max(1),
+        }
+    }
+
+    fn acquire(&self) -> ProbePermit<'_> {
+        let mut active = self.active.lock().unwrap_or_else(|held| held.into_inner());
+        while *active >= self.limit {
+            active = self
+                .freed
+                .wait(active)
+                .unwrap_or_else(|held| held.into_inner());
+        }
+        *active += 1;
+        ProbePermit(self)
+    }
+}
+
+impl Drop for ProbePermit<'_> {
+    fn drop(&mut self) {
+        let mut active = self
+            .0
+            .active
+            .lock()
+            .unwrap_or_else(|held| held.into_inner());
+        *active = active.saturating_sub(1);
+        self.0.freed.notify_one();
+    }
+}
+
 pub struct ProviderReadinessCache {
     registry: Arc<ManagedProviderRegistry>,
     working_directory: PathBuf,
     probes_enabled: bool,
     /// The outer bound on one readiness check ([`DISCOVERY_TIMEOUT`]).
     discovery_timeout: std::time::Duration,
+    probe_slots: Arc<ProbeSlots>,
     state: Mutex<State>,
     catalog: Option<Arc<ProviderCatalogCache>>,
 }
@@ -109,6 +163,7 @@ impl ProviderReadinessCache {
             working_directory,
             probes_enabled,
             discovery_timeout: DISCOVERY_TIMEOUT,
+            probe_slots: Arc::new(ProbeSlots::new(MAX_CONCURRENT_PROBES)),
             state: Mutex::new(State {
                 entries,
                 subscribers: Vec::new(),
@@ -218,10 +273,12 @@ impl ProviderReadinessCache {
         let cwd = self.working_directory.clone();
         let requested = kind.clone();
         let timeout = self.discovery_timeout;
+        let slots = Arc::clone(&self.probe_slots);
         let spawned = std::thread::Builder::new()
             .name("koru-provider-readiness".into())
             .stack_size(256 * 1024)
             .spawn(move || {
+                let _permit = slots.acquire();
                 let (result, capture, run) =
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         discover(&registry, &requested, cwd, timeout)
@@ -241,6 +298,7 @@ impl ProviderReadinessCache {
                 if let Some(run) = run {
                     run.wait_until_finished();
                 }
+                drop(_permit);
                 if let Some(cache) = weak.upgrade() {
                     cache.finished(requested);
                 }
@@ -317,7 +375,10 @@ fn discover(
     cwd: PathBuf,
     timeout: std::time::Duration,
 ) -> (ProviderReadiness, ProbeCapture, Option<DiscoveryRun>) {
-    let limits = ProbeLimits::default();
+    let limits = ProbeLimits {
+        timeout: PROBE_STEP_TIMEOUT,
+        ..ProbeLimits::default()
+    };
     let mut owner = None;
     let result = registry.compatibility_probe(kind, cwd).and_then(|probe| {
         if probe.provider() != *kind {

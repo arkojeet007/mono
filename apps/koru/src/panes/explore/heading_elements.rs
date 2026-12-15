@@ -9,6 +9,7 @@ use koru_draw::el::{
 use koru_draw::theme::{IconSize, Ink, Radius, Space, metrics, roles};
 
 pub(super) const TITLE: Key = Key::surface("explore", "heading");
+pub(super) const CODE_NEW: Key = Key::surface("explore", "code-new");
 pub(super) const ACTIONS: Key = Key::surface("explore", "actions");
 pub(super) const BOTS_MORE: Key = Key::surface("explore", "bots-more");
 
@@ -57,6 +58,33 @@ impl ExploreView {
                     .semantics(Role::Heading)
                     .name_text(self.mode.label()),
             );
+        // In Code mode, `+` (New project) sits immediately left of `…`
+        // (matching Bots' `[+] […]` layout), replacing the old "Projects +"
+        // sub-header row in the tree.
+        if self.mode == NavigatorMode::Code
+            && width >= metrics::RAIL_SQUARE.value * 2.0 + Space::S3.px(theme::Profile::Desktop)
+        {
+            heading = heading.child(
+                boxed("New project")
+                    .id(CODE_NEW)
+                    .w(metrics::RAIL_SQUARE)
+                    .h(metrics::RAIL_SQUARE)
+                    .items_center()
+                    .hit()
+                    .focusable()
+                    .semantics(Role::Button)
+                    .name_text(koru_i18n::code::t(
+                        crate::format::lang(),
+                        koru_i18n::code::Key::NewProject,
+                    ))
+                    .action(Action::Click)
+                    .radius(Radius::M)
+                    .states(&crate::panes::sidebar::rail_elements::RAIL_SQUARE_STATES)
+                    .child(spacer())
+                    .child(icon(icons::PLUS, IconSize::Caption).decorative())
+                    .child(spacer()),
+            );
+        }
         // The Bots heading's button is *New bot* (Bots P1.8 S8; QUESTIONS
         // O155: it opens the New bot dialog), while there is a workspace to
         // create one in.
@@ -150,6 +178,8 @@ impl ExploreView {
         let interaction = Interaction {
             hot: if self.bots_more_hover {
                 Some(BOTS_MORE)
+            } else if self.code_new_hover {
+                Some(CODE_NEW)
             } else {
                 self.actions_hover.then_some(ACTIONS)
             },

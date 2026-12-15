@@ -189,18 +189,43 @@ impl MainView {
     /// changed and nothing else. Which of the two is happening is
     /// [`chrome_revision`](MainView::chrome_revision)'s answer, compared with
     /// what the client is holding.
+    /// Whether a floating Bot context covers the whole shell on its own.
+    pub(super) fn bot_context_covers_shell(&self) -> bool {
+        self.bot_context_current() && self.bot_context.floating && self.bot_context_unobstructed()
+    }
+
+    /// Whether a full-window or content-replacing surface is withholding the
+    /// active tab's document body from the accessibility tree.
+    pub(super) fn body_withheld_by_surface(&self, blockers: Blockers) -> bool {
+        blockers.is_blocking()
+            || self.bot_context_covers_shell()
+            || self.profile_wait_visible()
+            || self.bots_empty_visible()
+    }
+
     pub(crate) fn semantics(&self, view: ViewSlot, scope: Scope) -> Vec<SemanticNode> {
         let cx = self.shell(view);
         let chrome = self.chrome_revision();
-        let whole = scope == Scope::Whole || !self.bodies.borrow().holds_chrome(chrome);
         let blockers = self.blockers();
+        let withheld = self.body_withheld_by_surface(blockers);
+        let (holds_chrome, holds_body) = {
+            let bodies = self.bodies.borrow();
+            (bodies.holds_chrome(chrome), bodies.holds_body())
+        };
+        // Never emit a loose body delta unless the client actually holds the
+        // body container (`holds_body`): an update carrying `s:body#root`
+        // without its parent `s:shell#content` panics in AccessKit.
+        let whole = scope == Scope::Whole
+            || !holds_chrome
+            || (!withheld && self.has_accessible_body() && !holds_body);
         if !whole {
-            // A blocker or Profile wait removed the body from the client's
-            // tree. A later publish with unchanged chrome must keep it absent:
-            // publishing a loose body here would graft it onto no parent and
-            // panic in AccessKit. Ending the blocker or wait changes chrome and
-            // restores the complete body through ordinary_semantics below.
-            if blockers.is_blocking() || self.profile_wait_visible() {
+            // A blocker, floating Bot context, Profile wait or embedded New bot
+            // surface removed the body from the client's tree. A later publish
+            // with unchanged chrome must keep it absent: publishing a loose
+            // body here would graft it onto no parent and panic in AccessKit.
+            // Ending that surface changes chrome and restores the complete body
+            // through ordinary_semantics below.
+            if withheld {
                 return Vec::new();
             }
             // The chrome is exactly what the client already holds, so this
@@ -257,10 +282,8 @@ impl MainView {
     }
 
     fn ordinary_semantics(&self, cx: &Shell, scope: Scope) -> Vec<SemanticNode> {
-        if self.bot_context_current()
-            && self.bot_context.floating
-            && self.bot_context_unobstructed()
-        {
+        if self.bot_context_covers_shell() {
+            self.bodies.borrow_mut().body_withheld(cx);
             return self.bot_context_semantics(cx).into_iter().collect();
         }
         let mut out = Vec::new();
@@ -702,9 +725,10 @@ impl MainView {
         if self.profile_wait_action(target, action) {
             return true;
         }
-        // The New bot dialog's controls, and the empty Bots view's button
-        // (O155).
-        if self.new_bot_action(target, action, data) || self.bots_empty_action(target, action) {
+        // The New bot dialog's controls, and the embedded empty-Bots create
+        // surface's controls (O155).
+        if self.new_bot_action(target, action, data) || self.bots_empty_action(target, action, data)
+        {
             return true;
         }
         if action == Action::Click
@@ -746,7 +770,7 @@ impl MainView {
         if chrome::action(self, ws, target, action) {
             return true;
         }
-        if self.profile_wait_visible() {
+        if self.profile_wait_visible() || self.bots_empty_visible() {
             return self.explore_action(ws, target, action);
         }
         // The open document's own paragraphs, before the explore column: both

@@ -5596,7 +5596,7 @@ in the same import become native Koru document links. Following a block link
 opens its page, scrolls the block into view, and briefly highlights it. If the
 target was not included in the import, or an exported identifier is ambiguous,
 Koru keeps the original `onenote:` link clickable and lists it in the imported
-**FAILED** page. On a computer with OneNote installed, the operating system may
+**Import report** page. On a computer with OneNote installed, the operating system may
 still be able to open that original link.
 
 Google Docs import goes through Google, not through files: choosing
@@ -5643,12 +5643,12 @@ Koru links; an ambiguous link stays an `evernote://` link and is reported.
 Encrypted content is not decrypted: the rest of the note imports with an
 **Imported encrypted content** placeholder. Modern Evernote Tasks keep their
 visible text but do not become Koru tasks. Their completion status, due date,
-reminder, recurrence, flag and assignee are not imported; **FAILED** names each
+reminder, recurrence, flag and assignee are not imported; **Import report** names each
 affected note. Ordinary Evernote reminders do not become due dates, and merged
 table cells are flattened while their text is kept.
 
 A note Koru cannot import is left out on its own; every other note in the
-export is still imported. **FAILED** lists each affected note by its title,
+export is still imported. **Import report** lists each affected note by its title,
 the same title to search for in Evernote, with what went wrong for that note
 underneath: one line per reason, whether the note was left out or was
 imported with something missing. A reason met several times in one note is
@@ -5685,7 +5685,7 @@ truncated ENEX keeps notes that were already complete. A security rejection
 whole source—documents, resource puts and tag changes—while another selected
 file can still import. Malformed vendor application data attached to a resource
 is ignored because it contributes neither note content nor attachment metadata;
-the note and attachment still import. Warnings are collected in one **FAILED**
+the note and attachment still import. Warnings are collected in one **Import report**
 page per affected source. Evernote's normal external
 DOCTYPE declarations are accepted but inert; Koru never fetches them or any
 other network resource during this import.

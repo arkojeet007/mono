@@ -1006,6 +1006,7 @@ pub struct ExploreView {
     pending_fold: Option<fold::Fold>,
     /// Whether the library heading's `…` actions button is under the pointer.
     actions_hover: bool,
+    code_new_hover: bool,
     bots_more_hover: bool,
     /// The row the active tab is showing, so the tree says where you are.
     selected: Option<NodeId>,
@@ -2128,16 +2129,7 @@ impl ExploreView {
         let landing = self
             .selected
             .and_then(|id| self.rows.iter().position(|r| r.node == id))
-            .unwrap_or_else(|| {
-                if self.mode == NavigatorMode::Code {
-                    self.rows
-                        .iter()
-                        .position(|r| r.node != Self::agent_projects_header_node())
-                        .unwrap_or(0)
-                } else {
-                    0
-                }
-            });
+            .unwrap_or(0);
         self.focus = Some(self.rows[landing].node);
         self.scroll_into_view(area, landing);
         true
@@ -2749,16 +2741,6 @@ impl ExploreView {
         NodeId::from_uuid(uuid::Uuid::nil())
     }
 
-    /// The *Projects* heading's row key — Koru Terminal's `Projects` section
-    /// row with its `+`, lifted into this tree's own row list so hit-testing,
-    /// culling and the keyboard need no second geometry. A fixed non-v4 UUID:
-    /// it can collide with no minted project or session id, and like the
-    /// bucket it is a presentation identity — never a fold, never a
-    /// destination, never a thing to open.
-    fn agent_projects_header_node() -> NodeId {
-        NodeId::from_uuid(uuid::Uuid::from_u128(1))
-    }
-
     fn code_worktree_node(project: ProjectId, path: &str) -> NodeId {
         let norm =
             koru_git::normalize_path_for_compare(path, koru_git::platform_case_insensitive());
@@ -3002,18 +2984,24 @@ impl ExploreView {
             .as_deref()
     }
 
-    /// This window's local answer to "has this project a live session" — what
-    /// dims *Delete project* with its reason, exactly as Koru Terminal's
-    /// `project_rows` does. The host still refuses on the wire; this only
-    /// keeps the menu honest before the press.
-    pub fn agent_project_has_running(&self, id: ProjectId) -> bool {
-        self.agent_sessions.iter().any(|session| {
-            session.project_id == Some(id)
-                && matches!(
-                    session.process,
-                    ProcessState::Starting | ProcessState::Running
-                )
-        })
+    /// Display names of every starting or running session placed in project `id`,
+    /// ordered by creation time then id.
+    pub fn agent_project_running_sessions(&self, id: ProjectId) -> Vec<String> {
+        let mut live: Vec<&SessionSummary> = self
+            .agent_sessions
+            .iter()
+            .filter(|session| {
+                session.project_id == Some(id)
+                    && matches!(
+                        session.process,
+                        ProcessState::Starting | ProcessState::Running
+                    )
+            })
+            .collect();
+        live.sort_by_key(|session| (session.created_at_ms, session.id));
+        live.into_iter()
+            .map(|session| session.display_name.clone())
+            .collect()
     }
 
     /// The catalog project a session is filed under, for the drop path's
@@ -3302,22 +3290,6 @@ impl ExploreView {
                 profile_names: &profile_names,
                 case_insensitive: koru_git::platform_case_insensitive(),
             });
-
-        // The *Projects* heading, first — the pane's counterpart to
-        // Koru Terminal's section row, carrying the `+` that creates a project
-        // in its reserved trailing lane.
-        self.rows.push(Row {
-            node: Self::agent_projects_header_node(),
-            depth: 0,
-            label: "Projects".to_owned(),
-            kind: Kind::Task,
-            mime: None,
-            icon: None,
-            has_children: false,
-            expanded: true,
-            file_state: FileState::Present,
-            note: None,
-        });
 
         let lang = crate::format::lang();
         let open_folds = self.quick_opens_folds();
@@ -5403,6 +5375,20 @@ impl ExploreView {
         button.w > 0.0 && button.contains(x, y)
     }
 
+    fn code_new_button(&self, area: Rect) -> Rect {
+        self.heading_part_rect(area, heading_elements::CODE_NEW)
+    }
+
+    #[cfg(test)]
+    pub fn code_new_button_rect(&self, area: Rect) -> Rect {
+        self.code_new_button(area)
+    }
+
+    fn code_new_at(&self, area: Rect, x: f32, y: f32) -> bool {
+        let button = self.code_new_button(area);
+        button.w > 0.0 && button.contains(x, y)
+    }
+
     /// The apps' squares, top to bottom, in the person's order — the rail
     /// (the review's artboard 11; [`rail_modes`](Self::rail_modes)). Kept under
     /// its old name because the chords, the tooltip and the accessibility tab
@@ -5705,11 +5691,13 @@ impl ExploreView {
             ROW_DOTS,
             ROW_DOTS,
         );
-        // The `+` sits immediately left of the `…`, on a Documents row only
-        // (the review's note): a document can hold a document; a file, a
-        // canvas or a session cannot. Zero-sized elsewhere, for the reason
-        // the note lane is.
-        let plus = if self.mode == NavigatorMode::Documents && row.kind == Kind::Document {
+        // The `+` sits immediately left of the `…`, on a Documents row or a
+        // Git-backed Code project row: a document can hold a document and a
+        // Git project can hold a new worktree; other rows cannot. Zero-sized
+        // elsewhere, for the reason the note lane is.
+        let plus = if (self.mode == NavigatorMode::Documents && row.kind == Kind::Document)
+            || self.code_git_project_for_row(row.node).is_some()
+        {
             Rect::new(dots.x - ROW_DOTS - ROW_PLUS_GAP, dots.y, ROW_DOTS, ROW_DOTS)
         } else {
             Rect::new(dots.x, dots.y, 0.0, 0.0)
@@ -6044,6 +6032,12 @@ impl ExploreView {
             return Outcome::Consumed;
         }
 
+        if self.mode == NavigatorMode::Code
+            && !self.showing_bots_rail(area)
+            && self.code_new_at(area, x, y)
+        {
+            return Outcome::NewAgentProject;
+        }
         if self.mode == NavigatorMode::Bots
             && !self.showing_bots_rail(area)
             && self
@@ -6197,11 +6191,7 @@ impl ExploreView {
         // they were last. The Agents heading is furniture: pressing its `+`
         // must not park the focus ring on a label.
         if !(self.mode == NavigatorMode::Code
-            && matches!(
-                self.rows[i].node,
-                node if node == Self::agent_projects_header_node()
-                    || node == Self::agent_schedules_header_node()
-            ))
+            && self.rows[i].node == Self::agent_schedules_header_node())
         {
             self.focus = Some(self.rows[i].node);
         }
@@ -6221,7 +6211,7 @@ impl ExploreView {
         // the heading's `+`, handled in the Agents branch below.
         // The `+` beside it, with the same standing: a press there means *a
         // document inside this one*, never *open* and never *move*.
-        if parts.plus.contains(x, y) {
+        if self.mode != NavigatorMode::Code && parts.plus.w > 0.0 && parts.plus.contains(x, y) {
             return Outcome::NewChildDocument(row.node);
         }
         if self.mode != NavigatorMode::Code && parts.dots.contains(x, y) {
@@ -6258,22 +6248,26 @@ impl ExploreView {
             self.start_turn(row.node, expanded);
             return Outcome::Consumed;
         }
-        // Agents rows: the heading's `+` creates, a session row seeds a latent
-        // drag (release opens its tab, crossing the threshold carries it
-        // between projects), and a project row folds. Reported before the
-        // manifest drag seed below so the document machinery never arms over
-        // the catalog.
+        // Code rows: project rows offer `+` (new worktree) and `…` (project
+        // menu), a session row seeds a latent drag (release opens its tab,
+        // crossing the threshold carries it between projects), and a project
+        // row folds. Reported before the manifest drag seed below so the
+        // document machinery never arms over the catalog.
         if self.mode == NavigatorMode::Code {
-            if row.node == Self::agent_projects_header_node() {
-                if parts.dots.contains(x, y) {
-                    return Outcome::NewAgentProject;
-                }
-                return Outcome::Consumed;
-            }
-            if parts.dots.contains(x, y)
+            if parts.plus.w > 0.0
+                && parts.plus.contains(x, y)
                 && let Some(project_id) = self.code_git_project_for_row(row.node)
             {
                 return Outcome::NewWorktree(project_id);
+            }
+            if parts.dots.contains(x, y)
+                && let Some(project_id) = self.agent_project_at(row.node)
+            {
+                self.menu_row = Some(row.node);
+                return Outcome::AgentTreeMenu {
+                    project: Some(project_id),
+                    at: (parts.dots.x, parts.dots.y + parts.dots.h),
+                };
             }
             // A press on a Code row is being in the sidebar: typing next
             // filters the pane, matching Documents, Files, Tasks, and Chats.
@@ -6774,9 +6768,6 @@ impl ExploreView {
     }
 
     /// Forget which row's menu is open, so its `…` stops being drawn.
-    // Unconstructed since the ADR-262 move made dead code visible; a later wave of
-    // the app-shell migration deletes or revives it.
-    #[allow(dead_code)]
     pub fn close_row_menu(&mut self) -> bool {
         self.menu_row.take().is_some()
     }
@@ -6902,11 +6893,15 @@ impl ExploreView {
         let on_popover = self.popover_part_at(area, viewport, x, y);
         let popover = on_popover.map(|(i, _, _)| i);
         let popover_part = on_popover.map(|(_, _, part)| part);
-        let actions =
-            popover.is_none() && !self.showing_bots_rail(area) && self.actions_at(area, x, y);
-        let bots_more = popover.is_none()
-            && self.mode == NavigatorMode::Bots
+        let in_heading = popover.is_none()
             && !self.showing_bots_rail(area)
+            && self.heading_band(area).contains(x, y);
+        let actions = in_heading && self.actions_at(area, x, y);
+        let code_new =
+            in_heading && self.mode == NavigatorMode::Code && self.code_new_at(area, x, y);
+        let code_new_moved = std::mem::replace(&mut self.code_new_hover, code_new) != code_new;
+        let bots_more = in_heading
+            && self.mode == NavigatorMode::Bots
             && self
                 .heading_part_rect(area, heading_elements::BOTS_MORE)
                 .contains(x, y);
@@ -6921,7 +6916,8 @@ impl ExploreView {
             popover.is_none() && self.empty_subscribe.is_some_and(|c| c.contains(x, y));
         let scrollbar =
             popover.is_none() && self.scrollbar_geom(area).is_some_and(|g| g.in_gutter(x, y));
-        let hover = if popover.is_some() || actions || on_footer.is_some() || scrollbar {
+        let hover = if popover.is_some() || actions || code_new || on_footer.is_some() || scrollbar
+        {
             None
         } else {
             self.row_at(area, x, y)
@@ -7001,6 +6997,7 @@ impl ExploreView {
             || hover != self.hover
             || popover_part != self.popover_part
             || actions != self.actions_hover
+            || code_new_moved
             || bots_more_moved
             || on_footer != self.footer_hover
             || on_cta != self.cta_hover
@@ -7505,7 +7502,7 @@ impl ExploreView {
         } else {
             self.rows[i].node
         };
-        (owning != Self::agent_projects_header_node()).then_some(owning)
+        Some(owning)
     }
 
     /// The group row an armed Agents drag would drop into, for the draw pass's
@@ -7879,6 +7876,8 @@ impl ExploreView {
             || self.hover.is_some()
             || self.rail_hover.is_some()
             || self.actions_hover
+            || self.code_new_hover
+            || self.bots_more_hover
             || self.footer_hover.is_some()
             || self.cta_hover
             || self.subscribe_hover
@@ -7886,6 +7885,8 @@ impl ExploreView {
         self.hover = None;
         self.rail_hover = None;
         self.actions_hover = false;
+        self.code_new_hover = false;
+        self.bots_more_hover = false;
         self.footer_hover = None;
         self.cta_hover = false;
         self.subscribe_hover = false;
@@ -7997,6 +7998,8 @@ impl ExploreView {
         // it can be pressed.
         if self.hover.is_some()
             || self.actions_hover
+            || self.code_new_hover
+            || self.bots_more_hover
             || self.cta_hover
             || self.subscribe_hover
             || self.footer_hover.is_some()
@@ -8325,6 +8328,12 @@ impl ExploreView {
                 scene::draw_layout(scene, root, &hint, x, top, Some(p.text_dim));
                 return;
             }
+            if self.mode == NavigatorMode::Code {
+                self.empty_cta = None;
+                self.empty_subscribe = None;
+                self.draw_code_empty_projects_card(scene, root, engine, area, top, p);
+                return;
+            }
             let (hint_text, cta_label, _) = self.empty_state();
             let hint = engine.simple_layout_wrapped(hint_text, theme::role::meta(), max_w);
             scene::draw_layout(scene, root, &hint, x, top, Some(p.text_dim));
@@ -8446,7 +8455,7 @@ impl ExploreView {
                 }
                 // The heading is furniture: no hover fill, no card — its `+`
                 // is the only live part, drawn by `draw_row_body`.
-                RowTreatment::Heading | RowTreatment::Idle => {}
+                RowTreatment::Idle => {}
                 RowTreatment::Card => draw_chosen_row(scene, root, r, p),
                 RowTreatment::Hover => scene::fill(scene, root, p.hover_tint, &chip),
             }
@@ -8486,16 +8495,6 @@ impl ExploreView {
             );
         }
 
-        // Empty Code projects card ("No projects yet") directly below the
-        // `Projects` heading when there are no projects yet (Frame 1 design).
-        if self.mode == NavigatorMode::Code
-            && self.quick.is_none()
-            && self.rows.len() == 1
-            && self.rows[0].node == Self::agent_projects_header_node()
-        {
-            self.draw_code_empty_projects_card(scene, root, engine, area, top, p);
-        }
-
         // The carried block is lifted out of the flow and follows the pointer.
         // It is drawn last, over its neighbours, the way a carried tab is.
         if armed {
@@ -8531,19 +8530,19 @@ impl ExploreView {
             return;
         }
         let card_x = inner.x + pad_x;
-        let card_y = top + theme::NAV_ROW_H + 8.0;
+        let card_y = top + 8.0;
 
         let inner_text_w = (card_w - 32.0).max(40.0);
         let title = engine.simple_layout("No projects yet", theme::role::section_heading());
         let subtitle = engine.simple_layout_wrapped_centered(
-            "Projects you create or open will show up here.",
+            "Projects you open will appear here.",
             theme::role::meta(),
             inner_text_w,
         );
 
-        let badge_s = 36.0_f32;
-        let pad_y = 24.0_f32;
-        let card_h = pad_y + badge_s + 12.0 + title.height() + 4.0 + subtitle.height() + pad_y;
+        let badge_s = 40.0_f32;
+        let pad_y = 22.0_f32;
+        let card_h = pad_y + badge_s + 10.0 + title.height() + 4.0 + subtitle.height() + pad_y;
         let card_rect = Rect::new(card_x, card_y, card_w, card_h);
 
         let _scope = koru_draw::inspect::scope(
@@ -8560,7 +8559,7 @@ impl ExploreView {
 
         let mut cy = card_rect.y + pad_y;
 
-        // Icon badge (36x36 rounded square, fill = p.ground)
+        // Icon badge (40x40 rounded square, fill = p.ground)
         let badge = Rect::new(
             card_rect.x + (card_rect.w - badge_s) * 0.5,
             cy,
@@ -8571,20 +8570,20 @@ impl ExploreView {
             scene,
             root,
             p.ground,
-            &scene::rrect(badge.x, badge.y, badge.w, badge.h, 8.0),
+            &scene::rrect(badge.x, badge.y, badge.w, badge.h, 10.0),
         );
-        let ico = engine.icon_layout(icons::FOLDER, 18.0);
+        let ico = engine.icon_layout(icons::FOLDER, 22.0);
         let ix = badge.x + (badge.w - ico.width()) * 0.5;
         let iy = scene::centre_y_in(&ico, badge);
         scene::draw_layout(scene, root, &ico, ix, iy, Some(p.text_dim));
-        cy += badge_s + 12.0;
+        cy += badge_s + 10.0;
 
         // Title ("No projects yet")
         let tx = card_rect.x + (card_rect.w - title.width()) * 0.5;
         scene::draw_layout(scene, root, &title, tx, cy, Some(p.text));
         cy += title.height() + 4.0;
 
-        // Subtitle ("Projects you create or open will show up here.")
+        // Subtitle ("Projects you open or clone will appear here.")
         let sx = card_rect.x + (card_rect.w - inner_text_w) * 0.5;
         scene::draw_layout(scene, root, &subtitle, sx, cy, Some(p.text_dim));
     }
@@ -8687,15 +8686,11 @@ impl ExploreView {
     ///
     /// **Order is the whole content of this function.** A drop target outranks
     /// everything, because it is about the gesture in flight rather than about
-    /// the row; the Agents heading is not a row you can be on at all; a chosen
-    /// row outranks a hovered one, because the pointer merely being somewhere
-    /// must never overwrite what you picked.
+    /// the row; a chosen row outranks a hovered one, because the pointer merely
+    /// being somewhere must never overwrite what you picked.
     pub(crate) fn row_treatment(&self, row: &Row, i: usize) -> RowTreatment {
         if self.agents_drop_target_row() == Some(row.node) {
             return RowTreatment::DropTarget;
-        }
-        if self.mode == NavigatorMode::Code && row.node == Self::agent_projects_header_node() {
-            return RowTreatment::Heading;
         }
         // Files have one selection: the explicit picked set. A search/reveal
         // must not leave the active-tab marker painting a second, untoggleable
@@ -8737,22 +8732,6 @@ impl ExploreView {
                 .map_or(p.text_dim, |tone| tone.swatch);
             draw_icon(scene, root, engine, icons::FLAG, parts.priority, color);
         }
-        // The Agents *Projects* heading: a dim section label with the create
-        // `+` in the reserved trailing lane — Koru Terminal's heading band,
-        // drawn as a row of this tree. Nothing else of a row applies to it.
-        if self.mode == NavigatorMode::Code && row.node == Self::agent_projects_header_node() {
-            let label = engine.simple_layout(&row.label, theme::role::ui());
-            scene::draw_layout_first_line(
-                scene,
-                root,
-                &label,
-                r.x + theme::NAV_PAD + 4.0,
-                r.y + (r.h - scene::first_line_height(&label)) * 0.5,
-                Some(p.row_hint),
-            );
-            draw_icon(scene, root, engine, icons::PLUS, parts.dots, p.text_dim);
-            return;
-        }
         // The chevron: always in its own lane where a row has one (Agents);
         // otherwise **in the icon's slot while the pointer is on the row**,
         // where it replaces the icon (the review's note, Notion's shape).
@@ -8771,14 +8750,13 @@ impl ExploreView {
         let text_x = parts.label.x;
         // Bounded by the `…`'s reserved lane, so the label is the same width
         // hovered and idle and cannot shuffle as the pointer goes past.
-        let fitted = engine.elided(&row.label, theme::role::ui(), parts.label.w);
         // **One signal, not two.** The open document used to be semibold as well
         // as full-strength, which earned its keep while "open" was a slightly
         // darker stripe. It is a card now — filled, outlined, lifted off the
         // column — and a weight change on top of that is a second answer to a
         // question already answered, and one that makes the row jump as the
         // selection moves.
-        let label = engine.simple_layout(&fitted, theme::role::ui());
+        let label = engine.elided_layout(&row.label, theme::role::ui(), parts.label.w);
         let label_metrics = label.lines().next().map(|line| *line.metrics());
         let line_h = label_metrics.map_or(0.0, |metrics| metrics.line_height);
         let label_y = r.y + (r.h - line_h) * 0.5;
@@ -8993,18 +8971,16 @@ impl ExploreView {
         // On hover, like the editor's grip and `+`: a mark sitting permanently
         // beside every name reads as part of the name. It stays while its own
         // menu is open, or the button would vanish under the menu it opened.
-        // Never in Agents mode: its menus open by right-click (Koru Terminal's
-        // shape), and the trailing lane there belongs to the heading's `+`.
+        // In Code mode, project rows carry `…` (and `+` for Git projects) on
+        // hover while worktree/session rows keep their trailing badges.
         if self.mode == NavigatorMode::Code {
-            if self.code_git_project_for_row(row.node).is_some() {
-                draw_icon(
-                    scene,
-                    root,
-                    engine,
-                    icons::PLUS,
-                    parts.dots,
-                    if hovered { p.text } else { p.text_dim },
-                );
+            if self.agent_project_at(row.node).is_some() {
+                if hovered || self.menu_row == Some(row.node) {
+                    actions::draw_dots(scene, root, engine, parts.dots, false);
+                    if parts.plus.w > 0.0 {
+                        draw_icon(scene, root, engine, icons::PLUS, parts.plus, p.text_dim);
+                    }
+                }
             } else if let Some(provider_id) = self.code_session_providers.get(&row.node) {
                 // Trailing 20×18 agent brand badge on session rows (Frame 5).
                 let tile = Rect::new(
@@ -9675,8 +9651,6 @@ fn multi_drag_label(label: &str, count: usize) -> String {
 pub(crate) enum RowTreatment {
     /// An armed Agents drag is resting here; let go and it goes in.
     DropTarget,
-    /// The Agents *Projects* heading. Furniture: nothing behind it at all.
-    Heading,
     /// The chosen grey, `row_chosen`. **The open row and every picked row**,
     /// because the column is saying the same thing about all of them: this is
     /// one of the rows you are working with.

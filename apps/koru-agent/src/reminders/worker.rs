@@ -1039,7 +1039,7 @@ struct RetryBackoff {
 
 impl RetryBackoff {
     fn next(&mut self) -> Duration {
-        let seconds = 1u64 << self.attempt.min(3);
+        let seconds = (1u64 << self.attempt.min(9)).min(300);
         self.attempt = self.attempt.saturating_add(1);
         Duration::from_secs(seconds)
     }
@@ -1095,7 +1095,13 @@ mod worker_tests {
         assert_eq!(retry.next(), Duration::from_secs(2));
         assert_eq!(retry.next(), Duration::from_secs(4));
         assert_eq!(retry.next(), Duration::from_secs(8));
-        assert_eq!(retry.next(), Duration::from_secs(8));
+        assert_eq!(retry.next(), Duration::from_secs(16));
+        assert_eq!(retry.next(), Duration::from_secs(32));
+        assert_eq!(retry.next(), Duration::from_secs(64));
+        assert_eq!(retry.next(), Duration::from_secs(128));
+        assert_eq!(retry.next(), Duration::from_secs(256));
+        assert_eq!(retry.next(), Duration::from_secs(300));
+        assert_eq!(retry.next(), Duration::from_secs(300));
         retry.reset();
         assert_eq!(retry.next(), Duration::from_secs(1));
     }

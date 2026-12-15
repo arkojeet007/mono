@@ -52,3 +52,29 @@ fn background_editor_uses_resident_authority_and_refuses_another_documents_input
     View::paste_text(&mut view, &mut b, "wrong document");
     assert_eq!((a.version(), b.version()), before);
 }
+
+#[test]
+fn unfocused_split_document_does_not_spin_on_deferred_spelling_deadline() {
+    let workspace = WorkspaceId::new();
+    let mut a = WorkspaceDoc::create(workspace, "A").unwrap();
+    let root = koru_workspace::document(&mut a, "A title").unwrap();
+    let id = koru_core::DocumentId::new();
+    a.stamp_document_id(id).unwrap();
+    let mut view = BuiltInDocument::open(&a, root);
+    let mut b = WorkspaceDoc::create(workspace, "B").unwrap();
+    koru_workspace::document(&mut b, "B title").unwrap();
+    b.stamp_document_id(koru_core::DocumentId::new()).unwrap();
+
+    // Without a spell client or language, pending work never schedules a wake.
+    assert!(View::maintenance_deadline(&view).is_none());
+
+    // Maintaining against another document's WorkspaceDoc pauses spelling's
+    // deadline instead of leaving an unserviceable past instant behind.
+    let _ = View::maintain(&mut view, &mut b, std::time::Instant::now());
+    assert!(view.spelling_paused);
+    assert!(View::maintenance_deadline(&view).is_none());
+
+    // Once its own document is active again, spelling unpauses cleanly.
+    let _ = View::maintain(&mut view, &mut a, std::time::Instant::now());
+    assert!(!view.spelling_paused);
+}

@@ -283,7 +283,12 @@ fn deletion_is_refused_while_the_project_has_running_sessions() {
     // An exited one does not: the project is bookkeeping the person can now
     // clear away, and deleting it ends nothing.
     sessions[0].process = ProcessState::Exited { code: Some(0) };
+    assert!(
+        state.sessions_in_project(id, &sessions).is_empty(),
+        "exited sessions are not counted as running"
+    );
     assert_eq!(state.delete(id, &sessions).unwrap().id, id);
+    assert!(!state.contains(id));
     assert!(state.list().is_empty());
     assert_eq!(state.placement(live), None);
     assert_eq!(
@@ -291,6 +296,40 @@ fn deletion_is_refused_while_the_project_has_running_sessions() {
         Some(ErrorCode::ProjectNotFound),
         "a deleted id still answered"
     );
+}
+
+#[test]
+fn sessions_in_project_lists_only_live_sessions_in_that_project() {
+    let mut state = ProjectState::default();
+    let alpha = ProjectId::mint();
+    let beta = ProjectId::mint();
+    state.create(create(alpha, "Alpha"), 1).unwrap();
+    state.create(create(beta, "Beta"), 2).unwrap();
+    assert!(state.contains(alpha));
+
+    let s_running = SessionId::mint();
+    let s_starting = SessionId::mint();
+    let s_exited = SessionId::mint();
+    let s_other = SessionId::mint();
+    let mut starting = running(s_starting, None);
+    starting.process = ProcessState::Starting;
+    let mut exited = running(s_exited, None);
+    exited.process = ProcessState::Exited { code: Some(0) };
+    let sessions = vec![
+        running(s_running, None),
+        starting,
+        exited,
+        running(s_other, None),
+    ];
+    place(&mut state, Some(alpha), None, &sessions, s_running).unwrap();
+    place(&mut state, Some(alpha), None, &sessions, s_starting).unwrap();
+    place(&mut state, Some(alpha), None, &sessions, s_exited).unwrap();
+    place(&mut state, Some(beta), None, &sessions, s_other).unwrap();
+
+    let mut expected = vec![s_running, s_starting];
+    expected.sort_by_key(|id| id.as_uuid());
+    assert_eq!(state.sessions_in_project(alpha, &sessions), expected);
+    assert_eq!(state.sessions_in_project(beta, &sessions), vec![s_other]);
 }
 
 // -------------------------------------------------------- placement and tree

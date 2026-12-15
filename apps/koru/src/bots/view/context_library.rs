@@ -711,7 +711,7 @@ impl Surface {
                                         ..crate::bots::faces::FaceLeaf::still(
                                             data.avatar,
                                             &data.name,
-                                            crate::bots::faces::INTRO_FACE,
+                                            crate::bots::faces::CONTEXT_FACE,
                                         )
                                     },
                                 )

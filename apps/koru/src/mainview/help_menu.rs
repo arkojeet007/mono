@@ -51,15 +51,23 @@ impl MainView {
                             | UpdateStage::Deferred
                     )
             });
+        let notes_unread =
+            !self.help_notes_read && self.help_headlines.as_ref().is_some_and(|h| !h.is_empty());
+        let headline = self.help_headlines.as_ref().and_then(|h| h.first());
+        let current = self.explore.help_model();
+        if current.report == report
+            && current.was_offered == self.update_was_offered
+            && current.notes_unread == notes_unread
+            && current.headline.as_ref() == headline
+            && current.releases == self.help_releases
+        {
+            return;
+        }
         self.explore.set_help(Model {
             report,
             was_offered: self.update_was_offered,
-            notes_unread: !self.help_notes_read
-                && self.help_headlines.as_ref().is_some_and(|h| !h.is_empty()),
-            headline: self
-                .help_headlines
-                .as_ref()
-                .and_then(|h| h.first().cloned()),
+            notes_unread,
+            headline: headline.cloned(),
             releases: self.help_releases.clone(),
         });
     }

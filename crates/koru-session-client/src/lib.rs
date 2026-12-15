@@ -561,7 +561,20 @@ impl SessionClient {
 
     /// Delete a project. Refused while it still has running sessions.
     pub fn delete_project(&self, project_id: ProjectId) -> Result<(), ClientError> {
-        expect_ok(self.request(Request::DeleteProject { project_id })?)
+        self.delete_project_with_sessions(project_id, false)
+    }
+
+    /// Delete a project, optionally terminating its running sessions first when
+    /// the user has confirmed doing so.
+    pub fn delete_project_with_sessions(
+        &self,
+        project_id: ProjectId,
+        terminate_sessions: bool,
+    ) -> Result<(), ClientError> {
+        expect_ok(self.request(Request::DeleteProject {
+            project_id,
+            terminate_sessions,
+        })?)
     }
 
     /// Move a session — and everything launched under it — into a project, or

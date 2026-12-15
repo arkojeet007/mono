@@ -59,8 +59,13 @@ fn a_link_that_never_publishes_goes_overdue() {
     // Reach in rather than sleep four seconds: the clock is the thing under
     // test, and a suite that waited on a real one would cost the same four
     // seconds on every run.
-    links.terminal.as_mut().unwrap().due = std::time::Instant::now();
+    links.terminal.as_mut().unwrap().due = Some(std::time::Instant::now());
     assert!(links.is_overdue());
+    links.acknowledge_overdue();
+    assert!(
+        links.deadline().is_none(),
+        "an acknowledged timeout must clear its deadline instead of spinning the loop"
+    );
 }
 
 /// A section arriving clears both the outstanding patch and the deadline: the
@@ -72,10 +77,14 @@ fn an_arriving_section_clears_what_was_outstanding() {
         theme: Some(koru_settings::ThemeChoice::Dark),
         ..TerminalPatch::default()
     });
-    links.terminal.as_mut().unwrap().due = std::time::Instant::now();
+    links.terminal.as_mut().unwrap().due = Some(std::time::Instant::now());
     assert!(links.is_overdue());
     links.terminal.as_mut().unwrap().arrived();
     assert!(!links.is_overdue());
+    assert!(
+        links.deadline().is_none(),
+        "an idle link with nothing pending must ask for no wake deadline"
+    );
     assert!(links.take_outstanding_terminal().is_none());
 }
 
@@ -86,4 +95,21 @@ fn a_link_answers_the_registrys_defaults_before_anything_has_arrived() {
     let links = SettingsLinks::inert(true, true);
     assert_eq!(links.global_authoritative(), GlobalSettings::default());
     assert_eq!(links.terminal_authoritative(), TerminalSettings::default());
+}
+
+/// Polling a SettingsSurface after its link deadline expires marks it Down and
+/// clears the deadline so the window's loop stops waking immediately.
+#[test]
+fn surface_poll_clears_overdue_deadline_after_marking_down() {
+    let mut links = SettingsLinks::inert(false, true);
+    links.terminal.as_mut().unwrap().due = Some(std::time::Instant::now());
+    let mut surface = crate::SettingsSurface::with_links(crate::Sections::koru(), links);
+    assert!(surface.maintenance_deadline().is_some());
+    assert!(surface.poll());
+    assert_eq!(surface.availability(), crate::Availability::Down);
+    assert!(
+        surface.maintenance_deadline().is_none(),
+        "an already-Down surface must not keep returning a past deadline"
+    );
+    assert!(!surface.poll());
 }

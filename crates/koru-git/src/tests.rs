@@ -31,21 +31,21 @@ fn parses_git_versions_and_checks_minimum() {
 #[test]
 fn worktree_list_parses_windows_non_ascii_missing_locked_detached_and_unborn() {
     let raw = concat!(
-        "worktree D:/projects/koru-mono\0",
+        "worktree D:/work/koru-mono\0",
         "HEAD 1111111111111111111111111111111111111111\0",
         "branch refs/heads/main\0",
         "\0",
-        "worktree D:/projects/koru-mono/.wt/café-日本語\0",
+        "worktree D:/work/koru-mono/.wt/café-日本語\0",
         "HEAD 2222222222222222222222222222222222222222\0",
         "detached\0",
         "locked waiting on review\0",
         "\0",
-        "worktree D:/projects/koru-mono/.wt/gone\0",
+        "worktree D:/work/koru-mono/.wt/gone\0",
         "HEAD 3333333333333333333333333333333333333333\0",
         "branch refs/heads/gone\0",
         "prunable gitdir file points to non-existent location\0",
         "\0",
-        "worktree D:/projects/koru-mono/.wt/fresh\0",
+        "worktree D:/work/koru-mono/.wt/fresh\0",
         "HEAD 0000000000000000000000000000000000000000\0",
         "branch refs/heads/fresh\0",
         "\0",
@@ -54,7 +54,7 @@ fn worktree_list_parses_windows_non_ascii_missing_locked_detached_and_unborn() {
     let list = parse_worktree_list(raw.as_bytes());
     assert_eq!(list.len(), 4);
 
-    assert_eq!(list[0].path, "D:/projects/koru-mono");
+    assert_eq!(list[0].path, "D:/work/koru-mono");
     assert_eq!(
         list[0].head,
         GitWorktreeHead::Branch {
@@ -64,7 +64,7 @@ fn worktree_list_parses_windows_non_ascii_missing_locked_detached_and_unborn() {
     assert!(!list[0].locked);
     assert!(!list[0].prunable);
 
-    assert_eq!(list[1].path, "D:/projects/koru-mono/.wt/café-日本語");
+    assert_eq!(list[1].path, "D:/work/koru-mono/.wt/café-日本語");
     assert_eq!(
         list[1].head,
         GitWorktreeHead::Detached {
@@ -74,11 +74,11 @@ fn worktree_list_parses_windows_non_ascii_missing_locked_detached_and_unborn() {
     assert!(list[1].locked);
     assert!(!list[1].prunable);
 
-    assert_eq!(list[2].path, "D:/projects/koru-mono/.wt/gone");
+    assert_eq!(list[2].path, "D:/work/koru-mono/.wt/gone");
     assert!(list[2].prunable);
     assert!(!list[2].locked);
 
-    assert_eq!(list[3].path, "D:/projects/koru-mono/.wt/fresh");
+    assert_eq!(list[3].path, "D:/work/koru-mono/.wt/fresh");
     assert_eq!(list[3].head, GitWorktreeHead::Unborn);
 }
 

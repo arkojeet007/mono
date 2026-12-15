@@ -907,6 +907,12 @@ impl View for Leaf {
         }
     }
 
+    fn maintenance_clock(&self) -> Option<(std::time::Instant, &'static str)> {
+        match self {
+            Self::Document(d) => View::maintenance_clock(d),
+        }
+    }
+
     fn maintain(&mut self, ws: &mut WorkspaceDoc, now: std::time::Instant) -> bool {
         match self {
             Self::Document(d) => View::maintain(d, ws, now),

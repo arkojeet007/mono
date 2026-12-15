@@ -28,6 +28,10 @@ on:
         description: the release's version — a stable's is the tag's without the v, a nightly's the plan job's; empty lets a desktop nightly infer its own
         type: string
         default: ""
+      notes:
+        description: release notes file already resolved by the caller's plan job; empty resolves it here
+        type: string
+        default: ""
       download-base:
         description: where this release's files are downloaded from
         type: string
@@ -52,6 +56,10 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  # Match standard 4-vCPU public GitHub-hosted runners rather than inheriting
+  # `.cargo/config.toml`'s workstation cap of 8. macOS/iOS jobs override to 3.
+  CARGO_BUILD_JOBS: "4"
+  RUST_TEST_THREADS: "4"
 
 jobs:
   linux:
@@ -66,7 +74,6 @@ jobs:
       id-token: write
       attestations: write
     env:
-      SCCACHE_GHA_ENABLED: "true"
       RUSTC_WRAPPER: sccache
       OUT: dist/${{ inputs.channel }}
     steps:
@@ -75,13 +82,21 @@ jobs:
         with:
           persist-credentials: false
           submodules: false
-          # The nightly's notes step diffs the tag's previous commit against
-          # this one.
+          # The nightly's notes fallback diffs the tag's previous commit against
+          # this one when `inputs.notes` is not passed by the caller.
           fetch-depth: 0
       - name: System packages
         run: sudo apt-get update && sudo apt-get install -y pkg-config libfontconfig-dev libssl-dev
       - name: Fetch third-party code
         run: bash scripts/setup/fetch-third-party.sh
+      - name: Configure sccache
+        env:
+          R2_ENDPOINT: ${{ vars.SCCACHE_R2_ENDPOINT }}
+          R2_BUCKET: ${{ vars.SCCACHE_R2_BUCKET }}
+          R2_KEY_PREFIX: ${{ vars.SCCACHE_R2_KEY_PREFIX }}
+          R2_ACCESS_KEY_ID: ${{ secrets.SCCACHE_R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_R2_SECRET_ACCESS_KEY }}
+        run: python3 scripts/ci/configure-sccache.py
       # mozilla-actions/sccache-action v0.0.11
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
       # actions/cache v6.1.0
@@ -114,11 +129,14 @@ jobs:
         env:
           CHANNEL: ${{ inputs.channel }}
           VERSION: ${{ inputs.version }}
+          NOTES_INPUT: ${{ inputs.notes }}
           BEFORE: ${{ github.event.before }}
           AFTER: ${{ github.sha }}
         run: |
-          if [ "$CHANNEL" = nightly ]; then
-            path="$(./koru.sh release-tool nightly-notes --select "$BEFORE" "$AFTER" | tail -n 1)"
+          if [ -n "$NOTES_INPUT" ]; then
+            path="$NOTES_INPUT"
+          elif [ "$CHANNEL" = nightly ]; then
+            path="$(cargo run --locked -q -p koru-release -- nightly-notes --select "$BEFORE" "$AFTER" | tail -n 1)"
           else
             path="releases/$VERSION.toml"
           fi
@@ -152,7 +170,7 @@ jobs:
           DOWNLOAD_BASE: ${{ inputs.download-base }}
           UPDATE_BASE: ${{ inputs.update-base }}
           WITH_CLOUD: ${{ inputs.with-cloud }}
-        run: bash scripts/release/dist-github.sh ./koru.sh release-tool
+        run: bash scripts/release/dist-github.sh cargo run --locked -q -p koru-release --
       # CI cannot open a window; this catches a missing library or a crash at
       # load, as ci.yml's Windows packaging smoke does.
       - name: Smoke-test the packaged binaries
@@ -207,7 +225,6 @@ jobs:
       id-token: write
       attestations: write
     env:
-      SCCACHE_GHA_ENABLED: "true"
       RUSTC_WRAPPER: sccache
       SHERPA_ONNX_ARCHIVE_DIR: ${{ github.workspace }}\third-party\sherpa-onnx\1.13.6
       LIBCLANG_PATH: C:\Program Files\LLVM\bin
@@ -219,11 +236,23 @@ jobs:
           persist-credentials: false
           submodules: false
           fetch-depth: 0
+      - name: Exclude build paths from Windows Defender
+        shell: pwsh
+        run: ./scripts/ci/defender-ci.ps1
       # The setup is ci.yml's Windows test job's: patched crates, the pinned
       # sherpa-onnx archive the voice runtime links, the bundled fonts.
       - name: Fetch third-party code
         shell: pwsh
         run: ./scripts/setup/fetch-third-party.ps1
+      - name: Configure sccache
+        shell: pwsh
+        env:
+          R2_ENDPOINT: ${{ vars.SCCACHE_R2_ENDPOINT }}
+          R2_BUCKET: ${{ vars.SCCACHE_R2_BUCKET }}
+          R2_KEY_PREFIX: ${{ vars.SCCACHE_R2_KEY_PREFIX }}
+          R2_ACCESS_KEY_ID: ${{ secrets.SCCACHE_R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_R2_SECRET_ACCESS_KEY }}
+        run: python scripts/ci/configure-sccache.py
       # mozilla-actions/sccache-action v0.0.11
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
       # actions/cache v6.1.0
@@ -252,10 +281,13 @@ jobs:
         env:
           CHANNEL: ${{ inputs.channel }}
           VERSION: ${{ inputs.version }}
+          NOTES_INPUT: ${{ inputs.notes }}
           BEFORE: ${{ github.event.before }}
           AFTER: ${{ github.sha }}
         run: |
-          if [ "$CHANNEL" = nightly ]; then
+          if [ -n "$NOTES_INPUT" ]; then
+            path="$NOTES_INPUT"
+          elif [ "$CHANNEL" = nightly ]; then
             path="$(cargo run --locked -q -p koru-release -- nightly-notes --select "$BEFORE" "$AFTER" | tail -n 1)"
           else
             path="releases/$VERSION.toml"
@@ -486,7 +518,8 @@ jobs:
     outputs:
       signed: ${{ steps.signing.outputs.signed }}
     env:
-      SCCACHE_GHA_ENABLED: "true"
+      CARGO_BUILD_JOBS: "3"
+      RUST_TEST_THREADS: "3"
       RUSTC_WRAPPER: sccache
       SHERPA_ONNX_ARCHIVE_DIR: ${{ github.workspace }}/third-party/sherpa-onnx/1.13.6
       OUT: dist/${{ inputs.channel }}
@@ -534,6 +567,14 @@ jobs:
       # Xcode's swiftc, codesign and hdiutil are on the image.
       - name: Fetch third-party code
         run: bash scripts/setup/fetch-third-party.sh
+      - name: Configure sccache
+        env:
+          R2_ENDPOINT: ${{ vars.SCCACHE_R2_ENDPOINT }}
+          R2_BUCKET: ${{ vars.SCCACHE_R2_BUCKET }}
+          R2_KEY_PREFIX: ${{ vars.SCCACHE_R2_KEY_PREFIX }}
+          R2_ACCESS_KEY_ID: ${{ secrets.SCCACHE_R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_R2_SECRET_ACCESS_KEY }}
+        run: python3 scripts/ci/configure-sccache.py
       # mozilla-actions/sccache-action v0.0.11
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
       # actions/cache v6.1.0
@@ -560,11 +601,14 @@ jobs:
         env:
           CHANNEL: ${{ inputs.channel }}
           VERSION: ${{ inputs.version }}
+          NOTES_INPUT: ${{ inputs.notes }}
           BEFORE: ${{ github.event.before }}
           AFTER: ${{ github.sha }}
         run: |
-          if [ "$CHANNEL" = nightly ]; then
-            path="$(./koru.sh release-tool nightly-notes --select "$BEFORE" "$AFTER" | tail -n 1)"
+          if [ -n "$NOTES_INPUT" ]; then
+            path="$NOTES_INPUT"
+          elif [ "$CHANNEL" = nightly ]; then
+            path="$(cargo run --locked -q -p koru-release -- nightly-notes --select "$BEFORE" "$AFTER" | tail -n 1)"
           else
             path="releases/$VERSION.toml"
           fi
@@ -638,7 +682,7 @@ jobs:
           DOWNLOAD_BASE: ${{ inputs.download-base }}
           UPDATE_BASE: ${{ inputs.update-base }}
           WITH_CLOUD: ${{ inputs.with-cloud }}
-        run: bash scripts/release/dist-github.sh ./koru.sh release-tool
+        run: bash scripts/release/dist-github.sh cargo run --locked -q -p koru-release --
       # Unsigned: `dist-local`, the build a Mac developer makes — ad hoc
       # signed, not notarized, no update signature, version
       # `0.0.0-local.<commit>`. It opens through System Settings → Privacy &
@@ -650,7 +694,7 @@ jobs:
           CHANNEL: ${{ inputs.channel }}
           BUILD: ${{ inputs.build }}
         run: |
-          ./koru.sh release-tool dist-local "$CHANNEL" --build "$BUILD"
+          cargo run --locked -q -p koru-release -- dist-local "$CHANNEL" --build "$BUILD"
           mkdir -p dist/unpublished
           mv dist/cloud/koru-*-macos-aarch64.dmg dist/unpublished/
       # Mounted read-only, as a person's double-click mounts it: the app is
@@ -742,7 +786,6 @@ jobs:
     outputs:
       signed: ${{ steps.signing.outputs.signed }}
     env:
-      SCCACHE_GHA_ENABLED: "true"
       RUSTC_WRAPPER: sccache
       OUT: dist/${{ inputs.channel }}
       # The NDK app/build.gradle.kts names; the hosted image carries others.
@@ -802,6 +845,14 @@ jobs:
       # Patched crates, and the Gradle wrapper, which is fetched too.
       - name: Fetch third-party code
         run: bash scripts/setup/fetch-third-party.sh
+      - name: Configure sccache
+        env:
+          R2_ENDPOINT: ${{ vars.SCCACHE_R2_ENDPOINT }}
+          R2_BUCKET: ${{ vars.SCCACHE_R2_BUCKET }}
+          R2_KEY_PREFIX: ${{ vars.SCCACHE_R2_KEY_PREFIX }}
+          R2_ACCESS_KEY_ID: ${{ secrets.SCCACHE_R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_R2_SECRET_ACCESS_KEY }}
+        run: python3 scripts/ci/configure-sccache.py
       # mozilla-actions/sccache-action v0.0.11
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
       # The three faces the APK bundles; the build refuses without them.
@@ -821,10 +872,13 @@ jobs:
         env:
           CHANNEL: ${{ inputs.channel }}
           VERSION: ${{ inputs.version }}
+          NOTES_INPUT: ${{ inputs.notes }}
           BEFORE: ${{ github.event.before }}
           AFTER: ${{ github.sha }}
         run: |
-          if [ "$CHANNEL" = nightly ]; then
+          if [ -n "$NOTES_INPUT" ]; then
+            path="$NOTES_INPUT"
+          elif [ "$CHANNEL" = nightly ]; then
             path="$(cargo run --locked -q -p koru-release -- nightly-notes --select "$BEFORE" "$AFTER" | tail -n 1)"
           else
             path="releases/$VERSION.toml"
@@ -1020,7 +1074,8 @@ jobs:
     outputs:
       uploaded: ${{ steps.upload.outputs.uploaded }}
     env:
-      SCCACHE_GHA_ENABLED: "true"
+      CARGO_BUILD_JOBS: "3"
+      RUST_TEST_THREADS: "3"
       RUSTC_WRAPPER: sccache
       XCODE_APP: /Applications/Xcode_27.2.app
     steps:
@@ -1074,6 +1129,14 @@ jobs:
       # Patched crates; Xcode resolves SwiftProtobuf itself.
       - name: Fetch third-party code
         run: bash scripts/setup/fetch-third-party.sh
+      - name: Configure sccache
+        env:
+          R2_ENDPOINT: ${{ vars.SCCACHE_R2_ENDPOINT }}
+          R2_BUCKET: ${{ vars.SCCACHE_R2_BUCKET }}
+          R2_KEY_PREFIX: ${{ vars.SCCACHE_R2_KEY_PREFIX }}
+          R2_ACCESS_KEY_ID: ${{ secrets.SCCACHE_R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_R2_SECRET_ACCESS_KEY }}
+        run: python3 scripts/ci/configure-sccache.py
       # mozilla-actions/sccache-action v0.0.11
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
       # The key `koru-ci-notary` is the team's, role Admin, which cloud

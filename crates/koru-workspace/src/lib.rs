@@ -252,6 +252,26 @@ pub struct Workspace {
         loro::Frontiers,
         Vec<koru_core::DocumentId>,
     )>,
+    /// Cached `KIND_TASK_LIST` document IDs from `self.manifest`, keyed by
+    /// workspace + Loro frontiers so frames with an open Tasks tab skip a
+    /// full manifest tree walk.
+    task_list_documents_cache: std::cell::RefCell<
+        Option<(
+            Option<koru_core::WorkspaceId>,
+            loro::Frontiers,
+            Vec<koru_core::DocumentId>,
+        )>,
+    >,
+    /// Last reconciled active-document title key `(workspace, active, ws_frontiers,
+    /// system_frontiers, manifest_frontiers)` so quiet ticks skip walking the
+    /// page registry and document root on every pointer move.
+    title_reconciled: Option<(
+        Option<koru_core::WorkspaceId>,
+        koru_core::DocumentId,
+        loro::Frontiers,
+        Option<loro::Frontiers>,
+        Option<loro::Frontiers>,
+    )>,
     /// The page documents of Tasks pages this process is making exist, and
     /// the writing on disk the store has not confirmed for them. See
     /// [`pages`].
@@ -394,6 +414,8 @@ impl Workspace {
             document_purges: document_purge::Reconciliation::default(),
             system: None,
             system_ids_cache: None,
+            task_list_documents_cache: std::cell::RefCell::new(None),
+            title_reconciled: None,
             tags_changed: false,
             lists_changed: false,
             #[cfg(test)]
@@ -445,6 +467,8 @@ impl Workspace {
             document_purges: document_purge::Reconciliation::default(),
             system: None,
             system_ids_cache: None,
+            task_list_documents_cache: std::cell::RefCell::new(None),
+            title_reconciled: None,
             tags_changed: false,
             lists_changed: false,
             #[cfg(test)]
@@ -2512,6 +2536,17 @@ impl Workspace {
     /// [ADR-50-ondemand]: ../../../docs/decisions/README.md
     /// [ADR-91]: ../../../docs/decisions/ADR-076-100.md#adr-91-perdocument--a-document-keeps-a-root-node-for-its-title-and-the-manifest-mirrors-it
     fn reconcile_title(&mut self, active: koru_core::DocumentId) -> bool {
+        let has_pending = self.pending_documents.iter().any(|p| p.id == active);
+        let key = (
+            self.current,
+            active,
+            self.ws.frontiers(),
+            self.system.as_ref().and_then(|s| s.frontiers()),
+            self.manifest.as_ref().map(|m| m.frontiers()),
+        );
+        if !has_pending && self.title_reconciled.as_ref() == Some(&key) {
+            return false;
+        }
         // A page document's title is resolved, never read off its root
         // (plan A2): the manifest caches the semantic value — a list's name,
         // a rename, a bucket's token — and is written only when it differs.
@@ -2519,7 +2554,12 @@ impl Workspace {
             Some(resolved) => resolved.semantic(),
             None => match self.active_title() {
                 Some(title) => title,
-                None => return false,
+                None => {
+                    if !has_pending {
+                        self.title_reconciled = Some(key);
+                    }
+                    return false;
+                }
             },
         };
         // HTTP creation can precede its manifest echo. Keep that existing
@@ -2532,16 +2572,31 @@ impl Workspace {
             changed = true;
         }
         let Some(manifest) = &mut self.manifest else {
+            if !has_pending {
+                self.title_reconciled = Some(key);
+            }
             return changed;
         };
         let listed = manifest.title_of(explore::store_document(active));
         if listed.as_deref() == Some(title.as_str()) {
+            if !has_pending {
+                self.title_reconciled = Some(key);
+            }
             return changed;
         }
-        manifest
+        let renamed = manifest
             .rename_document(explore::store_document(active), &title)
-            .is_ok()
-            || changed
+            .is_ok();
+        if !has_pending {
+            self.title_reconciled = Some((
+                self.current,
+                active,
+                self.ws.frontiers(),
+                self.system.as_ref().and_then(|s| s.frontiers()),
+                self.manifest.as_ref().map(|m| m.frontiers()),
+            ));
+        }
+        renamed || changed
     }
 
     /// The active document's own name — its root `Kind::Document` node's text.

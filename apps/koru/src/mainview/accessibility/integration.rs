@@ -1023,6 +1023,129 @@ fn profile_wait_withholds_body_deltas_and_restores_the_document() {
     assert_eq!(window.pane.counters().unresolved_focus, 0);
 }
 
+/// Switching workspaces while the embedded *New bot* surface covers a document
+/// tab must never publish a loose `s:body#root` delta into a client tree whose
+/// content panel currently holds the embedded surface instead of the document.
+#[test]
+fn embedded_new_bot_withholds_body_deltas_across_workspace_switches_and_restores_the_document() {
+    use koru_core::{ProfileId, WorkspaceEntry, WorkspaceId};
+    use koru_store_core::ids::WorkspaceId as StoreWorkspaceId;
+
+    let (mut w, doc) = workspace_with(&["Covered by embedded new bot"]);
+    let mut slots = Slots::default();
+    let mut window = Window::open(&mut w, &mut slots, doc);
+    let body = window.shell().surface("body", super::parts::ROOT);
+    let embedded = window.shell().surface(
+        crate::bots::view::new_bot::SURFACE,
+        koru_workspace_host::accessibility::ControlPart::new(crate::bots::view::new_bot::ROOT.part),
+    );
+    assert!(window.client.holds(&body.locator()));
+
+    let profile = ProfileId::new();
+    let ws_a = w.ws.id().expect("workspace identity");
+    let ws_b = WorkspaceId::new();
+    let workspaces = vec![
+        WorkspaceEntry::new(ws_a, "Workspace A", 0),
+        WorkspaceEntry::new(ws_b, "Workspace B", 1),
+    ];
+    View::set_pane_context(
+        &mut window.v,
+        Vec::new(),
+        profile,
+        workspaces.clone(),
+        Some(ws_a),
+    );
+    if !window.v.sidebar.is_open() {
+        assert!(window.v.toggle_sidebar());
+    }
+    window.v.explore.show_bots();
+    window
+        .v
+        .explore
+        .bots_mut()
+        .set_workspace(Some(StoreWorkspaceId::from_uuid(ws_a.as_uuid())));
+    window.v.explore.bots_mut().listed_for_test(Vec::new());
+    assert!(window.v.bots_empty_visible());
+
+    assert_eq!(window.service(), Some(Scope::Delta));
+    assert!(!window.client.holds(&body.locator()));
+    assert!(window.client.holds(&embedded.locator()));
+
+    // Host-side invalidations while the embedded surface stays up must keep
+    // the covered document body withheld instead of emitting an orphaned body.
+    for _ in 0..3 {
+        window.pane.invalidate();
+        assert_eq!(window.service(), Some(Scope::Delta));
+        assert_eq!(window.client.last_size(), 0);
+        assert!(!window.client.holds(&body.locator()));
+        assert!(window.client.holds(&embedded.locator()));
+    }
+
+    // Switch to Workspace B while the embedded surface is open: first with the
+    // context changed (re-seeding the embedded surface for B), then through
+    // roster loading (briefly showing the document) and back to B's empty
+    // roster, followed by repeated invalidations.
+    View::set_pane_context(
+        &mut window.v,
+        Vec::new(),
+        profile,
+        workspaces.clone(),
+        Some(ws_b),
+    );
+    let _ = window.service();
+    window.pane.invalidate();
+    let _ = window.service();
+    assert!(!window.client.holds(&body.locator()));
+    assert!(window.client.holds(&embedded.locator()));
+
+    window
+        .v
+        .explore
+        .bots_mut()
+        .set_workspace(Some(StoreWorkspaceId::from_uuid(ws_b.as_uuid())));
+    assert!(!window.v.bots_empty_visible());
+    assert_eq!(window.service(), Some(Scope::Delta));
+    assert!(window.client.holds(&body.locator()));
+
+    window.v.explore.bots_mut().listed_for_test(Vec::new());
+    assert!(window.v.bots_empty_visible());
+    assert_eq!(window.service(), Some(Scope::Delta));
+    assert!(!window.client.holds(&body.locator()));
+    assert!(window.client.holds(&embedded.locator()));
+
+    for _ in 0..2 {
+        window.pane.invalidate();
+        assert_eq!(window.service(), Some(Scope::Delta));
+        assert_eq!(window.client.last_size(), 0);
+        assert!(!window.client.holds(&body.locator()));
+    }
+
+    // Returning to Workspace A with a Bot restores the covered document cleanly.
+    View::set_pane_context(&mut window.v, Vec::new(), profile, workspaces, Some(ws_a));
+    window
+        .v
+        .explore
+        .bots_mut()
+        .set_workspace(Some(StoreWorkspaceId::from_uuid(ws_a.as_uuid())));
+    let bot = crate::bots::tests::bot(
+        koru_ai_core::bots::BotId::mint(),
+        StoreWorkspaceId::from_uuid(ws_a.as_uuid()),
+        "Helper",
+        false,
+    );
+    window
+        .v
+        .explore
+        .bots_mut()
+        .listed_for_test(vec![crate::bots::roster::RosterBot::from(bot)]);
+    assert!(!window.v.bots_empty_visible());
+    assert_eq!(window.service(), Some(Scope::Delta));
+    assert!(window.client.holds(&body.locator()));
+    assert!(!window.client.holds(&embedded.locator()));
+    assert_eq!(window.pane.counters().unresolved_focus, 0);
+    assert_eq!(window.pane.counters().duplicate_ids, 0);
+}
+
 /// The reported Move to crash was a second publish while the same modal was
 /// standing: its first publish had already removed the document body.
 #[test]

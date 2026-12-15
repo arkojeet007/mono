@@ -1798,6 +1798,8 @@ pub(super) const ROOTS: &[Root] = &[
                 "cloud_desktop",
                 Module::Excluded("Windows preview host for the existing C-WEB-SURFACE boundary"),
             ),
+            // Koru Code hosts the Code Home tab, worktree headers, files pane,
+            // and project/worktree dialogs. Dedicated UI Lab records await follow-up.
             ("code", Module::Records(&["H-APP-TAB-HOSTS"])),
             (
                 "console",
@@ -2269,7 +2271,7 @@ pub(super) const ROOTS: &[Root] = &[
             (
                 "code",
                 Module::Excluded(
-                    "orchestration: routes Code sessions, actions and navigator updates",
+                    "orchestration: opening, labelling and routing Code projects, worktrees and tabs in the pane tree; draws nothing of its own",
                 ),
             ),
             ("context_menu", Module::Records(&["C-APP-MENUS"])),

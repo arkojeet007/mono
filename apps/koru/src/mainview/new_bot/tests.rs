@@ -92,9 +92,9 @@ fn locators(v: &MainView) -> Vec<String> {
         .collect()
 }
 
-/// **The empty view is shown when the workspace has no Bot, and only
-/// then.** Not before the roster has answered (a roster still loading is
-/// never *no Bots*), not with one Bot, not while another navigator view is
+/// **The embedded *New bot* surface is shown when the workspace has no Bot,
+/// and only then.** Not before the roster has answered (a roster still loading
+/// is never *no Bots*), not with one Bot, not while another navigator view is
 /// showing, not with the sidebar shut, and not over a Bot tab.
 #[test]
 fn the_empty_view_appears_with_no_bots_and_not_with_one() {
@@ -105,19 +105,35 @@ fn the_empty_view_appears_with_no_bots_and_not_with_one() {
     );
     listed(&mut v, Vec::new());
     assert!(v.bots_empty_visible(), "answered with none");
-    let published = locators(&v);
+    let nodes = all_nodes(&v);
+    let published: Vec<String> = nodes.iter().map(|node| node.occurrence.locator()).collect();
     assert!(
-        published.iter().any(|l| l.contains("s:bots-empty#new-bot")),
-        "its button is published: {published:?}"
+        published.iter().any(|l| l.contains("s:new-bot#name")),
+        "its name field is published: {published:?}"
     );
-    assert!(published.iter().any(|l| l.contains("s:bots-empty#title")));
+    assert!(published.iter().any(|l| l.contains("s:new-bot#create")));
+    assert!(published.iter().any(|l| l.contains("s:new-bot#title")));
+    assert!(
+        !published.iter().any(|l| l.contains("s:new-bot#close")),
+        "embedded surface omits Close"
+    );
+    assert!(
+        !published.iter().any(|l| l.contains("s:new-bot#cancel")),
+        "embedded surface omits Cancel"
+    );
+    assert!(
+        !nodes.iter().any(|node| node.role == Role::Dialog),
+        "embedded surface is not a modal dialog"
+    );
+    let focus = v.accessibility_focus(VIEW).expect("a focus").locator();
+    assert!(focus.contains("s:new-bot#name"), "{focus}");
 
     let scout = RosterBot::from(a_bot(&v, "Scout"));
     listed(&mut v, vec![scout.clone()]);
     assert!(!v.bots_empty_visible(), "one Bot: the tabs are back");
     assert!(
-        !locators(&v).iter().any(|l| l.contains("s:bots-empty")),
-        "and nothing of the view is published"
+        !locators(&v).iter().any(|l| l.contains("s:new-bot")),
+        "and nothing of the embedded surface is published"
     );
 
     listed(&mut v, Vec::new());
@@ -135,20 +151,37 @@ fn the_empty_view_appears_with_no_bots_and_not_with_one() {
     assert!(!v.bots_empty_visible(), "the create form shows");
 }
 
-/// **The tab the view covers gets no key and no press.** A character that
-/// would have been typed into the document goes nowhere; the same
-/// character lands in the document once the view is gone.
+/// **The tab the embedded surface covers gets no key and no press.** Typing
+/// lands in the embedded surface's name field, Escape does not leak to the
+/// tab underneath, and once a Bot exists the document takes keys again.
 #[test]
 fn the_covered_tab_takes_no_key_while_the_view_is_shown() {
     let (mut v, mut w) = on_bots();
     listed(&mut v, Vec::new());
     assert!(v.bots_empty_visible());
-    assert!(!press(&mut v, &mut w, ch("x"), Some("x")), "not the tab's");
-    assert_eq!(v.bots_empty_key(&ch("x"), NONE), Some(false));
-    // A press in the content area is the view's.
+    assert!(
+        press(&mut v, &mut w, ch("x"), Some("x")),
+        "typing goes to the embedded name field"
+    );
+    assert_eq!(
+        v.first_bot
+            .embedded
+            .borrow()
+            .as_ref()
+            .expect("embedded surface")
+            .0
+            .name(),
+        "x"
+    );
+    assert_eq!(
+        v.bots_empty_key(&named(NamedKey::Escape), None, NONE),
+        Some(false),
+        "Escape is ignored without leaking to the covered tab"
+    );
+    // A press in the content area is the embedded surface's.
     let c = v.content();
     assert!(v.bots_empty_mouse_down(c.x + 5.0, c.y + 5.0));
-    assert!(!v.new_bot_open(), "not on the button: nothing opened");
+    assert!(!v.new_bot_open(), "no modal stacked over embedded view");
     // And a right press there opens no menu of the tab nobody can see.
     assert!(View::context_menu(&mut v, &mut w.ws, c.x + 5.0, c.y + 5.0));
     assert!(v.menu.is_none());
@@ -160,7 +193,11 @@ fn the_covered_tab_takes_no_key_while_the_view_is_shown() {
 
     let scout = RosterBot::from(a_bot(&v, "Scout"));
     listed(&mut v, vec![scout]);
-    assert_eq!(v.bots_empty_key(&ch("x"), NONE), None, "the view is gone");
+    assert_eq!(
+        v.bots_empty_key(&ch("x"), Some("x"), NONE),
+        None,
+        "the embedded surface is gone"
+    );
     assert!(!v.bots_empty_mouse_down(c.x + 5.0, c.y + 5.0));
     assert!(
         press(&mut v, &mut w, ch("x"), Some("x")),
@@ -168,23 +205,20 @@ fn the_covered_tab_takes_no_key_while_the_view_is_shown() {
     );
 }
 
-/// **Opened from the empty view by the keyboard, the dialog owns every key
-/// while it stands, and Escape gives the keyboard back to the button that
-/// opened it, with nothing created.**
+/// **Opened as a modal (once the workspace has a Bot), the dialog owns every
+/// key while it stands, and Escape closes it with nothing created.**
 #[test]
 fn the_dialog_owns_the_keys_and_escape_returns_the_keyboard() {
     let (mut v, mut w) = on_bots();
-    listed(&mut v, Vec::new());
+    let existing = RosterBot::from(a_bot(&v, "Existing"));
+    listed(&mut v, vec![existing]);
     let tabs = v.tabs().len();
-    assert!(press(&mut v, &mut w, named(NamedKey::Tab), None));
-    let button = v.accessibility_focus(VIEW).expect("a focus").locator();
-    assert!(button.contains("s:bots-empty#new-bot"), "{button}");
-    assert!(press(&mut v, &mut w, named(NamedKey::Enter), None));
-    assert!(v.new_bot_open(), "Enter on New bot opens the dialog");
+    assert!(v.open_new_bot_dialog());
+    assert!(v.new_bot_open());
     assert_eq!(v.blockers(), Blockers::Modal(ModalKind::NewBot));
     assert_eq!(v.tabs().len(), tabs, "a dialog, not a tab");
 
-    // The dialog alone is published, as a dialog, and its name field has
+    // The dialog alone is published, as a modal dialog, and its name field has
     // the keyboard.
     let nodes = all_nodes(&v);
     let dialog = nodes
@@ -198,12 +232,6 @@ fn the_dialog_owns_the_keys_and_escape_returns_the_keyboard() {
             koru_workspace_host::accessibility::ui_lang(),
             Words::BotsNewBot
         ))
-    );
-    assert!(
-        !nodes
-            .iter()
-            .any(|node| node.occurrence.locator().contains("s:bots-empty")),
-        "nothing under the dialog is published"
     );
     let focus = v.accessibility_focus(VIEW).expect("a focus").locator();
     assert!(focus.contains("s:new-bot#name"), "{focus}");
@@ -229,18 +257,34 @@ fn the_dialog_owns_the_keys_and_escape_returns_the_keyboard() {
     assert!(press(&mut v, &mut w, named(NamedKey::Escape), None));
     assert!(!v.new_bot_open(), "Escape closes it");
     assert_eq!(v.tabs().len(), tabs, "and nothing was made");
-    assert!(v.bots_empty_visible());
-    let back = v.accessibility_focus(VIEW).expect("a focus").locator();
-    assert_eq!(back, button, "the keyboard is back on the button");
-    assert!(locators(&v).contains(&back));
 }
 
-/// **The heading's `+` opens the same dialog**, never a second one and
-/// never the create tab; Cancel closes it and nothing was made. There is
-/// no way from it to the full form (2026-11-23).
+/// **The heading's `+` opens the modal when Bots exist, and focuses the
+/// embedded surface when there are no Bots**, never stacking a duplicate
+/// modal over the embedded surface or opening the old create tab.
 #[test]
 fn the_heading_opens_the_dialog() {
     let (mut v, w) = on_bots();
+    // With no Bots, the embedded surface is already visible: `+` focuses its
+    // name field instead of stacking a modal over it.
+    listed(&mut v, Vec::new());
+    assert!(v.bots_empty_visible());
+    assert!(v.apply(&w.ws, crate::panes::Outcome::CreateBot));
+    assert!(
+        !v.new_bot_open(),
+        "no duplicate modal over the embedded surface"
+    );
+    assert_eq!(
+        v.first_bot
+            .embedded
+            .borrow()
+            .as_ref()
+            .expect("embedded surface")
+            .0
+            .focus(),
+        crate::bots::view::new_bot::NAME
+    );
+
     let scout = RosterBot::from(a_bot(&v, "Scout"));
     listed(&mut v, vec![scout]);
     let tabs = v.tabs().len();
@@ -265,10 +309,9 @@ fn the_heading_opens_the_dialog() {
     assert!(v.new_bot_mouse_down(cancel.x + cancel.w * 0.5, cancel.y + cancel.h * 0.5));
     assert!(!v.new_bot_open());
     assert_eq!(v.tabs().len(), tabs, "nothing made");
-    assert!(!v.first_bot.empty.focused(), "not the empty view's to take");
 
     // A press outside the panel dismisses nothing.
-    assert!(v.open_new_bot_dialog(Opener::Elsewhere));
+    assert!(v.open_new_bot_dialog());
     assert!(v.new_bot_mouse_down(2.0, 2.0));
     assert!(
         v.new_bot_open(),
@@ -284,7 +327,7 @@ fn the_heading_opens_the_dialog() {
 fn new_bot_runtime_setup_opens_agent_providers_and_keeps_the_draft_aside() {
     let (mut v, _) = on_bots();
     let tabs = v.tabs().len();
-    assert!(v.open_new_bot_dialog(Opener::Elsewhere));
+    assert!(v.open_new_bot_dialog());
     let dialog = v.first_bot.dialog.as_mut().unwrap();
     dialog.accessibility_set_name("Grok bot");
     let draft = dialog.draft_bot();
@@ -303,11 +346,47 @@ fn new_bot_runtime_setup_opens_agent_providers_and_keeps_the_draft_aside() {
             .any(|tab| matches!(&tab.view, TabView::Bot(_)))
     );
 
-    assert!(v.open_new_bot_dialog(Opener::Elsewhere));
+    assert!(v.open_new_bot_dialog());
     let dialog = v.first_bot.dialog.as_ref().unwrap();
     assert_eq!(dialog.name(), "Grok bot", "the draft comes back");
     assert_eq!(dialog.draft_bot(), draft);
     assert!(v.first_bot.parked.is_none());
+}
+
+/// **Manage agent providers from the embedded surface** opens Settings without
+/// losing the embedded draft; closing Settings reveals the same draft again.
+#[test]
+fn embedded_manage_agents_opens_settings_and_preserves_draft() {
+    let (mut v, mut w) = on_bots();
+    listed(&mut v, Vec::new());
+    let tabs = v.tabs().len();
+    for letter in ["G", "r", "o", "k"] {
+        assert!(press(&mut v, &mut w, ch(letter), Some(letter)));
+    }
+    let (draft, outcome) = {
+        let mut slot = v.first_bot.embedded.borrow_mut();
+        let (dialog, _) = slot.as_mut().expect("embedded surface");
+        (
+            dialog.draft_bot(),
+            dialog.activate(crate::bots::view::new_bot::MANAGE_AGENTS),
+        )
+    };
+    assert_eq!(outcome, Outcome::ManageAgents);
+    assert!(v.settle_bots_empty(outcome));
+    assert!(!v.bots_empty_visible(), "Settings is in front");
+    assert_eq!(v.tabs().len(), tabs + 1, "Settings, and no create tab");
+    assert!(
+        matches!(&v.tabs().active_tab().view, TabView::Settings(settings)
+        if settings.page() == koru_settings_ui::PageId::AgentProviders)
+    );
+
+    // Closing Settings returns to the embedded surface with the draft intact.
+    assert!(v.close(v.tabs().active()));
+    assert!(v.bots_empty_visible());
+    let slot = v.first_bot.embedded.borrow();
+    let (dialog, _) = slot.as_ref().expect("embedded draft preserved");
+    assert_eq!(dialog.name(), "Grok");
+    assert_eq!(dialog.draft_bot(), draft);
 }
 
 /// **On success the dialog closes and the new Bot's chat opens**: the
@@ -398,6 +477,94 @@ fn a_finished_creation_closes_the_dialog_and_opens_the_bots_chat() {
     };
     assert_eq!(view.bot(), Some(bot));
     assert_eq!(view.avatar(), Some(0), "wearing the face it was made with");
+    assert!(!v.bots_empty_visible(), "a Bot tab is in front");
+}
+
+/// **On success from the embedded surface, the new Bot's chat opens**: typing
+/// and pressing Enter sends CreateBotWithRole through the embedded host, and
+/// once the owner answers Completed the embedded draft becomes the new Bot's
+/// tab in front.
+#[test]
+fn a_finished_embedded_creation_opens_the_bots_chat() {
+    let (mut v, mut w) = on_bots();
+    listed(&mut v, Vec::new());
+    let home = home(&v);
+    let (link, commands, answers) = BotsLink::test_pair();
+    let mut host = BotView::creating_with_link(home, link);
+    host.create_form_mut()
+        .unwrap()
+        .edit_model(crate::bots::settings::ModelDraft {
+            model: koru_ai_core::ModelSelection {
+                provider: koru_ai_core::AiProviderId::parse("agent-codex").unwrap(),
+                requested_model: "default".into(),
+                default_reasoning: koru_ai_core::ReasoningChoice::Default,
+            },
+            mode: None,
+            fast: None,
+        });
+    *v.first_bot.embedded.borrow_mut() = Some((
+        Box::new(NewBotDialog::over_embedded(host, None, v.content())),
+        home,
+    ));
+    let tabs = v.tabs().len();
+    for letter in ["S", "c", "o", "u", "t"] {
+        assert!(press(&mut v, &mut w, ch(letter), Some(letter)));
+    }
+    assert!(
+        press(&mut v, &mut w, named(NamedKey::Enter), None),
+        "Enter creates from embedded surface"
+    );
+    let (bot, request, command) = match commands.try_recv().expect("a command went") {
+        Command::Write {
+            bot,
+            request,
+            command,
+        } => (bot, request, *command),
+        _ => panic!("a creation command"),
+    };
+    let BotCommand::CreateBotWithRole { config, .. } = &command else {
+        panic!("the create form's command: {command:?}");
+    };
+    assert_eq!(config.name, "Scout");
+    assert_eq!(config.avatar, Some(0));
+    assert!(v.new_bot_deadline().is_some(), "waiting on owner answer");
+
+    let mut made = crate::bots::tests::bot(bot, home, "Scout", false);
+    made.config.avatar = config.avatar;
+    let main_chat = made.main_chat;
+    answers
+        .send(Answer::Wrote {
+            bot,
+            request,
+            result: Ok(BotResponse::Creation {
+                creation: BotCreation {
+                    request_id: request,
+                    bot_id: bot,
+                    home_workspace: home,
+                    name: "Scout".into(),
+                    stage: BotCreationStage::Completed,
+                    phase: BotCreationPhase::RolePending,
+                    reason: None,
+                    retryable: false,
+                    role_page: None,
+                    role_page_unconfirmed: false,
+                    folder_binding: None,
+                    left_behind: None,
+                    bot: Some(made),
+                },
+            }),
+        })
+        .expect("embedded end is open");
+    assert!(v.maintain_new_bot());
+    assert!(
+        v.first_bot.embedded.borrow().is_none(),
+        "embedded draft promoted"
+    );
+    assert_eq!(v.new_bot_deadline(), None);
+    assert_eq!(v.tabs().len(), tabs + 1);
+    let tab = v.tabs().active_tab();
+    assert_eq!(tab.view.chat_id(), Some(main_chat), "its chat is in front");
+    assert_eq!(tab.label, "Scout");
     assert!(!v.bots_empty_visible(), "a Bot tab is in front");
 }
 
@@ -510,21 +677,18 @@ fn the_faces_share_one_deadline_and_ask_for_none_while_nothing_works() {
     );
 }
 
-/// **The dialog's picked face moves by the window's one clock, and the
-/// clock stops with the dialog.** With nothing working and no dialog the
-/// window asks for no frame. Opening the dialog starts the clock, which is
-/// the one deadline (the start of its next step); the dialog's picked face
-/// takes that clock's pose and no other tile moves. Reduced motion ends the
-/// deadline and stills the face. Closing the dialog ends the deadline: no
-/// wake-up is asked for once it is gone.
+/// **The *New bot* surface's picked face moves by the window's one clock, and
+/// stops when no *New bot* surface or working Bot is on screen.** Tested for
+/// both the modal dialog and the embedded empty-Bots surface.
 #[test]
 fn the_dialogs_picked_face_moves_by_the_windows_clock_and_stops_with_it() {
     let (mut v, mut w) = on_bots();
-    listed(&mut v, Vec::new());
+    let existing = RosterBot::from(a_bot(&v, "Existing"));
+    listed(&mut v, vec![existing]);
     assert!(!v.sync_bot_faces(Instant::now()));
     assert_eq!(v.bot_faces_deadline(), None, "nothing moves yet");
 
-    assert!(v.open_new_bot_dialog(Opener::Elsewhere));
+    assert!(v.open_new_bot_dialog());
     assert!(v.new_bot_open());
     assert!(v.bot_faces().animating(), "the clock runs from the open");
     let now = Instant::now();
@@ -583,6 +747,31 @@ fn the_dialogs_picked_face_moves_by_the_windows_clock_and_stops_with_it() {
     assert!(!v.bot_faces().animating());
     assert_eq!(v.bot_faces_deadline(), None, "no wake-up once it is closed");
     assert!(!v.sync_bot_faces(later + Duration::from_secs(1)));
+
+    // Embedded empty-Bots surface: animates its picked face while visible,
+    // and stops when another navigator view replaces it.
+    listed(&mut v, Vec::new());
+    assert!(v.bots_empty_visible());
+    let emb_start = later + Duration::from_secs(2);
+    assert!(v.sync_bot_faces(emb_start));
+    assert!(v.bot_faces().animating());
+    let emb_later = emb_start + Duration::from_secs(1);
+    assert!(v.sync_bot_faces(emb_later));
+    let emb_poses = v
+        .first_bot
+        .embedded
+        .borrow()
+        .as_ref()
+        .expect("embedded surface")
+        .0
+        .poses_at(emb_later);
+    assert_ne!(emb_poses[0], FacePose::STILL);
+    assert!(emb_poses[1..].iter().all(|pose| *pose == FacePose::STILL));
+    v.explore.show_chats();
+    assert!(!v.bots_empty_visible());
+    assert!(v.sync_bot_faces(emb_later));
+    assert!(!v.bot_faces().animating());
+    assert_eq!(v.bot_faces_deadline(), None);
 }
 
 #[cfg(all(windows, feature = "cloud-bot-preview"))]

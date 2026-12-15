@@ -255,31 +255,39 @@ impl MainView {
         // belongs to each tab's worker; the one moving fact is whether its
         // producing run still has a durable record in this workspace. Runs
         // in Trash remain openable. Once purged, the icon disappears.
-        let available_runs: std::collections::HashSet<_> = self
-            .run_index
-            .rows()
-            .iter()
-            .map(|row| row.run)
-            .chain(self.run_index.trashed().iter().map(|row| row.run))
-            .collect();
-        let mut wanted_runs = Vec::new();
-        for (_, group) in self.panes.iter_groups_mut() {
-            for tab in group.tabs_mut().iter_mut() {
-                let TabView::Result(view) = &mut tab.view else {
-                    continue;
-                };
-                view.set_lang(lang);
-                let available = view
-                    .producing_run()
-                    .is_some_and(|run| available_runs.contains(&run));
-                changed |= view.set_run_available(available);
-                changed |= view.poll();
-                wanted_runs.extend(view.take_wants_run());
+        let has_result_tabs = self.panes.iter_groups().any(|(_, group)| {
+            group
+                .tabs()
+                .iter()
+                .any(|tab| matches!(tab.view, TabView::Result(_)))
+        });
+        if has_result_tabs {
+            let available_runs: std::collections::HashSet<_> = self
+                .run_index
+                .rows()
+                .iter()
+                .map(|row| row.run)
+                .chain(self.run_index.trashed().iter().map(|row| row.run))
+                .collect();
+            let mut wanted_runs = Vec::new();
+            for (_, group) in self.panes.iter_groups_mut() {
+                for tab in group.tabs_mut().iter_mut() {
+                    let TabView::Result(view) = &mut tab.view else {
+                        continue;
+                    };
+                    view.set_lang(lang);
+                    let available = view
+                        .producing_run()
+                        .is_some_and(|run| available_runs.contains(&run));
+                    changed |= view.set_run_available(available);
+                    changed |= view.poll();
+                    wanted_runs.extend(view.take_wants_run());
+                }
             }
-        }
-        for run in wanted_runs {
-            if available_runs.contains(&run) {
-                changed |= self.open_run_tab(run);
+            for run in wanted_runs {
+                if available_runs.contains(&run) {
+                    changed |= self.open_run_tab(run);
+                }
             }
         }
 

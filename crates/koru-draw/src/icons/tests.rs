@@ -3,18 +3,13 @@
 use super::*;
 
 fn fontless_engine() -> crate::text::TextEngine {
-    crate::text::TextEngine {
-        font_cx: parley::FontContext {
-            collection: parley::fontique::Collection::new(parley::fontique::CollectionOptions {
-                shared: false,
-                system_fonts: false,
-            }),
-            source_cache: Default::default(),
-        },
-        layout_cx: Default::default(),
-        pills: Default::default(),
-        attr_chips: Default::default(),
-    }
+    crate::text::TextEngine::from_font_cx(parley::FontContext {
+        collection: parley::fontique::Collection::new(parley::fontique::CollectionOptions {
+            shared: false,
+            system_fonts: false,
+        }),
+        source_cache: Default::default(),
+    })
 }
 
 #[test]

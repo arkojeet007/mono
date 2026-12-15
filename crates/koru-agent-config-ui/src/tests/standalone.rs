@@ -77,6 +77,8 @@ struct Host {
     accounts: Vec<crate::picker::AgentAccounts<String>>,
     /// Another ready agent, and the conversation may move to it.
     handoff: bool,
+    /// Optional custom anchor/viewport placement for geometry tests.
+    place: Option<Place>,
     /// The switch the footer offers, and whether it was pressed.
     switch: Option<crate::picker::SwitchOffer>,
     switched: bool,
@@ -100,6 +102,7 @@ impl Host {
             asked: Vec::new(),
             accounts: Vec::new(),
             handoff: false,
+            place: None,
             switch: None,
             switched: false,
             signed_out: false,
@@ -181,11 +184,11 @@ impl Host {
                     long: self.long,
                 }),
             },
-            place: Place {
+            place: self.place.unwrap_or(Place {
                 anchor: Rect::new(600.0, 640.0, 120.0, 28.0),
                 viewport: Rect::new(0.0, 0.0, 900.0, 700.0),
                 width: 360.0,
-            },
+            }),
         }
     }
 
@@ -1296,5 +1299,73 @@ fn pressing_a_provider_on_the_rail_emits_rail_agent() {
     assert!(
         outcomes.contains(&Outcome::RailAgent(Some("codex".into()))),
         "expected RailAgent(Some(\"codex\")), got {outcomes:?}"
+    );
+}
+
+#[test]
+fn popover_opened_above_stays_above_when_switching_to_a_shorter_agent() {
+    use crate::picker::{AccountChoice, AgentAccounts, RailEntry};
+    let (mut host, mut lent) = (Host::new(), Lent::new());
+    host.handoff = true;
+    host.accounts = vec![AgentAccounts {
+        agent: "claude".to_owned(),
+        choices: vec![AccountChoice {
+            id: Some("work".into()),
+            label: "Work".into(),
+            letter: "W".into(),
+            color: None,
+            detail: Some("Max".into()),
+            active: true,
+            usable: true,
+            limits: vec![],
+            note: None,
+        }],
+    }];
+    // Measure heights with and without Claude's account strip so we can place
+    // the anchor where Claude must open above, while Codex alone would fit below.
+    open(&mut host, &mut lent);
+    let claude_h = read(&host, &lent, |picker| picker.geometry().unwrap().panel.h);
+    let codex_key = crate::picker::elements::mark_key(&RailEntry::Agent("codex".to_owned()));
+    press(&mut host, &mut lent, codex_key);
+    let codex_h = read(&host, &lent, |picker| picker.geometry().unwrap().panel.h);
+    assert!(
+        claude_h > codex_h,
+        "claude ({claude_h}) > codex ({codex_h})"
+    );
+
+    let anchor_y = 480.0;
+    let anchor = Rect::new(200.0, anchor_y, 240.0, 32.0);
+    // Viewport bottom gives enough room below for codex_h, but NOT for claude_h.
+    let viewport_h = anchor.y + anchor.h + 6.0 + ((codex_h + claude_h) * 0.5) + 8.0;
+    host.place = Some(Place {
+        anchor,
+        viewport: Rect::new(0.0, 0.0, 960.0, viewport_h),
+        width: crate::picker::MAX_W,
+    });
+
+    // Reopen on Claude: does not fit below, so it opens above.
+    open(&mut host, &mut lent);
+    let claude_panel = read(&host, &lent, |picker| picker.geometry().unwrap().panel);
+    assert!(
+        claude_panel.y + claude_panel.h <= anchor.y,
+        "Claude should open above anchor: {claude_panel:?} vs {anchor:?}"
+    );
+
+    // Switch to Codex (shorter, would fit below): MUST stay above the anchor.
+    press(&mut host, &mut lent, codex_key);
+    let codex_panel = read(&host, &lent, |picker| picker.geometry().unwrap().panel);
+    assert!(
+        codex_panel.y + codex_panel.h <= anchor.y,
+        "Codex must stay above after opening above: {codex_panel:?} vs {anchor:?}"
+    );
+
+    // Close and reopen directly on Codex (no account strip): fresh open fits below.
+    host.provider = "codex".into();
+    host.model = DEFAULT_MODEL.into();
+    open(&mut host, &mut lent);
+    let reopened_codex = read(&host, &lent, |picker| picker.geometry().unwrap().panel);
+    assert!(
+        reopened_codex.y >= anchor.y + anchor.h,
+        "fresh open on Codex should fit below: {reopened_codex:?} vs {anchor:?}"
     );
 }

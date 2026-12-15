@@ -330,11 +330,13 @@ impl ContextView {
 
     /// Localized reminder copy is injected by the app during maintenance so
     /// chrome remains a geometry host rather than a locale owner.
-    pub fn set_reminder_label(&mut self, section: String) -> bool {
+    pub fn set_reminder_label(&mut self, section: impl AsRef<str>) -> bool {
+        let section = section.as_ref();
         if self.reminder_label == section {
             return false;
         }
-        self.reminder_label = section;
+        self.reminder_label.clear();
+        self.reminder_label.push_str(section);
         true
     }
 

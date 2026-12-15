@@ -1,18 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! **Koru Code Home** (`1 · New project` and `2 · Set up project`).
+//! **Koru Code Home** (`1 · Open project` and `2 · Set up project`).
 //!
 //! Hosted as an ordinary [`TabView::CodeHome`] singleton tab.
 //!
-//! - **Step 1 (`Start`)** presents *"What do you want to build?"*, a focused
-//!   prompt box with a Continue button, two non-clickable template card rows
-//!   (*Code project* and *Artifact project* — shown as upcoming starting points
-//!   until templates land), and an *"Already have the code?"* footer with a live
-//!   *Open a folder* link and a disabled *Clone from a Git URL* placeholder.
+//! - **Step 1 (`Start`)** presents the centered *Open a project* chooser with
+//!   a standard primary *Open a folder* button.
 //! - **Step 2 (`Setup`)** lets the person refine the project name
 //!   (auto-slugified until edited manually), folder mode (*New folder* or
-//!   *Existing folder*; *Git URL* disabled), local host (*This PC*), coding
-//!   agent, and whether to start in *Chat* or *Terminal*.
+//!   *Existing folder*; *Git URL* disabled), coding agent, and whether to
+//!   start in *Chat* or *Terminal*.
 
 use std::path::PathBuf;
 
@@ -38,15 +35,15 @@ use crate::code::dialog::AgentOption;
 
 // ---------------------------------------------------------------- Layout tokens
 
-const START_COL_W: f32 = 720.0;
 const SETUP_COL_W: f32 = 600.0;
 const SIDE_MARGIN: f32 = 24.0;
-const START_GAP: f32 = 28.0;
+const START_ICON_SIZE: f32 = 44.0;
+const START_INTRO_GAP: f32 = 12.0;
+const START_DESC_GAP: f32 = 8.0;
+const START_DESC_MAX_W: f32 = 440.0;
+const START_SECTION_GAP: f32 = 22.0;
 const SETUP_GAP: f32 = 20.0;
 const FIELD_GAP: f32 = 6.0;
-const CARD_GAP: f32 = 10.0;
-const CARD_PAD: f32 = 12.0;
-const CARD_H: f32 = 104.0;
 const INPUT_H: f32 = 32.0;
 const SEG_H: f32 = 30.0;
 
@@ -141,65 +138,15 @@ pub enum CodeHomeAction {
         agent: Option<AgentOption>,
         start_in: StartSurface,
     },
+    /// Open Settings → Agent providers from the Agent & Model picker.
+    OpenAgentSettings,
     /// User pressed Cancel on Step 2, New worktree, or New session.
     Cancel,
 }
 
-struct ProjectCard {
-    icon: char,
-    title: &'static str,
-    desc: &'static str,
-}
-
-const CODE_CARDS: [ProjectCard; 4] = [
-    ProjectCard {
-        icon: icons::GLOBE,
-        title: "Website",
-        desc: "Pages, a landing site or a web app",
-    },
-    ProjectCard {
-        icon: icons::DEVICES,
-        title: "Mobile app",
-        desc: "iOS, Android or both",
-    },
-    ProjectCard {
-        icon: icons::CODE,
-        title: "Backend",
-        desc: "An API, a service or a worker",
-    },
-    ProjectCard {
-        icon: icons::FOLDER,
-        title: "Something else",
-        desc: "Start empty and tell the agent",
-    },
-];
-
-const ARTIFACT_CARDS: [ProjectCard; 4] = [
-    ProjectCard {
-        icon: icons::DOCUMENT,
-        title: "Document",
-        desc: "A report, spec or write-up",
-    },
-    ProjectCard {
-        icon: icons::FILE_PPT,
-        title: "Slides",
-        desc: "A deck from your notes",
-    },
-    ProjectCard {
-        icon: icons::TABLE,
-        title: "Dashboard",
-        desc: "Charts from a file or query",
-    },
-    ProjectCard {
-        icon: icons::CANVAS,
-        title: "Something else",
-        desc: "A diagram, a tool, a prototype",
-    },
-];
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FocusTarget {
-    StartPrompt,
+    StartOpenFolder,
     SetupName,
     SetupAgent,
     SetupCreate,
@@ -208,8 +155,6 @@ enum FocusTarget {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HoverTarget {
-    StartPrompt,
-    StartContinue,
     StartOpenFolder,
     SetupBack,
     SetupName,
@@ -224,9 +169,6 @@ enum HoverTarget {
 }
 
 struct HitRects {
-    start_prompt_box: Rect,
-    start_prompt_input: Rect,
-    start_continue: Rect,
     start_open_folder: Rect,
     setup_back: Rect,
     setup_name: Rect,
@@ -244,9 +186,6 @@ impl Default for HitRects {
     fn default() -> Self {
         let z = Rect::new(0.0, 0.0, 0.0, 0.0);
         Self {
-            start_prompt_box: z,
-            start_prompt_input: z,
-            start_continue: z,
             start_open_folder: z,
             setup_back: z,
             setup_name: z,
@@ -268,17 +207,14 @@ impl HitRects {
     }
 }
 
-/// Interactive view for Koru Code's home (*What do you want to build?*) and
-/// *Set up project* steps.
+/// Interactive view for Koru Code's home (*Open a project*) and *Set up project*
+/// steps.
 pub struct CodeHomeView {
     engine: TextEngine,
     viewport: (f32, f32),
     scroll: f32,
     content_height: f32,
     step: CodeHomeStep,
-    prompt_input: TextInput,
-    /// Prompt carried over from Step 1 (sent to the agent if non-empty).
-    initial_prompt: Option<String>,
     name_input: TextInput,
     name_edited_manually: bool,
     source: FolderSource,
@@ -306,7 +242,6 @@ pub struct CodeHomeView {
 impl CodeHomeView {
     pub fn new(agents: Vec<AgentOption>) -> Self {
         let mut engine = TextEngine::new();
-        let prompt_input = TextInput::new(&mut engine, theme::role::ui());
         let name_input = TextInput::new(&mut engine, theme::role::ui());
         let selected_agent = agents.iter().position(|a| a.ready).unwrap_or(0);
         let parent_folder = default_projects_parent();
@@ -316,8 +251,6 @@ impl CodeHomeView {
             scroll: 0.0,
             content_height: 0.0,
             step: CodeHomeStep::Start,
-            prompt_input,
-            initial_prompt: None,
             name_input,
             name_edited_manually: false,
             source: FolderSource::NewFolder,
@@ -330,7 +263,7 @@ impl CodeHomeView {
             selected_model_label: None,
             agent_picker: AgentModelPopover::default(),
             start_in: StartSurface::Chat,
-            focus: FocusTarget::StartPrompt,
+            focus: FocusTarget::StartOpenFolder,
             hover: None,
             hits: HitRects::default(),
             error: None,
@@ -344,11 +277,26 @@ impl CodeHomeView {
         self.step
     }
 
+    #[cfg(test)]
+    pub fn start_open_folder_rect(&self) -> Rect {
+        self.hits.start_open_folder
+    }
+
     pub fn tab_title(&self) -> &'static str {
         match self.step {
+            CodeHomeStep::Start => "Open project",
+            CodeHomeStep::Setup => "New project",
             CodeHomeStep::NewWorktree => "New worktree",
             CodeHomeStep::NewSession => "New session",
-            CodeHomeStep::Start | CodeHomeStep::Setup => "New project",
+        }
+    }
+
+    /// Project targeted when this tab is in `NewWorktree` or `NewSession` mode.
+    pub fn target_project_id(&self) -> Option<ProjectId> {
+        match self.step {
+            CodeHomeStep::NewWorktree => self.new_worktree.as_ref().map(|c| c.project_id),
+            CodeHomeStep::NewSession => self.new_session.as_ref().map(|c| c.project_id),
+            CodeHomeStep::Start | CodeHomeStep::Setup => None,
         }
     }
 
@@ -357,7 +305,6 @@ impl CodeHomeView {
         self.step = CodeHomeStep::NewWorktree;
         self.new_worktree = Some(ctx);
         self.new_session = None;
-        self.initial_prompt = None;
         self.name_input.set_text(&mut self.engine, "");
         self.name_edited_manually = false;
         self.error = None;
@@ -373,13 +320,12 @@ impl CodeHomeView {
         self.focus = FocusTarget::SetupName;
     }
 
-    /// Enter the **New session** page for an existing worktree (Runs on, Agent,
+    /// Enter the **New session** page for an existing worktree (Agent,
     /// Chat | Terminal, Start session).
     pub fn enter_new_session(&mut self, ctx: NewSessionContext, default_agent: Option<&str>) {
         self.step = CodeHomeStep::NewSession;
         self.new_worktree = None;
         self.new_session = Some(ctx);
-        self.initial_prompt = None;
         self.error = None;
         self.busy = false;
         self.scroll = 0.0;
@@ -437,6 +383,7 @@ impl CodeHomeView {
             .and_then(|id| self.agents.iter().position(|a| a.id == id))
             .or_else(|| self.agents.iter().position(|a| a.ready))
             .unwrap_or(0);
+        self.agent_picker.on_agents_updated(&self.agents);
     }
 
     /// Reset back to Step 1 (e.g. when the person clicks `+` in Projects while
@@ -446,11 +393,10 @@ impl CodeHomeView {
         self.new_worktree = None;
         self.new_session = None;
         self.scroll = 0.0;
-        self.initial_prompt = None;
         self.error = None;
         self.busy = false;
         self.agent_picker.close();
-        self.focus = FocusTarget::StartPrompt;
+        self.focus = FocusTarget::StartOpenFolder;
     }
 
     /// Apply a folder returned by the native OS folder picker.
@@ -464,7 +410,6 @@ impl CodeHomeView {
             return;
         }
         if open_existing {
-            self.initial_prompt = None;
             self.source = FolderSource::ExistingFolder;
             self.existing_folder = Some(folder.clone());
             if !self.name_edited_manually || self.name_input.raw_text().trim().is_empty() {
@@ -499,21 +444,6 @@ impl CodeHomeView {
 
     pub fn take_action(&mut self) -> Option<CodeHomeAction> {
         self.pending_action.take()
-    }
-
-    /// Transition from Step 1 (*What do you want to build?*) into Step 2 (*Set up project*).
-    pub fn enter_setup_from_prompt(&mut self) {
-        let prompt = self.prompt_input.raw_text().trim().to_owned();
-        self.initial_prompt = (!prompt.is_empty()).then_some(prompt.clone());
-        self.name_edited_manually = false;
-        let slug = slugify_task(&prompt);
-        self.name_input.set_text(&mut self.engine, &slug);
-        self.source = FolderSource::NewFolder;
-        self.error = None;
-        self.busy = false;
-        self.step = CodeHomeStep::Setup;
-        self.scroll = 0.0;
-        self.focus = FocusTarget::SetupName;
     }
 
     fn effective_folder_display(&self) -> Option<String> {
@@ -639,7 +569,6 @@ impl CodeHomeView {
                 }
             },
         };
-        let task = self.initial_prompt.clone();
         let agent = self.agents.get(self.selected_agent).cloned();
         self.error = None;
         self.busy = true;
@@ -647,7 +576,7 @@ impl CodeHomeView {
             name,
             folder,
             create_new_folder: self.source == FolderSource::NewFolder,
-            task,
+            task: None,
             agent,
             start_in: self.start_in,
         });
@@ -687,14 +616,9 @@ impl CodeHomeView {
     fn hit_at(&self, x: f32, y: f32) -> Option<HoverTarget> {
         match self.step {
             CodeHomeStep::Start => {
-                if self.hits.start_continue.contains(x, y) {
-                    Some(HoverTarget::StartContinue)
-                } else if self.hits.start_prompt_box.contains(x, y) {
-                    Some(HoverTarget::StartPrompt)
-                } else if self.hits.start_open_folder.contains(x, y) {
+                if self.hits.start_open_folder.contains(x, y) {
                     Some(HoverTarget::StartOpenFolder)
                 } else {
-                    // Cards and "Clone from a Git URL" are deliberately non-clickable.
                     None
                 }
             }
@@ -728,290 +652,94 @@ impl CodeHomeView {
         }
     }
 
-    fn draw_start(&mut self, scene_out: &mut Scene, root: Affine, caret_on: bool) {
+    fn draw_start(&mut self, scene_out: &mut Scene, root: Affine) {
         let p = theme::p();
         let (vw, vh) = self.viewport;
-        let col_w = (vw - SIDE_MARGIN * 2.0).clamp(320.0, START_COL_W);
-        let col_x = ((vw - col_w) * 0.5).max(SIDE_MARGIN);
 
-        // Estimate total content height so short viewports scroll and tall viewports
-        // center comfortably near the upper third (matching the Pencil artboard).
-        let estimated_h = 560.0_f32;
-        let top_pad = ((vh - estimated_h) * 0.32).clamp(32.0, 96.0);
-        let mut y = top_pad - self.scroll;
+        let mark = self.engine.icon_layout(icons::CODE, START_ICON_SIZE);
+        let heading = self.engine.simple_layout(
+            "Open a project",
+            theme::role::title().with_weight(theme::FontWeight::Bold),
+        );
+        let desc_w = START_DESC_MAX_W.min((vw - SIDE_MARGIN * 2.0).max(240.0));
+        let desc = self.engine.simple_layout_wrapped_centered(
+            "Turn a local folder or Git repository into a project in Koru. Work with AI agents on your project files, manage agent sessions, and use Koru Bots to guide and automate their work.",
+            theme::role::ui(),
+            desc_w,
+        );
+        let intro_w = mark.width().max(heading.width()).max(desc_w);
+        let intro_h =
+            mark.height() + START_INTRO_GAP + heading.height() + START_DESC_GAP + desc.height();
 
-        let _col = inspect::scope(
+        let open_label = "Open a folder";
+        let open_w = button::button_width(&mut self.engine, open_label);
+        let open_h = button::H;
+
+        let chooser_w = intro_w.max(open_w);
+        let chooser_h = intro_h + START_SECTION_GAP + open_h;
+        let chooser_x = (vw - chooser_w) * 0.5;
+        let top_pad = ((vh - chooser_h) * 0.5).max(SIDE_MARGIN);
+        let chooser_y = top_pad - self.scroll;
+        let center_x = vw * 0.5;
+
+        let _chooser = inspect::scope(
             "CodeHomeStart",
             "column",
             root,
-            scene::rect(col_x, y, col_w, estimated_h),
+            scene::rect(chooser_x, chooser_y, chooser_w, chooser_h),
             |r| {
                 r.property("step", "start", "onboarding step");
             },
         );
 
-        // 1. Intro
-        let title = self.engine.simple_layout(
-            "What do you want to build?",
-            theme::role::title().with_weight(theme::FontWeight::SemiBold),
-        );
-        scene::draw_layout(scene_out, root, &title, col_x, y, Some(p.text));
-        y += title.height() + 6.0;
-
-        let subtitle = self.engine.simple_layout_wrapped(
-            "Start a project, then work on it with an agent in chat or in a terminal.",
-            theme::role::ui(),
-            col_w,
-        );
-        scene::draw_layout(scene_out, root, &subtitle, col_x, y, Some(p.text_dim));
-        y += subtitle.height() + START_GAP;
-
-        // 2. Prompt box (r = 10, pad = 14, gap = 28)
-        let prompt_focused = self.focus == FocusTarget::StartPrompt;
-        let prompt_pad = 14.0_f32;
-        let input_h = 26.0_f32;
-        let footer_h = 28.0_f32;
-        let prompt_box_h = prompt_pad + input_h + 24.0 + footer_h + prompt_pad;
-        let box_rect = Rect::new(col_x, y, col_w, prompt_box_h);
-        self.hits.start_prompt_box = box_rect;
-
+        // 1. Intro: code icon + "Open a project" + short explanation
+        let intro_x = center_x - intro_w * 0.5;
         {
-            let _prompt_scope = inspect::scope(
-                "PromptBox",
-                "surface",
+            let _intro = inspect::scope(
+                "CodeHomeIntro",
+                "column",
                 root,
-                scene::rect(box_rect.x, box_rect.y, box_rect.w, box_rect.h),
-                |r| {
-                    r.property("focused", prompt_focused, "prompt focus");
-                },
+                scene::rect(intro_x, chooser_y, intro_w, intro_h),
+                |_| {},
             );
-            let box_rr = scene::rrect(box_rect.x, box_rect.y, box_rect.w, box_rect.h, 10.0);
-            scene::fill(scene_out, root, p.bg, &box_rr);
-            let (stroke_color, stroke_w) = if prompt_focused {
-                (p.accent, 1.5)
-            } else {
-                (p.control_border, 1.0)
-            };
-            scene::stroke(scene_out, root, stroke_color, stroke_w, &box_rr);
-
-            let input_rect = Rect::new(
-                box_rect.x + prompt_pad,
-                box_rect.y + prompt_pad,
-                box_rect.w - prompt_pad * 2.0,
-                input_h,
-            );
-            self.hits.start_prompt_input = input_rect;
-            let style = InputStyle::bare(theme::role::ui()).caret_shown(caret_on);
-            self.prompt_input.draw(
-                scene_out,
-                root,
-                &mut self.engine,
-                input_rect,
-                style,
-                Some("New website for my pottery studio…"),
-                prompt_focused,
-            );
-
-            // Footer row inside prompt box
-            let foot_y = box_rect.y + box_rect.h - prompt_pad - footer_h;
-            let foot_rect = Rect::new(
-                box_rect.x + prompt_pad,
-                foot_y,
-                box_rect.w - prompt_pad * 2.0,
-                footer_h,
-            );
-            let hint = self.engine.simple_layout(
-                "Describe it, or pick a starting point below",
-                theme::role::meta(),
-            );
-            let hy = scene::centre_y_in(&hint, foot_rect);
-            scene::draw_layout(scene_out, root, &hint, foot_rect.x, hy, Some(p.text_dim));
-
-            // Circular Continue button (28x28, r = 14)
-            let btn_s = 28.0_f32;
-            let btn_rect = Rect::new(foot_rect.x + foot_rect.w - btn_s, foot_rect.y, btn_s, btn_s);
-            self.hits.start_continue = btn_rect;
-            let btn_rr = scene::rrect(btn_rect.x, btn_rect.y, btn_rect.w, btn_rect.h, 14.0);
-            scene::fill(scene_out, root, p.accent, &btn_rr);
-            if self.hover == Some(HoverTarget::StartContinue) {
-                scene::fill(scene_out, root, p.hover_tint, &btn_rr);
-            }
-            let arrow = self.engine.icon_layout(icons::ARROW_RIGHT, 14.0);
-            let ax = btn_rect.x + (btn_rect.w - arrow.width()) * 0.5;
-            let ay = scene::centre_y_in(&arrow, btn_rect);
-            scene::draw_layout(scene_out, root, &arrow, ax, ay, Some(p.on_accent));
-        }
-
-        y += prompt_box_h + START_GAP;
-
-        // 3. Code project cards (non-clickable)
-        y = self.draw_card_group(
-            scene_out,
-            root,
-            "CodeProjectCards",
-            col_x,
-            y,
-            col_w,
-            "Code project",
-            "A folder or Git repository the agent writes code in",
-            &CODE_CARDS,
-        );
-        y += START_GAP;
-
-        // 4. Artifact project cards (non-clickable)
-        y = self.draw_card_group(
-            scene_out,
-            root,
-            "ArtifactProjectCards",
-            col_x,
-            y,
-            col_w,
-            "Artifact project",
-            "Things the agent makes for you, kept in Koru. No repository needed",
-            &ARTIFACT_CARDS,
-        );
-        y += START_GAP;
-
-        // 5. Existing work footer (top hairline + Open a folder + disabled Clone from a Git URL)
-        scene::fill(
-            scene_out,
-            root,
-            p.panel_border,
-            &scene::rect(col_x, y, col_w, 1.0),
-        );
-        y += 16.0;
-
-        let row_h = 24.0_f32;
-        let foot_row = Rect::new(col_x, y, col_w, row_h);
-        let mut fx = col_x;
-
-        let already = self
-            .engine
-            .simple_layout("Already have the code?", theme::role::ui());
-        let ay = scene::centre_y_in(&already, foot_row);
-        scene::draw_layout(scene_out, root, &already, fx, ay, Some(p.text_dim));
-        fx += already.width() + 20.0;
-
-        // Clickable: Open a folder
-        let open_icon = self.engine.icon_layout(icons::FOLDER, 14.0);
-        let open_label = self
-            .engine
-            .simple_layout("Open a folder", theme::role::ui());
-        let open_w = open_icon.width() + 6.0 + open_label.width();
-        let open_rect = Rect::new(fx - 4.0, foot_row.y, open_w + 8.0, row_h);
-        self.hits.start_open_folder = open_rect;
-        if self.hover == Some(HoverTarget::StartOpenFolder) {
-            scene::fill(
-                scene_out,
-                root,
-                p.hover_tint,
-                &scene::rrect(open_rect.x, open_rect.y, open_rect.w, open_rect.h, 5.0),
-            );
-        }
-        let oiy = scene::centre_y_in(&open_icon, foot_row);
-        let oly = scene::centre_y_in(&open_label, foot_row);
-        scene::draw_layout(scene_out, root, &open_icon, fx, oiy, Some(p.accent));
-        scene::draw_layout(
-            scene_out,
-            root,
-            &open_label,
-            fx + open_icon.width() + 6.0,
-            oly,
-            Some(p.accent),
-        );
-        fx += open_w + 20.0;
-
-        // Non-clickable dimmed: Clone from a Git URL
-        let clone_icon = self.engine.icon_layout(icons::GIT_BRANCH, 14.0);
-        let clone_label = self
-            .engine
-            .simple_layout("Clone from a Git URL", theme::role::ui());
-        if fx + clone_icon.width() + 6.0 + clone_label.width() <= col_x + col_w {
-            let ciy = scene::centre_y_in(&clone_icon, foot_row);
-            let cly = scene::centre_y_in(&clone_label, foot_row);
-            scene::draw_layout(scene_out, root, &clone_icon, fx, ciy, Some(p.placeholder));
+            let mark_x = center_x - mark.width() * 0.5;
+            scene::draw_layout(scene_out, root, &mark, mark_x, chooser_y, Some(p.accent));
+            let heading_x = center_x - heading.width() * 0.5;
+            let heading_y = chooser_y + mark.height() + START_INTRO_GAP;
             scene::draw_layout(
                 scene_out,
                 root,
-                &clone_label,
-                fx + clone_icon.width() + 6.0,
-                cly,
-                Some(p.placeholder),
+                &heading,
+                heading_x,
+                heading_y,
+                Some(p.text),
             );
+            let desc_x = center_x - desc_w * 0.5;
+            let desc_y = heading_y + heading.height() + START_DESC_GAP;
+            scene::draw_layout(scene_out, root, &desc, desc_x, desc_y, Some(p.text_dim));
         }
 
-        y += row_h + 32.0;
-        self.content_height = y + self.scroll;
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn draw_card_group(
-        &mut self,
-        scene_out: &mut Scene,
-        root: Affine,
-        scope_name: &'static str,
-        x: f32,
-        mut y: f32,
-        w: f32,
-        heading: &str,
-        sub: &str,
-        cards: &[ProjectCard; 4],
-    ) -> f32 {
-        let p = theme::p();
-        let _group = inspect::scope(
-            scope_name,
-            "section",
+        // 2. Primary standard button: "Open a folder"
+        let open_rect = Rect::new(
+            center_x - open_w * 0.5,
+            chooser_y + intro_h + START_SECTION_GAP,
+            open_w,
+            open_h,
+        );
+        self.hits.start_open_folder = open_rect;
+        draw_button_enabled(
+            scene_out,
             root,
-            scene::rect(x, y, w, 24.0 + 10.0 + CARD_H),
-            |r| {
-                r.property("clickable", false, "templates pending");
-            },
+            &mut self.engine,
+            open_rect,
+            open_label,
+            ButtonRole::Primary,
+            self.hover == Some(HoverTarget::StartOpenFolder),
+            self.focus == FocusTarget::StartOpenFolder,
+            true,
         );
 
-        let h_layout = self
-            .engine
-            .simple_layout(heading, theme::role::section_heading());
-        let sub_layout = self.engine.simple_layout(sub, theme::role::meta());
-        let header_h = h_layout.height().max(sub_layout.height());
-        scene::draw_layout(scene_out, root, &h_layout, x, y, Some(p.text));
-        let sub_x = x + h_layout.width() + 8.0;
-        if sub_x + sub_layout.width() <= x + w {
-            let sub_y = y + (h_layout.height() - sub_layout.height()) * 0.5 + 1.0;
-            scene::draw_layout(scene_out, root, &sub_layout, sub_x, sub_y, Some(p.text_dim));
-        }
-        y += header_h + 10.0;
-
-        let card_w = (w - CARD_GAP * 3.0) / 4.0;
-        for (i, card) in cards.iter().enumerate() {
-            let cx = x + i as f32 * (card_w + CARD_GAP);
-            let card_rect = Rect::new(cx, y, card_w, CARD_H);
-            let rr = scene::rrect(card_rect.x, card_rect.y, card_rect.w, card_rect.h, 8.0);
-            scene::fill(scene_out, root, p.bg, &rr);
-            scene::stroke(scene_out, root, p.panel_border, 1.0, &rr);
-
-            let inner_x = card_rect.x + CARD_PAD;
-            let inner_w = (card_rect.w - CARD_PAD * 2.0).max(24.0);
-            let mut cy = card_rect.y + CARD_PAD;
-
-            let ico = self.engine.icon_layout(card.icon, 18.0);
-            scene::draw_layout(scene_out, root, &ico, inner_x, cy, Some(p.text_dim));
-            cy += ico.height() + 8.0;
-
-            let title = self
-                .engine
-                .simple_layout(card.title, theme::role::section_heading());
-            scene::draw_layout(scene_out, root, &title, inner_x, cy, Some(p.text));
-            cy += title.height() + 4.0;
-
-            let desc = self.engine.simple_layout_wrapped(
-                card.desc,
-                theme::role::meta().with_weight(theme::FontWeight::Regular),
-                inner_w,
-            );
-            scene::draw_layout(scene_out, root, &desc, inner_x, cy, Some(p.text_dim));
-        }
-
-        y + CARD_H
+        self.content_height = chooser_h + SIDE_MARGIN * 2.0;
     }
 
     fn draw_setup(&mut self, scene_out: &mut Scene, root: Affine, caret_on: bool) {
@@ -1019,7 +747,7 @@ impl CodeHomeView {
         let (vw, vh) = self.viewport;
         let col_w = (vw - SIDE_MARGIN * 2.0).clamp(320.0, SETUP_COL_W);
         let col_x = ((vw - col_w) * 0.5).max(SIDE_MARGIN);
-        let estimated_h = 470.0_f32;
+        let estimated_h = 400.0_f32;
         let top_pad = ((vh - estimated_h) * 0.22).clamp(24.0, 64.0);
         let mut y = top_pad - self.scroll;
 
@@ -1036,7 +764,7 @@ impl CodeHomeView {
         let is_worktree = self.step == CodeHomeStep::NewWorktree;
         let is_session = self.step == CodeHomeStep::NewSession;
 
-        // 1. Back link (< New project) or project/worktree context label
+        // 1. Back link (< Open project) or project/worktree context label
         if is_session {
             if let Some((project_name, worktree_name)) = self
                 .new_session
@@ -1082,7 +810,7 @@ impl CodeHomeView {
             }
         } else {
             let back_icon = self.engine.icon_layout(icons::CARET_LEFT, 14.0);
-            let back_label = self.engine.simple_layout("New project", theme::role::ui());
+            let back_label = self.engine.simple_layout("Open project", theme::role::ui());
             let back_h = 24.0_f32;
             let back_w = back_icon.width() + 6.0 + back_label.width() + 8.0;
             let back_rect = Rect::new(col_x - 4.0, y, back_w, back_h);
@@ -1315,62 +1043,7 @@ impl CodeHomeView {
             y += folder_hint.height() + SETUP_GAP;
         }
 
-        // 6. Runs on (local PC only per A2)
-        y = self.draw_field_label_with_hint(scene_out, root, col_x, y, col_w, "Runs on", None);
-        let host_box = Rect::new(col_x, y, col_w, 36.0);
-        let host_rr = scene::rrect(host_box.x, host_box.y, host_box.w, host_box.h, 6.0);
-        scene::fill(scene_out, root, p.bg, &host_rr);
-        scene::stroke(scene_out, root, p.panel_border, 1.0, &host_rr);
-
-        let host_row = Rect::new(host_box.x + 3.0, host_box.y + 3.0, host_box.w - 6.0, 30.0);
-        scene::fill(
-            scene_out,
-            root,
-            p.row_chosen,
-            &scene::rrect(host_row.x, host_row.y, host_row.w, host_row.h, 4.0),
-        );
-        let desk_icon = self.engine.icon_layout(icons::DESKTOP, 14.0);
-        let diy = scene::centre_y_in(&desk_icon, host_row);
-        scene::draw_layout(
-            scene_out,
-            root,
-            &desk_icon,
-            host_row.x + 8.0,
-            diy,
-            Some(p.text),
-        );
-
-        let this_pc = self.engine.simple_layout("This PC", theme::role::ui());
-        let tpy = scene::centre_y_in(&this_pc, host_row);
-        let pc_x = host_row.x + 8.0 + desk_icon.width() + 8.0;
-        scene::draw_layout(scene_out, root, &this_pc, pc_x, tpy, Some(p.text));
-
-        let os_label = self
-            .engine
-            .simple_layout(current_os_name(), theme::role::meta());
-        let osy = scene::centre_y_in(&os_label, host_row);
-        scene::draw_layout(
-            scene_out,
-            root,
-            &os_label,
-            pc_x + this_pc.width() + 8.0,
-            osy,
-            Some(p.text_dim),
-        );
-
-        let check_icon = self.engine.icon_layout(icons::CHECK, 14.0);
-        let cky = scene::centre_y_in(&check_icon, host_row);
-        scene::draw_layout(
-            scene_out,
-            root,
-            &check_icon,
-            host_row.x + host_row.w - 8.0 - check_icon.width(),
-            cky,
-            Some(p.accent),
-        );
-        y += host_box.h + SETUP_GAP;
-
-        // 7. Agent + Start in side-by-side row
+        // 6. Agent + Start in side-by-side row
         let split_gap = 16.0_f32;
         let left_w = (col_w - split_gap) * 0.54;
         let right_w = col_w - split_gap - left_w;
@@ -1679,15 +1352,16 @@ impl View for CodeHomeView {
         }
         match self.step {
             CodeHomeStep::Start => match key {
-                Key::Named(NamedKey::Enter) => {
-                    self.enter_setup_from_prompt();
+                Key::Named(NamedKey::Enter | NamedKey::Space)
+                    if self.focus == FocusTarget::StartOpenFolder =>
+                {
+                    self.pending_action = Some(CodeHomeAction::PickFolder {
+                        open_existing: true,
+                        start: None,
+                    });
                     true
                 }
-                _ => {
-                    self.focus = FocusTarget::StartPrompt;
-                    self.prompt_input.key(&mut self.engine, key, text, mods);
-                    true
-                }
+                _ => false,
             },
             CodeHomeStep::Setup | CodeHomeStep::NewWorktree | CodeHomeStep::NewSession => {
                 if self.agent_picker.is_open() {
@@ -1702,6 +1376,9 @@ impl View for CodeHomeView {
                     if let Some(picked) = choice {
                         self.apply_agent_choice(picked);
                     }
+                    if self.agent_picker.take_open_settings_request() {
+                        self.pending_action = Some(CodeHomeAction::OpenAgentSettings);
+                    }
                     if handled {
                         return true;
                     }
@@ -1715,7 +1392,7 @@ impl View for CodeHomeView {
                     } else {
                         self.step = CodeHomeStep::Start;
                         self.scroll = 0.0;
-                        self.focus = FocusTarget::StartPrompt;
+                        self.focus = FocusTarget::StartOpenFolder;
                     }
                     return true;
                 }
@@ -1761,7 +1438,7 @@ impl View for CodeHomeView {
                         }
                         false
                     }
-                    FocusTarget::StartPrompt => false,
+                    FocusTarget::StartOpenFolder => false,
                 }
             }
         }
@@ -1787,22 +1464,16 @@ impl View for CodeHomeView {
             if let Some(picked) = choice {
                 self.apply_agent_choice(picked);
             }
+            if self.agent_picker.take_open_settings_request() {
+                self.pending_action = Some(CodeHomeAction::OpenAgentSettings);
+            }
             if consumed {
                 return true;
             }
         }
         match self.hit_at(x, y) {
-            Some(HoverTarget::StartPrompt) => {
-                self.focus = FocusTarget::StartPrompt;
-                self.prompt_input
-                    .click(&mut self.engine, self.hits.start_prompt_input, x, y);
-                true
-            }
-            Some(HoverTarget::StartContinue) => {
-                self.enter_setup_from_prompt();
-                true
-            }
             Some(HoverTarget::StartOpenFolder) => {
+                self.focus = FocusTarget::StartOpenFolder;
                 self.pending_action = Some(CodeHomeAction::PickFolder {
                     open_existing: true,
                     start: None,
@@ -1812,7 +1483,7 @@ impl View for CodeHomeView {
             Some(HoverTarget::SetupBack) => {
                 self.step = CodeHomeStep::Start;
                 self.scroll = 0.0;
-                self.focus = FocusTarget::StartPrompt;
+                self.focus = FocusTarget::StartOpenFolder;
                 true
             }
             Some(HoverTarget::SetupName) => {
@@ -1937,10 +1608,9 @@ impl View for CodeHomeView {
             return icon;
         }
         match self.hover {
-            Some(HoverTarget::StartPrompt | HoverTarget::SetupName) => CursorIcon::Text,
+            Some(HoverTarget::SetupName) => CursorIcon::Text,
             Some(
-                HoverTarget::StartContinue
-                | HoverTarget::StartOpenFolder
+                HoverTarget::StartOpenFolder
                 | HoverTarget::SetupBack
                 | HoverTarget::SourceNew
                 | HoverTarget::SourceExisting
@@ -1980,7 +1650,7 @@ impl View for CodeHomeView {
         self.hits.clear();
 
         match self.step {
-            CodeHomeStep::Start => self.draw_start(scene_out, root, caret_on),
+            CodeHomeStep::Start => self.draw_start(scene_out, root),
             CodeHomeStep::Setup | CodeHomeStep::NewWorktree | CodeHomeStep::NewSession => {
                 self.draw_setup(scene_out, root, caret_on);
                 if self.agent_picker.is_open() {
@@ -2042,14 +1712,4 @@ fn sanitize_folder_segment(name: &str) -> String {
     name.chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
         .collect()
-}
-
-fn current_os_name() -> &'static str {
-    if cfg!(target_os = "windows") {
-        "Windows"
-    } else if cfg!(target_os = "macos") {
-        "macOS"
-    } else {
-        "Linux"
-    }
 }

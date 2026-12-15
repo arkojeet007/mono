@@ -341,6 +341,10 @@ impl Model {
 }
 
 impl ExploreView {
+    pub(crate) fn help_model(&self) -> &Model {
+        &self.help
+    }
+
     pub(crate) fn set_help(&mut self, model: Model) {
         if self.help == model {
             return;

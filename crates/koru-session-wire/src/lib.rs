@@ -559,9 +559,12 @@ pub enum Request {
         project_id: ProjectId,
         workspace_scope: Option<WorkspaceScope>,
     },
-    /// Protocol v10. Refused while the project has running sessions.
+    /// Protocol v10. Refused while the project has running sessions unless
+    /// `terminate_sessions` is true (explicitly confirmed by the user).
     DeleteProject {
         project_id: ProjectId,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        terminate_sessions: bool,
     },
     /// Protocol v10. Moving a session moves its whole subtree; a session
     /// whose parent lives in another project cannot be moved on its own.
@@ -1102,7 +1105,20 @@ mod tests {
                 },
                 "set_project_root",
             ),
-            (Request::DeleteProject { project_id }, "delete_project"),
+            (
+                Request::DeleteProject {
+                    project_id,
+                    terminate_sessions: false,
+                },
+                "delete_project",
+            ),
+            (
+                Request::DeleteProject {
+                    project_id,
+                    terminate_sessions: true,
+                },
+                "delete_project",
+            ),
             (
                 Request::AssignProject {
                     session_id: SessionId::mint(),
@@ -1114,6 +1130,18 @@ mod tests {
         ] {
             let value = serde_json::to_value(&request).unwrap();
             assert_eq!(value["kind"], tag);
+            if matches!(
+                request,
+                Request::DeleteProject {
+                    terminate_sessions: false,
+                    ..
+                }
+            ) {
+                assert!(
+                    value.get("terminate_sessions").is_none(),
+                    "default false is omitted for backward compatibility with older hosts"
+                );
+            }
             assert_eq!(
                 serde_json::from_value::<Request>(value).unwrap(),
                 request,

@@ -17,9 +17,20 @@ use koru_draw::{inspect, scene, theme};
 use koru_session_protocol::{ProjectId, RemovalCheck, UnpublishedCommit};
 use koru_ui::Toggle;
 use koru_ui::button::{self, ButtonRole, draw_button_enabled};
+use koru_ui::text_paragraph::KoruTextParagraph;
 use vello::Scene;
 use vello::kurbo::Affine;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
+
+const PANEL_MAX_W: f32 = 500.0;
+const EDGE: f32 = 16.0;
+const PAD: f32 = 20.0;
+const RADIUS: f32 = 10.0;
+const TITLE_GAP: f32 = 12.0;
+const BODY_GAP: f32 = 6.0;
+const TOGGLE_TOP_GAP: f32 = 12.0;
+const TOGGLE_LABEL_GAP: f32 = 8.0;
+const ACTIONS_TOP_GAP: f32 = 20.0;
 
 /// Outcome of an interaction with [`RemoveWorktreeDialog`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -210,42 +221,210 @@ impl RemoveWorktreeDialog {
         changed
     }
 
-    pub fn pointer_press(&mut self, x: f32, y: f32, viewport: (f32, f32)) -> RemoveDialogAction {
-        let panel = self.panel_rect(viewport);
-        if !panel.contains(x, y) || self.cancel_rect.contains(x, y) {
+    pub fn pointer_press(
+        &mut self,
+        engine: &mut TextEngine,
+        x: f32,
+        y: f32,
+        viewport: (f32, f32),
+    ) -> RemoveDialogAction {
+        let layout = self.compute_layout(engine, viewport);
+        self.cache_hit_rects(&layout);
+        if !layout.panel.contains(x, y) || self.cancel_rect.contains(x, y) {
             return RemoveDialogAction::Cancel;
         }
         if self.show_folder_rect.contains(x, y) {
             return self.activate(RemovePart::ShowFolder);
         }
-        if self.toggle_rect.contains(x, y) {
-            return self.activate(RemovePart::DeleteBranch);
-        }
         if self.confirm_rect.contains(x, y) {
             return self.activate(RemovePart::Confirm);
+        }
+        if self.toggle_rect.contains(x, y) {
+            return self.activate(RemovePart::DeleteBranch);
         }
         RemoveDialogAction::Keep
     }
 
-    fn panel_rect(&self, viewport: (f32, f32)) -> Rect {
-        let w = 500.0_f32.min((viewport.0 - 32.0).max(300.0));
-        let lines = self.body_lines().len() as f32;
-        let extra = if self
-            .check
-            .as_ref()
-            .is_some_and(|c| c.branch_deletable && c.unpublished.is_empty())
-        {
-            34.0
+    fn shows_delete_branch_toggle(&self) -> bool {
+        !self.files_remain
+            && self
+                .check
+                .as_ref()
+                .is_some_and(|c| c.branch_deletable && c.unpublished.is_empty())
+    }
+
+    fn delete_branch_label(&self, lang: koru_i18n::Lang) -> String {
+        match self.check.as_ref().and_then(|c| c.branch_name.as_deref()) {
+            Some(br) => format!(
+                "{} ({br})",
+                koru_i18n::code::t(lang, koru_i18n::code::Key::DeleteBranchToo)
+            ),
+            None => koru_i18n::code::t(lang, koru_i18n::code::Key::DeleteBranchToo).to_owned(),
+        }
+    }
+
+    fn confirm_label(&self, lang: koru_i18n::Lang) -> &'static str {
+        if self.needs_anyway() {
+            koru_i18n::code::t(lang, koru_i18n::code::Key::RemoveAnyway)
         } else {
-            0.0
+            koru_i18n::code::t(lang, koru_i18n::code::Key::RemoveAction)
+        }
+    }
+
+    fn compute_layout(&self, engine: &mut TextEngine, viewport: (f32, f32)) -> DialogLayout {
+        let lang = crate::format::lang();
+        let avail_w = (viewport.0 - EDGE * 2.0).max(0.0);
+        let w = PANEL_MAX_W.min(avail_w.max(280.0)).min(viewport.0.max(1.0));
+        let inner_w = (w - PAD * 2.0).max(1.0);
+
+        let title = format!(
+            "{} — {}",
+            koru_i18n::code::t(lang, koru_i18n::code::Key::RemoveWorktree),
+            self.worktree_name
+        );
+        let title_h = KoruTextParagraph::new(&title, theme::role::title(), "", theme::p().text)
+            .measure(engine, inner_w);
+
+        let raw_body = self.body_lines();
+        let mut body_heights = Vec::with_capacity(raw_body.len());
+        for (text, _) in &raw_body {
+            let h = KoruTextParagraph::new(text, theme::role::meta(), "", theme::p().text_dim)
+                .measure(engine, inner_w);
+            body_heights.push(h);
+        }
+
+        let toggle_info = if self.shows_delete_branch_toggle() {
+            let label = self.delete_branch_label(lang);
+            let toggle_w = Toggle::new(self.delete_branch).width();
+            let label_w = (inner_w - toggle_w - TOGGLE_LABEL_GAP).max(1.0);
+            let label_layout = engine.simple_layout_wrapped(&label, theme::role::row(), label_w);
+            let label_h = label_layout.height();
+            let label_used_w = label_layout.width().min(label_w);
+            let row_h = Toggle::H.max(label_h);
+            Some((label, toggle_w, label_w, label_used_w, label_h, row_h))
+        } else {
+            None
         };
-        let h = (140.0 + lines * 20.0 + extra).clamp(200.0, (viewport.1 - 32.0).max(220.0));
-        Rect::new(
-            ((viewport.0 - w) * 0.5).max(16.0),
-            ((viewport.1 - h) * 0.5).max(16.0),
+
+        let mut content_h = title_h;
+        if !body_heights.is_empty() {
+            content_h += TITLE_GAP;
+            for (i, bh) in body_heights.iter().enumerate() {
+                if i > 0 {
+                    content_h += BODY_GAP;
+                }
+                content_h += *bh;
+            }
+        }
+        if let Some((_, _, _, _, _, row_h)) = &toggle_info {
+            content_h += TOGGLE_TOP_GAP + row_h;
+        }
+
+        let desired_h = PAD + content_h + ACTIONS_TOP_GAP + button::H + PAD;
+        let avail_h = (viewport.1 - EDGE * 2.0).max(0.0);
+        let max_h = avail_h.max(120.0).min(viewport.1.max(1.0));
+        let h = desired_h.min(max_h);
+        let panel = Rect::new(
+            ((viewport.0 - w) * 0.5).max(0.0),
+            ((viewport.1 - h) * 0.5).max(0.0),
             w,
             h,
-        )
+        );
+
+        let content_x = panel.x + PAD;
+        let mut y = panel.y + PAD;
+        let title_rect = Rect::new(content_x, y, inner_w, title_h);
+        y += title_h;
+
+        let mut body = Vec::with_capacity(raw_body.len());
+        if !raw_body.is_empty() {
+            y += TITLE_GAP;
+            for (i, ((text, danger), bh)) in raw_body.into_iter().zip(body_heights).enumerate() {
+                if i > 0 {
+                    y += BODY_GAP;
+                }
+                body.push((text, danger, Rect::new(content_x, y, inner_w, bh)));
+                y += bh;
+            }
+        }
+
+        let btn_y = panel.y + panel.h - PAD - button::H;
+        let content_clip = Rect::new(panel.x, panel.y, panel.w, (btn_y - panel.y - 8.0).max(0.0));
+
+        let (toggle_switch, toggle_hit, toggle_label) =
+            if let Some((label, toggle_w, label_w, label_used_w, label_h, row_h)) = toggle_info {
+                y += TOGGLE_TOP_GAP;
+                let switch_y = if label_h <= Toggle::H {
+                    y
+                } else {
+                    y + (theme::role::row().metrics.line_height - Toggle::H).max(0.0) * 0.5
+                };
+                let switch_rect = Rect::new(content_x, switch_y, toggle_w, Toggle::H);
+                let label_y = if label_h <= Toggle::H {
+                    y + (Toggle::H - label_h) * 0.5
+                } else {
+                    y
+                };
+                let label_rect = Rect::new(
+                    content_x + toggle_w + TOGGLE_LABEL_GAP,
+                    label_y,
+                    label_w,
+                    label_h,
+                );
+                let clip_bottom = content_clip.y + content_clip.h;
+                let hit_bottom = (y + row_h).min(clip_bottom);
+                let hit_rect = (hit_bottom > y).then(|| {
+                    Rect::new(
+                        content_x,
+                        y,
+                        toggle_w + TOGGLE_LABEL_GAP + label_used_w,
+                        hit_bottom - y,
+                    )
+                });
+                (Some(switch_rect), hit_rect, Some((label, label_rect)))
+            } else {
+                (None, None, None)
+            };
+
+        let cancel_label = koru_i18n::code::t(lang, koru_i18n::code::Key::Cancel);
+        let cancel_w = button::button_width(engine, cancel_label);
+        let (cancel_rect, confirm_rect, show_folder_rect) = if self.files_remain {
+            let show_label = koru_i18n::code::t(lang, koru_i18n::code::Key::ShowInFolder);
+            let show_w = button::button_width(engine, show_label);
+            let rects = button::row_from_right(panel.x + panel.w - PAD, btn_y, &[cancel_w, show_w]);
+            (rects[0], None, Some(rects[1]))
+        } else if self.can_confirm() {
+            let confirm_w = button::button_width(engine, self.confirm_label(lang));
+            let rects =
+                button::row_from_right(panel.x + panel.w - PAD, btn_y, &[cancel_w, confirm_w]);
+            (rects[0], Some(rects[1]), None)
+        } else {
+            let rects = button::row_from_right(panel.x + panel.w - PAD, btn_y, &[cancel_w]);
+            (rects[0], None, None)
+        };
+
+        DialogLayout {
+            panel,
+            title,
+            title_rect,
+            body,
+            toggle_switch,
+            toggle_hit,
+            toggle_label,
+            cancel_rect,
+            confirm_rect,
+            show_folder_rect,
+            content_clip,
+        }
+    }
+
+    fn cache_hit_rects(&mut self, layout: &DialogLayout) {
+        self.toggle_rect = layout.toggle_hit.unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
+        self.confirm_rect = layout.confirm_rect.unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
+        self.show_folder_rect = layout
+            .show_folder_rect
+            .unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
+        self.cancel_rect = layout.cancel_rect;
     }
 
     fn body_lines(&self) -> Vec<(String, bool)> {
@@ -367,7 +546,9 @@ impl RemoveWorktreeDialog {
         engine: &mut TextEngine,
         viewport: (f32, f32),
     ) {
-        let panel = self.panel_rect(viewport);
+        let layout = self.compute_layout(engine, viewport);
+        self.cache_hit_rects(&layout);
+        let panel = layout.panel;
         let p = theme::p();
         let lang = crate::format::lang();
 
@@ -383,129 +564,96 @@ impl RemoveWorktreeDialog {
                     r.property("files_remain", self.files_remain, "Rule 1 leftover files");
                 },
             );
-            scene::floating_panel(
+            let _panel = scene::floating_panel_scope(
                 scene_out,
                 root,
                 panel.x,
                 panel.y,
                 panel.w,
                 panel.h,
-                &scene::Panel::popover(10.0),
+                &scene::Panel::popover(RADIUS),
             );
 
-            let pad = 20.0_f32;
-            let mut y = panel.y + pad;
-
-            let title = format!(
-                "{} — {}",
-                koru_i18n::code::t(lang, koru_i18n::code::Key::RemoveWorktree),
-                self.worktree_name
-            );
-            let tl = engine.simple_layout(&title, theme::role::title());
-            scene::draw_layout(scene_out, root, &tl, panel.x + pad, y, Some(p.text));
-            y += tl.height() + 12.0;
-
-            for (text, danger) in self.body_lines() {
-                let l = engine.simple_layout(&text, theme::role::meta());
-                let color = if danger { p.close_hover } else { p.text_dim };
-                scene::draw_layout(scene_out, root, &l, panel.x + pad, y, Some(color));
-                y += 20.0;
-            }
-
-            // Optional *Delete branch too* toggle (C8: only when branch_deletable).
-            if !self.files_remain
-                && let Some(check) = &self.check
-                && check.branch_deletable
-                && check.unpublished.is_empty()
+            // Clip the scrollable/wrappable upper body above the button row so
+            // even a very short viewport never paints text over the buttons or
+            // past the card's edge.
             {
-                y += 6.0;
-                let toggle = Toggle::new(self.delete_branch).enabled(!self.busy);
-                self.toggle_rect = Rect::new(panel.x + pad, y, toggle.width(), Toggle::H);
-                toggle.draw(
-                    scene_out,
-                    root,
-                    engine,
-                    self.toggle_rect,
-                    false,
-                    self.hover == Some(RemovePart::DeleteBranch),
-                    self.focus == RemovePart::DeleteBranch,
+                let clip = scene::rect(
+                    layout.content_clip.x,
+                    layout.content_clip.y,
+                    layout.content_clip.w,
+                    layout.content_clip.h,
                 );
-                let label = match &check.branch_name {
-                    Some(br) => format!(
-                        "{} ({br})",
-                        koru_i18n::code::t(lang, koru_i18n::code::Key::DeleteBranchToo)
-                    ),
-                    None => {
-                        koru_i18n::code::t(lang, koru_i18n::code::Key::DeleteBranchToo).to_owned()
-                    }
-                };
-                let bl = engine.simple_layout(&label, theme::role::row());
-                let ty = scene::centre_y_in(&bl, self.toggle_rect);
-                scene::draw_layout(
-                    scene_out,
-                    root,
-                    &bl,
-                    self.toggle_rect.x + self.toggle_rect.w + 8.0,
-                    ty,
-                    Some(p.text),
-                );
-            } else {
-                self.toggle_rect = Rect::new(0.0, 0.0, 0.0, 0.0);
+                let _clip = inspect::clip(root, clip);
+                scene_out.push_clip_layer(vello::peniko::Fill::NonZero, root, &clip);
+
+                KoruTextParagraph::new(
+                    &layout.title,
+                    theme::role::title(),
+                    "theme::role::title()",
+                    p.text,
+                )
+                .draw(scene_out, root, engine, layout.title_rect);
+
+                for (text, danger, rect) in &layout.body {
+                    let color = if *danger { p.close_hover } else { p.text_dim };
+                    KoruTextParagraph::new(text, theme::role::meta(), "theme::role::meta()", color)
+                        .draw(scene_out, root, engine, *rect);
+                }
+
+                // Optional *Delete branch too* toggle (C8: only when branch_deletable).
+                if let (Some(switch_rect), Some((label, label_rect))) =
+                    (layout.toggle_switch, &layout.toggle_label)
+                {
+                    let toggle = Toggle::new(self.delete_branch).enabled(!self.busy);
+                    toggle.draw(
+                        scene_out,
+                        root,
+                        engine,
+                        switch_rect,
+                        false,
+                        self.hover == Some(RemovePart::DeleteBranch),
+                        self.focus == RemovePart::DeleteBranch,
+                    );
+                    KoruTextParagraph::new(label, theme::role::row(), "theme::role::row()", p.text)
+                        .draw(scene_out, root, engine, *label_rect);
+                }
+
+                scene_out.pop_layer();
             }
 
             // Action buttons at bottom right
-            let btn_y = panel.y + panel.h - pad - button::H;
-            let mut right_x = panel.x + panel.w - pad;
-
-            self.confirm_rect = Rect::new(0.0, 0.0, 0.0, 0.0);
-            self.show_folder_rect = Rect::new(0.0, 0.0, 0.0, 0.0);
-
-            if self.files_remain {
-                let sw = button::MIN_W.max(128.0);
-                right_x -= sw;
-                self.show_folder_rect = Rect::new(right_x, btn_y, sw, button::H);
+            if let Some(show_rect) = layout.show_folder_rect {
                 draw_button_enabled(
                     scene_out,
                     root,
                     engine,
-                    self.show_folder_rect,
+                    show_rect,
                     koru_i18n::code::t(lang, koru_i18n::code::Key::ShowInFolder),
                     ButtonRole::Primary,
                     self.hover == Some(RemovePart::ShowFolder),
                     self.focus == RemovePart::ShowFolder,
                     true,
                 );
-                right_x -= button::GAP;
-            } else if self.can_confirm() {
-                let label = if self.needs_anyway() {
-                    koru_i18n::code::t(lang, koru_i18n::code::Key::RemoveAnyway)
-                } else {
-                    koru_i18n::code::t(lang, koru_i18n::code::Key::RemoveAction)
-                };
-                let cw = button::MIN_W.max(128.0);
-                right_x -= cw;
-                self.confirm_rect = Rect::new(right_x, btn_y, cw, button::H);
+            } else if let Some(confirm_rect) = layout.confirm_rect {
                 draw_button_enabled(
                     scene_out,
                     root,
                     engine,
-                    self.confirm_rect,
-                    label,
+                    confirm_rect,
+                    self.confirm_label(lang),
                     ButtonRole::Destructive,
                     self.hover == Some(RemovePart::Confirm),
                     self.focus == RemovePart::Confirm,
                     !self.busy,
                 );
-                right_x -= button::GAP;
             }
 
-            let cancel_w = button::MIN_W;
-            self.cancel_rect = Rect::new(right_x - cancel_w, btn_y, cancel_w, button::H);
             draw_button_enabled(
                 scene_out,
                 root,
                 engine,
-                self.cancel_rect,
+                layout.cancel_rect,
                 koru_i18n::code::t(lang, koru_i18n::code::Key::Cancel),
                 ButtonRole::Secondary,
                 self.hover == Some(RemovePart::Cancel),
@@ -515,3 +663,20 @@ impl RemoveWorktreeDialog {
         });
     }
 }
+
+struct DialogLayout {
+    panel: Rect,
+    title: String,
+    title_rect: Rect,
+    body: Vec<(String, bool, Rect)>,
+    toggle_switch: Option<Rect>,
+    toggle_hit: Option<Rect>,
+    toggle_label: Option<(String, Rect)>,
+    cancel_rect: Rect,
+    confirm_rect: Option<Rect>,
+    show_folder_rect: Option<Rect>,
+    content_clip: Rect,
+}
+
+#[cfg(test)]
+mod tests;

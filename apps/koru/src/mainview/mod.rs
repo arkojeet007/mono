@@ -889,6 +889,9 @@ pub struct MainView {
     /// the maintenance tick this window already runs; there is no timer of its
     /// own and no clock read per frame.
     tasks_day: crate::tasks_view::query::DayWatch,
+    /// When `chrono::Local::now().date_naive()` was last sampled for midnight
+    /// rollover so mouse moves do not hit OS local-time conversion every wake.
+    tasks_day_checked_at: Option<Instant>,
     /// The context column's Tasks section is out of date.
     ///
     /// **A flag rather than a walk on a tick.** Filling that section reads the
@@ -2205,6 +2208,7 @@ impl MainView {
             task_events: task_events::TaskEvents::default(),
             document_appearances: document_appearance::DocumentAppearances::default(),
             tasks_day: crate::tasks_view::query::DayWatch::default(),
+            tasks_day_checked_at: None,
             context_tasks_stale: true,
             context_tasks_doc: None,
             new_list: None,
@@ -3727,19 +3731,53 @@ impl MainView {
         true
     }
 
-    /// Delete a project, behind Koru Terminal's own confirmation: the record
-    /// and its folder setting go, nothing on disk does (ADR-264). The verb is
-    /// sent by `settle_confirm` on a yes, so cancel costs nothing.
+    /// Remove a project from Koru Code, behind a confirmation dialog: nothing on
+    /// disk is deleted. If the project has running sessions, asks the user
+    /// whether to stop them and remove the project; cancelling leaves everything
+    /// untouched so the user can wait.
     fn confirm_delete_agent_project(&mut self, id: koru_session_protocol::ProjectId) -> bool {
         let lang = crate::format::lang();
         self.menu = None;
+        let running = self.explore.agent_project_running_sessions(id);
+        let cancel = koru_i18n::code::t(lang, koru_i18n::code::Key::Cancel);
+        let (confirm, terminate_sessions) = if running.is_empty() {
+            (
+                koru_ui::Confirm::localized(
+                    koru_i18n::code::t(lang, koru_i18n::code::Key::RemoveProjectTitle),
+                    koru_i18n::code::t(lang, koru_i18n::code::Key::RemoveProjectBody),
+                    koru_i18n::code::t(lang, koru_i18n::code::Key::RemoveProject),
+                    cancel,
+                ),
+                false,
+            )
+        } else {
+            let mut summary = running
+                .iter()
+                .take(5)
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(", ");
+            if running.len() > 5 {
+                summary.push_str(&format!(" (+{})", running.len() - 5));
+            }
+            let body = koru_i18n::code::t(lang, koru_i18n::code::Key::RemoveProjectRunningBody)
+                .replace("{sessions}", &summary);
+            (
+                koru_ui::Confirm::localized(
+                    koru_i18n::code::t(lang, koru_i18n::code::Key::RemoveProjectRunningTitle),
+                    body,
+                    koru_i18n::code::t(lang, koru_i18n::code::Key::StopSessionsAndRemove),
+                    cancel,
+                ),
+                true,
+            )
+        };
         self.confirm = Some((
-            koru_ui::Confirm::new(
-                koru_i18n::t(lang, koru_i18n::Key::TerminalDeleteProjectTitle),
-                koru_i18n::t(lang, koru_i18n::Key::TerminalDeleteProjectBody),
-                koru_i18n::t(lang, koru_i18n::Key::TerminalDeleteProject),
-            ),
-            crate::mainview::trash::ConfirmSubject::DeleteAgentProject(id),
+            confirm,
+            crate::mainview::trash::ConfirmSubject::DeleteAgentProject {
+                id,
+                terminate_sessions,
+            },
         ));
         true
     }
@@ -5308,13 +5346,10 @@ impl MainView {
                     project.is_some_and(|id| self.explore.agent_project_root(id).is_some())
                 }
                 MenuAction::CodeViewInGitHub => project.is_some(),
-                // Koru Terminal's refusal, in this window's local answer: a
-                // project with running sessions dims Delete and says why. The
-                // host still refuses on the wire, and that refusal is
-                // surfaced rather than swallowed.
-                MenuAction::DeleteProject => {
-                    project.is_some_and(|id| !self.explore.agent_project_has_running(id))
-                }
+                // Always offered on a project row: if sessions are running, the
+                // confirmation dialog asks whether to stop them and remove the
+                // project (otherwise the user can cancel and wait).
+                MenuAction::DeleteProject => project.is_some(),
                 _ => false,
             },
             MenuSubject::Worktree { .. } => match action {
@@ -5732,7 +5767,7 @@ impl MainView {
             },
             MenuSubject::NewTab => match action {
                 MenuAction::NewDocument => self.new_tab(),
-                MenuAction::NewBot => self.open_new_bot_dialog(new_bot::Opener::Elsewhere),
+                MenuAction::NewBot => self.open_new_bot_dialog(),
                 MenuAction::MiniApp => self.open_mini_app_fixture(),
                 MenuAction::OpenWelcome => self.open_welcome_tab(),
                 // The quick switch, for somebody who has not met its chord.
@@ -7434,8 +7469,7 @@ impl MainView {
         // **Creating one** (S8): the empty state's *Create a bot*; an
         // Unfinished row's Abandon, asked first; a page an abandoned
         // creation left, opened as an ordinary page.
-        let created = self.explore.bots_mut().take_wants_create()
-            && self.open_new_bot_dialog(new_bot::Opener::Elsewhere);
+        let created = self.explore.bots_mut().take_wants_create() && self.open_new_bot_dialog();
         let asked = match self.explore.bots_mut().take_abandon_ask() {
             Some((request, name)) => {
                 self.ask_abandon_creation(name, trash::AbandonFrom::Roster(request))
@@ -9594,7 +9628,7 @@ impl MainView {
             }
             Outcome::NewAiChat => self.open_ai_chat_tab(),
             // The Bots heading's `+`: the New bot dialog (O155).
-            Outcome::CreateBot => self.open_new_bot_dialog(new_bot::Opener::Elsewhere),
+            Outcome::CreateBot => self.open_new_bot_dialog(),
             Outcome::DeleteAiChats(chats) => self.ask_delete_chats(chats),
             Outcome::AiChatMenu { chats, at } => self.open_chat_menu(chats, at),
             Outcome::PinAiChat(chat, pinned) => self.pin_ai_chat(chat, pinned),
@@ -11283,7 +11317,7 @@ impl MainView {
                     }
                 }
                 WelcomeWant::FirstBot => {
-                    self.open_new_bot_dialog(new_bot::Opener::Elsewhere);
+                    self.open_new_bot_dialog();
                 }
                 WelcomeWant::OpenAssistant(assistant) => {
                     self.ask_pane(PaneRequest::OpenUri(assistant.url()));
@@ -12513,6 +12547,7 @@ impl MainView {
             }
         }
         if ai_hit {
+            self.dismiss_bots_empty_menu();
             self.ai_focused = true;
             if self.assignment_pane_press(x, y) {
                 return true;
@@ -12542,7 +12577,8 @@ impl MainView {
         // window that has quietly stopped answering the keys you are pressing,
         // with nothing on screen to say why.
         let unfocused = hit != Hit::Sidebar && self.explore.clear_focus();
-        let dismissed = dismissed || unfocused || preview_dismissed;
+        let empty_menu = hit != Hit::Content && self.dismiss_bots_empty_menu();
+        let dismissed = dismissed || unfocused || preview_dismissed || empty_menu;
         // A rail view still held at a fresh press lost its release (the
         // button came up outside the window): it drops where it is, rather
         // than following the next gesture.
@@ -12801,6 +12837,9 @@ impl MainView {
         }
         if self.new_bot_open() {
             return self.new_bot_mouse_up();
+        }
+        if self.bots_empty_mouse_up() {
+            return true;
         }
         let reminder_blocked = self.reminder_shell.overlay_live();
         if self.reminder_shell.mouse_up() || reminder_blocked {
@@ -14111,9 +14150,10 @@ impl View for MainView {
             self.new_bot_scroll(-Self::wheel_lines(delta) * 32.0);
             return;
         }
-        // Nothing in the empty Bots view scrolls, and the tab it covers
-        // must not scroll unseen.
+        // The embedded New bot surface's body scrolls when the content area is
+        // short for it, and the tab it covers must not scroll unseen.
         if self.bots_empty_covers(self.pointer.0, self.pointer.1) {
+            self.bots_empty_scroll(-Self::wheel_lines(delta) * 32.0);
             return;
         }
         if self.delegation_scroll(-Self::wheel_lines(delta) * 32.0) {
@@ -17288,7 +17328,9 @@ impl View for MainView {
         // push costs a Vec compare per tab and no work. Forwarding only on a
         // container-level change was the tempting shape, and it starves a tab
         // opened after the last change.
-        self.tag_table = tags.to_vec();
+        if self.tag_table != tags {
+            self.tag_table = tags.to_vec();
+        }
         let mut changed = false;
         for tab in self.tabs_mut().iter_mut() {
             if let Some(l) = tab.view.retained_leaf_mut() {
@@ -17362,24 +17404,28 @@ impl View for MainView {
     /// same request selecting it would make.
     fn set_page_state(&mut self, state: &koru_workspace::pages::PageState) -> bool {
         let mut changed = false;
-        let unresolved: Vec<_> = state
-            .attachments
-            .iter()
-            .copied()
-            .filter(|id| {
-                !self.entity_file_kinds.contains_key(id)
-                    && !self
-                        .entries
-                        .as_ref()
-                        .is_some_and(|entries| entries.iter().any(|entry| entry.id == *id))
-                    && self.entity_faces_requested.insert(*id)
-            })
-            .map(|id| koru_store_core::ids::DocumentId::from_uuid(id.as_uuid()))
-            .collect();
-        if !unresolved.is_empty() {
-            self.entity_search.request_document_faces(unresolved);
-        }
-        let faces = self.attachment_faces(&state.attachments);
+        let faces = if state.attachments.is_empty() {
+            Vec::new()
+        } else {
+            let unresolved: Vec<_> = state
+                .attachments
+                .iter()
+                .copied()
+                .filter(|id| {
+                    !self.entity_file_kinds.contains_key(id)
+                        && !self
+                            .entries
+                            .as_ref()
+                            .is_some_and(|entries| entries.iter().any(|entry| entry.id == *id))
+                        && self.entity_faces_requested.insert(*id)
+                })
+                .map(|id| koru_store_core::ids::DocumentId::from_uuid(id.as_uuid()))
+                .collect();
+            if !unresolved.is_empty() {
+                self.entity_search.request_document_faces(unresolved);
+            }
+            self.attachment_faces(&state.attachments)
+        };
         self.each_tab_mut(|tab| {
             if let TabView::Tasks(t) = &mut tab.view {
                 changed |= t.set_page_state(state);
@@ -18478,6 +18524,7 @@ impl View for MainView {
 
     fn maintain(&mut self, ws: &mut WorkspaceDoc, now: Instant) -> bool {
         self.last_maintain_ambient_only = false;
+        let prep_watch = koru_core::timing::Watch::start("views.prep");
         let link_previews_moved = std::mem::take(&mut self.link_previews_moved);
         let preview_changed = self.maintain_explore_preview(now);
         let files_reader_changed = self.maintain_files_reader();
@@ -18517,14 +18564,17 @@ impl View for MainView {
             | self.maintain_canvas(ws)
             | self.drain_run_pill_open()
             | self.drain_schedule_pill_open();
+        drop(prep_watch);
+        let reminders_in_watch = koru_core::timing::Watch::start("views.reminders_in");
         let reminder_requested = self.drain_reminder_request();
         let reminder_management_requested = self.drain_reminder_management_request(ws);
         let reminder_context_requested = self.drain_reminder_context_request(ws);
         let reminder_profile = self.ensure_reminder_profile();
         let reminder_global_handoff = self.drain_global_reminder_handoff(ws);
-        let reminder_inspector_labels = self.context_view.set_reminder_label(
-            koru_i18n::t(crate::format::lang(), koru_i18n::Key::Reminder).to_owned(),
-        );
+        let reminder_inspector_labels = self.context_view.set_reminder_label(koru_i18n::t(
+            crate::format::lang(),
+            koru_i18n::Key::Reminder,
+        ));
         let reminder_context_lost = self
             .reminders
             .creation_owner()
@@ -18573,6 +18623,8 @@ impl View for MainView {
             self.pending_reminder_cancels.push_back(resolution);
         }
         let reminder_cancelled = self.apply_pending_reminder_cancels(ws);
+        drop(reminders_in_watch);
+        let workspace_tasks_watch = koru_core::timing::Watch::start("views.workspace_tasks");
         // Worker completions and catalog events wake every window. Drain the
         // owning controller even when Manage is closed or in the background.
         let refresh_stats = self.poll_manage_workspaces()
@@ -18652,7 +18704,15 @@ impl View for MainView {
         // `windows_now()` and every bucket edge with it. A tab in the background
         // is invalidated by the visibility change when it comes forward, which
         // is what `TaskListPanel::maintain` has always done.
-        let rolled = self.day_rolled(chrono::Local::now().date_naive());
+        let rolled = if self
+            .tasks_day_checked_at
+            .is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_secs(1))
+        {
+            self.tasks_day_checked_at = Some(now);
+            self.day_rolled(chrono::Local::now().date_naive())
+        } else {
+            false
+        };
         // The rail's numbers. Visible means *the tasks mode is on screen*: a
         // sidebar showing documents, or shut, makes no task traffic at all.
         let rail_visible = self.sidebar.is_open() && self.explore.showing_tasks();
@@ -18715,44 +18775,57 @@ impl View for MainView {
         // Home's Today page, fed the same way: its panel asks only while the
         // tab is in front, and the facts it draws from are compared before
         // they are stored, so a frame with nothing new costs the compares.
-        let home_recents = self.recent_documents();
-        let home_runs: Vec<koru_runs_ui::RunRow> = if koru_features::agent_views() {
-            self.run_index.rows().to_vec()
+        let has_home_tab = self.panes.iter_groups().any(|(_, group)| {
+            group
+                .tabs()
+                .iter()
+                .any(|tab| matches!(tab.view, TabView::Home(_)))
+        });
+        let need_home_recents = has_home_tab || self.explore.showing_home();
+        let home_recents = if need_home_recents {
+            self.recent_documents()
         } else {
             Vec::new()
         };
-        let home_name = self
-            .explore
-            .profile()
-            .map(|p| p.name.clone())
-            .unwrap_or_default();
-        let home_offline = self.store_trouble.is_some();
-        for (_, group) in self.panes.iter_groups_mut() {
-            let group_active = group.active();
-            for (i, tab) in group.tabs_mut().iter_mut().enumerate() {
-                if let TabView::Home(page) = &mut tab.view {
-                    let in_front = i == group_active;
-                    if page.feed(
-                        &home_name,
-                        home_recents.clone(),
-                        home_runs.clone(),
-                        home_offline,
-                    ) {
-                        page_changed = true;
-                    }
-                    let today = crate::panes::explore::rail::RailTarget::Bucket(
-                        koru_core::tasks::Bucket::Today,
-                    );
-                    if page
-                        .panel_mut()
-                        .maintain(workspace, Some(today), in_front, now)
-                    {
-                        page_changed = true;
+        if has_home_tab {
+            let home_runs: Vec<koru_runs_ui::RunRow> = if koru_features::agent_views() {
+                self.run_index.rows().to_vec()
+            } else {
+                Vec::new()
+            };
+            let home_name = self
+                .explore
+                .profile()
+                .map(|p| p.name.clone())
+                .unwrap_or_default();
+            let home_offline = self.store_trouble.is_some();
+            for (_, group) in self.panes.iter_groups_mut() {
+                let group_active = group.active();
+                for (i, tab) in group.tabs_mut().iter_mut().enumerate() {
+                    if let TabView::Home(page) = &mut tab.view {
+                        let in_front = i == group_active;
+                        if page.feed(
+                            &home_name,
+                            home_recents.clone(),
+                            home_runs.clone(),
+                            home_offline,
+                        ) {
+                            page_changed = true;
+                        }
+                        let today = crate::panes::explore::rail::RailTarget::Bucket(
+                            koru_core::tasks::Bucket::Today,
+                        );
+                        if page
+                            .panel_mut()
+                            .maintain(workspace, Some(today), in_front, now)
+                        {
+                            page_changed = true;
+                        }
                     }
                 }
             }
         }
-        if self.explore.home_nav_mut().set_recents(home_recents) {
+        if need_home_recents && self.explore.home_nav_mut().set_recents(home_recents) {
             page_changed = true;
         }
         // A finished comparison opens (or refreshes) the diff tab, once.
@@ -18771,6 +18844,8 @@ impl View for MainView {
             prompt.become_rename(&mut self.engine, target.key, target.label);
             history_extras = true;
         }
+        drop(workspace_tasks_watch);
+        let sessions_runs_watch = koru_core::timing::Watch::start("views.sessions_runs");
         // The session tabs' pass: reconcile which tab holds the controller,
         // then drain what the backend queued (`Wake::Session` woke this loop;
         // nothing here touches the session socket).
@@ -18805,6 +18880,8 @@ impl View for MainView {
         if probe_changed {
             self.refresh_open_agent_flyout();
         }
+        drop(sessions_runs_watch);
+        let ai_bots_watch = koru_core::timing::Watch::start("views.ai_bots");
         // **Only while Add… is standing.** This snapshot exists to notice the
         // chat list arriving under an open flyout, and `recent_chats` clones
         // its titles — a tick with no menu up must not pay for an answer
@@ -18895,6 +18972,8 @@ impl View for MainView {
             self.observe_recording_menu_open();
         }
         self.recording_menu_was_open = menu_open;
+        drop(ai_bots_watch);
+        let reminders_out_watch = koru_core::timing::Watch::start("views.reminders_out");
         let reminder_diagnostics_changed =
             self.agent
                 .take_reminder_diagnostics()
@@ -18920,12 +18999,10 @@ impl View for MainView {
         // Publish pills after both Store rows and device attention have settled
         // so this frame does not need another event to reflect either update.
         let chip_changed = self.push_reminder_chip();
-        let reminder_shell_changed = self.reminder_shell.set_global(
+        let reminder_shell_changed = self.reminder_shell.set_global_borrowed(
             self.reminders.global(),
-            reminder_shell::PresentationEnvironment::new(
-                self.reminder_environment.locale.clone(),
-                self.reminder_environment.display_rules.clone(),
-            ),
+            &self.reminder_environment.locale,
+            &self.reminder_environment.display_rules,
         );
         let reminder_action_geometry_changed = self
             .reminder_shell
@@ -18954,43 +19031,47 @@ impl View for MainView {
         // and answers no clock, the other half of the rule the Tasks page
         // keeps above. The geometry rebuild itself runs on the tab's ordinary
         // `maintain` below, after this block.
-        let reminders_page_changed =
-            if matches!(self.tabs().active_tab().view, TabView::Reminders(_)) {
-                let health = self
-                    .reminder_preferences
-                    .health_presentation(crate::format::lang());
-                let failed = self.reminders.failed_owner().is_some();
-                // Borrow the settled projection across the disjoint `panes`
-                // mutation. Cloning here made every idle settle copy every
-                // reminder before `RemindersView::set_global` could discover
-                // that nothing had changed.
-                let global = self.reminders.global();
-                let environment = reminder_shell::PresentationEnvironment::new(
-                    self.reminder_environment.locale.clone(),
-                    self.reminder_environment.display_rules.clone(),
-                );
-                let now_ms = chrono::Utc::now().timestamp_millis();
-                // Field-disjoint borrows: the tab strip lives under `panes`, the
-                // measuring engine beside it.
-                let panes = &mut self.panes;
-                let engine = &mut self.engine;
-                let TabView::Reminders(view) =
-                    &mut panes.focused_mut().tabs_mut().active_mut().view
-                else {
-                    unreachable!("the matches! above just answered Reminders");
-                };
-                let mut changed = view.set_health(health);
-                changed |= view.set_mutation_failure(failed);
-                changed |= view.set_global(global, environment);
-                changed |= view.prepare_action_widths(engine, crate::format::lang());
-                changed |= view.maintain_clock(now, now_ms);
-                changed
-            } else {
-                false
-            };
+        let reminders_page_changed = if self
+            .panes
+            .iter_groups()
+            .any(|(_, group)| matches!(group.tabs().active_tab().view, TabView::Reminders(_)))
+        {
+            let lang = crate::format::lang();
+            let health = self.reminder_preferences.health_presentation(lang);
+            let failed = self.reminders.failed_owner().is_some();
+            // Borrow the settled projection across the disjoint `panes`
+            // mutation. Cloning here made every idle settle copy every
+            // reminder before `RemindersView::set_global` could discover
+            // that nothing had changed.
+            let global = self.reminders.global();
+            let locale = &self.reminder_environment.locale;
+            let display_rules = &self.reminder_environment.display_rules;
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            // Field-disjoint borrows: the tab strip lives under `panes`, the
+            // measuring engine beside it. Maintain every split pane whose
+            // active tab is Reminders so unfocused panes stay in sync with
+            // `maintenance_clock`.
+            let panes = &mut self.panes;
+            let engine = &mut self.engine;
+            let mut changed = false;
+            for (_, group) in panes.iter_groups_mut() {
+                if let TabView::Reminders(view) = &mut group.tabs_mut().active_mut().view {
+                    changed |= view.set_health(health.clone());
+                    changed |= view.set_mutation_failure(failed);
+                    changed |= view.set_global_borrowed(global, locale, display_rules);
+                    changed |= view.prepare_action_widths(engine, lang);
+                    changed |= view.maintain_clock(now, now_ms);
+                }
+            }
+            changed
+        } else {
+            false
+        };
         while let Some(request) = self.reminder_preferences.take_startup_request() {
             self.ask_pane(PaneRequest::AnswerReminderStartup(request));
         }
+        drop(reminders_out_watch);
+        let active_tabs_watch = koru_core::timing::Watch::start("views.active_tabs");
         let mut view_changed = self.sync_metrics();
         for (_, group) in self.panes.iter_groups_mut() {
             let (view, doc) = group.tabs_mut().active_mut().doc(ws);
@@ -19016,6 +19097,7 @@ impl View for MainView {
             self.tabs().active_tab().view,
             TabView::Settings(crate::settings_view::SettingsView { manage: _, .. })
         ) && self.drain_manage_requests();
+        drop(active_tabs_watch);
         let structural_changed = files_reader_changed
             || view_changed
             || manage_asked
@@ -19748,9 +19830,9 @@ impl MainView {
             let microphones = self.serve_chat_microphones();
             return self.save_pending_ai_credential() || changed || microphones;
         }
-        // The empty Bots view covers the tab in front (O155): what would
-        // have reached that tab is the view's, or nobody's.
-        if let Some(handled) = self.bots_empty_key(key, mods) {
+        // The embedded New bot surface covers the tab in front (O155): what
+        // would have reached that tab is the surface's, or nobody's.
+        if let Some(handled) = self.bots_empty_key(key, text, mods) {
             return handled;
         }
         if matches!(key, Key::Named(winit::keyboard::NamedKey::ContextMenu))
@@ -20535,12 +20617,30 @@ impl MainView {
     }
 
     fn push_reminder_chip(&mut self) -> bool {
+        if !matches!(
+            self.tabs().active_tab().view,
+            TabView::Leaf(_) | TabView::Tasks(_)
+        ) {
+            return false;
+        }
         let Some(document) = self.active_document else {
             return false;
         };
         let Some(workspace) = self.current_workspace() else {
             return false;
         };
+        if !koru_features::reminders()
+            || (self.reminders.global().rows.is_empty()
+                && self.reminders.optimistic_creations().next().is_none())
+        {
+            return match self.active_view() {
+                TabView::Leaf(leaf) => leaf.set_reminder_chips(HashMap::new()),
+                TabView::Tasks(t) => t
+                    .body_leaf_mut()
+                    .is_some_and(|leaf| leaf.set_reminder_chips(HashMap::new())),
+                _ => false,
+            };
+        }
         let store_document = koru_store_core::DocumentId::from_uuid(document.as_uuid());
         let store_workspace = koru_store_core::WorkspaceId::from_uuid(workspace.as_uuid());
         let lang = crate::format::lang();
@@ -21974,15 +22074,26 @@ impl MainView {
         if self.carrying() || self.sidebar.animating() {
             return None;
         }
-        self.explore
-            .navigator_mode_rects(self.rail_area())
-            .into_iter()
+        let apps = self.explore.navigator_mode_rects(self.rail_area());
+        self.navigator_mode_tooltip_in(&apps, x, y)
+    }
+
+    fn navigator_mode_tooltip_in(
+        &self,
+        apps: &[(crate::panes::explore::NavigatorMode, Rect)],
+        x: f32,
+        y: f32,
+    ) -> Option<TooltipContent> {
+        if self.carrying() || self.sidebar.animating() {
+            return None;
+        }
+        apps.iter()
             .enumerate()
             .find(|(_, (_, rect))| rect.w > 0.0 && rect.contains(x, y))
             .map(|(i, (mode, rect))| {
-                TooltipContent::new(40 + i as u64, rect, mode.label()).with_optional_shortcut(
+                TooltipContent::new(40 + i as u64, *rect, mode.label()).with_optional_shortcut(
                     self.explore
-                        .rail_shortcut(mode)
+                        .rail_shortcut(*mode)
                         .and_then(|id| koru_keys::show_hint(id, koru_keys::Section::Tooltip)),
                 )
             })
@@ -22078,10 +22189,10 @@ impl MainView {
         if self.profile_wait_mouse_move(x, y) {
             return true;
         }
-        // The empty Bots view covers the tab in front: the pointer over
-        // the content area is its own.
+        // The embedded New bot surface covers the tab in front: the pointer
+        // over the content area (or dragging inside its name field) is its own.
         let empty_moved = self.bots_empty_mouse_move(x, y);
-        if self.bots_empty_covers(x, y) {
+        if self.bots_empty_covers(x, y) || self.bots_empty_dragging() {
             return empty_moved;
         }
         if let Some((dialog, _)) = self.confirm.as_mut() {
@@ -22477,81 +22588,86 @@ impl MainView {
         let tooltip = if let Some(content) = self.document_ai_tooltip() {
             Some(content)
         } else if hit == Hit::Sidebar {
-            // Rail controls share their names with the element projection.
-            let rail = self.explore.apps_rail_rects(self.rail_area());
-            let lang = crate::format::lang();
-            let on = |r: Rect| r.w > 0.0 && r.contains(x, y);
-            if let Some((id, square)) = rail.workspaces.iter().find(|(_, rect)| on(*rect)) {
-                use crate::panes::sidebar::apps_rail::Hit as RailHit;
-                let hit = id.map_or(RailHit::WaitingWorkspace, RailHit::Workspace);
-                let name = self
-                    .explore
-                    .rail_model()
-                    .workspaces
-                    .into_iter()
-                    .find(|item| item.hit == hit)
-                    .map(|item| item.name)
-                    .unwrap_or_default();
-                let shortcut = id.and_then(|id| {
-                    self.explore
-                        .rail_workspace_ids()
-                        .iter()
-                        .position(|candidate| *candidate == id)
-                        .and_then(koru_keys::registry::workspace_slot)
-                        .and_then(|key| koru_keys::show_hint(key, koru_keys::Section::Tooltip))
-                });
-                Some(TooltipContent::new(5, *square, name).with_optional_shortcut(shortcut))
-            } else if on(rail.workspace_menu) {
-                // The chord that opens the menu, on the control that does.
-                Some(
-                    TooltipContent::new(
-                        4,
-                        rail.workspace_menu,
-                        koru_i18n::t(lang, koru_i18n::Key::RailWorkspaceMenu),
+            let rail_area = self.rail_area();
+            if rail_area.contains(x, y) {
+                // Rail controls share their names with the element projection.
+                // Laid out once here only when the pointer is actually in the
+                // rail strip, never when hovering over the document tree.
+                let rail = self.explore.apps_rail_rects(rail_area);
+                let lang = crate::format::lang();
+                let on = |r: Rect| r.w > 0.0 && r.contains(x, y);
+                if let Some((id, square)) = rail.workspaces.iter().find(|(_, rect)| on(*rect)) {
+                    use crate::panes::sidebar::apps_rail::Hit as RailHit;
+                    let hit = id.map_or(RailHit::WaitingWorkspace, RailHit::Workspace);
+                    let name = self
+                        .explore
+                        .rail_model()
+                        .workspaces
+                        .into_iter()
+                        .find(|item| item.hit == hit)
+                        .map(|item| item.name)
+                        .unwrap_or_default();
+                    let shortcut = id.and_then(|id| {
+                        self.explore
+                            .rail_workspace_ids()
+                            .iter()
+                            .position(|candidate| *candidate == id)
+                            .and_then(koru_keys::registry::workspace_slot)
+                            .and_then(|key| koru_keys::show_hint(key, koru_keys::Section::Tooltip))
+                    });
+                    Some(TooltipContent::new(5, *square, name).with_optional_shortcut(shortcut))
+                } else if on(rail.workspace_menu) {
+                    // The chord that opens the menu, on the control that does.
+                    Some(
+                        TooltipContent::new(
+                            4,
+                            rail.workspace_menu,
+                            koru_i18n::t(lang, koru_i18n::Key::RailWorkspaceMenu),
+                        )
+                        .with_optional_shortcut(koru_keys::show_hint(
+                            koru_keys::ShortcutId::SwitchWorkspace,
+                            koru_keys::Section::Tooltip,
+                        )),
                     )
-                    .with_optional_shortcut(koru_keys::show_hint(
-                        koru_keys::ShortcutId::SwitchWorkspace,
-                        koru_keys::Section::Tooltip,
-                    )),
-                )
-            } else if on(rail.overflow) {
-                Some(TooltipContent::new(
-                    39,
-                    rail.overflow,
-                    koru_i18n::t(lang, koru_i18n::Key::RailMoreViews),
-                ))
-            } else if on(rail.help) {
-                Some(TooltipContent::new(
-                    6,
-                    rail.help,
-                    koru_i18n::t(lang, koru_i18n::Key::Help),
-                ))
-            } else if on(rail.settings) {
-                // The name and the Settings chord, which the Profile menu's
-                // row carried before this square took its place.
-                Some(
-                    TooltipContent::new(
-                        7,
-                        rail.settings,
-                        koru_i18n::t(lang, koru_i18n::Key::ProfileAppSettings),
+                } else if on(rail.overflow) {
+                    Some(TooltipContent::new(
+                        39,
+                        rail.overflow,
+                        koru_i18n::t(lang, koru_i18n::Key::RailMoreViews),
+                    ))
+                } else if on(rail.help) {
+                    Some(TooltipContent::new(
+                        6,
+                        rail.help,
+                        koru_i18n::t(lang, koru_i18n::Key::Help),
+                    ))
+                } else if on(rail.settings) {
+                    // The name and the Settings chord, which the Profile menu's
+                    // row carried before this square took its place.
+                    Some(
+                        TooltipContent::new(
+                            7,
+                            rail.settings,
+                            koru_i18n::t(lang, koru_i18n::Key::ProfileAppSettings),
+                        )
+                        .with_optional_shortcut(koru_keys::show_hint(
+                            koru_keys::ShortcutId::Settings,
+                            koru_keys::Section::Tooltip,
+                        )),
                     )
-                    .with_optional_shortcut(koru_keys::show_hint(
-                        koru_keys::ShortcutId::Settings,
+                } else if on(rail.profile) {
+                    koru_keys::show_hint(
+                        koru_keys::ShortcutId::SwitchProfile,
                         koru_keys::Section::Tooltip,
-                    )),
-                )
-            } else if on(rail.profile) {
-                koru_keys::show_hint(
-                    koru_keys::ShortcutId::SwitchProfile,
-                    koru_keys::Section::Tooltip,
-                )
-                .map(|hint| TooltipContent::new(10, rail.profile, hint))
+                    )
+                    .map(|hint| TooltipContent::new(10, rail.profile, hint))
+                } else {
+                    self.navigator_mode_tooltip_in(&rail.apps, x, y)
+                }
             } else {
-                self.navigator_mode_tooltip(x, y).or_else(|| {
-                    self.explore
-                        .bots_rail_tooltip(self.explore_area(), x, y)
-                        .map(|(id, rect, name)| TooltipContent::new(id, rect, name))
-                })
+                self.explore
+                    .bots_rail_tooltip(self.explore_area(), x, y)
+                    .map(|(id, rect, name)| TooltipContent::new(id, rect, name))
             }
         } else {
             self.caption_tooltip(hit)

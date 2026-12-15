@@ -92,6 +92,7 @@ pub fn manifest_room(id: StoreWorkspaceId) -> String {
 /// two would drift.
 pub trait Synced {
     fn version(&self) -> loro::VersionVector;
+    fn frontiers(&self) -> loro::Frontiers;
     fn export_all_updates(&self) -> Result<Vec<u8>, String>;
     fn export_updates_since(&self, from: &loro::VersionVector) -> Result<Vec<u8>, String>;
     fn import_frames(&mut self, frames: &[Vec<u8>]) -> Result<(), String>;
@@ -106,6 +107,9 @@ pub trait Synced {
 impl Synced for WorkspaceDoc {
     fn version(&self) -> loro::VersionVector {
         WorkspaceDoc::version(self)
+    }
+    fn frontiers(&self) -> loro::Frontiers {
+        WorkspaceDoc::frontiers(self)
     }
     fn peer_id(&self) -> u64 {
         WorkspaceDoc::peer_id(self)
@@ -125,6 +129,9 @@ impl Synced for koru_core::system::SystemDoc {
     fn version(&self) -> loro::VersionVector {
         koru_core::system::SystemDoc::version(self)
     }
+    fn frontiers(&self) -> loro::Frontiers {
+        koru_core::system::SystemDoc::frontiers(self)
+    }
     fn peer_id(&self) -> u64 {
         koru_core::system::SystemDoc::peer_id(self)
     }
@@ -142,6 +149,9 @@ impl Synced for koru_core::system::SystemDoc {
 impl Synced for koru_store_core::manifest::Manifest {
     fn version(&self) -> loro::VersionVector {
         koru_store_core::manifest::Manifest::version(self)
+    }
+    fn frontiers(&self) -> loro::Frontiers {
+        koru_store_core::manifest::Manifest::frontiers(self)
     }
     fn peer_id(&self) -> u64 {
         koru_store_core::manifest::Manifest::peer_id(self)
@@ -173,6 +183,9 @@ pub struct StoreSession {
     /// What has been handed to the store. `None` before the first publish, when
     /// everything is owed.
     sent: Option<loro::VersionVector>,
+    /// Oplog frontiers corresponding to [`sent`](Self::sent), so an unchanged
+    /// turn skips `oplog_vv()` in O(1). Cleared whenever `sent` is rewound.
+    sent_frontiers: Option<loro::Frontiers>,
     /// What the store has **confirmed is on its disk**, and therefore the point
     /// [`sent`](Self::sent) rewinds to when anything goes wrong.
     ///
@@ -183,6 +196,9 @@ pub struct StoreSession {
     /// acknowledgement dropped those operations from the outbound stream and
     /// nothing ever sent them again.
     acked: Option<loro::VersionVector>,
+    /// Oplog frontiers corresponding to [`acked`](Self::acked), so [`owes`](Self::owes)
+    /// answers `false` in O(1) when the document has not moved since the last ack.
+    acked_frontiers: Option<loro::Frontiers>,
     /// Batches the store has called durable.
     ///
     /// Kept as a set rather than a count because the question worth answering
@@ -196,7 +212,7 @@ pub struct StoreSession {
     /// nothing else — so nothing consumed it, and an update in flight when the
     /// connection died was simply lost. The version is what makes an
     /// acknowledgement mean something: it is the point `acked` advances to.
-    inflight: std::collections::VecDeque<(BatchId, loro::VersionVector)>,
+    inflight: std::collections::VecDeque<(BatchId, loro::VersionVector, loro::Frontiers)>,
     /// The room needs joining again before the next publish. Set by a
     /// `RejoinSuggested`, which is the one room error that means *recover*.
     rejoin: bool,
@@ -343,7 +359,9 @@ impl StoreSession {
             document,
             room,
             sent: None,
+            sent_frontiers: None,
             acked: None,
+            acked_frontiers: None,
             durable: HashSet::new(),
             inflight: std::collections::VecDeque::new(),
             rejoin: false,
@@ -479,9 +497,16 @@ impl StoreSession {
             self.link.join(&self.room, &doc.version())?;
             self.reconnect_epoch = self.reconnect_epoch.wrapping_add(1);
             self.rejoin = false;
+        } else {
+            let frontiers = doc.frontiers();
+            if self.sent_frontiers.as_ref() == Some(&frontiers) {
+                return Ok(None);
+            }
         }
+        let frontiers = doc.frontiers();
         let now = doc.version();
         if self.sent.as_ref() == Some(&now) {
+            self.sent_frontiers = Some(frontiers);
             return Ok(None);
         }
         let update = match &self.sent {
@@ -506,7 +531,8 @@ impl StoreSession {
         );
         crate::syncstats::published(size);
         self.sent = Some(now.clone());
-        self.inflight.push_back((batch, now));
+        self.sent_frontiers = Some(frontiers.clone());
+        self.inflight.push_back((batch, now, frontiers));
         Ok(Some(batch))
     }
 
@@ -547,6 +573,7 @@ impl StoreSession {
                     // is the last moment anything knows there was work owed.
                     self.buffer_now(doc);
                     self.sent = self.acked.clone();
+                    self.sent_frontiers = self.acked_frontiers.clone();
                     self.inflight.clear();
                     self.rejoin = true;
                     continue;
@@ -622,7 +649,7 @@ impl StoreSession {
         // A batch this session does not recognise: a late answer from a
         // connection that is gone. Ignored rather than acted on, which is what
         // monotonic batch ids are for.
-        if !self.inflight.iter().any(|(b, _)| *b == ack.batch) {
+        if !self.inflight.iter().any(|(b, _, _)| *b == ack.batch) {
             return;
         }
         if ack.durable {
@@ -635,8 +662,9 @@ impl StoreSession {
             // **Everything sent before it is confirmed too.** A room answers in
             // send order, so an acknowledgement of batch *n* is an
             // acknowledgement that *n-1* was applied before it.
-            while let Some((batch, version)) = self.inflight.pop_front() {
+            while let Some((batch, version, frontiers)) = self.inflight.pop_front() {
                 self.acked = Some(version);
+                self.acked_frontiers = Some(frontiers);
                 if batch == ack.batch {
                     break;
                 }
@@ -655,6 +683,7 @@ impl StoreSession {
         // is a version the store committed, so a delta from it has ancestors the
         // store has by definition; the surplus it also carries is idempotent.
         self.sent = self.acked.clone();
+        self.sent_frontiers = self.acked_frontiers.clone();
         self.inflight.clear();
         // A rate limit is the store asking for patience, not refusing the
         // content — resending is exactly the right answer and it must not count
@@ -680,11 +709,14 @@ impl StoreSession {
     /// most is at stake. This asks the question a person is actually asking:
     /// has everything I typed reached the store's disk.
     pub fn owes<T: Synced + ?Sized>(&self, doc: &T) -> bool {
-        !self
-            .acked
-            .clone()
-            .unwrap_or_default()
-            .includes_vv(&doc.version())
+        if self.acked.is_some() && self.acked_frontiers.as_ref() == Some(&doc.frontiers()) {
+            return false;
+        }
+        let version = doc.version();
+        match &self.acked {
+            Some(acked) => !acked.includes_vv(&version),
+            None => !loro::VersionVector::new().includes_vv(&version),
+        }
     }
 
     /// Whether this machine's own copy reaches everything the document holds.

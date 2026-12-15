@@ -10,6 +10,14 @@ pub fn encode_key(key: &KeyStroke, modes: TerminalModes) -> Result<Vec<u8>, Erro
     let modifier = xterm_modifier(key.modifiers);
     let mut bytes = match &key.key {
         TerminalKey::Character { text } => encode_character(text, key.modifiers)?,
+        // Shift+Enter inserts a newline without submitting in CLI agents and
+        // shells, matching Alt+Enter (ESC+CR) so it works identically across
+        // Windows ConPTY and Unix PTYs.
+        TerminalKey::Enter
+            if key.modifiers.shift && !key.modifiers.control && !key.modifiers.primary =>
+        {
+            b"\x1b\r".to_vec()
+        }
         TerminalKey::Enter => vec![b'\r'],
         TerminalKey::Tab if key.modifiers.shift => b"\x1b[Z".to_vec(),
         TerminalKey::Tab => vec![b'\t'],
@@ -347,6 +355,69 @@ mod tests {
         assert_eq!(
             encode_mouse(mouse(MouseAction::Release, Some(MouseButton::Left)), modes).unwrap(),
             Some(b"\x1b[<0;5;3m".to_vec())
+        );
+    }
+
+    #[test]
+    fn shift_enter_and_alt_enter_encode_newline_without_submitting() {
+        let modes = TerminalModes::default();
+        assert_eq!(
+            encode_key(
+                &KeyStroke {
+                    key: TerminalKey::Enter,
+                    modifiers: KeyModifiers::default(),
+                },
+                modes,
+            )
+            .unwrap(),
+            b"\r",
+            "plain Enter still submits"
+        );
+        assert_eq!(
+            encode_key(
+                &KeyStroke {
+                    key: TerminalKey::Enter,
+                    modifiers: KeyModifiers {
+                        alt: true,
+                        ..KeyModifiers::default()
+                    },
+                },
+                modes,
+            )
+            .unwrap(),
+            b"\x1b\r",
+            "Alt+Enter sends ESC+CR"
+        );
+        assert_eq!(
+            encode_key(
+                &KeyStroke {
+                    key: TerminalKey::Enter,
+                    modifiers: KeyModifiers {
+                        shift: true,
+                        ..KeyModifiers::default()
+                    },
+                },
+                modes,
+            )
+            .unwrap(),
+            b"\x1b\r",
+            "Shift+Enter sends ESC+CR just like Alt+Enter"
+        );
+        assert_eq!(
+            encode_key(
+                &KeyStroke {
+                    key: TerminalKey::Enter,
+                    modifiers: KeyModifiers {
+                        shift: true,
+                        alt: true,
+                        ..KeyModifiers::default()
+                    },
+                },
+                modes,
+            )
+            .unwrap(),
+            b"\x1b\r",
+            "Shift+Alt+Enter does not double-prefix ESC"
         );
     }
 

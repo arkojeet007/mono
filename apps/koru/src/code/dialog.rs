@@ -25,6 +25,7 @@ pub struct AgentOption {
     pub model: String,
     pub mode: String,
     pub ready: bool,
+    pub readiness: koru_ai_ui::agent_catalog::config::picker::Readiness,
     pub reasoning: koru_ai_core::ReasoningChoice,
     pub fast: Option<bool>,
 }

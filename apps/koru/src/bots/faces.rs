@@ -70,11 +70,8 @@ pub(crate) const ROW_MIN: Metric = Metric::new("BOT_ROW_MIN", 56.0);
 pub(crate) const RAIL_TILE: Metric = Metric::new("BOT_RAIL_TILE", 52.0);
 /// A Bot tab's header: the face beside the name.
 pub(crate) const HEADER_FACE: Metric = Metric::new("BOT_FACE_HEADER", 28.0);
-/// The empty view's three overlapping faces.
-pub(crate) const INTRO_FACE: Metric = Metric::new("BOT_FACE_INTRO", 56.0);
-/// How far each of the empty view's faces after the first sits over the one
-/// before it.
-pub(crate) const INTRO_OVERLAP: Metric = Metric::new("BOT_FACE_INTRO_OVERLAP", 12.0);
+/// The Bot's avatar above the context section tabs.
+pub(crate) const CONTEXT_FACE: Metric = Metric::new("BOT_FACE_CONTEXT", 56.0);
 /// A face in the *New bot* dialog's grid.
 pub(crate) const TILE_FACE: Metric = Metric::new("BOT_FACE_TILE", 46.0);
 /// A grid tile: the face and the room its selection ring is drawn in.
@@ -84,7 +81,7 @@ pub(crate) const PREVIEW_FACE: Metric = Metric::new("BOT_FACE_PREVIEW", 96.0);
 
 /// **One face, drawn at `size`** in the middle of whatever it is given, in
 /// the pose its host read from the window's clock ([`FacePose::STILL`] for a
-/// face that never moves: the empty view's, a create tab's).
+/// face that never moves, such as a create tab's).
 pub(crate) struct FaceLeaf {
     /// An index into `koru_draw::face::ROWS`.
     pub(crate) face: u8,

@@ -351,3 +351,101 @@ fn the_probes_captured_list_reaches_the_catalog() {
     let models = catalog.serve(&kind).unwrap();
     assert_eq!(models.models()[0].id.as_str(), "opus");
 }
+
+#[test]
+fn readiness_probes_bound_concurrency_and_use_step_timeout() {
+    struct BoundedFactory {
+        kind: &'static str,
+        in_flight: Arc<AtomicUsize>,
+        peak: Arc<AtomicUsize>,
+        seen_timeout: Arc<Mutex<Option<Duration>>>,
+    }
+    struct BoundedProbe {
+        kind: &'static str,
+        in_flight: Arc<AtomicUsize>,
+        peak: Arc<AtomicUsize>,
+        seen_timeout: Arc<Mutex<Option<Duration>>>,
+    }
+    impl ManagedProviderFactory for BoundedFactory {
+        fn create(&self, _: ManagedProviderRequest) -> Result<ManagedProvider, ProviderFailure> {
+            unreachable!()
+        }
+        fn compatibility_probe(
+            &self,
+            _: std::ffi::OsString,
+            _: PathBuf,
+        ) -> Result<Box<dyn CompatibilityProbe>, ProviderFailure> {
+            Ok(Box::new(BoundedProbe {
+                kind: self.kind,
+                in_flight: self.in_flight.clone(),
+                peak: self.peak.clone(),
+                seen_timeout: self.seen_timeout.clone(),
+            }))
+        }
+    }
+    impl CompatibilityProbe for BoundedProbe {
+        fn provider(&self) -> ProviderKind {
+            self.kind.parse().unwrap()
+        }
+        fn raw_available(&self) -> bool {
+            true
+        }
+        fn probe(&self, limits: ProbeLimits) -> Result<AgentCapabilities, ProviderFailure> {
+            *self.seen_timeout.lock().unwrap() = Some(limits.timeout);
+            let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            self.peak.fetch_max(now, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(30));
+            self.in_flight.fetch_sub(1, Ordering::SeqCst);
+            Ok(AgentCapabilities {
+                provider: self.kind.parse().unwrap(),
+                executable_version: "1".parse().unwrap(),
+                protocol_version: "1".parse().unwrap(),
+                capabilities: Default::default(),
+                delegation: DelegationFacts::undeclared(),
+            })
+        }
+    }
+
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let seen_timeout = Arc::new(Mutex::new(None));
+    let mut registry = ManagedProviderRegistry::default();
+    let names = ["p1", "p2", "p3", "p4", "p5", "p6"];
+    for kind in names {
+        registry
+            .register(
+                koru_session_profiles::ManagedProviderRegistration {
+                    kind,
+                    ..koru_session_profiles::CODEX_REGISTRATION
+                },
+                Arc::new(BoundedFactory {
+                    kind,
+                    in_flight: in_flight.clone(),
+                    peak: peak.clone(),
+                    seen_timeout: seen_timeout.clone(),
+                }),
+            )
+            .unwrap();
+    }
+    let cache = ProviderReadinessCache::new(Arc::new(registry), "fixture-cwd".into());
+    cache.refresh_all();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while cache
+        .snapshot()
+        .iter()
+        .any(|row| !matches!(row.availability, ExecutableAvailability::Available { .. }))
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "probes did not finish"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        peak.load(Ordering::SeqCst) <= MAX_CONCURRENT_PROBES,
+        "peak concurrent probes {} exceeded cap {}",
+        peak.load(Ordering::SeqCst),
+        MAX_CONCURRENT_PROBES
+    );
+    assert_eq!(*seen_timeout.lock().unwrap(), Some(PROBE_STEP_TIMEOUT));
+}

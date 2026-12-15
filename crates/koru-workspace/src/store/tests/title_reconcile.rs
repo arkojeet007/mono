@@ -78,3 +78,49 @@ fn rename_before_creation_echo(deliver_on_first_tick: bool) {
         "the rename was published in the same turn"
     );
 }
+
+#[test]
+fn idle_ticks_do_not_suppress_subsequent_title_reconcile_or_publish() {
+    let (document_session, doc_link, document) = session();
+    let (manifest_session, manifest_link, _) = session();
+    let id = koru_core::DocumentId::new();
+    let mut workspace = Workspace::new(document);
+    let title = workspace
+        .ws
+        .insert(Parent::Root, Node::document("Initial title").unwrap())
+        .unwrap();
+    workspace.active = Some(id);
+    workspace.doc_sessions.insert(id, document_session);
+    workspace.manifest_session = Some(manifest_session);
+    let mut manifest =
+        Manifest::create(StoreWorkspaceId::new(), "Test", Timestamp::from_millis(1)).unwrap();
+    manifest
+        .add_document(
+            explore::store_document(id),
+            "Initial title",
+            koru_core::explore::KIND_DOCUMENT,
+            None,
+        )
+        .unwrap();
+    workspace.manifest = Some(manifest);
+
+    // First tick publishes and populates the frontier caches.
+    workspace.tick();
+    let doc_sends_after_first = doc_link.sent().len();
+    let manifest_sends_after_first = manifest_link.sent().len();
+
+    // Repeated idle ticks must not resend unchanged documents.
+    workspace.tick();
+    workspace.tick();
+    assert_eq!(doc_link.sent().len(), doc_sends_after_first);
+    assert_eq!(manifest_link.sent().len(), manifest_sends_after_first);
+    assert!(!workspace.take_entries_changed());
+
+    // A later title edit breaks both frontier caches and publishes immediately.
+    workspace.ws.set_text(title, "Updated title").unwrap();
+    workspace.tick();
+    assert!(workspace.take_entries_changed());
+    assert_eq!(workspace.entries()[0].title, "Updated title");
+    assert!(doc_link.sent().len() > doc_sends_after_first);
+    assert!(manifest_link.sent().len() > manifest_sends_after_first);
+}

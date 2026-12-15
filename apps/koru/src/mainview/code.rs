@@ -440,11 +440,12 @@ impl MainView {
         })
     }
 
-    /// Open or focus the singleton **New project** (`CodeHomeView`) tab.
+    /// Open or focus the singleton **Open project** (`CodeHomeView`) tab.
     pub(super) fn open_code_home_tab(&mut self, reset: bool) -> bool {
         if !koru_features::code() {
             return false;
         }
+        self.ensure_provider_readiness();
         let existing = self
             .tabs()
             .iter()
@@ -481,6 +482,7 @@ impl MainView {
         if !koru_features::code() {
             return false;
         }
+        self.ensure_provider_readiness();
         let project_name = self
             .explore
             .agent_project_name(project_id)
@@ -590,6 +592,7 @@ impl MainView {
         if !koru_features::code() {
             return false;
         }
+        self.ensure_provider_readiness();
         let project_name = self
             .explore
             .agent_project_name(project_id)
@@ -680,15 +683,26 @@ impl MainView {
         chosen: PathBuf,
         open_existing: bool,
     ) -> bool {
-        for (_, group) in self.panes.iter_groups_mut() {
+        let mut found = false;
+        let mut label_changed = false;
+        'outer: for (_, group) in self.panes.iter_groups_mut() {
             for tab in group.tabs_mut().iter_mut() {
                 if let TabView::CodeHome(home) = &mut tab.view {
                     home.apply_picked_folder(chosen, open_existing);
-                    return true;
+                    let title = home.tab_title();
+                    if tab.label != title {
+                        tab.label = title.to_owned();
+                        label_changed = true;
+                    }
+                    found = true;
+                    break 'outer;
                 }
             }
         }
-        false
+        if label_changed {
+            self.mark_tab_widths_stale();
+        }
+        found
     }
 
     fn deliver_code_home_error(&mut self, message: String) {
@@ -828,6 +842,9 @@ impl MainView {
                             self.open_agent_terminal_in_worktree(project_id, &wt_path, agent_id);
                         }
                     }
+                }
+                CodeHomeAction::OpenAgentSettings => {
+                    self.open_settings_page(koru_settings_ui::PageId::AgentProviders);
                 }
                 CodeHomeAction::Cancel => {
                     self.close_code_home_tab_if_not_last();
@@ -1102,6 +1119,7 @@ impl MainView {
                 model: koru_ai_core::AGENT_DEFAULT_MODEL.to_owned(),
                 mode: String::new(),
                 ready: true,
+                readiness: koru_ai_ui::agent_catalog::config::picker::Readiness::Ready,
                 reasoning: koru_ai_core::ReasoningChoice::Default,
                 fast: None,
             });
@@ -1409,6 +1427,7 @@ impl MainView {
             Vec<crate::panes::explore::CodeWorktreeChatEntry>,
         > = HashMap::new();
         let mut seen_chat_entries = std::collections::HashSet::new();
+        let mut tab_label_changed = false;
         for (_, group) in self.panes.iter_groups_mut() {
             for tab in group.tabs_mut().iter_mut() {
                 match &mut tab.view {
@@ -1483,11 +1502,18 @@ impl MainView {
                     TabView::CodeHome(home) => {
                         home.set_wake(wake.clone());
                         home.set_agents(agents.clone());
+                        let title = home.tab_title();
+                        if tab.label != title {
+                            tab.label = title.to_owned();
+                            tab_label_changed = true;
+                            changed = true;
+                        }
                     }
                     TabView::CodeWorktree(wt_view) => {
                         if let Some(data) = overview_map.remove(&tab.id) {
                             if tab.label != data.worktree_name {
                                 tab.label = data.worktree_name.clone();
+                                tab_label_changed = true;
                                 changed = true;
                             }
                             if wt_view.update_data(data) {
@@ -1498,6 +1524,9 @@ impl MainView {
                     _ => {}
                 }
             }
+        }
+        if tab_label_changed {
+            self.mark_tab_widths_stale();
         }
 
         let mut ended_counts: HashMap<String, usize> = HashMap::new();
@@ -2084,6 +2113,7 @@ impl MainView {
                 model: "default".to_owned(),
                 mode: String::new(),
                 ready: true,
+                readiness: koru_ai_ui::agent_catalog::config::picker::Readiness::Ready,
                 reasoning: koru_ai_core::ReasoningChoice::Default,
                 fast: None,
             });
@@ -2105,12 +2135,20 @@ impl MainView {
     }
 
     fn available_code_agents(&self) -> Vec<AgentOption> {
+        use koru_ai_ui::agent_catalog::config::picker::Readiness;
+        use koru_session_protocol::ExecutableAvailability;
+
         let mut out = Vec::new();
         for prov in self.provider_readiness.as_deref().unwrap_or(&[]) {
-            let ready = matches!(
-                prov.availability,
-                koru_session_protocol::ExecutableAvailability::Available { .. }
-            );
+            let readiness = match &prov.availability {
+                ExecutableAvailability::Available { .. } => Readiness::Ready,
+                ExecutableAvailability::Checking => Readiness::Checking,
+                ExecutableAvailability::Missing => Readiness::NotInstalled,
+                ExecutableAvailability::SignedOut { .. } => Readiness::SignedOut,
+                ExecutableAvailability::Incompatible { .. } => Readiness::UnsupportedVersion,
+                ExecutableAvailability::Failed { .. } => Readiness::CheckFailed,
+            };
+            let ready = readiness == Readiness::Ready;
             let id = format!("agent-{}", prov.kind.as_str());
             out.push(AgentOption {
                 id,
@@ -2118,6 +2156,7 @@ impl MainView {
                 model: koru_ai_core::AGENT_DEFAULT_MODEL.to_owned(),
                 mode: String::new(),
                 ready,
+                readiness,
                 reasoning: koru_ai_core::ReasoningChoice::Default,
                 fast: None,
             });
@@ -2131,6 +2170,7 @@ impl MainView {
                 model: "default".to_owned(),
                 mode: String::new(),
                 ready: true,
+                readiness: Readiness::Ready,
                 reasoning: koru_ai_core::ReasoningChoice::Default,
                 fast: None,
             });
@@ -2183,7 +2223,7 @@ impl MainView {
     pub(super) fn code_modal_mouse_down(&mut self, x: f32, y: f32) -> bool {
         let viewport = self.viewport;
         if let Some(dialog) = self.code.remove_dialog.as_mut() {
-            let action = dialog.pointer_press(x, y, viewport);
+            let action = dialog.pointer_press(&mut self.engine, x, y, viewport);
             self.settle_remove_action(action);
             return true;
         }

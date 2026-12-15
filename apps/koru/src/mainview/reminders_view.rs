@@ -97,6 +97,7 @@ impl RemindersView {
     // The same contract the bell's shell is fed with, in the same order, from
     // the same maintain pass — and only while this tab is in front.
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn set_global(
         &mut self,
         global: &GlobalManagement,
@@ -113,6 +114,21 @@ impl RemindersView {
             .rebuild_snooze(self.management.snooze.as_ref(), self.management.now_ms);
         self.geometry_dirty = true;
         true
+    }
+
+    pub(super) fn set_global_borrowed(
+        &mut self,
+        global: &GlobalManagement,
+        locale: &koru_i18n::time::LocaleFormat,
+        display_rules: &koru_editor::utils::zone::IanaZoneRules,
+    ) -> bool {
+        if &self.global == global && self.presentation.environment_matches(locale, display_rules) {
+            return false;
+        }
+        self.set_global(
+            global,
+            PresentationEnvironment::new(locale.clone(), display_rules.clone()),
+        )
     }
 
     pub(super) fn set_health(&mut self, health: HealthPresentation) -> bool {

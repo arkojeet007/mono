@@ -536,6 +536,14 @@ impl Workspace {
         let Some(manifest) = &self.manifest else {
             return Vec::new();
         };
+        let frontiers = manifest.frontiers();
+        if let Some((cached_ws, cached_frontiers, ids)) =
+            self.task_list_documents_cache.borrow().as_ref()
+            && *cached_ws == self.current
+            && *cached_frontiers == frontiers
+        {
+            return ids.clone();
+        }
         let mut ids: Vec<DocumentId> = manifest
             .entries()
             .into_iter()
@@ -544,6 +552,7 @@ impl Workspace {
             .collect();
         ids.sort();
         ids.dedup();
+        *self.task_list_documents_cache.borrow_mut() = Some((self.current, frontiers, ids.clone()));
         ids
     }
 

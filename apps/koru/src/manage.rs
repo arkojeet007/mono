@@ -552,10 +552,17 @@ impl ManageView {
 
 impl View for ManageView {
     fn maintenance_deadline(&self) -> Option<std::time::Instant> {
-        [self.c.maintenance_deadline(), self.devices_deadline()]
-            .into_iter()
-            .flatten()
-            .min()
+        self.maintenance_clock().map(|(at, _)| at)
+    }
+
+    fn maintenance_clock(&self) -> Option<(std::time::Instant, &'static str)> {
+        [
+            self.c.maintenance_clock(),
+            self.devices_deadline().map(|at| (at, "manage:devices")),
+        ]
+        .into_iter()
+        .flatten()
+        .min_by_key(|(at, _)| *at)
     }
 
     fn maintain(&mut self, _ws: &mut WorkspaceDoc, now: std::time::Instant) -> bool {

@@ -479,6 +479,9 @@ impl SpellCheck {
 
     /// The next moment work is due, for the event loop's one `WaitUntil`.
     pub fn maintenance_deadline(&self) -> Option<Instant> {
+        if self.client.is_none() || self.lang.is_none() {
+            return None;
+        }
         self.pending
             .values()
             .map(|p| {

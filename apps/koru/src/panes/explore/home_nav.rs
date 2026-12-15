@@ -242,8 +242,8 @@ impl HomeNav {
                 label_right = why_x - 8.0;
             }
             let label = self.label(row, lang);
-            let label = engine.elided(&label, theme::role::ui(), (label_right - text_x).max(1.0));
-            let label = engine.simple_layout(&label, theme::role::ui());
+            let label =
+                engine.elided_layout(&label, theme::role::ui(), (label_right - text_x).max(1.0));
             scene::draw_layout_first_line(
                 scene,
                 root,

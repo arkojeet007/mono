@@ -96,10 +96,15 @@ pub(super) enum ConfirmSubject {
     /// on this Profile and ends this one; a no keeps the pick for the next
     /// start.
     RestartForRenderer,
-    /// A project in the Agents tree. Not a document at all: a yes sends the
-    /// typed delete verb to the session host, which is the project registry's
-    /// one authority (ADR-264) — nothing in this window's workspace moves.
-    DeleteAgentProject(koru_session_protocol::ProjectId),
+    /// A project in the Code/Agents tree. Not a document at all: a yes sends
+    /// the typed delete verb to the session host, which is the project
+    /// registry's one authority (ADR-264) — nothing on disk is deleted. When
+    /// `terminate_sessions` is true, the user confirmed stopping the project's
+    /// running sessions first.
+    DeleteAgentProject {
+        id: koru_session_protocol::ProjectId,
+        terminate_sessions: bool,
+    },
     /// A schedule retirement: hidden replicated authority, never a manifest
     /// move and never a Trash row. The id is stable across list refreshes.
     RetireSchedules(Vec<koru_delegate_core::ScheduleId>),
@@ -969,14 +974,17 @@ impl MainView {
             ConfirmSubject::TrashRuns(runs) => {
                 self.send_run_trash(runs, koru_delegate_core::ArtifactDisposition::Keep);
             }
-            // Straight to the wire: delete is bookkeeping on the session
-            // host's registry, and the tree redraws off the `ProjectsChanged`
-            // that answers. A host-side refusal (sessions started running
-            // since the menu dimmed) comes back through the backend's failure
-            // path rather than being swallowed.
-            ConfirmSubject::DeleteAgentProject(id) => {
+            // Straight to the wire: remove is bookkeeping on the session
+            // host's registry (plus terminating the project's running sessions
+            // first when the user explicitly confirmed doing so), and the tree
+            // redraws off the `ProjectsChanged` that answers. Nothing on disk
+            // is deleted.
+            ConfirmSubject::DeleteAgentProject {
+                id,
+                terminate_sessions,
+            } => {
                 if let Some(sender) = self.session_verbs() {
-                    sender.delete_project(id);
+                    sender.delete_project_with_sessions(id, terminate_sessions);
                 }
             }
             ConfirmSubject::RetireSchedules(schedules) => {

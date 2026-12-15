@@ -1419,9 +1419,9 @@ impl MenuAction {
                 ));
             }
             MenuAction::DeleteProject => {
-                return Cow::Borrowed(koru_i18n::t(
+                return Cow::Borrowed(koru_i18n::code::t(
                     crate::format::lang(),
-                    koru_i18n::Key::TerminalDeleteProject,
+                    koru_i18n::code::Key::RemoveProject,
                 ));
             }
             MenuAction::CodeNewWorktree => {

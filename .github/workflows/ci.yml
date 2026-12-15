@@ -3,10 +3,12 @@
 # links), on every push and pull request.
 #
 # The rules: GitHub-hosted runners only, a read-only GITHUB_TOKEN, no
-# pull_request_target, no secrets, and every third-party action pinned to a
-# full commit SHA (the tag is in the comment above each one; Dependabot moves
-# both). The job names are the required checks on `main`, so renaming a job
-# means changing branch protection too.
+# pull_request_target, no required secrets (optional Cloudflare R2 sccache
+# credentials are used only when available on trusted branches and never exposed
+# to fork pull requests), and every third-party action pinned to a full commit
+# SHA (the tag is in the comment above each one; Dependabot moves both). The
+# job names are the required checks on `main`, so renaming a job means changing
+# branch protection too.
 #
 # **docs/ is never checked out.** It is a submodule pointing at the
 # maintainers' private koru-docs repository; nothing builds or tests from it,
@@ -41,6 +43,11 @@ env:
   # sccache caches dependency builds across runs; incremental units are not
   # cacheable and a CI build never benefits from them.
   CARGO_INCREMENTAL: "0"
+  # Match standard 4-vCPU public GitHub-hosted runners instead of inheriting
+  # `.cargo/config.toml`'s workstation cap of 8 (which oversubscribes RAM and
+  # CPU on 4-core/16 GB VMs). macOS jobs override these to 3 below.
+  CARGO_BUILD_JOBS: "4"
+  RUST_TEST_THREADS: "4"
 
 jobs:
   repository:
@@ -124,7 +131,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
-      SCCACHE_GHA_ENABLED: "true"
       RUSTC_WRAPPER: sccache
     steps:
       # actions/checkout v6.1.0
@@ -137,6 +143,14 @@ jobs:
       # `[patch.crates-io]` points into third-party/, which starts empty.
       - name: Fetch third-party code
         run: bash scripts/setup/fetch-third-party.sh
+      - name: Configure sccache
+        env:
+          R2_ENDPOINT: ${{ vars.SCCACHE_R2_ENDPOINT }}
+          R2_BUCKET: ${{ vars.SCCACHE_R2_BUCKET }}
+          R2_KEY_PREFIX: ${{ vars.SCCACHE_R2_KEY_PREFIX }}
+          R2_ACCESS_KEY_ID: ${{ secrets.SCCACHE_R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_R2_SECRET_ACCESS_KEY }}
+        run: python3 scripts/ci/configure-sccache.py
       # mozilla-actions/sccache-action v0.0.11
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
       # The voice worker is excluded until Linux rung 3 builds its runtime.
@@ -173,7 +187,8 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 60
     env:
-      SCCACHE_GHA_ENABLED: "true"
+      CARGO_BUILD_JOBS: "3"
+      RUST_TEST_THREADS: "3"
       RUSTC_WRAPPER: sccache
     steps:
       # actions/checkout v6.1.0
@@ -183,6 +198,14 @@ jobs:
           submodules: false
       - name: Fetch third-party code
         run: bash scripts/setup/fetch-third-party.sh
+      - name: Configure sccache
+        env:
+          R2_ENDPOINT: ${{ vars.SCCACHE_R2_ENDPOINT }}
+          R2_BUCKET: ${{ vars.SCCACHE_R2_BUCKET }}
+          R2_KEY_PREFIX: ${{ vars.SCCACHE_R2_KEY_PREFIX }}
+          R2_ACCESS_KEY_ID: ${{ secrets.SCCACHE_R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_R2_SECRET_ACCESS_KEY }}
+        run: python3 scripts/ci/configure-sccache.py
       # mozilla-actions/sccache-action v0.0.11
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
       # actions/cache v6.1.0
@@ -208,7 +231,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
-      SCCACHE_GHA_ENABLED: "true"
       RUSTC_WRAPPER: sccache
       NDK_VERSION: 30.0.15729638
     steps:
@@ -232,6 +254,14 @@ jobs:
         run: rustup target add aarch64-linux-android x86_64-linux-android
       - name: Fetch third-party code
         run: bash scripts/setup/fetch-third-party.sh
+      - name: Configure sccache
+        env:
+          R2_ENDPOINT: ${{ vars.SCCACHE_R2_ENDPOINT }}
+          R2_BUCKET: ${{ vars.SCCACHE_R2_BUCKET }}
+          R2_KEY_PREFIX: ${{ vars.SCCACHE_R2_KEY_PREFIX }}
+          R2_ACCESS_KEY_ID: ${{ secrets.SCCACHE_R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_R2_SECRET_ACCESS_KEY }}
+        run: python3 scripts/ci/configure-sccache.py
       # mozilla-actions/sccache-action v0.0.11
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
       - name: Fetch fonts
@@ -245,7 +275,6 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 150
     env:
-      SCCACHE_GHA_ENABLED: "true"
       RUSTC_WRAPPER: sccache
       SHERPA_ONNX_ARCHIVE_DIR: ${{ github.workspace }}\third-party\sherpa-onnx\1.13.6
       LIBCLANG_PATH: C:\Program Files\LLVM\bin
@@ -255,6 +284,9 @@ jobs:
         with:
           persist-credentials: false
           submodules: false
+      - name: Exclude build paths from Windows Defender
+        shell: pwsh
+        run: ./scripts/ci/defender-ci.ps1
       - name: clippy
         run: rustup component add clippy
       # Three crates are built from patched source fetched from crates.io and
@@ -263,6 +295,15 @@ jobs:
       - name: Fetch third-party code
         shell: pwsh
         run: ./scripts/setup/fetch-third-party.ps1
+      - name: Configure sccache
+        shell: pwsh
+        env:
+          R2_ENDPOINT: ${{ vars.SCCACHE_R2_ENDPOINT }}
+          R2_BUCKET: ${{ vars.SCCACHE_R2_BUCKET }}
+          R2_KEY_PREFIX: ${{ vars.SCCACHE_R2_KEY_PREFIX }}
+          R2_ACCESS_KEY_ID: ${{ secrets.SCCACHE_R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_R2_SECRET_ACCESS_KEY }}
+        run: python scripts/ci/configure-sccache.py
       # mozilla-actions/sccache-action v0.0.11
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
       # The voice runtime links upstream's TTS-free sherpa-onnx archive, which
@@ -287,16 +328,19 @@ jobs:
   test:
     name: ${{ matrix.name }}
     runs-on: windows-latest
-    timeout-minutes: 300
+    timeout-minutes: 150
     strategy:
       fail-fast: false
-      # MSRV runs after a merge, on main only: it repeats the pinned tests on
-      # the oldest supported Rust, which a pull request rarely breaks and a
-      # follow-up fixes. Pull requests get the pinned job alone.
+      # Sharded across parallel free Windows runners because linking ~200
+      # uncacheable test binaries on one 4-vCPU VM dominated CI wall time.
+      # `scripts/ci/select-test-shard.py` discovers every workspace package from
+      # `cargo metadata` so new crates are covered automatically; at 10 shards
+      # `apps/koru` runs alone on shard 1/10 while shards 2..10 take ~9% each.
+      # MSRV runs after a merge, on main only (5 shards); pull requests get the
+      # 10 pinned shards alone.
       matrix:
-        include: ${{ fromJSON(github.event_name == 'push' && github.ref == 'refs/heads/main' && '[{"name":"test (windows)","toolchain":"pinned"},{"name":"MSRV (windows)","toolchain":"msrv"}]' || '[{"name":"test (windows)","toolchain":"pinned"}]') }}
+        include: ${{ fromJSON(github.event_name == 'push' && github.ref == 'refs/heads/main' && '[{"name":"test (windows, 1/10)","toolchain":"pinned","shard":1,"total":10},{"name":"test (windows, 2/10)","toolchain":"pinned","shard":2,"total":10},{"name":"test (windows, 3/10)","toolchain":"pinned","shard":3,"total":10},{"name":"test (windows, 4/10)","toolchain":"pinned","shard":4,"total":10},{"name":"test (windows, 5/10)","toolchain":"pinned","shard":5,"total":10},{"name":"test (windows, 6/10)","toolchain":"pinned","shard":6,"total":10},{"name":"test (windows, 7/10)","toolchain":"pinned","shard":7,"total":10},{"name":"test (windows, 8/10)","toolchain":"pinned","shard":8,"total":10},{"name":"test (windows, 9/10)","toolchain":"pinned","shard":9,"total":10},{"name":"test (windows, 10/10)","toolchain":"pinned","shard":10,"total":10},{"name":"MSRV (windows, 1/5)","toolchain":"msrv","shard":1,"total":5},{"name":"MSRV (windows, 2/5)","toolchain":"msrv","shard":2,"total":5},{"name":"MSRV (windows, 3/5)","toolchain":"msrv","shard":3,"total":5},{"name":"MSRV (windows, 4/5)","toolchain":"msrv","shard":4,"total":5},{"name":"MSRV (windows, 5/5)","toolchain":"msrv","shard":5,"total":5}]' || '[{"name":"test (windows, 1/10)","toolchain":"pinned","shard":1,"total":10},{"name":"test (windows, 2/10)","toolchain":"pinned","shard":2,"total":10},{"name":"test (windows, 3/10)","toolchain":"pinned","shard":3,"total":10},{"name":"test (windows, 4/10)","toolchain":"pinned","shard":4,"total":10},{"name":"test (windows, 5/10)","toolchain":"pinned","shard":5,"total":10},{"name":"test (windows, 6/10)","toolchain":"pinned","shard":6,"total":10},{"name":"test (windows, 7/10)","toolchain":"pinned","shard":7,"total":10},{"name":"test (windows, 8/10)","toolchain":"pinned","shard":8,"total":10},{"name":"test (windows, 9/10)","toolchain":"pinned","shard":9,"total":10},{"name":"test (windows, 10/10)","toolchain":"pinned","shard":10,"total":10}]') }}
     env:
-      SCCACHE_GHA_ENABLED: "true"
       RUSTC_WRAPPER: sccache
       SHERPA_ONNX_ARCHIVE_DIR: ${{ github.workspace }}\third-party\sherpa-onnx\1.13.6
       LIBCLANG_PATH: C:\Program Files\LLVM\bin
@@ -306,6 +350,9 @@ jobs:
         with:
           persist-credentials: false
           submodules: false
+      - name: Exclude build paths from Windows Defender
+        shell: pwsh
+        run: ./scripts/ci/defender-ci.ps1
       - name: Select the declared Rust toolchain
         shell: pwsh
         run: |
@@ -322,6 +369,15 @@ jobs:
       - name: Fetch third-party code
         shell: pwsh
         run: ./scripts/setup/fetch-third-party.ps1
+      - name: Configure sccache
+        shell: pwsh
+        env:
+          R2_ENDPOINT: ${{ vars.SCCACHE_R2_ENDPOINT }}
+          R2_BUCKET: ${{ vars.SCCACHE_R2_BUCKET }}
+          R2_KEY_PREFIX: ${{ vars.SCCACHE_R2_KEY_PREFIX }}
+          R2_ACCESS_KEY_ID: ${{ secrets.SCCACHE_R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_R2_SECRET_ACCESS_KEY }}
+        run: python scripts/ci/configure-sccache.py
       # mozilla-actions/sccache-action v0.0.11
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
       # actions/cache v6.1.0 (see the clippy job)
@@ -344,8 +400,10 @@ jobs:
       # here would link the same file. Linux x86_64 is checked the same way in
       # linux-check; macOS links it from its own pinned archive on the mac
       # branch, and on Windows on ARM the feature compiles to nothing
-      # (TECHNICAL §12).
+      # (TECHNICAL §12). Run once per toolchain on shard 2 (keeping the
+      # extra check off shard 1, where `apps/koru` alone sets the critical path).
       - name: cargo check (recognition)
+        if: matrix.shard == 2
         env:
           ORT_LIB_PATH: ${{ github.workspace }}\third-party\sherpa-onnx\1.13.6\sherpa-onnx-v1.13.6-win-x64-static-MT-Release-no-tts-lib\lib
         run: cargo check -p koru-read-worker -p koru-read-paddle -p koru-read-bench --features koru-read-worker/recognition,koru-read-paddle/runtime,koru-read-bench/recognition --all-targets --locked
@@ -365,17 +423,83 @@ jobs:
       # pipelines on the software rasterizer at startup — over ten seconds of
       # every core, five Agents at a time — and the Codex fixture's handshake
       # times out under it. No test draws, so nothing is warmed (reference/ENV.md).
-      - name: cargo test --workspace
+      - name: cargo test (shard ${{ matrix.shard }}/${{ matrix.total }})
+        shell: pwsh
         env:
           KORU_NO_GPU_WARMUP: "1"
-        run: cargo test --workspace --locked
+        run: |
+          $packages = @(
+            python scripts/ci/select-test-shard.py --shard ${{ matrix.shard }} --total ${{ matrix.total }} |
+              ForEach-Object { $_.Trim() } |
+              Where-Object { $_ -ne '' }
+          )
+          if ($LASTEXITCODE -ne 0 -or $packages.Count -eq 0) {
+            throw 'Failed to select test shard ${{ matrix.shard }}/${{ matrix.total }}'
+          }
+          $pkgArgs = @()
+          foreach ($pkg in $packages) { $pkgArgs += @('-p', $pkg) }
+          Write-Host "Running cargo test for $($packages.Count) packages in shard ${{ matrix.shard }}/${{ matrix.total }}"
+          cargo test @pkgArgs --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Windows setup and repository script regressions
-        if: matrix.toolchain == 'pinned'
+        if: matrix.toolchain == 'pinned' && matrix.shard == 2
         run: python -m unittest discover -s scripts/checks -p 'test_*.py'
-      # Packaging is a release build of its own (about 24 minutes), so like
-      # MSRV it runs after a merge, on main only.
+
+  # Packaging is a release build of its own (~25-30 minutes), so it runs after
+  # a merge on main only — in parallel with the test shards rather than serially
+  # after them.
+  package:
+    name: package (windows)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      RUSTC_WRAPPER: sccache
+      SHERPA_ONNX_ARCHIVE_DIR: ${{ github.workspace }}\third-party\sherpa-onnx\1.13.6
+      LIBCLANG_PATH: C:\Program Files\LLVM\bin
+    steps:
+      # actions/checkout v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          submodules: false
+      - name: Exclude build paths from Windows Defender
+        shell: pwsh
+        run: ./scripts/ci/defender-ci.ps1
+      - name: Fetch third-party code
+        shell: pwsh
+        run: ./scripts/setup/fetch-third-party.ps1
+      - name: Configure sccache
+        shell: pwsh
+        env:
+          R2_ENDPOINT: ${{ vars.SCCACHE_R2_ENDPOINT }}
+          R2_BUCKET: ${{ vars.SCCACHE_R2_BUCKET }}
+          R2_KEY_PREFIX: ${{ vars.SCCACHE_R2_KEY_PREFIX }}
+          R2_ACCESS_KEY_ID: ${{ secrets.SCCACHE_R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_R2_SECRET_ACCESS_KEY }}
+        run: python scripts/ci/configure-sccache.py
+      # mozilla-actions/sccache-action v0.0.11
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
+      # actions/cache v6.1.0
+      - id: sherpa
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: third-party/sherpa-onnx/1.13.6
+          key: sherpa-no-tts-${{ runner.os }}-${{ hashFiles('scripts/setup/fetch-voice-runtime.ps1') }}
+      - name: Fetch the sherpa-onnx archive
+        shell: pwsh
+        run: ./scripts/setup/fetch-voice-runtime.ps1
+      # actions/cache v6.1.0
+      - id: fonts
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: assets/fonts/
+          key: fonts-${{ hashFiles('scripts/setup/fonts.manifest', 'scripts/setup/fetch-fonts.ps1') }}
+      - name: Fetch fonts
+        if: steps.fonts.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: ./scripts/setup/fetch-fonts.ps1
       - name: Package and check the public build
-        if: matrix.toolchain == 'pinned' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: pwsh
         run: |
           cargo run --locked -p koru-release -- dist-local beta 0.0.0-ci

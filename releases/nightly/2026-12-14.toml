@@ -1,0 +1,39 @@
+title = "Koru Code preview, Bot assignments and Metrics, and more coding agents"
+
+summary = [
+  "Preview Koru Code on desktop with projects, Git worktrees, agent sessions, and a Files pane.",
+  "Assign documents, excerpts, and tasks to one or more Bots, track costs and tool timings in Bot Metrics, and manage Bot settings across General, Library, and Access tabs.",
+  "Run GitHub Copilot, Qwen Code, Muse Code, and built-in Antigravity ACP directly in desktop chats, and insert terminal newlines with Shift+Enter.",
+]
+
+body = """
+All changes in this nightly are on desktop (Windows, macOS, and Linux). Mobile apps have no changes since the previous nightly.
+
+## Koru Code (nightly preview)
+
+Koru Code is now available to preview on desktop nightly builds (and stays hidden in stable and beta builds).
+
+- **Projects, worktrees, and sessions**: Open the Code section in the sidebar to add local or Git-backed projects, create and manage Git worktrees, start Chat or Terminal sessions with your coding agents, and inspect project files in the read-only Files pane beside an active session.
+- **Project and worktree controls**: Create projects directly from the Code heading's `+` button, open project menus from project rows, remove projects even when sessions are running (with a confirmation dialog listing active sessions to stop without deleting files on disk), and read long paths cleanly in the Remove worktree dialog without horizontal overflow.
+- **Shared model picker**: Code forms now use the same Agent & Model picker as Chat and Bots, bringing favorites, account switching, effort levels, Fast mode, long-context toggles, and cross-agent search.
+
+## Bots
+
+- **Assignments and shared Rooms**: Assign a whole document, a selected excerpt, or a task to one or more Bots from the editor menu or `@` picker, or link an existing conversation instead of starting a new one. Keep the source document in view while answering Bot questions, follow up in the side pane or full tab, and open generated files directly from the source or thread. Multi-Bot assignments open a shared Room where Bots take turns, hand off work, and keep attributed history and outputs even if a Bot later leaves.
+- **Bot Metrics**: Open the **Metrics** tab to track workspace, Bot, Routine, and account usage across four date ranges, with live counts while history loads. Expand tool categories to inspect time, call counts, failures, estimated tokens per call, cache-read share, and measured request and result sizes by service and operation.
+- **Reorganized Bot settings**: Bot settings are now grouped into **General**, **Library**, and **Access** tabs. Unsaved drafts stay intact when switching tabs, a dot marks tabs with pending edits, avatar styles can be previewed before saving, and adding knowledge references stays separate from edit permissions.
+- **Routines and chat links**: Routine lists stay ordered consistently across refreshes, inline page references preserve their destination links, and Bot mentions no longer swallow trailing punctuation.
+
+## Coding agents in Chat
+
+- **Antigravity built-in ACP**: Antigravity now connects directly through `agy acp --stdio` (version 1.5.30 or newer) using your existing `agy login`, removing the separate Windows-only server download and working across desktop platforms.
+- **Copilot, Qwen Code, and Muse Code**: GitHub Copilot, Qwen Code, and Muse Code now run as managed coding-agent chats with approval-mode mapping alongside Claude, Codex, OpenCode, Kimi, Grok, and Devin.
+- **Discovery and compatibility**: Koru now checks common installer directories when `PATH` is stale, shows updated CLI update and sign-in hints, and accepts newer Claude adapter versions during handshake.
+
+## Editing, terminals, and imports
+
+- **Inline Find**: Reopening Find (`Ctrl+F` / `Cmd+F`) in a document now selects the previous query so you can press Enter to reuse it or start typing immediately to replace it.
+- **Terminal newlines**: Press `Shift+Enter` or `Alt+Enter` in terminals and pending-input composers to insert a newline without submitting.
+- **Imports**: Imports that complete with minor adjustments now create a note titled **Import report** instead of `FAILED`. Large single-file Evernote (`.enex`) exports now report progress continuously and process much faster.
+- **Reminders**: Background reminder checks back off calmly when a profile is unavailable instead of retrying aggressively.
+"""

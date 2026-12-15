@@ -261,6 +261,10 @@ pub struct BuiltInDocument {
     /// line to the shell's spell worker. Rebuilt with the view on `reseat`,
     /// which is what re-subscribes its change tracker to the new document.
     spelling: spelling::SpellCheck,
+    /// Set while the host's active `WorkspaceDoc` does not match this view's
+    /// `document_id` (e.g. an unfocused split pane), so `maintenance_deadline`
+    /// does not spin on a spelling check that `maintain` must defer.
+    spelling_paused: bool,
     /// What the open context menu says about the clicked misspelling, frozen
     /// at open (D13) so the menu never relabels under the pointer. Assigned —
     /// to a snapshot or to `None` — on every context-menu open.
@@ -508,6 +512,7 @@ impl BuiltInDocument {
                     native_ime_owner: next_native_ime_owner(),
                     document_id: ws.stamped_document_id(),
                     spelling: spelling::SpellCheck::new(),
+                    spelling_paused: false,
                     context_spelling: None,
                     diagrams: diagrams::Diagrams::new(),
                 }
@@ -598,6 +603,7 @@ impl BuiltInDocument {
             native_ime_owner: next_native_ime_owner(),
             document_id: ws.stamped_document_id(),
             spelling: spelling::SpellCheck::new(),
+            spelling_paused: false,
             context_spelling: None,
             diagrams: diagrams::Diagrams::new(),
         }
@@ -657,6 +663,7 @@ impl BuiltInDocument {
             native_ime_owner: next_native_ime_owner(),
             document_id: ws.stamped_document_id(),
             spelling: spelling::SpellCheck::new(),
+            spelling_paused: false,
             context_spelling: None,
             diagrams: diagrams::Diagrams::new(),
         }

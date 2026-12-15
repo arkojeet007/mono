@@ -820,6 +820,29 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
             .filter(|_| self.state.context_open)
     }
 
+    /// Place the popover panel relative to its anchor. Once an open popover
+    /// opens above its anchor, keep it above for the rest of this open session
+    /// so switching to a shorter agent or page never jumps it downward.
+    fn place_panel(&self, place: super::Place, w: f32, h: f32) -> koru_draw::geometry::Rect {
+        if self.state.pinned_above.get() {
+            return PopoverShell::anchored_above(
+                place.anchor,
+                place.viewport,
+                w,
+                h,
+                PopoverAlign::End,
+            )
+            .rect;
+        }
+        let rect =
+            PopoverShell::anchored(place.anchor, place.viewport, w, h, PopoverAlign::End).rect;
+        if place.viewport.h > 0.0 && place.anchor.h > 0.0 && rect.y + rect.h <= place.anchor.y + 1.0
+        {
+            self.state.pinned_above.set(true);
+        }
+        rect
+    }
+
     /// The picker follows its anchor and flips to the side with room.
     pub fn geometry(&self) -> Option<Geometry> {
         if !self.open {
@@ -829,14 +852,7 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
         if let Some(report) = self.context_page() {
             let place = self.inputs.place;
             let w = super::report::PAGE_W.min(place.viewport.w);
-            let panel = PopoverShell::anchored(
-                place.anchor,
-                place.viewport,
-                w,
-                report.page_height(w),
-                PopoverAlign::End,
-            )
-            .rect;
+            let panel = self.place_panel(place, w, report.page_height(w));
             let spec = Spec {
                 context_page: Some(report.clone()),
                 ..Spec::default()
@@ -868,15 +884,9 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
             + switch
                 .as_ref()
                 .map_or(0.0, |switch| elements::switch_bar_height(switch, w));
-        let panel = PopoverShell::anchored(
-            place.anchor,
-            place.viewport,
-            w,
-            (h + report_h)
-                .min((place.viewport.h - 2.0 * theme::overlay::popover().viewport_inset).max(1.0)),
-            PopoverAlign::End,
-        )
-        .rect;
+        let panel_h = (h + report_h)
+            .min((place.viewport.h - 2.0 * theme::overlay::popover().viewport_inset).max(1.0));
+        let panel = self.place_panel(place, w, panel_h);
         // The footer as it is drawn: its pills are as wide as their words.
         let spec = Spec {
             footer: self.footer(),
@@ -1414,6 +1424,7 @@ impl<'v, 'a, P: AgentId> ModelPicker<'v, 'a, P> {
     pub fn close(&mut self) {
         *self.open = false;
         self.state.context_open = false;
+        self.state.pinned_above.set(false);
         self.state.scroll_drag = None;
         self.tooltip.clear();
     }
@@ -1527,6 +1538,7 @@ impl<'v, 'a, P: AgentId> ModelPicker<'v, 'a, P> {
         self.state.query.set_text(self.engine, "");
         self.state.focus = PickerFocus::Search;
         self.state.context_open = false;
+        self.state.pinned_above.set(false);
         self.state.scroll_drag = None;
         self.state.offset = 0;
         self.highlight_current_row();

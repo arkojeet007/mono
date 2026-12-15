@@ -264,6 +264,11 @@ impl MainView {
         rev.finish()
     }
 
+    /// Whether the active tab has a document body that could be projected.
+    pub(crate) fn has_accessible_body(&self) -> bool {
+        leaf(self).is_some()
+    }
+
     /// Everything the document body contributes to this publish.
     ///
     /// `Some(container)` when the caller is publishing the shell and wants a
@@ -537,6 +542,10 @@ impl MainView {
     /// (`PaneAccessibility::listening`), which is the same bargain the explore
     /// column's revision makes: an ordinary session never runs this at all.
     pub(crate) fn document_revision(&self, rev: &mut Revision) {
+        if self.body_withheld_by_surface(self.blockers()) {
+            rev.byte(0);
+            return;
+        }
         let Some(leaf) = leaf(self) else {
             rev.byte(0);
             return;
@@ -815,6 +824,12 @@ impl Bodies {
     fn remember_pills(&mut self, cx: &Shell, row: &RowUpdate) {
         self.published_pills
             .insert(row.id, pill_occurrences(cx, row.id, &row.objects));
+    }
+
+    /// Whether the client currently holds a published document body container
+    /// (`s:body#root`) that loose body deltas can update in place.
+    pub(crate) fn holds_body(&self) -> bool {
+        self.published_tab.is_some()
     }
 
     /// The chrome fingerprint the client is holding, and whether it is still

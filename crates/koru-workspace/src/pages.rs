@@ -206,10 +206,24 @@ impl PageEntry {
     }
 }
 
+/// Cached result of [`Workspace::ensure_page`] once a page is seated in the
+/// workspace, keyed by the workspace, system/manifest frontiers, and entry
+/// phase so idle wakes avoid repeating Loro lookups and UUID v5 hashing.
+pub(crate) struct CachedPageState {
+    workspace: WorkspaceId,
+    system: Option<loro::Frontiers>,
+    manifest: Option<loro::Frontiers>,
+    document: DocumentId,
+    generation: u64,
+    phase: PagePhase,
+    state: PageState,
+}
+
 /// Every page document this process is responsible for, by id.
 #[derive(Default)]
 pub struct PageRegistry {
     entries: HashMap<DocumentId, PageEntry>,
+    state_cache: HashMap<PageKey, CachedPageState>,
     /// Explicit local requests only: received events never enter this map.
     pending_purges: HashMap<DocumentId, purge::PendingPurge>,
     purge_discovery:

@@ -147,6 +147,20 @@ impl SourceStage {
             let blobs =
                 blobs.ok_or_else(|| ImportError::new("resource stage has no blob destination"))?;
             let mut stored = std::collections::BTreeMap::new();
+            let total_spools: usize = {
+                let mut unique = std::collections::BTreeSet::new();
+                for binding in &self.resource_bindings {
+                    unique.insert(binding.spool);
+                }
+                unique.len()
+            };
+            if let Some(progress) = progress {
+                progress.update(
+                    koru_import::ImportStage::ReadingMedia,
+                    0,
+                    Some(total_spools),
+                );
+            }
             for binding in &self.resource_bindings {
                 if stored.contains_key(&binding.spool) {
                     continue;
@@ -165,16 +179,26 @@ impl SourceStage {
                     return Err(ImportError::cancelled());
                 }
                 stored.insert(binding.spool, result);
+                if let Some(progress) = progress {
+                    progress.update(
+                        koru_import::ImportStage::ReadingMedia,
+                        stored.len(),
+                        Some(total_spools),
+                    );
+                }
+            }
+            let mut bindings_by_doc: std::collections::HashMap<_, Vec<&ResourceBinding>> =
+                std::collections::HashMap::new();
+            for binding in &self.resource_bindings {
+                bindings_by_doc
+                    .entry(binding.document)
+                    .or_default()
+                    .push(binding);
             }
             for document in &mut self.documents {
-                let bindings = self
-                    .resource_bindings
-                    .iter()
-                    .filter(|binding| binding.document == document.id)
-                    .collect::<Vec<_>>();
-                if bindings.is_empty() {
+                let Some(bindings) = bindings_by_doc.get(&document.id) else {
                     continue;
-                }
+                };
                 let mut workspace = WorkspaceDoc::from_snapshot(&document.snapshot)
                     .map_err(|error| ImportError::new(error.to_string()))?;
                 for binding in bindings {

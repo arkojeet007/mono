@@ -4978,7 +4978,6 @@ fn agents_mode_projects_the_catalog_to_rows() {
     assert_eq!(
         agent_labels(&v),
         vec![
-            ("Projects", 0),
             ("Alpha", 0),
             ("one", 1),
             // Case-folded name order, so "beta" sorts beside "Alpha" rather
@@ -4988,8 +4987,8 @@ fn agents_mode_projects_the_catalog_to_rows() {
     );
 }
 
-/// An empty Code catalog shows only the `Projects` heading row (with `+`);
-/// the dashed "No projects yet" empty card renders beneath it.
+/// An empty Code catalog has no rows; the dashed "No projects yet" empty card
+/// renders below the Code heading (which carries `+` beside `…`).
 #[test]
 fn an_empty_agents_catalog_shows_the_heading_and_no_unassigned_bucket() {
     let (mut v, _here) = agents_pane();
@@ -4997,8 +4996,8 @@ fn an_empty_agents_catalog_shows_the_heading_and_no_unassigned_bucket() {
     v.rebuild_from_entries(&[]);
     assert_eq!(
         agent_labels(&v),
-        vec![("Projects", 0)],
-        "no Unassigned or Schedules rows appear in an empty Code catalog"
+        Vec::<(&str, u16)>::new(),
+        "no Projects, Unassigned, or Schedules rows appear in an empty Code catalog"
     );
 }
 
@@ -5015,8 +5014,8 @@ fn selecting_a_session_reports_open_session() {
     v.set_agent_sessions(vec![session]);
 
     let a = area();
-    // Rows: [Projects, Alpha, one].
-    let (_, r) = v.row_rects(a)[2];
+    // Rows: [Alpha, one].
+    let (_, r) = v.row_rects(a)[1];
     assert_eq!(
         v.mouse_down(a, VIEW, on_label(r), r.centre().1, false),
         Outcome::Consumed,
@@ -5026,26 +5025,22 @@ fn selecting_a_session_reports_open_session() {
 
     // Enter on the focused row answers the same thing.
     assert!(v.focus_tree(a));
-    v.focus = Some(v.rows[2].node);
+    v.focus = Some(v.rows[1].node);
     assert_eq!(
         v.nav_key(a, &Key::Named(NamedKey::Enter)),
         Some(Outcome::OpenSession(id))
     );
 
     // A plain press on the project row folds it in place — its verbs are the
-    // right-click menu's, so there is nothing else the press could mean.
-    let (_, r) = v.row_rects(a)[1];
+    // project menu's, so there is nothing else the press could mean.
+    let (_, r) = v.row_rects(a)[0];
     assert_eq!(
         v.mouse_down(a, VIEW, on_label(r), r.centre().1, false),
         Outcome::Consumed
     );
     // The container rebuilds on any explore press; this is that rebuild.
     v.rebuild_from_entries(&[]);
-    assert_eq!(
-        agent_labels(&v),
-        vec![("Projects", 0), ("Alpha", 0)],
-        "folded shut"
-    );
+    assert_eq!(agent_labels(&v), vec![("Alpha", 0)], "folded shut");
 }
 
 /// The Agents folds live in their own set: folding a project survives a round
@@ -5059,7 +5054,7 @@ fn agents_folds_survive_a_mode_round_trip() {
     v.set_agent_sessions(vec![a_session("one", Some(project.id), 1)]);
 
     let a = area();
-    let (_, r) = v.row_rects(a)[1];
+    let (_, r) = v.row_rects(a)[0];
     v.mouse_down(a, VIEW, on_label(r), r.centre().1, false);
 
     // Documents mode rebuilds from a manifest that knows nothing of the
@@ -5067,40 +5062,35 @@ fn agents_folds_survive_a_mode_round_trip() {
     v.show_documents();
     v.rebuild_from_entries(&entries(&[("Doc", None)]));
     v.show_agents();
-    assert_eq!(
-        agent_labels(&v),
-        vec![("Projects", 0), ("Alpha", 0)],
-        "still folded"
-    );
+    assert_eq!(agent_labels(&v), vec![("Alpha", 0)], "still folded");
     assert!(v.agent_collapsed.contains(&group));
 }
 
-/// The heading's `+` is the create affordance: a press in its reserved
-/// trailing lane reports `NewAgentProject`, and a press on the label is
-/// furniture — consumed, focusing nothing.
+/// The Code heading carries `+` (New project) immediately left of `…`
+/// (matching the Bots view): pressing `+` reports `NewAgentProject`.
 #[test]
 fn the_projects_heading_carries_the_create_affordance() {
     let (mut v, _here) = agents_pane();
     v.rebuild_from_entries(&[]);
 
     let a = area();
-    let (_, r) = v.row_rects(a)[0];
-    let parts = v.row_parts(&v.rows[0].clone(), r);
-    assert_eq!(
-        v.mouse_down(a, VIEW, parts.dots.centre().0, r.centre().1, false),
-        Outcome::NewAgentProject
+    let plus = v.code_new_button_rect(a);
+    let more = v.actions_button(a);
+    assert!(plus.w > 0.0 && more.w > 0.0);
+    assert!(
+        plus.x + plus.w <= more.x,
+        "Code heading `+` sits left of `…` (plus={plus:?}, more={more:?})"
     );
     assert_eq!(
-        v.mouse_down(a, VIEW, on_label(r), r.centre().1, false),
-        Outcome::Consumed,
-        "the label is furniture"
+        v.mouse_down(a, VIEW, plus.centre().0, plus.centre().1, false),
+        Outcome::NewAgentProject
     );
     assert_eq!(v.focused(), None, "a heading never takes the keyboard");
 }
 
 /// The right-click menus, Koru Terminal's shapes: a project row raises its
-/// menu, the bucket and empty tree space raise the launch-only menu, and a
-/// session row's menu is not offered here.
+/// menu, empty tree space raises the launch-only menu, and a session row raises
+/// its own menu.
 #[test]
 fn agents_right_click_raises_the_tree_menus() {
     let (mut v, here) = agents_pane();
@@ -5112,33 +5102,25 @@ fn agents_right_click_raises_the_tree_menus() {
     v.set_agent_sessions(vec![one, a_session("loose", None, 2)]);
 
     let a = area();
-    // Rows: [Projects, Alpha, one, Unassigned, loose].
-    let row_y: Vec<f32> = (0..6).map(|i| row_centre(&v, a, i)).collect();
+    // Rows: [Alpha, one].
+    let row_y: Vec<f32> = (0..3).map(|i| row_centre(&v, a, i)).collect();
     assert_eq!(
-        v.context_menu(a, on_label(a), row_y[1]),
+        v.context_menu(a, on_label(a), row_y[0]),
         Outcome::AgentTreeMenu {
             project: Some(id),
-            at: (on_label(a), row_y[1]),
+            at: (on_label(a), row_y[0]),
         },
         "a project row raises its own menu"
     );
     assert_eq!(
-        v.context_menu(a, on_label(a), row_y[3]),
-        Outcome::AgentTreeMenu {
-            project: None,
-            at: (on_label(a), row_y[3]),
-        },
-        "the bucket offers only New session — it is not a project"
-    );
-    assert_eq!(
-        v.context_menu(a, on_label(a), row_y[2]),
+        v.context_menu(a, on_label(a), row_y[1]),
         Outcome::AgentSessionMenu {
             session,
-            at: (on_label(a), row_y[2]),
+            at: (on_label(a), row_y[1]),
         },
         "a session row raises its own menu (Q-E7 P8)"
     );
-    let below = row_y[5] + theme::NAV_ROW_H;
+    let below = row_y[2] + theme::NAV_ROW_H;
     assert_eq!(
         v.context_menu(a, on_label(a), below),
         Outcome::AgentTreeMenu {
@@ -5359,18 +5341,18 @@ fn dragging_a_session_onto_a_project_reports_the_move() {
     v.set_agent_sessions(vec![one, a_session("loose", None, 2)]);
 
     let a = area();
-    // Rows: [Projects, Alpha, one, Beta].
-    let row_y: Vec<f32> = (0..4).map(|i| row_centre(&v, a, i)).collect();
-    let grab_y = row_y[2];
+    // Rows: [Alpha, one, Beta].
+    let row_y: Vec<f32> = (0..3).map(|i| row_centre(&v, a, i)).collect();
+    let grab_y = row_y[1];
     let drag_to = |v: &mut ExploreView, to: f32| {
-        let (_, r) = v.row_rects(a)[2];
+        let (_, r) = v.row_rects(a)[1];
         v.mouse_down(a, VIEW, on_label(r), grab_y, false);
         v.mouse_move(a, VIEW, on_label(r), to);
         v.mouse_up()
     };
 
     assert_eq!(
-        drag_to(&mut v, row_y[3]),
+        drag_to(&mut v, row_y[2]),
         Outcome::MoveSessionToProject {
             session,
             project: Some(beta_id),
@@ -5378,19 +5360,14 @@ fn dragging_a_session_onto_a_project_reports_the_move() {
         "dropped on the Beta group row"
     );
     assert_eq!(
-        drag_to(&mut v, row_y[1]),
-        Outcome::Consumed,
-        "dropped where it already is: a no-op, not a verb"
-    );
-    assert_eq!(
         drag_to(&mut v, row_y[0]),
         Outcome::Consumed,
-        "the heading is not a destination"
+        "dropped where it already is: a no-op, not a verb"
     );
     // The cache was never reordered: the catalog's collation stands.
     assert_eq!(
         agent_labels(&v),
-        vec![("Projects", 0), ("Alpha", 0), ("one", 1), ("Beta", 0)]
+        vec![("Alpha", 0), ("one", 1), ("Beta", 0)]
     );
 }
 
@@ -5414,14 +5391,18 @@ fn agents_catalog_helpers_answer_the_menu_and_the_create() {
     );
     assert_eq!(v.agent_project_name(id), Some("Alpha"));
     assert_eq!(v.agent_project_root(id), Some("C:/work/alpha"));
-    assert!(v.agent_project_has_running(id), "one is Running");
+    assert_eq!(
+        v.agent_project_running_sessions(id),
+        vec!["one".to_owned()],
+        "one is Running"
+    );
 
     let mut ended = a_session("one", Some(id), 1);
     ended.process = ProcessState::Exited { code: Some(0) };
     v.set_agent_sessions(vec![ended]);
     assert!(
-        !v.agent_project_has_running(id),
-        "an exited session no longer refuses the delete"
+        v.agent_project_running_sessions(id).is_empty(),
+        "an exited session is no longer reported as running"
     );
 
     assert_eq!(
@@ -5557,7 +5538,6 @@ fn a_run_row_reports_open_run_and_lives_under_its_own_heading() {
     assert_eq!(
         agent_labels(&v),
         vec![
-            ("Projects", 0),
             ("Alpha", 0),
             ("one", 1),
             ("Runs", 0),
@@ -5567,7 +5547,7 @@ fn a_run_row_reports_open_run_and_lives_under_its_own_heading() {
     );
 
     let a = area();
-    let (_, r) = v.row_rects(a)[4];
+    let (_, r) = v.row_rects(a)[3];
     // **On the release, as a session row is.** The press seeds a latent
     // drag: a run can be dragged, to exactly one place — the pinned Trash
     // row (P7a) — and a press that opened the run immediately would open it
@@ -5577,11 +5557,11 @@ fn a_run_row_reports_open_run_and_lives_under_its_own_heading() {
         Outcome::Consumed
     );
     assert_eq!(v.mouse_up(), Outcome::OpenRun(run));
-    assert_eq!(v.agent_run(v.rows[4].node), Some(run));
+    assert_eq!(v.agent_run(v.rows[3].node), Some(run));
 
     // Enter on the focused row answers the same thing.
     assert!(v.focus_tree(a));
-    v.focus = Some(v.rows[4].node);
+    v.focus = Some(v.rows[3].node);
     assert_eq!(
         v.nav_key(a, &Key::Named(NamedKey::Enter)),
         Some(Outcome::OpenRun(run))
@@ -5603,10 +5583,7 @@ fn a_run_row_reports_open_run_and_lives_under_its_own_heading() {
     // And with no runs the heading is gone: an empty group beside real
     // content is noise.
     assert!(v.set_agent_runs(Vec::new()));
-    assert_eq!(
-        agent_labels(&v),
-        vec![("Projects", 0), ("Alpha", 0), ("one", 1)]
-    );
+    assert_eq!(agent_labels(&v), vec![("Alpha", 0), ("one", 1)]);
 }
 /// **A run's session sits under its run, and an unrelated one stays in the
 /// bucket** (ADR-361).
@@ -5645,7 +5622,6 @@ fn a_runs_session_is_drawn_under_the_run_and_leaves_the_others_alone() {
     assert_eq!(
         agent_labels(&v),
         vec![
-            ("Projects", 0),
             ("Alpha", 0),
             ("bash", 1),
             ("Runs", 0),
@@ -5656,13 +5632,13 @@ fn a_runs_session_is_drawn_under_the_run_and_leaves_the_others_alone() {
     );
 
     // The nested row is the one the run named.
-    let nested = v.rows[5].node;
+    let nested = v.rows[4].node;
     assert_eq!(v.agent_session_id(nested), Some(mine_id));
 
     // Pressing the nested row asks for that session, exactly as a row in a
     // project does — the tree says which session, never how it is opened.
     let a = area();
-    let (_, r) = v.row_rects(a)[5];
+    let (_, r) = v.row_rects(a)[4];
     assert_eq!(
         v.mouse_down(a, VIEW, on_label(r), r.centre().1, false),
         Outcome::Consumed,
@@ -5673,8 +5649,8 @@ fn a_runs_session_is_drawn_under_the_run_and_leaves_the_others_alone() {
     // The run folds like the group it has become, and its session goes with
     // it. Pressing the caret, not the row: the row itself still opens the
     // run.
-    let (_, run_rect) = v.row_rects(a)[4];
-    let row = v.rows[4].clone();
+    let (_, run_rect) = v.row_rects(a)[3];
+    let row = v.rows[3].clone();
     let (cx, cy) = v.caret_rect(&row, run_rect).centre();
     assert_eq!(v.mouse_down(a, VIEW, cx, cy, false), Outcome::Consumed);
     v.show_documents();
@@ -5687,8 +5663,8 @@ fn a_runs_session_is_drawn_under_the_run_and_leaves_the_others_alone() {
     assert!(v.agent_collapsed.contains(&row.node));
     // Open it again, so the last assertion is about the listing rather than
     // about a fold left behind.
-    let (_, run_rect) = v.row_rects(a)[4];
-    let (cx, cy) = v.caret_rect(&v.rows[4].clone(), run_rect).centre();
+    let (_, run_rect) = v.row_rects(a)[3];
+    let (cx, cy) = v.caret_rect(&v.rows[3].clone(), run_rect).centre();
     assert_eq!(v.mouse_down(a, VIEW, cx, cy, false), Outcome::Consumed);
 
     // A run this device is not driving has no child at all.
@@ -5706,7 +5682,6 @@ fn a_runs_session_is_drawn_under_the_run_and_leaves_the_others_alone() {
     assert_eq!(
         agent_labels(&v),
         vec![
-            ("Projects", 0),
             ("Alpha", 0),
             ("bash", 1),
             ("Runs", 0),
@@ -5729,7 +5704,7 @@ fn the_bucket_goes_when_every_session_it_held_is_under_a_run() {
     v.set_agent_sessions(sessions);
     assert_eq!(
         agent_labels(&v),
-        vec![("Projects", 0)],
+        Vec::<(&str, u16)>::new(),
         "Unassigned bucket is omitted in Code mode"
     );
 
@@ -5762,7 +5737,6 @@ fn the_bucket_goes_when_every_session_it_held_is_under_a_run() {
     assert_eq!(
         labels,
         vec![
-            ("Projects", 0),
             ("Runs", 0),
             (names[0].as_str(), 1),
             ("Codex (Embedded)", 2),
@@ -6208,7 +6182,7 @@ fn schedules_are_omitted_from_the_code_sidebar() {
     let labels = agent_labels(&view);
     assert_eq!(
         labels,
-        vec![("Projects", 0)],
+        Vec::<(&str, u16)>::new(),
         "Schedules section is not shown in Koru Code sidebar"
     );
 }
@@ -6219,9 +6193,9 @@ fn schedules_are_omitted_from_the_code_sidebar() {
 fn empty_code_sidebar_and_long_arabic_project_names_stay_inside_the_column() {
     let (mut view, here) = agents_pane();
     let a = area();
-    // Empty state: only Projects heading row + dashed empty card renders.
+    // Empty state: no rows + dashed empty card renders.
     view.set_agent_projects(Vec::new());
-    assert_eq!(agent_labels(&view), vec![("Projects", 0)]);
+    assert_eq!(agent_labels(&view), Vec::<(&str, u16)>::new());
     draw_once(&mut view, a);
 
     // Long RTL project name stays inside the label lane.
@@ -7281,7 +7255,7 @@ fn code_quick_filter_narrows_projects_worktrees_and_recorded_chat_titles() {
     view.agent_projects = vec![ProjectSummary {
         id: project_id,
         name: "koru-mono".into(),
-        root_directory: Some("D:/projects/koru-mono".into()),
+        root_directory: Some("D:/work/koru-mono".into()),
         workspace_scope: None,
         created_at_ms: 0,
     }];
@@ -7290,7 +7264,7 @@ fn code_quick_filter_narrows_projects_worktrees_and_recorded_chat_titles() {
         WorktreeListOutcome::Worktrees {
             worktrees: vec![
                 WorktreeSummary {
-                    path: "D:/projects/koru-mono".into(),
+                    path: "D:/work/koru-mono".into(),
                     name: "main".into(),
                     home: true,
                     locked: false,
@@ -7310,7 +7284,7 @@ fn code_quick_filter_narrows_projects_worktrees_and_recorded_chat_titles() {
                     }),
                 },
                 WorktreeSummary {
-                    path: "D:/projects/orca-workspaces/koru-mono/bots".into(),
+                    path: "D:/work/orca-workspaces/koru-mono/bots".into(),
                     name: "sliechti/bots".into(),
                     home: false,
                     locked: false,
@@ -7329,17 +7303,17 @@ fn code_quick_filter_narrows_projects_worktrees_and_recorded_chat_titles() {
     // collapsed projects and restores the fold when cleared.
     view.agent_collapsed.insert(project_node);
     view.rebuild_agent_rows();
-    assert_eq!(labels(&view), ["Projects", "koru-mono"]);
+    assert_eq!(labels(&view), ["koru-mono"]);
 
     assert!(view.focus_tree(area()));
     assert_eq!(
         view.focus,
         Some(project_node),
-        "focus lands on the first project rather than the Projects heading"
+        "focus lands on the first project"
     );
 
     // Typing finds a worktree inside the collapsed project and keeps its
-    // ancestor project visible (dimmed), excluding the Projects header.
+    // ancestor project visible (dimmed).
     assert!(typed(&mut view, "bots"));
     assert_eq!(view.quick_filter(), Some("bots"));
     assert_eq!(labels(&view), ["koru-mono", "sliechti/bots"]);
@@ -7353,11 +7327,11 @@ fn code_quick_filter_narrows_projects_worktrees_and_recorded_chat_titles() {
         ModifiersState::empty()
     ));
     assert_eq!(view.quick_filter(), None);
-    assert_eq!(labels(&view), ["Projects", "koru-mono"]);
+    assert_eq!(labels(&view), ["koru-mono"]);
 
     // Recorded chat titles on a worktree are also searchable even when the
     // worktree's branch name is different.
-    let wt_node = ExploreView::code_worktree_node(project_id, "D:/projects/koru-mono");
+    let wt_node = ExploreView::code_worktree_node(project_id, "D:/work/koru-mono");
     view.agent_collapsed.remove(&project_node);
     view.rebuild_agent_rows();
     view.code_worktree_chat_titles
@@ -7381,7 +7355,7 @@ fn code_project_row_plus_button_requests_new_worktree_without_folding() {
     view.agent_projects = vec![ProjectSummary {
         id: project_id,
         name: "Koru".into(),
-        root_directory: Some("D:/projects/koru-mono".into()),
+        root_directory: Some("D:/work/koru-mono".into()),
         workspace_scope: None,
         created_at_ms: 0,
     }];
@@ -7389,7 +7363,7 @@ fn code_project_row_plus_button_requests_new_worktree_without_folding() {
         project_id,
         WorktreeListOutcome::Worktrees {
             worktrees: vec![WorktreeSummary {
-                path: "D:/projects/koru-mono".into(),
+                path: "D:/work/koru-mono".into(),
                 name: "main".into(),
                 home: true,
                 locked: false,
@@ -7416,12 +7390,64 @@ fn code_project_row_plus_button_requests_new_worktree_without_folding() {
         .find(|(idx, _)| *idx == project_row_idx)
         .expect("project rect");
     let parts = view.row_parts(&view.rows[project_row_idx], r);
-    let (px, py) = parts.dots.centre();
+    assert!(
+        parts.plus.w > 0.0 && parts.plus.x + parts.plus.w <= parts.dots.x,
+        "Git project row `+` sits left of `…` (plus={:?}, dots={:?})",
+        parts.plus,
+        parts.dots
+    );
+    let (px, py) = parts.plus.centre();
 
     let out = view.mouse_down(a, (a.w, a.h), px, py, false);
     assert_eq!(out, Outcome::NewWorktree(project_id));
     assert!(
         !view.agent_collapsed.contains(&project_node),
         "pressing the project row's + must not collapse the project"
+    );
+
+    let (dx, dy) = parts.dots.centre();
+    let menu_out = view.mouse_down(a, (a.w, a.h), dx, dy, false);
+    assert_eq!(
+        menu_out,
+        Outcome::AgentTreeMenu {
+            project: Some(project_id),
+            at: (parts.dots.x, parts.dots.y + parts.dots.h),
+        }
+    );
+    assert!(
+        !view.agent_collapsed.contains(&project_node),
+        "pressing the project row's … must not collapse the project"
+    );
+
+    // A non-Git project row still offers `…` on hover/click without a `+` lane.
+    let plain_id = ProjectId::mint();
+    let plain_node = NodeId::from_uuid(plain_id.as_uuid());
+    view.agent_projects.push(ProjectSummary {
+        id: plain_id,
+        name: "Plain".into(),
+        root_directory: Some("D:/work/plain".into()),
+        workspace_scope: None,
+        created_at_ms: 1,
+    });
+    view.rebuild_agent_rows();
+    let plain_idx = view
+        .rows
+        .iter()
+        .position(|r| r.node == plain_node)
+        .expect("non-Git project row");
+    let (_, plain_rect) = view
+        .row_rects(a)
+        .into_iter()
+        .find(|(idx, _)| *idx == plain_idx)
+        .expect("non-Git project rect");
+    let plain_parts = view.row_parts(&view.rows[plain_idx], plain_rect);
+    assert_eq!(plain_parts.plus.w, 0.0, "non-Git project has no + lane");
+    let (pdx, pdy) = plain_parts.dots.centre();
+    assert_eq!(
+        view.mouse_down(a, (a.w, a.h), pdx, pdy, false),
+        Outcome::AgentTreeMenu {
+            project: Some(plain_id),
+            at: (plain_parts.dots.x, plain_parts.dots.y + plain_parts.dots.h),
+        }
     );
 }

@@ -318,7 +318,7 @@ mod tests {
     }
 
     #[test]
-    fn following_a_pill_does_not_select_an_absent_code_row() {
+    fn following_a_pill_opens_code_sidebar_without_erasing_mode_on_document_refresh() {
         let (mut view, workspace) = crate::mainview::harness::on_document();
         let schedule = ScheduleId::mint();
         view.explore.set_agent_schedules(
@@ -327,19 +327,24 @@ mod tests {
         );
 
         assert!(view.reveal_schedule(schedule));
-        // Code deliberately omits the old Agents schedule section.
-        assert!(view.explore.agent_schedule_node(schedule).is_none());
         assert!(view.sidebar.is_open());
         assert_eq!(
             view.explore.navigator_mode(),
             crate::panes::explore::NavigatorMode::Code
         );
+        // The Code sidebar omits the Schedules section, so reveal_schedule
+        // opens the sidebar in Code mode with no schedule row to select and
+        // leaves it there across document refreshes.
+        assert_eq!(view.explore.agent_schedule_node(schedule), None);
+        assert!(view.explore.selection_nodes().is_empty());
+
         view.refresh_explore(&workspace.ws, true);
-        assert!(view.explore.agent_schedule_node(schedule).is_none());
         assert_eq!(
             view.explore.navigator_mode(),
-            crate::panes::explore::NavigatorMode::Code
+            crate::panes::explore::NavigatorMode::Code,
+            "the open document must not switch the sidebar away from Code"
         );
+        assert!(view.explore.selection_nodes().is_empty());
     }
 
     #[test]

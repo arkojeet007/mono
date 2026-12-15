@@ -111,6 +111,7 @@ pub(crate) struct MiniApp {
     pub tasks: TasksView,
     pub document: Option<DocumentId>,
     leaf: Option<Leaf>,
+    leaf_paused: bool,
     inactive: std::collections::VecDeque<(DocumentId, Leaf)>,
     inactive_invalidated: std::collections::HashSet<DocumentId>,
     composition: Option<composition::Surface>,
@@ -151,6 +152,7 @@ impl MiniApp {
             tasks: TasksView::new(target).collection_only(),
             document: None,
             leaf: None,
+            leaf_paused: false,
             inactive: Default::default(),
             inactive_invalidated: Default::default(),
             composition: None,
@@ -691,22 +693,28 @@ impl View for MiniApp {
         }
     }
     fn maintenance_deadline(&self) -> Option<std::time::Instant> {
+        self.maintenance_clock().map(|(at, _)| at)
+    }
+    fn maintenance_clock(&self) -> Option<(std::time::Instant, &'static str)> {
         [
-            self.chrome.deadline(),
+            self.chrome.deadline().map(|at| (at, "mini_app:chrome")),
             self.leaf
                 .as_ref()
-                .filter(|_| self.window_focused && self.regions.document.w > 0.0)
-                .and_then(View::maintenance_deadline),
+                .filter(|_| {
+                    self.window_focused && self.regions.document.w > 0.0 && !self.leaf_paused
+                })
+                .and_then(View::maintenance_clock),
         ]
         .into_iter()
         .flatten()
-        .min()
+        .min_by_key(|(at, _)| *at)
     }
     fn maintain(&mut self, ws: &mut WorkspaceDoc, now: std::time::Instant) -> bool {
         let mut changed = self.chrome.poll(self.workspace, now);
+        self.leaf_paused = !self.owns(ws);
         if self.window_focused
             && self.regions.document.w > 0.0
-            && self.owns(ws)
+            && !self.leaf_paused
             && let Some(leaf) = &mut self.leaf
         {
             changed |= View::maintain(leaf, ws, now);

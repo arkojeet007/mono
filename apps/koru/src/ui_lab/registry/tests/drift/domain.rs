@@ -2372,7 +2372,7 @@ pub(super) const CRATES: &[Crate] = &[
             (
                 "import_failed",
                 Module::Excluded(
-                    "data: builds the FAILED note an import leaves, each note's title with what went wrong under it; draws nothing",
+                    "data: builds the Import report note an import leaves, each note's title with what went wrong under it; draws nothing",
                 ),
             ),
             (

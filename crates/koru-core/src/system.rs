@@ -678,6 +678,10 @@ impl SystemDoc {
         self.doc.oplog_vv()
     }
 
+    pub fn frontiers(&self) -> loro::Frontiers {
+        self.doc.oplog_frontiers()
+    }
+
     /// This replica's Loro peer id — a replica handle, never an identity
     /// (ADR-39's rule, same as `WorkspaceDoc::peer_id`).
     pub fn peer_id(&self) -> u64 {

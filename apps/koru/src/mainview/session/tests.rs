@@ -923,16 +923,25 @@ fn rename_and_delete_call_their_project_verbs() {
     );
     assert!(v.settle_confirm(true));
     match drain(&commands).as_slice() {
-        [BackendCommand::DeleteProject { project_id }] => assert_eq!(*project_id, id),
+        [
+            BackendCommand::DeleteProject {
+                project_id,
+                terminate_sessions,
+            },
+        ] => {
+            assert_eq!(*project_id, id);
+            assert!(!terminate_sessions, "no sessions were running");
+        }
         other => panic!("expected the delete verb, got {other:?}"),
     }
 }
 
-/// Koru Terminal's refusal, mirrored: a project with running sessions dims
-/// *Delete project* (the host would refuse anyway; the menu says so first),
-/// and cancelling the confirm sends nothing.
+/// Removing a project with running sessions stays enabled, asks the user
+/// whether to stop those sessions and remove the project (naming them),
+/// leaves everything untouched on cancel, and sends `terminate_sessions: true`
+/// on confirm.
 #[test]
-fn delete_is_refused_while_the_project_has_running_sessions() {
+fn remove_project_with_running_sessions_asks_to_stop_them_then_removes() {
     let (mut v, _workspace) = container();
     let commands = v.install_test_session_backend();
     let project = a_project_summary("Alpha");
@@ -944,7 +953,7 @@ fn delete_is_refused_while_the_project_has_running_sessions() {
             id: SessionId::mint(),
             parent_session_id: None,
             profile: SessionProfileKey::BuiltIn("bash".parse::<BuiltInProfileKey>().unwrap()),
-            display_name: "one".to_owned(),
+            display_name: "Claude".to_owned(),
             working_directory: None,
             mode: SessionMode::RawPty,
             process: ProcessState::Running,
@@ -975,14 +984,63 @@ fn delete_is_refused_while_the_project_has_running_sessions() {
         .expect("the row is offered");
     assert_eq!(
         v.enabled_items(&menu).get(delete),
-        Some(&false),
-        "dimmed, with its reason, rather than hidden"
+        Some(&true),
+        "Remove project stays enabled so the dialog can ask about stopping running sessions"
     );
 
-    // And a cancel after the ask costs nothing.
+    // Asking names the running session; cancelling leaves everything alone.
     assert!(v.confirm_delete_agent_project(id));
+    let (confirm, _) = v.confirm.as_ref().expect("confirmation dialog opened");
+    assert!(
+        confirm.body().contains("Claude"),
+        "prompt names running sessions: {}",
+        confirm.body()
+    );
     assert!(v.settle_confirm(false));
     assert!(drain(&commands).is_empty(), "no verb without a yes");
+
+    // Confirming requests stopping the project's running sessions and removing it.
+    assert!(v.confirm_delete_agent_project(id));
+    assert!(v.settle_confirm(true));
+    match drain(&commands).as_slice() {
+        [
+            BackendCommand::DeleteProject {
+                project_id,
+                terminate_sessions,
+            },
+        ] => {
+            assert_eq!(*project_id, id);
+            assert!(
+                *terminate_sessions,
+                "confirmed prompt stops running sessions and removes the project"
+            );
+        }
+        other => panic!("expected delete with terminate_sessions, got {other:?}"),
+    }
+
+    // Delivering the updated empty project list prunes cached Code state and
+    // clears any orphaned CodeWorktree tabs.
+    v.code.project_agents.insert(id, "agent-claude".into());
+    v.code
+        .project_chats
+        .insert("chat-1".into(), (id, "D:/work/alpha".into()));
+    v.deliver_test_session_event(BackendEvent::Projects(Vec::new()));
+    assert!(!v.code.project_agents.contains_key(&id));
+    assert!(v.code.project_chats.is_empty());
+
+    // A host-side refusal surfaces a toast instead of being swallowed when no
+    // session tab is active.
+    assert!(
+        v.deliver_test_session_event(BackendEvent::OperationFailure {
+            operation: "delete_project",
+            session_id: None,
+            failure: koru_session_protocol::SessionFailure {
+                code: koru_session_protocol::ErrorCode::ProjectHasSessions,
+                message: "still running".into(),
+            },
+        })
+    );
+    assert!(v.toast.is_some(), "delete_project failure surfaces a toast");
 }
 
 /// The drag's landing: a session dropped on a project row becomes the typed

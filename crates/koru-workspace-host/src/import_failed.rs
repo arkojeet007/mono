@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! The FAILED note an import leaves beside what it brought in.
+//! The `Import report` note an import leaves beside what it brought in.
 //!
 //! A reason that belongs to one source item (a note, a page) is listed under
 //! that item's title, because the title is the one thing a person can search
 //! for in the application the export came from:
 //!
 //! ```text
-//! Some content from this source could not be imported.
+//! Notes from this import that were adjusted or could not be imported in full.
 //! A reason about the file as a whole.
 //!
 //! Title of a note
@@ -93,11 +93,11 @@ pub(crate) fn document(
     let text = |error: koru_core::node::ShapeError| error.to_string();
     let mut doc = koru_core::WorkspaceDoc::create(
         koru_core::WorkspaceId::from_uuid(workspace.as_uuid()),
-        "FAILED",
+        "Import report",
     )
     .map_err(|error| error.to_string())?;
     let root = doc
-        .insert(Parent::Root, Node::document("FAILED").map_err(text)?)
+        .insert(Parent::Root, Node::document("Import report").map_err(text)?)
         .map_err(|error| error.to_string())?;
     doc.insert(Parent::Node(root), Node::paragraph(intro).map_err(text)?)
         .map_err(|error| error.to_string())?;
@@ -126,7 +126,7 @@ pub(crate) fn document(
     Ok(koru_import::ImportedDocument {
         id: koru_store_core::ids::DocumentId::new(),
         source: source.to_path_buf(),
-        title: "FAILED".into(),
+        title: "Import report".into(),
         kind: koru_core::explore::KIND_DOCUMENT.into(),
         mime: None,
         parent: Some(parent),
@@ -136,7 +136,7 @@ pub(crate) fn document(
     })
 }
 
-/// One FAILED note per source, each under the container that source made.
+/// One `Import report` note per source, each under the container that source made.
 pub(crate) fn documents(
     workspace: koru_store_core::ids::WorkspaceId,
     fallback_parent: koru_store_core::ids::DocumentId,
@@ -166,7 +166,10 @@ mod tests {
     fn rows(imported: &koru_import::ImportedDocument) -> Vec<String> {
         let doc = koru_core::WorkspaceDoc::from_snapshot(&imported.snapshot).unwrap();
         let root = doc.children(Parent::Root).unwrap()[0];
-        assert_eq!(doc.read(root).unwrap().content.as_text(), Some("FAILED"));
+        assert_eq!(
+            doc.read(root).unwrap().content.as_text(),
+            Some("Import report")
+        );
         let mut rows = Vec::new();
         for id in doc.children(Parent::Node(root)).unwrap() {
             let node = doc.read(id).unwrap();
@@ -208,7 +211,7 @@ mod tests {
         assert_eq!(
             rows(&imported),
             [
-                "Some content from this source could not be imported.",
+                "Notes from this import that were adjusted or could not be imported in full.",
                 "The export ended early.",
                 "# Smart Shades",
                 "- Failed A",
@@ -269,12 +272,12 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(imported.title, "FAILED");
+        assert_eq!(imported.title, "Import report");
         assert_eq!(imported.parent, Some(parent));
         assert_eq!(
             rows(&imported),
             [
-                "Some content from this source could not be imported.",
+                "Notes from this import that were adjusted or could not be imported in full.",
                 "Notebook.one: page 3 could not be decoded",
                 "Archive.one: attachment missing",
                 "second detail",

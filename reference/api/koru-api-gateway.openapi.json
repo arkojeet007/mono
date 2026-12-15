@@ -34204,6 +34204,9 @@
               }
             ]
           },
+          "default_shell": {
+            "$ref": "#/components/schemas/Nullable_string"
+          },
           "font": {
             "anyOf": [
               {
@@ -34287,6 +34290,12 @@
           },
           "cursor_width": {
             "$ref": "#/components/schemas/TerminalCursorWidth"
+          },
+          "default_shell": {
+            "default": null,
+            "description": "Built-in shell profile key to launch for new terminals (`powershell`,\n`bash`, …), or `None` for the OS's own platform shell (`platform-shell`).",
+            "nullable": true,
+            "type": "string"
           },
           "font": {
             "allOf": [

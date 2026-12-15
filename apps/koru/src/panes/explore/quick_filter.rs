@@ -347,8 +347,7 @@ impl ExploreView {
             .iter()
             .map(|row| {
                 let is_code_heading = self.mode == NavigatorMode::Code
-                    && (row.node == Self::agent_projects_header_node()
-                        || row.node == Self::agent_runs_header_node()
+                    && (row.node == Self::agent_runs_header_node()
                         || row.node == Self::agent_schedules_header_node());
                 let matched = !is_code_heading
                     && (spans(&row.label, &typed).is_some()

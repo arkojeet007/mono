@@ -399,6 +399,26 @@ impl ProjectState {
         self.placements.get(&session_id).copied()
     }
 
+    pub fn contains(&self, id: ProjectId) -> bool {
+        self.projects.contains_key(&id)
+    }
+
+    /// Every live (`Starting | Running`) session placed in `id`, ordered by id.
+    pub fn sessions_in_project(&self, id: ProjectId, live: &[SessionSummary]) -> Vec<SessionId> {
+        let mut affected: Vec<_> = live
+            .iter()
+            .filter(|session| {
+                matches!(
+                    session.process,
+                    ProcessState::Starting | ProcessState::Running
+                ) && self.placements.get(&session.id) == Some(&id)
+            })
+            .map(|session| session.id)
+            .collect();
+        affected.sort_by_key(|session_id| session_id.as_uuid());
+        affected
+    }
+
     /// Every live session one Koru workspace owns.
     ///
     /// **The join nobody had written down.** A session carries a project, a
@@ -753,6 +773,15 @@ impl ProjectRegistry {
 
     pub fn placement(&self, session_id: SessionId) -> Option<ProjectId> {
         self.lock().state.placement(session_id)
+    }
+
+    pub fn contains(&self, id: ProjectId) -> bool {
+        self.lock().state.contains(id)
+    }
+
+    /// Every live (`Starting | Running`) session placed in `id`, ordered by id.
+    pub fn sessions_in_project(&self, id: ProjectId, live: &[SessionSummary]) -> Vec<SessionId> {
+        self.lock().state.sessions_in_project(id, live)
     }
 
     /// Which live sessions a workspace owns. See

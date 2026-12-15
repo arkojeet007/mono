@@ -57,6 +57,38 @@ impl PopoverShell {
         }
     }
 
+    /// Place a popover above `anchor` (clamped to `viewport`), keeping the same
+    /// horizontal alignment as [`Self::anchored`]. Used when an already-open
+    /// popover opened above its anchor and should not jump below if its height
+    /// shrinks while open.
+    pub fn anchored_above(
+        anchor: Rect,
+        viewport: Rect,
+        width: f32,
+        height: f32,
+        align: PopoverAlign,
+    ) -> Self {
+        let recipe = theme::overlay::popover();
+        let edge = recipe.viewport_inset;
+        let mut x = match align {
+            PopoverAlign::Start => anchor.x,
+            PopoverAlign::End => anchor.x + anchor.w - width,
+        };
+        x = x.clamp(
+            viewport.x + edge,
+            (viewport.x + viewport.w - width - edge).max(edge),
+        );
+        let above = anchor.y - recipe.anchor_gap - height;
+        let y = above.clamp(
+            viewport.y + edge,
+            (viewport.y + viewport.h - height - edge).max(edge),
+        );
+        Self {
+            rect: Rect::new(x, y, width, height),
+            radius: recipe.radius,
+        }
+    }
+
     #[track_caller]
     pub fn draw(&self, canvas: &mut Scene, root: Affine) {
         // This scope covers shell paint only. Content ownership is a separate

@@ -561,6 +561,15 @@ impl SystemSession {
         Some(doc.deletion_record(page, generation))
     }
 
+    /// Oplog frontiers of the active (or still-local) system document, used to
+    /// skip repeated Loro walks on idle ticks.
+    pub(crate) fn frontiers(&self) -> Option<loro::Frontiers> {
+        self.active
+            .as_ref()
+            .map(|live| live.doc.frontiers())
+            .or_else(|| self.local.as_ref().map(SystemDoc::frontiers))
+    }
+
     /// Page identity cannot be inferred from an unopened system document.
     pub(crate) fn pages_loaded(&self) -> bool {
         self.active.is_some() && self.pending.is_none() && self.local.is_none()

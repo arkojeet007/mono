@@ -165,6 +165,14 @@ impl Presentation {
         self.locale != environment.locale || self.display_rules != environment.display_rules
     }
 
+    pub(super) fn environment_matches(
+        &self,
+        locale: &LocaleFormat,
+        display_rules: &IanaZoneRules,
+    ) -> bool {
+        &self.locale == locale && &self.display_rules == display_rules
+    }
+
     pub(super) fn set_environment(&mut self, environment: PresentationEnvironment) {
         self.lang = environment.locale.lang();
         self.locale = environment.locale;
@@ -557,6 +565,7 @@ impl Shell {
         true
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn set_global(
         &mut self,
         global: &GlobalManagement,
@@ -572,6 +581,24 @@ impl Shell {
         self.rebuild_presentation();
         self.geometry_dirty = true;
         true
+    }
+
+    /// Borrowed fast-path for maintenance ticks: avoids cloning `IanaZoneRules`
+    /// and `LocaleFormat` on every wake when neither global reminders nor the
+    /// locale/timezone changed.
+    pub(super) fn set_global_borrowed(
+        &mut self,
+        global: &GlobalManagement,
+        locale: &LocaleFormat,
+        display_rules: &IanaZoneRules,
+    ) -> bool {
+        if &self.global == global && self.presentation.environment_matches(locale, display_rules) {
+            return false;
+        }
+        self.set_global(
+            global,
+            PresentationEnvironment::new(locale.clone(), display_rules.clone()),
+        )
     }
 
     /// Inject the wall-clock sample captured by maintenance. Draw and input

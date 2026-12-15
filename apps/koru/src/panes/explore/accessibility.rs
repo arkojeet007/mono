@@ -75,6 +75,7 @@ pub(crate) mod parts {
     pub const MODES: ControlPart = ControlPart::new("modes");
     /// The heading band's title: the app's name.
     /// The library heading's `…` and magnifier.
+    pub const CODE_NEW: ControlPart = ControlPart::new("code-new");
     pub const ACTIONS: ControlPart = ControlPart::new("actions");
     pub const BOTS_MORE: ControlPart = ControlPart::new("bots-more");
     /// The tree of rows, and what stands in its place when there are none.
@@ -194,28 +195,41 @@ impl ExploreView {
     /// rebuilding the tree for it is the per-frame cost §7.3 forbids.
     pub(crate) fn revise(&self, rev: &mut Revision) {
         rev.bool(self.pins_menu_needed);
-        let rail = self.rail_model();
-        for item in rail
-            .workspaces
-            .iter()
-            .chain(&rail.views)
-            .chain(&rail.pins)
-            .chain(&rail.foot)
-        {
-            let key = crate::panes::sidebar::rail_elements::key(item.hit);
-            match key.object {
-                koru_draw::el::Object::Model(id) => {
-                    rev.uuid(uuid::Uuid::from_u128(id));
-                }
-                koru_draw::el::Object::Surface(name) => {
-                    rev.str(name);
-                }
+        // Fold the rail's model facts directly without allocating `rail_model()`
+        // on every event-loop wake.
+        rev.u64(crate::format::lang() as u64);
+        rev.opt_uuid(self.current.map(|id| id.as_uuid()));
+        rev.str(self.workspace_waiting.as_deref().unwrap_or_default());
+        let rail_ws = self.rail_workspace_ids();
+        rev.u64(rail_ws.len() as u64);
+        for id in rail_ws {
+            rev.uuid(id.as_uuid());
+            if let Some(w) = self.workspaces.iter().find(|w| w.id == id) {
+                rev.str(&w.name);
             }
-            rev.str(key.part)
-                .str(&item.name)
-                .bool(item.selected)
-                .bool(item.dimmed);
+            rev.bool(Some(id) == self.current);
         }
+        if let Some(current) = self.current
+            && let Some(w) = self.workspaces.iter().find(|w| w.id == current)
+        {
+            rev.str(&w.name);
+        }
+        rev.bool(self.popover_is(PopoverKind::Summary));
+        let modes = self.rail_modes();
+        rev.u64(modes.len() as u64);
+        for mode in modes {
+            rev.str(mode.token()).bool(mode == self.mode);
+        }
+        rev.u64(self.mini_app_pins.len() as u64);
+        for pin in &self.mini_app_pins {
+            rev.uuid(uuid::Uuid::from_u128(pin.id.0)).str(&pin.title);
+        }
+        if let Some(profile) = self.profile() {
+            rev.byte(1).str(&profile.name);
+        } else {
+            rev.byte(0);
+        }
+        rev.bool(self.live().is_some_and(|p| p.kind == PopoverKind::Profiles));
         rev.str(self.mode.token());
         if self.showing_tasks() {
             self.rail.revise_queues(rev);
@@ -971,6 +985,9 @@ impl ExploreView {
                 p if p == parts::RAIL_PROFILE => {
                     self.toggle_profile_popover();
                     Some(Outcome::Consumed)
+                }
+                p if p == parts::CODE_NEW && self.mode == NavigatorMode::Code => {
+                    Some(Outcome::NewAgentProject)
                 }
                 // The Bots heading's button is *Create a bot* (S8), as a
                 // press on it is.

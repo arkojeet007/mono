@@ -39,8 +39,11 @@ struct Watched<L, P> {
     /// The patch this surface sent and has not seen answered. Only fields this
     /// surface itself patches ever appear here.
     outstanding: Option<P>,
-    /// When the answer stops being late and starts being absence.
-    due: Instant,
+    /// When the answer stops being late and starts being absence. `None` once
+    /// the link has answered with nothing outstanding, or once an overdue
+    /// timeout has already been observed — leaving a past instant here would
+    /// spin the window's event loop at 100% CPU while Settings stays open.
+    due: Option<Instant>,
     /// Whether anything has ever arrived.
     heard: bool,
 }
@@ -50,7 +53,7 @@ impl<L, P> Watched<L, P> {
         Self {
             link,
             outstanding: None,
-            due: Instant::now() + FIRST_SECTION_DEADLINE,
+            due: Some(Instant::now() + FIRST_SECTION_DEADLINE),
             heard: false,
         }
     }
@@ -58,19 +61,28 @@ impl<L, P> Watched<L, P> {
     fn arrived(&mut self) {
         self.outstanding = None;
         self.heard = true;
-        // Nothing is pending, so nothing is due. Pushed out of the way rather
-        // than made optional, because "no deadline" and "a deadline far away"
-        // are the same answer to every question asked of it.
-        self.due = Instant::now() + FIRST_SECTION_DEADLINE;
+        self.due = None;
     }
 
     fn sent(&mut self, patch: P) {
         self.outstanding = Some(patch);
-        self.due = Instant::now() + PATCH_DEADLINE;
+        self.due = Some(Instant::now() + PATCH_DEADLINE);
     }
 
     fn is_overdue(&self, now: Instant) -> bool {
-        (!self.heard || self.outstanding.is_some()) && now >= self.due
+        (!self.heard || self.outstanding.is_some()) && self.due.is_some_and(|due| now >= due)
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        (!self.heard || self.outstanding.is_some())
+            .then_some(self.due)
+            .flatten()
+    }
+
+    fn acknowledge_overdue(&mut self, now: Instant) {
+        if self.is_overdue(now) {
+            self.due = None;
+        }
     }
 }
 
@@ -214,12 +226,25 @@ impl SettingsLinks {
                 .is_some_and(|watched| watched.is_overdue(now))
     }
 
+    /// Clear any overdue deadline once the caller has observed it (e.g. marked
+    /// availability Down), so the host's loop does not keep waking on a past
+    /// deadline while waiting for the Gateway to come back.
+    pub(crate) fn acknowledge_overdue(&mut self) {
+        let now = Instant::now();
+        if let Some(watched) = self.global.as_mut() {
+            watched.acknowledge_overdue(now);
+        }
+        if let Some(watched) = self.terminal.as_mut() {
+            watched.acknowledge_overdue(now);
+        }
+    }
+
     /// The soonest moment a caller should look again even if nothing happens.
     pub(crate) fn deadline(&self) -> Option<Instant> {
         let mut soonest: Option<Instant> = None;
         for due in [
-            self.global.as_ref().map(|watched| watched.due),
-            self.terminal.as_ref().map(|watched| watched.due),
+            self.global.as_ref().and_then(Watched::deadline),
+            self.terminal.as_ref().and_then(Watched::deadline),
         ]
         .into_iter()
         .flatten()
