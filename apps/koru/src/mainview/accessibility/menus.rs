@@ -334,6 +334,7 @@ impl MainView {
                     Role::Button
                 };
                 let node = SemanticNode::new(cx.instance(CONFIRM_OPTION, i as u64, ITEM), role)
+                    .disabled(!dialog.option_enabled(i))
                     .with_label(label)
                     .with_bounds(rect)
                     .with_action(Action::Click);

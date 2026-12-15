@@ -330,6 +330,9 @@ try {
                 foreach ($name in 'koru-cloud-prepare.ps1','koru-cloud-setup.ps1','cloud_peer.exe','computer.py','route.py','viewer.py') {
                     Copy-Item -LiteralPath (Join-Path $companion $name) -Destination $bin -Force
                 }
+                if (Test-Path -LiteralPath (Join-Path $companion 'move_tools.py')) {
+                    Copy-Item -LiteralPath (Join-Path $companion 'move_tools.py') -Destination $bin -Force
+                }
                 Copy-Item -LiteralPath (Join-Path $companion 'novnc') -Destination $bin -Recurse -Force
             }
             (Get-FileHash -LiteralPath $agent).Hash | Set-Content -LiteralPath (Join-Path $bin 'preview-agent.sha256') -Encoding ASCII

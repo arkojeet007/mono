@@ -619,9 +619,16 @@ impl AgentControl for Guest {
                     return Err(failure());
                 }
                 let connected = self.ticket.treg
-                    && ["Treg.", "Context7.", "Microsoft Learn."]
-                        .iter()
-                        .any(|name| tool.starts_with(name));
+                    && [
+                        "Treg.",
+                        "Context7.",
+                        "Microsoft Learn.",
+                        "Desktop.",
+                        "Remote.",
+                        "Koru Cloud.",
+                    ]
+                    .iter()
+                    .any(|name| tool.starts_with(name));
                 let provider = match self.ticket.provider.as_str() {
                     "grok" => "Grok",
                     "claude" if connected => "Claude",

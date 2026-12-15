@@ -138,7 +138,7 @@ impl Stage {
             Self::SigningIn => "Checking sign-in on your bot’s cloud computer…",
             Self::Cancelled => "Sign-in canceled. Your bot stayed on this computer.",
             Self::SignedIn => "Signed in. Checking the move…",
-            Self::ChatStarting => "Starting your bot in the cloud…",
+            Self::ChatStarting => "Starting your bot. Finish any tool sign-in in your browser.",
             Self::ChatReady => {
                 "Running in the cloud VM. Right-click the Bot and choose Take control to see its files."
             }
@@ -230,7 +230,7 @@ fn run_check(selector: String, mut send: impl FnMut(Stage)) -> std::io::Result<S
     // Bound both the pipe read and the wait for PowerShell. A timed-out
     // bridge cannot vouch for shutdown. The host keeps its own guest lock.
     let deadline =
-        Instant::now() + std::time::Duration::from_secs(if returning { 65 } else { 205 });
+        Instant::now() + std::time::Duration::from_secs(if returning { 65 } else { 340 });
     let stdout = child.stdout.take().unwrap();
     let (events, incoming) = std::sync::mpsc::channel();
     let reader = std::thread::Builder::new()

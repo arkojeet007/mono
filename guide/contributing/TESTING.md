@@ -766,8 +766,16 @@ Grok, Claude and Codex have Playwright for public web tasks. Test a
 navigation and a link click, including after moving without local tools.
 Automation uses a separate browser context from manually signed-in tabs.
 
-For Claude or Codex, **Local tools** lists compatible connections from
-the default Windows profile. With no matches, the checklist is omitted.
+In a second message, ask the Bot to open another public site in a new
+tab and list both tabs. Ask it to switch back, then close just the new
+tab. Tabs last while that Chromium session is running.
+
+For all three runtimes, **Tools** shows connections from the default
+Windows profile. Desktop tools can act on this computer. Remote tools
+connect through the Windows helper. Check that unavailable tools show
+a reason and stay unchecked, including when using **All** across pages.
+Koru Cloud is a separate browser sign-in for read access. Select it only
+with a synced test profile and a workspace the Bot can read.
 Move with **None** first and verify the tools are absent. Move local
 and repeat with one connection checked. Test **All** and then uncheck
 one item where several are available. **Full access** is the default

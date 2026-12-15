@@ -144,24 +144,27 @@ fn read(bot: &Bot, profile: Uuid) -> Result<String> {
         return Err(CHANGED);
     }
     let mut route = route_request(bot, &first)?;
-    if let Some(kind @ ("claude" | "codex")) = route.split('.').nth(3) {
-        let tools = available_tools(kind);
-        if !tools.is_empty() {
-            route.push_str(".tools-");
-            route.push_str(&tools.join("-"));
+    if let Some(kind @ ("claude" | "codex" | "grok")) = route.split('.').nth(3) {
+        if let Some(tools) = available_tools(kind) {
+            route.push_str(".catalog:");
+            route.push_str(&tools);
         }
     }
     Ok(route)
 }
 
+#[derive(serde::Deserialize)]
+struct Offer {
+    id: String,
+    label: String,
+}
+
 #[cfg(not(test))]
-fn available_tools(kind: &str) -> Vec<&'static str> {
+fn available_tools(kind: &str) -> Option<String> {
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
-    let Ok(exe) = std::env::current_exe() else {
-        return Vec::new();
-    };
-    let Ok(out) = Command::new("python")
+    let exe = std::env::current_exe().ok()?;
+    let out = Command::new("python")
         .args(["-I", "-B"])
         .arg(exe.with_file_name("route.py"))
         .args(["--move-tools", kind])
@@ -169,48 +172,56 @@ fn available_tools(kind: &str) -> Vec<&'static str> {
         .stderr(Stdio::null())
         .creation_flags(0x08000000)
         .output()
-    else {
-        return Vec::new();
-    };
-    if !out.status.success() {
-        return Vec::new();
+        .ok()?;
+    if !out.status.success() || out.stdout.len() > 65536 {
+        return None;
     }
-    let names = String::from_utf8_lossy(&out.stdout);
-    CONNECTIONS
-        .iter()
-        .filter_map(|&(id, _)| {
-            names
-                .split_ascii_whitespace()
-                .any(|s| s == id)
-                .then_some(id)
-        })
-        .collect()
+    String::from_utf8(out.stdout).ok()
 }
 
-const CONNECTIONS: &[(&str, &str)] = &[
-    ("treg", "Treg"),
-    ("context7", "Context7"),
-    ("learn", "Microsoft Learn"),
-];
-
-fn split_tools(selector: &str) -> (&str, Vec<&str>) {
-    match selector.split_once(".tools-") {
-        None => (selector, vec![]),
-        Some((route, ids)) => (route, ids.split('-').collect()),
+// Display text stays inside the dialog. Only checked, validated IDs reach the helper.
+fn catalog(selection: &str) -> (&str, Vec<Offer>) {
+    let Some((base, json)) = selection.split_once(".catalog:") else {
+        return (selection, vec![]);
+    };
+    let rows = serde_json::from_str::<Vec<Offer>>(json).unwrap_or_default();
+    if rows.iter().filter(|r| !r.id.is_empty()).count() > 64
+        || rows.iter().any(|row| {
+            !(row.id.is_empty()
+                || row.id == "koru"
+                || row.id.strip_prefix('x').is_some_and(|id| {
+                    id.len() == 32
+                        && id
+                            .bytes()
+                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                }))
+                || row.label.is_empty()
+                || row.label.chars().count() > 64
+                || row.label.chars().any(char::is_control)
+        })
+    {
+        return (base, vec![]);
     }
+    (base, rows)
 }
 
 fn matches_consent(expected: &str, available: &str) -> bool {
-    let (route, selected) = split_tools(expected);
-    let (latest, offered) = split_tools(available);
-    route == latest && selected.iter().all(|id| offered.contains(id))
+    let (latest, offered) = catalog(available);
+    let Some((route, ids)) = expected.split_once(".tools-") else {
+        return expected == latest;
+    };
+    route == latest
+        && ids
+            .split('-')
+            .all(|id| !id.is_empty() && offered.iter().any(|r| r.id == id))
 }
 
 pub(in crate::mainview) fn select_tools(selection: &str, dialog: &koru_ui::Confirm) -> String {
-    let (base, offered) = split_tools(selection);
+    let (base, offered) = catalog(selection);
     let chosen: Vec<_> = dialog
         .selected_options()
-        .filter_map(|i| offered.get(i).copied())
+        .filter_map(|i| offered.get(i).map(|r| r.id.as_str()))
+        .filter(|id| !id.is_empty())
         .collect();
     if chosen.is_empty() {
         base.to_owned()
@@ -220,20 +231,16 @@ pub(in crate::mainview) fn select_tools(selection: &str, dialog: &koru_ui::Confi
 }
 
 fn move_dialog(name: &str, selection: &str) -> koru_ui::Confirm {
-    let (_, offered) = split_tools(selection);
-    let labels = offered
+    let (_, offered) = catalog(selection);
+    let disabled = offered
         .iter()
-        .filter_map(|id| {
-            CONNECTIONS
-                .iter()
-                .find(|(key, _)| key == id)
-                .map(|(_, label)| label.to_string())
-        })
-        .collect::<Vec<_>>();
-    let body = if labels.is_empty() {
+        .enumerate()
+        .filter_map(|(i, r)| r.id.is_empty().then_some(i))
+        .collect();
+    let body = if offered.is_empty() {
         "Your bot gets its own browser and files. Keep chatting here and move back anytime.\n\nLocal files stay here. Saved cloud Routines resume and can use your subscription even when Koru is closed."
     } else {
-        "Choose the local tools you want to use in cloud chat. Koru will try to connect them through this computer. Your keys and files stay here.\n\nFull access is the default. Tools can use credits without asking. Saved cloud Routines resume without these tools."
+        "Choose tools for cloud chat. They connect through this PC. Desktop tools can act on your computer. With Full access, tools can use credits and make changes without asking.\n\nKoru Cloud asks you to sign in for read access. Saved Routines resume without these tools."
     };
     koru_ui::Confirm::asking(
         format!("Move {name} to the cloud?"),
@@ -241,7 +248,13 @@ fn move_dialog(name: &str, selection: &str) -> koru_ui::Confirm {
         "Move to cloud",
         "Cancel",
     )
-    .with_options("Local tools", "All", "None", labels)
+    .with_options(
+        "Tools",
+        "All",
+        "None",
+        offered.into_iter().map(|r| r.label).collect(),
+    )
+    .with_option_status(disabled, "Back", "Next")
     .declaring_no_default()
 }
 

@@ -19,6 +19,32 @@ fn confirm() -> Confirm {
     )
 }
 
+#[test]
+fn checklist_pages_preserve_selection_and_skip_unavailable_rows() {
+    let mut d = confirm()
+        .with_options(
+            "Tools",
+            "All",
+            "None",
+            (0..7).map(|i| i.to_string()).collect(),
+        )
+        .with_option_status(vec![1, 6], "Back", "Next");
+    assert!(!d.activate_option(2));
+    assert!(!d.activate_option(5));
+    assert!(d.activate_option(0));
+    assert_eq!(
+        d.selected_options().collect::<Vec<_>>(),
+        vec![0, 2, 3, 4, 5]
+    );
+    assert!(d.activate_option(3));
+    assert_eq!(d.option_page(), 1);
+    assert!(!d.activate_option(3));
+    assert!(!d.activate_option(5));
+    assert!(d.activate_option(4));
+    assert!(d.activate_option(2));
+    assert_eq!(d.selected_options().collect::<Vec<_>>(), vec![0, 2, 3, 4]);
+}
+
 fn key(k: NamedKey) -> Key {
     Key::Named(k)
 }

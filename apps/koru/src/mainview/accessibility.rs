@@ -573,6 +573,7 @@ impl MainView {
         if let Some(dialog) = self.workspace_controller.borrow().dialog() {
             rev.str(dialog.title());
             rev.str(dialog.body());
+            rev.u64(dialog.option_page() as u64);
             rev.u64(dialog.focused_option().unwrap_or(usize::MAX) as u64);
             for i in dialog.selected_options() {
                 rev.u64(i as u64);

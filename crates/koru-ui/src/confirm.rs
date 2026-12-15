@@ -113,8 +113,20 @@ pub struct Confirm {
 
 struct Options {
     heading: String,
-    actions: [String; 2],
+    actions: Vec<String>,
+    disabled: Vec<usize>,
+    start: usize,
     rows: Vec<(String, bool)>,
+}
+
+impl Options {
+    fn visible(&self) -> usize {
+        if self.actions.len() == 2 {
+            self.rows.len()
+        } else {
+            (self.rows.len() - self.start).min(Confirm::PAGE)
+        }
+    }
 }
 
 impl Confirm {
@@ -130,7 +142,9 @@ impl Confirm {
         if !labels.is_empty() {
             self.options = Some(Box::new(Options {
                 heading: heading.into(),
-                actions: [all.into(), none.into()],
+                actions: vec![all.into(), none.into()],
+                disabled: vec![],
+                start: 0,
                 rows: labels.into_iter().map(|label| (label, false)).collect(),
             }));
         }
@@ -153,15 +167,59 @@ impl Confirm {
         }
     }
 
+    /// Paginate a checklist and mark rows which are shown for information only.
+    pub fn with_option_status(mut self, disabled: Vec<usize>, previous: &str, next: &str) -> Self {
+        if let Some(o) = self.options.as_mut() {
+            o.disabled = disabled;
+            if o.rows.len() > Self::PAGE && o.actions.len() == 2 {
+                o.actions.extend([previous.to_owned(), next.to_owned()]);
+            }
+        }
+        self
+    }
+
+    const PAGE: usize = 5;
+
+    pub fn option_page(&self) -> usize {
+        self.options.as_ref().map_or(0, |o| o.start / Self::PAGE)
+    }
+
+    pub fn option_enabled(&self, i: usize) -> bool {
+        let Some(o) = &self.options else { return false };
+        if i < 2 {
+            return o.rows.len() > 0 && (0..o.rows.len()).any(|n| !o.disabled.contains(&n));
+        }
+        if i < o.actions.len() {
+            return if i == 2 {
+                o.start > 0
+            } else {
+                o.start + Self::PAGE < o.rows.len()
+            };
+        }
+        let n = o.start + (i - o.actions.len());
+        n < o.rows.len()
+            && (o.actions.len() == 2 || n < o.start + Self::PAGE)
+            && !o.disabled.contains(&n)
+    }
+
     pub fn activate_option(&mut self, i: usize) -> bool {
+        if !self.option_enabled(i) {
+            return false;
+        }
         let Some(o) = self.options.as_mut() else {
             return false;
         };
         if i < 2 {
-            for (_, on) in &mut o.rows {
-                *on = i == 0;
+            for (n, (_, on)) in o.rows.iter_mut().enumerate() {
+                *on = i == 0 && !o.disabled.contains(&n);
             }
-        } else if let Some((_, on)) = o.rows.get_mut(i - 2) {
+        } else if i < o.actions.len() {
+            if i == 2 {
+                o.start -= Self::PAGE
+            } else {
+                o.start += Self::PAGE
+            }
+        } else if let Some((_, on)) = o.rows.get_mut(o.start + i - o.actions.len()) {
             *on = !*on;
         } else {
             return false;
@@ -190,7 +248,7 @@ impl Confirm {
             controls.push((label.as_str(), None, Rect::new(end, y, w, button::H)));
         }
         controls.reverse();
-        for (i, (label, on)) in o.rows.iter().enumerate() {
+        for (i, (label, on)) in o.rows.iter().skip(o.start).take(o.visible()).enumerate() {
             controls.push((
                 label.as_str(),
                 Some(*on),
@@ -422,7 +480,7 @@ impl Confirm {
         let options = self
             .options
             .as_ref()
-            .map_or(0.0, |o| 12.0 + (o.rows.len() + 1) as f32 * button::H);
+            .map_or(0.0, |o| 12.0 + (o.visible() + 1) as f32 * button::H);
         PAD + title + 8.0 + body + options + 18.0 + button::H + PAD
     }
 
@@ -492,7 +550,12 @@ impl Confirm {
             | Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown) => {
                 let mut hits = self.hits();
                 if let Some(o) = &self.options {
-                    hits.splice(..0, (0..o.rows.len() + 2).map(Hit::Option));
+                    hits.splice(
+                        ..0,
+                        (0..o.visible() + o.actions.len())
+                            .filter(|&i| self.option_enabled(i))
+                            .map(Hit::Option),
+                    );
                 } else if matches!(key, Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown)) {
                     return Outcome::Keep;
                 }
@@ -656,7 +719,17 @@ impl Confirm {
 
         if let Some(o) = &self.options {
             let controls = self.option_controls(engine, viewport);
-            let title = engine.simple_layout(&o.heading, title_style());
+            let heading = if o.actions.len() > 2 {
+                format!(
+                    "{} {}/{}",
+                    o.heading,
+                    self.option_page() + 1,
+                    o.rows.len().div_ceil(Self::PAGE)
+                )
+            } else {
+                o.heading.clone()
+            };
+            let title = engine.simple_layout(&heading, title_style());
             scene::draw_layout_first_line(
                 scene,
                 root,
@@ -666,13 +739,16 @@ impl Confirm {
                 Some(p.text),
             );
             for (i, (label, checked, r)) in controls.into_iter().enumerate() {
-                if self.hover == Some(Hit::Option(i)) {
+                let enabled = self.option_enabled(i);
+                if enabled && self.hover == Some(Hit::Option(i)) {
                     scene::fill(scene, root, p.hover_tint, &scene::rect(r.x, r.y, r.w, r.h));
                 }
                 if self.focused_option() == Some(i) {
                     button::focus_stroke(scene, root, p, r, 6.0, 1.0);
                 }
-                let (x, ink) = if let Some(on) = checked {
+                let (x, ink) = if !enabled {
+                    (r.x + if checked.is_some() { 30.0 } else { 8.0 }, p.text_dim)
+                } else if let Some(on) = checked {
                     let mark = Rect::new(r.x + 4.0, r.y + (r.h - 16.0) * 0.5, 16.0, 16.0);
                     if on {
                         koru_draw::checkbox::ticked(scene, root, mark)
