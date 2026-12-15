@@ -11,11 +11,94 @@ fn ticket(bot: Uuid, owner: Uuid, paired: bool, treg: bool) -> Vec<u8> {
 }
 
 #[test]
+fn shared_routes_keep_each_viewer_and_chat_separate_through_return_and_reconnect() {
+    let owner = Uuid::new_v4();
+    let local = Uuid::new_v4();
+    let mut routes = Routes {
+        host: Host::Shared,
+        ..Routes::default()
+    };
+    let bots = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+    let remote = |bot: Uuid, slot: u16| {
+        serde_json::to_vec(&serde_json::json!({
+            "owner":owner, "bot":bot, "thread":Uuid::new_v5(&bot,b"thread"),
+            "key":format!("a3700001{slot:056x}"), "remote":true, "port":32800 + slot
+        }))
+        .unwrap()
+    };
+    for (slot, bot) in bots.into_iter().enumerate() {
+        assert!(routes.can_move(bot) && routes.allows_move(bot, "s1"));
+        assert!(!routes.allows_move(bot, "a1"));
+        routes.observe(bot, &remote(bot, slot as u16));
+        assert!(routes.can_view(bot) && !routes.can_move(bot));
+        assert!(routes.allows_move(local, "m1"));
+    }
+    assert!(!routes.allows_move(local, "s1"));
+    assert!(!routes.accepts_identity(Uuid::new_v4(), Uuid::new_v4()));
+    assert!(!routes.accepts_identity(owner, Uuid::new_v5(&bots[1], b"thread")));
+    assert!(routes.accepts_identity(owner, Uuid::new_v4()));
+    routes.observe(local, &ticket(local, owner, false, false));
+    assert!(!routes.can_move(Uuid::new_v4()));
+    for id in bots.into_iter().chain([local, bots[0]]) {
+        assert!(routes.can_view(id) && routes.can_return(id));
+    }
+    assert!(!routes.legacy_viewer_allowed());
+    for host in [Host::Absent, Host::Invalid, Host::Single] {
+        let mut stale = routes.clone();
+        stale.host = host;
+        assert!(!stale.can_return(bots[0]) && !stale.can_view(local));
+    }
+    let before = routes.clone();
+    routes.mark(bots[1], false);
+    assert_eq!(routes.changed(&before), BTreeSet::from([bots[1]]));
+    assert!(routes.allows_move(bots[1], "s1") && !routes.allows_move(bots[1], "m1"));
+    assert!(routes.can_return(local) && routes.can_view(bots[2]));
+    routes.observe(bots[1], &remote(bots[1], 4));
+    assert!(routes.can_view(bots[1]));
+    assert_eq!(routes.changed(&before), BTreeSet::from([bots[1]]));
+}
+
+#[test]
+fn a_conflict_between_two_siblings_blocks_the_third_bot_too() {
+    let owner = Uuid::new_v4();
+    let ids = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+    for conflict in ["owner", "key", "port", "thread", "pilot", "partial"] {
+        let mut routes = Routes {
+            host: Host::Shared,
+            ..Routes::default()
+        };
+        for (slot, id) in ids.into_iter().enumerate() {
+            let mut value = serde_json::json!({
+                "owner":owner, "bot":id, "thread":Uuid::new_v5(&id,b"thread"),
+                "key":format!("a3700001{slot:056x}"), "remote":true, "port":32800 + slot
+            });
+            if slot == 2 {
+                match conflict {
+                    "owner" => value["owner"] = serde_json::json!(Uuid::new_v4()),
+                    "key" => value["key"] = serde_json::json!(format!("a3700001{:056x}", 1)),
+                    "port" => value["port"] = serde_json::json!(32801),
+                    "thread" => {
+                        value["thread"] = serde_json::json!(Uuid::new_v5(&ids[1], b"thread"))
+                    }
+                    "pilot" => {
+                        routes.pilots.insert(id);
+                    }
+                    _ => value = serde_json::json!({"state":"starting"}),
+                }
+            }
+            routes.observe(id, &serde_json::to_vec(&value).unwrap());
+        }
+        assert!(!routes.can_view(ids[0]) && !routes.can_return(ids[0]));
+        assert!(!routes.can_move(Uuid::new_v4()) && !routes.legacy_viewer_allowed());
+    }
+}
+
+#[test]
 fn host_choice_accepts_another_bot_but_reserves_one_remote_slot() {
     let owner = Uuid::new_v4();
     let bot = Uuid::new_v4();
     let mut routes = Routes {
-        agent37: true,
+        host: Host::Single,
         ..Routes::default()
     };
     let local = Uuid::new_v4();
@@ -30,7 +113,7 @@ fn host_choice_accepts_another_bot_but_reserves_one_remote_slot() {
     assert!(routes.can_view(bot) && routes.can_return(bot));
     assert!(routes.can_view(local));
     assert!(!routes.can_move(Uuid::new_v4()));
-    routes.agent37 = false;
+    routes.host = Host::Absent;
     assert!(!routes.can_return(bot));
 }
 

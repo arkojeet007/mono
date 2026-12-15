@@ -159,27 +159,19 @@ pub(super) fn run(selector: &str, send: impl Fn(Progress)) -> std::io::Result<St
         process::{Command, Stdio},
         time::{Duration, Instant},
     };
-    let parts: Vec<_> = selector
-        .split_once(".tools-")
-        .map(|(base, _)| base)
-        .unwrap_or(selector)
-        .split('.')
-        .collect();
-    let ["m1" | "a1", _, scope, kind, model, _, _, "0"] = parts.as_slice() else {
+    let Some(selection) = super::MoveSelection::parse(selector) else {
         return Ok(Stage::Failed);
     };
-    let Some(identity) = scope.get(..128) else {
-        return Ok(Stage::Failed);
-    };
+    if !selection.admitted(&super::Routes::read()?) {
+        return Ok(Stage::Busy);
+    }
+    let kind = selection.provider;
+    let (command, request) = selection.signin();
     // The matching companion resolves the same destination as the move.
     // Never try a second sign-in path after a missing or outdated helper.
     let mut child = Command::new(env::current_exe()?.with_file_name("cloud_peer.exe"))
-        .arg(if selector.starts_with("a1.") {
-            "signin-host"
-        } else {
-            "signin"
-        })
-        .arg(format!("v1.{identity}.{kind}.{model}"))
+        .arg(command)
+        .arg(request)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -244,7 +236,7 @@ pub(super) fn run(selector: &str, send: impl Fn(Progress)) -> std::io::Result<St
             match input.try_recv() {
                 Ok(code) => {
                     answers = None;
-                    if *kind == "claude"
+                    if kind == "claude"
                         && valid_code(&code)
                         && let Some(pipe) = child.stdin.as_mut()
                     {

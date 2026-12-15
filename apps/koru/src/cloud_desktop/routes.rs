@@ -3,18 +3,14 @@
 //! between a Bot, its computer and its one-use viewer endpoint. Never select
 //! an arbitrary ticket from the directory or carry its credentials into UI state.
 
+use koru_agent_accounts::cloud_routes::{Host, Route, compatible};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Stamp {
     revision: blake3::Hash,
-    listener: blake3::Hash,
-    owner: Uuid,
-    thread: Uuid,
-    port: u16,
-    remote: bool,
-    paired: bool,
+    route: Route,
     treg: bool,
 }
 
@@ -30,7 +26,7 @@ enum State {
 #[derive(Default, Clone, PartialEq, Eq)]
 pub(crate) struct Routes {
     bots: BTreeMap<Uuid, State>,
-    agent37: bool,
+    host: Host,
     // Discovery only. The companion verifies the operator selection and
     // its pin. Selection alone never marks a Bot as placed.
     pilots: BTreeSet<Uuid>,
@@ -74,12 +70,15 @@ impl Routes {
             })
             .map(|t| Stamp {
                 revision: blake3::hash(bytes),
-                listener: blake3::hash(t.key.as_bytes()),
-                owner: t.owner,
-                thread: t.thread,
-                port: t.port,
-                remote: t.remote,
-                paired: t.key.starts_with("b11a0001"),
+                route: Route {
+                    bot,
+                    listener: *blake3::hash(t.key.as_bytes()).as_bytes(),
+                    owner: t.owner,
+                    thread: t.thread,
+                    port: t.port,
+                    remote: t.remote,
+                    paired: t.key.starts_with("b11a0001"),
+                },
                 treg: t.treg,
             });
         self.bots
@@ -92,14 +91,13 @@ impl Routes {
         use std::{fs, io::Read};
         let exe = std::env::current_exe()?;
         let dir = exe.parent().ok_or(std::io::ErrorKind::NotFound)?;
-        let mut routes = Self::default();
+        let mut routes = Self {
+            host: Host::read(dir)?,
+            ..Self::default()
+        };
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
             let name = entry.file_name();
-            if name == "agent37.host" {
-                routes.agent37 = entry.file_type()?.is_file();
-                continue;
-            }
             if let Some(bot) = name.to_str().and_then(pilot_id) {
                 if !routes.pilots.insert(bot) || bot.is_nil() || !entry.file_type()?.is_file() {
                     routes.ambiguous_pilot = true;
@@ -159,58 +157,86 @@ impl Routes {
         !self.ambiguous_pilot && self.pilots.len() == 1 && self.pilots.contains(&bot)
     }
 
-    pub(crate) fn offers_agent37(&self) -> bool {
-        self.agent37 && self.pilots.is_empty() && !self.ambiguous_pilot
+    fn active(&self) -> Option<Vec<Route>> {
+        if self.bots.len() > 4 || self.ambiguous_pilot || self.pilots.len() > 1 {
+            return None;
+        }
+        let mut routes = Vec::with_capacity(self.bots.len());
+        for state in self.bots.values() {
+            let State::Active(stamp) = state else {
+                return None;
+            };
+            routes.push(stamp.route);
+        }
+        let remote_limit = if let Some(id) = self.pilots.first() {
+            if matches!(self.host, Host::Invalid | Host::Shared)
+                || routes.iter().any(|r| r.remote != (r.bot == *id))
+            {
+                return None;
+            }
+            1
+        } else {
+            self.host.remote_limit()
+        };
+        compatible(&routes, remote_limit).then_some(routes)
+    }
+
+    pub(crate) fn hosted_prefix(&self) -> Option<&'static str> {
+        if !self.pilots.is_empty() {
+            return None;
+        }
+        match self.host {
+            Host::Single => Some("a1"),
+            Host::Shared => Some("s1"),
+            _ => None,
+        }
+    }
+
+    // m1 is the explicit local VM choice, or a preselected single pilot.
+    // A stale dialog cannot silently switch between shared and single mode.
+    pub(crate) fn allows_move(&self, bot: Uuid, target: &str) -> bool {
+        if bot.is_nil() || self.contains(bot) || self.host == Host::Invalid {
+            return false;
+        }
+        let Some(routes) = self.active() else {
+            return false;
+        };
+        if routes.iter().any(|r| r.paired) {
+            return false;
+        }
+        let remote = routes.iter().filter(|r| r.remote).count();
+        match target {
+            "m1" if self.selected(bot) => remote == 0,
+            "m1" => routes.is_empty() || (self.host == Host::Shared && remote == routes.len()),
+            other => self.hosted_prefix() == Some(other) && remote < self.host.remote_limit(),
+        }
     }
 
     pub(crate) fn can_move(&self, bot: Uuid) -> bool {
-        if self.ambiguous_pilot || self.pilots.len() > 1 || self.contains(bot) {
-            return false;
-        }
-        self.bots.is_empty()
-            || (self.selected(bot) || self.offers_agent37())
-                && self.bots.len() == 1
-                && self
-                    .bots
-                    .values()
-                    .all(|s| matches!(s,State::Active(t) if !t.paired && !t.remote))
+        self.allows_move(bot, "m1")
+            || self
+                .hosted_prefix()
+                .is_some_and(|p| self.allows_move(bot, p))
     }
 
-    fn matches_target(&self, bot: Uuid, stamp: &Stamp) -> bool {
-        if stamp.remote {
-            self.selected(bot) || self.offers_agent37()
-        } else {
-            !self.pilots.contains(&bot)
-        }
+    pub(crate) fn accepts_identity(&self, owner: Uuid, thread: Uuid) -> bool {
+        !owner.is_nil() && !thread.is_nil() && self.bots.values().all(|s|
+            matches!(s,State::Active(t) if t.route.owner == owner && t.route.thread != thread))
     }
 
     pub(crate) fn can_view(&self, bot: Uuid) -> bool {
-        let selected = match self.bots.get(&bot) {
-            Some(State::Active(selected)) if self.matches_target(bot, selected) => selected,
-            Some(State::Acknowledged) => return true,
-            _ => return false,
-        };
-        self.bots.len() <= 2
-            && self.bots.iter().all(|(id, other)| {
-                *id == bot
-                    || matches!(other, State::Active(s) if self.matches_target(*id,s)
-                        && ((s.paired && selected.paired) ||
-                            (!s.paired && !selected.paired && s.remote != selected.remote))
-                        && s.owner == selected.owner
-                        && s.port != selected.port
-                        && s.listener != selected.listener
-                        && s.thread != selected.thread)
-            })
+        match self.bots.get(&bot) {
+            Some(State::Acknowledged) => self.bots.len() == 1,
+            Some(State::Active(_)) => self.active().is_some(),
+            _ => false,
+        }
     }
 
     // The offline paired computer is retired by its operator as a unit.
     // Never hand either Bot to a legacy singleton return helper.
     pub(crate) fn can_return(&self, bot: Uuid) -> bool {
         self.can_view(bot)
-            && matches!(
-                self.bots.get(&bot),
-                Some(State::Acknowledged | State::Active(Stamp { paired: false, .. }))
-            )
+            && !matches!(self.bots.get(&bot), Some(State::Active(s)) if s.route.paired)
     }
 
     pub(crate) fn legacy_viewer_allowed(&self) -> bool {
@@ -218,7 +244,7 @@ impl Routes {
             && self
                 .bots
                 .values()
-                .all(|s| matches!(s, State::Active(t) if !t.paired && !t.remote))
+                .all(|s| matches!(s, State::Active(t) if !t.route.paired && !t.route.remote))
     }
 }
 

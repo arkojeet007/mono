@@ -676,6 +676,17 @@ both destinations, choose **Use Agent37** for the remote host or
 selected tools through sign-in. A failed remote move must never
 start a local VM. Each destination has a separate home and sign-in.
 
+The shared preview supports three remote Bots and one local VM for the
+same owner. Each needs a distinct main conversation. Ask the operator
+to enable sharing before placing any remote Bot. The companion supplies
+an `agent37.shared` marker matching `agent37.host` byte for byte. A missing
+shared marker keeps the single-host limit. A mismatched marker blocks
+new moves. With all three remote slots occupied, only an available
+local VM can be selected. Check that the dialog identifies it as local.
+Use **Take control** on each Bot, reconnect, then move the middle Bot
+local. Check that both remaining remote Bots still stream replies and
+open their own desktop. Keep the other placements intact.
+
 Wait for the move to finish before sending a message. If the agent fails
 to open a session and the guest confirms shutdown, check that Koru says
 the Bot stayed here and offers **Move to cloud** again. A lost connection
@@ -729,6 +740,14 @@ Have the paired operator launch `preview_desktop.exe alpha` or
 `preview_desktop.exe beta` and supply a one-use viewer ticket on stdin.
 The probe checks the expected desktop name and waits for a painted
 frame before reporting `READY`. It sends no keyboard or pointer input.
+
+In a separate shared test directory, have the operator prepare all
+three synthetic routes before running `preview_chat.exe shared`. Expect two
+streamed replies per Bot, labeled Alpha, Beta and Gamma respectively.
+Have the operator launch `preview_desktop.exe shared` once per route.
+Each guest uses the same desktop name. A decoded frame checks display
+availability. Verify the workspace and browser markers separately to
+check that the right Bot received each connection.
 
 An optional operator can select one test Bot for an independent remote
 computer. Use a matching preview companion with a `signin` command and

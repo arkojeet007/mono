@@ -119,6 +119,14 @@ fn move_never_adds_an_integration_without_consent_or_silently_drops_one() {
 fn agent37_keeps_the_selection_through_revalidation_and_sign_in() {
     let original = r#"m1.test.catalog:[{"id":"koru","label":"Cloud"}]"#;
     let hosted = original.replacen("m1.", "a1.", 1);
+    let shared = original.replacen("m1.", "s1.", 1);
+    let mut shared_dialog = move_dialog("Tres", &shared, false, true);
+    assert!(shared_dialog.body().contains("Agent37") && shared_dialog.body().contains("WSL"));
+    shared_dialog.activate_option(0);
+    let shared_move = select_tools(&shared, &shared_dialog);
+    assert_eq!(shared_move, "s1.test.tools-koru");
+    assert!(matches_consent(&shared_move, original));
+    assert!(!matches_consent(&shared_move, &hosted));
     let mut dialog = move_dialog("Tres", &hosted, false, true);
     assert!(dialog.body().contains("Agent37") && dialog.body().contains("WSL"));
     assert!(dialog.default_action().is_none());

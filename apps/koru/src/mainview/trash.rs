@@ -573,8 +573,8 @@ impl MainView {
                     profile,
                     selection,
                 },
-            )) if selection.starts_with("a1.") => {
-                let local = selection.replacen("a1.", "m1.", 1);
+            )) if selection.starts_with("a1.") || selection.starts_with("s1.") => {
+                let local = format!("m1.{}", &selection[3..]);
                 let chosen = super::cloud_setup::grok::select_tools(&local, &dialog);
                 self.confirm_grok_reply(tab, bot, profile, chosen)
             }

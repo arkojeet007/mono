@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Offline pair only. Use the real viewer handshake and decode a framebuffer
+//! Offline guests only. Use the real viewer handshake and decode a framebuffer
 //! without opening a window, sending input, printing pixels or saving images.
 #[cfg(all(windows, feature = "cloud-bot-preview"))]
 #[allow(dead_code)]
@@ -24,7 +24,7 @@ fn main() -> std::io::Result<()> {
     };
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     let expected = match arguments.as_slice() {
-        [name] if name == "alpha" => b"Koru alpha".as_slice(),
+        [name] if name == "alpha" || name == "shared" => b"Koru alpha".as_slice(),
         [name] if name == "beta" => b"Koru beta".as_slice(),
         _ => return Err(ErrorKind::InvalidInput.into()),
     };

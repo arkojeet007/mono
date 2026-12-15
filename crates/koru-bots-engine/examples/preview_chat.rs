@@ -14,17 +14,21 @@ mod preview;
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
-        [] => run(0x44, 0x66, ""),
-        [mode] if mode == "paired" => std::thread::scope(|scope| {
-            scope.spawn(|| run(0x44, 0x66, "alpha "));
-            scope.spawn(|| run(0x77, 0x88, "beta "));
+        [] => run(0x44, 0x66, "", false),
+        [mode] if matches!(mode.as_str(), "paired" | "shared") => std::thread::scope(|scope| {
+            let shared = mode == "shared";
+            scope.spawn(move || run(0x44, 0x66, "alpha ", shared));
+            scope.spawn(move || run(0x77, 0x88, "beta ", shared));
+            if shared {
+                scope.spawn(|| run(0x99, 0xbb, "gamma ", true));
+            }
         }),
-        _ => panic!("expected no arguments or paired"),
+        _ => panic!("expected no arguments, paired or shared"),
     }
 }
 
 #[cfg(windows)]
-fn run(bot_byte: u8, thread_byte: u8, label: &'static str) {
+fn run(bot_byte: u8, thread_byte: u8, label: &'static str, shared: bool) {
     use koru_bots_engine::{Error, bot_database::BotDatabase, sessions::*};
     use koru_session_protocol::{AgentEvent, DelegationLaunch, SessionId};
     use koru_session_runtime::providers::*;
@@ -191,7 +195,8 @@ fn run(bot_byte: u8, thread_byte: u8, label: &'static str) {
         assert!(
             ticket.owner == owner
                 && ticket.thread == thread
-                && ticket.paired() == !label.is_empty()
+                && ticket.paired() == (!label.is_empty() && !shared)
+                && (!shared || ticket.route().remote)
         );
         let port = Arc::new(Probe {
             label,

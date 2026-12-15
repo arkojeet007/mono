@@ -32,10 +32,42 @@ fn setup_return_and_viewer_retain_their_selected_bot() {
     let hosted = selector.replacen("m1.", "a1.", 1);
     assert!(is_chat(&hosted));
     assert_eq!(selected_bot(&hosted), Some(bot));
+    let shared = selector.replacen("m1.", "s1.", 1);
+    assert!(is_chat(&shared));
+    assert_eq!(selected_bot(&shared), Some(bot));
     assert_eq!(selected_bot(&format!("r1.{}", bot.simple())), Some(bot));
     assert_eq!(selected_bot(&format!("c1.{}", bot.simple())), Some(bot));
     assert_eq!(selected_bot("c1."), None);
     assert_eq!(selected_bot("r1.invalid"), None);
+}
+
+#[test]
+fn shared_signin_keeps_the_whole_move_identity_without_tools_or_a_legacy_retry() {
+    let scope = "1".repeat(160);
+    let rest = format!(
+        "{}.{scope}.grok.64656661756c74.{}.2.0",
+        "6".repeat(32),
+        "a".repeat(64)
+    );
+    let routes = Routes::default();
+    for (target, command) in [
+        ("s1", "signin-shared"),
+        ("a1", "signin-host"),
+        ("m1", "signin"),
+    ] {
+        let input = format!("{target}.{rest}.tools-koru");
+        let selected = MoveSelection::parse(&input).unwrap();
+        let expected = if target == "s1" {
+            format!("m1.{rest}")
+        } else {
+            format!("v1.{}.grok.64656661756c74", &scope[..128])
+        };
+        assert_eq!(selected.signin(), (command, expected));
+        assert_eq!(selected.admitted(&routes), target == "m1");
+    }
+    assert!(MoveSelection::parse(&format!("x1.{rest}")).is_none());
+    assert!(MoveSelection::parse(&format!("s1.{rest}.extra")).is_none());
+    assert!(MoveSelection::parse(&format!("s1.{}", rest.replace(&scope, "bad"))).is_none());
 }
 
 #[test]

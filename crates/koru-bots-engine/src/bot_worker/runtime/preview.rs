@@ -4,6 +4,7 @@
 //! claims, observation stream, cancellation and Publish transaction.
 use crate::messages::Delivery;
 use hmac::{Hmac, Mac};
+use koru_agent_accounts::cloud_routes::{Host, Route, compatible};
 use koru_session_protocol::{
     AgentEvent, AgentTurnId, ApprovalChoiceId, ApprovalDecision, ApprovalId, CapabilitySet,
     ErrorCode,
@@ -89,6 +90,18 @@ impl Ticket {
 
     pub(crate) fn paired(&self) -> bool {
         self.key.starts_with("b11a0001")
+    }
+
+    pub(crate) fn route(&self) -> Route {
+        Route {
+            bot: self.bot,
+            owner: self.owner,
+            thread: self.thread,
+            port: self.port,
+            remote: self.remote,
+            paired: self.paired(),
+            listener: *blake3::hash(self.key.as_bytes()).as_bytes(),
+        }
     }
 
     // A paired or remote listener proves the precise Bot even if a sibling's
@@ -245,18 +258,31 @@ impl ProviderWake for Wake {
     fn wake(&self) {}
 }
 
-// A legacy listener can coexist only with an independently bound remote
-// listener for a different Bot and thread belonging to the same owner.
+// A legacy listener can coexist only with independently bound remote
+// listeners for different Bots and threads belonging to the same owner.
 fn unique_route(
     ticket: &Ticket,
+    host: Host,
     names: impl Iterator<Item = std::io::Result<std::ffi::OsString>>,
-    read: impl FnOnce(Uuid) -> Option<Ticket>,
+    read: impl Fn(Uuid) -> Option<Ticket>,
 ) -> std::io::Result<()> {
     let mut found = false;
-    let mut sibling = None;
+    let mut routes = vec![ticket.route()];
+    let mut pilot = None;
     for name in names {
         let name = name?;
         let Some(name) = name.to_str() else { continue };
+        if name.len() == 41
+            && name.is_ascii()
+            && name[..3].eq_ignore_ascii_case("vm-")
+            && name[35..].eq_ignore_ascii_case(".pilot")
+            && let Ok(bot) = Uuid::parse_str(&name[3..35])
+        {
+            if bot.is_nil() || pilot.replace(bot).is_some() {
+                return Err(ErrorKind::PermissionDenied.into());
+            }
+            continue;
+        }
         if name.len() != 40
             || !name.is_ascii()
             || !name[..3].eq_ignore_ascii_case("vm-")
@@ -269,25 +295,26 @@ fn unique_route(
         };
         if bot == ticket.bot && !found {
             found = true;
-        } else if bot == ticket.bot || sibling.replace(bot).is_some() {
+        } else if bot == ticket.bot || routes.len() >= 4 {
             return Err(ErrorKind::PermissionDenied.into());
+        } else {
+            let other = read(bot)
+                .filter(|t| t.bot == bot)
+                .ok_or(ErrorKind::PermissionDenied)?;
+            routes.push(other.route());
         }
     }
-    if let Some(bot) = sibling {
-        let other = read(bot).ok_or(ErrorKind::PermissionDenied)?;
-        let pair = ticket.paired() && other.paired();
-        let mixed = !ticket.paired() && !other.paired() && ticket.remote != other.remote;
-        if !(pair || mixed)
-            || other.bot != bot
-            || other.owner != ticket.owner
-            || other.thread == ticket.thread
-            || other.port == ticket.port
-            || other.key == ticket.key
+    let remote_limit = if let Some(id) = pilot {
+        if matches!(host, Host::Invalid | Host::Shared)
+            || routes.iter().any(|r| r.remote != (r.bot == id))
         {
             return Err(ErrorKind::PermissionDenied.into());
         }
-    }
-    found
+        1
+    } else {
+        host.remote_limit()
+    };
+    (found && compatible(&routes, remote_limit))
         .then_some(())
         .ok_or_else(|| ErrorKind::PermissionDenied.into())
 }
@@ -301,6 +328,7 @@ pub(crate) fn authenticate(ticket: &Ticket, purpose: &[u8]) -> std::io::Result<T
     let dir = base.parent().ok_or(ErrorKind::NotFound)?;
     unique_route(
         ticket,
+        Host::read(dir)?,
         fs::read_dir(dir)?.map(|entry| entry.map(|e| e.file_name())),
         |bot| {
             read_ticket(bot, &dir.join(format!("vm-{}", bot.simple())))

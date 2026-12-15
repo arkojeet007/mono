@@ -177,16 +177,17 @@ impl Stage {
 
 // Only fixed progress events may reach the UI.
 fn is_chat(request: &str) -> bool {
-    request.starts_with("m1.")
-        || request.starts_with("a1.")
-        || request.starts_with("r1.")
-        || request.starts_with("c1.")
+    matches!(
+        request.split_once('.'),
+        Some(("m1" | "a1" | "s1" | "r1" | "c1", _))
+    )
 }
 
 fn selected_bot(selector: &str) -> Option<uuid::Uuid> {
     let id = if let Some(s) = selector
         .strip_prefix("m1.")
         .or_else(|| selector.strip_prefix("a1."))
+        .or_else(|| selector.strip_prefix("s1."))
     {
         s.split('.').nth(1)?.get(96..128)?
     } else {
@@ -195,6 +196,82 @@ fn selected_bot(selector: &str) -> Option<uuid::Uuid> {
             .or_else(|| selector.strip_prefix("c1."))?
     };
     uuid::Uuid::parse_str(id).ok().filter(|id| !id.is_nil())
+}
+
+// Parse the approved selector again before both startup and sign-in. A
+// refresh cannot change the destination or substitute a sibling's thread.
+struct MoveSelection<'a> {
+    target: &'a str,
+    payload: &'a str,
+    thread: uuid::Uuid,
+    scope: &'a str,
+    provider: &'a str,
+    model: &'a str,
+}
+
+impl<'a> MoveSelection<'a> {
+    fn parse(selector: &'a str) -> Option<Self> {
+        let base = selector
+            .split_once(".tools-")
+            .map_or(selector, |(base, _)| base);
+        let (target, payload) = base.split_once('.')?;
+        let fields = payload.split('.').collect::<Vec<_>>();
+        let [thread, scope, provider, model, digest, head, "0"] = fields.as_slice() else {
+            return None;
+        };
+        let hex = |s: &str| {
+            s.bytes()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        };
+        if !matches!(target, "m1" | "a1" | "s1")
+            || !matches!(*provider, "codex" | "claude" | "grok")
+            || scope.len() != 160
+            || !hex(scope)
+            || thread.len() != 32
+            || !hex(thread)
+            || digest.len() != 64
+            || !hex(digest)
+            || head.parse::<u64>().is_err()
+            || !(2..=460).contains(&model.len())
+            || model.len() % 2 != 0
+            || !hex(model)
+        {
+            return None;
+        }
+        Some(Self {
+            target,
+            payload,
+            thread: uuid::Uuid::parse_str(thread).ok()?,
+            scope,
+            provider,
+            model,
+        })
+    }
+
+    fn admitted(&self, routes: &Routes) -> bool {
+        let Ok(bot) = uuid::Uuid::parse_str(&self.scope[96..128]) else {
+            return false;
+        };
+        let Ok(owner) = uuid::Uuid::parse_str(&self.scope[..32]) else {
+            return false;
+        };
+        routes.allows_move(bot, self.target) && routes.accepts_identity(owner, self.thread)
+    }
+
+    fn signin(&self) -> (&'static str, String) {
+        if self.target == "s1" {
+            ("signin-shared", format!("m1.{}", self.payload))
+        } else {
+            (
+                if self.target == "a1" {
+                    "signin-host"
+                } else {
+                    "signin"
+                },
+                format!("v1.{}.{}.{}", &self.scope[..128], self.provider, self.model),
+            )
+        }
+    }
 }
 
 fn chat_progress(
@@ -235,17 +312,10 @@ fn run_check(selector: String, mut send: impl FnMut(Stage)) -> std::io::Result<S
     };
     let returning = selector.starts_with("r1.");
     let viewing = selector.starts_with("c1.");
-    if (selector.starts_with("m1.") || selector.starts_with("a1."))
-        && !selected_bot(&selector).is_some_and(|bot| {
-            Routes::read().is_ok_and(|routes| {
-                routes.can_move(bot)
-                    && if selector.starts_with("a1.") {
-                        routes.offers_agent37()
-                    } else {
-                        !routes.offers_agent37() || routes.is_empty()
-                    }
-            })
-        })
+    if !returning
+        && !viewing
+        && !MoveSelection::parse(&selector)
+            .is_some_and(|m| Routes::read().is_ok_and(|routes| m.admitted(&routes)))
     {
         return Ok(Stage::Busy);
     }

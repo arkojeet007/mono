@@ -211,6 +211,7 @@ fn matches_consent(expected: &str, available: &str) -> bool {
     // the payload here. Execution keeps the user's explicit destination.
     let normalized = expected
         .strip_prefix("a1.")
+        .or_else(|| expected.strip_prefix("s1."))
         .map(|rest| format!("m1.{rest}"));
     let expected = normalized.as_deref().unwrap_or(expected);
     let Some((route, ids)) = expected.split_once(".tools-") else {
@@ -243,7 +244,7 @@ fn move_dialog(name: &str, selection: &str, remote: bool, allow_local: bool) -> 
         .enumerate()
         .filter_map(|(i, r)| r.id.is_empty().then_some(i))
         .collect();
-    let host = selection.starts_with("a1.");
+    let host = selection.starts_with("a1.") || selection.starts_with("s1.");
     let (title, destination, action) = if host && allow_local {
         (
             format!("Where should {name} run?"),
@@ -396,18 +397,30 @@ impl MainView {
                     return self.open_cloud_setup(Err("Finish the open question and try again."));
                 }
                 let routes = &self.cloud_watch.routes;
-                let selection = match selection.strip_prefix("m1.") {
-                    Some(rest) if routes.offers_agent37() => format!("a1.{rest}"),
-                    _ => selection,
+                let bot = p.selected.id.as_uuid();
+                let allow_local = routes.allows_move(bot, "m1");
+                let selection = if let Some(rest) = selection.strip_prefix("m1.") {
+                    if let Some(prefix) = routes
+                        .hosted_prefix()
+                        .filter(|p| routes.allows_move(bot, p))
+                    {
+                        format!("{prefix}.{rest}")
+                    } else if allow_local {
+                        selection
+                    } else {
+                        return self.open_cloud_setup(Err(CHANGED));
+                    }
+                } else {
+                    selection
                 };
                 self.toast = None;
                 self.confirm = Some((
-                    if selection.starts_with("m1.") || selection.starts_with("a1.") {
+                    if !selection.starts_with("r1.") {
                         move_dialog(
                             &p.selected.config.name,
                             &selection,
                             routes.selected(p.selected.id.as_uuid()),
-                            routes.is_empty(),
+                            allow_local,
                         )
                     } else {
                         koru_ui::Confirm::asking(

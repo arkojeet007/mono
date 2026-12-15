@@ -326,7 +326,7 @@ try {
         }
         if ($preview) {
             # Leave the live companion, its private ticket and the guest intact on rebuild.
-            if (!$placed) {
+            if (!$placed -and !(Get-ChildItem -LiteralPath $bin -Filter "vm-*.json" -File -ErrorAction Stop)) {
                 foreach ($name in 'koru-cloud-prepare.ps1','koru-cloud-setup.ps1','cloud_peer.exe','computer.py','route.py','viewer.py') {
                     Copy-Item -LiteralPath (Join-Path $companion $name) -Destination $bin -Force
                 }
@@ -335,8 +335,21 @@ try {
                 }
                 # Keep the operator's optional destination available after a
                 # clean build. Never copy an active Bot ticket or a credential.
-                if (Test-Path -LiteralPath (Join-Path $companion 'agent37.host')) {
-                    foreach ($name in 'agent37-host.json','agent37.host') {
+                $hostMarker = Join-Path $companion 'agent37.host'
+                $shared = Join-Path $companion 'agent37.shared'
+                $destinationFiles = @('agent37-host.json','agent37.host')
+                if (Test-Path -LiteralPath $shared) {
+                    # Only stage sharing with a matching host pin and no live
+                    # placements. Never change an active operator's mode.
+                    $pin = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($hostMarker))
+                    if ($pin -cnotmatch '\A[0-9a-f]{64}\z' -or
+                        [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($shared)) -cne $pin) {
+                        throw "The shared Bot host marker does not match this host."
+                    }
+                    $destinationFiles += 'agent37.shared'
+                }
+                if (Test-Path -LiteralPath $hostMarker) {
+                    foreach ($name in $destinationFiles) {
                         Copy-Item -LiteralPath (Join-Path $companion $name) -Destination $bin -Force -ErrorAction Stop
                     }
                 }

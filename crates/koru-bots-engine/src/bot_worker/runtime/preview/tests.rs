@@ -22,15 +22,20 @@ fn legacy_auth_requires_a_single_unambiguous_placement() {
     let alpha = format!("vm-{}.json", old.bot.simple());
     let beta = format!("vm-{}.json", Uuid::new_v4().simple());
     let allowed = |ticket: &Ticket, names: &[&str]| {
-        unique_route(ticket, names.iter().map(|s| Ok((*s).into())), |bot| {
-            Some(Ticket {
-                bot,
-                key: format!("b11a0001{}", "b".repeat(56)),
-                thread: Uuid::new_v4(),
-                port: 32146,
-                ..ticket.clone()
-            })
-        })
+        unique_route(
+            ticket,
+            Host::Absent,
+            names.iter().map(|s| Ok((*s).into())),
+            |bot| {
+                Some(Ticket {
+                    bot,
+                    key: format!("b11a0001{}", "b".repeat(56)),
+                    thread: Uuid::new_v4(),
+                    port: 32146,
+                    ..ticket.clone()
+                })
+            },
+        )
         .is_ok()
     };
     assert!(allowed(&old, &[&alpha, "koru.exe", "vm-preview.lock"]));
@@ -58,6 +63,7 @@ fn one_bound_remote_per_owner_can_coexist_with_one_existing_local_operator() {
     let allowed = |a: &Ticket, b: &Ticket| {
         unique_route(
             a,
+            Host::Single,
             [a, b]
                 .into_iter()
                 .map(|t| Ok(format!("vm-{}.json", t.bot.simple()).into())),
@@ -89,6 +95,66 @@ fn one_bound_remote_per_owner_can_coexist_with_one_existing_local_operator() {
         },
     ] {
         assert!(!allowed(&remote, &bad));
+    }
+}
+
+#[test]
+fn shared_admission_checks_every_sibling_before_chat_or_routine_dispatch() {
+    let make = |n: u8| {
+        let mut t = route(n, n + 10, &format!("a3700001{n:056x}"));
+        t.port += n as u16;
+        t
+    };
+    let mut local = route(5, 15, &"b".repeat(64));
+    local.port += 5;
+    let slots = [make(1), make(2), make(3), local];
+    let valid = |routes: &[Ticket], host| {
+        routes.iter().all(|target| {
+            unique_route(
+                target,
+                host,
+                routes
+                    .iter()
+                    .rev()
+                    .map(|t| Ok(format!("vm-{}.json", t.bot.simple()).into())),
+                |bot| routes.iter().find(|t| t.bot == bot).cloned(),
+            )
+            .is_ok()
+        })
+    };
+    assert!(valid(&slots, Host::Shared));
+    assert!(valid(&slots[1..], Host::Shared));
+    assert!(!valid(&slots, Host::Single));
+    assert!(!valid(&slots, Host::Invalid));
+    assert!(!valid(&slots[..1], Host::Invalid));
+    assert!(valid(&slots[3..], Host::Absent));
+    for replacement in [
+        make(4),
+        slots[1].clone(),
+        Ticket {
+            key: slots[1].key.clone(),
+            ..slots[2].clone()
+        },
+        Ticket {
+            thread: slots[1].thread,
+            ..slots[2].clone()
+        },
+        Ticket {
+            owner: Uuid::new_v4(),
+            ..slots[2].clone()
+        },
+        Ticket {
+            port: slots[1].port,
+            ..slots[2].clone()
+        },
+    ] {
+        let mut bad = slots.clone();
+        if replacement.bot == make(4).bot {
+            bad[3] = replacement;
+        } else {
+            bad[2] = replacement;
+        }
+        assert!(!valid(&bad, Host::Shared));
     }
 }
 
