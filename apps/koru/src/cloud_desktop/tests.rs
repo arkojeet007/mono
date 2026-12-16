@@ -53,6 +53,7 @@ fn viewer_actions_share_the_caption_without_stealing_window_controls_or_drag_spa
             assert_eq!(hits.contains(&Hit::Control), state.is_some());
             assert_eq!(hits.contains(&Hit::Watch), state.is_some());
             assert!(!hits.contains(&Hit::Fullscreen));
+            assert!(!hits.contains(&Hit::More));
             assert!(!hits.iter().any(|h| matches!(h, Hit::Encoding(_))));
             assert!(viewer.is_caption(key, 45., 19.));
             assert!(!viewer.is_caption(key, 45., 60.));
@@ -144,20 +145,94 @@ fn switch_compression_in_place_without_granting_control() {
         for full in [false, true] {
             viewer.fullscreen = full;
             viewer.overlay = full;
+            viewer.draw(key, &mut Scene::new(), &mut engine, width as f32, 480.);
+            let button = (0..width)
+                .find(|x| viewer.header.hit(*x as f32, 19.) == Some(Hit::More))
+                .unwrap() as f32
+                + 6.;
+            assert!(!viewer.header.menu_open());
+            assert!(!viewer.is_caption(key, button, 19.));
+            assert!(
+                (0..width)
+                    .all(|x| !matches!(viewer.header.hit(x as f32, 19.), Some(Hit::Encoding(_))))
+            );
+            assert!(viewer.pointer_moved(key, button, 19.));
+            assert!(viewer.click(key, &mut engine, button, 19., false));
             for next in [Raw, Zrle] {
                 viewer.draw(key, &mut Scene::new(), &mut engine, width as f32, 480.);
-                let x = (0..width)
-                    .find(|x| viewer.header.hit(*x as f32, 19.) == Some(Hit::Encoding(next)))
-                    .unwrap() as f32
-                    + 4.;
-                assert!(!viewer.is_caption(key, x, 19.));
-                assert!(viewer.click(key, &mut engine, x, 19., false));
+                let (x, y) = (42..90)
+                    .step_by(8)
+                    .flat_map(|y| (0..width).step_by(7).map(move |x| (x as f32, y as f32)))
+                    .find(|&(x, y)| viewer.header.hit(x, y) == Some(Hit::Encoding(next)))
+                    .expect("measured compression segment below More");
+                assert!(viewer.pointer_moved(key, x, y));
+                assert!(!viewer.pointer_moved(key, x, y));
+                assert_eq!(viewer.overlay, full);
+                assert!(!viewer.is_caption(key, x, y));
+                assert!(viewer.click(key, &mut engine, x, y, false));
                 assert_eq!(viewer.encoding, next);
                 assert_eq!(viewer.controlling, Some(false));
-                assert!(!viewer.click(key, &mut engine, x, 19., false));
+                assert!(!viewer.click(key, &mut engine, x, y, false));
+                assert!(viewer.header.menu_open());
                 assert!(!viewer.exit);
             }
+            assert!(viewer.click(key, &mut engine, 26., 300., false));
+            assert!(!viewer.header.menu_open() && !viewer.overlay);
         }
+    }
+}
+
+#[test]
+fn more_owns_pointer_scroll_and_keys_until_dismissal_including_key_up() {
+    use winit::event::{DeviceId, MouseButton, MouseScrollDelta, TouchPhase};
+    use winit::keyboard::KeyCode;
+    let key = WindowKey(1);
+    let mut engine = TextEngine::new();
+    let mut viewer = Viewer {
+        native_title: Some("Bot".into()),
+        controlling: Some(true),
+        ..Default::default()
+    };
+    let click = WindowEvent::MouseInput {
+        device_id: DeviceId::dummy(),
+        state: ElementState::Pressed,
+        button: MouseButton::Left,
+    };
+    let wheel = WindowEvent::MouseWheel {
+        device_id: DeviceId::dummy(),
+        delta: MouseScrollDelta::LineDelta(0., 1.),
+        phase: TouchPhase::Moved,
+    };
+    let movement = WindowEvent::CursorMoved {
+        device_id: DeviceId::dummy(),
+        position: winit::dpi::PhysicalPosition::new(200., 400.),
+    };
+    for fullscreen in [false, true] {
+        viewer.fullscreen = fullscreen;
+        viewer.overlay = fullscreen;
+        viewer.draw(key, &mut Scene::new(), &mut engine, 960., 520.);
+        let x = (0..960)
+            .find(|x| viewer.header.hit(*x as f32, 19.) == Some(Hit::More))
+            .unwrap() as f32
+            + 6.;
+        assert!(viewer.click(key, &mut engine, x, 19., false));
+        assert!(viewer.header.menu_open());
+        for event in [&click, &wheel, &movement] {
+            assert!(viewer.local_pointer(event, 1.5));
+        }
+        let esc = Key::Named(NamedKey::Escape);
+        let physical = PhysicalKey::Code(KeyCode::Escape);
+        assert!(viewer.local_key(&esc, physical, ElementState::Pressed, false, false));
+        assert!(viewer.key(key, &mut engine, &esc, None, ModifiersState::empty()));
+        assert!(!viewer.header.menu_open());
+        assert!(viewer.local_key(&esc, physical, ElementState::Pressed, true, false));
+        assert!(viewer.local_key(&esc, physical, ElementState::Released, false, false));
+        assert!(!viewer.local_key(&esc, physical, ElementState::Pressed, false, false));
+        viewer.pointer_moved(key, 220., 250.);
+        for event in [&click, &wheel, &movement] {
+            assert!(!viewer.local_pointer(event, 1.5));
+        }
+        assert_eq!(viewer.controlling, Some(true));
     }
 }
 

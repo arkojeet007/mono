@@ -10,17 +10,17 @@ use koru_draw::{
     theme::{self, Ink, Line, Metric, Space, Surface, Tagged, roles},
 };
 use koru_ui::{
-    Segmented,
+    Anchor, Control, Menu, MenuItem, Segmented,
     button::{ActionButton, ActionStyle, Lead},
     caption,
 };
+use std::borrow::Cow;
 use vello::{Scene, kurbo::Affine};
 
 const BAR: Key = Key::surface("bot-computer", "caption");
 const AVATAR: Key = Key::surface("bot-computer", "avatar");
 const MODES: Key = Key::surface("bot-computer", "modes");
-const ENCODINGS: Key = Key::surface("bot-computer", "compression");
-const ENCODING_LABELS: [&str; 2] = ["Raw", "ZRLE"];
+const MORE: Key = Key::surface("bot-computer", "more");
 const FULLSCREEN: Key = Key::surface("bot-computer", "fullscreen");
 const HEIGHT: Metric = Metric::new("CAPTION_H", theme::CAPTION_H);
 const GAP: Tagged<Space> = Tagged::new("CAPTION_GAP", Space::S2);
@@ -34,8 +34,45 @@ pub(super) enum Hit {
     Window(caption::Action),
     Watch,
     Control,
+    More,
+    Details,
     Encoding(Encoding),
     Fullscreen,
+}
+
+enum Detail {
+    Compression(Encoding),
+    Update(String),
+}
+
+impl MenuItem for Detail {
+    fn label(&self) -> Cow<'_, str> {
+        match self {
+            Self::Compression(_) => "Compression".into(),
+            Self::Update(info) => Cow::Borrowed(info),
+        }
+    }
+
+    fn selectable(&self) -> bool {
+        false
+    }
+
+    fn footer(&self) -> bool {
+        matches!(self, Self::Update(_))
+    }
+
+    fn controls(&self) -> Vec<Control> {
+        let Self::Compression(current) = self else {
+            return vec![];
+        };
+        [("Raw", Encoding::Raw), ("ZRLE", Encoding::Zrle)]
+            .into_iter()
+            .map(|(label, mode)| Control::Segment {
+                label: label.into(),
+                selected: mode == *current,
+            })
+            .collect()
+    }
 }
 
 #[derive(Default)]
@@ -44,7 +81,9 @@ pub(super) struct Header {
     avatar: Option<u8>,
     bar: Option<Rect>,
     modes: Option<Segmented>,
-    encodings: Option<Segmented>,
+    more: Option<Rect>,
+    menu: Option<Menu<Detail>>,
+    viewport: (f32, f32),
     fullscreen: Option<Rect>,
     hot: Option<Hit>,
 }
@@ -58,12 +97,17 @@ impl Header {
     }
 
     pub(super) fn hit(&self, x: f32, y: f32) -> Option<Hit> {
-        if let Some(index) = self.encodings.as_ref().and_then(|m| m.segment_at(x, y)) {
-            return Some(Hit::Encoding(if index == 0 {
-                Encoding::Raw
-            } else {
-                Encoding::Zrle
-            }));
+        if let Some(menu) = &self.menu
+            && menu.panel(self.viewport).contains(x, y)
+        {
+            return Some(match menu.control_at(self.viewport, x, y) {
+                Some((0, 0)) => Hit::Encoding(Encoding::Raw),
+                Some((0, 1)) => Hit::Encoding(Encoding::Zrle),
+                _ => Hit::Details,
+            });
+        }
+        if self.more.is_some_and(|r| r.contains(x, y)) {
+            return Some(Hit::More);
         }
         if self.fullscreen.is_some_and(|r| r.contains(x, y)) {
             return Some(Hit::Fullscreen);
@@ -75,14 +119,48 @@ impl Header {
     }
 
     pub(super) fn hover(&mut self, hot: Option<Hit>) -> bool {
+        if let Some(menu) = &mut self.menu {
+            menu.control_hover = match hot {
+                Some(Hit::Encoding(mode)) => Some((0, usize::from(mode == Encoding::Zrle))),
+                _ => None,
+            };
+        }
         std::mem::replace(&mut self.hot, hot) != hot
+    }
+
+    pub(super) fn menu_open(&self) -> bool {
+        self.menu.is_some()
+    }
+
+    pub(super) fn close_menu(&mut self) -> bool {
+        if self.menu.take().is_none() {
+            return false;
+        }
+        self.hot = None;
+        true
+    }
+
+    pub(super) fn open_menu(&mut self, engine: &mut TextEngine, encoding: Encoding) {
+        let Some(button) = self.more else { return };
+        // Reserve room for the largest frame so live updates cannot move
+        // the controls under the pointer. Draw replaces this before painting.
+        self.menu = Some(Menu::aligned(
+            engine,
+            (button.x + button.w, HEIGHT.value),
+            vec![
+                Detail::Compression(encoding),
+                Detail::Update("Last update  ZRLE  88888.8 KiB".into()),
+            ],
+            Anchor::ButtonRight,
+        ));
     }
 
     pub(super) fn hide(&mut self) {
         self.bar = None;
         self.fullscreen = None;
         self.modes = None;
-        self.encodings = None;
+        self.more = None;
+        self.menu = None;
         self.hot = None;
     }
 
@@ -91,6 +169,7 @@ impl Header {
         scene: &mut Scene,
         engine: &mut TextEngine,
         width: f32,
+        height: f32,
         maximized: bool,
         overlay: bool,
         controlling: Option<bool>,
@@ -112,6 +191,7 @@ impl Header {
             ink: Ink::Primary,
             label: None,
         });
+        let more = ActionButton::icon(icons::DOTS_THREE, ActionStyle::Ghost);
         let fullscreen = if overlay {
             ActionButton::new(
                 hinted.as_deref().unwrap_or("Exit full screen"),
@@ -149,29 +229,6 @@ impl Header {
         let compact = native_title.is_some() && width < 650.;
         let mode_labels = if compact { ["", ""] } else { MODE_LABELS };
         if controlling.is_some() {
-            if native_title.is_some() {
-                if width >= 1040.
-                    && let Some(info) = last_update
-                {
-                    actions = actions.child(
-                        el::text(info)
-                            .role(roles::ROW)
-                            .ink(Ink::Secondary)
-                            .w(Metric::new("VIEWER_STATS_W", 225.))
-                            .truncate(),
-                    );
-                }
-                if width >= 820. {
-                    actions =
-                        actions.child(el::text("Compression").role(roles::ROW).ink(Ink::Secondary));
-                }
-                actions = actions.child(slot(
-                    "Compression",
-                    ENCODINGS,
-                    Segmented::width(engine, &ENCODING_LABELS),
-                    Segmented::H,
-                ));
-            }
             let mode_width = Segmented::width(engine, &mode_labels)
                 + if compact {
                     0.
@@ -180,6 +237,7 @@ impl Header {
                 };
             actions = actions.child(slot("Watch or control", MODES, mode_width, Segmented::H));
             if native_title.is_some() {
+                actions = actions.child(slot("More", MORE, ActionButton::H, ActionButton::H));
                 actions = actions.child(slot(
                     "Full screen",
                     FULLSCREEN,
@@ -217,9 +275,8 @@ impl Header {
         self.modes = frame
             .node(MODES)
             .map(|node| Segmented::layout_in(engine, &mode_labels, node.rect));
-        self.encodings = frame
-            .node(ENCODINGS)
-            .map(|node| Segmented::layout_in(engine, &ENCODING_LABELS, node.rect));
+        self.more = frame.node(MORE).map(|node| node.rect);
+        self.viewport = (width, height);
         frame.paint_with_host(
             &tree,
             scene,
@@ -257,24 +314,13 @@ impl Header {
                             ),
                         );
                     }
-                    Some(ENCODINGS) => {
-                        if let Some(options) = &self.encodings {
-                            let selected = usize::from(encoding == Encoding::Zrle);
-                            let hover = match self.hot {
-                                Some(Hit::Encoding(mode)) if mode != encoding => Some(1 - selected),
-                                _ => None,
-                            };
-                            options.draw(
-                                scene,
-                                root,
-                                engine,
-                                &ENCODING_LABELS,
-                                Some(selected),
-                                hover,
-                                1.,
-                            );
-                        }
-                    }
+                    Some(MORE) => more.draw(
+                        scene,
+                        root,
+                        engine,
+                        r,
+                        self.hot == Some(Hit::More) || self.menu.is_some(),
+                    ),
                     Some(MODES) => {
                         if let (Some(modes), Some(control)) = (&self.modes, controlling) {
                             draw_modes(modes, scene, root, engine, control, self.hot, compact);
@@ -293,6 +339,26 @@ impl Header {
                 }
             },
         );
+        drop(_panel);
+        if let (Some(button), Some(menu)) = (self.more, &mut self.menu) {
+            menu.set_anchor((button.x + button.w, HEIGHT.value));
+            if let [Detail::Compression(selected), Detail::Update(info)] = menu.items_mut() {
+                *selected = encoding;
+                let latest = last_update
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Waiting for a screen update");
+                if info != latest {
+                    latest.clone_into(info);
+                }
+            }
+            menu.draw(
+                scene,
+                Affine::IDENTITY,
+                engine,
+                self.viewport,
+                &[true, true],
+            );
+        }
     }
 }
 

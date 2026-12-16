@@ -23,7 +23,7 @@ use winit::{
     dpi::{LogicalSize, PhysicalSize},
     event::{ElementState, WindowEvent},
     event_loop::EventLoopProxy,
-    keyboard::{Key, ModifiersState, PhysicalKey},
+    keyboard::{Key, ModifiersState, NamedKey, PhysicalKey},
     window::{ResizeDirection, Window, WindowAttributes},
 };
 
@@ -73,6 +73,7 @@ struct Viewer {
     fullscreen_request: Option<bool>,
     modifiers: ModifiersState,
     fullscreen_key: Option<PhysicalKey>,
+    menu_keys: Vec<PhysicalKey>,
     request: Option<WindowRequest>,
     exit: bool,
 }
@@ -90,6 +91,7 @@ fn bounds(size: PhysicalSize<u32>, scale: f64, maximized: bool) -> PhysicalRect 
 
 impl Viewer {
     fn toggle_fullscreen(&mut self) {
+        self.header.close_menu();
         if let Some(view) = &mut self.desktop {
             self.exit |= !view.release();
         }
@@ -106,6 +108,12 @@ impl Viewer {
         repeat: bool,
         synthetic: bool,
     ) -> bool {
+        if let Some(i) = self.menu_keys.iter().position(|k| *k == physical) {
+            if state == ElementState::Released {
+                self.menu_keys.swap_remove(i);
+            }
+            return true;
+        }
         if self.fullscreen_key == Some(physical) {
             if state == ElementState::Released {
                 self.fullscreen_key = None;
@@ -118,6 +126,15 @@ impl Viewer {
                 .chord
                 .matches(key, None, self.modifiers)
         {
+            // The window dispatcher still delivers the key to our menu.
+            // Consume it before the RFB and clipboard paths, including
+            // any repeats or releases after Escape dismissed the menu.
+            if self.header.menu_open() {
+                if state.is_pressed() && !synthetic {
+                    self.menu_keys.push(physical);
+                }
+                return true;
+            }
             return false;
         }
         if !repeat && !synthetic {
@@ -135,12 +152,23 @@ impl Viewer {
     }
 
     fn reveal_header(&self, y: f32) -> bool {
-        self.fullscreen && y < if self.overlay { theme::CAPTION_H } else { 6. }
+        self.fullscreen
+            && (self.header.menu_open() || y < if self.overlay { theme::CAPTION_H } else { 6. })
     }
 
     // Never send a local action to the remote screen beneath it. Forward
     // releases so a drag ending over the exit control cannot get stuck.
     fn local_pointer(&self, event: &WindowEvent, scale: f64) -> bool {
+        if self.header.menu_open()
+            && matches!(
+                event,
+                WindowEvent::CursorMoved { .. }
+                    | WindowEvent::MouseInput { .. }
+                    | WindowEvent::MouseWheel { .. }
+            )
+        {
+            return true;
+        }
         self.fullscreen
             && match event {
                 WindowEvent::CursorMoved { position, .. } => {
@@ -154,6 +182,22 @@ impl Viewer {
                 | WindowEvent::MouseWheel { .. } => self.overlay,
                 _ => false,
             }
+    }
+
+    fn set_encoding(&mut self, next: rfb::Encoding) -> bool {
+        let Some(control) = self.controlling else {
+            return false;
+        };
+        if self.encoding == next
+            || self
+                .desktop
+                .as_ref()
+                .is_some_and(|v| !v.set_encoding(control, next))
+        {
+            return false;
+        }
+        self.encoding = next;
+        true
     }
 
     fn open(&mut self, parent: &Window) -> bool {
@@ -252,6 +296,11 @@ impl MultiWindowApp for Viewer {
             WindowEvent::Focused(false) => {
                 self.modifiers = ModifiersState::empty();
                 self.fullscreen_key = None;
+                self.menu_keys.clear();
+                if self.header.close_menu() {
+                    self.overlay = false;
+                    parent.request_redraw();
+                }
             }
             WindowEvent::KeyboardInput {
                 event: key,
@@ -404,7 +453,10 @@ impl MultiWindowApp for Viewer {
         self.fullscreen_request.take()
     }
     fn is_caption(&self, _: WindowKey, x: f32, y: f32) -> bool {
-        !self.fullscreen && y < theme::CAPTION_H && self.header.hit(x, y).is_none()
+        !self.fullscreen
+            && !self.header.menu_open()
+            && y < theme::CAPTION_H
+            && self.header.hit(x, y).is_none()
     }
     fn pointer_moved(&mut self, _: WindowKey, x: f32, y: f32) -> bool {
         let show = self.reveal_header(y);
@@ -422,34 +474,42 @@ impl MultiWindowApp for Viewer {
             self.header.hide();
             return true;
         }
-        self.header.hover(None)
+        let closed = self.header.close_menu();
+        self.header.hover(None) || closed
     }
-    fn click(&mut self, _: WindowKey, _: &mut TextEngine, x: f32, y: f32, _: bool) -> bool {
-        match self.header.hit(x, y) {
+    fn click(&mut self, _: WindowKey, engine: &mut TextEngine, x: f32, y: f32, _: bool) -> bool {
+        let hit = self.header.hit(x, y);
+        match hit {
+            Some(Hit::More) => {
+                if !self.header.close_menu() {
+                    // Release keys or a drag already held by the guest.
+                    if let Some(view) = &mut self.desktop {
+                        self.exit |= !view.release();
+                    }
+                    self.header.open_menu(engine, self.encoding);
+                }
+                return true;
+            }
+            Some(Hit::Details) => return false,
+            Some(Hit::Encoding(next)) => return self.set_encoding(next),
+            _ => {}
+        }
+        let closed = self.header.close_menu();
+        if closed && self.fullscreen && y >= theme::CAPTION_H {
+            self.overlay = false;
+            self.header.hide();
+        }
+        match hit {
             Some(Hit::Window(Action::Minimise)) => self.request = Some(WindowRequest::Minimise),
             Some(Hit::Window(Action::ToggleMaximise)) => {
                 self.request = Some(WindowRequest::ToggleMaximise)
             }
             Some(Hit::Window(Action::Close)) => self.exit = true,
             Some(Hit::Fullscreen) => self.toggle_fullscreen(),
-            Some(Hit::Encoding(next)) => {
-                let Some(control) = self.controlling else {
-                    return false;
-                };
-                if self.encoding == next
-                    || self
-                        .desktop
-                        .as_ref()
-                        .is_some_and(|view| !view.set_encoding(control, next))
-                {
-                    return false;
-                }
-                self.encoding = next;
-            }
             Some(mode @ (Hit::Watch | Hit::Control)) => {
                 let control = mode == Hit::Control;
                 if self.controlling != Some(!control) {
-                    return false;
+                    return closed;
                 }
                 if let Some((surface, _)) = &self.surface {
                     // A second click can arrive before the page's IPC reply.
@@ -469,18 +529,35 @@ impl MultiWindowApp for Viewer {
                     }
                 }
             }
-            _ => return false,
+            _ => return closed,
         }
         true
+    }
+    fn double_click(&mut self, key: WindowKey, engine: &mut TextEngine, x: f32, y: f32) -> bool {
+        if self.header.menu_open() || self.header.hit(x, y) == Some(Hit::More) {
+            return self.click(key, engine, x, y, false);
+        }
+        false
+    }
+    fn right_click(&mut self, _: WindowKey, _: &mut TextEngine, _: f32, _: f32) -> bool {
+        self.header.close_menu()
     }
     fn key(
         &mut self,
         _: WindowKey,
         _: &mut TextEngine,
-        _: &Key,
+        logical: &Key,
         _: Option<&str>,
         _: ModifiersState,
     ) -> bool {
+        if self.header.menu_open() {
+            return match logical {
+                Key::Named(NamedKey::Escape | NamedKey::Enter) => self.header.close_menu(),
+                Key::Named(NamedKey::ArrowLeft) => self.set_encoding(rfb::Encoding::Raw),
+                Key::Named(NamedKey::ArrowRight) => self.set_encoding(rfb::Encoding::Zrle),
+                _ => false,
+            };
+        }
         self.fullscreen_request.is_some()
     }
     fn draw(&mut self, _: WindowKey, scene: &mut Scene, engine: &mut TextEngine, w: f32, h: f32) {
@@ -494,6 +571,7 @@ impl MultiWindowApp for Viewer {
                 scene,
                 engine,
                 w,
+                h,
                 self.maximized,
                 self.overlay,
                 self.controlling,
