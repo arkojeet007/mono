@@ -27,6 +27,7 @@ pub enum Badge {
     Checking,
     Disconnected,
     Ready,
+    Desktop,
 }
 
 #[derive(Clone, PartialEq)]
@@ -525,12 +526,12 @@ impl Badge {
             Self::Cloud | Self::UpgradeToDesktop | Self::DowngradeToLight => (icons::CLOUD, -delta),
             Self::SignIn => (icons::KEY, 0.),
             Self::Checking => (icons::ARROWS_CLOCKWISE, 0.),
-            Self::Ready => (icons::CLOUD, 0.),
+            Self::Ready | Self::Desktop => (icons::CLOUD, 0.),
             Self::Disconnected => (icons::CLOUD_SLASH, 0.),
         };
         let cx = face.x + face.w - 5.;
         let cy = face.y + face.h - 5. + dy;
-        let quiet = matches!(self, Self::Ready | Self::Disconnected);
+        let quiet = matches!(self, Self::Ready | Self::Desktop | Self::Disconnected);
         let radius = if quiet { 7.5 } else { 10. };
         scene::fill(canvas, root, p.bg, &scene::circle(cx, cy, radius));
         if !quiet {

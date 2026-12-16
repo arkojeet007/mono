@@ -75,6 +75,7 @@ use super::link::{Answer, BotsLink, Command, Failure, Reread};
 mod navigation;
 mod summary;
 pub(crate) use navigation::more_key;
+use navigation::{control_key, face_key};
 
 /// The surface every key below that names no Bot belongs to.
 pub(crate) const SURFACE: &str = "bots";
@@ -1479,6 +1480,9 @@ impl BotsRoster {
         // Global controls belong to the heading menu.
         for bot in &self.bots {
             stops.push(row_key(bot.id));
+            if self.desktop(bot.id) {
+                stops.push(control_key(bot.id));
+            }
             stops.push(more_key(bot.id));
         }
         if self
@@ -1601,6 +1605,14 @@ impl BotsRoster {
     /// **Enter on a control**: a Bot row opens its tab; the Unfinished and
     /// Archived controls go to their own press functions.
     pub(crate) fn press_key(&mut self, key: Key) -> bool {
+        if key.part == "bot-control" {
+            self.navigation.control = self
+                .bots
+                .iter()
+                .map(|b| b.id)
+                .find(|&bot| control_key(bot) == key && self.desktop(bot));
+            return self.navigation.control.is_some();
+        }
         if let Some(bot) = self
             .bots
             .iter()
@@ -1643,6 +1655,9 @@ impl BotsRoster {
     /// background must not fall through to the view beside the column.
     pub(crate) fn mouse_down(&mut self, area: Rect, top: f32, x: f32, y: f32) -> bool {
         let hit = self.with_input_frame(area, top, |_, frame| frame.hit_at(x, y));
+        if let Some(key) = hit.filter(|k| k.part == "bot-control") {
+            return self.press_key(key);
+        }
         if let Some(bot) = self
             .bots
             .iter()
@@ -1713,7 +1728,11 @@ impl BotsRoster {
         }
         let archived = self
             .unfinished_at(area, top, x, y)
-            .or_else(|| self.archived_at(area, top, x, y));
+            .or_else(|| self.archived_at(area, top, x, y))
+            .or_else(|| {
+                self.with_input_frame(area, top, |_, frame| frame.hit_at(x, y))
+                    .filter(|k| k.part == "bot-control")
+            });
         let hover = if archived.is_some() {
             None
         } else {
@@ -1827,18 +1846,14 @@ impl BotsRoster {
                         size: super::faces::LIST_FACE,
                     },
                 )
-                .decorative(),
+                .decorative()
+                .id(face_key(bot.id)),
             )
             .child(summary::labels(
                 bot,
                 selected,
                 self.lang,
-                self.face_state
-                    .borrow()
-                    .moves
-                    .iter()
-                    .find(|(id, _, _)| *id == bot.id)
-                    .map(|(_, badge, _)| *badge),
+                self.placement(bot.id),
             ));
         if bot.paused {
             primary = primary.child(
@@ -1855,7 +1870,13 @@ impl BotsRoster {
                     .ink(Ink::Hint),
             );
         }
-        primary = primary.child(self.more_button(bot.id));
+        primary = primary.child(
+            if self.desktop(bot.id) && self.focus != Some(more_key(bot.id)) {
+                self.control_button(bot.id)
+            } else {
+                self.more_button(bot.id)
+            },
+        );
         if self.has_unread(bot.id) {
             primary = primary.child(self.unread_mark());
         }
@@ -1889,7 +1910,7 @@ impl BotsRoster {
         area.w > 0.0 && area.w < 180.0
     }
 
-    /// Tooltip target for the hovered avatar or `+` add button in compact Bots rail mode.
+    /// Cloud controls in the list, and avatar names in the compact rail.
     pub(crate) fn rail_tooltip(
         &self,
         area: Rect,
@@ -1897,11 +1918,35 @@ impl BotsRoster {
         x: f32,
         y: f32,
     ) -> Option<(u64, Rect, String)> {
-        if !Self::is_rail(area) {
+        use koru_ai_ui::bot_move::Badge;
+        let rail = Self::is_rail(area);
+        if !rail && self.face_state.borrow().moves.is_empty() {
             return None;
         }
         self.with_input_frame(area, top, |_, frame| {
             let key = frame.hit_at(x, y)?;
+            if !rail {
+                let bot = self
+                    .bots
+                    .iter()
+                    .find(|b| row_key(b.id) == key || control_key(b.id) == key)?
+                    .id;
+                let tip_id = (bot.as_uuid().as_u128() as u64) | (1u64 << 62);
+                if key == control_key(bot) {
+                    return Some((
+                        tip_id ^ (1u64 << 60),
+                        frame.node(key)?.rect,
+                        "Take control".into(),
+                    ));
+                }
+                let rect = frame.node(face_key(bot))?.rect;
+                let mode = match self.placement(bot)? {
+                    Badge::Desktop => "Cloud · Desktop",
+                    Badge::Ready => "Cloud · Light",
+                    _ => return None,
+                };
+                return rect.contains(x, y).then(|| (tip_id, rect, mode.into()));
+            }
             if key == CREATE {
                 let rect = frame.node(key)?.rect;
                 return Some((1u64 << 61, rect, t(self.lang, Words::BotsCreate).to_owned()));

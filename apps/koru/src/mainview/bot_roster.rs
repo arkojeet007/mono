@@ -206,6 +206,10 @@ impl MainView {
                 _ => {}
             }
         }
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        if let Some(bot) = self.explore.bots_mut().take_control() {
+            changed |= self.choose_bot_roster_action(Some(bot), MenuAction::ControlCloud);
+        }
         if let Some((bot, at)) = self.explore.bots_mut().take_menu() {
             let items = if let Some(bot) = bot {
                 let row = self.explore.bots().menu_row(bot);

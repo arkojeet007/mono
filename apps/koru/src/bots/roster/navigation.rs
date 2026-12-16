@@ -10,6 +10,7 @@ use std::collections::HashSet;
 
 #[derive(Default)]
 pub(super) struct Navigation {
+    pub control: Option<BotId>,
     pub menu: Option<(Option<BotId>, Option<(f32, f32)>)>,
     pub drag: Option<Drag>,
     pub unread: HashSet<BotId>,
@@ -27,7 +28,56 @@ pub(crate) fn more_key(bot: BotId) -> Key {
     Key::model(bot.as_uuid().as_u128(), "bot-more")
 }
 
+pub(super) fn control_key(bot: BotId) -> Key {
+    Key::model(bot.as_uuid().as_u128(), "bot-control")
+}
+
+pub(super) fn face_key(bot: BotId) -> Key {
+    Key::model(bot.as_uuid().as_u128(), "bot-avatar")
+}
+
 impl BotsRoster {
+    pub(super) fn placement(&self, bot: BotId) -> Option<koru_ai_ui::bot_move::Badge> {
+        self.face_state
+            .borrow()
+            .moves
+            .iter()
+            .find(|m| m.0 == bot)
+            .map(|m| m.1)
+    }
+
+    pub(super) fn desktop(&self, bot: BotId) -> bool {
+        self.placement(bot) == Some(koru_ai_ui::bot_move::Badge::Desktop)
+    }
+
+    pub(super) fn control_button(&self, bot: BotId) -> El {
+        koru_draw::el::boxed("Take control")
+            .id(control_key(bot))
+            .w(metrics::TRAILING_LANE_W)
+            .h(metrics::NAV_ROW_MIN)
+            .items_center()
+            .hit()
+            .focusable()
+            .action(Action::Click)
+            .action(Action::Focus)
+            .semantics(Role::Button)
+            .name_text("Take control".to_owned())
+            .radius(Radius::S)
+            .states(&BOT_ROW_STATES)
+            .child(
+                icon(icons::DESKTOP, IconSize::S)
+                    .decorative()
+                    .ink(Ink::Secondary),
+            )
+    }
+
+    #[cfg(any(test, all(windows, feature = "cloud-bot-preview")))]
+    pub(crate) fn take_control(&mut self) -> Option<BotId> {
+        self.navigation
+            .control
+            .take()
+            .filter(|&bot| self.has(bot) && self.desktop(bot))
+    }
     pub(crate) fn set_current_conversation(&mut self, current: Option<(BotId, ChatId)>) -> bool {
         let chat = current.map(|(_, chat)| chat);
         let bot = current.map(|(bot, _)| bot);
@@ -61,7 +111,12 @@ impl BotsRoster {
             .iter()
             .map(|bot| bot.id)
             .chain(self.archived.iter().map(|bot| bot.id))
-            .find(|bot| key == row_key(*bot) || key == more_key(*bot) || key == archived_key(*bot));
+            .find(|bot| {
+                key == row_key(*bot)
+                    || key == more_key(*bot)
+                    || key == control_key(*bot)
+                    || key == archived_key(*bot)
+            });
         let Some(bot) = bot else {
             return false;
         };

@@ -5246,14 +5246,14 @@ impl ExploreView {
         self.mode == NavigatorMode::Bots && area.w > 0.0 && area.w < koru_draw::theme::SIDEBAR_MIN_W
     }
 
-    /// Tooltip target for a hovered Bot avatar in compact Bots rail mode.
+    /// Bot rail names, cloud modes and desktop controls.
     pub(crate) fn bots_rail_tooltip(
         &self,
         area: Rect,
         x: f32,
         y: f32,
     ) -> Option<(u64, Rect, String)> {
-        if !self.showing_bots_rail(area) {
+        if !self.showing_bots() || !area.contains(x, y) {
             return None;
         }
         self.bots

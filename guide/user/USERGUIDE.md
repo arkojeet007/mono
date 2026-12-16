@@ -4455,6 +4455,11 @@ its settings. Sign in to Koru Cloud if prompted. For a new Bot, Koru
 creates it on this device first, then lets you review the move. The chat
 composer stays locked while the Bot moves. Koru checks progress automatically.
 
+Hover over a cloud Bot’s avatar in the expanded Bots list to see **Cloud · Light**
+or **Cloud · Desktop**. The monitor button on a connected Desktop Bot opens
+**Take control** or brings its viewer back to the front. The blue dot still
+marks unread activity. In the compact rail, right-click the Bot for **Take control**.
+
 Open the **Agents** column and look under **Routines**, beside the
 Projects and Runs sections. Each routine is labeled by the name you gave it.
 Open its fold to see its rule in ordinary words — for example, *Every weekday

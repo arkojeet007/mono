@@ -600,6 +600,48 @@ fn the_keyboard_walks_only_bots_and_their_menus() {
 /// A press on a row asks for that Bot, through the frame's own targets; a
 /// press on the band beneath the rows is the roster's and asks for nothing.
 #[test]
+fn desktop_control_has_its_own_hit_target_and_tracks_changes_in_mode() {
+    use koru_ai_ui::bot_move::Badge;
+    let mut f = fixture();
+    let bot = f.bot("Desktop");
+    f.shown_with(vec![bot.clone()]);
+    let id = bot.id;
+    let now = std::time::Instant::now();
+    assert!(frame_of(&f.roster).node(control_key(id)).is_none());
+    for (mode, label) in [
+        (Badge::Ready, "Cloud · Light"),
+        (Badge::Desktop, "Cloud · Desktop"),
+    ] {
+        f.roster.set_move_badges(vec![(id, mode, now)]);
+        let frame = frame_of(&f.roster);
+        let (x, y) = frame.node(face_key(id)).unwrap().rect.centre();
+        assert_eq!(f.roster.rail_tooltip(area(), top(), x, y).unwrap().2, label);
+        assert_eq!(
+            frame.node(control_key(id)).is_some(),
+            mode == Badge::Desktop
+        );
+    }
+    let (x, y) = frame_of(&f.roster)
+        .node(control_key(id))
+        .unwrap()
+        .rect
+        .centre();
+    assert_eq!(
+        f.roster.rail_tooltip(area(), top(), x, y).unwrap().2,
+        "Take control"
+    );
+    assert!(f.roster.mouse_down(area(), top(), x, y));
+    f.roster.mouse_up();
+    assert_eq!(f.roster.take_control(), Some(id));
+    assert!(f.roster.take_wants_open().is_none());
+    assert!(f.roster.press_key(control_key(id)));
+    f.roster
+        .set_move_badges(vec![(id, Badge::Disconnected, now)]);
+    assert!(f.roster.take_control().is_none());
+    assert!(frame_of(&f.roster).node(control_key(id)).is_none());
+}
+
+#[test]
 fn a_press_on_a_row_asks_for_its_bot() {
     let mut f = fixture();
     let (a, b) = (f.bot("A"), f.bot("B"));

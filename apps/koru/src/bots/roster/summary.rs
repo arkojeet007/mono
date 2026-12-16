@@ -55,7 +55,7 @@ pub(super) fn labels(
         Some(Badge::SignIn) => "Sign-in needed".into(),
         Some(Badge::Checking) => "Checking connection…".into(),
         Some(Badge::Disconnected) => "Cloud connection lost".into(),
-        Some(Badge::Ready) => {
+        Some(Badge::Ready | Badge::Desktop) => {
             let recent = caption(bot, lang);
             if recent.is_empty() {
                 "Running in the cloud".into()
@@ -71,7 +71,9 @@ pub(super) fn labels(
                 .named("Bot last message")
                 .role(roles::UI)
                 .ink(
-                    if movement.is_some_and(|m| !matches!(m, Badge::Ready | Badge::Disconnected)) {
+                    if movement.is_some_and(|m| {
+                        !matches!(m, Badge::Ready | Badge::Desktop | Badge::Disconnected)
+                    }) {
                         Ink::Accent
                     } else {
                         Ink::Hint

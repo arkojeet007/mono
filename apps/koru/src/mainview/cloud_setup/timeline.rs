@@ -495,6 +495,8 @@ impl MainView {
                     koru_ai_core::bots::BotId::from_uuid(id),
                     if self.cloud_watch.routes.disconnected(id) {
                         Badge::Disconnected
+                    } else if self.cloud_watch.routes.can_view(id) {
+                        Badge::Desktop
                     } else {
                         Badge::Ready
                     },
