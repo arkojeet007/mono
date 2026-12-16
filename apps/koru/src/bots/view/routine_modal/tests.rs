@@ -61,6 +61,25 @@ fn expired_receipt_cannot_silently_mint_a_duplicate_creation() {
 /// goes back to *Default*; a Routine's model the agent no longer lists is
 /// kept as it is.
 #[test]
+fn editing_before_the_catalog_arrives_keeps_the_saved_effort_until_validation() {
+    use form::{Effort, Host, Level, RunModel};
+    let mut host = Host::new(BotId::from_uuid(Uuid::new_v4()), 1, "Scout".into(), false);
+    let saved = koru_ai_core::bots::routines::RoutineRun {
+        model: Some("opus".into()),
+        effort: Some("max".into()),
+    };
+    host.set_run(&saved);
+    assert_eq!(host.run(), saved);
+    host.models = vec![RunModel {
+        id: "opus".into(),
+        label: "Opus".into(),
+        efforts: vec![Effort::Level(Level::Low)],
+    }];
+    host.set_run(&saved);
+    assert_eq!(host.run().effort, None);
+}
+
+#[test]
 fn the_form_chooses_a_model_then_one_of_its_efforts() {
     use form::{Effort, Host, Level, RunModel};
     let mut host = Host::new(BotId::from_uuid(Uuid::new_v4()), 1, "Scout".into(), false);

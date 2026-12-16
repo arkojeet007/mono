@@ -998,6 +998,9 @@ impl ChatSurface {
         true
     }
     pub(crate) fn review_label(&self) -> Option<String> {
+        if self.bot_move_locked() {
+            return None;
+        }
         self.review_subject()?;
         if self.review.assignment.is_some() {
             return None;

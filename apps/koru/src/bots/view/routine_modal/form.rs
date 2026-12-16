@@ -47,6 +47,8 @@ pub(crate) struct Host {
     /// The chosen effort. Only a chosen model offers levels: the agent's
     /// default model states none Koru could check a level against.
     pub run_effort: Effort,
+    pub(crate) picker: Option<Box<crate::bots::view::agent::AgentPopover>>,
+    pub(crate) picker_anchor: Option<((f32, f32), Rect)>,
     cache: RefCell<TextCache>,
 }
 
@@ -103,6 +105,8 @@ impl Host {
             models: Vec::new(),
             run_model: None,
             run_effort: Effort::Default,
+            picker: None,
+            picker_anchor: None,
             cache: RefCell::default(),
         }
     }
@@ -122,6 +126,7 @@ impl Host {
     /// lists it, and its effort when that model takes it. A model the agent
     /// no longer lists is offered as it is, so an edit keeps it.
     pub(crate) fn set_run(&mut self, run: &koru_ai_core::bots::routines::RoutineRun) {
+        let awaiting_catalog = self.models.is_empty();
         self.run_model = run.model.as_ref().map(|id| {
             self.models
                 .iter()
@@ -136,11 +141,13 @@ impl Host {
                 })
         });
         let effort = effort_of(run.effort.as_deref());
-        self.run_effort = if self.efforts().contains(&effort) {
-            effort
-        } else {
-            Effort::Default
-        };
+        // Keep an existing setting when editing before the catalog arrives.
+        self.run_effort =
+            if (awaiting_catalog && self.run_model.is_some()) || self.efforts().contains(&effort) {
+                effort
+            } else {
+                Effort::Default
+            };
     }
 
     /// The efforts the chosen model takes; none for the agent's default.
@@ -179,12 +186,22 @@ impl Host {
         changed
     }
 
-    /// The form's model and effort chips, in Tab's order.
+    pub(crate) fn open_picker(&mut self) {
+        self.picker_anchor = None;
+        self.picker = Some(crate::bots::BotView::new_popover());
+    }
+
+    /// The shared picker owns keyboard navigation. Expose the individual
+    /// choices for accessibility only while it is open.
     pub(crate) fn run_controls(&self) -> Vec<Hit> {
         if self.models.is_empty() {
             return Vec::new();
         }
-        let mut controls: Vec<Hit> = (0..=self.models.len()).map(Hit::RunModel).collect();
+        let mut controls = vec![Hit::RunPicker];
+        if self.picker.is_none() {
+            return controls;
+        }
+        controls.extend((0..=self.models.len()).map(Hit::RunModel));
         let efforts = self.efforts();
         if !efforts.is_empty() {
             controls.extend((0..=efforts.len()).map(Hit::RunEffort));
@@ -253,6 +270,7 @@ pub(crate) fn control_key(hit: Hit) -> Key {
         Hit::Close => 15,
         Hit::Retry => 16,
         Hit::ScheduleCustom => 17,
+        Hit::RunPicker => 18,
         Hit::RunModel(index) => 100 + (index as u128).min(299),
         Hit::RunEffort(index) => 400 + (index as u128).min(99),
         _ => unreachable!("only routine form controls"),
@@ -273,7 +291,8 @@ pub(crate) fn published(
     viewport: (f32, f32),
 ) -> Vec<Control> {
     let form = form(engine, modal, viewport);
-    form.paint
+    let mut controls: Vec<_> = form
+        .paint
         .iter()
         .filter_map(|(key, part)| {
             let hit = part.hit()?;
@@ -303,7 +322,45 @@ pub(crate) fn published(
                 },
             })
         })
-        .collect()
+        .collect();
+    if let Some(host) = modal
+        .routine_creation
+        .as_ref()
+        .filter(|host| host.picker.is_some())
+    {
+        let lang = crate::format::lang();
+        for hit in host.run_controls() {
+            let (label, selected) = match hit {
+                Hit::RunModel(index) => (
+                    index
+                        .checked_sub(1)
+                        .map(|i| host.models[i].label.clone())
+                        .unwrap_or_else(|| t(lang, Words::AiModelAgentDefault).into()),
+                    host.run_model == index.checked_sub(1),
+                ),
+                Hit::RunEffort(index) => {
+                    let level = index
+                        .checked_sub(1)
+                        .map(|i| host.efforts()[i])
+                        .unwrap_or(Effort::Default);
+                    (
+                        koru_ai_ui::agent_catalog::config::effort::word(lang, level),
+                        level == host.run_effort,
+                    )
+                }
+                _ => continue,
+            };
+            controls.push(Control {
+                hit,
+                label,
+                selected: Some(selected),
+                bounds: None,
+                value: None,
+                enabled: true,
+            });
+        }
+    }
+    controls
 }
 fn content(engine: &mut TextEngine, modal: &Delegation, width: f32) -> (El, Vec<(Key, Paint)>) {
     let host = modal.routine_creation.as_ref().unwrap();
@@ -551,10 +608,7 @@ fn content(engine: &mut TextEngine, modal: &Delegation, width: f32) -> (El, Vec<
     if let Some(summary) = summary.filter(|_| modal.repeat.advanced_valid) {
         tree = tree.child(words(&mut paint, summary, Style::Hint));
     }
-    // **What it runs as** (Steven, 2026-11-26: "The user and the bot should
-    // be able to select the model and the effort the routine runs as"): the
-    // Bot's agent's models, then the chosen one's efforts. Absent while the
-    // agent's catalog is not read; the Routine then runs as its defaults.
+    // Model and effort are chosen together, as in the conversation composer.
     if !host.models.is_empty() && !host.uncertain {
         use koru_ai_ui::agent_catalog::config::effort;
         tree = tree.child(words(
@@ -562,46 +616,21 @@ fn content(engine: &mut TextEngine, modal: &Delegation, width: f32) -> (El, Vec<
             t(lang, Words::DelegateModelLabel).into(),
             Style::Label,
         ));
-        let mut models = vec![(
-            Hit::RunModel(0),
-            t(lang, Words::AiModelAgentDefault).to_owned(),
-            host.run_model.is_none(),
-        )];
-        models.extend(host.models.iter().enumerate().map(|(index, model)| {
-            (
-                Hit::RunModel(index + 1),
-                model.label.clone(),
-                host.run_model == Some(index),
-            )
-        }));
-        tree = tree.child(chips(engine, models, &mut paint));
-        tree = tree.child(words(
-            &mut paint,
-            t(lang, Words::AiEffortGroup).into(),
-            Style::Label,
-        ));
-        let efforts = host.efforts();
-        if efforts.is_empty() {
-            tree = tree.child(words(
-                &mut paint,
-                t(lang, Words::BotsRoutineEffortNeedsModel).into(),
-                Style::Hint,
-            ));
+        let name = host
+            .run_model
+            .and_then(|index| host.models.get(index))
+            .map(|m| m.label.as_str())
+            .unwrap_or_else(|| t(lang, Words::AiModelAgentDefault));
+        let label = if host.efforts().is_empty() {
+            format!("{name}  ▾")
         } else {
-            let mut items = vec![(
-                Hit::RunEffort(0),
-                effort::word(lang, effort::Effort::Default),
-                host.run_effort == effort::Effort::Default,
-            )];
-            items.extend(efforts.iter().enumerate().map(|(index, level)| {
-                (
-                    Hit::RunEffort(index + 1),
-                    effort::word(lang, *level),
-                    host.run_effort == *level,
-                )
-            }));
-            tree = tree.child(chips(engine, items, &mut paint));
-        }
+            format!("{name} · {}  ▾", effort::word(lang, host.run_effort))
+        };
+        tree = tree.child(chips(
+            engine,
+            vec![(Hit::RunPicker, label, host.picker.is_some())],
+            &mut paint,
+        ));
     }
     // The footer: the queue's promise, then Cancel and the primary action.
     let cancel = t(lang, Words::DelegateCancel).to_owned();

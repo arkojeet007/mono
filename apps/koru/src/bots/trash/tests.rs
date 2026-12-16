@@ -243,6 +243,34 @@ fn rows_say_what_is_in_trash_and_which_can_be_restored() {
 /// listed revision, from a fresh feed; its completion is said; nothing is
 /// claimed before the answer.
 #[test]
+fn toast_restore_reads_a_fresh_revision_and_cannot_reverse_a_later_trash() {
+    for same in [true, false] {
+        let (mut trash, commands, answers, home) = feed();
+        let source = BotRequestId::mint();
+        let bot = trashed(
+            home,
+            "Scout",
+            Some(if same { source } else { BotRequestId::mint() }),
+        );
+        trash.restore_from_toast(bot.id, source, bot.config.name.clone());
+        assert!(trash.awaiting());
+        listed(&mut trash, &commands, &answers, vec![bot.clone()], vec![]);
+        if same {
+            let Command::Write { command, .. } = commands.try_recv().unwrap() else {
+                panic!()
+            };
+            assert!(
+                matches!(*command, BotCommand::Restore { bot_id, source_request_id, expected_revision: 6, .. }
+                if bot_id == bot.id && source_request_id == source)
+            );
+        } else {
+            assert!(commands.try_recv().is_err());
+            assert_eq!(trash.take_receipts().len(), 1);
+        }
+    }
+}
+
+#[test]
 fn a_bots_restore_names_its_trash_and_is_said_when_done() {
     let (mut trash, commands, answers, home) = feed();
     trash.set_shown(true, None);

@@ -6,6 +6,53 @@ use koru_ai_core::bots::BotId;
 use koru_api_client::bot_routines as wire;
 
 impl MainView {
+    pub(super) fn routine_picker(
+        &mut self,
+        pointer: (f32, f32),
+        act: impl FnOnce(
+            &mut koru_ai_ui::agent_catalog::config::picker::ModelPicker<
+                '_,
+                '_,
+                koru_ai_core::AiProviderId,
+            >,
+        ),
+    ) -> bool {
+        use koru_ai_ui::agent_catalog::config::picker::{MAX_W, Place};
+        use koru_draw::geometry::Rect;
+        let Some(modal) = self.delegation.as_mut() else {
+            return false;
+        };
+        let Some(host) = modal.routine_creation.as_mut() else {
+            return false;
+        };
+        let Some(popover) = host.picker.take() else {
+            return false;
+        };
+        let viewport = self.viewport;
+        let anchor = host
+            .picker_anchor
+            .filter(|(size, _)| *size == viewport)
+            .map(|(_, r)| r)
+            .or_else(|| {
+                paint::layout(&mut self.engine, modal, viewport)
+                    .into_iter()
+                    .find_map(|(hit, r)| (hit == Hit::RunPicker).then_some(r))
+            });
+        let Some(anchor) = anchor else { return true };
+        let place = Place {
+            anchor,
+            viewport: Rect::new(0., 0., viewport.0, viewport.1),
+            width: MAX_W,
+        };
+        let mut host = modal.routine_creation.take().unwrap();
+        host.picker_anchor = Some((viewport, anchor));
+        if let Some(view) = self.asking_bot_tab_mut(host.tab, host.bot) {
+            view.routine_picker_run(&mut host, place, pointer, popover, act);
+        }
+        self.delegation.as_mut().unwrap().routine_creation = Some(host);
+        true
+    }
+
     pub(crate) fn begin_routine_creation(&mut self, bot: BotId, tab: u64) -> bool {
         if self.delegation.is_some() {
             return false;

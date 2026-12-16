@@ -690,11 +690,28 @@ fn runtime_choices_include_the_whole_catalog_and_wrap_inside_the_dialog() {
     fx.nothing_sent();
 }
 
+#[cfg(all(windows, feature = "cloud-bot-preview"))]
+#[test]
+fn cloud_selection_needs_the_windows_account_check_before_it_changes_the_draft() {
+    let mut fx = open();
+    fx.dialog.type_name("Scout");
+    assert!(fx.dialog.tab_stops().contains(&CLOUD));
+    assert!(!fx.has(JOIN_WAITLIST));
+    assert_eq!(fx.press(CLOUD), Outcome::ChooseCloud);
+    assert_eq!(fx.selected(THIS_DEVICE), Some(true));
+    fx.dialog.cloud = true;
+    assert_eq!(fx.selected(CLOUD), Some(true));
+    assert_eq!(fx.press(THIS_DEVICE), Outcome::Changed);
+    assert_eq!(fx.selected(THIS_DEVICE), Some(true));
+    fx.nothing_sent();
+}
+
 /// **Cloud is there and cannot be chosen**: drawn, named as not available
 /// yet, inert to the pointer, off the keyboard's walk, and never selected.
 /// *This device* is the choice, and the words under the track say where
 /// the Bot runs and why Cloud cannot be picked.
 #[test]
+#[cfg(not(all(windows, feature = "cloud-bot-preview")))]
 fn cloud_is_drawn_and_cannot_be_selected() {
     let mut fx = open();
     fx.dialog.type_name("Scout");
@@ -764,6 +781,11 @@ fn escape_cancel_and_close_create_nothing() {
 #[test]
 fn tab_follows_the_visual_order() {
     let mut fx = open();
+    let cloud_action = if CLOUD_AVAILABLE {
+        CLOUD
+    } else {
+        JOIN_WAITLIST
+    };
     assert_eq!(
         fx.dialog.tab_stops(),
         [
@@ -775,7 +797,7 @@ fn tab_follows_the_visual_order() {
             OTHERS,
             CREDIT,
             THIS_DEVICE,
-            JOIN_WAITLIST,
+            cloud_action,
             MANAGE_AGENTS,
             agent_key(0),
             CHANGE_FOLDER,
@@ -795,7 +817,7 @@ fn tab_follows_the_visual_order() {
             OTHERS,
             CREDIT,
             THIS_DEVICE,
-            JOIN_WAITLIST,
+            cloud_action,
             MANAGE_AGENTS,
             agent_key(0),
             CHANGE_FOLDER,
@@ -819,7 +841,7 @@ fn tab_follows_the_visual_order() {
             OTHERS,
             CREDIT,
             THIS_DEVICE,
-            JOIN_WAITLIST,
+            cloud_action,
             MANAGE_AGENTS,
             agent_key(0),
             CHANGE_FOLDER,
@@ -1369,6 +1391,7 @@ fn the_faces_credit_dicebear_and_link_to_their_site() {
 /// **Cloud's waitlist** (Steven, 2026-12-03): after "Cloud isn't available
 /// yet.", *Join the waitlist* opens the site's Bot page.
 #[test]
+#[cfg(not(all(windows, feature = "cloud-bot-preview")))]
 fn the_cloud_note_offers_the_waitlist() {
     let mut fx = open();
     assert!(fx.has(CLOUD_NOTE));

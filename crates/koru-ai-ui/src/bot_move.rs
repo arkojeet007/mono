@@ -15,7 +15,6 @@ pub enum Action {
     Paste,
     Cancel,
     Retry,
-    Check,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -391,31 +390,6 @@ impl ChatSurface {
         let p = theme::p();
         let now = Instant::now();
         let w = composer.w;
-        let slow = progress.started.elapsed().as_secs() >= 60
-            && progress.badge != Badge::SignIn
-            && !self
-                .bot_move
-                .current
-                .as_ref()
-                .is_some_and(|ui| ui.events.last().is_some_and(|e| e.expires.is_some()));
-        let extra = if slow { 106. } else { 0. };
-        if slow {
-            let b = Rect::new(
-                composer.x + w - 100.,
-                composer.y - 47.,
-                100.,
-                ActionButton::H,
-            );
-            Action::Check.button().draw_focused(
-                canvas,
-                root,
-                &mut self.engine,
-                b,
-                b.contains(self.pointer.0, self.pointer.1),
-                self.bot_move.focus == Some(self.bot_move.hits.len()),
-            );
-            self.bot_move.hits.push((b, Action::Check));
-        }
         let y = composer.y - 54.;
         let x = composer.x;
         let _scope = koru_draw::inspect::scope(
@@ -449,7 +423,7 @@ impl ChatSurface {
         let title = self.engine.simple_layout_wrapped(
             &progress.label,
             role::row(),
-            (w - 60. - time.width() - extra).max(1.),
+            (w - 60. - time.width()).max(1.),
         );
         let waiting = progress.badge == Badge::SignIn;
         let ty = y + if waiting { 13. } else { 4. };
@@ -458,7 +432,7 @@ impl ChatSurface {
             canvas,
             root,
             &time,
-            x + w - time.width() - extra,
+            x + w - time.width(),
             ty,
             Some(p.text_dim),
         );
@@ -473,7 +447,7 @@ impl ChatSurface {
             bar.draw(
                 canvas,
                 root,
-                Rect::new(x + 50., y + 30., (w - 50. - extra).max(1.), 4.),
+                Rect::new(x + 50., y + 30., (w - 50.).max(1.), 4.),
                 t,
                 1.,
             );
@@ -515,13 +489,12 @@ impl Action {
             Self::CopyCode => "Copy code",
             Self::Paste => "Paste code",
             Self::Retry => "Try again",
-            Self::Check => "Check now",
         }
     }
     fn button(self) -> ActionButton<'static> {
         ActionButton::new(
             self.label(),
-            if matches!(self, Self::Cancel | Self::Check | Self::CopyCode) {
+            if matches!(self, Self::Cancel | Self::CopyCode) {
                 ActionStyle::Secondary
             } else {
                 ActionStyle::Primary

@@ -319,6 +319,30 @@ fn the_heading_opens_the_dialog() {
     );
 }
 
+#[cfg(all(windows, feature = "cloud-bot-preview"))]
+#[test]
+fn cloud_choice_preserves_the_offline_draft_and_requires_sign_in() {
+    use koru_agent_wire::AccountStage;
+    let (mut v, _) = on_bots();
+    v.account_state.stage = AccountStage::SignedOut;
+    assert!(v.open_new_bot_dialog());
+    v.first_bot
+        .dialog
+        .as_mut()
+        .unwrap()
+        .accessibility_set_name("Scout");
+    assert!(v.settle_new_bot(Outcome::ChooseCloud));
+    assert!(v.first_bot.dialog.is_none());
+    assert!(v.settle_confirm(false));
+    let draft = v.first_bot.dialog.as_ref().unwrap();
+    assert_eq!(draft.name(), "Scout");
+    assert!(!draft.cloud);
+    v.account_state.stage = AccountStage::SignedIn;
+    v.account_state.active_account_id = Some("test".into());
+    assert!(v.settle_new_bot(Outcome::ChooseCloud));
+    assert!(v.first_bot.dialog.as_ref().unwrap().cloud);
+}
+
 /// **Manage opens Settings, and only Settings** (Steven, 2026-12-03:
 /// "When I click manage, it opens settings and also opens the old new bot
 /// page"): the dialog steps aside with its draft, no create tab is put in

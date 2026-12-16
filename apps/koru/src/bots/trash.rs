@@ -155,6 +155,9 @@ pub(crate) struct BotTrash {
     /// A conversation's Restore asked for before the feed had listed it — a
     /// link's receipt — sent once the listing names it.
     wanted: Option<ChatId>,
+    /// A toast can be pressed before Trash has ever been opened. Require
+    /// the very same Trash operation when the fresh revision arrives.
+    toast_restores: HashMap<BotId, (BotRequestId, String)>,
     /// **A link led to this conversation in Trash** and the feed had not
     /// listed it: both listings are read, shown or not, and what a Restore
     /// could do is said once they answer ([`Self::take_looked_up`]).
@@ -228,6 +231,7 @@ impl BotTrash {
         self.listed.clear();
         self.chats.clear();
         self.wanted = None;
+        self.toast_restores.clear();
         self.looking = None;
         self.looked_up = None;
         self.chats_more = false;
@@ -283,7 +287,10 @@ impl BotTrash {
         if !self.deleting.is_empty() {
             return true;
         }
-        !self.restoring.is_empty() || !self.reading.is_empty() || self.wanted.is_some()
+        !self.restoring.is_empty()
+            || !self.reading.is_empty()
+            || self.wanted.is_some()
+            || !self.toast_restores.is_empty()
     }
 
     /// The feed's pass: ask when owed, fold what came back. A hidden feed
@@ -388,8 +395,22 @@ impl BotTrash {
                         Ok(bots) => {
                             self.listed = bots;
                             self.read_answered(None);
+                            for (id, (source, name)) in std::mem::take(&mut self.toast_restores) {
+                                let current = self.listed.iter().find(|b| b.id == id);
+                                if current.and_then(Self::trash_of) != Some(source) {
+                                    self.say(&name, Words::TrashBotRestoreChanged);
+                                } else if !self.restore(BotSubject::Bot(id)) {
+                                    self.say(&name, Words::TrashBotRestoreNotSent);
+                                }
+                            }
                         }
-                        Err(failure) => self.read_answered(Some(&failure)),
+                        Err(failure) => {
+                            self.read_answered(Some(&failure));
+                            for (_, name) in std::mem::take(&mut self.toast_restores).into_values()
+                            {
+                                self.say(&name, Words::TrashBotRestoreNotSent);
+                            }
+                        }
                     }
                     self.settle_lookup();
                     changed = true;
@@ -526,12 +547,24 @@ impl BotTrash {
 
     /// Whether a Restore of `subject` is on its way already: a second press
     /// sends nothing, so a refused duplicate never reads as the outcome.
+    pub(crate) fn restore_from_toast(&mut self, bot: BotId, source: BotRequestId, name: String) {
+        if self.restoring_subject(BotSubject::Bot(bot)) {
+            return;
+        }
+        if self.refresh() {
+            self.toast_restores.insert(bot, (source, name));
+        } else {
+            self.say(&name, Words::TrashBotRestoreNotSent);
+        }
+    }
+
     fn restoring_subject(&self, subject: BotSubject) -> bool {
         self.restoring
             .values()
             .chain(self.reading.values())
             .any(|restoring| restoring.subject == subject)
             || matches!(subject, BotSubject::Chat { chat, .. } if self.wanted == Some(chat))
+            || matches!(subject, BotSubject::Bot(bot) if self.toast_restores.contains_key(&bot))
     }
 
     /// **The rows**, newest first: the owner's trashed Bots of the

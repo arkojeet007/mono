@@ -4409,9 +4409,12 @@ contains. Choose a list to read or edit it, one item per line. The Bot shares
 these lists across its routines. Removing an item can make it appear again
 in a later report.
 
-Choose **Add routine**, enter a name and what the Bot should do, then choose
-its timing and **Create routine**. It starts on, with default access; you can
-also ask the Bot to create a routine in the conversation. Cancel closes the
+Choose **Add routine** in the Routines pane or from the **+** menu in the
+Bot’s chat. Enter a name, a task and a schedule. Open **Model** to choose
+a model from the Bot’s provider and set the effort if the model supports it.
+These choices apply only to this routine. Choose **Create routine** to turn
+it on with default access. You can also ask the Bot to create a routine in
+the conversation. Cancel closes the
 form. A refused request keeps your entries for correction. If the answer is
 uncertain, Retry checks the same request without creating another routine.
 
@@ -4442,8 +4445,15 @@ reuse the same routine conversation.
   busy outcome. **Open conversation** opens the routine's persistent thread.
   Missed runs are not caught up.
 
-Archiving a Bot or moving it to Trash pauses its routines first. After you
-unarchive or restore the Bot they stay paused until you turn them on.
+Archiving a Bot or moving it to Trash pauses its routines first. Moving a
+Bot to Trash closes its tabs and shows a notification with **Restore**.
+After you unarchive or restore the Bot, its routines stay paused until
+you turn them on.
+
+In the Windows cloud preview, choose **Cloud** when creating a Bot or in
+its settings. Sign in to Koru Cloud if prompted. For a new Bot, Koru
+creates it on this device first, then lets you review the move. The chat
+composer stays locked while the Bot moves. Koru checks progress automatically.
 
 Open the **Agents** column and look under **Routines**, beside the
 Projects and Runs sections. Each routine is labeled by the name you gave it.

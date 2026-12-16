@@ -33,6 +33,51 @@ fn card() -> (Fixture, std::sync::mpsc::Receiver<catalog::Command>) {
     card_with(unpaused(), &["ask", "auto-review"])
 }
 
+#[test]
+fn routine_picker_changes_only_the_routine() {
+    use koru_ai_ui::agent_catalog::config::picker::Place;
+    use koru_draw::geometry::Rect;
+    let (mut f, _) = card();
+    let before = f
+        .view
+        .settings()
+        .model_shown()
+        .unwrap()
+        .model
+        .requested_model;
+    let mut host =
+        crate::bots::view::routine_modal::form::Host::new(f.bot.id, 1, "Test".into(), false);
+    f.view.routine_catalog_changed = true;
+    assert!(f.view.update_routine_catalog(&mut host));
+    host.open_picker();
+    let popover = host.picker.take().unwrap();
+    let place = Place {
+        anchor: Rect::new(60., 100., 240., 36.),
+        viewport: Rect::new(0., 0., 1000., 820.),
+        width: 380.,
+    };
+    f.view
+        .routine_picker_run(&mut host, place, (0., 0.), popover, |picker| {
+            let index = picker
+                .read()
+                .rows()
+                .iter()
+                .position(|row| *row == Row::Model("gpt-5".into()))
+                .unwrap();
+            assert!(picker.choose_row(index));
+        });
+    assert_eq!(host.run().model.as_deref(), Some("gpt-5"));
+    assert_eq!(
+        f.view
+            .settings()
+            .model_shown()
+            .unwrap()
+            .model
+            .requested_model,
+        before
+    );
+}
+
 /// The same over `bot`, whose agent lists `modes`, in that order, starting
 /// in *ask*.
 fn card_with(bot: Bot, modes: &[&str]) -> (Fixture, std::sync::mpsc::Receiver<catalog::Command>) {

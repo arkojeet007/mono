@@ -471,7 +471,7 @@ impl MainView {
             for (index, tab) in group.tabs_mut().iter_mut().enumerate() {
                 if let TabView::Bot(view) = &mut tab.view {
                     for done in view.take_lifecycle_finished() {
-                        finished.push((done.bot, (ordinal, index)));
+                        finished.push((done, (ordinal, index)));
                     }
                 }
             }
@@ -485,16 +485,55 @@ impl MainView {
                     && let Some(bot) = view.bot()
                     && finished
                         .iter()
-                        .any(|(done, from)| *done == bot && *from != (ordinal, index))
+                        .any(|(done, from)| done.bot == bot && *from != (ordinal, index))
                 {
                     view.lifecycle_moved_elsewhere();
                 }
+            }
+        }
+        for (done, _) in finished {
+            if done.kind == koru_ai_core::bots::BotLifecycleKind::Trash {
+                self.close_trashed_bot(done);
             }
         }
         // The roster's lists and the Trash's Bot rows are old now.
         self.explore.bots_mut().owe_lifecycle_refresh();
         self.bot_trash.owe_refresh();
         true
+    }
+
+    /// Only a completed whole-Bot move closes tabs. Preserve pane focus,
+    /// even if the person switched tabs while the operation was pending.
+    fn close_trashed_bot(&mut self, done: crate::bots::lifecycle::Finished) {
+        let before = self.shown_documents();
+        for (_, group) in self.panes.iter_groups_mut() {
+            for index in (0..group.tabs().len()).rev() {
+                if matches!(&group.tabs().get(index).unwrap().view,
+                    TabView::Bot(view) if view.bot() == Some(done.bot))
+                    && group.close_tab(index)
+                {
+                    group.slides.clear();
+                    group.ensure_tab_visible(group.tabs().active());
+                }
+            }
+        }
+        self.released(before);
+        self.flush_closed_tab_bursts();
+        self.size_visible_groups();
+        self.wake_workspaces_tab();
+        self.move_undo = None;
+        self.toast = Some((
+            koru_ui::Toast::new(
+                super::trash::trashed_batch_message(&done.name, 1, 1),
+                Some(t(crate::format::lang(), Words::TrashRestore)),
+                std::time::Instant::now(),
+            ),
+            super::ToastPayload::RestoreBot {
+                bot: done.bot,
+                source: done.request,
+                name: done.name,
+            },
+        ));
     }
 }
 

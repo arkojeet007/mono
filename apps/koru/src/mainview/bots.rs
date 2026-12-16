@@ -720,6 +720,15 @@ impl MainView {
     }
 
     pub(super) fn drain_bot_routine_open(&mut self) -> bool {
+        let tab = self.tabs().active_tab().id;
+        if let TabView::Bot(view) = self.active_view()
+            && let Some(bot) = view.bot()
+            && view
+                .conversation_mut()
+                .is_some_and(|chat| chat.dictation_surface_mut().take_add_routine_request())
+        {
+            return self.begin_routine_creation(bot, tab);
+        }
         self.sync_bot_context();
         if !self.bot_context_current()
             || !self.bot_context_unobstructed()
@@ -1174,11 +1183,21 @@ impl MainView {
         let mut creations = Vec::new();
         let mut restore_memory_requests = Vec::new();
         let mut conversation_titles = Vec::new();
+        let mut routine = self
+            .delegation
+            .as_mut()
+            .and_then(|m| m.routine_creation.as_mut());
         for (_, group) in self.panes.iter_groups_mut() {
             let mut relabeled = false;
             let active = group.active();
             for (index, tab) in group.iter_tabs_mut().enumerate() {
                 if let TabView::Bot(view) = &mut tab.view {
+                    view.routine_catalog_open = routine.as_ref().is_some_and(|h| h.tab == tab.id);
+                    if view.routine_catalog_open
+                        && let Some(host) = routine.as_deref_mut()
+                    {
+                        moved |= view.update_routine_catalog(host);
+                    }
                     if index != active {
                         view.hidden();
                     }

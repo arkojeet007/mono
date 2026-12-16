@@ -676,6 +676,11 @@ impl MainView {
         if self.assignments.open() {
             return self.assignment_key(key, text, mods);
         }
+        if self.routine_picker(self.pointer, |picker| {
+            let _ = picker.key(key, text, mods);
+        }) {
+            return true;
+        }
         let Some(modal) = self.delegation.as_mut() else {
             return false;
         };
@@ -691,6 +696,11 @@ impl MainView {
         }
         if self.assignments.open() {
             return self.assignments.scroll(delta, self.pointer);
+        }
+        if self.routine_picker(self.pointer, |picker| {
+            picker.scroll((delta / 30.).clamp(-4., 4.));
+        }) {
+            return true;
         }
         let viewport = self.viewport;
         let (x, y) = self.pointer;
@@ -717,6 +727,11 @@ impl MainView {
         }
         if self.assignments.open() {
             return self.assignment_click(x, y);
+        }
+        if self.routine_picker((x, y), |picker| {
+            let _ = picker.mouse_down(x, y);
+        }) {
+            return true;
         }
         let viewport = self.viewport;
         let Some(modal) = self.delegation.as_mut() else {
@@ -801,6 +816,11 @@ impl MainView {
         if self.assignments.open() {
             return self.assignment_drag(x, y);
         }
+        if self.routine_picker((x, y), |picker| {
+            let _ = picker.mouse_move(x, y, std::time::Instant::now());
+        }) {
+            return true;
+        }
         let viewport = self.viewport;
         let Some(modal) = self.delegation.as_mut() else {
             return false;
@@ -859,6 +879,15 @@ impl MainView {
         }
         if self.assignments.open() {
             return self.assignment_release();
+        }
+        if let Some(picker) = self
+            .delegation
+            .as_mut()
+            .and_then(|m| m.routine_creation.as_mut())
+            .and_then(|h| h.picker.as_mut())
+        {
+            crate::bots::BotView::release_routine_drag(picker);
+            return true;
         }
         let Some(modal) = self.delegation.as_mut() else {
             return false;
@@ -1098,6 +1127,7 @@ impl MainView {
         if let Some(modal) = self.delegation.as_mut() {
             paint::draw(modal, canvas, root, &mut self.engine, viewport);
         }
+        self.routine_picker(self.pointer, |picker| picker.draw(canvas, root));
     }
 }
 

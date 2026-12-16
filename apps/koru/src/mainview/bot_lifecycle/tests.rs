@@ -77,6 +77,58 @@ fn writes(commands: &Receiver<Command>) -> Vec<BotCommand> {
         .collect()
 }
 
+#[test]
+fn only_completed_trash_closes_the_bots_tabs_and_offers_restore() {
+    let (mut v, _, other) = with_bot_tab();
+    let keep = front(&mut v);
+    let bot = crate::bots::tests::bot(BotId::mint(), other.home_workspace, "Test", false);
+    let (_, _, first) = push_bot_tab(&mut v, &bot);
+    let (commands, answers, tab) = push_bot_tab(&mut v, &bot);
+    assert!(v.choose_bot_lifecycle(bot.id, tab, MenuAction::TrashBot));
+    v.settle_confirm(true);
+    let [
+        BotCommand::Trash {
+            request_id: source, ..
+        },
+    ] = writes(&commands)[..]
+    else {
+        panic!()
+    };
+    assert!(!v.record_bot_lifecycle());
+    assert_eq!(front(&mut v), tab);
+    answers
+        .send(crate::bots::link::Answer::Wrote {
+            bot: bot.id,
+            request: source,
+            result: Ok(koru_ai_core::bots::BotResponse::Lifecycle {
+                operation: koru_ai_core::bots::BotLifecycleProgress {
+                    request_id: source,
+                    bot_id: bot.id,
+                    kind: BotLifecycleKind::Trash,
+                    chat_id: None,
+                    source_request_id: None,
+                    stage: koru_ai_core::bots::BotLifecycleStage::Completed,
+                    refusal: None,
+                    members: vec![],
+                    left_in_place: vec![],
+                    routines_needing_access: vec![],
+                    routines_still_on: vec![],
+                },
+            }),
+        })
+        .unwrap();
+    bot_view_by_id(&mut v, tab).shown_pass(None);
+    assert!(v.record_bot_lifecycle());
+    assert!(v.asking_bot_tab(first, bot.id).is_none());
+    assert!(v.asking_bot_tab(tab, bot.id).is_none());
+    assert!(v.asking_bot_tab(keep, other.id).is_some());
+    assert!(
+        matches!(v.toast.as_ref(), Some((_, crate::mainview::ToastPayload::RestoreBot {
+        bot: id, source: request, ..
+    })) if *id == bot.id && *request == source)
+    );
+}
+
 /// **Archive from the menu asks first, in the person's words; Cancel sends
 /// nothing; a yes sends the Archive from the Bot's tab.**
 #[test]

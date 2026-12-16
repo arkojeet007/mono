@@ -390,23 +390,6 @@ impl MainView {
                 self.chat_move_action(id),
             );
         }
-        if action == Action::Check {
-            if h.ui.progress.is_none() || h.signed.is_some() {
-                return false;
-            }
-            if !h.local
-                || h.ui
-                    .progress
-                    .as_ref()
-                    .is_some_and(|p| p.badge == Badge::Checking)
-            {
-                h.label(Badge::Checking, "Checking where your bot is running…");
-            }
-            if let Some(tx) = &self.cloud_watch.refresh {
-                let _ = tx.try_send(());
-            }
-            return true;
-        }
         let slot = if let Some(job) = self.cloud_watch.moves.get_mut(&id) {
             &mut job.signin
         } else if let Some(Check::Startup {

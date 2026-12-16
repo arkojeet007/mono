@@ -336,6 +336,8 @@ pub(crate) struct BotView {
     settings: Box<Settings>,
     /// The window owns placement. Never infer it from a provider or folder.
     cloud_placed: bool,
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    pub(crate) request_cloud_move: bool,
     cloud_treg: bool,
     cloud_permission: agent::CloudPermission,
     library: Box<super::library::Library>,
@@ -454,6 +456,8 @@ pub(crate) struct BotView {
     /// its own, asked only while the settings are shown. Boxed for the
     /// reason the settings are.
     catalog: Box<super::catalog::Catalog>,
+    pub(crate) routine_catalog_open: bool,
+    routine_catalog_changed: bool,
     /// The person's own choices about agents, as the window holds them.
     agent_settings: Box<super::catalog::AgentSettings>,
     /// The *Agent and model* card's popover while one is up (S7). Boxed
@@ -570,6 +574,8 @@ impl BotView {
             assignment: None,
             settings: Box::default(),
             cloud_placed: false,
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            request_cloud_move: false,
             cloud_treg: false,
             cloud_permission: Default::default(),
             library: Box::default(),
@@ -619,6 +625,8 @@ impl BotView {
             chat_in_trash: false,
             list_notice: None,
             catalog: Box::default(),
+            routine_catalog_open: false,
+            routine_catalog_changed: false,
             agent_settings: Box::default(),
             agent: None,
             favorites_request: None,
@@ -1277,10 +1285,13 @@ impl BotView {
         }
         // A trashed Bot lists nothing: its list would be refused.
         let listed = !self.facts.as_ref().is_some_and(|facts| facts.trashed) && self.list_pass();
-        // The catalog only while the settings are shown (S6).
         let permission = self.cloud_permission_pass();
-        let catalog = self.settings_open && self.catalog.pass(root);
-        self.settle_agent_refreshes();
+        let catalog = (self.settings_open || self.routine_catalog_open) && self.catalog.pass(root);
+        if self.routine_catalog_open {
+            self.routine_catalog_changed |= catalog;
+        } else {
+            self.settle_agent_refreshes();
+        }
         let library = self.library_pass();
         // The Bot changed a Routine in this conversation: the pane reads
         // its list again, without a switch of tabs (2026-11-24).
@@ -2963,7 +2974,7 @@ impl View for BotView {
                 // A Role read or write with the window's worker (O155),
                 // shown only.
                 || (!self.stale && self.role_saving())
-                || (self.form_open() && self.catalog.waiting())
+                || ((self.form_open() || self.routine_catalog_open) && self.catalog.waiting())
                 // A Routine read or control on its way, shown only.
                 || (!self.stale
                     && self.routines.visible()
@@ -2990,7 +3001,7 @@ impl View for BotView {
             .map(|at| (at, "bot:reread"));
         // An agent's readiness still being checked, asked again on its
         // clock while the form that shows it is (S6, finding 3).
-        let checking = (!self.stale && self.form_open())
+        let checking = (!self.stale && (self.form_open() || self.routine_catalog_open))
             .then(|| self.catalog.deadline())
             .flatten()
             .map(|at| (at, "bot:catalog"));
@@ -3036,9 +3047,10 @@ impl View for BotView {
         let listed = !self.stale
             && self.facts.as_ref().is_some_and(|facts| !facts.trashed)
             && self.list_pass();
-        // A catalog answer on its way while the settings are shown (S6).
-        let catalog =
-            !self.stale && self.form_open() && self.catalog.pass(crate::search::gateway_root());
+        let catalog = !self.stale
+            && (self.form_open() || self.routine_catalog_open)
+            && self.catalog.pass(crate::search::gateway_root());
+        self.routine_catalog_changed |= self.routine_catalog_open && catalog;
         // A create tab's read on its clock, never while hidden (S8).
         let read = !self.stale && self.send_create_read(now);
         let library = !self.stale && self.library_pass();

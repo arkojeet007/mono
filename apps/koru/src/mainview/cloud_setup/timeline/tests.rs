@@ -66,7 +66,7 @@ fn cloud_card_replaces_secrets_then_local_return_appends_to_history() {
     assert_eq!(h.ui.events[4].title, "Test moved to this device");
 }
 #[test]
-fn sibling_chat_can_refresh_the_move_but_only_main_gets_the_sign_in_card() {
+fn sibling_chat_shows_progress_but_only_main_gets_the_sign_in_card() {
     let mut view = MainView::new();
     let bot = Uuid::new_v4();
     let main = Uuid::new_v4();
@@ -75,12 +75,6 @@ fn sibling_chat_can_refresh_the_move_but_only_main_gets_the_sign_in_card() {
     h.begin(false, Some(main), 1, "Test");
     let secondary = h.for_chat(sibling).unwrap();
     assert!(secondary.progress.is_some() && secondary.events.is_empty());
-    let (tx, rx) = mpsc::sync_channel(1);
-    view.cloud_watch.refresh = Some(tx);
-    assert!(view.move_action(bot, secondary.generation, Action::Check));
-    assert_eq!(rx.try_recv(), Ok(()));
-    assert!(!view.move_action(bot, secondary.generation, Action::Check));
-    let h = view.cloud_watch.timeline.bots.get_mut(&bot).unwrap();
     h.challenge(&device(), None);
     assert!(h.for_chat(sibling).unwrap().events.is_empty());
     assert_eq!(

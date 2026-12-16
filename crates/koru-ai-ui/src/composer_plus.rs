@@ -42,6 +42,7 @@ pub(super) enum PlusItem {
     KoruContext(&'static str),
     UploadFiles(&'static str),
     AddFolder(&'static str),
+    AddRoutine(&'static str),
     WorkInProject(&'static str, &'static str),
     Commands(&'static str),
     Skills(&'static str),
@@ -58,6 +59,7 @@ impl MenuItem for PlusItem {
             | Self::KoruContext(label)
             | Self::UploadFiles(label)
             | Self::AddFolder(label)
+            | Self::AddRoutine(label)
             | Self::Commands(label)
             | Self::Skills(label)
             | Self::SearchWeb(label, _)
@@ -74,6 +76,7 @@ impl MenuItem for PlusItem {
             Self::KoruContext(_) | Self::Document(_, _) => Some(icons::DOCUMENT),
             Self::UploadFiles(_) => Some(icons::PAPERCLIP),
             Self::AddFolder(_) => Some(icons::FOLDER),
+            Self::AddRoutine(_) => Some(icons::CLOCK),
             Self::WorkInProject(..) => Some(icons::FOLDER),
             Self::Commands(_) | Self::Skills(_) => Some(icons::SPARKLE),
             Self::SearchWeb(_, on) => Some(if *on { icons::CHECK } else { icons::GLOBE }),
@@ -225,6 +228,10 @@ impl ChatSurface {
         self.plus_menu = Some(menu);
     }
 
+    pub fn take_add_routine_request(&mut self) -> bool {
+        std::mem::take(&mut self.add_routine_requested)
+    }
+
     pub(super) fn open_plus_menu(&mut self) {
         self.dismiss_popovers();
         let mut items = vec![
@@ -241,6 +248,9 @@ impl ChatSurface {
                 self.lang,
                 TextKey::AiComposerAddFolder,
             )));
+        }
+        if self.bot_chat_flow() && !self.bot_move_locked() {
+            items.push(PlusItem::AddRoutine(t(self.lang, TextKey::BotsRoutineAdd)));
         }
         if self.transcript.as_ref().is_some_and(|transcript| {
             crate::agents::is_agent_provider(&transcript.chat.current_model.provider)
@@ -300,6 +310,10 @@ impl ChatSurface {
         };
         match item {
             PlusItem::Recent(_) => self.open_recent_plus_menu(),
+            PlusItem::AddRoutine(_) => {
+                self.plus_menu = None;
+                self.add_routine_requested = self.bot_chat_flow() && !self.bot_move_locked();
+            }
             PlusItem::AddFolder(_) => {
                 self.plus_menu = None;
                 self.computer_picker_request = Some(ComputerPickerKind::Folder);

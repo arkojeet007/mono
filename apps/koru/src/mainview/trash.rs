@@ -662,6 +662,10 @@ impl MainView {
                     }
                     // A link's Bot conversation in Trash (S14): through the
                     // Trash's own feed, whose receipt says what happened.
+                    super::ToastPayload::RestoreBot { bot, source, name } => {
+                        self.bot_trash.start(crate::search::gateway_root());
+                        self.bot_trash.restore_from_toast(bot, source, name);
+                    }
                     super::ToastPayload::RestoreBotChat { bot, chat } => {
                         self.bot_trash.start(crate::search::gateway_root());
                         self.bot_trash
@@ -993,6 +997,13 @@ impl MainView {
                 view.dialog_closed();
             }
             return true;
+        }
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        if subject == ConfirmSubject::SignInForCloudMove
+            && std::mem::take(&mut self.first_bot.cloud_prompt)
+            && !confirmed
+        {
+            return self.open_new_bot_dialog();
         }
         if !confirmed {
             // Cancelling clears the request as well as the dialog — a pending

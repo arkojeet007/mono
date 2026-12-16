@@ -5,6 +5,32 @@ use super::*;
 use koru_ai_core::bots::BotId;
 
 impl MainView {
+    /// The new Bot may not be listed yet. Start the same review as the
+    /// navigator, using the actual tab and a fresh owner read.
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    pub(super) fn move_active_bot_to_cloud(&mut self) -> bool {
+        let tab = self.tabs().active_tab();
+        let TabView::Bot(view) = &tab.view else {
+            return false;
+        };
+        let Some(bot) = view.bot() else { return false };
+        let tab = tab.id;
+        if !self.authorize_cloud_move(bot.as_uuid()) {
+            return true;
+        }
+        if !self.chat_move_enabled(bot.as_uuid(), MenuAction::RouteGrokChat) {
+            return self.open_cloud_setup(Err(
+                "No cloud computer is available right now. Your bot is still on this device.",
+            ));
+        }
+        let Some(view) = self.asking_bot_tab_mut(tab, bot) else {
+            return false;
+        };
+        view.set_settings_open(false);
+        view.refresh_for_cloud_setup();
+        self.bot_roster_action = Some((bot, tab, MenuAction::RouteGrokChat));
+        true
+    }
     pub(super) fn choose_bot_roster_action(
         &mut self,
         bot: Option<BotId>,
@@ -85,6 +111,12 @@ impl MainView {
     }
 
     pub(super) fn maintain_bot_roster_actions(&mut self) -> bool {
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        if let TabView::Bot(view) = self.active_view()
+            && std::mem::take(&mut view.request_cloud_move)
+        {
+            return self.move_active_bot_to_cloud();
+        }
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
         let mut changed = self.maintain_cloud_placement() | self.maintain_cloud_check();
         #[cfg(not(all(windows, feature = "cloud-bot-preview")))]

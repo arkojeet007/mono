@@ -913,7 +913,12 @@ fn cloud_settings_follow_placement_and_reject_late_local_folder_choices() {
     });
     assert!(f.view.set_cloud_placed(false));
     assert!(f.keys().contains(&CHANGE_FOLDER));
-    assert!(f.keys().contains(&new_bot::JOIN_WAITLIST));
+    if new_bot::CLOUD_AVAILABLE {
+        assert!(!f.keys().contains(&new_bot::JOIN_WAITLIST));
+        assert!(f.press(new_bot::CLOUD));
+    } else {
+        assert!(f.keys().contains(&new_bot::JOIN_WAITLIST));
+    }
 }
 
 /// **The keyboard comes back where it was after the folder dialog**: Enter

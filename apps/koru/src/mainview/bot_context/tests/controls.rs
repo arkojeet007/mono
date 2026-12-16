@@ -1473,6 +1473,7 @@ fn new_routine_sends_the_model_and_effort_chosen() {
     };
     v.seat_accessibility(cx.window);
     let at = |id: u64| cx.instance("bot-routine-create", instance + id, ControlPart::ROOT);
+    assert!(v.accessibility_action(&mut w.ws, at(18), accesskit::Action::Click, None));
     let names: Vec<String> = v
         .routine_creation_semantics(&cx)
         .unwrap()

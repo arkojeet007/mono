@@ -70,6 +70,7 @@ pub(crate) enum Hit {
     ScheduleFloating,
     ScheduleZoned,
     ScheduleZone,
+    RunPicker,
     /// **A Routine's model** (2026-11-26): 0 is the agent's default, then
     /// the models its form offers.
     RunModel(usize),
@@ -1099,6 +1100,13 @@ impl Delegation {
             Hit::ScheduleZoned => {
                 self.focus_on(Hit::ScheduleZoned);
                 self.repeat.basis = repeat::TimeBasis::Zoned;
+                Outcome::Keep
+            }
+            Hit::RunPicker => {
+                self.focus_on(hit);
+                if let Some(host) = self.routine_creation.as_mut() {
+                    host.open_picker();
+                }
                 Outcome::Keep
             }
             Hit::RunModel(index) => {

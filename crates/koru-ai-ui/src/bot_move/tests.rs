@@ -27,6 +27,24 @@ fn moving() -> Presentation {
     }
 }
 #[test]
+fn plus_menu_requests_a_routine_once() {
+    let (mut chat, _, _) = surface();
+    chat.open_plus_menu();
+    let index = chat
+        .plus_menu
+        .as_ref()
+        .unwrap()
+        .items()
+        .iter()
+        .position(|item| matches!(item, crate::composer_plus::PlusItem::AddRoutine(_)))
+        .unwrap();
+    assert!(chat.choose_plus_item(index));
+    assert!(chat.plus_menu.is_none());
+    assert!(chat.take_add_routine_request());
+    assert!(!chat.take_add_routine_request());
+}
+
+#[test]
 fn move_locks_all_send_paths_and_keeps_the_draft() {
     let (mut chat, commands, _) = surface();
     chat.composer.set_text("my draft");

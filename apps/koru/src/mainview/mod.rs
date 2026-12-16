@@ -587,6 +587,11 @@ fn trace_navigation_node(node: Option<NodeId>) -> String {
 pub(crate) enum ToastPayload {
     /// Undo trash / restore these document roots.
     Restore(Vec<NodeId>),
+    RestoreBot {
+        bot: koru_ai_core::bots::BotId,
+        source: koru_ai_core::bots::BotRequestId,
+        name: String,
+    },
     /// **Restore a Bot conversation a link led to** (Bots P1.8 S14): the
     /// owner said it is in Trash, and the window's book knows that Trash.
     RestoreBotChat {

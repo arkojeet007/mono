@@ -20,8 +20,7 @@
 //!       col  New bot faces               two rows of six tiles; the picked one ringed
 //!       row  New bot others row          Show me others: the other twelve
 //!       Divider
-//!       col  New bot runs                the track: This device (selected), Cloud (not selectable);
-//!                                        where it runs in words; why Cloud cannot be chosen
+//!       col  New bot runs                This device or Cloud, with a description
 //!       col  New bot agents              runtime pills, readiness and Manage agent providers
 //!       col  New bot folder              one-line path and folder chooser
 //!       New bot ended / stage / notice / problem   what a press came to, in the form's own words
@@ -134,6 +133,7 @@ pub(crate) const DICEBEAR_URL: &str = "https://www.dicebear.com/";
 pub(crate) const RUNS: Key = Key::surface(SURFACE, "runs");
 pub(crate) const THIS_DEVICE: Key = Key::surface(SURFACE, "this-device");
 pub(crate) const CLOUD: Key = Key::surface(SURFACE, "cloud");
+pub(super) const CLOUD_AVAILABLE: bool = cfg!(all(windows, feature = "cloud-bot-preview"));
 pub(crate) const LOCAL_NOTE: Key = Key::surface(SURFACE, "local-note");
 pub(crate) const CLOUD_NOTE: Key = Key::surface(SURFACE, "cloud-note");
 /// *Join the waitlist*, after the cloud note (Steven, 2026-12-03).
@@ -372,6 +372,8 @@ pub(crate) enum Outcome {
     /// Put the dialog aside with its draft and open the agents settings;
     /// *New bot* brings it back.
     ManageAgents,
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    ChooseCloud,
 }
 
 /// What the dialog publishes to an assistive technology: its controls as
@@ -420,6 +422,7 @@ struct CachedNewBotFrame {
 }
 
 pub(crate) struct NewBotDialog {
+    pub(crate) cloud: bool,
     /// The create tab behind the dialog: the draft, its link and its agent
     /// catalog. Not in the strip until the Bot is made, or the dialog is
     /// closed while the owner may hold the creation.
@@ -509,6 +512,7 @@ impl NewBotDialog {
         }
         let lang = host.lang;
         Self {
+            cloud: false,
             host,
             presentation,
             channel_root,
@@ -759,7 +763,15 @@ impl NewBotDialog {
 
     /// Whether Create would send now.
     pub(crate) fn can_create(&self) -> bool {
-        self.host.can_create()
+        self.host.can_create() && self.cloud_supported()
+    }
+
+    fn cloud_supported(&self) -> bool {
+        !self.cloud
+            || self
+                .host
+                .agent_provider()
+                .is_some_and(|id| crate::bots::cloud_provider(id.as_str()))
     }
 
     // -------------------------------------------------------------- frame
@@ -951,21 +963,27 @@ impl NewBotDialog {
         grid
     }
 
-    /// **Where it runs**: a two-segment track built from the element
-    /// vocabulary, because the shared `Segmented` draws text labels only and
-    /// cannot hold one segment inert. *Cloud* is drawn and published but
-    /// takes no press, no focus and no selection: remote Bots are not
-    /// built. It wears the struck cloud and the hint ink, and the sentence
-    /// under the track says so in words.
+    /// Cloud is a draft preference. Only a confirmed move changes placement.
     fn runs(&self) -> El {
-        device_track(self.lang, true, false)
+        let editable = self.form().is_some_and(|form| form.editable());
+        let track = device_track(self.lang, editable, self.cloud, editable)
             .child(Self::sentence(
                 "New bot local note",
                 LOCAL_NOTE,
-                self.words(Words::BotsNewBotLocalNote),
+                if !self.cloud_supported() {
+                    "Choose Grok, Claude or Codex to run in the cloud.".into()
+                } else if self.cloud {
+                    "After you create your bot, review its cloud options. It stays on this device until the move finishes.".into()
+                } else {
+                    self.words(Words::BotsNewBotLocalNote)
+                },
                 Ink::Secondary,
-            ))
-            .child(cloud_note(self.lang))
+            ));
+        if CLOUD_AVAILABLE {
+            track
+        } else {
+            track.child(cloud_note(self.lang))
+        }
     }
 
     /// The dialog as elements.
@@ -1239,6 +1257,7 @@ impl NewBotDialog {
     fn layout_key(&self) -> NewBotLayoutKey {
         let mut h = DefaultHasher::new();
         self.passed.hash(&mut h);
+        self.cloud.hash(&mut h);
         self.channel_root.hash(&mut h);
         if let Some(form) = self.form() {
             true.hash(&mut h);
@@ -1742,7 +1761,12 @@ impl NewBotDialog {
             k if k == RETRY => self.host.perform_create(Act::Retry),
             k if k == START_OVER => self.host.perform_create(Act::StartOver),
             k if k == CREATE => self.host.perform_create(Act::Create),
-            // *This device* is already the choice; *Cloud* is inert above.
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            k if k == CLOUD && !self.cloud => return Outcome::ChooseCloud,
+            k if k == THIS_DEVICE && self.cloud => {
+                self.cloud = false;
+                true
+            }
             _ => false,
         };
         if outcome {
@@ -1822,6 +1846,8 @@ impl NewBotDialog {
             OTHERS,
             CREDIT,
             JOIN_WAITLIST,
+            CLOUD,
+            THIS_DEVICE,
             MANAGE_AGENTS,
             AGENT_SETTINGS,
             CHANGE_FOLDER,
@@ -2055,7 +2081,7 @@ impl NewBotDialog {
 #[cfg(test)]
 mod tests;
 
-pub(super) fn device_track(lang: Lang, interactive: bool, cloud: bool) -> El {
+pub(super) fn device_track(lang: Lang, interactive: bool, cloud: bool, can_select: bool) -> El {
     let segment = |name: &'static str, key: Key, glyph: char, words: Words, ink: Ink| {
         row(name)
             .id(key)
@@ -2093,6 +2119,39 @@ pub(super) fn device_track(lang: Lang, interactive: bool, cloud: bool) -> El {
     } else {
         device.semantics(Role::Group)
     };
+    let available = CLOUD_AVAILABLE && can_select;
+    let remote = segment(
+        "New bot cloud",
+        CLOUD,
+        if cloud || CLOUD_AVAILABLE {
+            icons::CLOUD
+        } else {
+            icons::CLOUD_SLASH
+        },
+        Words::BotsNewBotCloud,
+        if cloud { Ink::Primary } else { Ink::Secondary },
+    )
+    .disabled(!cloud && !available)
+    .selected(cloud)
+    .semantics(if cloud && !available {
+        Role::Group
+    } else {
+        Role::Button
+    })
+    .name(if cloud || CLOUD_AVAILABLE {
+        Words::BotsNewBotCloud
+    } else {
+        Words::BotsNewBotCloudUnavailable
+    });
+    let remote = if available {
+        remote
+            .hit()
+            .focusable()
+            .action(Action::Click)
+            .action(Action::Focus)
+    } else {
+        remote
+    };
     col("New bot runs").gap(Space::S2).child(
         row("New bot runs track")
             .id(RUNS)
@@ -2103,29 +2162,7 @@ pub(super) fn device_track(lang: Lang, interactive: bool, cloud: bool) -> El {
             .semantics(Role::Group)
             .name(Words::BotsNewBotRunsWhere)
             .child(device)
-            .child(
-                segment(
-                    "New bot cloud",
-                    CLOUD,
-                    if cloud {
-                        icons::CLOUD
-                    } else {
-                        icons::CLOUD_SLASH
-                    },
-                    Words::BotsNewBotCloud,
-                    // Readable though not offered (Steven,
-                    // 2026-12-03: "increase the contrast").
-                    if cloud { Ink::Primary } else { Ink::Secondary },
-                )
-                .disabled(!cloud)
-                .selected(cloud)
-                .semantics(if cloud { Role::Group } else { Role::Button })
-                .name(if cloud {
-                    Words::BotsNewBotCloud
-                } else {
-                    Words::BotsNewBotCloudUnavailable
-                }),
-            ),
+            .child(remote),
     )
 }
 pub(super) fn cloud_note(lang: Lang) -> El {

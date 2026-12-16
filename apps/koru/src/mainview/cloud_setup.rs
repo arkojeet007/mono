@@ -11,7 +11,7 @@ pub(super) use signin::Progress;
 use signin::SignIn;
 
 pub(super) fn can_move(provider: &str) -> bool {
-    matches!(runtime(provider), Some("grok" | "claude" | "codex"))
+    crate::bots::cloud_provider(provider)
 }
 
 pub(super) fn runtime(provider: &str) -> Option<&str> {
@@ -68,7 +68,7 @@ pub(super) fn request(bot: &Bot) -> Result<String, &'static str> {
 }
 
 impl MainView {
-    fn open_cloud_setup(&mut self, request: Result<String, &'static str>) -> bool {
+    pub(super) fn open_cloud_setup(&mut self, request: Result<String, &'static str>) -> bool {
         let reason = request
             .err()
             .unwrap_or("Choose Move to cloud to connect this bot.");
@@ -481,7 +481,6 @@ pub(super) struct Watch {
     move_accounts: std::collections::BTreeMap<uuid::Uuid, (u64, String)>,
     moves: std::collections::BTreeMap<uuid::Uuid, SharedMove>,
     timeline: timeline::Moves,
-    refresh: Option<std::sync::mpsc::SyncSender<()>>,
     changes: std::sync::mpsc::Receiver<Routes>,
     pub(super) routes: Routes,
     ready: bool,
@@ -521,7 +520,6 @@ fn rescan(
 impl Watch {
     pub(super) fn start(agent: Option<&crate::agent::AgentLink>) -> Self {
         let (send, changes) = std::sync::mpsc::channel();
-        let (refresh, requested) = std::sync::mpsc::sync_channel(1);
         let live = std::sync::Arc::new(());
         if let Some(agent) = agent.filter(|_| !cfg!(test)) {
             let open = std::sync::Arc::downgrade(&live);
@@ -555,8 +553,7 @@ impl Watch {
                     let mut seen: Option<Routes> = None;
                     let mut check = true;
                     while open.strong_count() > 0 {
-                        let forced = requested.try_recv().is_ok();
-                        let next = if check || forced {
+                        let next = if check {
                             let next = rescan(Routes::read, std::thread::sleep);
                             check = next.is_none();
                             next
@@ -565,7 +562,7 @@ impl Watch {
                         };
                         if let Some(mut routes) = next {
                             routes.refresh_listeners();
-                            if forced || seen.as_ref() != Some(&routes) {
+                            if seen.as_ref() != Some(&routes) {
                                 if send.send(routes.clone()).is_err() {
                                     break;
                                 }
@@ -603,7 +600,6 @@ impl Watch {
             moves: Default::default(),
             move_accounts: Default::default(),
             timeline: Default::default(),
-            refresh: Some(refresh),
             routes: Routes::default(),
             ready: cfg!(test) || agent.is_none(),
             _live: live,
@@ -654,6 +650,13 @@ impl MainView {
             return true;
         }
         self.cloud_watch.move_accounts.remove(&bot);
+        self.cloud_choice_signed_in()
+    }
+
+    pub(super) fn cloud_choice_signed_in(&mut self) -> bool {
+        if self.move_account().is_some() {
+            return true;
+        }
         if self.confirm.is_none() {
             use koru_agent_wire::AccountStage;
             let (title, body, action) = match self.account_state.stage {

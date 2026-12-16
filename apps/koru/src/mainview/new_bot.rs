@@ -50,6 +50,8 @@ use crate::bots::view::new_bot::{self, NewBotDialog, Outcome};
 pub(super) struct FirstBot {
     /// The modal dialog, while it stands. Boxed: it holds a whole Bot tab.
     pub(super) dialog: Option<Box<NewBotDialog>>,
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    pub(super) cloud_prompt: bool,
     /// **The modal dialog put aside while its agents are set up** (Steven,
     /// 2026-12-03: "When I click manage, it opens settings and also opens
     /// the old new bot page"): its draft — name, face, agent — for the
@@ -155,6 +157,23 @@ impl MainView {
                 true
             }
             Outcome::OpenForm => self.new_bot_into_tab(),
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            Outcome::ChooseCloud => {
+                if self.cloud_choice_signed_in() {
+                    if let Some(dialog) = &mut self.first_bot.dialog {
+                        dialog.cloud = true;
+                    }
+                } else if let Some(home) = self.current_workspace() {
+                    self.first_bot.parked = self.first_bot.dialog.take().map(|dialog| {
+                        (
+                            dialog,
+                            koru_store_core::ids::WorkspaceId::from_uuid(home.as_uuid()),
+                        )
+                    });
+                    self.first_bot.cloud_prompt = true;
+                }
+                true
+            }
             Outcome::ManageAgents => {
                 // **Settings, and only Settings** (Steven, 2026-12-03): the
                 // dialog steps aside with its draft — name, face, agent —
@@ -175,6 +194,15 @@ impl MainView {
     /// Act on what a gesture in the embedded surface asked for.
     fn settle_bots_empty(&mut self, outcome: Outcome) -> bool {
         match outcome {
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            Outcome::ChooseCloud => {
+                if self.cloud_choice_signed_in()
+                    && let Some((dialog, _)) = self.first_bot.embedded.borrow_mut().as_mut()
+                {
+                    dialog.cloud = true;
+                }
+                true
+            }
             Outcome::Ignored => false,
             Outcome::Changed => true,
             Outcome::Cancel => false,
@@ -197,9 +225,15 @@ impl MainView {
 
     /// Put a completed Bot tab (or a held create form) into the tab strip.
     fn push_bot_dialog_tab(&mut self, dialog: NewBotDialog) -> bool {
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        let cloud = dialog.cloud && dialog.created();
         self.record_jump();
         self.tabs_mut().push(Tab::bot(dialog.into_tab()));
         self.mark_tab_widths_stale();
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        if cloud {
+            self.move_active_bot_to_cloud();
+        }
         true
     }
 

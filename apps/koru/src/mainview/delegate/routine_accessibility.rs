@@ -171,6 +171,14 @@ impl MainView {
             return;
         };
         rev.str(&format!("{:?}:{:?}", modal.phase, modal.focused()));
+        if let Some(host) = &modal.routine_creation {
+            rev.str(&format!(
+                "{:?}:{}:{}",
+                host.run(),
+                host.picker.is_some(),
+                host.models.len()
+            ));
+        }
         rev.str(
             &modal
                 .routine_creation

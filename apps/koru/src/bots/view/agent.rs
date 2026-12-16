@@ -306,11 +306,11 @@ impl BotView {
 
     /// **The models a Routine of this Bot may run as** (2026-11-26): its
     /// agent's current models, by name, each with the efforts it takes.
-    /// Empty while the catalog has not been read: asked for here, so the
-    /// next form has them.
+    /// Empty during the first read. The open form picks up the answer.
     pub(crate) fn routine_run_models(
         &mut self,
     ) -> Vec<crate::bots::view::routine_modal::form::RunModel> {
+        self.routine_catalog_open = true;
         let Some(provider) = self.agent_provider() else {
             return Vec::new();
         };
@@ -321,7 +321,6 @@ impl BotView {
         listing
             .models
             .iter()
-            .filter(|model| !model.legacy)
             .map(|model| crate::bots::view::routine_modal::form::RunModel {
                 id: model.id.clone(),
                 label: model.name.clone().unwrap_or_else(|| model.id.clone()),
@@ -332,6 +331,113 @@ impl BotView {
                     .unwrap_or_default(),
             })
             .collect()
+    }
+
+    pub(crate) fn update_routine_catalog(
+        &mut self,
+        host: &mut super::routine_modal::form::Host,
+    ) -> bool {
+        if !std::mem::take(&mut self.routine_catalog_changed) {
+            return false;
+        }
+        let answered = self.catalog.take_refreshed();
+        if let Some(popover) = host.picker.as_mut() {
+            for agent in &answered {
+                popover.state.refresh_answered(agent);
+            }
+        }
+        if self.agent_listing().is_some() {
+            let run = host.run();
+            host.models = self.routine_run_models();
+            host.set_run(&run);
+        }
+        true
+    }
+
+    /// Lend the composer picker the Bot's catalog and the Routine's draft.
+    /// A choice here must never update the Bot or its live conversation.
+    pub(crate) fn routine_picker_run(
+        &mut self,
+        host: &mut super::routine_modal::form::Host,
+        place: Place,
+        pointer: (f32, f32),
+        mut popover: Box<AgentPopover>,
+        act: impl FnOnce(&mut ModelPicker<'_, '_, AiProviderId>),
+    ) {
+        let Some(provider) = self.agent_provider() else {
+            return;
+        };
+        let Some(mut draft) = self.agent_draft() else {
+            return;
+        };
+        let mut action = Some(act);
+        loop {
+            draft.model.requested_model = host.run().model.unwrap_or_else(|| {
+                koru_ai_ui::agent_catalog::config::picker::DEFAULT_MODEL.to_owned()
+            });
+            draft.model.default_reasoning = agent_catalog::reasoning(host.run_effort);
+            let mut data = inputs(
+                self.lang,
+                &self.catalog,
+                &self.agent_settings,
+                &provider,
+                &draft,
+                Some(&provider),
+                place,
+                vec![],
+            );
+            // RoutineRun stores a model and effort only.
+            data.footer.fast = None;
+            data.footer.context = None;
+            let initialize = !popover.picker_open;
+            popover.picker_open = true;
+            crate::input_engine::with(|engine| {
+                let mut picker = ModelPicker::new(
+                    &data,
+                    &mut popover.state,
+                    &mut popover.picker_open,
+                    &mut popover.tooltip,
+                    engine,
+                    pointer,
+                );
+                if initialize {
+                    picker.reset();
+                }
+                if let Some(act) = action.take() {
+                    act(&mut picker);
+                } else {
+                    picker.resume();
+                }
+            });
+            for outcome in popover.state.take_outcomes() {
+                match outcome {
+                    Outcome::Model { provider: p, model } if p == provider => {
+                        if model == koru_ai_ui::agent_catalog::config::picker::DEFAULT_MODEL {
+                            host.choose_model(0);
+                        } else if let Some(i) = host.models.iter().position(|m| m.id == model) {
+                            host.choose_model(i + 1);
+                        }
+                    }
+                    Outcome::Level(level) => {
+                        if level == koru_ai_ui::agent_catalog::config::effort::Effort::Default {
+                            host.choose_effort(0);
+                        } else if let Some(i) = host.efforts().iter().position(|e| *e == level) {
+                            host.choose_effort(i + 1);
+                        }
+                    }
+                    Outcome::Refresh(_) | Outcome::Catalog(_) | Outcome::Favorites(_) => {
+                        self.apply_agent_outcome(&provider, outcome);
+                    }
+                    _ => {}
+                }
+            }
+            if !popover.picker_open || !popover.state.pending() {
+                break;
+            }
+        }
+        if popover.picker_open {
+            host.picker = Some(popover);
+        }
     }
 
     /// Whether either popover is up.
@@ -623,7 +729,7 @@ impl BotView {
         }
     }
 
-    fn new_popover() -> Box<AgentPopover> {
+    pub(crate) fn new_popover() -> Box<AgentPopover> {
         Box::new(AgentPopover {
             state: crate::input_engine::with(|engine| PickerState::new(engine)),
             picker_open: false,
@@ -632,6 +738,10 @@ impl BotView {
             mode_focus: None,
             pointer: (0.0, 0.0),
         })
+    }
+
+    pub(crate) fn release_routine_drag(popover: &mut AgentPopover) {
+        popover.state.release_drag();
     }
 
     /// **The model's chip**: the picker opens under it, on the Bot's agent.

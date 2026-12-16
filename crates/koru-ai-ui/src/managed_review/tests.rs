@@ -59,6 +59,28 @@ fn dropped_review(code: &str, retryable: bool) -> koru_ai_wire::Failure {
 }
 
 #[test]
+fn move_temporarily_hides_the_retry_label() {
+    use crate::bot_move::{Badge, Presentation, Progress};
+    let (mut chat, _, _) = surface();
+    chat.review.failed = true;
+    let retry = chat.review_label().unwrap();
+    chat.set_bot_move(Some(std::sync::Arc::new(Presentation {
+        generation: 1,
+        events: vec![],
+        progress: Some(Progress {
+            badge: Badge::SignIn,
+            label: "Waiting".into(),
+            name: "Test".into(),
+            avatar: 0,
+            started: std::time::Instant::now(),
+        }),
+    })));
+    assert!(chat.review_label().is_none());
+    chat.set_bot_move(None);
+    assert_eq!(chat.review_label(), Some(retry));
+}
+
+#[test]
 fn replacement_reloads_only_the_current_bot_and_keeps_the_draft() {
     let (mut view, commands, _) = surface();
     idle(&mut view);

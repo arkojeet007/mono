@@ -124,6 +124,7 @@ impl BotView {
     pub(super) fn page_action(&self, key: Key) -> bool {
         TABS.iter().any(|(_, k, _, _)| *k == key)
             || [DISCARD, CHANGE_AVATAR, MANAGE, COPY, new_bot::JOIN_WAITLIST].contains(&key)
+            || (new_bot::CLOUD_AVAILABLE && key == new_bot::CLOUD && !self.cloud_placed)
             || (self.avatar_dialog.is_some() && self.avatar_action(key))
     }
 
@@ -170,6 +171,11 @@ impl BotView {
             koru_editor::clipboard::put_system_text(&bot.config.working_folder);
         } else if key == MANAGE {
             self.manage_providers = true;
+        } else if key == new_bot::CLOUD && new_bot::CLOUD_AVAILABLE && !self.cloud_placed {
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            {
+                self.request_cloud_move = true;
+            }
         } else if key == new_bot::JOIN_WAITLIST {
             if let Err(error) = koru_editor::browser::open(new_bot::WAITLIST_URL) {
                 tracing::warn!(target:"koru::bots","waitlist link: {error}");
@@ -779,10 +785,10 @@ impl BotView {
                 }),
                 Ink::Secondary,
             ));
-        if !self.cloud_placed {
+        if !self.cloud_placed && !new_bot::CLOUD_AVAILABLE {
             local = local.child(new_bot::cloud_note(self.lang));
         }
-        let track = new_bot::device_track(self.lang, false, self.cloud_placed);
+        let track = new_bot::device_track(self.lang, false, self.cloud_placed, !self.cloud_placed);
         let location = if self.size.0 < 660. {
             local.child(track)
         } else {
