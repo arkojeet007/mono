@@ -247,6 +247,15 @@ impl Routes {
     // m1 is the explicit local VM choice, or a preselected single pilot.
     // A stale dialog cannot silently switch between shared and single mode.
     pub(crate) fn allows_move(&self, bot: Uuid, target: &str) -> bool {
+        self.allows_move_on(bot, target, koru_channel::ReleaseChannel::of_this_build())
+    }
+
+    fn allows_move_on(
+        &self,
+        bot: Uuid,
+        target: &str,
+        channel: koru_channel::ReleaseChannel,
+    ) -> bool {
         if bot.is_nil() || self.contains(bot) || self.host == Host::Invalid {
             return false;
         }
@@ -259,7 +268,12 @@ impl Routes {
         let remote = routes.iter().filter(|r| r.remote).count();
         match target {
             "m1" if self.selected(bot) => remote == 0,
-            "m1" => routes.is_empty() || (self.host == Host::Shared && remote == routes.len()),
+            // Check the binary's channel both when offering a destination
+            // and when admitting it after confirmation, even on a full host.
+            "m1" => {
+                channel == koru_channel::ReleaseChannel::Internal
+                    && (routes.is_empty() || (self.host == Host::Shared && remote == routes.len()))
+            }
             other => self.hosted_prefix() == Some(other) && remote < self.host.remote_limit(),
         }
     }

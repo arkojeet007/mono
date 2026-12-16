@@ -4454,6 +4454,8 @@ In the Windows cloud preview, choose **Cloud** when creating a Bot or in
 its settings. Sign in to Koru Cloud if prompted. For a new Bot, Koru
 creates it on this device first, then lets you review the move. The chat
 composer stays locked while the Bot moves. Koru checks progress automatically.
+Only development builds offer **Local VM**. **Move local** returns a cloud Bot
+to this device and remains available in all channels that support cloud Bots.
 
 Hover over a cloud Bot’s avatar in the expanded Bots list to see **Cloud · Light**
 or **Cloud · Desktop**. The monitor button on a connected Desktop Bot opens

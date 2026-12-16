@@ -501,7 +501,9 @@ impl MainView {
                     } else if allow_local {
                         selection
                     } else {
-                        return self.open_cloud_setup(Err(CHANGED));
+                        return self.open_cloud_setup(Err(
+                            "No cloud computer is available right now. Try again later.",
+                        ));
                     }
                 } else {
                     selection

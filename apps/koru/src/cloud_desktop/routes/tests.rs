@@ -103,6 +103,23 @@ fn cloud_moves_count_pending_siblings_without_exposing_a_viewer() {
 }
 
 #[test]
+fn local_vm_is_only_available_in_internal_builds() {
+    use koru_channel::ReleaseChannel;
+    let owner = Uuid::new_v4();
+    let bot = Uuid::new_v4();
+    let shared = Routes::shared_fixture(owner, &[]);
+    let full = Routes::shared_fixture(owner, &[(); 5].map(|_| Uuid::new_v4()));
+    for channel in ReleaseChannel::PUBLIC {
+        for routes in [&Routes::default(), &shared, &full] {
+            assert!(!routes.allows_move_on(bot, "m1", channel));
+        }
+        assert!(shared.allows_move_on(bot, "s1", channel));
+        assert!(!full.allows_move_on(bot, "s1", channel));
+    }
+    assert!(shared.allows_move_on(bot, "m1", ReleaseChannel::Internal));
+}
+
+#[test]
 fn shared_routes_keep_each_viewer_and_chat_separate_through_return_and_reconnect() {
     let owner = Uuid::new_v4();
     let local = Uuid::new_v4();
@@ -118,7 +135,7 @@ fn shared_routes_keep_each_viewer_and_chat_separate_through_return_and_reconnect
         routes.observe(bot, &serde_json::to_vec(&ticket).unwrap());
         assert_eq!(routes.can_view(bot), slot < 3);
         assert!(!routes.can_move(bot));
-        assert!(routes.allows_move(local, "m1"));
+        assert!(routes.allows_move_on(local, "m1", koru_channel::ReleaseChannel::Internal));
     }
     assert!(!routes.allows_move(local, "s1"));
     assert!(!routes.accepts_identity(Uuid::new_v4(), Uuid::new_v4()));
