@@ -32,6 +32,23 @@ impl Routes {
 }
 
 #[test]
+fn lost_carriers_remain_reserved_and_do_not_disable_healthy_siblings() {
+    let [a, b, c, d] = [(); 4].map(|_| Uuid::new_v4());
+    let all = Routes::shared_fixture(Uuid::new_v4(), &[a, b, c]);
+    let mut current = all.clone();
+    current.observe_listeners(&BTreeSet::from([32800]));
+    assert!(current.can_view(a) && current.can_return(a));
+    for id in [b, c] {
+        assert!(current.disconnected(id) && current.contains(id));
+        assert!(!current.can_view(id) && !current.can_return(id));
+    }
+    assert!(!current.allows_shared(d, 0));
+    assert_eq!(current.changed(&all), BTreeSet::from([b, c]));
+    current.observe_listeners(&BTreeSet::from([32800, 32801, 32802]));
+    assert!(current.changed(&all).is_empty());
+}
+
+#[test]
 fn cloud_moves_count_pending_siblings_without_exposing_a_viewer() {
     let owner = Uuid::new_v4();
     let [live, a, b, c] = [(); 4].map(|_| Uuid::new_v4());

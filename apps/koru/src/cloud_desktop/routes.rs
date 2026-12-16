@@ -27,6 +27,7 @@ enum State {
 #[derive(Default, Clone, PartialEq, Eq)]
 pub(crate) struct Routes {
     bots: BTreeMap<Uuid, State>,
+    disconnected: BTreeSet<Uuid>,
     host: Host,
     // Discovery only. The companion verifies the operator selection and
     // its pin. Selection alone never marks a Bot as placed.
@@ -133,7 +134,10 @@ impl Routes {
         self.bots
             .keys()
             .chain(next.bots.keys())
-            .filter(|id| self.bots.get(id) != next.bots.get(id))
+            .filter(|id| {
+                self.bots.get(id) != next.bots.get(id)
+                    || self.disconnected.contains(id) != next.disconnected.contains(id)
+            })
             .copied()
             .collect()
     }
@@ -146,6 +150,33 @@ impl Routes {
     }
     pub(crate) fn contains(&self, bot: Uuid) -> bool {
         self.bots.contains_key(&bot)
+    }
+    pub(crate) fn disconnected(&self, bot: Uuid) -> bool {
+        self.disconnected.contains(&bot)
+    }
+
+    // A missing listener proves the local carrier is gone. A present one
+    // never authorizes requests or establishes that the guest is healthy.
+    // Keep counting the reservation until the operator confirms shutdown.
+    fn observe_listeners(&mut self, ports: &BTreeSet<u16>) {
+        self.disconnected = self
+            .bots
+            .iter()
+            .filter_map(|(&id, state)| {
+                let State::Active(stamp) = state else {
+                    return None;
+                };
+                (!ports.contains(&stamp.route.port)).then_some(id)
+            })
+            .collect();
+    }
+
+    pub(crate) fn refresh_listeners(&mut self) {
+        if self.bots.values().any(|s| matches!(s, State::Active(_)))
+            && let Some(ports) = loopback_listeners()
+        {
+            self.observe_listeners(&ports);
+        }
     }
     pub(crate) fn treg(&self, bot: Uuid) -> bool {
         matches!(self.bots.get(&bot), Some(State::Active(s)) if s.treg)
@@ -160,6 +191,7 @@ impl Routes {
             self.bots.entry(bot).or_insert(State::Acknowledged);
         } else {
             self.bots.remove(&bot);
+            self.disconnected.remove(&bot);
         }
     }
 
@@ -261,6 +293,9 @@ impl Routes {
     }
 
     pub(crate) fn can_view(&self, bot: Uuid) -> bool {
+        if self.disconnected(bot) {
+            return false;
+        }
         match self.bots.get(&bot) {
             Some(State::Acknowledged) => self.bots.len() == 1,
             Some(State::Active(_)) => self.active().is_some(),
@@ -282,6 +317,56 @@ impl Routes {
                 .values()
                 .all(|s| matches!(s, State::Active(t) if !t.route.paired && !t.route.remote))
     }
+}
+
+// Inspect the OS listener table on the existing placement worker. No
+// connection attempts, directory polling or network activity on a timer.
+fn loopback_listeners() -> Option<BTreeSet<u16>> {
+    use windows::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
+    use windows::Win32::NetworkManagement::IpHelper::{
+        GetTcpTable2, MIB_TCP_STATE_LISTEN, MIB_TCPROW2, MIB_TCPTABLE2,
+    };
+    let mut size = 0;
+    // SAFETY: the first call only queries the required buffer length.
+    if unsafe { GetTcpTable2(None, &mut size, false) } != ERROR_INSUFFICIENT_BUFFER.0 {
+        return None;
+    }
+    for _ in 0..3 {
+        let bytes = size as usize;
+        if !(size_of::<MIB_TCPTABLE2>()..=16 * 1024 * 1024).contains(&bytes) {
+            return None;
+        }
+        let mut buf = vec![0u32; bytes.div_ceil(size_of::<u32>())];
+        const { assert!(align_of::<MIB_TCPTABLE2>() <= align_of::<u32>()) };
+        let ptr = buf.as_mut_ptr().cast::<MIB_TCPTABLE2>();
+        // SAFETY: aligned buffer covers size bytes. Retry if the table grew.
+        let result = unsafe { GetTcpTable2(Some(ptr), &mut size, false) };
+        if result == ERROR_INSUFFICIENT_BUFFER.0 {
+            continue;
+        }
+        if result != 0 {
+            return None;
+        }
+        let offset = std::mem::offset_of!(MIB_TCPTABLE2, table);
+        let count = buf[0] as usize;
+        if count > (bytes - offset) / size_of::<MIB_TCPROW2>() {
+            return None;
+        }
+        // SAFETY: the variable-length array fits in buf by the check above.
+        let rows = unsafe {
+            std::slice::from_raw_parts(buf.as_ptr().byte_add(offset).cast::<MIB_TCPROW2>(), count)
+        };
+        return Some(
+            rows.iter()
+                .filter(|r| {
+                    r.dwState == MIB_TCP_STATE_LISTEN.0 as u32
+                        && r.dwLocalAddr.to_ne_bytes() == [127, 0, 0, 1]
+                })
+                .map(|r| u16::from_be(r.dwLocalPort as u16))
+                .collect(),
+        );
+    }
+    None
 }
 
 fn ticket_id(name: &str) -> Option<Uuid> {

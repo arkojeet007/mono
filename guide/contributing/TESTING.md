@@ -687,6 +687,13 @@ Use **Take control** on each Bot, reconnect, then move the middle Bot
 local. Check that both remaining remote Bots still stream replies and
 open their own desktop. Keep the other placements intact.
 
+An outline cloud on a Bot’s avatar indicates a saved placement with a
+local listener. A crossed-out cloud and **Cloud connection lost** indicate
+that the listener is gone. The placement still counts toward the limit.
+Check that reconnecting restores the normal badge and refreshes the
+Routine list without resending a message. Never delete a placement file
+to make space for another Bot.
+
 Leave a draft in a Bot’s chat, confirm **Move to cloud**, and check the
 moving badge on its face and progress immediately above the locked
 composer. Switch to another Bot. Its chat should remain usable. With

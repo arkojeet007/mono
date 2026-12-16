@@ -23,6 +23,7 @@ pub enum Badge {
     Local,
     SignIn,
     Checking,
+    Disconnected,
     Ready,
 }
 
@@ -521,28 +522,24 @@ impl Badge {
             Self::SignIn => (icons::KEY, 0.),
             Self::Checking => (icons::ARROWS_CLOCKWISE, 0.),
             Self::Ready => (icons::CLOUD, 0.),
+            Self::Disconnected => (icons::CLOUD_SLASH, 0.),
         };
         let cx = face.x + face.w - 5.;
         let cy = face.y + face.h - 5. + dy;
-        scene::fill(canvas, root, p.bg, &scene::circle(cx, cy, 10.));
-        scene::fill(
-            canvas,
-            root,
-            if self == Self::Ready {
-                p.success
-            } else {
-                p.accent
-            },
-            &scene::circle(cx, cy, 8.5),
-        );
-        let label = engine.icon_layout(icon, 12.);
+        let quiet = matches!(self, Self::Ready | Self::Disconnected);
+        let radius = if quiet { 7.5 } else { 10. };
+        scene::fill(canvas, root, p.bg, &scene::circle(cx, cy, radius));
+        if !quiet {
+            scene::fill(canvas, root, p.accent, &scene::circle(cx, cy, 8.5));
+        }
+        let label = engine.icon_layout(icon, if quiet { 11. } else { 12. });
         scene::draw_layout_first_line(
             canvas,
             root,
             &label,
             cx - label.width() / 2.,
             cy - label.height() / 2.,
-            Some(p.on_accent),
+            Some(if quiet { p.text_dim } else { p.on_accent }),
         );
     }
 }

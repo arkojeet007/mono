@@ -448,11 +448,16 @@ impl MainView {
                 .bots
                 .get(&id)
                 .is_some_and(|h| h.ui.progress.is_some())
-                && self.cloud_watch.routes.can_view(id)
+                && (self.cloud_watch.routes.can_view(id)
+                    || self.cloud_watch.routes.disconnected(id))
             {
                 badges.push((
                     koru_ai_core::bots::BotId::from_uuid(id),
-                    Badge::Ready,
+                    if self.cloud_watch.routes.disconnected(id) {
+                        Badge::Disconnected
+                    } else {
+                        Badge::Ready
+                    },
                     *moving.ready_since.get_or_insert(now),
                 ));
             }

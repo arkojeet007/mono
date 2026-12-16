@@ -492,16 +492,20 @@ impl Watch {
                         )
                     };
                     let mut handle = subscribe();
-                    let mut seen = None;
+                    let mut seen: Option<Routes> = None;
                     let mut check = true;
                     while open.strong_count() > 0 {
                         let forced = requested.try_recv().is_ok();
-                        if check || forced {
+                        let next = if check || forced {
                             let next = rescan(Routes::read, std::thread::sleep);
                             check = next.is_none();
-                            if let Some(routes) = next
-                                && (forced || seen.as_ref() != Some(&routes))
-                            {
+                            next
+                        } else {
+                            seen.clone()
+                        };
+                        if let Some(mut routes) = next {
+                            routes.refresh_listeners();
+                            if forced || seen.as_ref() != Some(&routes) {
                                 if send.send(routes.clone()).is_err() {
                                     break;
                                 }
@@ -623,6 +627,11 @@ impl MainView {
         provider: &str,
     ) -> Option<&'static str> {
         let placed = self.chat_connected(bot);
+        if self.cloud_watch.routes.disconnected(bot) {
+            return Some(
+                "The cloud connection was interrupted. This bot’s slot is still reserved.",
+            );
+        }
         if let Some(job) = self.cloud_watch.moves.get(&bot) {
             return Some(job.stage.text());
         }
