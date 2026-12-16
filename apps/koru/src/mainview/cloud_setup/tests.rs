@@ -66,6 +66,13 @@ fn shared_signin_keeps_the_whole_move_identity_without_tools_or_a_legacy_retry()
         assert_eq!(selected.admitted(&routes), target == "m1");
     }
     assert!(MoveSelection::parse(&format!("x1.{rest}")).is_none());
+    let light = format!("s1.{rest}.light.tools-koru");
+    assert_eq!(
+        MoveSelection::parse(&light).unwrap().signin(),
+        ("signin-shared", format!("m1.{rest}"))
+    );
+    assert!(MoveSelection::parse(&format!("m1.{rest}.light")).is_none());
+    assert!(MoveSelection::parse(&format!("s1.{rest}.light.light")).is_none());
     assert!(MoveSelection::parse(&format!("s1.{rest}.extra")).is_none());
     assert!(MoveSelection::parse(&format!("s1.{}", rest.replace(&scope, "bad"))).is_none());
 }

@@ -177,6 +177,11 @@ fn agent37_keeps_the_selection_through_revalidation_and_sign_in() {
     shared_dialog.activate_option(0);
     let shared_move = select_tools(&shared, &shared_dialog);
     assert_eq!(shared_move, "s1.test.tools-koru");
+    let light = light_selection(&shared_move);
+    assert_eq!(light, "s1.test.light.tools-koru");
+    assert!(matches_consent(&light, original));
+    assert!(!matches_consent(&light, "m1.test"));
+    assert!(!matches_consent("a1.test.light.tools-koru", original));
     assert!(matches_consent(&shared_move, original));
     assert!(!matches_consent(&shared_move, &hosted));
     let mut dialog = move_dialog("Tres", &hosted, false, true);

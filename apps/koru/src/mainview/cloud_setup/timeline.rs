@@ -317,12 +317,19 @@ impl MainView {
         if h.ui.generation != generation {
             return false;
         }
-        if matches!(action, Action::Browser | Action::Paste | Action::Cancel) {
+        if matches!(
+            action,
+            Action::Browser | Action::Paste | Action::Cancel | Action::CopyCode
+        ) {
             let Some(current) = h.ui.events.last().filter(|e| e.expires.is_some()) else {
                 return false;
             };
             if current.primary.is_none()
-                || (action != Action::Cancel && current.primary != Some(action))
+                || (action == Action::CopyCode
+                    && (current.primary != Some(Action::Browser)
+                        || current.provider != Some("codex")))
+                || (!matches!(action, Action::Cancel | Action::CopyCode)
+                    && current.primary != Some(action))
             {
                 return false;
             }
@@ -383,6 +390,14 @@ impl MainView {
             return false;
         }
         let error = match action {
+            Action::CopyCode if current.provider == "codex" && current.device.is_some() => {
+                let code = current.device.as_deref().unwrap();
+                Some(if koru_clipboard::system().set_text(code).is_ok() {
+                    "Code copied."
+                } else {
+                    "Couldn’t copy the code. Enter it manually."
+                })
+            }
             Action::Paste if current.opened && current.provider == "claude" => {
                 if let koru_clipboard::TextPayload::Text(text) = koru_clipboard::system().text()
                     && super::signin::valid_code(text.trim())
@@ -448,7 +463,7 @@ impl MainView {
                 .bots
                 .get(&id)
                 .is_some_and(|h| h.ui.progress.is_some())
-                && (self.cloud_watch.routes.can_view(id)
+                && (self.cloud_watch.routes.reachable(id)
                     || self.cloud_watch.routes.disconnected(id))
             {
                 badges.push((

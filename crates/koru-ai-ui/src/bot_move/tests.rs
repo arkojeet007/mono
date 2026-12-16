@@ -53,6 +53,24 @@ fn move_locks_all_send_paths_and_keeps_the_draft() {
     assert!(chat.send_composer());
 }
 #[test]
+fn codex_copy_is_a_separate_target_at_both_widths() {
+    for width in [360., 860.] {
+        let (mut chat, _, _) = surface();
+        let mut next = moving();
+        next.events[0].provider = Some("codex");
+        chat.set_viewport(Rect::new(0., 0., width, 660.));
+        chat.set_bot_move(Some(Arc::new(next)));
+        chat.draw(&mut Scene::new(), Affine::IDENTITY);
+        assert_eq!(chat.bot_move.hits.len(), 3);
+        let (button, kind) = chat.bot_move.hits[1];
+        assert_eq!(kind, Action::CopyCode);
+        assert!(button.x >= 0. && button.w > 50.);
+        assert!(button.x + button.w <= chat.bot_move.hits[2].0.x);
+        assert!(chat.mouse_down(button.x + 3., button.y + 3.));
+        assert_eq!(chat.take_bot_move_action(), Some((7, Action::CopyCode)));
+    }
+}
+#[test]
 fn move_card_uses_its_own_buttons_and_stays_above_progress() {
     for width in [360., 860.] {
         let (mut chat, _, _) = surface();

@@ -11,6 +11,7 @@ mod tests;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
     Browser,
+    CopyCode,
     Paste,
     Cancel,
     Retry,
@@ -192,7 +193,9 @@ impl ChatSurface {
             if e.primary.is_some() {
                 height += ActionButton::H
                     + 12.
-                    + if inner < 350. && e.expires.is_some() {
+                    + if e.copy_code() && inner < 460. {
+                        ActionButton::H + 8.
+                    } else if inner < 350. && e.expires.is_some() {
                         22.
                     } else {
                         0.
@@ -291,6 +294,7 @@ impl ChatSurface {
             }
             if let Some(action) = e.primary {
                 let by = y + r.height - 14. - ActionButton::H;
+                let stacked = e.copy_code() && w < 460.;
                 if let Some(end) = e.expires {
                     let left = end.saturating_duration_since(Instant::now()).as_secs();
                     let label = self.engine.simple_layout(
@@ -302,58 +306,74 @@ impl ChatSurface {
                         root,
                         &label,
                         x,
-                        if w < 350. { by - 22. } else { by + 6. },
+                        if stacked {
+                            by - ActionButton::H - 2.
+                        } else if w < 350. {
+                            by - 22.
+                        } else {
+                            by + 6.
+                        },
                         Some(p.text_dim),
                     );
                 }
                 let cancel = matches!(action, Action::Browser | Action::Paste);
-                let buttons = if cancel {
+                let buttons = if e.copy_code() {
+                    vec![Action::Cancel, Action::CopyCode, action]
+                } else if cancel {
                     vec![Action::Cancel, action]
                 } else {
                     vec![action]
                 };
-                let mut tree = el::row("Move actions")
-                    .gap(Space::S2)
-                    .items_center()
-                    .child(el::boxed("Space").fill());
-                for a in &buttons {
-                    let button = a.button();
-                    tree = tree.child(
-                        el::boxed(a.label())
-                            .w(Length::Runtime(
-                                button.width(&mut self.engine),
-                                "Button width",
-                            ))
-                            .h(Length::Runtime(ActionButton::H, "Button height"))
-                            .hit()
-                            .focusable()
-                            .semantics(el::Role::Button)
-                            .name_text(a.label())
-                            .action(el::Action::Click),
-                    );
-                }
-                let frame = tree.layout(
-                    &mut self.engine,
-                    &mut state.cache,
-                    Rect::new(x, by, w, ActionButton::H),
-                    FrameCx::root(),
-                );
-                frame.paint_host(&tree, canvas, root, |node, canvas, root| {
-                    if let Some(a) = buttons.iter().find(|a| a.label() == node.name) {
-                        let b = node.rect;
-                        a.button().draw_focused(
-                            canvas,
-                            root,
-                            &mut self.engine,
-                            b,
-                            b.contains(self.pointer.0, self.pointer.1),
-                            state.focus == Some(state.hits.len()),
+                let rows: &[&[Action]] = if stacked {
+                    &[&buttons[..1], &buttons[1..]]
+                } else {
+                    &[&buttons]
+                };
+                for (i, buttons) in rows.iter().enumerate() {
+                    let by = by - (rows.len() - 1 - i) as f32 * (ActionButton::H + 8.);
+                    let mut tree = el::row("Move actions")
+                        .gap(Space::S2)
+                        .items_center()
+                        .child(el::boxed("Space").fill());
+                    for a in *buttons {
+                        let button = a.button();
+                        tree = tree.child(
+                            el::boxed(a.label())
+                                .w(Length::Runtime(
+                                    button.width(&mut self.engine),
+                                    "Button width",
+                                ))
+                                .h(Length::Runtime(ActionButton::H, "Button height"))
+                                .hit()
+                                .focusable()
+                                .semantics(el::Role::Button)
+                                .name_text(a.label())
+                                .action(el::Action::Click),
                         );
-                        if b.y + b.h > area.y && b.y < area.y + area.h {
-                            state.hits.push((b, *a));
-                        }
                     }
-                });
+                    let frame = tree.layout(
+                        &mut self.engine,
+                        &mut state.cache,
+                        Rect::new(x, by, w, ActionButton::H),
+                        FrameCx::root(),
+                    );
+                    frame.paint_host(&tree, canvas, root, |node, canvas, root| {
+                        if let Some(a) = buttons.iter().find(|a| a.label() == node.name) {
+                            let b = node.rect;
+                            a.button().draw_focused(
+                                canvas,
+                                root,
+                                &mut self.engine,
+                                b,
+                                b.contains(self.pointer.0, self.pointer.1),
+                                state.focus == Some(state.hits.len()),
+                            );
+                            if b.y + b.h > area.y && b.y < area.y + area.h {
+                                state.hits.push((b, *a));
+                            }
+                        }
+                    });
+                }
             }
         }
     }
@@ -477,11 +497,20 @@ impl ChatSurface {
     }
 }
 
+impl Event {
+    fn copy_code(&self) -> bool {
+        self.primary == Some(Action::Browser)
+            && self.provider == Some("codex")
+            && self.expires.is_some()
+    }
+}
+
 impl Action {
     fn label(self) -> &'static str {
         match self {
             Self::Cancel => "Cancel move",
             Self::Browser => "Open browser",
+            Self::CopyCode => "Copy code",
             Self::Paste => "Paste code",
             Self::Retry => "Try again",
             Self::Check => "Check now",
@@ -490,7 +519,7 @@ impl Action {
     fn button(self) -> ActionButton<'static> {
         ActionButton::new(
             self.label(),
-            if matches!(self, Self::Cancel | Self::Check) {
+            if matches!(self, Self::Cancel | Self::Check | Self::CopyCode) {
                 ActionStyle::Secondary
             } else {
                 ActionStyle::Primary

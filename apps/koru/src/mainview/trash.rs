@@ -41,6 +41,13 @@ use super::MainView;
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(super) enum ConfirmSubject {
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    CloudMode {
+        tab: u64,
+        bot: koru_ai_core::bots::BotId,
+        profile: uuid::Uuid,
+        selection: String,
+    },
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
     SendGrokTest {
         tab: u64,
         bot: koru_ai_core::bots::BotId,
@@ -564,6 +571,19 @@ impl MainView {
         match self.confirm.take() {
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             Some((
+                _,
+                ConfirmSubject::CloudMode {
+                    tab,
+                    bot,
+                    profile,
+                    selection,
+                },
+            )) => {
+                let light = super::cloud_setup::grok::light_selection(&selection);
+                self.confirm_grok_reply(tab, bot, profile, light)
+            }
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            Some((
                 dialog,
                 ConfirmSubject::SendGrokTest {
                     tab,
@@ -888,6 +908,16 @@ impl MainView {
         // closed the dialog would leave it holding one forever — and the next
         // press would be ignored as *already offering*.
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        if let ConfirmSubject::CloudMode {
+            tab,
+            bot,
+            profile,
+            selection,
+        } = subject
+        {
+            return !confirmed || self.confirm_grok_reply(tab, bot, profile, selection);
+        }
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
         if let ConfirmSubject::SendGrokTest {
             tab,
             bot,
@@ -896,6 +926,18 @@ impl MainView {
         } = subject
         {
             let chosen = super::cloud_setup::grok::select_tools(&selection, &_dialog);
+            if confirmed && chosen.starts_with("s1.") && self.cloud_watch.routes.supports_light() {
+                self.confirm = Some((
+                    koru_ui::Confirm::asking(
+                        "How should this bot run?",
+                        "Both modes keep your bot’s files, chat and Routines. Desktop includes a browser and Take control. Light uses less memory and runs without a desktop. Routines that need a browser won’t work in Light.",
+                        "Use Desktop",
+                        "Cancel",
+                    ).with_alternative("Use Light").declaring_no_default(),
+                    ConfirmSubject::CloudMode { tab, bot, profile, selection: chosen },
+                ));
+                return true;
+            }
             return !confirmed || self.confirm_grok_reply(tab, bot, profile, chosen);
         }
         if subject == ConfirmSubject::VoiceConsent {
@@ -1020,7 +1062,9 @@ impl MainView {
             // Answered above, before the cancel path — it is the one subject
             // whose *no* is as much of an answer as its *yes*.
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
-            ConfirmSubject::SendGrokTest { .. } => unreachable!(),
+            ConfirmSubject::SendGrokTest { .. } | ConfirmSubject::CloudMode { .. } => {
+                unreachable!()
+            }
             ConfirmSubject::VoiceConsent | ConfirmSubject::RoutineStartup => {}
             ConfirmSubject::ClearPersonalDictionary => {
                 koru_workspace_host::spelling::edit(

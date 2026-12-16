@@ -144,10 +144,8 @@ impl Stage {
             Self::Cancelled => "Sign-in canceled. Your bot stayed on this computer.",
             Self::SignedIn => "Signed in. Checking the move…",
             Self::ChatStarting => "Starting your bot. Finish any tool sign-in in your browser.",
-            Self::ChatReady => {
-                "Running in the cloud VM. Right-click the Bot and choose Take control to see its files."
-            }
-            Self::ChatStopped => "The VM is off. Chat is back on Windows.",
+            Self::ChatReady => "Your bot is running in the cloud.",
+            Self::ChatStopped => "Your bot is back on this computer.",
             Self::ChatFailed => {
                 "Could not start cloud chat. Check the local cloud service and try again."
             }
@@ -218,6 +216,11 @@ impl<'a> MoveSelection<'a> {
             .split_once(".tools-")
             .map_or(selector, |(base, _)| base);
         let (target, payload) = base.split_once('.')?;
+        let payload = if target == "s1" {
+            payload.strip_suffix(".light").unwrap_or(payload)
+        } else {
+            payload
+        };
         let fields = payload.split('.').collect::<Vec<_>>();
         let [thread, scope, provider, model, digest, head, "0"] = fields.as_slice() else {
             return None;

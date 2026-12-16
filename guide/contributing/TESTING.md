@@ -801,7 +801,18 @@ Routines. Choose **Move to cloud**. On a fresh disk, cancel the sign-in
 dialog first. Confirm the menu still says **Move to cloud**. Retry and
 finish sign-in in the Windows browser using the dialog. The VM checks its
 own saved sign-in on subsequent moves. No desktop credential is copied.
-Grok, Claude and Codex have Playwright for public web tasks. Test a
+For a Codex device challenge, choose **Copy code** and check that only
+the code is copied. **Open browser** remains available. After sign-in,
+expiry or cancellation, the card must no longer contain the code or copy
+action. The clipboard remains under your control.
+
+On a shared host with mode selection enabled, choose **Use Light** on
+one Bot and **Use Desktop** on another. Verify chat and a browser-free
+Routine on both. Only the Desktop Bot should offer **Take control**.
+Move the Light Bot local and move it back with **Use Desktop** to check
+its saved profile. Both modes count toward the same three-Bot limit.
+
+In Desktop mode Grok, Claude and Codex have Playwright for public web tasks. Test a
 navigation and a link click, including after moving without local tools.
 Automation uses a separate browser context from manually signed-in tabs.
 

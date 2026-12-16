@@ -47,6 +47,8 @@ pub(crate) struct Placement {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Ticket {
     #[serde(default)]
+    light: bool,
+    #[serde(default)]
     remote: bool,
     #[serde(default)]
     treg: bool,
@@ -75,6 +77,7 @@ impl Ticket {
             || ticket.owner.is_nil()
             || ticket.thread.is_nil()
             || ticket.port == 0
+            || (ticket.light && !ticket.remote)
             || ticket.remote != ticket.key.starts_with("a3700001")
             || ticket.key.len() != 64
             || !ticket
@@ -526,7 +529,12 @@ pub(crate) fn project(
             if message.sender == assistant
                 && matches!(
                     reference.get("notice").and_then(|v| v.as_str()),
-                    Some("session_setup_failed" | "operation_applied" | "turn_stopped")
+                    Some(
+                        "session_setup_failed"
+                            | "operation_applied"
+                            | "turn_stopped"
+                            | "model_switched"
+                    )
                 )
             {
                 retryable |= message.sequence > first.sequence

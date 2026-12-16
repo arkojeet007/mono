@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Stamp {
+    light: bool,
     revision: blake3::Hash,
     route: Route,
     treg: bool,
@@ -26,6 +27,7 @@ enum State {
 
 #[derive(Default, Clone, PartialEq, Eq)]
 pub(crate) struct Routes {
+    light_available: bool,
     bots: BTreeMap<Uuid, State>,
     disconnected: BTreeSet<Uuid>,
     host: Host,
@@ -51,6 +53,8 @@ impl Routes {
         }
         #[derive(serde::Deserialize)]
         struct Ticket<'a> {
+            #[serde(default)]
+            light: bool,
             #[serde(default, rename = "state")]
             state: Option<serde_json::Value>,
             bot: Uuid,
@@ -80,6 +84,7 @@ impl Routes {
                         .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
             })
             .map(|t| Stamp {
+                light: t.light,
                 revision: blake3::hash(bytes),
                 route: Route {
                     bot,
@@ -103,6 +108,7 @@ impl Routes {
         let exe = std::env::current_exe()?;
         let dir = exe.parent().ok_or(std::io::ErrorKind::NotFound)?;
         let mut routes = Self {
+            light_available: dir.join("agent37.light").is_file(),
             host: Host::read(dir)?,
             ..Self::default()
         };
@@ -292,7 +298,19 @@ impl Routes {
             })
     }
 
+    pub(crate) fn supports_light(&self) -> bool {
+        self.host == Host::Shared && self.light_available
+    }
+
+    pub(crate) fn light(&self, bot: Uuid) -> bool {
+        matches!(self.bots.get(&bot), Some(State::Active(s)) if s.light)
+    }
+
     pub(crate) fn can_view(&self, bot: Uuid) -> bool {
+        !self.light(bot) && self.reachable(bot)
+    }
+
+    pub(crate) fn reachable(&self, bot: Uuid) -> bool {
         if self.disconnected(bot) {
             return false;
         }
@@ -306,7 +324,7 @@ impl Routes {
     // The offline paired computer is retired by its operator as a unit.
     // Never hand either Bot to a legacy singleton return helper.
     pub(crate) fn can_return(&self, bot: Uuid) -> bool {
-        self.can_view(bot)
+        self.reachable(bot)
             && !matches!(self.bots.get(&bot), Some(State::Active(s)) if s.route.paired)
     }
 

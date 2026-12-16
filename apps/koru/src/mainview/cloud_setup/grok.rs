@@ -207,6 +207,14 @@ fn catalog(selection: &str) -> (&str, Vec<Offer>) {
 
 fn matches_consent(expected: &str, available: &str) -> bool {
     let (latest, offered) = catalog(available);
+    let (base, ids) = expected
+        .split_once(".tools-")
+        .map_or((expected, None), |(base, ids)| (base, Some(ids)));
+    let expected = if base.starts_with("s1.") {
+        base.strip_suffix(".light").unwrap_or(base)
+    } else {
+        base
+    };
     // The refreshed snapshot has the canonical m1 prefix. Only compare
     // the payload here. Execution keeps the user's explicit destination.
     let normalized = expected
@@ -214,13 +222,18 @@ fn matches_consent(expected: &str, available: &str) -> bool {
         .or_else(|| expected.strip_prefix("s1."))
         .map(|rest| format!("m1.{rest}"));
     let expected = normalized.as_deref().unwrap_or(expected);
-    let Some((route, ids)) = expected.split_once(".tools-") else {
+    let Some(ids) = ids else {
         return expected == latest;
     };
-    route == latest
+    expected == latest
         && ids
             .split('-')
             .all(|id| !id.is_empty() && offered.iter().any(|r| r.id == id))
+}
+
+pub(in crate::mainview) fn light_selection(chosen: &str) -> String {
+    let (base, suffix) = chosen.split_at(chosen.find(".tools-").unwrap_or(chosen.len()));
+    format!("{base}.light{suffix}")
 }
 
 pub(in crate::mainview) fn select_tools(selection: &str, dialog: &koru_ui::Confirm) -> String {
@@ -270,7 +283,9 @@ fn move_dialog(name: &str, selection: &str, remote: bool, allow_local: bool) -> 
             "Use local VM",
         )
     };
-    let details = if offered.is_empty() {
+    let details = if offered.is_empty() && selection.starts_with("s1.") {
+        "Local files stay here. Saved Routines resume and can use your subscription even when Koru is closed."
+    } else if offered.is_empty() {
         "Your bot gets its own browser and files. Local files stay here. Saved Routines resume and can use your subscription even when Koru is closed."
     } else {
         "Selected tools connect through this PC and can act on it. With Full access, they can use credits and make changes without asking. Koru Cloud requires sign-in for read access. Saved Routines resume without these tools."

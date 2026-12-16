@@ -318,6 +318,7 @@ fn vm_review_round_trip_preserves_stream_and_matches_turn_and_nonce() {
         ticket: Ticket {
             remote: false,
             treg: false,
+            light: false,
             provider: "grok".into(),
             bot,
             thread,
@@ -515,6 +516,25 @@ fn text_history_only_from_the_selected_owner_and_bot() {
         project(&d, bot, owner, thread).unwrap(),
         json!({"turn":d.turn.id,"history":[["user","remember apple"],["assistant","OK"]],"text":"which fruit?"})
     );
+    // The first local Codex reply can resolve the default model before
+    // the move. The recorded change must stay in the local timeline.
+    let mut moved = d.clone();
+    let mut change = message(bot.to_string(), 3, "");
+    change.content.references = vec![json!({
+        "notice":"model_switched","from":"default","to":"gpt-test"
+    })];
+    moved.context.push(change);
+    moved.history_boundary = 3;
+    moved.work[0].sequence = 4;
+    assert_eq!(
+        project(&moved, bot, owner, thread),
+        project(&d, bot, owner, thread)
+    );
+    moved.continuation = true;
+    assert!(project(&moved, bot, owner, thread).is_none());
+    moved.continuation = false;
+    moved.context[2].sender = format!("person:{owner}");
+    assert!(project(&moved, bot, owner, thread).is_none());
     let mut steering = d.clone();
     let previous = Uuid::new_v4();
     let mut stop = message(bot.to_string(), 4, "");

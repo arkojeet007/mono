@@ -32,6 +32,21 @@ impl Routes {
 }
 
 #[test]
+fn light_bot_can_return_but_only_its_desktop_sibling_can_open_a_viewer() {
+    let [owner, a, b] = [(); 3].map(|_| Uuid::new_v4());
+    let mut routes = Routes::shared_fixture(owner, &[a]);
+    let mut ticket: serde_json::Value =
+        serde_json::from_slice(&hosted_ticket(b, owner, 1)).unwrap();
+    ticket["light"] = true.into();
+    routes.observe(b, &serde_json::to_vec(&ticket).unwrap());
+    assert!(routes.reachable(a) && routes.reachable(b));
+    assert!(routes.can_view(a) && routes.can_return(a));
+    assert!(!routes.can_view(b) && routes.can_return(b));
+    assert!(!routes.supports_light());
+    routes.light_available = true;
+    assert!(routes.supports_light());
+}
+#[test]
 fn lost_carriers_remain_reserved_and_do_not_disable_healthy_siblings() {
     let [a, b, c, d] = [(); 4].map(|_| Uuid::new_v4());
     let all = Routes::shared_fixture(Uuid::new_v4(), &[a, b, c]);

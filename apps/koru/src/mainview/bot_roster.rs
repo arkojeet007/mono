@@ -183,7 +183,10 @@ impl MainView {
                         .position(|a| *a == MenuAction::Divider)
                         .unwrap_or(items.len());
                     if self.chat_connected(bot.as_uuid()) {
-                        items.splice(at..at, [MenuAction::ControlCloud, MenuAction::MoveLocal]);
+                        items.insert(at, MenuAction::MoveLocal);
+                        if !self.cloud_watch.routes.light(bot.as_uuid()) {
+                            items.insert(at, MenuAction::ControlCloud);
+                        }
                     } else if !archived && row.is_some() {
                         // Keep the action discoverable. Enablement checks both the
                         // effective provider and the shared VM slot at click time.

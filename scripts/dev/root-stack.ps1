@@ -347,6 +347,11 @@ try {
                         throw "The shared Bot host marker does not match this host."
                     }
                     $destinationFiles += 'agent37.shared'
+                    $light = Join-Path $companion 'agent37.light'
+                    if ((Test-Path -LiteralPath $light) -and
+                        [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($light)) -ceq $pin) {
+                        $destinationFiles += 'agent37.light'
+                    }
                 }
                 if (Test-Path -LiteralPath $hostMarker) {
                     foreach ($name in $destinationFiles) {
