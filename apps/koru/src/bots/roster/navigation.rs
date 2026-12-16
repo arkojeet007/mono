@@ -53,7 +53,7 @@ impl BotsRoster {
     pub(super) fn control_button(&self, bot: BotId) -> El {
         koru_draw::el::boxed("Take control")
             .id(control_key(bot))
-            .w(metrics::TRAILING_LANE_W)
+            .w(metrics::NAV_ROW_MIN)
             .h(metrics::NAV_ROW_MIN)
             .items_center()
             .hit()
@@ -64,11 +64,14 @@ impl BotsRoster {
             .name_text("Take control".to_owned())
             .radius(Radius::S)
             .states(&BOT_ROW_STATES)
+            .child(koru_draw::el::spacer())
             .child(
                 icon(icons::DESKTOP, IconSize::S)
                     .decorative()
+                    .named("Bot desktop icon")
                     .ink(Ink::Secondary),
             )
+            .child(koru_draw::el::spacer())
     }
 
     #[cfg(any(test, all(windows, feature = "cloud-bot-preview")))]

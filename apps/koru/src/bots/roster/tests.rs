@@ -597,6 +597,37 @@ fn the_keyboard_walks_only_bots_and_their_menus() {
     assert!(!f.roster.has_keyboard());
 }
 
+#[test]
+fn desktop_button_is_square_and_centers_its_icon_with_or_without_unread() {
+    let mut f = fixture();
+    let bot = f.bot("Desktop");
+    let id = bot.id;
+    f.shown_with(vec![bot]);
+    f.roster.set_move_badges(vec![(
+        id,
+        koru_ai_ui::bot_move::Badge::Desktop,
+        std::time::Instant::now(),
+    )]);
+    for unread in [false, true] {
+        f.roster
+            .set_unread(unread.then_some(id).into_iter().collect());
+        let frame = frame_of(&f.roster);
+        let button = frame.node(control_key(id)).unwrap().rect;
+        let icon = frame
+            .nodes
+            .iter()
+            .find(|n| n.name == "Bot desktop icon")
+            .unwrap()
+            .rect;
+        assert_eq!((button.w, button.h), (24., 24.));
+        assert_eq!(button.centre(), icon.centre());
+        assert_eq!(
+            button.centre().1,
+            frame.node(row_key(id)).unwrap().rect.centre().1
+        );
+    }
+}
+
 /// A press on a row asks for that Bot, through the frame's own targets; a
 /// press on the band beneath the rows is the roster's and asks for nothing.
 #[test]
