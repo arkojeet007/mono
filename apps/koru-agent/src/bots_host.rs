@@ -41,6 +41,42 @@ pub fn authority() -> String {
         .clone()
 }
 
+// A verified external handoff can replace the next deadline while the
+// scheduler sleeps. Re-arm before waking so a second return cannot be lost.
+#[cfg(all(windows, feature = "cloud-bot-preview", not(test)))]
+fn watch_handoffs(root: &std::path::Path) -> std::io::Result<()> {
+    use windows::Win32::Foundation::WAIT_OBJECT_0;
+    use windows::Win32::Storage::FileSystem::{
+        FILE_NOTIFY_CHANGE_FILE_NAME, FindCloseChangeNotification, FindFirstChangeNotificationW,
+        FindNextChangeNotification,
+    };
+    use windows::Win32::System::Threading::{INFINITE, WaitForSingleObject};
+    let dir = root.join("bots").join("handoffs");
+    std::fs::create_dir_all(&dir)?;
+    std::thread::Builder::new()
+        .name("bot-handoffs".into())
+        .spawn(move || {
+            let path = windows::core::HSTRING::from(dir.as_os_str());
+            // SAFETY: this worker exclusively owns and closes the notification handle.
+            unsafe {
+                let Ok(handle) =
+                    FindFirstChangeNotificationW(&path, false, FILE_NOTIFY_CHANGE_FILE_NAME)
+                else {
+                    return;
+                };
+                wake();
+                while WaitForSingleObject(handle, INFINITE) == WAIT_OBJECT_0 {
+                    if FindNextChangeNotification(handle).is_err() {
+                        break;
+                    }
+                    wake();
+                }
+                let _ = FindCloseChangeNotification(handle);
+            }
+        })?;
+    Ok(())
+}
+
 pub fn start(paths: &Paths) -> Result<(), koru_bots_engine::Error> {
     let root = paths.root().to_path_buf();
     let segment = crate::segment().to_owned();
@@ -71,6 +107,8 @@ pub fn start(paths: &Paths) -> Result<(), koru_bots_engine::Error> {
         })
         .map_err(|_| koru_bots_engine::Error::EngineUnavailable)?;
     let _ = WAKES.set(wake_sender);
+    #[cfg(all(windows, feature = "cloud-bot-preview", not(test)))]
+    watch_handoffs(&root).map_err(|_| koru_bots_engine::Error::EngineUnavailable)?;
     let mut spec = WorkerSpec::new(
         "bots",
         move |_| {

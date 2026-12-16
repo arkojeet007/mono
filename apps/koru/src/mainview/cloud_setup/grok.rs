@@ -72,14 +72,22 @@ fn selector(bot: &Bot, profile: Uuid, s: &thread::Snapshot, routines: usize) -> 
 // Restrict the local preview to a single idle test conversation. The
 // operator still requires explicit consent and a prepared guest sign-in.
 fn route_request(bot: &Bot, selection: &str) -> Result<String> {
-    if bot.paused || !selection.ends_with(".0") {
-        return Err("Choose an active bot without local Routines for this preview.");
+    if bot.paused {
+        return Err("Resume your bot before moving it.");
     }
     let thread = bot.main_chat.as_uuid().simple();
-    Ok(format!(
-        "m1.{thread}.{}",
-        selection.strip_prefix("g1.").ok_or(CHANGED)?
-    ))
+    let (payload, count) = selection
+        .strip_prefix("g1.")
+        .and_then(|s| s.rsplit_once('.'))
+        .ok_or(CHANGED)?;
+    // Only shared hosting has a verified Routine handoff. The selector digest
+    // still binds the count. The helper verifies all rows under the placement lock.
+    let prefix = match count.parse::<usize>() {
+        Ok(0) => "m1",
+        Ok(1..=16) => "s1",
+        _ => return Err(CHANGED),
+    };
+    Ok(format!("{prefix}.{thread}.{payload}.0"))
 }
 
 #[cfg(not(test))]
@@ -118,7 +126,7 @@ fn read(bot: &Bot, profile: Uuid) -> Result<String> {
         return Err(CHANGED);
     }
     if page.next_schedule.is_some() {
-        return Err("This preview requires a bot without local Routines.");
+        return Err("This preview can move up to 16 Routines per bot.");
     }
     let BotResponse::Bot { bot: current } = ai
         .bots(&BotCommand::Read { bot_id: bot.id })
@@ -215,11 +223,11 @@ fn matches_consent(expected: &str, available: &str) -> bool {
     } else {
         base
     };
-    // The refreshed snapshot has the canonical m1 prefix. Only compare
-    // the payload here. Execution keeps the user's explicit destination.
+    // A shared-only selection must stay on that destination after confirmation.
     let normalized = expected
         .strip_prefix("a1.")
         .or_else(|| expected.strip_prefix("s1."))
+        .filter(|_| latest.starts_with("m1."))
         .map(|rest| format!("m1.{rest}"));
     let expected = normalized.as_deref().unwrap_or(expected);
     let Some(ids) = ids else {
@@ -267,7 +275,7 @@ fn move_dialog(name: &str, selection: &str, remote: bool, allow_local: bool) -> 
     } else if host {
         (
             format!("Move {name} to Agent37?"),
-            "The local VM is in use. Keep this PC online while your bot runs on Agent37.",
+            "Keep this PC online while your bot runs on Agent37.",
             "Use Agent37",
         )
     } else if remote {
@@ -284,7 +292,9 @@ fn move_dialog(name: &str, selection: &str, remote: bool, allow_local: bool) -> 
         )
     };
     let details = if offered.is_empty() && selection.starts_with("s1.") {
-        "Local files stay here. Saved Routines resume and can use your subscription even when Koru is closed."
+        "Your Routines and results move with your bot. Active Routines can use your subscription while Koru is closed. Local files stay here."
+    } else if selection.starts_with("s1.") {
+        "Your Routines and results move with your bot. Active Routines can use your subscription without the selected tools. Local files stay here. Selected tools connect through this PC and can use credits and make changes without asking under Full access."
     } else if offered.is_empty() {
         "Your bot gets its own browser and files. Local files stay here. Saved Routines resume and can use your subscription even when Koru is closed."
     } else {
@@ -469,8 +479,16 @@ impl MainView {
                 }
                 let routes = &self.cloud_watch.routes;
                 let bot = p.selected.id.as_uuid();
-                let allow_local =
-                    self.cloud_watch.moves.is_empty() && routes.allows_move(bot, "m1");
+                let allow_local = !selection.starts_with("s1.")
+                    && self.cloud_watch.moves.is_empty()
+                    && routes.allows_move(bot, "m1");
+                if selection.starts_with("s1.")
+                    && (routes.hosted_prefix() != Some("s1") || !self.shared_slot_available(bot))
+                {
+                    return self.open_cloud_setup(Err(
+                        "Moving Routines requires an available Agent37 slot.",
+                    ));
+                }
                 let selection = if let Some(rest) = selection.strip_prefix("m1.") {
                     if let Some(prefix) = routes.hosted_prefix().filter(|p| {
                         if *p == "s1" {

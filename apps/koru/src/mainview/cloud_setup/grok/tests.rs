@@ -239,13 +239,17 @@ fn prepare_uses_the_effective_main_model_and_sends_no_free_text() {
 }
 
 #[test]
-fn route_binds_the_main_chat_without_free_text_or_schedules() {
+fn route_binds_the_main_chat_and_requires_shared_hosting_for_routines() {
     let (bot, profile, s) = fixture();
     let scoped = selector(&bot, profile, &s, 0).unwrap();
     let route = route_request(&bot, &scoped).unwrap();
     assert!(route.starts_with(&format!("m1.{}.", bot.main_chat.as_uuid().simple())));
     assert!(route.ends_with(".2.0") && !route.contains("secret"));
-    assert!(route_request(&bot, &selector(&bot, profile, &s, 1).unwrap()).is_err());
+    let shared = route_request(&bot, &selector(&bot, profile, &s, 1).unwrap()).unwrap();
+    assert!(shared.starts_with("s1.") && shared.ends_with(".2.0"));
+    assert!(matches_consent(&format!("{shared}.light"), &shared));
+    assert!(!matches_consent(&shared.replacen("s1.", "m1.", 1), &shared));
+    assert!(!matches_consent(&shared, &route));
 }
 
 #[test]

@@ -392,7 +392,8 @@ fn run_check(selector: String, mut send: impl FnMut(Stage)) -> std::io::Result<S
         + std::time::Duration::from_secs(if switching {
             720
         } else if returning {
-            65
+            // Includes a bounded Routine export before the shutdown receipt.
+            190
         } else {
             340
         });

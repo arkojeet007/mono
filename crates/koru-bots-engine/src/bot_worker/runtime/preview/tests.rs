@@ -488,6 +488,21 @@ fn message(sender: String, sequence: u64, body: &str) -> InputMessage {
     }
 }
 #[test]
+fn historical_routine_cards_are_skipped_only_when_bound_to_the_bot() {
+    let [bot, main, child, occurrence, reply] = [(); 5].map(|_| Uuid::new_v4());
+    let mut card = message(bot.to_string(), 1, "");
+    card.content
+        .references
+        .push(json!({"thread":child,"ref_kind":"routine",
+        "occurrence":occurrence,"reply":reply,"kind":"routine_result"}));
+    assert!(peers::skip_context(&card, bot, main));
+    assert!(!peers::skip_context(&card, bot, child));
+    assert!(!peers::skip_context(&card, child, main));
+    card.content.references[0]["extra"] = json!(true);
+    assert!(!peers::skip_context(&card, bot, main));
+}
+
+#[test]
 fn schedule_confirmation_requires_a_direct_reply_to_the_owners_request() {
     let [bot, owner, thread] = [(); 3].map(|_| Uuid::new_v4());
     let sender = format!("person:{owner}");

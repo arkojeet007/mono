@@ -332,6 +332,9 @@ try {
                 }
                 if (Test-Path -LiteralPath (Join-Path $companion 'move_tools.py')) {
                     Copy-Item -LiteralPath (Join-Path $companion 'move_tools.py') -Destination $bin -Force
+                    if (Test-Path -LiteralPath (Join-Path $companion 'routine_transfer.py')) {
+                        Copy-Item -LiteralPath (Join-Path $companion 'routine_transfer.py') -Destination $bin -Force
+                    }
                 }
                 # Keep the operator's optional destination available after a
                 # clean build. Never copy an active Bot ticket or a credential.

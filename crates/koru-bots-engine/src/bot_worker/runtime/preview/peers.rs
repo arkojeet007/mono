@@ -56,7 +56,10 @@ pub(super) fn skip_context(m: &InputMessage, bot: Uuid, thread: Uuid) -> bool {
         && m.routine_context.is_none()
         && m.content.attachments.is_empty()
         && m.content.body.is_empty()
-        && (id(&r["thread"]).is_some_and(|side| side != thread && *r == json!({"thread":side}))
+        && (id(&r["thread"]).is_some_and(|side| side != thread && (*r == json!({"thread":side})
+            || matches!((id(&r["occurrence"]), id(&r["reply"])), (Some(occurrence), Some(reply))
+                if m.content.in_reply_to.is_none() && *r == json!({"thread":side,"ref_kind":"routine",
+                    "occurrence":occurrence,"reply":reply,"kind":"routine_result"}))))
             || r["notice"] == "bot_chain_limit")
 }
 
