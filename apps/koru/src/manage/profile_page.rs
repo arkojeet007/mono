@@ -197,6 +197,10 @@ pub(crate) enum Control {
     CloudCopyReload,
     CloudCopyRemove(uuid::Uuid),
     CloudPrimary,
+    CloudGoogle,
+    CloudApple,
+    CloudEmail,
+    CloudCancelSignIn,
     CloudLearnMore,
     /// A Profile's Cloud sync switch on *Which profiles sync*.
     ProfileSync(ProfileId),
@@ -248,6 +252,7 @@ pub(crate) enum Look {
     Button(ButtonRole),
     /// The shared Google button.
     Google,
+    Apple,
     /// A compact text button.
     Action(ActionStyle),
     Toggle(Toggle),
@@ -987,6 +992,10 @@ impl ManageView {
             | Control::CloudCopyReload
             | Control::CloudCopyRemove(_)
             | Control::CloudPrimary
+            | Control::CloudGoogle
+            | Control::CloudApple
+            | Control::CloudEmail
+            | Control::CloudCancelSignIn
             | Control::CloudLearnMore
             | Control::ProfileSync(_)
             | Control::ProfileBring(_)

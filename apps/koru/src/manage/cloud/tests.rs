@@ -276,14 +276,93 @@ fn unknown_loading_unavailable_and_signed_out_use_todays_words() {
     view.relayout();
     assert_eq!(text(&view), "Sign in to check your subscription.");
     assert_eq!(
-        view.laid.placed(Control::CloudPrimary).unwrap().look,
+        view.laid.placed(Control::CloudGoogle).unwrap().look,
         Look::Google
     );
     assert_eq!(cloud(&view).account.label, "Not signed in");
-    assert!(press(&mut view, Control::CloudPrimary));
+    assert!(press(&mut view, Control::CloudGoogle));
     assert!(matches!(
         view.c.take_request(),
         Some(AccountCommand::StartGoogle { .. })
+    ));
+}
+
+#[test]
+fn cloud_sign_in_uses_the_three_browser_providers_and_wraps() {
+    for width in [1000.0, 480.0, 340.0] {
+        let mut c = signed_in();
+        c.account_mut().stage = AccountStage::SignedOut;
+        c.account_mut().active_account_id = None;
+        let mut view = on_cloud(c);
+        View::set_viewport(&mut view, width, 1000.0);
+        view.relayout();
+        let _ = capture(&mut view);
+        let mut previous: Option<Rect> = None;
+        for action in [
+            Control::CloudGoogle,
+            Control::CloudApple,
+            Control::CloudEmail,
+        ] {
+            let r = view.laid.placed(action).unwrap().rect;
+            let col = view.column();
+            assert!(r.x >= col.x && r.x + r.w <= col.x + col.w + 0.5);
+            assert!(r.y + r.h <= cloud(&view).account_card.y);
+            if let Some(prev) = previous {
+                assert!(r.x >= prev.x + prev.w || r.y >= prev.y + prev.h);
+            }
+            previous = Some(r);
+            assert!(press(&mut view, action));
+            let command = view.c.take_request();
+            assert!(matches!(
+                (action, command),
+                (
+                    Control::CloudGoogle,
+                    Some(AccountCommand::StartGoogle { .. })
+                ) | (Control::CloudApple, Some(AccountCommand::StartApple { .. }))
+                    | (
+                        Control::CloudEmail,
+                        Some(AccountCommand::StartEmailBrowser { .. })
+                    )
+            ));
+        }
+    }
+}
+
+#[test]
+fn cloud_browser_wait_is_cancellable_and_stale_provider_clicks_are_ignored() {
+    let mut view = on_cloud(signed_in());
+    for stage in [
+        AccountStage::SignedIn,
+        AccountStage::NotConfigured,
+        AccountStage::Restoring,
+        AccountStage::Exchanging,
+        AccountStage::WaitingForBrowser,
+    ] {
+        view.c.account_mut().stage = stage;
+        view.relayout();
+        for (control, intent) in [
+            (Control::CloudGoogle, Intent::CloudGoogle),
+            (Control::CloudApple, Intent::CloudApple),
+            (Control::CloudEmail, Intent::CloudEmail),
+        ] {
+            assert!(view.laid.placed(control).is_none());
+            assert!(!view.c.perform(intent));
+        }
+    }
+    assert!(!text(&view).contains("subscription"));
+    let generation = view.c.account().generation;
+    assert!(press(&mut view, Control::CloudCancelSignIn));
+    assert_eq!(
+        view.c.take_request(),
+        Some(AccountCommand::Cancel { generation })
+    );
+    view.c.account_mut().stage = AccountStage::Cancelled;
+    view.relayout();
+    assert!(view.laid.placed(Control::CloudCancelSignIn).is_none());
+    assert!(press(&mut view, Control::CloudApple));
+    assert!(matches!(
+        view.c.take_request(),
+        Some(AccountCommand::StartApple { .. })
     ));
 }
 

@@ -621,13 +621,18 @@ impl ManageView {
                     hint,
                 )
             }
-            AccountStage::Restoring
-            | AccountStage::Refreshing
-            | AccountStage::WaitingForBrowser
-            | AccountStage::Exchanging
-            | AccountStage::AwaitingAccountCreation => {
-                (SIGNING_IN.to_owned(), SIGNED_OUT_HINT.to_owned())
-            }
+            AccountStage::WaitingForBrowser => (
+                SIGNING_IN.to_owned(),
+                koru_i18n::t(crate::format::lang(), TextKey::BrowserSigninTitle).into(),
+            ),
+            AccountStage::Restoring | AccountStage::Refreshing | AccountStage::Exchanging => (
+                SIGNING_IN.to_owned(),
+                "Waiting for Koru Cloud to confirm your account.".into(),
+            ),
+            AccountStage::AwaitingAccountCreation => (
+                SIGNING_IN.to_owned(),
+                "Finish creating your account to continue.".into(),
+            ),
             _ => (NOT_SIGNED_IN.to_owned(), SIGNED_OUT_HINT.to_owned()),
         }
     }
@@ -642,6 +647,18 @@ impl ManageView {
     /// The page's lead: the not-subscribed sentence while there is a
     /// subscription to offer, today's line in every other state.
     fn subscription_line(&self) -> String {
+        match self.c.account().stage {
+            AccountStage::WaitingForBrowser => {
+                return "Sign in through your browser or cancel to choose another method.".into();
+            }
+            AccountStage::Restoring | AccountStage::Refreshing | AccountStage::Exchanging => {
+                return "Checking your account…".into();
+            }
+            AccountStage::AwaitingAccountCreation => {
+                return "Finish setting up your Koru account.".into();
+            }
+            _ => {}
+        }
         if self.offering_subscription() {
             LEAD.to_owned()
         } else {
@@ -653,10 +670,25 @@ impl ManageView {
     /// subscription*, *Try again*, or signing in. While a subscription is
     /// offered, its button is in the features card instead.
     fn lay_lead_action(&mut self, column: Rect, y: &mut f32, controls: &mut Vec<Placed>) {
+        if self.c.account().stage == AccountStage::WaitingForBrowser {
+            let label = koru_i18n::t(crate::format::lang(), TextKey::BrowserSigninCancelLink);
+            let w = button::button_width(&mut self.engine, label).min(column.w);
+            controls.push(Placed {
+                control: Control::CloudCancelSignIn,
+                rect: Rect::new(column.x, *y + GAP, w, button::H),
+                label: label.into(),
+                look: Look::Button(ButtonRole::Secondary),
+            });
+            *y += GAP + button::H;
+            return;
+        }
         if self.offering_subscription() || !self.c.cloud_actionable() {
             return;
         }
-        let signed_in = self.c.account().stage == AccountStage::SignedIn;
+        if self.c.account().stage != AccountStage::SignedIn {
+            self.lay_cloud_providers(column, y, controls);
+            return;
+        }
         let label = self.c.cloud_action_label().to_owned();
         let placed = if self.c.cloud_action_is_link() {
             let line = theme::role::meta().metrics.line_height;
@@ -670,15 +702,6 @@ impl ManageView {
                 label,
                 look: Look::Link,
             }
-        } else if !signed_in {
-            // The mark and its gap ride beside the label.
-            let w = button::button_width(&mut self.engine, &label) + 28.0;
-            Placed {
-                control: Control::CloudPrimary,
-                rect: Rect::new(column.x, *y + GAP, w.min(column.w), button::H),
-                label,
-                look: Look::Google,
-            }
         } else {
             let w = button::button_width(&mut self.engine, &label);
             Placed {
@@ -690,6 +713,58 @@ impl ManageView {
         };
         *y = placed.rect.y + placed.rect.h;
         controls.push(placed);
+    }
+
+    fn lay_cloud_providers(&mut self, column: Rect, y: &mut f32, controls: &mut Vec<Placed>) {
+        let lang = crate::format::lang();
+        let google = koru_i18n::t(lang, TextKey::CloudSignInAction);
+        let apple = koru_i18n::t(lang, TextKey::A11yFirstRunSignInApple);
+        let email = koru_i18n::t(lang, TextKey::WelcomeModalEmailSignInLink);
+        // Both provider buttons include an 18px brand mark and a 10px gap.
+        let w = (button::button_width(&mut self.engine, google)
+            .max(button::button_width(&mut self.engine, apple))
+            + 28.0)
+            .min(column.w);
+        let side_by_side = 2.0 * w + BUTTON_GAP <= column.w;
+        let mut x = column.x;
+        *y += GAP;
+        for (control, label, look) in [
+            (Control::CloudGoogle, google, Look::Google),
+            (Control::CloudApple, apple, Look::Apple),
+        ] {
+            if !side_by_side && control == Control::CloudApple {
+                *y += button::H + BUTTON_GAP;
+            }
+            controls.push(Placed {
+                control,
+                rect: Rect::new(x, *y, w, button::H),
+                label: label.into(),
+                look,
+            });
+            if side_by_side {
+                x += w + BUTTON_GAP;
+            }
+        }
+        let style = theme::role::meta();
+        let link_w = self
+            .engine
+            .simple_layout(email, style)
+            .width()
+            .min(column.w);
+        let line = style.metrics.line_height;
+        let inline = side_by_side && x + link_w <= column.x + column.w;
+        let rect = if inline {
+            Rect::new(x, *y + (button::H - line) * 0.5, link_w, line)
+        } else {
+            Rect::new(column.x, *y + button::H + BUTTON_GAP, link_w, line)
+        };
+        *y = (*y + button::H).max(rect.y + rect.h);
+        controls.push(Placed {
+            control: Control::CloudEmail,
+            rect,
+            label: email.into(),
+            look: Look::Link,
+        });
     }
 
     /// While a subscription is offered: a captioned card of what it brings,
@@ -997,6 +1072,15 @@ impl ManageView {
             Control::DifferentSignIn => Intent::SignInAnotherAccount,
             Control::DifferentOffline => Intent::DismissDifferentAccount,
             Control::CloudStorageRetry => Intent::CloudStorageRetry,
+            Control::CloudGoogle => Intent::CloudGoogle,
+            Control::CloudApple => Intent::CloudApple,
+            Control::CloudEmail => Intent::CloudEmail,
+            Control::CloudCancelSignIn => {
+                if self.c.account().stage != AccountStage::WaitingForBrowser {
+                    return Some(false);
+                }
+                Intent::CancelSignIn
+            }
             Control::CloudPrimary => Intent::CloudPrimary,
             Control::CloudLearnMore => Intent::CloudLearnMore,
             // D258's question comes up from the controller when this turns
@@ -1194,11 +1278,24 @@ impl ManageView {
             .map(|(rect, _)| rect.y)
             .or(block.card.map(|card| card.y))
             .unwrap_or_default();
+        let actions = [
+            Control::CloudGoogle,
+            Control::CloudApple,
+            Control::CloudEmail,
+            Control::CloudCancelSignIn,
+            Control::CloudPrimary,
+            Control::CloudLearnMore,
+        ];
         let bottom = block
             .card
             .map(|card| card.y + card.h)
             .or(block.text.as_ref().map(|(rect, _)| rect.y + rect.h))
             .unwrap_or(top);
+        let bottom = actions
+            .iter()
+            .filter_map(|&action| self.laid.placed(action))
+            .map(|p| p.rect.y + p.rect.h)
+            .fold(bottom, f32::max);
         let column = self.column();
         let _block = inspect::scope(
             "Manage subscription",
@@ -1236,7 +1333,7 @@ impl ManageView {
                 .draw(canvas, root, &mut self.engine, *rect);
             }
         }
-        for control in [Control::CloudPrimary, Control::CloudLearnMore] {
+        for control in actions {
             if let Some(placed) = self.laid.placed(control).cloned() {
                 self.paint_control(canvas, root, &placed);
             }

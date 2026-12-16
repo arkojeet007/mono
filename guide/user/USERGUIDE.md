@@ -148,8 +148,11 @@ popover to open **Manage › Koru Cloud** directly, including when Cloud is not
 set up yet. In the **Manage** tab, **Koru Cloud** under *This
 computer* in the nav (its *On* / *Off* says whether you have Cloud access) shows
 access for your signed-in Koru account, whether you signed in with email,
-Google, or Apple. From top to bottom:
+Google, or Apple.
 
+- **When you're signed out**, choose **Sign in with Google**, **Sign in with
+  Apple**, or **sign in with email** at the top of the page. Finish in your
+  browser. To choose another method while Koru waits, select **Cancel**.
 - **When Koru can't connect**, a card at the top says so, with **Try again**
   and **Continue offline**; your local Profiles stay available. A Profile's own
   page points here with *Can't reach Koru — see Koru Cloud*.

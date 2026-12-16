@@ -280,6 +280,16 @@ impl ManageView {
                 hovered,
                 focused,
             ),
+            Look::Apple => button::draw_apple_button(
+                canvas,
+                root,
+                &mut self.engine,
+                r,
+                &placed.label,
+                hovered && enabled,
+                focused,
+                enabled,
+            ),
             Look::Action(style) => ActionButton::new(&placed.label, style, None).draw_focused(
                 canvas,
                 root,

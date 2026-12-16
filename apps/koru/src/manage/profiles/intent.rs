@@ -86,6 +86,9 @@ pub enum Intent {
     /// The card's primary action: sign in, subscribe, manage, or retry.
     CloudStorageRetry,
     CloudPrimary,
+    CloudGoogle,
+    CloudApple,
+    CloudEmail,
     CloudLearnMore,
     /// Turn one Profile's Cloud sync on or off.
     CloudSync(ProfileId),
@@ -414,6 +417,23 @@ impl ProfilesController {
             }
             Intent::CloudStorageRetry => self.refresh_cloud_storage(),
             Intent::CloudPrimary => self.cloud_activate(),
+            Intent::CloudGoogle | Intent::CloudApple | Intent::CloudEmail => {
+                // A late provider click must never replace a pending command
+                // or turn into a subscription or account switch.
+                if !self.cloud_actionable()
+                    || self.account.stage == AccountStage::SignedIn
+                    || self.pending.is_some()
+                {
+                    return false;
+                }
+                let locale = "en".into();
+                self.pending = Some(match intent {
+                    Intent::CloudGoogle => AccountCommand::StartGoogle { locale, ab: None },
+                    Intent::CloudApple => AccountCommand::StartApple { locale, ab: None },
+                    Intent::CloudEmail => AccountCommand::StartEmailBrowser { locale, ab: None },
+                    _ => unreachable!(),
+                });
+            }
             Intent::CloudLearnMore => self.cloud_learn_more_activate(),
             // Deliberately not a selection: the switch changes one Profile's
             // Cloud sync and leaves the details pane where the person left it.
