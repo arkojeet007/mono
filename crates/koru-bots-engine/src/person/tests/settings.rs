@@ -3,6 +3,51 @@ use super::*;
 use crate::configuration::{self, ConversationSettings};
 
 #[test]
+fn placed_model_is_scoped_to_the_signed_in_owner_provider_and_main_chat() {
+    let f = Fixture::new();
+    let bot = f.bot.id;
+    let main = f.bot.main_thread;
+    let owner = Uuid::parse_str(&f.who.owner).unwrap();
+    let current = saved(&f, main).configuration;
+    let mut selection = current.selection;
+    selection.model = Some("new-model".parse().unwrap());
+    let mut req = Request {
+        owner: owner.to_string(),
+        sender: format!("person:{owner}"),
+        command: Command::Change {
+            id: Uuid::new_v4(),
+            action: Change::ConversationSettings {
+                bot,
+                thread: main,
+                revision: 1,
+                provider: current.provider.clone(),
+                selection,
+            },
+        },
+    };
+    let kind = current.provider.as_str();
+    req.check_placed_model(&f.db, bot, owner, main, kind)
+        .unwrap();
+    assert!(
+        req.check_placed_model(&f.db, bot, owner, main, "another")
+            .is_err()
+    );
+    assert!(
+        req.check_placed_model(&f.db, bot, owner, Uuid::new_v4(), kind)
+            .is_err()
+    );
+    assert!(
+        req.check_placed_model(&f.db, bot, Uuid::new_v4(), main, kind)
+            .is_err()
+    );
+    req.sender = format!("bot:{bot}");
+    assert!(
+        req.check_placed_model(&f.db, bot, owner, main, kind)
+            .is_err()
+    );
+}
+
+#[test]
 fn placed_rename_preserves_runtime_and_rejects_unrelated_changes() {
     let mut f = Fixture::new();
     let bot = f.bot.id;

@@ -57,7 +57,9 @@ fn lost_carriers_remain_reserved_and_do_not_disable_healthy_siblings() {
         assert!(current.disconnected(id) && current.contains(id));
         assert!(!current.can_view(id) && !current.can_return(id));
     }
-    assert!(!current.allows_shared(d, 0));
+    assert!(current.allows_shared(d, 0));
+    assert!(current.desktop_full());
+    assert!(!current.allows_shared(d, 2));
     assert_eq!(current.changed(&all), BTreeSet::from([b, c]));
     current.observe_listeners(&BTreeSet::from([32800, 32801, 32802]));
     assert!(current.changed(&all).is_empty());
@@ -68,7 +70,7 @@ fn cloud_moves_count_pending_siblings_without_exposing_a_viewer() {
     let owner = Uuid::new_v4();
     let [live, a, b, c] = [(); 4].map(|_| Uuid::new_v4());
     let mut routes = Routes::shared_fixture(owner, &[live]);
-    for bot in [a, b] {
+    for bot in [a, b, Uuid::new_v4(), Uuid::new_v4()] {
         assert!(routes.allows_shared(bot, 0));
         let thread = Uuid::new_v4();
         routes.observe(
@@ -82,7 +84,7 @@ fn cloud_moves_count_pending_siblings_without_exposing_a_viewer() {
         assert!(routes.can_view(live) && !routes.needs_retry());
         assert!(!routes.accepts_identity(owner, thread));
         assert!(!routes.accepts_identity(Uuid::new_v4(), Uuid::new_v4()));
-        assert!(!routes.allows_shared(c, 1));
+        assert!(!routes.allows_shared(c, 3));
     }
     assert!(!routes.allows_shared(c, 0));
     routes.observe(c, br#"{"state":"starting","remote":true}"#);
@@ -94,12 +96,17 @@ fn shared_routes_keep_each_viewer_and_chat_separate_through_return_and_reconnect
     let owner = Uuid::new_v4();
     let local = Uuid::new_v4();
     let mut routes = Routes::shared_fixture(owner, &[]);
-    let bots = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+    let bots = [(); 5].map(|_| Uuid::new_v4());
     for (slot, bot) in bots.into_iter().enumerate() {
         assert!(routes.can_move(bot) && routes.allows_move(bot, "s1"));
         assert!(!routes.allows_move(bot, "a1"));
-        routes.observe(bot, &hosted_ticket(bot, owner, slot as u16));
-        assert!(routes.can_view(bot) && !routes.can_move(bot));
+        let mut ticket: serde_json::Value =
+            serde_json::from_slice(&hosted_ticket(bot, owner, slot as u16)).unwrap();
+        ticket["light"] = (slot >= 3).into();
+        assert_eq!(routes.desktop_full(), slot >= 3);
+        routes.observe(bot, &serde_json::to_vec(&ticket).unwrap());
+        assert_eq!(routes.can_view(bot), slot < 3);
+        assert!(!routes.can_move(bot));
         assert!(routes.allows_move(local, "m1"));
     }
     assert!(!routes.allows_move(local, "s1"));
@@ -109,7 +116,7 @@ fn shared_routes_keep_each_viewer_and_chat_separate_through_return_and_reconnect
     routes.observe(local, &ticket(local, owner, false, false));
     assert!(!routes.can_move(Uuid::new_v4()));
     for id in bots.into_iter().chain([local, bots[0]]) {
-        assert!(routes.can_view(id) && routes.can_return(id));
+        assert!(routes.reachable(id) && routes.can_return(id));
     }
     assert!(!routes.legacy_viewer_allowed());
     for host in [Host::Absent, Host::Invalid, Host::Single] {
@@ -122,7 +129,7 @@ fn shared_routes_keep_each_viewer_and_chat_separate_through_return_and_reconnect
     assert_eq!(routes.changed(&before), BTreeSet::from([bots[1]]));
     assert!(routes.allows_move(bots[1], "s1") && !routes.allows_move(bots[1], "m1"));
     assert!(routes.can_return(local) && routes.can_view(bots[2]));
-    routes.observe(bots[1], &hosted_ticket(bots[1], owner, 4));
+    routes.observe(bots[1], &hosted_ticket(bots[1], owner, 5));
     assert!(routes.can_view(bots[1]));
     assert_eq!(routes.changed(&before), BTreeSet::from([bots[1]]));
 }

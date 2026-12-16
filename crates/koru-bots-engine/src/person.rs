@@ -735,6 +735,66 @@ fn owner(connection: &rusqlite::Connection, who: &Person, bot: Uuid) -> Result<(
     }
 }
 impl Request {
+    /// Only the owner can select a model for an active cloud main chat.
+    /// The normal change path still checks membership, revision and receipts.
+    #[cfg(any(test, all(windows, feature = "cloud-bot-preview")))]
+    pub(crate) fn check_placed_model(
+        &self,
+        db: &Database,
+        placed: Uuid,
+        owner: Uuid,
+        main: Uuid,
+        runtime: &str,
+    ) -> Result<(), Error> {
+        let Command::Change {
+            action:
+                Change::ConversationSettings {
+                    bot,
+                    thread,
+                    provider,
+                    selection,
+                    ..
+                },
+            ..
+        } = &self.command
+        else {
+            return Err(Error::NotAllowed);
+        };
+        if *bot != placed
+            || owner.is_nil()
+            || self.owner != owner.to_string()
+            || self.sender != format!("person:{owner}")
+        {
+            return Err(Error::Unauthenticated);
+        }
+        if *thread != main || provider.as_str() != runtime {
+            return Err(Error::NotAllowed);
+        }
+        let current =
+            crate::configuration::conversation(&db.connection, *bot, *thread)?.configuration;
+        if current.provider != *provider || current.selection.mode != selection.mode {
+            return Err(Error::NotAllowed);
+        }
+        if let Some(id) = &selection.model {
+            let id = id.as_str();
+            let base = if runtime == "claude" {
+                id.strip_suffix("[1m]").unwrap_or(id)
+            } else {
+                id
+            };
+            if base.is_empty()
+                || id.len() > 230
+                || base.starts_with('-')
+                || !base
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_./:+@".contains(&b))
+            {
+                return Err(Error::InvalidRequest);
+            }
+        }
+        Ok(())
+    }
+
     /// A remote Bot keeps its Windows identity. Settings submits the entire
     /// form even for a rename. Check every other field against the owned Bot
     /// while the actor holds placement, then use the normal revision and

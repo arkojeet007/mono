@@ -144,7 +144,7 @@ fn shared_admission_checks_every_sibling_before_chat_or_routine_dispatch() {
     };
     let mut local = route(5, 15, &"b".repeat(64));
     local.port += 5;
-    let slots = [make(1), make(2), make(3), local];
+    let slots = [make(1), make(2), make(3), make(6), make(7), local];
     let valid = |routes: &[Ticket], host| {
         routes.iter().all(|target| {
             unique_route(
@@ -164,7 +164,7 @@ fn shared_admission_checks_every_sibling_before_chat_or_routine_dispatch() {
     assert!(!valid(&slots, Host::Single));
     assert!(!valid(&slots, Host::Invalid));
     assert!(!valid(&slots[..1], Host::Invalid));
-    assert!(valid(&slots[3..], Host::Absent));
+    assert!(valid(&slots[5..], Host::Absent));
     for replacement in [
         make(4),
         slots[1].clone(),
@@ -187,7 +187,7 @@ fn shared_admission_checks_every_sibling_before_chat_or_routine_dispatch() {
     ] {
         let mut bad = slots.clone();
         if replacement.bot == make(4).bot {
-            bad[3] = replacement;
+            bad[5] = replacement;
         } else {
             bad[2] = replacement;
         }
@@ -313,9 +313,11 @@ fn vm_review_round_trip_preserves_stream_and_matches_turn_and_nonce() {
     let bot = Uuid::new_v4();
     let turn = AgentTurnId::mint();
     let mut guest = Guest {
+        chat_model: None,
         full_access: Box::new(|| false),
         socket: Some(socket),
         ticket: Ticket {
+            chat_models: false,
             remote: false,
             treg: false,
             light: false,

@@ -47,13 +47,15 @@ pub(crate) struct Placement {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Ticket {
     #[serde(default)]
+    pub(crate) chat_models: bool,
+    #[serde(default)]
     light: bool,
     #[serde(default)]
     remote: bool,
     #[serde(default)]
     treg: bool,
     #[serde(default = "legacy_provider")]
-    provider: String,
+    pub(crate) provider: String,
     pub(crate) bot: Uuid,
     pub(crate) thread: Uuid,
     pub(crate) owner: Uuid,
@@ -77,7 +79,7 @@ impl Ticket {
             || ticket.owner.is_nil()
             || ticket.thread.is_nil()
             || ticket.port == 0
-            || (ticket.light && !ticket.remote)
+            || ((ticket.light || ticket.chat_models) && !ticket.remote)
             || ticket.remote != ticket.key.starts_with("a3700001")
             || ticket.key.len() != 64
             || !ticket
@@ -210,7 +212,7 @@ impl ManagedProviderFactory for Router {
             || request.provider.as_str() != ticket.provider
             // Side threads seed their own defaults. They use the pinned guest
             // session model and must pass the peer-only projection below.
-            || (ticket.thread == self.thread && ticket.model != model)
+            || (ticket.thread == self.thread && !ticket.chat_models && ticket.model != model)
             || request
                 .delegation
                 .as_ref()
@@ -237,6 +239,7 @@ impl ManagedProviderFactory for Router {
                 }),
                 socket: None,
                 ticket: ticket.clone(),
+                chat_model: ticket.chat_models.then(|| model.to_owned()),
                 call: self.call.clone(),
                 outbound: None,
                 announced: false,
@@ -298,7 +301,8 @@ fn unique_route(
         };
         if bot == ticket.bot && !found {
             found = true;
-        } else if bot == ticket.bot || routes.len() >= 4 {
+        } else if bot == ticket.bot || routes.len() >= koru_agent_accounts::cloud_routes::MAX_ROUTES
+        {
             return Err(ErrorKind::PermissionDenied.into());
         } else {
             let other = read(bot)
@@ -393,6 +397,7 @@ fn handshake(
 }
 
 struct Guest {
+    chat_model: Option<String>,
     full_access: Box<dyn Fn() -> bool + Send + Sync>,
     socket: Option<TcpStream>,
     ticket: Ticket,
@@ -685,7 +690,8 @@ impl AgentControl for Guest {
             if self.thread != self.ticket.thread {
                 return Err(failure());
             }
-            let value = project(d, self.bot, self.ticket.owner, self.thread).ok_or_else(failure)?;
+            let mut value =
+                project(d, self.bot, self.ticket.owner, self.thread).ok_or_else(failure)?;
             if self.call.is_some()
                 && let Some(request) = peers::SendRequest::parse(d)
             {
@@ -705,6 +711,14 @@ impl AgentControl for Guest {
                 drop(probe);
                 self.outbound = Some(request);
                 return Ok(());
+            }
+            // The guest scheduler and peer sessions keep the launch model.
+            // Send the owner selection on every direct turn, including resets.
+            if let Some(model) = &self.chat_model {
+                value["chat_model"] = json!(model);
+                if value.to_string().len() > 65536 {
+                    return Err(failure());
+                }
             }
             value
         };

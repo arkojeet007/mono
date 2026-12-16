@@ -726,7 +726,7 @@ impl MainView {
             // run_check reads fresh tickets before launching the companion.
             if self.cloud_watch.moves.contains_key(&id)
                 || saved.id.as_uuid() != id
-                || self.cloud_watch.moves.len() >= 3
+                || self.cloud_watch.moves.len() >= koru_agent_accounts::cloud_routes::SHARED_BOTS
             {
                 self.cloud_watch.stage(id, Stage::Failed);
                 return self.open_cloud_setup(Err("No cloud slot is available for this move."));

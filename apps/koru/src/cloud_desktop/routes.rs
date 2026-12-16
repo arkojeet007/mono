@@ -206,7 +206,10 @@ impl Routes {
     }
 
     fn active(&self) -> Option<Vec<Route>> {
-        if self.bots.len() > 4 || self.ambiguous_pilot || self.pilots.len() > 1 {
+        if self.bots.len() > koru_agent_accounts::cloud_routes::MAX_ROUTES
+            || self.ambiguous_pilot
+            || self.pilots.len() > 1
+        {
             return None;
         }
         let mut routes = Vec::with_capacity(self.bots.len());
@@ -300,6 +303,14 @@ impl Routes {
 
     pub(crate) fn supports_light(&self) -> bool {
         self.host == Host::Shared && self.light_available
+    }
+
+    pub(crate) fn desktop_full(&self) -> bool {
+        self.bots
+            .values()
+            .filter(|s| matches!(s, State::Active(stamp) if stamp.route.remote && !stamp.light))
+            .count()
+            >= koru_agent_accounts::cloud_routes::SHARED_DESKTOPS
     }
 
     pub(crate) fn light(&self, bot: Uuid) -> bool {

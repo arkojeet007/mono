@@ -927,14 +927,29 @@ impl MainView {
         {
             let chosen = super::cloud_setup::grok::select_tools(&selection, &_dialog);
             if confirmed && chosen.starts_with("s1.") && self.cloud_watch.routes.supports_light() {
-                self.confirm = Some((
-                    koru_ui::Confirm::asking(
+                let (dialog, selection) = if self.cloud_watch.routes.desktop_full() {
+                    (koru_ui::Confirm::asking(
+                        "Run this bot in Light mode?",
+                        "All three cloud desktops are in use. Light supports chat and Routines without a browser or Take control. To use Desktop, move a desktop bot back to this computer first.",
+                        "Use Light",
+                        "Cancel",
+                    ).declaring_no_default(), super::cloud_setup::grok::light_selection(&chosen))
+                } else {
+                    (koru_ui::Confirm::asking(
                         "How should this bot run?",
                         "Both modes keep your bot’s files, chat and Routines. Desktop includes a browser and Take control. Light uses less memory and runs without a desktop. Routines that need a browser won’t work in Light.",
                         "Use Desktop",
                         "Cancel",
-                    ).with_alternative("Use Light").declaring_no_default(),
-                    ConfirmSubject::CloudMode { tab, bot, profile, selection: chosen },
+                    ).with_alternative("Use Light").declaring_no_default(), chosen)
+                };
+                self.confirm = Some((
+                    dialog,
+                    ConfirmSubject::CloudMode {
+                        tab,
+                        bot,
+                        profile,
+                        selection,
+                    },
                 ));
                 return true;
             }

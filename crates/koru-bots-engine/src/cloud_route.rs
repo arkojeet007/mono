@@ -38,7 +38,25 @@ pub(crate) fn guard_changes(
     let mut guard = |bot| -> Result<(), Error> {
         let p = placement(bot).map_err(|_| Error::EngineUnavailable)?;
         if let Some(ticket) = &p.ticket {
-            req.check_placed_rename(db, ticket.bot, ticket.owner)?;
+            if ticket.chat_models
+                && matches!(
+                    req.command,
+                    Command::Change {
+                        action: Change::ConversationSettings { .. },
+                        ..
+                    }
+                )
+            {
+                req.check_placed_model(
+                    db,
+                    ticket.bot,
+                    ticket.owner,
+                    ticket.thread,
+                    &ticket.provider,
+                )?;
+            } else {
+                req.check_placed_rename(db, ticket.bot, ticket.owner)?;
+            }
         }
         guards.push(p);
         Ok(())

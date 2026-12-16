@@ -11,8 +11,10 @@ fn concurrent_cloud_moves_offer_independent_cards_and_cancel_only_the_selected_b
     let a = Uuid::from_u128(1);
     let b = Uuid::from_u128(2);
     let third = Uuid::from_u128(3);
-    view.cloud_watch.routes =
-        crate::cloud_desktop::routes::Routes::shared_fixture(Uuid::new_v4(), &[live]);
+    view.cloud_watch.routes = crate::cloud_desktop::routes::Routes::shared_fixture(
+        Uuid::new_v4(),
+        &[live, Uuid::new_v4(), Uuid::new_v4()],
+    );
     let mut launch = |id, name: &str| {
         let (send, receiver) = mpsc::channel();
         let (answers, input) = mpsc::channel();

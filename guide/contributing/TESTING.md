@@ -676,16 +676,16 @@ both destinations, choose **Use Agent37** for the remote host or
 selected tools through sign-in. A failed remote move must never
 start a local VM. Each destination has a separate home and sign-in.
 
-The shared preview supports three remote Bots and one local VM for the
+The shared preview supports five remote Bots and one local VM for the
 same owner. Each needs a distinct main conversation. Ask the operator
 to enable sharing before placing any remote Bot. The companion supplies
 an `agent37.shared` marker matching `agent37.host` byte for byte. A missing
 shared marker keeps the single-host limit. A mismatched marker blocks
-new moves. With all three remote slots occupied, only an available
+new moves. With all five remote slots occupied, only an available
 local VM can be selected. Check that the dialog identifies it as local.
-Use **Take control** on each Bot, reconnect, then move the middle Bot
-local. Check that both remaining remote Bots still stream replies and
-open their own desktop. Keep the other placements intact.
+Use **Take control** on each Desktop Bot, reconnect, then move a Bot
+local. Check that the remaining remote Bots still stream replies.
+Keep the other placements intact.
 
 An outline cloud on a Bot’s avatar indicates a saved placement with a
 local listener. A crossed-out cloud and **Cloud connection lost** indicate
@@ -775,11 +775,11 @@ Each guest uses the same desktop name. A decoded frame checks display
 availability. Verify the workspace and browser markers separately to
 check that the right Bot received each connection.
 
-In the shared Windows preview, move three supported Bots one at a time.
-While the first move starts, open another Bot's menu. The disabled
-**Move to cloud** tooltip should explain the wait. After the first Bot
-connects, reopen the menu and verify that the second move is available.
-Repeat for the third Bot and check **Take control** on each one.
+In the shared Windows preview, start two moves together. Check that
+each sign-in card belongs to the right Bot. Cancel one and verify that
+the other can finish. Move three Bots in Desktop mode and check **Take
+control** on each. A fourth and fifth Bot should be offered Light only.
+Return one Desktop Bot and verify that Desktop is available again.
 
 An optional operator can select one test Bot for an independent remote
 computer. Use a matching preview companion with a `signin` command and
@@ -810,7 +810,14 @@ On a shared host with mode selection enabled, choose **Use Light** on
 one Bot and **Use Desktop** on another. Verify chat and a browser-free
 Routine on both. Only the Desktop Bot should offer **Take control**.
 Move the Light Bot local and move it back with **Use Desktop** to check
-its saved profile. Both modes count toward the same three-Bot limit.
+its saved profile. Both modes count toward the same five-Bot limit.
+
+In the main chat on an upgraded shared host, pick another model from the
+signed-in provider. Verify the change on the next direct message, then
+switch back to Default. Peer chats and scheduled runs keep the launch
+model. Ask for a Routine with a quantity, such as “Set up a routine to
+look for 10 funny jokes every 5 minutes”. Repeating the request should
+report the existing Routine. Pause it after testing to stop quota use.
 
 In Desktop mode Grok, Claude and Codex have Playwright for public web tasks. Test a
 navigation and a link click, including after moving without local tools.

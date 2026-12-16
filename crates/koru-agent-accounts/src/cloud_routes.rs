@@ -9,6 +9,10 @@ use std::{
 };
 use uuid::Uuid;
 
+pub const SHARED_BOTS: usize = 5;
+pub const SHARED_DESKTOPS: usize = 3;
+pub const MAX_ROUTES: usize = SHARED_BOTS + 1; // One independent local VM.
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Host {
     #[default]
@@ -57,7 +61,7 @@ impl Host {
 
     pub fn remote_limit(self) -> usize {
         match self {
-            Self::Shared => 3,
+            Self::Shared => SHARED_BOTS,
             Self::Single => 1,
             Self::Absent | Self::Invalid => 0,
         }
@@ -118,7 +122,7 @@ pub fn compatible(routes: &[Route], remote_limit: usize) -> bool {
     let Some(first) = routes.first() else {
         return true;
     };
-    if routes.len() > 4 {
+    if routes.len() > MAX_ROUTES {
         return false;
     }
     let remotes = routes.iter().filter(|r| r.remote).count();
@@ -132,7 +136,7 @@ pub fn compatible(routes: &[Route], remote_limit: usize) -> bool {
     routes.iter().enumerate().all(|(i, r)| {
         r.paired == first.paired
             && (r.port != 0
-                || (remote_limit == 3 && r.remote && !r.paired && r.listener == [0; 32]))
+                || (remote_limit == SHARED_BOTS && r.remote && !r.paired && r.listener == [0; 32]))
             && r.owner == first.owner
             && routes[..i].iter().all(|other| {
                 r.bot != other.bot
