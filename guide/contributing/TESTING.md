@@ -658,12 +658,24 @@ bots-engine` to current commands.
 
 The Windows `cloud-bot-preview` feature is optional. On a provisioned
 checkout `koru.bat root` enables it for both the app and Agent. This
-requires the default `.dev-data\root-mode` data root, `target\debug`
+uses the default `.dev-data\root-mode` data root, `target\debug`
 output and a trusted companion in `.dev-data\cloud-bot-preview`. Keep
 the companion, its tickets and the guest disk private. The launcher copies
 the companion when no Bot is placed and checks the matching Agent image.
 Use `koru.bat root-open` to reopen without rebuilding. Avoid switching
 builds, deleting target files or cleaning the checkout while a VM is active.
+
+For a signed-out first launch use `koru.bat root-offline`. It starts a
+separate device in `.dev-data\root-offline` with its own binaries and
+placement tickets in `target\offline-preview`. It still reads the checkout's
+Cloud configuration and keeps any account you sign in to on later launches.
+Close the normal root before rebuilding. Use one device per pilot host.
+To reopen without rebuilding use `koru.bat root-open .dev-data\root-offline`.
+
+With Cloud configured, choose Move to cloud while signed out. Cancel must
+leave the Bot local. Sign in should open the same Cloud settings as Welcome.
+After signing in, choose Move to cloud again to review the destination.
+Changing accounts during confirmation should prevent the hosted move.
 
 Right-click a local Bot. **Move to cloud** stays visible for an active
 Bot. The preview enables it for Grok, Claude and Codex when the slot

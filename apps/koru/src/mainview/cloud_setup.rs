@@ -477,6 +477,8 @@ pub(super) enum Check {
 }
 
 pub(super) struct Watch {
+    // Keep each outstanding confirmation tied to the account that opened it.
+    move_accounts: std::collections::BTreeMap<uuid::Uuid, (u64, String)>,
     moves: std::collections::BTreeMap<uuid::Uuid, SharedMove>,
     timeline: timeline::Moves,
     refresh: Option<std::sync::mpsc::SyncSender<()>>,
@@ -599,6 +601,7 @@ impl Watch {
         Self {
             changes,
             moves: Default::default(),
+            move_accounts: Default::default(),
             timeline: Default::default(),
             refresh: Some(refresh),
             routes: Routes::default(),
@@ -631,6 +634,51 @@ impl MainView {
             }
         }
         true
+    }
+
+    fn move_account(&self) -> Option<(u64, String)> {
+        let account = &self.account_state;
+        if account.stage != koru_agent_wire::AccountStage::SignedIn {
+            return None;
+        }
+        let id = account
+            .active_account_id
+            .as_ref()
+            .filter(|s| !s.is_empty())?;
+        Some((account.active_scope, id.clone()))
+    }
+
+    pub(super) fn authorize_cloud_move(&mut self, bot: uuid::Uuid) -> bool {
+        if let Some(account) = self.move_account() {
+            self.cloud_watch.move_accounts.insert(bot, account);
+            return true;
+        }
+        self.cloud_watch.move_accounts.remove(&bot);
+        if self.confirm.is_none() {
+            use koru_agent_wire::AccountStage;
+            let (title, body, action) = match self.account_state.stage {
+                AccountStage::NotConfigured => (
+                    "Koru Cloud isn’t set up",
+                    "This build needs a Koru Cloud connection before you can move a bot.",
+                    "Cloud settings",
+                ),
+                AccountStage::Restoring | AccountStage::Refreshing | AccountStage::Unavailable => (
+                    "Check your Koru Cloud connection",
+                    "Koru couldn’t verify your account yet. Your bot will stay on this computer.",
+                    "Cloud settings",
+                ),
+                _ => (
+                    "Sign in to Koru Cloud",
+                    "Sign in to move your bot to the cloud. Then choose Move to cloud again to review your options.",
+                    "Sign in",
+                ),
+            };
+            self.confirm = Some((
+                koru_ui::Confirm::asking(title, body, action, "Cancel").declaring_no_default(),
+                super::trash::ConfirmSubject::SignInForCloudMove,
+            ));
+        }
+        false
     }
 
     pub(super) fn chat_connected(&self, id: uuid::Uuid) -> bool {
@@ -847,6 +895,22 @@ impl MainView {
             Stage::Allocate
         };
         let bot = selected_bot(&selector);
+        // Recheck after the dialog and again after provider sign-in. Returning
+        // a Bot to this device must remain possible after signing out.
+        if selector.starts_with("s1.") || selector.starts_with("a1.") {
+            let authorized = bot.and_then(|id| self.cloud_watch.move_accounts.get(&id));
+            if authorized.is_none() || authorized != self.move_account().as_ref() {
+                if let Some(id) = bot {
+                    self.cloud_watch.stage(id, Stage::Failed);
+                    if !self.authorize_cloud_move(id) {
+                        return true;
+                    }
+                }
+                return self.open_cloud_setup(Err(
+                    "Your Koru account changed. Choose Move to cloud again.",
+                ));
+            }
+        }
         let tab = approval.as_ref().map(|(tab, _)| *tab);
         let shared = if selector.starts_with("s1.") {
             let (Some(id), Some((tab, saved))) = (bot, approval) else {

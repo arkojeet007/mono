@@ -7,6 +7,52 @@ use koru_ai_core::{
 use koru_store_core::ids::WorkspaceId;
 
 #[test]
+fn signed_out_move_offers_the_welcome_cloud_page_before_any_preparation() {
+    use crate::mainview::{MenuAction, TabView, trash::ConfirmSubject};
+    let (mut view, _) = crate::mainview::harness::on_document();
+    let bot = BotId::mint();
+    view.account_state.stage = koru_agent_wire::AccountStage::SignedOut;
+    for accept in [false, true] {
+        let before = view.tabs().active_tab().id;
+        assert!(view.choose_bot_roster_action(Some(bot), MenuAction::RouteGrokChat));
+        assert!(matches!(
+            view.confirm,
+            Some((_, ConfirmSubject::SignInForCloudMove))
+        ));
+        assert!(view.settle_confirm(accept));
+        if accept {
+            assert!(matches!(
+                view.tabs().active_tab().view,
+                TabView::Settings(_)
+            ));
+        } else {
+            assert_eq!(view.tabs().active_tab().id, before);
+        }
+        assert!(view.bot_roster_action.is_none());
+        assert!(view.cloud_check.is_none() && view.cloud_watch.moves.is_empty());
+    }
+}
+
+#[test]
+fn cloud_move_cannot_cross_accounts_between_confirmation_and_launch() {
+    let (mut view, _) = crate::mainview::harness::on_document();
+    let (bot, _, _) = fixture();
+    let selector = format!(
+        "s1.{}.{}{}.grok.64656661756c74.{}.0.0",
+        bot.main_chat.as_uuid().simple(),
+        request(&bot).unwrap().split('.').nth(1).unwrap(),
+        Uuid::new_v4().simple(),
+        "f".repeat(64)
+    );
+    view.account_state.stage = koru_agent_wire::AccountStage::SignedIn;
+    view.account_state.active_account_id = Some("first".into());
+    assert!(view.authorize_cloud_move(bot.id.as_uuid()));
+    view.account_state.active_account_id = Some("second".into());
+    view.start_check(Ok(selector), Some((1, Box::new(bot))), false);
+    assert!(view.cloud_check.is_none() && view.cloud_watch.moves.is_empty());
+}
+
+#[test]
 fn shared_cloud_signin_rechecks_the_approved_bot_after_switching_tabs() {
     use crate::mainview::cloud_setup::{Progress, SharedMove, Stage};
     let (mut view, _workspace) = crate::mainview::harness::on_document();
@@ -17,6 +63,9 @@ fn shared_cloud_signin_rechecks_the_approved_bot_after_switching_tabs() {
     bot.home_workspace = WorkspaceId::from_uuid(workspace.as_uuid());
     let profile = profile.as_uuid();
     let id = bot.id.as_uuid();
+    view.account_state.stage = koru_agent_wire::AccountStage::SignedIn;
+    view.account_state.active_account_id = Some("original".into());
+    assert!(view.authorize_cloud_move(id));
     assert!(view.open_bot_tab(bot.clone().into()));
     let tab = view.tabs().active_tab().id;
     let original = view.asking_bot_tab_mut(tab, bot.id).unwrap();

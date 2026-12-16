@@ -41,6 +41,8 @@ use super::MainView;
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(super) enum ConfirmSubject {
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    SignInForCloudMove,
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
     SwitchCloudMode {
         bot: uuid::Uuid,
         light: bool,
@@ -1009,6 +1011,10 @@ impl MainView {
         // Re-armed **as already asked**, so the drain performs rather than
         // putting the same question up again.
         match subject {
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            ConfirmSubject::SignInForCloudMove => {
+                return self.open_manage(crate::manage::Page::Cloud);
+            }
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             ConfirmSubject::SwitchCloudMode { bot, light } => {
                 return self.switch_cloud_mode(bot, light);

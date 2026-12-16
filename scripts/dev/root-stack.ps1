@@ -7,7 +7,7 @@ param(
     [AllowEmptyString()]
     [string]$Root = "",
 
-    [ValidateSet("root", "root-open", "root-stop", "mcp-add")]
+    [ValidateSet("root", "root-offline", "root-open", "root-stop", "mcp-add")]
     [string]$LauncherCommand,
     [switch]$RegisterMcp,
     [switch]$ValidateOnly
@@ -40,6 +40,9 @@ $ErrorActionPreference = "Stop"
 try {
     $mcpName = 'koru'
     if ($LauncherCommand) {
+        if ($LauncherCommand -eq 'root-offline' -and [int]$env:ROOT_COMMAND_COUNT -ne 0) {
+            throw 'root-offline takes no arguments.'
+        }
         $pathSeen = $false
         $flagSeen = $false
         for ($index = 0; $index -lt [int]$env:ROOT_COMMAND_COUNT; $index++) {
@@ -189,6 +192,8 @@ try {
         Register-McpBridge $mcpName $bridge $registrationRoot
         exit 0
     }
+    $offlineRoot = [IO.Path]::GetFullPath((Join-Path $repo '.dev-data\root-offline'))
+    if ($LauncherCommand -eq 'root-offline') { $Root = $offlineRoot }
     if ([string]::IsNullOrWhiteSpace($Root)) {
         if (-not [string]::IsNullOrWhiteSpace($env:KORU_ROOT)) {
             $Root = $env:KORU_ROOT
@@ -200,6 +205,14 @@ try {
     # Endpoint isolation hashes the text, so equivalent-looking spellings are
     # intentionally not allowed to drift between launches.
     $Root = [System.IO.Path]::GetFullPath($Root)
+    $buildBin = $bin
+    $offline = $Root -eq $offlineRoot
+    if ($offline) {
+        # Keep the separate device's companion tickets beside its own binaries.
+        # Never sign out an existing account or copy the normal root's data.
+        $bin = Join-Path $repo 'target\offline-preview'
+        $bridge = Join-Path $bin 'koru-mcp.exe'
+    }
     $agent = Join-Path $bin "koru-agent.exe"
     $app = Join-Path $bin "koru.exe"
     $reader = Join-Path $bin "koru-read-worker.exe"
@@ -207,8 +220,8 @@ try {
     # neither the operator tools nor the experimental routing features.
     $companion = Join-Path $repo ".dev-data\cloud-bot-preview"
     $preview = (Test-Path -LiteralPath (Join-Path $companion 'koru-cloud-prepare.ps1')) -and
-        ($Root -eq [IO.Path]::GetFullPath((Join-Path $repo ".dev-data\root-mode"))) -and
-        ($bin -eq [IO.Path]::GetFullPath((Join-Path $repo "target\debug")))
+        ($offline -or $Root -eq [IO.Path]::GetFullPath((Join-Path $repo ".dev-data\root-mode"))) -and
+        ($buildBin -eq [IO.Path]::GetFullPath((Join-Path $repo "target\debug")))
     $placed = @(Get-ChildItem -LiteralPath $bin -Filter "vm-*.json" -File -ErrorAction SilentlyContinue).Count -gt 0
     if ($Action -ne 'Stop' -and $placed -and !$preview) {
         throw "A Bot is assigned to the cloud VM. Use the original root and companion to move it local first."
@@ -320,9 +333,15 @@ try {
         }
         $features = 'koru-read-worker/recognition'
         if ($preview) { $features += ',koru-agent/cloud-bot-preview,koru/cloud-bot-preview' }
-        & cargo build --target-dir (Split-Path -Parent $bin) -p koru-agent -p koru -p koru-mcp -p koru-read-worker --features $features
+        & cargo build --target-dir (Split-Path -Parent $buildBin) -p koru-agent -p koru -p koru-mcp -p koru-read-worker --features $features
         if ($LASTEXITCODE -ne 0) {
             throw "the root stack did not build (close any Koru window using this debug binary and retry)"
+        }
+        if ($offline) {
+            [IO.Directory]::CreateDirectory($bin) | Out-Null
+            foreach ($name in 'koru.exe','koru-agent.exe','koru-mcp.exe','koru-read-worker.exe') {
+                Copy-Item -LiteralPath (Join-Path $buildBin $name) -Destination $bin -Force
+            }
         }
         if ($preview) {
             # Leave the live companion, its private ticket and the guest intact on rebuild.

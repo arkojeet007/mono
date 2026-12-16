@@ -13,6 +13,7 @@ rem   koru.bat ui       open the UI Lab: Koru's components over synthetic data
 rem   koru.bat font-test build and launch the font/pixel comparison editor
 rem   koru.bat stop-all stop this worktree's Koru and services
 rem   koru.bat root     the same stack on one isolated root (.env.production too)
+rem   koru.bat root-offline  separate test root that starts signed out on first use
 rem   koru.bat build-root-signed  build/register a signed rooted Windows test
 rem   koru.bat run-root-signed    run the latest signed rooted Windows test
 rem   koru.bat stop     stop every Koru process on this machine
@@ -27,6 +28,7 @@ setlocal disabledelayedexpansion
 cd /d "%~dp0"
 
 set "SUB=%~1"
+if /i "%SUB%"=="root-offline" goto collect_root_command
 if /i "%SUB%"=="root" goto collect_root_command
 if /i "%SUB%"=="root-open" goto collect_root_command
 if /i "%SUB%"=="root-stop" goto collect_root_command
@@ -112,6 +114,7 @@ if /i not "%SUB%"=="help" if /i not "%SUB%"=="-h" if /i not "%SUB%"=="--help" (
 rem These handlers read the original environment in PowerShell. Do not route
 rem their paths through the legacy cargo command-line string below.
 if /i "%SUB%"=="root" goto do_root
+if /i "%SUB%"=="root-offline" goto do_root
 if /i "%SUB%"=="root-open" goto do_root_open
 if /i "%SUB%"=="root-stop" goto do_root_stop
 if /i "%SUB%"=="mcp-add" goto do_mcp_add
@@ -439,7 +442,7 @@ REM the wrong API for an afternoon. root-stack.ps1 prints which file it read.
 :do_root
 call :ensure_fonts || exit /b 1
 call :ensure_voice_runtime || exit /b 1
-powershell -NoProfile -ExecutionPolicy Bypass -File "scripts\dev\root-stack.ps1" -LauncherCommand root
+powershell -NoProfile -ExecutionPolicy Bypass -File "scripts\dev\root-stack.ps1" -LauncherCommand "%SUB%"
 exit /b %ERRORLEVEL%
 
 :do_root_open
