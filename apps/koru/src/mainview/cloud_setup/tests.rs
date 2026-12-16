@@ -39,6 +39,19 @@ fn setup_return_and_viewer_retain_their_selected_bot() {
     assert_eq!(selected_bot(&format!("c1.{}", bot.simple())), Some(bot));
     assert_eq!(selected_bot("c1."), None);
     assert_eq!(selected_bot("r1.invalid"), None);
+    for prefix in ["l1", "d1"] {
+        let request = format!("{prefix}.{}", bot.simple());
+        assert!(is_chat(&request));
+        assert_eq!(selected_bot(&request), Some(bot));
+    }
+}
+
+#[test]
+fn mode_changes_need_ordered_receipts() {
+    let parse = |s: &str| chat_progress(s.as_bytes(), false, &mut |_| {}).unwrap();
+    assert_eq!(parse("waiting\nswitching\nswitched"), Stage::ModeChanged);
+    assert_eq!(parse("waiting\nswitching\nrestored"), Stage::ModeRestored);
+    assert_eq!(parse("switched"), Stage::Failed);
 }
 
 #[test]

@@ -33,6 +33,10 @@ impl MainView {
             return self.move_chat_local(bot.as_uuid());
         }
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        if let MenuAction::SwitchCloudMode { light } = action {
+            return self.ask_cloud_mode_switch(bot.as_uuid(), light);
+        }
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
         let preparing = action == MenuAction::RouteGrokChat;
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
         if preparing && !self.chat_move_enabled(bot.as_uuid(), action) {
@@ -184,6 +188,9 @@ impl MainView {
                         .unwrap_or(items.len());
                     if self.chat_connected(bot.as_uuid()) {
                         items.insert(at, MenuAction::MoveLocal);
+                        if let Some(light) = self.cloud_watch.routes.switch_target(bot.as_uuid()) {
+                            items.insert(at, MenuAction::SwitchCloudMode { light });
+                        }
                         if !self.cloud_watch.routes.light(bot.as_uuid()) {
                             items.insert(at, MenuAction::ControlCloud);
                         }

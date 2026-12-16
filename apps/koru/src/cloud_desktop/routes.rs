@@ -317,6 +317,19 @@ impl Routes {
         matches!(self.bots.get(&bot), Some(State::Active(s)) if s.light)
     }
 
+    pub(crate) fn switch_target(&self, bot: Uuid) -> Option<bool> {
+        let State::Active(stamp) = self.bots.get(&bot)? else {
+            return None;
+        };
+        (self.supports_light() && stamp.route.remote && !stamp.route.paired).then_some(!stamp.light)
+    }
+
+    pub(crate) fn can_switch(&self, bot: Uuid, light: bool) -> bool {
+        self.switch_target(bot) == Some(light)
+            && self.reachable(bot)
+            && (light || !self.desktop_full())
+    }
+
     pub(crate) fn can_view(&self, bot: Uuid) -> bool {
         !self.light(bot) && self.reachable(bot)
     }

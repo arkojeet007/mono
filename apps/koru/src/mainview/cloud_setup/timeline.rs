@@ -24,6 +24,7 @@ pub(super) struct History {
     pub(super) main: Option<Uuid>,
     pub(super) ui: Arc<Presentation>,
     local: bool,
+    switch: Option<&'static str>,
     signed: Option<&'static str>,
     pub(super) cancelled: bool,
 }
@@ -73,6 +74,7 @@ impl History {
             self.edit().events.clear();
         }
         self.local = local;
+        self.switch = None;
         self.main = main.or(self.main);
         self.cancelled = false;
         self.signed = None;
@@ -99,6 +101,15 @@ impl History {
                 "Checking the conversation and Routines…".into()
             },
         });
+    }
+    pub(super) fn begin_switch(&mut self, light: bool, main: Uuid, avatar: u8, name: &str) {
+        let mode = if light { "Light" } else { "Desktop" };
+        self.begin(false, Some(main), avatar, name);
+        self.switch = Some(mode);
+        if let Some(start) = self.edit().events.last_mut() {
+            start.title = format!("Switching to {mode}");
+        }
+        self.stage(Stage::WaitingIdle);
     }
     fn label(&mut self, badge: Badge, label: &str) {
         if let Some(p) = self.edit().progress.as_mut() {
@@ -177,6 +188,33 @@ impl History {
     }
     pub(super) fn stage(&mut self, stage: Stage) {
         if self.ui.progress.is_none() {
+            return;
+        }
+        if let Some(mode) = self.switch {
+            if stage.running() {
+                self.label(Badge::Cloud, stage.text());
+            } else {
+                self.switch = None;
+                let mut result = if stage == Stage::ModeChanged {
+                    event(&format!("Switched to {mode}"), icons::CHECK)
+                } else {
+                    event(&format!("Couldn’t switch to {mode}"), icons::CLOCK)
+                };
+                result.success = stage == Stage::ModeChanged;
+                if !result.success {
+                    result.card = true;
+                    result.body = if stage == Stage::ModeRestored {
+                        stage
+                    } else {
+                        Stage::ModeFailed
+                    }
+                    .text()
+                    .into();
+                }
+                let ui = self.edit();
+                ui.progress = None;
+                ui.events.push(result);
+            }
             return;
         }
         if self.cancelled && stage.running() {

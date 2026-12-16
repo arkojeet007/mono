@@ -488,6 +488,52 @@ fn message(sender: String, sequence: u64, body: &str) -> InputMessage {
     }
 }
 #[test]
+fn schedule_confirmation_requires_a_direct_reply_to_the_owners_request() {
+    let [bot, owner, thread] = [(); 3].map(|_| Uuid::new_v4());
+    let sender = format!("person:{owner}");
+    let task = "Set up a routine to look for 10 funny jokes every 5 minutes";
+    let mut d = Delivery {
+        id: Uuid::new_v4(),
+        turn: Turn {
+            id: Uuid::new_v4(),
+            session: Uuid::new_v4(),
+            worker: Uuid::new_v4(),
+            generation: 1,
+        },
+        context: vec![
+            message(sender.clone(), 1, task),
+            message(bot.to_string(), 2, task),
+        ],
+        work: vec![message(sender.clone(), 4, "let's do this")],
+        history_boundary: 2,
+        older_history_available: false,
+        uncertain: false,
+        continuation: false,
+        resume_accepted: vec![],
+    };
+    let text = |d: &Delivery| project(d, bot, owner, thread).unwrap()["text"].clone();
+    assert_eq!(text(&d), "let's do this");
+    d.work[0].content.in_reply_to = Some(d.context[1].id);
+    assert_eq!(text(&d), "let's do this");
+    d.work[0].content.in_reply_to = Some(d.context[0].id);
+    assert_eq!(text(&d), task);
+    d.work[0].content.body = "let’s do this!".into();
+    assert_eq!(text(&d), task);
+    let mut previous = message(sender.clone(), 3, "let's do this");
+    previous.content.in_reply_to = Some(d.context[0].id);
+    d.context.push(previous);
+    assert_eq!(text(&d), task);
+    d.context.pop();
+    d.context.push(message(sender, 3, "cancel that"));
+    assert_eq!(text(&d), "let’s do this!");
+    d.context.pop();
+    d.context[0].content.body = "Set up the routine to run every 5 minutes".into();
+    assert_eq!(text(&d), "let’s do this!");
+    d.context[0].content.body = "Tell me a joke every 5 minutes".into();
+    assert_eq!(text(&d), "let’s do this!");
+}
+
+#[test]
 fn text_history_only_from_the_selected_owner_and_bot() {
     let bot = Uuid::new_v4();
     let owner = Uuid::new_v4();

@@ -43,8 +43,19 @@ fn light_bot_can_return_but_only_its_desktop_sibling_can_open_a_viewer() {
     assert!(routes.can_view(a) && routes.can_return(a));
     assert!(!routes.can_view(b) && routes.can_return(b));
     assert!(!routes.supports_light());
+    assert_eq!(routes.switch_target(a), None);
     routes.light_available = true;
     assert!(routes.supports_light());
+    assert!(routes.can_switch(a, true) && routes.can_switch(b, false));
+    assert!(!routes.can_switch(a, false) && !routes.can_switch(b, true));
+    for n in 2..4 {
+        let sibling = Uuid::new_v4();
+        routes.observe(sibling, &hosted_ticket(sibling, owner, n));
+    }
+    assert!(!routes.can_switch(b, false));
+    assert!(routes.can_switch(a, true));
+    routes.disconnected.insert(a);
+    assert!(!routes.can_switch(a, true));
 }
 #[test]
 fn lost_carriers_remain_reserved_and_do_not_disable_healthy_siblings() {

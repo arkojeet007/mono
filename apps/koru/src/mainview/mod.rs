@@ -5395,7 +5395,10 @@ impl MainView {
                 #[cfg(all(windows, feature = "cloud-bot-preview"))]
                 (
                     Some(bot),
-                    MenuAction::RouteGrokChat | MenuAction::MoveLocal | MenuAction::ControlCloud,
+                    MenuAction::RouteGrokChat
+                    | MenuAction::MoveLocal
+                    | MenuAction::ControlCloud
+                    | MenuAction::SwitchCloudMode { .. },
                 ) => {
                     (self.chat_connected(bot.as_uuid())
                         || self.explore.bots().row(*bot).is_some_and(|row| {

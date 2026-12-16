@@ -424,6 +424,10 @@ pub enum MenuAction {
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
     MoveLocal,
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    SwitchCloudMode {
+        light: bool,
+    },
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
     ControlCloud,
     BotSettings,
     PauseBot,
@@ -1502,6 +1506,10 @@ impl MenuAction {
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             MenuAction::MoveLocal => "Move local",
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            MenuAction::SwitchCloudMode { light: true } => "Downgrade to Light",
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            MenuAction::SwitchCloudMode { light: false } => "Upgrade to Desktop",
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
             MenuAction::ControlCloud => "Take control",
             MenuAction::BotSettings => {
                 return Cow::Borrowed(koru_i18n::t(
@@ -2003,6 +2011,12 @@ impl MenuAction {
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             MenuAction::MoveLocal => Some(koru_draw::icons::DESKTOP),
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            MenuAction::SwitchCloudMode { light } => Some(if light {
+                koru_draw::icons::CLOUD
+            } else {
+                koru_draw::icons::DESKTOP
+            }),
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
             MenuAction::RouteGrokChat => Some(koru_draw::icons::CLOUD),
             MenuAction::BotRooms => Some(koru_draw::icons::CHATS_CIRCLE),
             MenuAction::BotArchived(_) | MenuAction::ArchiveBot => Some(koru_draw::icons::ARCHIVE),
@@ -2202,7 +2216,10 @@ impl koru_ui::MenuItem for MenuAction {
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
         if matches!(
             self,
-            Self::ControlCloud | Self::MoveLocal | Self::RouteGrokChat
+            Self::ControlCloud
+                | Self::MoveLocal
+                | Self::RouteGrokChat
+                | Self::SwitchCloudMode { .. }
         ) {
             return true;
         }
@@ -2364,6 +2381,14 @@ impl koru_ui::MenuItem for MenuAction {
             return Some(Cow::Owned(reason));
         }
         match self {
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            MenuAction::SwitchCloudMode { light } => CLOUD_REFUSAL
+                .with(|cell| cell.borrow().map(Cow::Borrowed))
+                .or_else(|| {
+                    (!*light).then_some(Cow::Borrowed(
+                        "All three Desktops are in use. Switch another bot to Light first.",
+                    ))
+                }),
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             MenuAction::RouteGrokChat | MenuAction::ControlCloud | MenuAction::MoveLocal => {
                 CLOUD_REFUSAL.with(|cell| cell.borrow().map(Cow::Borrowed))

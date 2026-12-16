@@ -1,5 +1,21 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
+
+#[test]
+fn cloud_mode_change_keeps_the_timeline_in_cloud() {
+    let mut history = History::default();
+    for (stage, success) in [(Stage::ModeChanged, true), (Stage::ModeRestored, false)] {
+        history.begin_switch(false, Uuid::new_v4(), 0, "Test");
+        history.stage(Stage::SwitchingMode);
+        assert!(history.ui.progress.is_some());
+        history.stage(stage);
+        assert!(history.ui.progress.is_none());
+        let event = history.ui.events.last().unwrap();
+        assert_eq!(event.success, success);
+        assert!(event.title.contains("Desktop"));
+        assert!(event.primary.is_none());
+    }
+}
 use std::sync::mpsc;
 fn device() -> SignIn {
     SignIn {

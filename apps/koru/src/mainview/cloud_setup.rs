@@ -106,6 +106,11 @@ pub(super) fn check_request(
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub(super) enum Stage {
+    WaitingIdle,
+    SwitchingMode,
+    ModeChanged,
+    ModeRestored,
+    ModeFailed,
     Inspect,
     ChatStarting,
     ChatReady,
@@ -132,6 +137,15 @@ pub(super) enum Stage {
 impl Stage {
     fn text(self) -> &'static str {
         match self {
+            Self::WaitingIdle => "Waiting for chat and Routines to finish…",
+            Self::SwitchingMode => "Restarting this bot on its cloud computer…",
+            Self::ModeChanged => "Cloud mode changed.",
+            Self::ModeRestored => {
+                "The new mode was unavailable. Your bot is back in its previous mode."
+            }
+            Self::ModeFailed => {
+                "Couldn’t confirm the switch. Check this bot’s cloud connection and try again when it’s idle."
+            }
             Self::Opening => "Opening the Bot’s computer…",
             Self::Opened => "You have control. Closing the viewer keeps the VM running.",
             Self::ViewerFailed => {
@@ -171,7 +185,12 @@ impl Stage {
     fn running(self) -> bool {
         matches!(
             self,
-            Self::ChatStarting | Self::Inspect | Self::Allocate | Self::SigningIn
+            Self::ChatStarting
+                | Self::Inspect
+                | Self::Allocate
+                | Self::SigningIn
+                | Self::WaitingIdle
+                | Self::SwitchingMode
         )
     }
 }
@@ -180,7 +199,7 @@ impl Stage {
 fn is_chat(request: &str) -> bool {
     matches!(
         request.split_once('.'),
-        Some(("m1" | "a1" | "s1" | "r1" | "c1", _))
+        Some(("m1" | "a1" | "s1" | "r1" | "c1" | "d1" | "l1", _))
     )
 }
 
@@ -194,6 +213,8 @@ fn selected_bot(selector: &str) -> Option<uuid::Uuid> {
     } else {
         selector
             .strip_prefix("r1.")
+            .or_else(|| selector.strip_prefix("d1."))
+            .or_else(|| selector.strip_prefix("l1."))
             .or_else(|| selector.strip_prefix("c1."))?
     };
     uuid::Uuid::parse_str(id).ok().filter(|id| !id.is_nil())
@@ -288,6 +309,10 @@ fn chat_progress(
     let mut stage = Stage::Allocate;
     for line in reader.lines() {
         stage = match (stage, line?.as_str()) {
+            (Stage::Allocate, "waiting") if !returning => Stage::WaitingIdle,
+            (Stage::WaitingIdle, "switching") => Stage::SwitchingMode,
+            (Stage::SwitchingMode, "switched") => Stage::ModeChanged,
+            (Stage::SwitchingMode, "restored") => Stage::ModeRestored,
             (Stage::Allocate, "opened") if !returning => Stage::Opened,
             (Stage::Allocate, "starting") if !returning => Stage::ChatStarting,
             (Stage::ChatStarting, "ready") => Stage::ChatReady,
@@ -318,8 +343,17 @@ fn run_check(selector: String, mut send: impl FnMut(Stage)) -> std::io::Result<S
     };
     let returning = selector.starts_with("r1.");
     let viewing = selector.starts_with("c1.");
+    let switching = selector.starts_with("l1.") || selector.starts_with("d1.");
+    let light = selector.starts_with("l1.");
+    if switching
+        && !selected_bot(&selector)
+            .is_some_and(|bot| Routes::read().is_ok_and(|routes| routes.can_switch(bot, light)))
+    {
+        return Ok(Stage::ModeFailed);
+    }
     if !returning
         && !viewing
+        && !switching
         && !MoveSelection::parse(&selector)
             .is_some_and(|m| Routes::read().is_ok_and(|routes| m.admitted(&routes)))
     {
@@ -346,7 +380,7 @@ fn run_check(selector: String, mut send: impl FnMut(Stage)) -> std::io::Result<S
         .args(["-NoProfile", "-NonInteractive", "-File"])
         .arg(helper)
         .arg("-Request")
-        .arg(selector)
+        .arg(&selector)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .stdout(Stdio::piped())
@@ -354,8 +388,14 @@ fn run_check(selector: String, mut send: impl FnMut(Stage)) -> std::io::Result<S
         .spawn()?;
     // Bound both the pipe read and the wait for PowerShell. A timed-out
     // bridge cannot vouch for shutdown. The host keeps its own guest lock.
-    let deadline =
-        Instant::now() + std::time::Duration::from_secs(if returning { 65 } else { 340 });
+    let deadline = Instant::now()
+        + std::time::Duration::from_secs(if switching {
+            720
+        } else if returning {
+            65
+        } else {
+            340
+        });
     let stdout = child.stdout.take().unwrap();
     let (events, incoming) = std::sync::mpsc::channel();
     let reader = std::thread::Builder::new()
@@ -397,6 +437,20 @@ fn run_check(selector: String, mut send: impl FnMut(Stage)) -> std::io::Result<S
         std::thread::sleep(std::time::Duration::from_millis(50));
     };
     let result = reader.join().unwrap_or(Ok(Stage::Failed))?;
+    if switching {
+        return Ok(match result {
+            Stage::ModeChanged
+                if status.success()
+                    && selected_bot(&selector).is_some_and(|bot| {
+                        Routes::read().is_ok_and(|routes| routes.switch_target(bot) == Some(!light))
+                    }) =>
+            {
+                Stage::ModeChanged
+            }
+            Stage::ModeRestored if status.code() == Some(75) => Stage::ModeRestored,
+            _ => Stage::ModeFailed,
+        });
+    }
     Ok(match result {
         Stage::ChatReady if status.success() && !viewing && !returning => Stage::ChatReady,
         Stage::Opened if status.success() && viewing => Stage::Opened,
@@ -609,6 +663,9 @@ impl MainView {
                         }
                 }
                 super::MenuAction::MoveLocal => self.cloud_watch.routes.can_return(bot),
+                super::MenuAction::SwitchCloudMode { light } => {
+                    self.cloud_watch.routes.can_switch(bot, light)
+                }
                 super::MenuAction::ControlCloud => self.cloud_watch.routes.can_view(bot),
                 _ => false,
             }
@@ -655,6 +712,76 @@ impl MainView {
             });
         }
         None
+    }
+
+    pub(super) fn ask_cloud_mode_switch(&mut self, bot: uuid::Uuid, light: bool) -> bool {
+        if self.confirm.is_some()
+            || !self.chat_move_enabled(bot, super::MenuAction::SwitchCloudMode { light })
+        {
+            return false;
+        }
+        let Some(row) = self
+            .explore
+            .bots()
+            .bots()
+            .iter()
+            .find(|r| r.id.as_uuid() == bot)
+        else {
+            return false;
+        };
+        let (mode, effect) = if light {
+            (
+                "Light",
+                "This closes desktop windows and turns off browser access and Take control. Save open work first.",
+            )
+        } else {
+            (
+                "Desktop",
+                "Your bot will have a browser. Choose Take control to open its desktop.",
+            )
+        };
+        self.confirm = Some((
+            koru_ui::Confirm::asking(
+                format!("Switch {} to {mode}?", row.name),
+                format!(
+                    "{effect}\n\nKoru will wait up to two minutes for this bot to finish its work, then restart it on the same cloud disk. Files and Routines stay there."
+                ),
+                format!("Switch to {mode}"),
+                "Cancel",
+            ),
+            super::trash::ConfirmSubject::SwitchCloudMode { bot, light },
+        ));
+        true
+    }
+
+    pub(super) fn switch_cloud_mode(&mut self, bot: uuid::Uuid, light: bool) -> bool {
+        if !self.chat_move_enabled(bot, super::MenuAction::SwitchCloudMode { light }) {
+            return self.open_cloud_setup(Err(
+                "The cloud connection or Desktop availability changed. Reopen the bot menu.",
+            ));
+        }
+        let Some(row) = self
+            .explore
+            .bots()
+            .bots()
+            .iter()
+            .find(|r| r.id.as_uuid() == bot)
+            .cloned()
+        else {
+            return false;
+        };
+        self.open_bot_tab(row.clone());
+        if let Some(view) = self.asking_bot_tab_mut(self.tabs().active_tab().id, row.id) {
+            view.set_settings_open(false);
+        }
+        self.cloud_watch
+            .timeline
+            .bots
+            .entry(bot)
+            .or_default()
+            .begin_switch(light, row.main_chat.as_uuid(), row.avatar, &row.name);
+        let command = if light { "l1" } else { "d1" };
+        self.begin_cloud_check(Ok(format!("{command}.{}", bot.simple())))
     }
 
     pub(super) fn move_chat_local(&mut self, bot: uuid::Uuid) -> bool {
@@ -711,6 +838,8 @@ impl MainView {
         };
         let start = if selector.starts_with("c1.") {
             Stage::Opening
+        } else if selector.starts_with("l1.") || selector.starts_with("d1.") {
+            Stage::WaitingIdle
         } else if selector.starts_with("r1.") {
             Stage::ChatClosing
         } else {
@@ -759,6 +888,7 @@ impl MainView {
                             signin::run(&selector, &send).unwrap_or(Stage::ChatUnavailable)
                         }
                         Stage::Failed if start == Stage::Opening => Stage::ViewerFailed,
+                        Stage::Failed if start == Stage::WaitingIdle => Stage::ModeFailed,
                         Stage::Failed if start == Stage::ChatClosing => Stage::ChatWorking,
                         Stage::Failed => Stage::ChatFailed,
                         other => other,

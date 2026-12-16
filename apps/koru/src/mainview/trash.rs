@@ -41,6 +41,11 @@ use super::MainView;
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(super) enum ConfirmSubject {
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    SwitchCloudMode {
+        bot: uuid::Uuid,
+        light: bool,
+    },
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
     CloudMode {
         tab: u64,
         bot: koru_ai_core::bots::BotId,
@@ -1004,6 +1009,10 @@ impl MainView {
         // Re-armed **as already asked**, so the drain performs rather than
         // putting the same question up again.
         match subject {
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            ConfirmSubject::SwitchCloudMode { bot, light } => {
+                return self.switch_cloud_mode(bot, light);
+            }
             ConfirmSubject::Trash(id) => self.pending_trash = Some((id, true)),
             ConfirmSubject::DeleteForever(nodes) => {
                 self.pending_delete_forever = Some((nodes, true))

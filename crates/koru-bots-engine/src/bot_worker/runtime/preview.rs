@@ -492,6 +492,67 @@ impl Guest {
     }
 }
 
+fn affirms_routine(text: &str) -> bool {
+    matches!(
+        text.trim()
+            .trim_end_matches(['.', '!'])
+            .to_ascii_lowercase()
+            .as_str(),
+        "let's do this" | "let’s do this" | "let's do it" | "let’s do it" | "yes, schedule it"
+    )
+}
+
+// A quote is separate from the message body. Only the owner's own
+// instruction is eligible. An intervening cancellation or change of topic
+// invalidates it. Repeated affirmations must point to that same message.
+fn confirmed_routine<'a>(delivery: &'a Delivery, sender: &str) -> Option<&'a str> {
+    let [reply] = delivery.work.as_slice() else {
+        return None;
+    };
+    let quoted = reply.content.in_reply_to.filter(|id| !id.is_nil())?;
+    if !affirms_routine(&reply.content.body) {
+        return None;
+    }
+    let request = delivery.context.iter().rev().find(|m| {
+        m.sender == sender
+            && !(m.content.in_reply_to == Some(quoted) && affirms_routine(&m.content.body))
+    })?;
+    if request.id != quoted
+        || request.sequence >= reply.sequence
+        || !request.content.references.is_empty()
+    {
+        return None;
+    }
+    let body = request.content.body.trim();
+    let lower = body.to_ascii_lowercase();
+    let command = ["can you ", "could you ", "would you "]
+        .iter()
+        .find_map(|prefix| lower.strip_prefix(prefix))
+        .unwrap_or(&lower);
+    let command = command.strip_prefix("please ").unwrap_or(command);
+    let rest = ["create ", "schedule ", "set up ", "setup ", "add "]
+        .iter()
+        .find_map(|verb| command.strip_prefix(verb))?;
+    let task = ["a routine ", "the routine ", "routine "]
+        .iter()
+        .find_map(|prefix| rest.strip_prefix(prefix))?;
+    // Do not replay a cadence-only follow-up that would inherit a different task.
+    let (before, after) = task.split_once("every ")?;
+    let goal = before.trim();
+    let has_goal = !matches!(
+        goal,
+        "" | "that runs"
+            | "to run"
+            | "runs"
+            | "run"
+            | "that repeats"
+            | "repeats"
+            | "to repeat"
+            | "repeat"
+    );
+    (has_goal || after.contains(" to ")).then_some(body)
+}
+
 // Use only the two participants' plain text. The outer session input also
 // carries page contents, instructions and file paths that must stay local.
 pub(crate) fn project(
@@ -601,7 +662,15 @@ pub(crate) fn project(
     if delivery.continuation && !retryable {
         return None;
     }
-    let text = pending.join("\n\n");
+    // The scheduler still validates the task, cadence and existing Routines.
+    let text = if !delivery.continuation
+        && supersedes.is_none()
+        && let Some(request) = confirmed_routine(delivery, &sender)
+    {
+        request.to_owned()
+    } else {
+        pending.join("\n\n")
+    };
     if text.chars().count() > 16000 || history.len() > 200 {
         return None;
     }
