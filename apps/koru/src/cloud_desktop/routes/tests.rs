@@ -10,26 +10,37 @@ fn ticket(bot: Uuid, owner: Uuid, paired: bool, treg: bool) -> Vec<u8> {
     .unwrap()
 }
 
+fn hosted_ticket(bot: Uuid, owner: Uuid, slot: u16) -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({
+        "owner":owner, "bot":bot, "thread":Uuid::new_v5(&bot,b"thread"),
+        "key":format!("a3700001{slot:056x}"), "remote":true, "port":32800 + slot
+    }))
+    .unwrap()
+}
+
+impl Routes {
+    pub(crate) fn shared_fixture(owner: Uuid, bots: &[Uuid]) -> Self {
+        let mut routes = Self {
+            host: Host::Shared,
+            ..Self::default()
+        };
+        for (slot, &bot) in bots.iter().enumerate() {
+            routes.observe(bot, &hosted_ticket(bot, owner, slot as u16));
+        }
+        routes
+    }
+}
+
 #[test]
 fn shared_routes_keep_each_viewer_and_chat_separate_through_return_and_reconnect() {
     let owner = Uuid::new_v4();
     let local = Uuid::new_v4();
-    let mut routes = Routes {
-        host: Host::Shared,
-        ..Routes::default()
-    };
+    let mut routes = Routes::shared_fixture(owner, &[]);
     let bots = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
-    let remote = |bot: Uuid, slot: u16| {
-        serde_json::to_vec(&serde_json::json!({
-            "owner":owner, "bot":bot, "thread":Uuid::new_v5(&bot,b"thread"),
-            "key":format!("a3700001{slot:056x}"), "remote":true, "port":32800 + slot
-        }))
-        .unwrap()
-    };
     for (slot, bot) in bots.into_iter().enumerate() {
         assert!(routes.can_move(bot) && routes.allows_move(bot, "s1"));
         assert!(!routes.allows_move(bot, "a1"));
-        routes.observe(bot, &remote(bot, slot as u16));
+        routes.observe(bot, &hosted_ticket(bot, owner, slot as u16));
         assert!(routes.can_view(bot) && !routes.can_move(bot));
         assert!(routes.allows_move(local, "m1"));
     }
@@ -53,7 +64,7 @@ fn shared_routes_keep_each_viewer_and_chat_separate_through_return_and_reconnect
     assert_eq!(routes.changed(&before), BTreeSet::from([bots[1]]));
     assert!(routes.allows_move(bots[1], "s1") && !routes.allows_move(bots[1], "m1"));
     assert!(routes.can_return(local) && routes.can_view(bots[2]));
-    routes.observe(bots[1], &remote(bots[1], 4));
+    routes.observe(bots[1], &hosted_ticket(bots[1], owner, 4));
     assert!(routes.can_view(bots[1]));
     assert_eq!(routes.changed(&before), BTreeSet::from([bots[1]]));
 }

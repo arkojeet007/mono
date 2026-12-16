@@ -801,6 +801,12 @@ fn only_the_connected_bot_offers_move_local_until_confirmed_shutdown() {
     let (mut v, _) = on_bots();
     let bot = BotId::mint().as_uuid();
     assert!(v.chat_move_enabled(bot, MenuAction::RouteGrokChat));
+    assert_eq!(v.cloud_menu_refusal(bot, "agent-grok"), None);
+    assert!(
+        v.cloud_menu_refusal(bot, "agent-kimi")
+            .unwrap()
+            .contains("Grok")
+    );
     let (send, receiver) = std::sync::mpsc::channel();
     v.cloud_check = Some(Check::Startup {
         receiver,
@@ -809,8 +815,14 @@ fn only_the_connected_bot_offers_move_local_until_confirmed_shutdown() {
         bot: Some(bot),
     });
     assert!(!v.chat_move_enabled(bot, MenuAction::RouteGrokChat));
+    assert!(
+        v.cloud_menu_refusal(BotId::mint().as_uuid(), "agent-grok")
+            .unwrap()
+            .contains("finish")
+    );
     send.send(Progress::Stage(Stage::ChatReady)).unwrap();
     assert!(v.maintain_cloud_check());
+    assert_eq!(v.cloud_menu_refusal(bot, "agent-grok"), None);
     assert!(v.chat_move_enabled(bot, MenuAction::MoveLocal));
     assert!(!v.chat_move_enabled(bot, MenuAction::RouteGrokChat));
     let other = BotId::mint().as_uuid();
@@ -837,10 +849,14 @@ fn only_the_connected_bot_offers_move_local_until_confirmed_shutdown() {
 #[test]
 #[cfg(all(windows, feature = "cloud-bot-preview"))]
 fn returning_one_of_two_cloud_bots_leaves_the_other_available() {
+    use crate::cloud_desktop::routes::Routes;
     use crate::mainview::cloud_setup::{Check, Progress, Stage};
     let (mut v, _) = on_bots();
+    let owner = uuid::Uuid::new_v4();
     let alpha = BotId::mint().as_uuid();
     let beta = BotId::mint().as_uuid();
+    let gamma = BotId::mint().as_uuid();
+    v.cloud_watch.routes = Routes::shared_fixture(owner, &[]);
     for (id, stage) in [
         (Some(alpha), Stage::ChatReady),
         (Some(beta), Stage::ChatReady),
@@ -857,6 +873,20 @@ fn returning_one_of_two_cloud_bots_leaves_the_other_available() {
         });
         send.send(Progress::Stage(stage)).unwrap();
         assert!(v.maintain_cloud_check());
+        if stage == Stage::ChatReady {
+            // An acknowledgement can arrive before the placement watcher
+            // observes the new Bot's distinct owner-bound connection.
+            assert!(!v.chat_move_enabled(gamma, MenuAction::RouteGrokChat));
+            if id == Some(alpha) {
+                v.cloud_watch.routes = Routes::shared_fixture(owner, &[alpha]);
+                assert!(v.chat_move_enabled(beta, MenuAction::RouteGrokChat));
+            } else {
+                assert!(!v.chat_move_enabled(beta, MenuAction::ControlCloud));
+                v.cloud_watch.routes = Routes::shared_fixture(owner, &[alpha, beta]);
+            }
+            assert!(v.chat_move_enabled(gamma, MenuAction::RouteGrokChat));
+            assert_eq!(v.cloud_menu_refusal(gamma, "agent-grok"), None);
+        }
         if v.chat_connected(beta) {
             assert!(v.chat_move_enabled(beta, MenuAction::ControlCloud));
         }

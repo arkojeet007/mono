@@ -751,6 +751,12 @@ Each guest uses the same desktop name. A decoded frame checks display
 availability. Verify the workspace and browser markers separately to
 check that the right Bot received each connection.
 
+In the shared Windows preview, move three supported Bots one at a time.
+While the first move starts, open another Bot's menu. The disabled
+**Move to cloud** tooltip should explain the wait. After the first Bot
+connects, reopen the menu and verify that the second move is available.
+Repeat for the third Bot and check **Take control** on each one.
+
 An optional operator can select one test Bot for an independent remote
 computer. Use a matching preview companion with a `signin` command and
 its own setup instructions. Koru discovers the operator's

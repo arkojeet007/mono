@@ -572,6 +572,31 @@ impl MainView {
             }
     }
 
+    pub(super) fn cloud_menu_refusal(
+        &self,
+        bot: uuid::Uuid,
+        provider: &str,
+    ) -> Option<&'static str> {
+        let placed = self.chat_connected(bot);
+        if !placed && !can_move(provider) {
+            return Some("Move to cloud supports Grok, Claude and Codex.");
+        }
+        if self.cloud_check.is_some() {
+            return Some("Wait for the current cloud operation to finish, then reopen this menu.");
+        }
+        if !self.cloud_watch.ready || self.cloud_watch.routes.needs_retry() {
+            return Some("Koru is checking the connection. Reopen this menu in a moment.");
+        }
+        if !self.chat_move_enabled(bot, self.chat_move_action(bot)) {
+            return Some(if placed {
+                "Koru couldn’t verify the connection to this bot’s computer."
+            } else {
+                "No computer is available for this move."
+            });
+        }
+        None
+    }
+
     pub(super) fn move_chat_local(&mut self, bot: uuid::Uuid) -> bool {
         self.chat_move_enabled(bot, super::MenuAction::MoveLocal)
             && self.begin_cloud_check(Ok(format!("r1.{}", bot.simple())))

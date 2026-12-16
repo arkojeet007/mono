@@ -806,6 +806,8 @@ thread_local! {
     /// the same way, so [`disabled_reason`](MenuAction) can show it beside the
     /// dimmed row.
     static SESSION_TERMINATE_REFUSAL: RefCell<Option<&'static str>> = const { RefCell::new(None) };
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    static CLOUD_REFUSAL: RefCell<Option<&'static str>> = const { RefCell::new(None) };
     /// Why *Delete run* is dimmed, or `None` when it is offered — the same
     /// snapshot for the same reason: `disabled_reason` has no room for
     /// state, and the state here is a listing another process rewrites
@@ -1148,6 +1150,12 @@ pub fn set_run_delete_count(count: usize) {
 /// Snapshot why *Terminate* is refused for the session the menu is about.
 pub fn set_session_terminate_refusal(reason: Option<&'static str>) {
     SESSION_TERMINATE_REFUSAL.with(|cell| *cell.borrow_mut() = reason);
+}
+
+/// Snapshot the selected Bot's connection state when its menu opens.
+#[cfg(all(windows, feature = "cloud-bot-preview"))]
+pub(super) fn set_cloud_refusal(reason: Option<&'static str>) {
+    CLOUD_REFUSAL.with(|cell| *cell.borrow_mut() = reason);
 }
 
 /// Snapshot the owner-specific refusal shown beside a remote schedule's
@@ -2357,9 +2365,9 @@ impl koru_ui::MenuItem for MenuAction {
         }
         match self {
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
-            MenuAction::RouteGrokChat => Some(Cow::Borrowed(
-                "This preview runs one cloud bot at a time with Grok, Claude or Codex.",
-            )),
+            MenuAction::RouteGrokChat | MenuAction::ControlCloud | MenuAction::MoveLocal => {
+                CLOUD_REFUSAL.with(|cell| cell.borrow().map(Cow::Borrowed))
+            }
             // The help popover's row that waits on a later phase says so
             // (disabled, never hidden).
             MenuAction::Open | MenuAction::OpenInNewWindow => {

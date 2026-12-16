@@ -174,6 +174,9 @@ impl MainView {
                 #[cfg(all(windows, feature = "cloud-bot-preview"))]
                 let items = {
                     let mut items = items;
+                    context_menu::set_cloud_refusal(row.as_ref().and_then(|row| {
+                        self.cloud_menu_refusal(bot.as_uuid(), row.provider.as_str())
+                    }));
                     let at = items
                         .iter()
                         .position(|a| *a == MenuAction::Divider)

@@ -63,17 +63,22 @@ fn cloud_actions_align_with_the_other_bot_rows() {
     use MenuAction::*;
     use koru_draw::icons;
     use koru_ui::MenuItem as _;
-    assert!(RouteGrokChat.disabled_reason().unwrap().contains("Grok"));
-
+    set_cloud_refusal(Some("Waiting for the move to finish."));
     for (action, icon) in [
         (ControlCloud, icons::CURSOR),
         (MoveLocal, icons::DESKTOP),
         (RouteGrokChat, icons::CLOUD),
     ] {
+        assert_eq!(
+            action.disabled_reason().as_deref(),
+            Some("Waiting for the move to finish.")
+        );
         assert_eq!(action.icon(), Some(icon));
         assert!(action.padded_action());
         assert_eq!(action.height(), BotMetrics.height());
     }
+    set_cloud_refusal(None);
+    assert_eq!(RouteGrokChat.disabled_reason(), None);
 }
 
 #[test]
