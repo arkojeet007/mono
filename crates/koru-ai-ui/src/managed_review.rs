@@ -1011,10 +1011,12 @@ impl ChatSurface {
         if count == 0 {
             return None;
         }
-        Some(
-            koru_i18n::time::LocaleFormat::for_system(Some(self.lang.tag()), None)
-                .whole_number_input(count.min(u32::MAX as u64) as u32),
-        )
+        let mut label = koru_i18n::time::LocaleFormat::for_system(Some(self.lang.tag()), None)
+            .whole_number_input(count.min(99) as u32);
+        if count > 99 {
+            label.push('+');
+        }
+        Some(label)
     }
     /// Everything waiting, whichever Routine is shown.
     fn review_total(&self) -> u64 {

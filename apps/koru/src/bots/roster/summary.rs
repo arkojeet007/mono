@@ -49,6 +49,8 @@ pub(super) fn labels(
     use koru_ai_ui::bot_move::Badge;
     let preview = match movement {
         Some(Badge::Cloud) => "Moving to cloud…".into(),
+        Some(Badge::UpgradeToDesktop) => "Upgrading to desktop…".into(),
+        Some(Badge::DowngradeToLight) => "Downgrading to light…".into(),
         Some(Badge::Local) => "Moving to this device…".into(),
         Some(Badge::SignIn) => "Sign-in needed".into(),
         Some(Badge::Checking) => "Checking connection…".into(),

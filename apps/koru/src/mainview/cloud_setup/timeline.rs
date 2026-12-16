@@ -24,7 +24,7 @@ pub(super) struct History {
     pub(super) main: Option<Uuid>,
     pub(super) ui: Arc<Presentation>,
     local: bool,
-    switch: Option<&'static str>,
+    switch: Option<(&'static str, Badge)>,
     signed: Option<&'static str>,
     pub(super) cancelled: bool,
 }
@@ -103,9 +103,13 @@ impl History {
         });
     }
     pub(super) fn begin_switch(&mut self, light: bool, main: Uuid, avatar: u8, name: &str) {
-        let mode = if light { "Light" } else { "Desktop" };
+        let (mode, badge) = if light {
+            ("Light", Badge::DowngradeToLight)
+        } else {
+            ("Desktop", Badge::UpgradeToDesktop)
+        };
         self.begin(false, Some(main), avatar, name);
-        self.switch = Some(mode);
+        self.switch = Some((mode, badge));
         if let Some(start) = self.edit().events.last_mut() {
             start.title = format!("Switching to {mode}");
         }
@@ -190,9 +194,9 @@ impl History {
         if self.ui.progress.is_none() {
             return;
         }
-        if let Some(mode) = self.switch {
+        if let Some((mode, badge)) = self.switch {
             if stage.running() {
-                self.label(Badge::Cloud, stage.text());
+                self.label(badge, stage.text());
             } else {
                 self.switch = None;
                 let mut result = if stage == Stage::ModeChanged {

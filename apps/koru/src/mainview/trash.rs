@@ -942,7 +942,7 @@ impl MainView {
                 } else {
                     (koru_ui::Confirm::asking(
                         "How should this bot run?",
-                        "Both modes keep your bot’s files, chat and Routines. Desktop includes a browser and Take control. Light uses less memory and runs without a desktop. Routines that need a browser won’t work in Light.",
+                        "Both modes keep your bot’s files, chat and Routines. Desktop gives your bot a browser and a desktop you can take control of and use. Light uses less memory and runs without a desktop. Routines that need a browser won’t work in Light.",
                         "Use Desktop",
                         "Cancel",
                     ).with_alternative("Use Light").declaring_no_default(), chosen)

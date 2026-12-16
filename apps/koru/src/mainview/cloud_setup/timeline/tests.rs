@@ -2,6 +2,20 @@
 use super::*;
 
 #[test]
+fn mode_switch_badge_tracks_the_destination_while_waiting_and_restarting() {
+    for (light, badge) in [
+        (true, Badge::DowngradeToLight),
+        (false, Badge::UpgradeToDesktop),
+    ] {
+        let mut history = History::default();
+        history.begin_switch(light, Uuid::new_v4(), 0, "Test");
+        assert_eq!(history.ui.progress.as_ref().unwrap().badge, badge);
+        history.stage(Stage::SwitchingMode);
+        assert_eq!(history.ui.progress.as_ref().unwrap().badge, badge);
+    }
+}
+
+#[test]
 fn cloud_mode_change_keeps_the_timeline_in_cloud() {
     let mut history = History::default();
     for (stage, success) in [(Stage::ModeChanged, true), (Stage::ModeRestored, false)] {

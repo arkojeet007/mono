@@ -1009,6 +1009,16 @@ fn moving_onto_a_card_control_repaints_at_once_and_skip_has_its_tooltip() {
 }
 
 #[test]
+fn only_the_review_badge_caps_the_count() {
+    let (mut view, _, _) = surface();
+    for (count, label) in [(99, "99"), (100, "99+"), (101, "99+")] {
+        view.review.count = count;
+        assert_eq!(view.review_label().as_deref(), Some(label));
+        assert_eq!(view.review_total(), count);
+    }
+}
+
+#[test]
 fn a_result_reopened_from_a_reply_is_a_reminder_with_no_pill_or_queue_keys() {
     let (mut view, _, _) = surface();
     let (bot, _, _) = view.review_subject().unwrap();
@@ -1880,11 +1890,8 @@ fn the_count_shows_one_routine_and_clears_it_after_a_confirmation() {
             }
         })
     ));
-    assert_eq!(
-        view.review_label().as_deref(),
-        Some("301"),
-        "the pill still counts everything waiting"
-    );
+    assert_eq!(view.review_label().as_deref(), Some("99+"));
+    assert_eq!(view.review_total(), 301, "all Routines still count");
     assert!(view.review_parts().contains(&Part::ClearThese));
 
     // Clear these: a confirmation first, which Cancel leaves untouched.

@@ -21,6 +21,8 @@ pub enum Action {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Badge {
     Cloud,
+    UpgradeToDesktop,
+    DowngradeToLight,
     Local,
     SignIn,
     Checking,
@@ -547,7 +549,7 @@ impl Badge {
         };
         let (icon, dy) = match self {
             Self::Local => (icons::DESKTOP, delta),
-            Self::Cloud => (icons::CLOUD, -delta),
+            Self::Cloud | Self::UpgradeToDesktop | Self::DowngradeToLight => (icons::CLOUD, -delta),
             Self::SignIn => (icons::KEY, 0.),
             Self::Checking => (icons::ARROWS_CLOCKWISE, 0.),
             Self::Ready => (icons::CLOUD, 0.),
