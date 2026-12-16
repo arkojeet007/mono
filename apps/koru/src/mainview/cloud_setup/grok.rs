@@ -14,7 +14,7 @@ const UNAVAILABLE: &str = "Could not read the Bot’s conversation and Routines.
 
 enum Action {
     Route,
-    Confirmed(String),
+    Confirmed(String, bool),
 }
 
 pub(in crate::mainview) struct Pending {
@@ -313,6 +313,17 @@ impl MainView {
         profile: Uuid,
         selection: String,
     ) -> bool {
+        self.recheck_move(tab, bot, profile, selection, false)
+    }
+
+    pub(super) fn recheck_move(
+        &mut self,
+        tab: u64,
+        bot: koru_ai_core::bots::BotId,
+        profile: Uuid,
+        selection: String,
+        resumed: bool,
+    ) -> bool {
         let Some(Ok(saved)) = self
             .asking_bot_tab_mut(tab, bot)
             .and_then(|v| v.cloud_selection())
@@ -323,7 +334,26 @@ impl MainView {
         if self.tabs().active_tab().id != tab || saved.id != bot {
             return self.open_cloud_setup(Err(CHANGED));
         }
-        self.inspect_grok(tab, Ok((saved, profile)), Action::Confirmed(selection))
+        self.inspect_grok(
+            tab,
+            Ok((saved, profile)),
+            Action::Confirmed(selection, resumed),
+        )
+    }
+
+    pub(super) fn resume_shared(
+        &mut self,
+        tab: u64,
+        bot: Bot,
+        profile: Uuid,
+        selection: String,
+    ) -> bool {
+        // A hidden tab's cache is stale by design. Ask the engine to compare
+        // the approved snapshot and rebuild the selector from current data.
+        if self.asking_bot_tab_mut(tab, bot.id).is_none() {
+            return self.open_cloud_setup(Err(CHANGED));
+        }
+        self.inspect_grok(tab, Ok((bot, profile)), Action::Confirmed(selection, true))
     }
 
     fn inspect_grok(&mut self, tab: u64, selected: Result<(Bot, Uuid)>, action: Action) -> bool {
@@ -379,11 +409,14 @@ impl MainView {
         };
         let valid = matches!((&self.pane_context,&self.profile_wait.waiting),
             (Some((_,profile,_,Some(workspace))),None) if profile.as_uuid()==p.profile && workspace.as_uuid()==p.selected.home_workspace.as_uuid())
-            && self.tabs().active_tab().id == p.tab
-            && self
-                .asking_bot_tab_mut(p.tab, p.selected.id)
-                .and_then(|v| v.cloud_selection())
-                == Some(Ok(&*p.selected));
+            && if self.tabs().active_tab().id == p.tab {
+                self.asking_bot_tab_mut(p.tab, p.selected.id)
+                    .and_then(|v| v.cloud_selection())
+                    == Some(Ok(&*p.selected))
+            } else {
+                matches!(&p.action, Action::Confirmed(selection, _) if selection.starts_with("s1."))
+                    && self.asking_bot_tab_mut(p.tab, p.selected.id).is_some()
+            };
         if !valid {
             return self.open_cloud_setup(Err(CHANGED));
         }
@@ -398,12 +431,16 @@ impl MainView {
                 }
                 let routes = &self.cloud_watch.routes;
                 let bot = p.selected.id.as_uuid();
-                let allow_local = routes.allows_move(bot, "m1");
+                let allow_local =
+                    self.cloud_watch.moves.is_empty() && routes.allows_move(bot, "m1");
                 let selection = if let Some(rest) = selection.strip_prefix("m1.") {
-                    if let Some(prefix) = routes
-                        .hosted_prefix()
-                        .filter(|p| routes.allows_move(bot, p))
-                    {
+                    if let Some(prefix) = routes.hosted_prefix().filter(|p| {
+                        if *p == "s1" {
+                            self.shared_slot_available(bot)
+                        } else {
+                            routes.allows_move(bot, p)
+                        }
+                    }) {
                         format!("{prefix}.{rest}")
                     } else if allow_local {
                         selection
@@ -439,12 +476,12 @@ impl MainView {
                 ));
                 true
             }
-            Action::Confirmed(expected)
+            Action::Confirmed(expected, resumed)
                 if matches_consent(&expected, &selection) && super::is_chat(&expected) =>
             {
-                self.start_check(Ok(expected), Some(p.tab))
+                self.start_check(Ok(expected), Some((p.tab, p.selected)), resumed)
             }
-            Action::Confirmed(_) => self.open_cloud_setup(Err(CHANGED)),
+            Action::Confirmed(..) => self.open_cloud_setup(Err(CHANGED)),
         }
     }
 }

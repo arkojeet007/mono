@@ -35,7 +35,7 @@ impl MainView {
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
         let preparing = action == MenuAction::RouteGrokChat;
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
-        if preparing && self.cloud_check.is_some() {
+        if preparing && !self.chat_move_enabled(bot.as_uuid(), action) {
             return false;
         }
         #[cfg(not(all(windows, feature = "cloud-bot-preview")))]

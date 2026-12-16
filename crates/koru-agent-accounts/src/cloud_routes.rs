@@ -76,6 +76,42 @@ pub struct Route {
     pub paired: bool,
 }
 
+impl Route {
+    /// An in-flight shared move counts toward admission but has no listener.
+    /// Only sibling checks may use this hint. A worker still needs a full
+    /// ticket and a successful handshake for its own Bot.
+    pub fn starting(bot: Uuid, bytes: &[u8]) -> Option<Self> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Starting<'a> {
+            state: &'a str,
+            remote: bool,
+            owner: Uuid,
+            bot: Uuid,
+            thread: Uuid,
+        }
+        if bytes.len() > 2048 {
+            return None;
+        }
+        let s: Starting = serde_json::from_slice(bytes).ok()?;
+        (s.state == "starting"
+            && s.remote
+            && bot == s.bot
+            && !bot.is_nil()
+            && !s.owner.is_nil()
+            && !s.thread.is_nil())
+        .then_some(Self {
+            bot,
+            owner: s.owner,
+            thread: s.thread,
+            remote: true,
+            paired: false,
+            port: 0,
+            listener: [0; 32],
+        })
+    }
+}
+
 /// The paired offline fixture is a separate computer with no live siblings.
 /// Compare every pair, including siblings other than the requested Bot.
 pub fn compatible(routes: &[Route], remote_limit: usize) -> bool {
@@ -95,12 +131,15 @@ pub fn compatible(routes: &[Route], remote_limit: usize) -> bool {
     }
     routes.iter().enumerate().all(|(i, r)| {
         r.paired == first.paired
+            && (r.port != 0
+                || (remote_limit == 3 && r.remote && !r.paired && r.listener == [0; 32]))
             && r.owner == first.owner
             && routes[..i].iter().all(|other| {
                 r.bot != other.bot
                     && r.thread != other.thread
-                    && r.port != other.port
-                    && r.listener != other.listener
+                    && (r.port == 0
+                        || other.port == 0
+                        || (r.port != other.port && r.listener != other.listener))
             })
     })
 }

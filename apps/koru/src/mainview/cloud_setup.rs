@@ -416,10 +416,23 @@ pub(super) enum Check {
 }
 
 pub(super) struct Watch {
+    moves: std::collections::BTreeMap<uuid::Uuid, SharedMove>,
+    prompt: Option<uuid::Uuid>,
     changes: std::sync::mpsc::Receiver<Routes>,
     pub(super) routes: Routes,
     ready: bool,
     _live: std::sync::Arc<()>,
+}
+
+// Each shared move owns its response channel. Only the question currently
+// on screen can consume a browser click or a pasted sign-in code.
+struct SharedMove {
+    receiver: std::sync::mpsc::Receiver<Progress>,
+    signin: Option<SignIn>,
+    stage: Stage,
+    approved: Box<Bot>,
+    tab: u64,
+    selector: String,
 }
 
 // Writers can still hold a ticket exclusively after the final notification.
@@ -517,6 +530,8 @@ impl Watch {
         }
         Self {
             changes,
+            moves: Default::default(),
+            prompt: None,
             routes: Routes::default(),
             ready: cfg!(test) || agent.is_none(),
             _live: live,
@@ -562,14 +577,30 @@ impl MainView {
 
     pub(super) fn chat_move_enabled(&self, bot: uuid::Uuid, action: super::MenuAction) -> bool {
         self.cloud_check.is_none()
+            && !self.cloud_watch.moves.contains_key(&bot)
             && match action {
                 super::MenuAction::RouteGrokChat => {
-                    self.cloud_watch.ready && self.cloud_watch.routes.can_move(bot)
+                    self.cloud_watch.ready
+                        && if self.cloud_watch.moves.is_empty() {
+                            self.cloud_watch.routes.can_move(bot)
+                        } else {
+                            self.shared_slot_available(bot)
+                        }
                 }
                 super::MenuAction::MoveLocal => self.cloud_watch.routes.can_return(bot),
                 super::MenuAction::ControlCloud => self.cloud_watch.routes.can_view(bot),
                 _ => false,
             }
+    }
+
+    fn shared_slot_available(&self, bot: uuid::Uuid) -> bool {
+        let watch = &self.cloud_watch;
+        let pending = watch
+            .moves
+            .keys()
+            .filter(|id| !watch.routes.contains(**id))
+            .count();
+        watch.routes.allows_shared(bot, pending)
     }
 
     pub(super) fn cloud_menu_refusal(
@@ -578,6 +609,9 @@ impl MainView {
         provider: &str,
     ) -> Option<&'static str> {
         let placed = self.chat_connected(bot);
+        if let Some(job) = self.cloud_watch.moves.get(&bot) {
+            return Some(job.stage.text());
+        }
         if !placed && !can_move(provider) {
             return Some("Move to cloud supports Grok, Claude and Codex.");
         }
@@ -603,7 +637,16 @@ impl MainView {
     }
 
     fn cloud_stage(&mut self, stage: Stage) {
-        let mut toast = koru_ui::Toast::new(stage.text().into(), None, Instant::now());
+        self.named_stage(stage, "");
+    }
+
+    fn named_stage(&mut self, stage: Stage, name: &str) {
+        let message = if name.is_empty() {
+            stage.text().into()
+        } else {
+            format!("{name} · {}", stage.text())
+        };
+        let mut toast = koru_ui::Toast::new(message, None, Instant::now());
         if stage.running() || matches!(stage, Stage::Opening | Stage::ChatClosing) {
             toast = toast.with_progress(koru_ui::ProgressMode::Indeterminate);
         }
@@ -611,10 +654,15 @@ impl MainView {
     }
 
     pub(super) fn begin_cloud_check(&mut self, request: Result<String, &'static str>) -> bool {
-        self.start_check(request, None)
+        self.start_check(request, None, false)
     }
 
-    fn start_check(&mut self, request: Result<String, &'static str>, tab: Option<u64>) -> bool {
+    fn start_check(
+        &mut self,
+        request: Result<String, &'static str>,
+        approval: Option<(u64, Box<Bot>)>,
+        resumed: bool,
+    ) -> bool {
         if self.cloud_check.is_some() {
             return false;
         }
@@ -630,6 +678,23 @@ impl MainView {
             Stage::Allocate
         };
         let bot = selected_bot(&selector);
+        let tab = approval.as_ref().map(|(tab, _)| *tab);
+        let shared = if selector.starts_with("s1.") {
+            let (Some(id), Some((tab, saved))) = (bot, approval) else {
+                return false;
+            };
+            // The watcher can still have a sibling's bare acknowledgement.
+            // run_check reads fresh tickets before launching the companion.
+            if self.cloud_watch.moves.contains_key(&id)
+                || saved.id.as_uuid() != id
+                || self.cloud_watch.moves.len() >= 3
+            {
+                return self.open_cloud_setup(Err("No cloud slot is available for this move."));
+            }
+            Some((id, tab, saved))
+        } else {
+            None
+        };
         let resume = tab
             .filter(|_| bot.is_some())
             .map(|tab| (tab, selector.clone()));
@@ -649,7 +714,7 @@ impl MainView {
                     let end = run_check(selector.clone(), |s| send(Progress::Stage(s)))
                         .unwrap_or(Stage::Failed);
                     send(Progress::Stage(match end {
-                        Stage::ChatUnavailable if tab.is_some() => {
+                        Stage::ChatUnavailable if tab.is_some() && !resumed => {
                             send(Progress::Stage(Stage::SigningIn));
                             signin::run(&selector, &send).unwrap_or(Stage::ChatUnavailable)
                         }
@@ -667,7 +732,23 @@ impl MainView {
         }
         #[cfg(test)]
         {
+            let _ = resumed;
             let _ = sender.send(Progress::Stage(Stage::ChatFailed));
+        }
+        if let Some((id, tab, approved)) = shared {
+            self.named_stage(start, &approved.config.name);
+            self.cloud_watch.moves.insert(
+                id,
+                SharedMove {
+                    receiver,
+                    signin: None,
+                    stage: start,
+                    approved,
+                    tab,
+                    selector: resume.unwrap().1,
+                },
+            );
+            return true;
         }
         self.cloud_check = Some(Check::Startup {
             receiver,
@@ -680,6 +761,100 @@ impl MainView {
     }
 
     pub(super) fn maintain_cloud_check(&mut self) -> bool {
+        self.maintain_foreground_check() | self.maintain_shared_moves()
+    }
+
+    fn maintain_shared_moves(&mut self) -> bool {
+        use std::sync::mpsc::TryRecvError;
+        let mut changed = false;
+        let ids: Vec<_> = self.cloud_watch.moves.keys().copied().collect();
+        for id in ids {
+            let job = self.cloud_watch.moves.get_mut(&id).unwrap();
+            let previous = job.stage;
+            while job.stage.running() {
+                match job.receiver.try_recv() {
+                    Ok(Progress::Challenge(signin)) => job.signin = Some(signin),
+                    Ok(Progress::Stage(stage)) => job.stage = stage,
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => job.stage = Stage::Failed,
+                }
+            }
+            if job.stage.running() {
+                if let Some(signin) = &job.signin
+                    && self.cloud_watch.prompt.is_none()
+                    && self.confirm.is_none()
+                    && self.cloud_check.is_none()
+                {
+                    self.confirm = Some(signin.dialog(&job.approved.config.name));
+                    self.cloud_watch.prompt = Some(id);
+                    self.toast = None;
+                    changed = true;
+                } else if job.stage != previous && self.confirm.is_none() {
+                    let (stage, name) = (job.stage, job.approved.config.name.clone());
+                    self.named_stage(stage, &name);
+                    changed = true;
+                }
+                continue;
+            }
+            if self.cloud_watch.prompt == Some(id) {
+                self.cloud_watch.prompt = None;
+                if matches!(
+                    self.confirm,
+                    Some((_, super::trash::ConfirmSubject::CloudSignIn))
+                ) {
+                    self.confirm = None;
+                }
+                changed = true;
+            }
+            // Revalidate against the original Bot, thread, profile and tool
+            // selection once the foreground inspection slot is free.
+            if job.stage == Stage::SignedIn
+                && (self.cloud_check.is_some() || self.confirm.is_some())
+            {
+                continue;
+            }
+            let job = self.cloud_watch.moves.remove(&id).unwrap();
+            if job.stage == Stage::SignedIn {
+                self.resume_move(job.tab, id, job.selector, Some(job.approved));
+            } else {
+                if matches!(job.stage, Stage::ChatReady | Stage::ChatHeld) {
+                    self.cloud_watch.routes.mark(id, true);
+                }
+                self.named_stage(job.stage, &job.approved.config.name);
+            }
+            changed = true;
+        }
+        changed
+    }
+
+    fn resume_move(
+        &mut self,
+        tab: u64,
+        id: uuid::Uuid,
+        selection: String,
+        approved: Option<Box<Bot>>,
+    ) -> bool {
+        let Some(profile) = selection
+            .split('.')
+            .nth(2)
+            .and_then(|s| s.get(128..))
+            .and_then(|s| uuid::Uuid::parse_str(s).ok())
+        else {
+            return false;
+        };
+        if let Some(approved) = approved {
+            return self.resume_shared(tab, *approved, profile, selection);
+        }
+        self.recheck_move(
+            tab,
+            koru_ai_core::bots::BotId::from_uuid(id),
+            profile,
+            selection,
+            true,
+        )
+    }
+
+    fn maintain_foreground_check(&mut self) -> bool {
         use std::sync::mpsc::TryRecvError;
         if matches!(self.cloud_check, Some(Check::Grok(_))) {
             return self.finish_grok_move();
@@ -698,7 +873,7 @@ impl MainView {
             match receiver.try_recv() {
                 Ok(Progress::Challenge(challenge)) => {
                     if self.confirm.is_none() {
-                        self.confirm = Some(challenge.dialog());
+                        self.confirm = Some(challenge.dialog(""));
                         self.toast = None;
                         *signin = Some(challenge);
                         return true;
@@ -718,6 +893,7 @@ impl MainView {
         }
         let Some(stage) = last else { return false };
         if !stage.running()
+            && self.cloud_watch.prompt.is_none()
             && matches!(
                 self.confirm,
                 Some((_, super::trash::ConfirmSubject::CloudSignIn))
@@ -728,19 +904,9 @@ impl MainView {
         if stage == Stage::SignedIn
             && let Some((tab, selection)) = resume.take()
             && let Some(id) = *bot
-            && let Some(profile) = selection
-                .split('.')
-                .nth(2)
-                .and_then(|s| s.get(128..))
-                .and_then(|s| uuid::Uuid::parse_str(s).ok())
         {
             self.cloud_check = None;
-            return self.confirm_grok_reply(
-                tab,
-                koru_ai_core::bots::BotId::from_uuid(id),
-                profile,
-                selection,
-            );
+            return self.resume_move(tab, id, selection, None);
         }
         if let Some(id) = *bot {
             match stage {

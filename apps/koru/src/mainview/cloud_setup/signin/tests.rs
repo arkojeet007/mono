@@ -2,6 +2,71 @@
 use super::*;
 
 #[test]
+fn concurrent_cloud_moves_queue_questions_and_cancel_only_the_selected_bot() {
+    use crate::mainview::{MenuAction, cloud_setup::SharedMove};
+    use uuid::Uuid;
+    let mut view = MainView::new();
+    let live = Uuid::new_v4();
+    let a = Uuid::from_u128(1);
+    let b = Uuid::from_u128(2);
+    let third = Uuid::from_u128(3);
+    view.cloud_watch.routes =
+        crate::cloud_desktop::routes::Routes::shared_fixture(Uuid::new_v4(), &[live]);
+    let mut launch = |id, name: &str| {
+        let (send, receiver) = mpsc::channel();
+        let (answers, input) = mpsc::channel();
+        assert!(view.chat_move_enabled(id, MenuAction::RouteGrokChat));
+        view.cloud_watch.moves.insert(
+            id,
+            SharedMove {
+                approved: Box::new(crate::bots::tests::bot(
+                    koru_ai_core::bots::BotId::from_uuid(id),
+                    koru_store_core::ids::WorkspaceId::new(),
+                    name,
+                    false,
+                )),
+                tab: 4,
+                selector: String::new(),
+                stage: Stage::Allocate,
+                receiver,
+                signin: None,
+            },
+        );
+        assert!(!view.chat_move_enabled(id, MenuAction::RouteGrokChat));
+        send.send(Progress::Stage(Stage::SigningIn)).unwrap();
+        send.send(Progress::Challenge(SignIn {
+            provider: "claude".into(),
+            url: format!("https://claude.ai/oauth/authorize?bot={name}"),
+            device: None,
+            answers,
+            opened: false,
+        }))
+        .unwrap();
+        (send, input)
+    };
+    let (one, first) = launch(a, "One");
+    let (two, second) = launch(b, "Two");
+    assert!(!view.chat_move_enabled(third, MenuAction::RouteGrokChat));
+    assert!(view.chat_move_enabled(live, MenuAction::ControlCloud));
+    assert!(view.maintain_cloud_check());
+    assert_eq!(view.cloud_watch.prompt, Some(a));
+    assert!(view.settle_confirm(false));
+    assert_eq!(first.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    assert_eq!(second.try_recv(), Err(mpsc::TryRecvError::Empty));
+    assert!(view.maintain_cloud_check());
+    assert_eq!(view.cloud_watch.prompt, Some(b));
+    one.send(Progress::Stage(Stage::Cancelled)).unwrap();
+    assert!(view.maintain_cloud_check());
+    assert!(view.chat_move_enabled(third, MenuAction::RouteGrokChat));
+    assert!(view.confirm.is_some());
+    assert_eq!(view.cloud_watch.prompt, Some(b));
+    two.send(Progress::Stage(Stage::ChatReady)).unwrap();
+    assert!(view.maintain_cloud_check());
+    assert!(view.confirm.is_none() && view.cloud_watch.moves.is_empty());
+    assert!(view.chat_connected(live) && view.chat_connected(b) && !view.chat_connected(a));
+}
+
+#[test]
 fn challenge_opens_only_on_click_and_cancel_never_marks_the_bot_connected() {
     let mut view = MainView::new();
     let bot = uuid::Uuid::new_v4();

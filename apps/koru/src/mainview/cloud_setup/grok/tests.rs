@@ -7,6 +7,58 @@ use koru_ai_core::{
 use koru_store_core::ids::WorkspaceId;
 
 #[test]
+fn shared_cloud_signin_rechecks_the_approved_bot_after_switching_tabs() {
+    use crate::mainview::cloud_setup::{Progress, SharedMove, Stage};
+    let (mut view, _workspace) = crate::mainview::harness::on_document();
+    let (mut bot, _, _) = fixture();
+    let (_, profile, _, Some(workspace)) = view.pane_context.as_ref().unwrap() else {
+        panic!()
+    };
+    bot.home_workspace = WorkspaceId::from_uuid(workspace.as_uuid());
+    let profile = profile.as_uuid();
+    let id = bot.id.as_uuid();
+    assert!(view.open_bot_tab(bot.clone().into()));
+    let tab = view.tabs().active_tab().id;
+    let original = view.asking_bot_tab_mut(tab, bot.id).unwrap();
+    original.know_bot_for_test(bot.clone());
+    original.hidden();
+    let other = crate::bots::tests::bot(BotId::mint(), bot.home_workspace, "Second", false);
+    assert!(view.open_bot_tab(other.into()));
+    let second = view.tabs().active_tab().id;
+    assert_ne!(tab, second);
+    let selector = format!(
+        "s1.{}.{}{}.grok.64656661756c74.{}.0.0",
+        bot.main_chat.as_uuid().simple(),
+        request(&bot).unwrap().split('.').nth(1).unwrap(),
+        profile.simple(),
+        "f".repeat(64)
+    );
+    let (tx, receiver) = mpsc::channel();
+    view.cloud_watch.moves.insert(
+        id,
+        SharedMove {
+            approved: Box::new(bot),
+            receiver,
+            stage: Stage::SigningIn,
+            signin: None,
+            tab,
+            selector: selector.clone(),
+        },
+    );
+    tx.send(Progress::Stage(Stage::SignedIn)).unwrap();
+    assert!(view.maintain_cloud_check());
+    let Some(Check::Grok(pending)) = &mut view.cloud_check else {
+        panic!("expected revalidation")
+    };
+    let (send, result) = mpsc::sync_channel(1);
+    pending.result = result;
+    send.send(Ok(selector.replacen("s1.", "m1.", 1))).unwrap();
+    assert!(view.finish_grok_move());
+    assert_eq!(view.cloud_watch.moves[&id].selector, selector);
+    assert_eq!(view.tabs().active_tab().id, second);
+}
+
+#[test]
 fn cancel_or_missing_tab_cannot_launch_the_reply_test() {
     let mut view = MainView::new();
     for yes in [false, true] {

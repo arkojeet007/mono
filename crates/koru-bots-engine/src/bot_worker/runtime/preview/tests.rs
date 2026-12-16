@@ -16,6 +16,40 @@ fn route(bot: u8, thread: u8, key: &str) -> Ticket {
 }
 
 #[test]
+fn cloud_chat_accepts_bound_starting_siblings_but_never_dials_them() {
+    let live = route(1, 2, &format!("a3700001{}", "a".repeat(56)));
+    let pending = |n, owner, thread| {
+        let bot = Uuid::from_bytes([n; 16]);
+        let data = serde_json::to_vec(&json!({"bot": bot, "thread": thread, "owner": owner,
+            "state": "starting", "remote": true}))
+        .unwrap();
+        assert!(Ticket::decode(bot, &data).is_err());
+        assert!(Route::starting(live.bot, &data).is_none());
+        Route::starting(bot, &data).unwrap()
+    };
+    let next = pending(3, live.owner, Uuid::new_v4());
+    let allowed = |host, other: Route| {
+        unique_route(
+            &live,
+            host,
+            [live.bot, next.bot, other.bot]
+                .into_iter()
+                .map(|bot| Ok(format!("vm-{}.json", bot.simple()).into())),
+            |bot| Some(if bot == next.bot { next } else { other }),
+        )
+        .is_ok()
+    };
+    let third = pending(4, live.owner, Uuid::new_v4());
+    assert!(allowed(Host::Shared, third));
+    assert!(!allowed(Host::Single, third));
+    assert!(!allowed(Host::Shared, pending(4, live.owner, next.thread)));
+    assert!(!allowed(
+        Host::Shared,
+        pending(4, Uuid::new_v4(), third.thread)
+    ));
+}
+
+#[test]
 fn legacy_auth_requires_a_single_unambiguous_placement() {
     let old = route(0x44, 0x66, &"a".repeat(64));
     let paired = route(0x44, 0x66, &format!("b11a0001{}", "a".repeat(56)));
@@ -27,13 +61,16 @@ fn legacy_auth_requires_a_single_unambiguous_placement() {
             Host::Absent,
             names.iter().map(|s| Ok((*s).into())),
             |bot| {
-                Some(Ticket {
-                    bot,
-                    key: format!("b11a0001{}", "b".repeat(56)),
-                    thread: Uuid::new_v4(),
-                    port: 32146,
-                    ..ticket.clone()
-                })
+                Some(
+                    Ticket {
+                        bot,
+                        key: format!("b11a0001{}", "b".repeat(56)),
+                        thread: Uuid::new_v4(),
+                        port: 32146,
+                        ..ticket.clone()
+                    }
+                    .route(),
+                )
             },
         )
         .is_ok()
@@ -67,7 +104,7 @@ fn one_bound_remote_per_owner_can_coexist_with_one_existing_local_operator() {
             [a, b]
                 .into_iter()
                 .map(|t| Ok(format!("vm-{}.json", t.bot.simple()).into())),
-            |_| Some(b.clone()),
+            |_| Some(b.route()),
         )
         .is_ok()
     };
@@ -117,7 +154,7 @@ fn shared_admission_checks_every_sibling_before_chat_or_routine_dispatch() {
                     .iter()
                     .rev()
                     .map(|t| Ok(format!("vm-{}.json", t.bot.simple()).into())),
-                |bot| routes.iter().find(|t| t.bot == bot).cloned(),
+                |bot| routes.iter().find(|t| t.bot == bot).map(Ticket::route),
             )
             .is_ok()
         })

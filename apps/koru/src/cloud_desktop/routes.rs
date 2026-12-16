@@ -19,6 +19,7 @@ enum State {
     // A successful setup acknowledgement can precede the directory event.
     // Setup still rescans before any viewer or return helper is invoked.
     Acknowledged,
+    Starting(Route),
     Held,
     Active(Stamp),
 }
@@ -41,8 +42,16 @@ impl Routes {
             *existing = State::Held;
             return;
         }
+        if self.host == Host::Shared
+            && let Some(route) = Route::starting(bot, bytes)
+        {
+            self.bots.insert(bot, State::Starting(route));
+            return;
+        }
         #[derive(serde::Deserialize)]
         struct Ticket<'a> {
+            #[serde(default, rename = "state")]
+            state: Option<serde_json::Value>,
             bot: Uuid,
             owner: Uuid,
             thread: Uuid,
@@ -57,6 +66,7 @@ impl Routes {
             .ok()
             .filter(|t| {
                 bytes.len() <= 2048
+                    && t.state.is_none()
                     && t.bot == bot
                     && !bot.is_nil()
                     && !t.owner.is_nil()
@@ -163,10 +173,11 @@ impl Routes {
         }
         let mut routes = Vec::with_capacity(self.bots.len());
         for state in self.bots.values() {
-            let State::Active(stamp) = state else {
-                return None;
-            };
-            routes.push(stamp.route);
+            routes.push(match state {
+                State::Active(stamp) => stamp.route,
+                State::Starting(route) => *route,
+                _ => return None,
+            });
         }
         let remote_limit = if let Some(id) = self.pilots.first() {
             if matches!(self.host, Host::Invalid | Host::Shared)
@@ -219,9 +230,34 @@ impl Routes {
                 .is_some_and(|p| self.allows_move(bot, p))
     }
 
+    pub(crate) fn allows_shared(&self, bot: Uuid, unobserved: usize) -> bool {
+        self.allows_move(bot, "s1")
+            && self
+                .bots
+                .values()
+                .filter(|s| {
+                    matches!(
+                        s,
+                        State::Starting(_)
+                            | State::Active(Stamp {
+                                route: Route { remote: true, .. },
+                                ..
+                            })
+                    )
+                })
+                .count()
+                + unobserved
+                < self.host.remote_limit()
+    }
+
     pub(crate) fn accepts_identity(&self, owner: Uuid, thread: Uuid) -> bool {
-        !owner.is_nil() && !thread.is_nil() && self.bots.values().all(|s|
-            matches!(s,State::Active(t) if t.route.owner == owner && t.route.thread != thread))
+        !owner.is_nil()
+            && !thread.is_nil()
+            && self.active().is_some_and(|routes| {
+                routes
+                    .iter()
+                    .all(|r| r.owner == owner && r.thread != thread)
+            })
     }
 
     pub(crate) fn can_view(&self, bot: Uuid) -> bool {

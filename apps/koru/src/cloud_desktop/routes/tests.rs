@@ -32,6 +32,32 @@ impl Routes {
 }
 
 #[test]
+fn cloud_moves_count_pending_siblings_without_exposing_a_viewer() {
+    let owner = Uuid::new_v4();
+    let [live, a, b, c] = [(); 4].map(|_| Uuid::new_v4());
+    let mut routes = Routes::shared_fixture(owner, &[live]);
+    for bot in [a, b] {
+        assert!(routes.allows_shared(bot, 0));
+        let thread = Uuid::new_v4();
+        routes.observe(
+            bot,
+            &serde_json::to_vec(&serde_json::json!({
+                "state":"starting", "remote":true, "bot":bot, "owner":owner, "thread":thread
+            }))
+            .unwrap(),
+        );
+        assert!(!routes.can_view(bot) && !routes.can_return(bot));
+        assert!(routes.can_view(live) && !routes.needs_retry());
+        assert!(!routes.accepts_identity(owner, thread));
+        assert!(!routes.accepts_identity(Uuid::new_v4(), Uuid::new_v4()));
+        assert!(!routes.allows_shared(c, 1));
+    }
+    assert!(!routes.allows_shared(c, 0));
+    routes.observe(c, br#"{"state":"starting","remote":true}"#);
+    assert!(routes.needs_retry() && !routes.can_view(live));
+}
+
+#[test]
 fn shared_routes_keep_each_viewer_and_chat_separate_through_return_and_reconnect() {
     let owner = Uuid::new_v4();
     let local = Uuid::new_v4();

@@ -20,7 +20,7 @@ pub(in crate::mainview) struct SignIn {
 }
 
 impl SignIn {
-    pub(super) fn dialog(&self) -> (koru_ui::Confirm, ConfirmSubject) {
+    pub(super) fn dialog(&self, name: &str) -> (koru_ui::Confirm, ConfirmSubject) {
         let (title, body, action) = if self.opened && self.provider == "claude" {
             ("Finish signing in to Claude", "If Claude shows a sign-in code, copy it in your browser, then paste it here using the button below. Otherwise wait for verification.".into(), "Paste code")
         } else if self.opened && self.device.is_none() {
@@ -52,6 +52,11 @@ impl SignIn {
                 "Sign in",
             )
         };
+        let title = if name.is_empty() {
+            title.to_owned()
+        } else {
+            format!("{title} · {name}")
+        };
         (
             koru_ui::Confirm::asking(title, body, action, "Cancel"),
             ConfirmSubject::CloudSignIn,
@@ -61,13 +66,21 @@ impl SignIn {
 
 impl MainView {
     pub(in crate::mainview) fn answer_cloud_signin(&mut self, yes: bool) -> bool {
-        let Some(Check::Startup { signin, .. }) = &mut self.cloud_check else {
+        let (signin, name) = if let Some(id) = self.cloud_watch.prompt {
+            let Some(job) = self.cloud_watch.moves.get_mut(&id) else {
+                return true;
+            };
+            (&mut job.signin, job.approved.config.name.as_str())
+        } else if let Some(Check::Startup { signin, .. }) = &mut self.cloud_check {
+            (signin, "")
+        } else {
             return true;
         };
         let Some(mut current) = signin.take() else {
             return true;
         };
         if !yes {
+            self.cloud_watch.prompt = None;
             // Dropping the sender closes the guest's private input stream.
             self.cloud_stage(Stage::Cancelled);
             return true;
@@ -77,6 +90,7 @@ impl MainView {
                 && valid_code(text.trim())
             {
                 let _ = current.answers.send(text.trim().to_owned());
+                self.cloud_watch.prompt = None;
                 self.cloud_stage(Stage::SigningIn);
                 return true;
             }
@@ -100,7 +114,7 @@ impl MainView {
                 super::ToastPayload::None,
             ));
         }
-        self.confirm = Some(current.dialog());
+        self.confirm = Some(current.dialog(name));
         *signin = Some(current);
         true
     }
@@ -206,7 +220,7 @@ pub(super) fn run(selector: &str, send: impl Fn(Progress)) -> std::io::Result<St
         if let Some(status) = child.try_wait()? {
             return Ok(if cancelled {
                 Stage::Cancelled
-            } else if status.success() && offered {
+            } else if status.success() && (offered || selection.target == "s1") {
                 Stage::SignedIn
             } else if status.code() == Some(75) {
                 Stage::Busy

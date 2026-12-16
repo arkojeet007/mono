@@ -264,7 +264,7 @@ fn unique_route(
     ticket: &Ticket,
     host: Host,
     names: impl Iterator<Item = std::io::Result<std::ffi::OsString>>,
-    read: impl Fn(Uuid) -> Option<Ticket>,
+    read: impl Fn(Uuid) -> Option<Route>,
 ) -> std::io::Result<()> {
     let mut found = false;
     let mut routes = vec![ticket.route()];
@@ -301,7 +301,7 @@ fn unique_route(
             let other = read(bot)
                 .filter(|t| t.bot == bot)
                 .ok_or(ErrorKind::PermissionDenied)?;
-            routes.push(other.route());
+            routes.push(other);
         }
     }
     let remote_limit = if let Some(id) = pilot {
@@ -331,9 +331,20 @@ pub(crate) fn authenticate(ticket: &Ticket, purpose: &[u8]) -> std::io::Result<T
         Host::read(dir)?,
         fs::read_dir(dir)?.map(|entry| entry.map(|e| e.file_name())),
         |bot| {
-            read_ticket(bot, &dir.join(format!("vm-{}", bot.simple())))
-                .ok()
-                .flatten()
+            let base = dir.join(format!("vm-{}", bot.simple()));
+            match read_ticket(bot, &base) {
+                Ok(Some(t)) => Some(t.route()),
+                Err(()) => {
+                    let mut bytes = Vec::new();
+                    fs::File::open(base.with_extension("json"))
+                        .ok()?
+                        .take(2049)
+                        .read_to_end(&mut bytes)
+                        .ok()?;
+                    Route::starting(bot, &bytes)
+                }
+                Ok(None) => None,
+            }
         },
     )?;
     if read_ticket(ticket.bot, &base).ok().flatten().as_ref() != Some(ticket) {
