@@ -36,6 +36,49 @@ fn card() -> wire::Card {
 }
 
 #[test]
+fn a_page_of_routine_results_keeps_the_conversation_open() {
+    let (mut view, _, _) = surface();
+    view.set_viewport(Rect::new(0., 0., 900., 700.));
+    let state = view.managed.as_mut().unwrap();
+    state.snapshot.turns.clear();
+    state.messages.clear();
+    view.transcript = Some(state.transcript());
+    assert!(view.greeting().is_some());
+    let empty_y = view.composer_rect().y;
+
+    // On reopening a busy thread the recent page can contain only references.
+    // Older messages and the last page of cards arrive separately.
+    let state = view.managed.as_mut().unwrap();
+    state.before = Some(2);
+    let result = card();
+    let mut reference = crate::managed::tests::message(result.sequence, result.message);
+    reference.kind = "thread_reference".into();
+    state.ingest(reference);
+    view.transcript = Some(state.transcript());
+    assert!(view.transcript.as_ref().unwrap().messages.is_empty());
+    assert!(
+        view.greeting().is_none(),
+        "older history is still available"
+    );
+
+    let state = view.managed.as_mut().unwrap();
+    state.before = None;
+    state.navigation = State::new(Page {
+        items: vec![result],
+        ..Default::default()
+    });
+    assert_eq!(view.transcript_is_empty(), Some(false));
+    view.rebuild_managed_navigation(420.);
+    assert_eq!(view.navigation().rows.len(), 1);
+    assert!(view.greeting().is_none());
+    assert!(view.composer_rect().y > empty_y);
+    assert_eq!(
+        view.composer_placeholder_key(),
+        koru_i18n::Key::AiComposerContinuePlaceholder
+    );
+}
+
+#[test]
 fn repeated_firings_keep_their_own_reply_order_and_keyboard_thread_link() {
     let (mut view, commands, _) = surface();
     view.managed

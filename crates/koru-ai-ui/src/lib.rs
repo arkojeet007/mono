@@ -7548,15 +7548,18 @@ impl ChatSurface {
         self.viewport.y + PAD
     }
 
-    /// **A chat with nothing in it yet** — no message, none on its way, no
-    /// answer streaming — opens on a greeting with the composer centred under
-    /// it. A chat still loading from a link is not empty: it has messages
-    /// the surface has not read yet.
+    /// A Bot's latest history page can consist entirely of Routine references.
+    /// These render as cards outside the text transcript. Count them and
+    /// earlier history before placing the greeting and composer.
     fn chat_is_empty(&self) -> bool {
         if self.pending_user.is_some()
             || self.attempt.is_some()
             || self.staged_embedded_send.is_some()
             || self.usage_report.is_some()
+            || self
+                .managed
+                .as_ref()
+                .is_some_and(|state| state.before.is_some() || state.navigation.has_cards())
         {
             return false;
         }

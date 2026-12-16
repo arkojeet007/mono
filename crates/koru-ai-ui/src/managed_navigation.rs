@@ -260,6 +260,10 @@ impl Row {
     }
 }
 impl State {
+    pub(super) fn has_cards(&self) -> bool {
+        !self.items.is_empty() || self.next.is_some()
+    }
+
     pub(crate) fn reference_stamp(&self) -> Option<timeline::Stamp> {
         self.references.stamp
     }

@@ -259,8 +259,8 @@ impl ChatSurface {
 
     /// **Whether the conversation shown is read and empty**: `None` until
     /// it is read — for an owned surface, until the conversation it is
-    /// bound to is the one read — `Some(true)` while it holds no message
-    /// and none is on its way, `Some(false)` from the first one on.
+    /// bound to is the one read — `Some(true)` when there are no messages,
+    /// timeline cards or earlier pages and no message is on its way.
     pub fn transcript_is_empty(&self) -> Option<bool> {
         let transcript = self.transcript.as_ref()?;
         if self
