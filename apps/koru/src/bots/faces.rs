@@ -36,6 +36,8 @@ use vello::kurbo::Affine;
 pub(crate) struct FaceClockState {
     pub(crate) clock: FaceClock,
     pub(crate) working: Vec<BotId>,
+    pub(crate) moves: Vec<(BotId, koru_ai_ui::bot_move::Badge, std::time::Instant)>,
+    pub(crate) reduced: bool,
 }
 
 /// Live pose lookup attached to a cached face leaf.
@@ -141,6 +143,20 @@ impl Leaf for FaceLeaf {
             centred(at, self.size.value),
             cx.palette(),
         );
+        if let Some(live) = &self.live {
+            let state = live.state.borrow();
+            if let Some((_, badge, start)) = state.moves.iter().find(|(bot, _, _)| *bot == live.bot)
+            {
+                badge.draw(
+                    scene,
+                    root,
+                    engine,
+                    centred(at, self.size.value),
+                    *start,
+                    state.reduced,
+                );
+            }
+        }
     }
 }
 

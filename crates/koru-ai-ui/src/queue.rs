@@ -276,6 +276,9 @@ impl ChatSurface {
     /// queue; an attachment still being stored keeps the message where it
     /// is, and the status line says why.
     pub(crate) fn queue_composer(&mut self) -> bool {
+        if self.bot_move.locked() {
+            return false;
+        }
         if self.composer.composing() {
             return true;
         }
@@ -312,6 +315,9 @@ impl ChatSurface {
     /// **Send the head of the shown chat's queue**, resuming it: what a
     /// completed reply, *Send next* and a stop-then-send steer do.
     pub(crate) fn send_queue_head(&mut self) -> bool {
+        if self.bot_move.locked() {
+            return false;
+        }
         let Some(chat) = self.shown_chat_id() else {
             return false;
         };

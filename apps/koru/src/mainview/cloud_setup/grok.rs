@@ -329,9 +329,11 @@ impl MainView {
             .and_then(|v| v.cloud_selection())
             .map(|r| r.cloned())
         else {
+            self.cloud_watch.stage(bot.as_uuid(), super::Stage::Failed);
             return self.open_cloud_setup(Err(CHANGED));
         };
-        if self.tabs().active_tab().id != tab || saved.id != bot {
+        if (!resumed && self.tabs().active_tab().id != tab) || saved.id != bot {
+            self.cloud_watch.stage(bot.as_uuid(), super::Stage::Failed);
             return self.open_cloud_setup(Err(CHANGED));
         }
         self.inspect_grok(
@@ -351,6 +353,8 @@ impl MainView {
         // A hidden tab's cache is stale by design. Ask the engine to compare
         // the approved snapshot and rebuild the selector from current data.
         if self.asking_bot_tab_mut(tab, bot.id).is_none() {
+            self.cloud_watch
+                .stage(bot.id.as_uuid(), super::Stage::Failed);
             return self.open_cloud_setup(Err(CHANGED));
         }
         self.inspect_grok(tab, Ok((bot, profile)), Action::Confirmed(selection, true))
@@ -379,11 +383,23 @@ impl MainView {
                 })
                 .is_err()
             {
+                self.cloud_watch
+                    .stage(bot.id.as_uuid(), super::Stage::Failed);
                 return self.open_cloud_setup(Err(UNAVAILABLE));
             }
         }
         #[cfg(test)]
         drop(send);
+        let moving = matches!(action, Action::Confirmed(..));
+        let id = bot.id.as_uuid();
+        if moving {
+            self.cloud_watch.timeline.bots.entry(id).or_default().begin(
+                matches!(&action,Action::Confirmed(s,_) if s.starts_with("r1.")),
+                Some(bot.main_chat.as_uuid()),
+                bot.avatar(),
+                &bot.config.name,
+            );
+        }
         self.cloud_check = Some(Check::Grok(Pending {
             action,
             tab,
@@ -391,7 +407,9 @@ impl MainView {
             selected: Box::new(bot),
             result,
         }));
-        self.cloud_stage(super::Stage::Inspect);
+        if moving {
+            self.cloud_watch.stage(id, super::Stage::Inspect);
+        }
         true
     }
 
@@ -417,12 +435,17 @@ impl MainView {
                 matches!(&p.action, Action::Confirmed(selection, _) if selection.starts_with("s1."))
                     && self.asking_bot_tab_mut(p.tab, p.selected.id).is_some()
             };
+        let id = p.selected.id.as_uuid();
         if !valid {
+            self.cloud_watch.stage(id, super::Stage::Failed);
             return self.open_cloud_setup(Err(CHANGED));
         }
         let selection = match result {
             Ok(selection) => selection,
-            Err(reason) => return self.open_cloud_setup(Err(reason)),
+            Err(reason) => {
+                self.cloud_watch.stage(id, super::Stage::Failed);
+                return self.open_cloud_setup(Err(reason));
+            }
         };
         match p.action {
             Action::Route => {
@@ -481,7 +504,10 @@ impl MainView {
             {
                 self.start_check(Ok(expected), Some((p.tab, p.selected)), resumed)
             }
-            Action::Confirmed(..) => self.open_cloud_setup(Err(CHANGED)),
+            Action::Confirmed(..) => {
+                self.cloud_watch.stage(id, super::Stage::Failed);
+                self.open_cloud_setup(Err(CHANGED))
+            }
         }
     }
 }

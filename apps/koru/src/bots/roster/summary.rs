@@ -28,7 +28,12 @@ pub(super) fn caption(bot: &RosterBot, lang: koru_i18n::Lang) -> String {
 }
 
 /// A semibold Bot name above its last message, both at the UI's 14 px.
-pub(super) fn labels(bot: &RosterBot, selected: bool, lang: koru_i18n::Lang) -> El {
+pub(super) fn labels(
+    bot: &RosterBot,
+    selected: bool,
+    lang: koru_i18n::Lang,
+    movement: Option<koru_ai_ui::bot_move::Badge>,
+) -> El {
     let mut labels = col("Bot labels").fill().gap(Space::S1).child(
         text(&bot.name)
             .named("Bot name")
@@ -41,13 +46,32 @@ pub(super) fn labels(bot: &RosterBot, selected: bool, lang: koru_i18n::Lang) -> 
             .weight(koru_draw::theme::FontWeight::SemiBold)
             .truncate(),
     );
-    let preview = caption(bot, lang);
+    use koru_ai_ui::bot_move::Badge;
+    let preview = match movement {
+        Some(Badge::Cloud) => "Moving to cloud…".into(),
+        Some(Badge::Local) => "Moving to this device…".into(),
+        Some(Badge::SignIn) => "Sign-in needed".into(),
+        Some(Badge::Checking) => "Checking connection…".into(),
+        Some(Badge::Ready) => {
+            let recent = caption(bot, lang);
+            if recent.is_empty() {
+                "Running in the cloud".into()
+            } else {
+                recent
+            }
+        }
+        None => caption(bot, lang),
+    };
     if !preview.is_empty() {
         labels = labels.child(
             text(preview)
                 .named("Bot last message")
                 .role(roles::UI)
-                .ink(Ink::Hint)
+                .ink(if movement.is_some_and(|m| m != Badge::Ready) {
+                    Ink::Accent
+                } else {
+                    Ink::Hint
+                })
                 .truncate(),
         );
     }

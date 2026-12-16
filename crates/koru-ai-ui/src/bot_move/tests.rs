@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: MPL-2.0
+use super::*;
+use crate::managed_surface::tests::surface;
+fn moving() -> Presentation {
+    let started = Instant::now();
+    Presentation {
+        generation: 7,
+        progress: Some(Progress {
+            badge: Badge::SignIn,
+            label: "Waiting for Claude sign-in".into(),
+            name: "Bot Dos".into(),
+            avatar: 0,
+            started,
+        }),
+        events: vec![Event {
+            at: i64::MAX,
+            time: "8:33 PM".into(),
+            title: "Sign in to Claude".into(),
+            body: "Sign in using your browser and come back here.".into(),
+            symbol: icons::KEY,
+            provider: Some("claude"),
+            card: true,
+            success: false,
+            primary: Some(Action::Browser),
+            expires: Some(started + Duration::from_secs(60)),
+        }],
+    }
+}
+#[test]
+fn move_locks_all_send_paths_and_keeps_the_draft() {
+    let (mut chat, commands, _) = surface();
+    chat.composer.set_text("my draft");
+    chat.set_bot_move(Some(Arc::new(moving())));
+    chat.key(&Key::Named(NamedKey::Enter), None, ModifiersState::empty());
+    chat.key(
+        &Key::Character("z".into()),
+        Some("z"),
+        ModifiersState::empty(),
+    );
+    assert!(!chat.send_composer());
+    assert!(!chat.queue_composer());
+    assert!(!chat.send_to_bot("new input"));
+    assert_eq!(chat.composer.text(), "my draft");
+    assert!(commands.try_recv().is_err());
+    let mut done = moving();
+    done.progress = None;
+    done.events[0].primary = None;
+    done.events[0].body.clear();
+    done.events[0].title = "Signed in to Claude".into();
+    chat.set_bot_move(Some(Arc::new(done)));
+    assert_eq!(chat.composer.text(), "my draft");
+    assert!(!chat.bot_move_locked());
+    assert!(chat.send_composer());
+}
+#[test]
+fn move_card_uses_its_own_buttons_and_stays_above_progress() {
+    for width in [360., 860.] {
+        let (mut chat, _, _) = surface();
+        chat.set_viewport(Rect::new(0., 0., width, 660.));
+        chat.set_bot_move(Some(Arc::new(moving())));
+        chat.draw(&mut Scene::new(), Affine::IDENTITY);
+        assert_eq!(chat.bot_move.hits.len(), 2);
+        let (button, kind) = chat.bot_move.hits[1];
+        assert_eq!(kind, Action::Browser);
+        assert!(button.y + button.h < chat.composer_box().y - 50.);
+        assert!(button.w > 50. && button.x + button.w <= width);
+        assert!(chat.mouse_down(button.x + 3., button.y + 3.));
+        assert_eq!(chat.take_bot_move_action(), Some((7, Action::Browser)));
+        assert_eq!(chat.take_bot_move_action(), None);
+        chat.set_bot_move(None);
+        assert!(chat.bot_move.hits.is_empty());
+    }
+}
+#[test]
+fn move_history_stays_before_later_messages() {
+    let mut chat = crate::tests::chat_scrolled_to_its_end();
+    let mut ui = moving();
+    ui.events[0].at = 10;
+    chat.set_bot_move(Some(Arc::new(ui)));
+    chat.set_viewport(Rect::new(0., 0., 840., 640.));
+    chat.draw(&mut Scene::new(), Affine::IDENTITY);
+    assert!(chat.bot_move.rows[0].top > chat.message_layouts[9].top);
+    assert!(chat.bot_move.extent() <= chat.message_layouts[10].top);
+}

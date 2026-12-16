@@ -69,6 +69,7 @@ impl MainView {
         let tab = tab.id;
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
         if preparing && let Some(view) = self.asking_bot_tab_mut(tab, bot) {
+            view.set_settings_open(false);
             view.refresh_for_cloud_setup();
         }
         self.bot_roster_action = Some((bot, tab, action));

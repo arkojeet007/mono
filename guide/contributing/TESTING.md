@@ -687,7 +687,20 @@ Use **Take control** on each Bot, reconnect, then move the middle Bot
 local. Check that both remaining remote Bots still stream replies and
 open their own desktop. Keep the other placements intact.
 
-Wait for the move to finish before sending a message. If the agent fails
+Leave a draft in a Bot’s chat, confirm **Move to cloud**, and check the
+moving badge on its face and progress immediately above the locked
+composer. Switch to another Bot. Its chat should remain usable. With
+two available slots, start another move. Check that each Bot has its
+own progress and that canceling one sign-in leaves the other intact.
+
+When sign-in is needed, use **Open browser** on the card in that chat.
+For Claude, use **Paste code** if the browser supplies one. The completed
+card should show a timestamp with no link or code. Check the original
+draft is ready to send. Choose **Move local** and check the badge changes
+direction and chat unlocks after the return. A delayed move offers
+**Check now** to refresh the connection without starting another move.
+
+If the agent fails
 to open a session and the guest confirms shutdown, check that Koru says
 the Bot stayed here and offers **Move to cloud** again. A lost connection
 without shutdown confirmation must still block a second placement.

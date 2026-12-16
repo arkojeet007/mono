@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
+use super::super::{Check, MainView};
 use super::*;
 
 #[test]
-fn concurrent_cloud_moves_queue_questions_and_cancel_only_the_selected_bot() {
+fn concurrent_cloud_moves_offer_independent_cards_and_cancel_only_the_selected_bot() {
     use crate::mainview::{MenuAction, cloud_setup::SharedMove};
     use uuid::Uuid;
     let mut view = MainView::new();
@@ -16,6 +17,12 @@ fn concurrent_cloud_moves_queue_questions_and_cancel_only_the_selected_bot() {
         let (send, receiver) = mpsc::channel();
         let (answers, input) = mpsc::channel();
         assert!(view.chat_move_enabled(id, MenuAction::RouteGrokChat));
+        view.cloud_watch.timeline.bots.entry(id).or_default().begin(
+            false,
+            Some(Uuid::new_v4()),
+            0,
+            name,
+        );
         view.cloud_watch.moves.insert(
             id,
             SharedMove {
@@ -40,6 +47,7 @@ fn concurrent_cloud_moves_queue_questions_and_cancel_only_the_selected_bot() {
             device: None,
             answers,
             opened: false,
+            deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
         }))
         .unwrap();
         (send, input)
@@ -49,17 +57,20 @@ fn concurrent_cloud_moves_queue_questions_and_cancel_only_the_selected_bot() {
     assert!(!view.chat_move_enabled(third, MenuAction::RouteGrokChat));
     assert!(view.chat_move_enabled(live, MenuAction::ControlCloud));
     assert!(view.maintain_cloud_check());
-    assert_eq!(view.cloud_watch.prompt, Some(a));
-    assert!(view.settle_confirm(false));
+    assert!(view.confirm.is_none());
+    let gen_a = view.cloud_watch.timeline.bots[&a].ui.generation;
+    let gen_b = view.cloud_watch.timeline.bots[&b].ui.generation;
+    assert!(view.move_action(a, gen_a, koru_ai_ui::bot_move::Action::Cancel));
+    assert!(!view.move_action(a, gen_a, koru_ai_ui::bot_move::Action::Browser));
     assert_eq!(first.try_recv(), Err(mpsc::TryRecvError::Disconnected));
     assert_eq!(second.try_recv(), Err(mpsc::TryRecvError::Empty));
-    assert!(view.maintain_cloud_check());
-    assert_eq!(view.cloud_watch.prompt, Some(b));
+    assert!(!view.maintain_cloud_check());
+    assert!(view.cloud_watch.moves[&b].signin.is_some());
     one.send(Progress::Stage(Stage::Cancelled)).unwrap();
     assert!(view.maintain_cloud_check());
     assert!(view.chat_move_enabled(third, MenuAction::RouteGrokChat));
-    assert!(view.confirm.is_some());
-    assert_eq!(view.cloud_watch.prompt, Some(b));
+    assert!(view.confirm.is_none());
+    assert_eq!(view.cloud_watch.timeline.bots[&b].ui.generation, gen_b);
     two.send(Progress::Stage(Stage::ChatReady)).unwrap();
     assert!(view.maintain_cloud_check());
     assert!(view.confirm.is_none() && view.cloud_watch.moves.is_empty());
@@ -72,6 +83,12 @@ fn challenge_opens_only_on_click_and_cancel_never_marks_the_bot_connected() {
     let bot = uuid::Uuid::new_v4();
     let (send, receiver) = mpsc::channel();
     let (answers, input) = mpsc::channel();
+    view.cloud_watch
+        .timeline
+        .bots
+        .entry(bot)
+        .or_default()
+        .begin(false, Some(uuid::Uuid::new_v4()), 0, "Grok");
     view.cloud_check = Some(Check::Startup {
         receiver,
         bot: Some(bot),
@@ -86,17 +103,20 @@ fn challenge_opens_only_on_click_and_cancel_never_marks_the_bot_connected() {
         device: None,
         answers,
         opened: false,
+        deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
     }))
     .unwrap();
     assert!(view.maintain_cloud_check());
     assert_eq!(koru_editor::browser::last_launch(), None);
-    assert!(view.settle_confirm(true));
+    let generation = view.cloud_watch.timeline.bots[&bot].ui.generation;
+    assert!(view.move_action(bot, generation, koru_ai_ui::bot_move::Action::Browser));
     assert_eq!(
         koru_editor::browser::last_launch(),
         Some((url.into(), true))
     );
     koru_editor::browser::clear_last_launch();
-    assert!(view.settle_confirm(false));
+    let generation = view.cloud_watch.timeline.bots[&bot].ui.generation;
+    assert!(view.move_action(bot, generation, koru_ai_ui::bot_move::Action::Cancel));
     assert_eq!(input.try_recv(), Err(mpsc::TryRecvError::Disconnected));
     send.send(Progress::Stage(Stage::Cancelled)).unwrap();
     assert!(view.maintain_cloud_check());

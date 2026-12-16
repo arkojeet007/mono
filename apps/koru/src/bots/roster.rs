@@ -506,7 +506,20 @@ impl BotsRoster {
         }
     }
 
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    pub(crate) fn set_move_badges(
+        &mut self,
+        moves: Vec<(BotId, koru_ai_ui::bot_move::Badge, std::time::Instant)>,
+    ) -> bool {
+        let mut state = self.face_state.borrow_mut();
+        if state.moves == moves {
+            return false;
+        }
+        state.moves = moves;
+        true
+    }
     pub(crate) fn set_reduced_motion(&mut self, reduced: bool) -> bool {
+        self.face_state.borrow_mut().reduced = reduced;
         let changed = self.reduced_motion != reduced;
         self.reduced_motion = reduced;
         changed
@@ -1816,7 +1829,17 @@ impl BotsRoster {
                 )
                 .decorative(),
             )
-            .child(summary::labels(bot, selected, self.lang));
+            .child(summary::labels(
+                bot,
+                selected,
+                self.lang,
+                self.face_state
+                    .borrow()
+                    .moves
+                    .iter()
+                    .find(|(id, _, _)| *id == bot.id)
+                    .map(|(_, badge, _)| *badge),
+            ));
         if bot.paused {
             primary = primary.child(
                 text(t(self.lang, Words::BotsPaused))
@@ -2619,6 +2642,7 @@ impl BotsRoster {
         let rail = Self::is_rail(area);
         let cx = FrameCx::root();
         let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.face_state.borrow().moves.hash(&mut h);
         (self.lang as u8).hash(&mut h);
         (self.load as u8).hash(&mut h);
         self.selected.map(|id| id.as_uuid()).hash(&mut h);
@@ -2814,6 +2838,13 @@ impl BotsRoster {
         let cached = slot.as_ref().filter(|cached| cached.key == key)?;
         let rail = key.rail;
         let face_state = self.face_state.borrow();
+        if face_state
+            .working
+            .iter()
+            .any(|id| face_state.moves.iter().any(|(moving, _, _)| moving == id))
+        {
+            return None;
+        }
         if face_state.working.is_empty() || !face_state.clock.animating() {
             return Some(Vec::new());
         }

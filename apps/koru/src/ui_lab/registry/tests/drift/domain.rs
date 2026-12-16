@@ -1610,6 +1610,7 @@ pub(super) const CRATES: &[Crate] = &[
                     "Bots branch: the reply action row's availability, glyphs and tooltips; UI Lab record pending",
                 ),
             ),
+            ("bot_move", Module::Records(&["C-AI-CHAT-SURFACE"])),
             (
                 "chat_status",
                 Module::Records(&["H-AI-CHAT-STATUS", "C-AI-CHAT-SURFACE"]),

@@ -195,6 +195,9 @@ impl ChatSurface {
     /// quick setup's role, after its Save (2026-11-23), so the Bot answers
     /// it. `false` outside a Bot's own conversation, or for nothing to send.
     pub fn send_to_bot(&mut self, text: &str) -> bool {
+        if self.bot_move.locked() {
+            return false;
+        }
         let Some(state) = &self.managed else {
             return false;
         };
@@ -273,6 +276,9 @@ impl ChatSurface {
                 ..
             } => return None,
             Command::Send(request) => {
+                if self.bot_move.locked() {
+                    return None;
+                }
                 // These inputs need their engine carrier before they can be
                 // admitted. Never silently discard part of a person's send.
                 if request.chat_id != thread

@@ -332,6 +332,9 @@ impl ChatSurface {
     /// `None` when nothing is recording, or the press is outside the
     /// composer: an ordinary press, which lands where it was aimed.
     pub fn dictation_press_at(&self, x: f32, y: f32) -> Option<DictationPress> {
+        if self.bot_move.locked() {
+            return None;
+        }
         self.dictation.live.as_ref()?;
         let tree = self.dictation_tree(Instant::now())?;
         let frame = layout(&tree, self.dictation_row_rect(), FrameCx::root());

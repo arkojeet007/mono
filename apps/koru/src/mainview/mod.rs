@@ -18349,7 +18349,7 @@ impl View for MainView {
                 .listing_deadline()
                 .map(|at| (at, "view:ai_listing"))
         };
-        let clocks: [Option<(Instant, &'static str)>; 40] = [
+        let clocks = [
             self.files_reader
                 .pending
                 .then(|| (Instant::now() + Duration::from_millis(50), "view:files")),
@@ -18509,6 +18509,10 @@ impl View for MainView {
             // **A chat's ring, at the status frame, only while one turns on
             // screen** — and a background chat tab's news only while its
             // reply is on its way (D83). An idle window asks for nothing.
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            self.cloud_watch
+                .move_deadline()
+                .map(|at| (at, "view:bot_move")),
             self.chat_status_deadline()
                 .map(|at| (at, "view:chat_status")),
             self.code_maintenance_deadline().map(|at| (at, "view:code")),
@@ -18911,6 +18915,8 @@ impl View for MainView {
         // on a timer.
         let (chats_changed, chat_status_ambient_tick) = self.maintain_chats();
         let bots_changed = self.maintain_bots();
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        let bots_changed = bots_changed | self.sync_moves();
         // The New bot dialog's pass, then every Bot face's pose: after the
         // chat statuses and the roster's activity, which say who works.
         let (faces_structural, bot_faces_ambient_tick) = self.sync_bot_faces_detail(now);

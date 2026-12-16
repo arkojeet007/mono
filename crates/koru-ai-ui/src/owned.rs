@@ -276,6 +276,7 @@ impl ChatSurface {
     /// Whether the host's content is what shows in the transcript's place.
     pub(crate) fn hosts_empty(&self) -> bool {
         self.hosted_empty.asked
+            && !self.bot_move.has_events()
             && self.unavailable.is_none()
             && !self.showing_setup()
             && self.transcript_is_empty() == Some(true)

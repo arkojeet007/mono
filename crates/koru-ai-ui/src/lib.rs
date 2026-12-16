@@ -123,6 +123,7 @@ pub use bot_work::{BotWorkControl, BotWorkSemantics};
 #[cfg(feature = "test-support")]
 pub use koru_ai_wire::ChatTranscript as TestChatTranscript;
 use reply_actions::ReplyAction;
+pub mod bot_move;
 mod chat_status;
 mod mini_apps;
 pub use mini_apps::{MiniAppCreation, MiniAppRefinement};
@@ -1075,6 +1076,7 @@ pub struct ChatSurface {
     failure_links: Vec<(managed_failure::FailureAction, Rect)>,
     pending_memory_trash_action: Option<managed_failure::MemoryTrashAction>,
     footer: footer::Footer,
+    bot_move: bot_move::State,
     staged_embedded_send: Option<SendTurnRequest>,
     durable_observations: u8,
     destinations: Vec<DestinationOption>,
@@ -1380,6 +1382,9 @@ impl ChatSurface {
     /// page's `…` → *Open in chat*. At send the chip pins the document, like
     /// any chip. Anything already typed stays after it.
     pub fn attach_document(&mut self, document: DocumentId, title: String) -> bool {
+        if self.bot_move.locked() {
+            return false;
+        }
         if !title.trim().is_empty() {
             self.document_titles.insert(document, title);
         }
@@ -1629,6 +1634,7 @@ impl ChatSurface {
             failure_links: Vec::new(),
             pending_memory_trash_action: None,
             footer: Default::default(),
+            bot_move: Default::default(),
             staged_embedded_send: None,
             durable_observations: 0,
             destinations: Vec::new(),
@@ -2636,6 +2642,19 @@ impl ChatSurface {
     }
 
     pub fn key(&mut self, key: &Key, text: Option<&str>, mods: ModifiersState) -> bool {
+        if self.bot_move.key(key, mods) {
+            return true;
+        }
+        if self.bot_move.locked()
+            && !mods.alt_key()
+            && !matches!(key, Key::Named(NamedKey::Escape | NamedKey::Tab))
+        {
+            if !(mods.control_key() || mods.super_key())
+                || !key.to_text().is_some_and(|s| s.eq_ignore_ascii_case("c"))
+            {
+                return false;
+            }
+        }
         // A key may send the transcript somewhere; a glide must not carry
         // it on from there.
         self.conversation_glide.stop();
@@ -3017,6 +3036,9 @@ impl ChatSurface {
     /// at once, whichever path the key took: its picture is read off this
     /// thread (D9), and nothing is left armed for a later key.
     fn composer_key(&mut self, key: &Key, text: Option<&str>, mods: ModifiersState) -> bool {
+        if self.bot_move.locked() {
+            return false;
+        }
         if self.observing_bot_thread() {
             return false;
         }
@@ -3443,6 +3465,17 @@ impl ChatSurface {
         }
         if let Some(handled) = self.find_mouse_down(x, y) {
             return handled;
+        }
+        if (self.conversation_hit_rect.contains(x, y)
+            || (self.bot_move.locked() && self.viewport.contains(x, y)))
+            && self.bot_move.press(x, y)
+        {
+            return true;
+        }
+        if self.bot_move.locked()
+            && y >= self.conversation_hit_rect.y + self.conversation_hit_rect.h
+        {
+            return true;
         }
         if self.observing_bot_thread() {
             return self.observer_mouse_down(x, y);
@@ -4167,6 +4200,9 @@ impl ChatSurface {
     }
 
     pub fn mouse_double_click(&mut self, x: f32, y: f32) -> bool {
+        if self.bot_move.locked() && self.composer_hit_rect.contains(x, y) {
+            return true;
+        }
         if self.bot_work_open() {
             return true;
         }
@@ -6666,6 +6702,9 @@ impl ChatSurface {
     }
 
     fn send_composer(&mut self) -> bool {
+        if self.bot_move.locked() {
+            return false;
+        }
         if self.observing_bot_thread() {
             return false;
         }
@@ -7720,12 +7759,15 @@ impl ChatSurface {
         let content = self.content_rect();
         // Reserve one notice/status row above the composer even when empty or
         // dismissed so clearing a notice never collapses the row or flickers.
-        let footer_h = self
-            .footer_layouts(content.w)
-            .map_or(Self::footer_min_height(), |(words, _)| {
-                self.footer_height(words.height())
-            })
-            + 5.0;
+        let footer_h = if self.bot_move.locked() {
+            54.
+        } else {
+            self.footer_layouts(content.w)
+                .map_or(Self::footer_min_height(), |(words, _)| {
+                    self.footer_height(words.height())
+                })
+                + 5.0
+        };
         let top = self.chat_top();
         let rect = Rect::new(
             content.x,
@@ -8639,6 +8681,9 @@ impl ChatSurface {
     }
 
     fn activate_send_button(&mut self) -> bool {
+        if self.bot_move.locked() {
+            return false;
+        }
         if self.managed.is_some() && self.send_mode() == queue::SendMode::Stop {
             return self.stop_managed();
         }
@@ -8952,6 +8997,9 @@ impl ChatSurface {
     }
 
     pub(crate) fn composer_context_menu(&mut self, x: f32, y: f32) -> bool {
+        if self.bot_move.locked() {
+            return false;
+        }
         if self.showing_setup() || self.observing_bot_thread() || self.unavailable.is_some() {
             return false;
         }
@@ -9108,15 +9156,22 @@ impl ChatSurface {
         // The empty transcript: the host's content where it asked to draw
         // it, in the greeting's place and under everything that floats;
         // else the chat's own greeting, exactly as before.
-        match host {
-            Some(paint) if self.hosts_empty() => {
-                let area = self.conversation_rect();
-                paint(canvas, root, area);
+        if !self.bot_move.has_events() {
+            match host {
+                Some(paint) if self.hosts_empty() => {
+                    let area = self.conversation_rect();
+                    paint(canvas, root, area);
+                }
+                _ => self.draw_greeting(canvas, root),
             }
-            _ => self.draw_greeting(canvas, root),
         }
-        self.draw_queue(canvas, root);
-        self.draw_footer(canvas, root, composer);
+        let locked = self.bot_move.locked();
+        if locked {
+            self.draw_move_progress(canvas, root, composer);
+        } else {
+            self.draw_queue(canvas, root);
+            self.draw_footer(canvas, root, composer);
+        }
         // The shell frame resolves the box, band, editor and toolbar from
         // current state. Its ancestry stays open while each mutable host part
         // paints, so F12 sees the editor and every control under KoruComposer.
@@ -9132,7 +9187,7 @@ impl ChatSurface {
                 match node.name {
                     "ComposerBox" => self.paint_composer_box(canvas, root, node.rect),
                     "ComposerContextBand" => self.draw_strip(canvas, root, node.rect),
-                    "ComposerText" => self.paint_composer_text(canvas, root, caret_on),
+                    "ComposerText" => self.paint_composer_text(canvas, root, caret_on && !locked),
                     "ComposerToolbar" => {
                         recording = self.paint_composer_toolbar_content(
                             canvas,
@@ -9147,13 +9202,22 @@ impl ChatSurface {
                         self.paint_composer_plus(canvas, root, node.rect);
                     }
                     "ComposerReview" => self.draw_review_control(canvas, root, node.rect),
-                    "ComposerSend" if !recording => {
+                    "ComposerSend" if !recording && !locked => {
                         self.paint_composer_send(canvas, root, node.rect);
                     }
                     _ => {}
                 }
             });
         self.composer_shell = Some(shell);
+        if locked {
+            scene::fill(
+                canvas,
+                root,
+                theme::p().bg.multiply_alpha(0.55),
+                &scene::rrect(composer.x, composer.y, composer.w, composer.h, 18.),
+            );
+            self.paint_move_lock(canvas, root);
+        }
         self.draw_review(canvas, root);
         self.draw_find(canvas, root);
         self.draw_add_pill(canvas, root, true);
@@ -9291,6 +9355,7 @@ impl ChatSurface {
     }
 
     fn rebuild_messages(&mut self, width: f32) {
+        self.layout_moves(width);
         self.bot_work_generation = self.bot_work_generation.wrapping_add(1);
         self.bot_work_replies = self
             .transcript
@@ -10083,6 +10148,7 @@ impl ChatSurface {
     /// it proposes tools, so the activity belongs immediately before that
     /// response, not in a second list at the end of the transcript.
     fn position_conversation_items(&mut self) -> f32 {
+        self.bot_move.reset_positions();
         self.reset_managed_navigation_positions();
         for card in self.managed_cards.values_mut() {
             card.top = f32::NAN;
@@ -10108,6 +10174,7 @@ impl ChatSurface {
                 top += new_divider::NEW_DIVIDER_H + CARD_GAP;
             }
             if let Some(message_id) = self.message_layouts[message_index].id {
+                top = self.bot_move.place(Some(message_id), top);
                 top = self.place_managed_navigation(Some(message_id), top);
                 if !self.bot_chat_flow() {
                     top = self.place_turn(message_id, top, &mut placed_work, &mut placed_cards);
@@ -10147,7 +10214,8 @@ impl ChatSurface {
             }
         }
         let top = self.place_managed_cards(None, top);
-        self.place_managed_attention(top)
+        let top = self.place_managed_attention(top);
+        self.bot_move.place(None, top)
     }
 
     /// A reply's work view, then its cards, from `top`; where they end.
@@ -10207,6 +10275,7 @@ impl ChatSurface {
             .chain(cards)
             .chain(work)
             .chain(notices)
+            .chain(std::iter::once(self.bot_move.extent()))
             .chain(std::iter::once(self.managed_navigation_extent()))
             .chain(
                 self.managed
@@ -10324,6 +10393,7 @@ impl ChatSurface {
             (area.y + area.h) as f64,
         );
         canvas.push_clip_layer(vello::peniko::Fill::NonZero, root, &clip);
+        self.draw_moves(canvas, root, area);
         self.draw_new_divider(canvas, root, area);
         let p = theme::p();
         let now = Instant::now();
@@ -16632,7 +16702,7 @@ mod tests {
     }
 
     /// A transcript long enough to scroll, laid out and resting at its end.
-    fn chat_scrolled_to_its_end() -> ChatSurface {
+    pub(super) fn chat_scrolled_to_its_end() -> ChatSurface {
         let mut surface = ChatSurface::new();
         let mut transcript = transcript();
         transcript.tool_policy.chat_id = transcript.chat.id;
