@@ -1870,15 +1870,13 @@ impl BotsRoster {
                     .ink(Ink::Hint),
             );
         }
-        primary = primary.child(
-            if self.desktop(bot.id) && self.focus != Some(more_key(bot.id)) {
-                self.control_button(bot.id)
-            } else {
-                self.more_button(bot.id)
-            },
-        );
-        if self.has_unread(bot.id) {
-            primary = primary.child(self.unread_mark());
+        if self.desktop(bot.id) && self.focus != Some(more_key(bot.id)) {
+            primary = primary.child(self.control_button(bot.id));
+        } else {
+            primary = primary.child(self.more_button(bot.id));
+            if self.has_unread(bot.id) {
+                primary = primary.child(self.unread_mark());
+            }
         }
         // The margins press the row's primary, so the whole band is the row.
         col("Bot block").child(

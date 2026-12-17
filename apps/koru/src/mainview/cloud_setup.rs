@@ -164,7 +164,7 @@ impl Stage {
                 "Could not start cloud chat. Check the local cloud service and try again."
             }
             Self::ProviderStartFailed => {
-                "The VM started, but the agent couldn’t open a chat. Your bot stayed here. Try Move to cloud again."
+                "Your bot stayed on this device. The cloud computer started, but the agent couldn’t open a chat. If you picked a model, choose Default and try moving again."
             }
             Self::IntegrationUnavailable => {
                 "Couldn’t connect all selected tools. Your bot stayed here. Check the connections or choose fewer tools."

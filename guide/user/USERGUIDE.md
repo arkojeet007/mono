@@ -4457,10 +4457,15 @@ composer stays locked while the Bot moves. Koru checks progress automatically.
 Only development builds offer **Local VM**. **Move local** returns a cloud Bot
 to this device and remains available in all channels that support cloud Bots.
 
+Cloud chat accepts text and links. Images and files stay on your device.
+If you paste an attachment, send its text or link in a separate message.
+You can keep using the same conversation.
+
 Hover over a cloud Bot’s avatar in the expanded Bots list to see **Cloud · Light**
-or **Cloud · Desktop**. The monitor button on a connected Desktop Bot opens
-**Take control** or brings its viewer back to the front. The blue dot still
-marks unread activity. In the compact rail, right-click the Bot for **Take control**.
+or **Cloud · Desktop**. Hover over a connected Desktop Bot’s row or focus
+its monitor button with the keyboard. The button takes the place of the
+unread dot. Click it to **Take control** or bring the viewer back to the front.
+In the compact rail, right-click the Bot for **Take control**.
 
 Open the **Agents** column and look under **Routines**, beside the
 Projects and Runs sections. Each routine is labeled by the name you gave it.

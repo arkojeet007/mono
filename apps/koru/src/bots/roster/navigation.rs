@@ -51,18 +51,31 @@ impl BotsRoster {
     }
 
     pub(super) fn control_button(&self, bot: BotId) -> El {
-        koru_draw::el::boxed("Take control")
+        let button = koru_draw::el::boxed("Take control")
             .id(control_key(bot))
             .w(metrics::NAV_ROW_MIN)
             .h(metrics::NAV_ROW_MIN)
             .items_center()
-            .hit()
             .focusable()
             .action(Action::Click)
             .action(Action::Focus)
             .semantics(Role::Button)
             .name_text("Take control".to_owned())
-            .radius(Radius::S)
+            .radius(Radius::S);
+        // Keep one lane and keyboard stop. The dot and monitor share its
+        // center, even as the pointer crosses from the row onto the button.
+        if self.hover != Some(bot)
+            && self.hover_archived != Some(control_key(bot))
+            && self.focus != Some(control_key(bot))
+        {
+            return if self.has_unread(bot) {
+                button.child(self.unread_mark())
+            } else {
+                button
+            };
+        }
+        button
+            .hit()
             .states(&BOT_ROW_STATES)
             .child(koru_draw::el::spacer())
             .child(

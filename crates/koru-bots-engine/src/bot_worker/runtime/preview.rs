@@ -477,6 +477,13 @@ impl PendingApproval {
 }
 
 impl Guest {
+    fn local_reply(&mut self, answer: &str) -> Result<(), ProviderFailure> {
+        for frame in [json!({"delta":answer}), json!({"complete":answer})] {
+            writeln!(self.partial, "{frame}").map_err(|_| failure())?;
+        }
+        Ok(())
+    }
+
     fn send_decision(&mut self, allow: bool) -> Result<(), ProviderFailure> {
         let nonce = self.approval.as_ref().ok_or_else(failure)?.nonce;
         let turn = self.turn.ok_or_else(failure)?;
@@ -519,6 +526,7 @@ fn confirmed_routine<'a>(delivery: &'a Delivery, sender: &str) -> Option<&'a str
     })?;
     if request.id != quoted
         || request.sequence >= reply.sequence
+        || !request.content.attachments.is_empty()
         || !request.content.references.is_empty()
     {
         return None;
@@ -633,6 +641,23 @@ pub(crate) fn project(
                 }
             }
         }
+        // Keep the turn boundary for follow-ups, but never forward an old
+        // attachment's local path, metadata or potentially dependent caption.
+        if context
+            && message.sender == sender
+            && !message.content.attachments.is_empty()
+            && message.content.references.is_empty()
+            && message.routine_context.is_none()
+            && !message.truncated
+            && message
+                .content
+                .attachments
+                .iter()
+                .all(|a| serde_json::from_value::<koru_ai_core::ChatAttachment>(a.clone()).is_ok())
+        {
+            history.push(json!(["user", "[Earlier attachment kept on this device]"]));
+            continue;
+        }
         if !message.content.attachments.is_empty()
             || !(message.content.references.is_empty()
                 || (message.sender == assistant
@@ -735,11 +760,7 @@ impl AgentControl for Guest {
         self.caps.as_ref()
     }
     fn submit(&mut self, input: AgentInput) -> Result<(), ProviderFailure> {
-        if self.turn.is_some()
-            || self.caps.is_none()
-            || !input.attachments.is_empty()
-            || !input.skills.is_empty()
-        {
+        if self.turn.is_some() || self.caps.is_none() || !input.skills.is_empty() {
             return Err(failure());
         }
         #[derive(Deserialize)]
@@ -753,6 +774,21 @@ impl AgentControl for Guest {
         let d = &data.delivery;
         self.turn = Some(input.turn_id);
         self.deadline = Instant::now() + Duration::from_secs(320);
+        // A text-only guest must never act on the caption in isolation.
+        // Complete locally so the next message isn't stuck behind a retry.
+        if !input.attachments.is_empty() || d.work.iter().any(|m| !m.content.attachments.is_empty())
+        {
+            let owner = format!("person:{}", self.ticket.owner);
+            if self.thread != self.ticket.thread
+                || d.work.is_empty()
+                || d.work.iter().any(|m| m.sender != owner)
+                || d.uncertain
+                || !d.resume_accepted.is_empty()
+            {
+                return Err(failure());
+            }
+            return self.local_reply("Cloud chat can’t read attachments yet. Paste the text or link in a new message, or move this bot to your device to use the attachment.");
+        }
         let value = if let Some(packet) = peers::packet(d, self.bot, self.thread) {
             packet
         } else {
@@ -822,9 +858,7 @@ impl AgentControl for Guest {
             let request = self.outbound.take().ok_or_else(failure)?;
             let (succeeded, answer) =
                 request.send(self.call.as_ref().ok_or_else(failure)?, self.bot);
-            for frame in [json!({"delta":answer}), json!({"complete":answer})] {
-                writeln!(self.partial, "{frame}").map_err(|_| failure())?;
-            }
+            self.local_reply(&answer)?;
             return Ok(Some(AgentEvent::ToolCompleted {
                 turn_id: turn,
                 tool_call_id,

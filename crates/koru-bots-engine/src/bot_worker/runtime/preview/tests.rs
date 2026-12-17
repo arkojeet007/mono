@@ -502,6 +502,23 @@ fn historical_routine_cards_are_skipped_only_when_bound_to_the_bot() {
     assert!(!peers::skip_context(&card, bot, main));
 }
 
+fn pasted_image() -> serde_json::Value {
+    json!(koru_ai_core::ChatAttachment {
+        id: koru_ai_core::ChatAttachmentId::new(),
+        message_id: None,
+        ordinal: Some(0),
+        kind: koru_ai_core::AttachmentKind::Image,
+        source: koru_ai_core::AttachmentSource::Clipboard,
+        file_name: "fixture.png".into(),
+        media_type: "image/png".into(),
+        byte_count: 128,
+        dimensions: Some((12, 12)),
+        origin: None,
+        reference_path: None,
+        created_at: koru_ai_core::Timestamp::from_millis(1),
+    })
+}
+
 #[test]
 fn schedule_confirmation_requires_a_direct_reply_to_the_owners_request() {
     let [bot, owner, thread] = [(); 3].map(|_| Uuid::new_v4());
@@ -532,6 +549,9 @@ fn schedule_confirmation_requires_a_direct_reply_to_the_owners_request() {
     assert_eq!(text(&d), "let's do this");
     d.work[0].content.in_reply_to = Some(d.context[0].id);
     assert_eq!(text(&d), task);
+    d.context[0].content.attachments.push(pasted_image());
+    assert_eq!(text(&d), "let's do this");
+    d.context[0].content.attachments.clear();
     d.work[0].content.body = "let’s do this!".into();
     assert_eq!(text(&d), task);
     let mut previous = message(sender.clone(), 3, "let's do this");
@@ -692,6 +712,21 @@ fn text_history_only_from_the_selected_owner_and_bot() {
     d.uncertain = true;
     assert!(project(&d, bot, owner, thread).is_none());
     d.uncertain = false;
+    let mut pasted = d.clone();
+    pasted.context[0].content.attachments.push(pasted_image());
+    pasted.context[0].content.body = "private caption".into();
+    pasted.work[0].content.body = "Can you access https://example.org/".into();
+    let packet = project(&pasted, bot, owner, thread).unwrap();
+    assert_eq!(packet["text"], pasted.work[0].content.body);
+    assert_eq!(
+        packet["history"][0],
+        json!(["user", "[Earlier attachment kept on this device]"])
+    );
+    for secret in ["private caption", "fixture", "image/png"] {
+        assert!(!packet.to_string().contains(secret));
+    }
+    pasted.work[0].content.attachments.push(pasted_image());
+    assert!(project(&pasted, bot, owner, thread).is_none());
     d.context[0].content.attachments.push(json!("private"));
     assert!(project(&d, bot, owner, thread).is_none());
 }

@@ -608,11 +608,31 @@ fn desktop_button_is_square_and_centers_its_icon_with_or_without_unread() {
         koru_ai_ui::bot_move::Badge::Desktop,
         std::time::Instant::now(),
     )]);
+    let slot = frame_of(&f.roster).node(control_key(id)).unwrap().rect;
     for unread in [false, true] {
         f.roster
             .set_unread(unread.then_some(id).into_iter().collect());
+        f.roster.clear_hover();
+        let idle = frame_of(&f.roster);
+        assert!(!idle.nodes.iter().any(|n| n.name == "Bot desktop icon"));
+        assert_eq!(
+            idle.nodes
+                .iter()
+                .find(|n| n.name == "Bot unread conversations")
+                .map(|n| n.rect.centre()),
+            unread.then_some(slot.centre())
+        );
+        let (x, y) = idle.node(row_key(id)).unwrap().rect.centre();
+        f.roster.mouse_move(area(), top(), x, y);
         let frame = frame_of(&f.roster);
+        assert!(
+            !frame
+                .nodes
+                .iter()
+                .any(|n| n.name == "Bot unread conversations")
+        );
         let button = frame.node(control_key(id)).unwrap().rect;
+        assert_eq!(button.centre(), slot.centre());
         let icon = frame
             .nodes
             .iter()
@@ -657,6 +677,8 @@ fn desktop_control_has_its_own_hit_target_and_tracks_changes_in_mode() {
         .unwrap()
         .rect
         .centre();
+    f.roster.mouse_move(area(), top(), x, y);
+    f.roster.mouse_move(area(), top(), x, y);
     assert_eq!(
         f.roster.rail_tooltip(area(), top(), x, y).unwrap().2,
         "Take control"
