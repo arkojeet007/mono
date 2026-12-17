@@ -58,6 +58,9 @@ impl CodexControl {
         if method == super::questions::METHOD {
             return self.handle_questions(request_id, params);
         }
+        if method == "mcpServer/elicitation/request" {
+            return self.handle_mcp_elicitation(request_id, params);
+        }
         let kind = match method {
             "item/commandExecution/requestApproval" => ApprovalKind::Command,
             "item/fileChange/requestApproval" => ApprovalKind::FileChange,
@@ -110,6 +113,89 @@ impl CodexControl {
             "id": request_id.value(),
             "error": { "code": code, "message": message },
         }))
+    }
+
+    fn handle_mcp_elicitation(
+        &mut self,
+        request_id: RpcId,
+        params: &Value,
+    ) -> Result<(), ProviderFailure> {
+        if let Some(expected) = self.thread_id.as_deref()
+            && params.get("threadId").and_then(Value::as_str) != Some(expected)
+        {
+            self.mark_unknown();
+            return self.reply_error(request_id, -32602, "unknown thread");
+        }
+        let explicit_turn = params.get("turnId").filter(|value| !value.is_null());
+        let turn_id = match explicit_turn {
+            Some(value) => self.koru_turn(Some(value)),
+            None => self.active_turn(),
+        };
+        if explicit_turn.is_some() && turn_id.is_none() {
+            self.mark_unknown();
+            return self.reply_error(request_id, -32602, "unknown turn");
+        }
+        match params.get("mode").and_then(Value::as_str) {
+            Some("url") => {
+                self.reply_result(request_id, json!({ "action": "decline" }))?;
+                if let Some(turn_id) = turn_id
+                    && let Some(text) = mcp_url_notice(params)
+                {
+                    self.queue(AgentEvent::Notice { turn_id, text })?;
+                }
+                Ok(())
+            }
+            Some("form" | "openai/form" | "openaiForm") => {
+                let has_required_fields = params
+                    .pointer("/requestedSchema/required")
+                    .and_then(Value::as_array)
+                    .is_some_and(|required| !required.is_empty());
+                if has_required_fields {
+                    return self.reply_result(request_id, json!({ "action": "decline" }));
+                }
+                let Some(turn_id) = turn_id else {
+                    return self.reply_result(request_id, json!({ "action": "decline" }));
+                };
+                let approval_id = ApprovalId::mint();
+                let choices = koru_session_protocol::one_time_approval_choices();
+                self.approvals.insert(
+                    approval_id,
+                    PendingApproval {
+                        request_id,
+                        turn_id,
+                        kind: ApprovalKind::McpElicitation,
+                        choices: choices.clone(),
+                    },
+                );
+                self.queue(AgentEvent::ApprovalRequired {
+                    turn_id,
+                    approval_id,
+                    summary: approval_summary("mcpServer/elicitation/request").to_owned(),
+                    choices,
+                    detail: mcp_elicitation_detail(params),
+                })?;
+                self.queue(AgentEvent::ProviderState {
+                    provider: provider_kind(),
+                    state: koru_session_protocol::ManagedState::WaitingForApproval,
+                })
+            }
+            _ => {
+                self.mark_unknown();
+                self.reply_result(request_id, json!({ "action": "decline" }))
+            }
+        }
+    }
+
+    fn active_turn(&self) -> Option<AgentTurnId> {
+        let mut active = self
+            .turns
+            .iter()
+            .filter(|(_, turn)| !turn.terminal)
+            .map(|(id, _)| *id);
+        match (active.next(), active.next()) {
+            (Some(id), None) => Some(id),
+            _ => None,
+        }
     }
 
     fn handle_notification(&mut self, frame: &Value) -> Result<(), ProviderFailure> {
@@ -592,6 +678,44 @@ fn approval_detail(params: &Value) -> Option<String> {
                 .as_str()
                 .and_then(koru_session_protocol::bound_tool_content)
         })
+}
+
+fn mcp_elicitation_detail(params: &Value) -> Option<String> {
+    let server = params
+        .get("serverName")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let message = params
+        .get("message")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let combined = match (server, message) {
+        (Some(server), Some(message)) if !message.contains(server) => {
+            format!("{server}: {message}")
+        }
+        (_, Some(message)) => message.to_owned(),
+        (Some(server), None) => server.to_owned(),
+        (None, None) => return None,
+    };
+    koru_session_protocol::bound_tool_content(&combined)
+}
+
+fn mcp_url_notice(params: &Value) -> Option<String> {
+    let server = params
+        .get("serverName")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 80 && !s.chars().any(char::is_control));
+    let text = match server {
+        Some(server) => format!(
+            "MCP server {server} requested browser sign-in, which cannot be completed inside this session."
+        ),
+        None => "An MCP server requested browser sign-in, which cannot be completed inside this session."
+            .to_owned(),
+    };
+    koru_session_protocol::bound_agent_notice(&text)
 }
 
 #[cfg(test)]

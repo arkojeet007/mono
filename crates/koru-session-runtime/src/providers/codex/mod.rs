@@ -140,6 +140,7 @@ enum ApprovalKind {
     Command,
     FileChange,
     Permissions { requested: Value },
+    McpElicitation,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -872,6 +873,12 @@ impl AgentControl for CodexControl {
             (ApprovalKind::Permissions { .. }, ApprovalDecision::Reject) => {
                 json!({ "permissions": {}, "scope": "turn" })
             }
+            (ApprovalKind::McpElicitation, ApprovalDecision::Approve) => {
+                json!({ "action": "accept", "content": {} })
+            }
+            (ApprovalKind::McpElicitation, ApprovalDecision::Reject) => {
+                json!({ "action": "decline" })
+            }
         };
         self.transport()?.send(&json!({
             "id": pending.request_id.value(),
@@ -998,6 +1005,7 @@ pub(super) fn approval_summary(method: &str) -> &'static str {
         "item/commandExecution/requestApproval" => "command_execution",
         "item/fileChange/requestApproval" => "file_change",
         "item/permissions/requestApproval" => "permissions",
+        "mcpServer/elicitation/request" => "mcp_tool",
         _ => "provider_action",
     }
 }

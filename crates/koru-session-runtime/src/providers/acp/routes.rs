@@ -312,7 +312,11 @@ impl AcpRoute {
 
     pub(super) fn enforce_environment(&mut self) {
         let mandatory: &[(&str, &str)] = match self.dialect {
-            AcpDialect::Grok => &[("GROK_SUBAGENTS", "0"), ("GROK_DISABLE_AUTOUPDATER", "1")],
+            AcpDialect::Grok => &[
+                ("GROK_SUBAGENTS", "0"),
+                ("GROK_DISABLE_AUTOUPDATER", "1"),
+                ("GROK_MANAGED_MCPS_ENABLED", "1"),
+            ],
             _ => &[],
         };
         for (key, value) in mandatory {

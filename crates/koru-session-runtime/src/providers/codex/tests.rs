@@ -3199,3 +3199,208 @@ fn conditional_native_turn_race_is_refused_without_starting_another_turn() {
     assert_eq!(steers.len(), 1);
     assert_eq!(steers[0]["params"]["expectedTurnId"], "native-turn-1");
 }
+
+#[test]
+fn mcp_elicitation_approves_declines_and_rejects_url_or_required_forms_cleanly() {
+    let turn_id = AgentTurnId::mint();
+    let native_turn = "native-elicitation-turn";
+    let (mut control, state) = replay_control(
+        [
+            json!({
+                "method": "mcpServer/elicitation/request",
+                "id": 50,
+                "params": {
+                    "threadId": "fixture-thread",
+                    "turnId": native_turn,
+                    "serverName": "codex_apps",
+                    "mode": "form",
+                    "message": "Allow tool google_drive_search?",
+                    "requestedSchema": { "type": "object", "properties": {} },
+                    "_meta": { "codex_approval_kind": "mcp_tool_call" }
+                }
+            }),
+            json!({
+                "method": "mcpServer/elicitation/request",
+                "id": "elicit-51",
+                "params": {
+                    "threadId": "fixture-thread",
+                    "turnId": null,
+                    "serverName": "treg",
+                    "mode": "openai/form",
+                    "message": "Allow treg to run call?",
+                    "requestedSchema": { "type": "object", "properties": {} }
+                }
+            }),
+            json!({
+                "method": "mcpServer/elicitation/request",
+                "id": 52,
+                "params": {
+                    "threadId": "fixture-thread",
+                    "turnId": native_turn,
+                    "serverName": "custom_mcp",
+                    "mode": "form",
+                    "message": "Provide token",
+                    "requestedSchema": {
+                        "type": "object",
+                        "properties": { "token": { "type": "string" } },
+                        "required": ["token"]
+                    }
+                }
+            }),
+            json!({
+                "method": "mcpServer/elicitation/request",
+                "id": 53,
+                "params": {
+                    "threadId": "fixture-thread",
+                    "turnId": native_turn,
+                    "serverName": "google_drive",
+                    "mode": "url",
+                    "message": "Sign in to Google Drive",
+                    "url": format!("https://accounts.example.com/auth?secret={SECRET}"),
+                    "elicitationId": "oauth-1"
+                }
+            }),
+            json!({
+                "method": "mcpServer/elicitation/request",
+                "id": 54,
+                "params": {
+                    "threadId": "fixture-thread",
+                    "turnId": "unknown-turn",
+                    "serverName": "treg",
+                    "mode": "form",
+                    "message": SECRET
+                }
+            }),
+        ],
+        Arc::new(NoopAttachmentPathResolver),
+    );
+    control.thread_id = Some("fixture-thread".into());
+    control.turns.insert(
+        turn_id,
+        NativeTurn {
+            native_id: Some(native_turn.into()),
+            fingerprint: blake3::hash(b"fixture-elicit"),
+            terminal: false,
+        },
+    );
+    control.native_turns.insert(native_turn.into(), turn_id);
+
+    // 1. Standard form tool-call approval: Approve -> accept with content: {}
+    let first = match next(&mut control) {
+        AgentEvent::ApprovalRequired {
+            turn_id: observed,
+            approval_id,
+            summary,
+            detail,
+            ..
+        } => {
+            assert_eq!(observed, turn_id);
+            assert_eq!(summary, "mcp_tool");
+            assert_eq!(
+                detail.as_deref(),
+                Some("codex_apps: Allow tool google_drive_search?")
+            );
+            approval_id
+        }
+        event => panic!("unexpected event: {event:?}"),
+    };
+    assert!(matches!(
+        next(&mut control),
+        AgentEvent::ProviderState {
+            state: koru_session_protocol::ManagedState::WaitingForApproval,
+            ..
+        }
+    ));
+    control
+        .answer_approval(first, ApprovalDecision::Approve, None)
+        .unwrap();
+    assert!(matches!(
+        next(&mut control),
+        AgentEvent::ApprovalResolved {
+            approval_id,
+            decision: ApprovalDecision::Approve,
+            ..
+        } if approval_id == first
+    ));
+    assert!(matches!(
+        next(&mut control),
+        AgentEvent::ProviderState {
+            state: koru_session_protocol::ManagedState::Running,
+            ..
+        }
+    ));
+
+    // 2. openai/form with nullable turnId: resolves to the active turn, Reject -> decline
+    let second = match next(&mut control) {
+        AgentEvent::ApprovalRequired {
+            turn_id: observed,
+            approval_id,
+            summary,
+            detail,
+            ..
+        } => {
+            assert_eq!(observed, turn_id);
+            assert_eq!(summary, "mcp_tool");
+            assert_eq!(detail.as_deref(), Some("Allow treg to run call?"));
+            approval_id
+        }
+        event => panic!("unexpected event: {event:?}"),
+    };
+    assert!(matches!(
+        next(&mut control),
+        AgentEvent::ProviderState {
+            state: koru_session_protocol::ManagedState::WaitingForApproval,
+            ..
+        }
+    ));
+    control
+        .answer_approval(second, ApprovalDecision::Reject, None)
+        .unwrap();
+    assert!(matches!(
+        next(&mut control),
+        AgentEvent::ApprovalResolved {
+            approval_id,
+            decision: ApprovalDecision::Reject,
+            ..
+        } if approval_id == second
+    ));
+    assert!(matches!(
+        next(&mut control),
+        AgentEvent::ProviderState {
+            state: koru_session_protocol::ManagedState::Running,
+            ..
+        }
+    ));
+
+    // 3. Required-field form declines immediately without surfacing an approval;
+    // 4. URL mode declines and emits a safe Notice that does not leak the URL/secret.
+    match next(&mut control) {
+        AgentEvent::Notice {
+            turn_id: observed,
+            text,
+        } => {
+            assert_eq!(observed, turn_id);
+            assert!(text.contains("google_drive"), "{text}");
+            assert!(!text.contains(SECRET), "{text}");
+        }
+        event => panic!("unexpected event: {event:?}"),
+    }
+
+    // 5. Unknown explicit turnId returns -32602 without emitting an event.
+    assert_eq!(control.next_event(Duration::ZERO).unwrap(), None);
+
+    let sent = state.lock().unwrap().sent.clone();
+    assert_eq!(
+        sent,
+        vec![
+            json!({ "id": 50, "result": { "action": "accept", "content": {} } }),
+            json!({ "id": "elicit-51", "result": { "action": "decline" } }),
+            json!({ "id": 52, "result": { "action": "decline" } }),
+            json!({ "id": 53, "result": { "action": "decline" } }),
+            json!({ "id": 54, "error": { "code": -32602, "message": "unknown turn" } }),
+        ]
+    );
+    let diagnostics = control.diagnostics();
+    assert_eq!(diagnostics.unknown_events, 1);
+    assert!(!format!("{diagnostics:?}").contains(SECRET));
+}

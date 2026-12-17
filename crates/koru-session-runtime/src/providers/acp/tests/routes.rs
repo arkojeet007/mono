@@ -189,6 +189,7 @@ fn process_policy_cannot_be_overridden_by_caller_case_or_duplicate_environment()
     for (mut route, key, expected) in [
         (AcpRoute::grok(), "GROK_DISABLE_AUTOUPDATER", "1"),
         (AcpRoute::grok(), "GROK_SUBAGENTS", "0"),
+        (AcpRoute::grok(), "GROK_MANAGED_MCPS_ENABLED", "1"),
     ] {
         route
             .environment

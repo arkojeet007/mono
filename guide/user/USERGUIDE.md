@@ -4466,9 +4466,12 @@ provider. For example, a Bot with a Google Drive connection can try to read
 a private Sheet in Light or Desktop mode. The provider account still needs
 access to that file. Send `Koru connections` to check connections without
 sending a model prompt. Codex lists apps with callable tools. Claude lists
-connected servers. Grok lists enabled user MCP servers in the VM and may
-discover additional account tools during chat. Tools shared from Windows
-appear separately.
+connected servers. Grok lists enabled user MCP servers in the VM and can
+discover additional managed tools during chat. On Windows, the tool picker
+checks both Cursor and Grok settings and respects Grok's disabled servers.
+A connection in the list does not guarantee access to a particular file.
+If Codex asks for browser sign-in, complete it with the provider and try
+again. An approval in chat cannot complete sign-in.
 
 **Ask first** lets you review account tool calls. **Full access** lets the Bot
 use those tools without asking, including calls that can change data or use
