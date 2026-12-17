@@ -303,6 +303,16 @@ fn stale_and_revoked_routes_stop_before_the_prompt() {
 
 #[test]
 fn vm_review_round_trip_preserves_stream_and_matches_turn_and_nonce() {
+    for (provider, tool) in [
+        ("grok", "user-Treg-my_tools"),
+        ("codex", "Provider.codex_apps.drive_read"),
+        ("claude", "Provider.claude_ai_Drive__read"),
+    ] {
+        review_round_trip(provider, tool);
+    }
+}
+
+fn review_round_trip(provider: &str, tool: &str) {
     use std::io::{BufRead, BufReader};
     let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
@@ -321,7 +331,7 @@ fn vm_review_round_trip_preserves_stream_and_matches_turn_and_nonce() {
             remote: false,
             treg: false,
             light: false,
-            provider: "grok".into(),
+            provider: provider.into(),
             bot,
             thread,
             owner: Uuid::new_v4(),
@@ -356,7 +366,7 @@ fn vm_review_round_trip_preserves_stream_and_matches_turn_and_nonce() {
     writeln!(
         operator,
         "{}",
-        json!({"approval":{"nonce":nonce,"tool":"user-Treg-my_tools"}})
+        json!({"approval":{"nonce":nonce,"tool":tool}})
     )
     .unwrap();
     assert!(guest.next_event(timeout).unwrap().is_none());
@@ -373,7 +383,7 @@ fn vm_review_round_trip_preserves_stream_and_matches_turn_and_nonce() {
         writeln!(
             operator,
             "{}",
-            json!({"approval":{"nonce":nonce,"tool":"user-Treg-my_tools"}})
+            json!({"approval":{"nonce":nonce,"tool":tool}})
         )
         .unwrap();
         let Some(AgentEvent::ApprovalRequired {

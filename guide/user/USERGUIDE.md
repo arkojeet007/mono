@@ -4461,6 +4461,18 @@ Cloud chat accepts text and links. Images and files stay on your device.
 If you paste an attachment, send its text or link in a separate message.
 You can keep using the same conversation.
 
+In a direct chat, a cloud Bot can use connections available to its signed-in
+provider. For example, a Bot with a Google Drive connection can try to read
+a private Sheet in Light or Desktop mode. The provider account still needs
+access to that file. In Codex or Claude chat, send `Koru connections` to
+check which connections the provider reports without sending a model prompt.
+Grok can request connected tools during chat but has no list command.
+
+**Ask first** lets you review account tool calls. **Full access** lets the Bot
+use those tools without asking, including calls that can change data or use
+credits. These connections are for direct chat only. In Light mode, send
+`Koru public check: https://example.org/` to check a link without signing in.
+
 Hover over a cloud Bot’s avatar in the expanded Bots list to see **Cloud · Light**
 or **Cloud · Desktop**. Hover over a connected Desktop Bot’s row or focus
 its monitor button with the keyboard. The button takes the place of the

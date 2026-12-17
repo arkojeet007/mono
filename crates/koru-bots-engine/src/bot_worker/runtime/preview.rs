@@ -923,10 +923,17 @@ impl AgentControl for Guest {
                     ]
                     .iter()
                     .any(|name| tool.starts_with(name));
+                let native = tool.strip_prefix("Provider.").is_some_and(|name| {
+                    !name.is_empty()
+                        && name.len() <= 150
+                        && name
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+                });
                 let provider = match self.ticket.provider.as_str() {
                     "grok" => "Grok",
-                    "claude" if connected => "Claude",
-                    "codex" if connected => "Codex",
+                    "claude" if connected || native => "Claude",
+                    "codex" if connected || native => "Codex",
                     _ => return Err(failure()),
                 };
                 let (pending, mut event) = PendingApproval::begin(turn, nonce, tool)?;
