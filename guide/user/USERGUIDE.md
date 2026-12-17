@@ -4464,9 +4464,11 @@ You can keep using the same conversation.
 In a direct chat, a cloud Bot can use connections available to its signed-in
 provider. For example, a Bot with a Google Drive connection can try to read
 a private Sheet in Light or Desktop mode. The provider account still needs
-access to that file. In Codex or Claude chat, send `Koru connections` to
-check which connections the provider reports without sending a model prompt.
-Grok can request connected tools during chat but has no list command.
+access to that file. Send `Koru connections` to check connections without
+sending a model prompt. Codex lists apps with callable tools. Claude lists
+connected servers. Grok lists enabled user MCP servers in the VM and may
+discover additional account tools during chat. Tools shared from Windows
+appear separately.
 
 **Ask first** lets you review account tool calls. **Full access** lets the Bot
 use those tools without asking, including calls that can change data or use
