@@ -26,6 +26,8 @@ use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 
 use koru_network_edge::{NetworkIngress, TransportSession};
 
+pub mod bot_session;
+
 pub use koru_network_edge::PathKind;
 pub use koru_replication::protocol;
 pub use koru_replication::{

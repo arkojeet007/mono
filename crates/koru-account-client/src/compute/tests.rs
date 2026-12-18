@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: MPL-2.0
+use super::*;
+
+struct Fixture(String);
+impl Transport for Fixture {
+    fn send(&self, request: HttpRequest) -> Result<HttpResponse, TransportError> {
+        assert_eq!(request.method, HttpMethod::Post);
+        assert_eq!(
+            request.path_and_query,
+            format!("/v1/account/compute/sessions/{}", uuid::Uuid::from_u128(7))
+        );
+        assert!(
+            request
+                .headers
+                .iter()
+                .any(|(key, value)| key == "authorization" && value == "Bearer test-token")
+        );
+        let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+        assert_eq!(body.as_object().unwrap().len(), 6);
+        assert_eq!(body["intent"], "rejoin");
+        assert!(body.get("owner_id").is_none());
+        Ok(HttpResponse {
+            status: 200,
+            document_removal: false,
+            body: serde_json::to_vec(&serde_json::json!({"peer":self.0})).unwrap(),
+        })
+    }
+}
+
+#[test]
+fn only_pinned_peers_and_the_active_session() {
+    let auth = AccountAuthorization::Bearer(&AccessToken("test-token".into()));
+    let id = |n| ReadUuid(uuid::Uuid::from_u128(n));
+    let client_key = "a".repeat(64);
+    let request = Session {
+        workspace_id: id(1),
+        bot_id: id(2),
+        client: &client_key,
+        desktop: true,
+        intent: Intent::Rejoin,
+        selector: "m1.fixture",
+    };
+    let send = |peer: String| {
+        AccountClient::with_transport(Arc::new(Fixture(peer))).bot_session(&auth, id(7), &request)
+    };
+    assert_eq!(send("b".repeat(64)).unwrap(), "b".repeat(64));
+    for bad in [
+        "0".repeat(64),
+        client_key.clone(),
+        "https://example.invalid".into(),
+    ] {
+        assert!(matches!(send(bad), Err(ClientError::ContractMismatch)));
+    }
+}
