@@ -795,7 +795,13 @@ impl Surface {
                         .decorative()
                         .id(PREVIEW),
                 )
-                .child(self.button(engine, CONTROL, "Take control".into(), false))
+                .child(row("Desktop connection").child(self.button_styled(
+                    engine,
+                    CONTROL,
+                    "Connect".into(),
+                    false,
+                    Some(ActionStyle::Secondary),
+                )))
         });
         #[cfg(not(all(windows, feature = "cloud-bot-preview")))]
         let computer: Option<El> = None;

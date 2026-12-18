@@ -472,6 +472,7 @@ impl MainView {
         let now = Instant::now();
         let mut changed = false;
         let mut actions = Vec::new();
+        let mut controls = Vec::new();
         let mut visible = false;
         let moving = &mut self.cloud_watch.timeline;
         let mut badges = Vec::new();
@@ -527,6 +528,18 @@ impl MainView {
                     actions.push((id, generation, action))
                 }
                 changed |= surface.set_bot_move(ui);
+                let desktop = if i == active {
+                    self.cloud_watch
+                        .routes
+                        .preview(id)
+                        .map(|(_, revision)| *revision.as_bytes())
+                } else {
+                    None
+                };
+                changed |= surface.set_bot_desktop(desktop);
+                if surface.take_bot_control() && i == active && desktop.is_some() {
+                    controls.push(id);
+                }
                 visible |= i == active && surface.bot_move_locked();
             }
         }
@@ -546,6 +559,12 @@ impl MainView {
                 }),
             );
             changed = true;
+        }
+        for id in controls {
+            changed |= self.choose_bot_roster_action(
+                Some(koru_ai_core::bots::BotId::from_uuid(id)),
+                super::super::MenuAction::ControlCloud,
+            );
         }
         for (id, generation, action) in actions {
             if self.move_action(id, generation, action) {

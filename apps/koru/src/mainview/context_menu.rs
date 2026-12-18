@@ -422,6 +422,8 @@ pub enum MenuAction {
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
     RouteGrokChat,
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    RouteLocalVm,
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
     MoveLocal,
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
     SwitchCloudMode {
@@ -1504,6 +1506,8 @@ impl MenuAction {
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             MenuAction::RouteGrokChat => "Move to cloud",
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            MenuAction::RouteLocalVm => "Run in local VM",
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
             MenuAction::MoveLocal => "Move local",
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             MenuAction::SwitchCloudMode { light: true } => "Downgrade to Light",
@@ -2018,6 +2022,8 @@ impl MenuAction {
             }),
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             MenuAction::RouteGrokChat => Some(koru_draw::icons::CLOUD),
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            MenuAction::RouteLocalVm => Some(koru_draw::icons::DESKTOP),
             MenuAction::BotRooms => Some(koru_draw::icons::CHATS_CIRCLE),
             MenuAction::BotArchived(_) | MenuAction::ArchiveBot => Some(koru_draw::icons::ARCHIVE),
             MenuAction::UnarchiveBot => Some(koru_draw::icons::UNARCHIVE),
@@ -2219,6 +2225,7 @@ impl koru_ui::MenuItem for MenuAction {
             Self::ControlCloud
                 | Self::MoveLocal
                 | Self::RouteGrokChat
+                | Self::RouteLocalVm
                 | Self::SwitchCloudMode { .. }
         ) {
             return true;
@@ -2390,9 +2397,10 @@ impl koru_ui::MenuItem for MenuAction {
                     ))
                 }),
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
-            MenuAction::RouteGrokChat | MenuAction::ControlCloud | MenuAction::MoveLocal => {
-                CLOUD_REFUSAL.with(|cell| cell.borrow().map(Cow::Borrowed))
-            }
+            MenuAction::RouteGrokChat
+            | MenuAction::RouteLocalVm
+            | MenuAction::ControlCloud
+            | MenuAction::MoveLocal => CLOUD_REFUSAL.with(|cell| cell.borrow().map(Cow::Borrowed)),
             // The help popover's row that waits on a later phase says so
             // (disabled, never hidden).
             MenuAction::Open | MenuAction::OpenInNewWindow => {

@@ -7333,6 +7333,19 @@ Use **Access** to choose which pages the Bot can edit through Koru and whether
 it may ask other Bots for help. The provider controls its own tools and
 connections separately.
 
+### Moving a Bot to the cloud on Windows
+
+In the cloud preview, choose **Move to cloud** from the Bot’s menu. Select
+the tools you want available in chat, then choose **Cloud Light** for chat
+and Routines without a browser or **Cloud Desktop** for a browser and a
+desktop you can control. Keep this PC online during the preview.
+
+On Cloud Desktop, choose **Connect** under the live preview in the Bot’s
+context pane. If the Bot reports a blocked page or needs you to sign in,
+you may also see **Take control** below its reply. Both open the same
+viewer. After you’ve checked the page, return to chat and tell the Bot
+whether to continue. Some sites may still deny access.
+
 ## A Bot's Library
 
 Open a Bot, then **Settings → Library**. **Open role page** opens its standing

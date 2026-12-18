@@ -53,7 +53,15 @@ impl MainView {
                 #[cfg(all(windows, feature = "cloud-bot-preview"))]
                 let data = data.map(|mut item| {
                     if self.chat_connected(item.bot.as_uuid()) {
-                        item.name.push_str(" · Cloud VM");
+                        let routes = &self.cloud_watch.routes;
+                        let id = item.bot.as_uuid();
+                        item.name.push_str(if routes.light(id) {
+                            " · Cloud Light"
+                        } else if routes.can_view(id) {
+                            " · Cloud Desktop"
+                        } else {
+                            " · Cloud"
+                        });
                     }
                     item
                 });

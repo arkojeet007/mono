@@ -10,6 +10,7 @@ mod tests;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
+    TakeControl,
     Browser,
     CopyCode,
     Paste,
@@ -63,6 +64,9 @@ pub struct Presentation {
 #[derive(Default)]
 pub(super) struct State {
     current: Option<Arc<Presentation>>,
+    desktop: Option<[u8; 32]>,
+    help: Option<(MessageId, Event)>,
+    control: Option<([u8; 32], MessageId)>,
     rows: Vec<Row>,
     hits: Vec<(Rect, Action)>,
     focus: Option<usize>,
@@ -89,7 +93,7 @@ impl State {
         self.current.as_ref()?.progress.as_ref()
     }
     pub(super) fn has_events(&self) -> bool {
-        self.current.as_ref().is_some_and(|s| !s.events.is_empty())
+        self.help.is_some() || self.current.as_ref().is_some_and(|s| !s.events.is_empty())
     }
     pub(super) fn extent(&self) -> f32 {
         self.rows.last().map_or(0., |r| r.top + r.height + CARD_GAP)
@@ -104,6 +108,12 @@ impl State {
         top
     }
     fn fire(&mut self, action: Action) {
+        if action == Action::TakeControl {
+            if let (Some(desktop), Some((id, _))) = (self.desktop, &self.help) {
+                self.control = Some((desktop, *id));
+            }
+            return;
+        }
         if let Some(current) = &self.current {
             self.action = Some((current.generation, action));
         }
@@ -145,7 +155,75 @@ impl State {
     }
 }
 
+// This is only a hint to show a manual action. A provider reply can never
+// start a viewer, select a destination, or send input on the owner's behalf.
+fn browser_needs_help(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    let browser = [
+        "browser", "the site", "the page", "website", "the tab", "chromium",
+    ]
+    .iter()
+    .any(|s| text.contains(s));
+    browser
+        && ![
+            "no captcha",
+            "captcha solved",
+            "no longer blocked",
+            "no sign-in required",
+        ]
+        .iter()
+        .any(|s| text.contains(s))
+        && [
+            "http 403",
+            "403 forbidden",
+            "blocked by network security",
+            "access denied",
+            "blocked my request",
+            "blocked access",
+            "verify you are human",
+            "verify you're human",
+            "captcha",
+            "you need to sign in",
+            "you need to log in",
+            "please sign in",
+            "please log in",
+            "requires you to sign in",
+            "requires a login",
+            "sign-in required",
+            "login required",
+            "take over the browser",
+        ]
+        .iter()
+        .any(|s| text.contains(s))
+}
+
 impl ChatSurface {
+    /// Invalidate both the visible action and any pending click on a new session.
+    pub fn set_bot_desktop(&mut self, desktop: Option<[u8; 32]>) -> bool {
+        if self.bot_move.desktop == desktop {
+            return false;
+        }
+        self.bot_move.desktop = desktop;
+        self.bot_move.help = None;
+        self.bot_move.control = None;
+        self.bot_move.hits.clear();
+        self.bot_move.focus = None;
+        self.messages_dirty = true;
+        true
+    }
+
+    pub fn take_bot_control(&mut self) -> bool {
+        self.bot_move.control.take().is_some_and(|(revision, id)| {
+            self.bot_move.desktop == Some(revision)
+                && !self.bot_move.locked()
+                && self
+                    .transcript
+                    .as_ref()
+                    .and_then(|t| t.messages.last())
+                    .is_some_and(|m| m.id == id)
+        })
+    }
+
     pub fn set_bot_move(&mut self, next: Option<Arc<Presentation>>) -> bool {
         if matches!((&self.bot_move.current,&next),(Some(a),Some(b)) if Arc::ptr_eq(a,b))
             || self.bot_move.current == next
@@ -178,10 +256,28 @@ impl ChatSurface {
     pub(super) fn layout_moves(&mut self, width: f32) {
         let state = &mut self.bot_move;
         state.rows.clear();
-        let Some(current) = &state.current else {
-            return;
-        };
-        for e in &current.events {
+        state.help = None;
+        if state.desktop.is_some()
+            && !state.locked()
+            && let Some(message) = self.transcript.as_ref().and_then(|t| t.messages.last())
+            && message.role == ChatRole::Assistant
+            && message.state == MessageState::Complete
+            && state
+                .current
+                .as_ref()
+                .and_then(|p| p.events.last())
+                .is_none_or(|event| event.at <= message.created_at.millis())
+            && browser_needs_help(&message.markdown)
+        {
+            state.help = Some((message.id, Event {
+                at: i64::MAX, time: String::new(), title: "Help your bot in the browser".into(),
+                body: "Take control to check the page or sign in. When you’re done, return here and tell your bot to continue.".into(),
+                symbol: icons::DESKTOP, provider: None, card: true, success: false,
+                primary: Some(Action::TakeControl), expires: None,
+            }));
+        }
+        let moves = state.current.iter().flat_map(|p| p.events.iter());
+        for e in moves.chain(state.help.iter().map(|(_, e)| e)) {
             let w = width.min(if e.card { 496. } else { width });
             let inner = (w - 32.).max(1.);
             let mut height = if e.card { 46. } else { 26. };
@@ -203,12 +299,16 @@ impl ChatSurface {
                         0.
                     };
             }
-            let before = self.transcript.as_ref().and_then(|t| {
-                t.messages
-                    .iter()
-                    .find(|m| m.created_at.millis() > e.at)
-                    .map(|m| m.id)
-            });
+            let before = self
+                .transcript
+                .as_ref()
+                .filter(|_| e.primary != Some(Action::TakeControl))
+                .and_then(|t| {
+                    t.messages
+                        .iter()
+                        .find(|m| m.created_at.millis() > e.at)
+                        .map(|m| m.id)
+                });
             state.rows.push(Row {
                 before,
                 top: f32::NAN,
@@ -220,11 +320,12 @@ impl ChatSurface {
     pub(super) fn draw_moves(&mut self, canvas: &mut Scene, root: Affine, area: Rect) {
         let state = &mut self.bot_move;
         state.hits.clear();
-        let Some(current) = &state.current else {
-            return;
-        };
         let p = theme::p();
-        for (e, r) in current.events.iter().zip(&state.rows) {
+        let moves = state.current.iter().flat_map(|p| p.events.iter());
+        for (e, r) in moves
+            .chain(state.help.iter().map(|(_, e)| e))
+            .zip(&state.rows)
+        {
             let y = area.y + r.top - self.conversation_scroll;
             if y + r.height < area.y || y > area.y + area.h {
                 continue;
@@ -490,6 +591,7 @@ impl Action {
             Self::CopyCode => "Copy code",
             Self::Paste => "Paste code",
             Self::Retry => "Try again",
+            Self::TakeControl => "Take control",
         }
     }
     fn button(self) -> ActionButton<'static> {

@@ -63,7 +63,7 @@ impl MainView {
             return self.ask_cloud_mode_switch(bot.as_uuid(), light);
         }
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
-        let preparing = action == MenuAction::RouteGrokChat;
+        let preparing = matches!(action, MenuAction::RouteGrokChat | MenuAction::RouteLocalVm);
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
         if preparing && !self.authorize_cloud_move(bot.as_uuid()) {
             return true;
@@ -125,7 +125,9 @@ impl MainView {
         let mut changed = false;
         if let Some((bot, tab, action)) = self.bot_roster_action {
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
-            if action == MenuAction::RouteGrokChat && self.tabs().active_tab().id != tab {
+            if matches!(action, MenuAction::RouteGrokChat | MenuAction::RouteLocalVm)
+                && self.tabs().active_tab().id != tab
+            {
                 self.bot_roster_action = None;
                 return true;
             }
@@ -147,7 +149,9 @@ impl MainView {
                     changed = true;
                 }
                 #[cfg(all(windows, feature = "cloud-bot-preview"))]
-                Some(view) if action == MenuAction::RouteGrokChat => {
+                Some(view)
+                    if matches!(action, MenuAction::RouteGrokChat | MenuAction::RouteLocalVm) =>
+                {
                     let Some(saved) = view.cloud_selection() else {
                         return false;
                     };
@@ -163,7 +167,7 @@ impl MainView {
                         Ok((saved, profile.as_uuid()))
                     });
                     self.bot_roster_action = None;
-                    return self.begin_grok_move(tab, selected);
+                    return self.begin_grok_move(tab, selected, action == MenuAction::RouteLocalVm);
                 }
                 Some(view) if view.identity_loaded() => {
                     // The Role page opens as its own tab once the Bot has
@@ -239,6 +243,9 @@ impl MainView {
                     } else if !archived && row.is_some() {
                         // Keep the action discoverable. Enablement checks both the
                         // effective provider and the shared VM slot at click time.
+                        if self.chat_move_enabled(bot.as_uuid(), MenuAction::RouteLocalVm) {
+                            items.insert(at, MenuAction::RouteLocalVm);
+                        }
                         items.insert(at, self.chat_move_action(bot.as_uuid()));
                     }
                     items

@@ -130,6 +130,7 @@ fn desktop_card_belongs_to_the_visible_bot_and_precedes_sections() {
     let key = v.bot_context.keys()[0];
     assert_eq!(v.bot_context.action(key), Some(Action::Control(bot.id)));
     let control = rect(&v, key);
+    assert!(control.w >= 60. && control.h >= 24., "{control:?}");
     assert!(control.y >= at.y + at.h - 0.1);
     assert!(control.y + control.h <= rect(&v, THREADS_SECTION).y);
     v.cloud_watch.routes = Routes::default();

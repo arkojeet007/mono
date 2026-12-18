@@ -287,10 +287,11 @@ impl Routes {
     }
 
     pub(crate) fn can_move(&self, bot: Uuid) -> bool {
-        self.allows_move(bot, "m1")
-            || self
-                .hosted_prefix()
-                .is_some_and(|p| self.allows_move(bot, p))
+        // A separate development VM action cannot make a full cloud host available.
+        match self.hosted_prefix() {
+            Some(prefix) if !self.selected(bot) => self.allows_move(bot, prefix),
+            _ => self.allows_move(bot, "m1"),
+        }
     }
 
     pub(crate) fn allows_shared(&self, bot: Uuid, unobserved: usize) -> bool {
@@ -362,7 +363,9 @@ impl Routes {
 
     pub(crate) fn preview(&self, bot: Uuid) -> Option<(Route, blake3::Hash)> {
         match self.bots.get(&bot)? {
-            State::Active(s) if !s.route.paired && self.can_view(bot) => Some((s.route, s.revision)),
+            State::Active(s) if !s.route.paired && self.can_view(bot) => {
+                Some((s.route, s.revision))
+            }
             _ => None,
         }
     }

@@ -336,8 +336,9 @@ impl Confirm {
     /// not taken no for an answer; asking it afterwards would mean asking
     /// about work that was already gone.
     ///
-    /// The alternative is the **destructive** one and sits in the middle;
-    /// the corner answer becomes [`ButtonRole::Primary`], because in a
+    /// The middle alternative is destructive for deletion dialogs and
+    /// secondary for neutral questions created with `asking`.
+    /// The corner answer becomes [`ButtonRole::Primary`], because in a
     /// question shaped like this the corner is the safe half and outlining
     /// it in red would say the app thinks it is a mistake. Enter still
     /// answers the declared default -- which is still Cancel unless the
@@ -775,9 +776,8 @@ impl Confirm {
             let role = match hit {
                 Hit::Option(_) => unreachable!(),
                 Hit::Cancel => ButtonRole::Secondary,
-                // The alternative is the destructive half of a
-                // three-answer question; see `with_alternative`.
-                Hit::Alternative => ButtonRole::Destructive,
+                Hit::Alternative if self.badge => ButtonRole::Destructive,
+                Hit::Alternative => ButtonRole::Secondary,
                 Hit::Confirm => self.confirm_role,
             };
             let label: &str = self.label_of(hit);

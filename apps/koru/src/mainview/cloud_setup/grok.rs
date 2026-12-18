@@ -13,7 +13,7 @@ const CHANGED: &str = "The bot or workspace changed. Try moving it again.";
 const UNAVAILABLE: &str = "Could not read the Bot’s conversation and Routines. Try again.";
 
 enum Action {
-    Route,
+    Route { local_vm: bool },
     Confirmed(String, bool),
 }
 
@@ -239,12 +239,12 @@ fn matches_consent(expected: &str, available: &str) -> bool {
             .all(|id| !id.is_empty() && offered.iter().any(|r| r.id == id))
 }
 
-pub(in crate::mainview) fn light_selection(chosen: &str) -> String {
+fn light_selection(chosen: &str) -> String {
     let (base, suffix) = chosen.split_at(chosen.find(".tools-").unwrap_or(chosen.len()));
     format!("{base}.light{suffix}")
 }
 
-pub(in crate::mainview) fn select_tools(selection: &str, dialog: &koru_ui::Confirm) -> String {
+fn select_tools(selection: &str, dialog: &koru_ui::Confirm) -> String {
     let (base, offered) = catalog(selection);
     let chosen: Vec<_> = dialog
         .selected_options()
@@ -258,56 +258,87 @@ pub(in crate::mainview) fn select_tools(selection: &str, dialog: &koru_ui::Confi
     }
 }
 
-fn move_dialog(name: &str, selection: &str, remote: bool, allow_local: bool) -> koru_ui::Confirm {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::mainview) enum MoveModes {
+    LocalVm,
+    Desktop,
+    Light,
+    Both,
+}
+
+impl MoveModes {
+    fn for_route(selection: &str, remote: bool, light: bool, desktop_full: bool) -> Self {
+        if selection.starts_with("s1.") && light {
+            if desktop_full {
+                Self::Light
+            } else {
+                Self::Both
+            }
+        } else if selection.starts_with("m1.") && !remote {
+            Self::LocalVm
+        } else {
+            Self::Desktop
+        }
+    }
+
+    pub(in crate::mainview) fn choose(
+        self,
+        selection: &str,
+        dialog: &koru_ui::Confirm,
+        alternative: bool,
+    ) -> Option<String> {
+        if alternative && self != Self::Both {
+            return None;
+        }
+        let chosen = select_tools(selection, dialog);
+        Some(if alternative || self == Self::Light {
+            light_selection(&chosen)
+        } else {
+            chosen
+        })
+    }
+}
+
+fn move_dialog(name: &str, selection: &str, modes: MoveModes) -> koru_ui::Confirm {
     let (_, offered) = catalog(selection);
     let disabled = offered
         .iter()
         .enumerate()
         .filter_map(|(i, r)| r.id.is_empty().then_some(i))
         .collect();
-    let host = selection.starts_with("a1.") || selection.starts_with("s1.");
-    let (title, destination, action) = if host && allow_local {
-        (
-            format!("Where should {name} run?"),
-            "Agent37 runs your bot in the cloud. Local VM runs it on this PC using WSL. Keep this PC online during the preview.",
-            "Use Agent37",
-        )
-    } else if host {
-        (
-            format!("Move {name} to Agent37?"),
-            "Keep this PC online while your bot runs on Agent37.",
-            "Use Agent37",
-        )
-    } else if remote {
+    let (description, action) = match modes {
+        MoveModes::Both => (
+            "Cloud Light runs chat and Routines without a browser.\nCloud Desktop adds a browser and lets you take control.",
+            "Cloud Desktop",
+        ),
+        MoveModes::Light => (
+            "All cloud desktops are in use. Cloud Light runs chat and Routines without a browser.",
+            "Cloud Light",
+        ),
+        MoveModes::Desktop => (
+            "Cloud Desktop includes a browser and a desktop you can control.",
+            "Cloud Desktop",
+        ),
+        MoveModes::LocalVm => ("This VM runs on this PC using WSL.", "Run locally"),
+    };
+    let (title, mut body) = if modes == MoveModes::LocalVm {
+        (format!("Run {name} in a local VM?"), description.to_owned())
+    } else {
         (
             format!("Move {name} to the cloud?"),
-            "Your bot will run on a remote host. Keep this PC online during the preview.",
-            "Move to cloud",
-        )
-    } else {
-        (
-            format!("Run {name} in a local VM?"),
-            "This preview runs in a Firecracker VM on this PC using WSL.",
-            "Use local VM",
+            format!("{description}\n\nKeep this PC online during the preview."),
         )
     };
-    let details = if offered.is_empty() && selection.starts_with("s1.") {
-        "Your Routines and results move with your bot. Active Routines can use your subscription while Koru is closed. Local files stay here."
-    } else if selection.starts_with("s1.") {
-        "Your Routines and results move with your bot. Active Routines can use your subscription without the selected tools. Local files stay here. Selected tools connect through this PC and can use credits and make changes without asking under Full access."
-    } else if offered.is_empty() {
-        "Your bot gets its own browser and files. Local files stay here. Saved Routines resume and can use your subscription even when Koru is closed."
-    } else {
-        "Selected tools connect through this PC and can act on it. With Full access, they can use credits and make changes without asking. Koru Cloud requires sign-in for read access. Saved Routines resume without these tools."
-    };
-    let dialog = koru_ui::Confirm::asking(
-        title,
-        format!("{destination}\n\n{details}"),
-        action,
-        "Cancel",
-    );
-    let dialog = if host && allow_local {
-        dialog.with_alternative("Local VM")
+    if selection.starts_with("s1.") {
+        body.push_str(" Routines and results move with your bot. Local files stay here.");
+    }
+    body.push_str("\nActive Routines can use your subscription even when Koru is closed.");
+    if !offered.is_empty() {
+        body.push_str("\n\nSelected tools use this PC for chat only. With Full access, they can spend credits and make changes without asking.");
+    }
+    let dialog = koru_ui::Confirm::asking(title, body, action, "Cancel");
+    let dialog = if modes == MoveModes::Both {
+        dialog.with_alternative("Cloud Light")
     } else {
         dialog
     };
@@ -327,8 +358,9 @@ impl MainView {
         &mut self,
         tab: u64,
         selected: Result<(Bot, Uuid)>,
+        local_vm: bool,
     ) -> bool {
-        self.inspect_grok(tab, selected, Action::Route)
+        self.inspect_grok(tab, selected, Action::Route { local_vm })
     }
 
     pub(in crate::mainview) fn confirm_grok_reply(
@@ -473,7 +505,7 @@ impl MainView {
             }
         };
         match p.action {
-            Action::Route => {
+            Action::Route { local_vm } => {
                 if self.confirm.is_some() {
                     return self.open_cloud_setup(Err("Finish the open question and try again."));
                 }
@@ -482,14 +514,23 @@ impl MainView {
                 let allow_local = !selection.starts_with("s1.")
                     && self.cloud_watch.moves.is_empty()
                     && routes.allows_move(bot, "m1");
+                if local_vm
+                    && (!allow_local || routes.selected(bot) || !selection.starts_with("m1."))
+                {
+                    return self.open_cloud_setup(Err(
+                        "This bot can’t run in a local VM. Try moving it to the cloud.",
+                    ));
+                }
                 if selection.starts_with("s1.")
                     && (routes.hosted_prefix() != Some("s1") || !self.shared_slot_available(bot))
                 {
                     return self.open_cloud_setup(Err(
-                        "Moving Routines requires an available Agent37 slot.",
+                        "Moving Routines requires an available cloud computer.",
                     ));
                 }
-                let selection = if let Some(rest) = selection.strip_prefix("m1.") {
+                let selection = if local_vm {
+                    selection
+                } else if let Some(rest) = selection.strip_prefix("m1.") {
                     if let Some(prefix) = routes.hosted_prefix().filter(|p| {
                         if *p == "s1" {
                             self.shared_slot_available(bot)
@@ -498,7 +539,9 @@ impl MainView {
                         }
                     }) {
                         format!("{prefix}.{rest}")
-                    } else if allow_local {
+                    } else if allow_local
+                        && (routes.selected(bot) || routes.hosted_prefix().is_none())
+                    {
                         selection
                     } else {
                         return self.open_cloud_setup(Err(
@@ -508,15 +551,16 @@ impl MainView {
                 } else {
                     selection
                 };
+                let modes = MoveModes::for_route(
+                    &selection,
+                    routes.selected(bot),
+                    routes.supports_light(),
+                    routes.desktop_full(),
+                );
                 self.toast = None;
                 self.confirm = Some((
                     if !selection.starts_with("r1.") {
-                        move_dialog(
-                            &p.selected.config.name,
-                            &selection,
-                            routes.selected(p.selected.id.as_uuid()),
-                            allow_local,
-                        )
+                        move_dialog(&p.selected.config.name, &selection, modes)
                     } else {
                         koru_ui::Confirm::asking(
                             "Move local?",
@@ -530,6 +574,7 @@ impl MainView {
                         bot: p.selected.id,
                         profile: p.profile,
                         selection,
+                        modes,
                     },
                 ));
                 true

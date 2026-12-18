@@ -118,6 +118,7 @@ fn cancel_or_missing_tab_cannot_launch_the_reply_test() {
                 bot: BotId::mint(),
                 profile: Uuid::new_v4(),
                 selection: "stale".into(),
+                modes: MoveModes::Desktop,
             },
         ));
         assert!(view.settle_confirm(yes));
@@ -178,10 +179,10 @@ fn fixture() -> (Bot, Uuid, thread::Snapshot) {
 #[test]
 fn move_never_adds_an_integration_without_consent_or_silently_drops_one() {
     let offered = r#"m1.test.catalog:[{"id":"koru","label":"Cloud"},{"id":"xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","label":"Desktop"},{"id":"","label":"Unavailable"}]"#;
-    let mut dialog = move_dialog("Bot", offered, true, false);
-    assert!(dialog.body().contains("remote host"));
+    let mut dialog = move_dialog("Bot", offered, MoveModes::Desktop);
+    assert!(dialog.body().contains("Cloud Desktop"));
     assert!(
-        move_dialog("Bot", offered, false, true)
+        move_dialog("Bot", offered, MoveModes::LocalVm)
             .body()
             .contains("on this PC using WSL")
     );
@@ -210,7 +211,7 @@ fn move_never_adds_an_integration_without_consent_or_silently_drops_one() {
     dialog.activate_option(1);
     assert_eq!(select_tools(offered, &dialog), "m1.test");
     assert!(
-        !move_dialog("Bot", "m1.test", true, false)
+        !move_dialog("Bot", "m1.test", MoveModes::Desktop)
             .body()
             .contains("Treg")
     );
@@ -221,20 +222,40 @@ fn agent37_keeps_the_selection_through_revalidation_and_sign_in() {
     let original = r#"m1.test.catalog:[{"id":"koru","label":"Cloud"}]"#;
     let hosted = original.replacen("m1.", "a1.", 1);
     let shared = original.replacen("m1.", "s1.", 1);
-    let mut shared_dialog = move_dialog("Tres", &shared, false, true);
-    assert!(shared_dialog.body().contains("Agent37") && shared_dialog.body().contains("WSL"));
+    let modes = MoveModes::for_route(&shared, false, true, false);
+    assert_eq!(modes, MoveModes::Both);
+    let mut shared_dialog = move_dialog("Tres", &shared, modes);
+    assert!(!shared_dialog.body().contains("Agent37") && !shared_dialog.body().contains("WSL"));
+    let mut engine = koru_draw::text::TextEngine::new();
+    let buttons = |d: &koru_ui::Confirm, e: &mut koru_draw::text::TextEngine| {
+        d.answers(e, (1000., 800.))
+            .into_iter()
+            .map(|(_, label, _)| label)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        buttons(&shared_dialog, &mut engine),
+        ["Cancel", "Cloud Light", "Cloud Desktop"]
+    );
+    assert_eq!(shared_dialog.default_action(), None);
     shared_dialog.activate_option(0);
-    let shared_move = select_tools(&shared, &shared_dialog);
+    let shared_move = modes.choose(&shared, &shared_dialog, false).unwrap();
     assert_eq!(shared_move, "s1.test.tools-koru");
-    let light = light_selection(&shared_move);
+    let light = modes.choose(&shared, &shared_dialog, true).unwrap();
     assert_eq!(light, "s1.test.light.tools-koru");
     assert!(matches_consent(&light, original));
     assert!(!matches_consent(&light, "m1.test"));
     assert!(!matches_consent("a1.test.light.tools-koru", original));
     assert!(matches_consent(&shared_move, original));
     assert!(!matches_consent(&shared_move, &hosted));
-    let mut dialog = move_dialog("Tres", &hosted, false, true);
-    assert!(dialog.body().contains("Agent37") && dialog.body().contains("WSL"));
+    let full = MoveModes::for_route(&shared, false, true, true);
+    let mut light_only = move_dialog("Tres", &shared, full);
+    light_only.activate_option(0);
+    assert_eq!(buttons(&light_only, &mut engine), ["Cancel", "Cloud Light"]);
+    assert_eq!(full.choose(&shared, &light_only, false), Some(light));
+    assert_eq!(full.choose(&shared, &light_only, true), None);
+    let mut dialog = move_dialog("Tres", &hosted, MoveModes::Desktop);
+    assert_eq!(buttons(&dialog, &mut engine), ["Cancel", "Cloud Desktop"]);
     assert!(dialog.default_action().is_none());
     dialog.activate_option(0);
     let chosen = select_tools(&hosted, &dialog);
@@ -246,10 +267,10 @@ fn agent37_keeps_the_selection_through_revalidation_and_sign_in() {
         &chosen,
         &original.replace("test", "changed")
     ));
-    assert!(
-        move_dialog("Tres", &hosted, false, false)
-            .title()
-            .contains("Agent37")
+    assert_eq!(dialog.title(), "Move Tres to the cloud?");
+    assert_eq!(
+        MoveModes::for_route(original, false, true, false),
+        MoveModes::LocalVm
     );
 }
 

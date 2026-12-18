@@ -779,6 +779,14 @@ impl MainView {
                 .get(&bot)
                 .is_some_and(|h| h.ui.progress.is_some())
             && match action {
+                super::MenuAction::RouteLocalVm => {
+                    let routes = &self.cloud_watch.routes;
+                    self.cloud_watch.ready
+                        && self.cloud_watch.moves.is_empty()
+                        && routes.hosted_prefix().is_some()
+                        && !routes.selected(bot)
+                        && routes.allows_move(bot, "m1")
+                }
                 super::MenuAction::RouteGrokChat => {
                     self.cloud_watch.ready
                         && if self.cloud_watch.moves.is_empty() {

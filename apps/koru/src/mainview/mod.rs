@@ -5401,6 +5401,7 @@ impl MainView {
                 (
                     Some(bot),
                     MenuAction::RouteGrokChat
+                    | MenuAction::RouteLocalVm
                     | MenuAction::MoveLocal
                     | MenuAction::ControlCloud
                     | MenuAction::SwitchCloudMode { .. },

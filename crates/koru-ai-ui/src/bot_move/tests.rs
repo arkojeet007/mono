@@ -1,6 +1,55 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
 use crate::managed_surface::tests::surface;
+
+#[test]
+fn browser_help_is_manual_and_bound_to_the_current_desktop_and_reply() {
+    let mut chat = crate::tests::chat_scrolled_to_its_end();
+    let last = chat
+        .transcript
+        .as_mut()
+        .unwrap()
+        .messages
+        .last_mut()
+        .unwrap();
+    last.markdown =
+        "The browser is open on Reddit. Reddit answered with HTTP 403. The tab is still open."
+            .into();
+    chat.layout_moves(500.);
+    assert!(chat.bot_move.help.is_none());
+    chat.set_bot_desktop(Some([1; 32]));
+    chat.scroll_loaded_chat_to_bottom = true;
+    chat.set_viewport(Rect::new(0., 0., 840., 640.));
+    chat.draw(&mut Scene::new(), Affine::IDENTITY);
+    assert_eq!(chat.bot_move.rows.len(), 1);
+    assert!(chat.bot_move.rows[0].top > chat.message_layouts.last().unwrap().top);
+    assert!(!chat.take_bot_control());
+    let (button, action) = chat.bot_move.hits[0];
+    assert_eq!(action, Action::TakeControl);
+    assert!(chat.mouse_down(button.x + 3., button.y + 3.));
+    assert!(chat.take_bot_control());
+    assert!(!chat.take_bot_control());
+    chat.bot_move.fire(Action::TakeControl);
+    chat.set_bot_desktop(Some([2; 32]));
+    assert!(!chat.take_bot_control());
+    chat.layout_moves(500.);
+    chat.bot_move.fire(Action::TakeControl);
+    chat.transcript.as_mut().unwrap().messages.pop();
+    assert!(!chat.take_bot_control());
+    chat.layout_moves(500.);
+    assert!(chat.bot_move.help.is_none());
+}
+
+#[test]
+fn browser_help_skips_unrelated_errors_and_successes() {
+    assert!(!browser_needs_help("The API returned HTTP 403."));
+    assert!(!browser_needs_help("The page loaded with no CAPTCHA."));
+    assert!(browser_needs_help(
+        "The page says you've been blocked by network security."
+    ));
+    assert!(browser_needs_help("Please sign in using the browser."));
+}
+
 fn moving() -> Presentation {
     let started = Instant::now();
     Presentation {

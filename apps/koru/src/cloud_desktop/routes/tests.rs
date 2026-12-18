@@ -158,6 +158,7 @@ fn shared_routes_keep_each_viewer_and_chat_separate_through_return_and_reconnect
         assert!(routes.allows_move_on(local, "m1", koru_channel::ReleaseChannel::Internal));
     }
     assert!(!routes.allows_move(local, "s1"));
+    assert!(!routes.can_move(local));
     assert!(!routes.accepts_identity(Uuid::new_v4(), Uuid::new_v4()));
     assert!(!routes.accepts_identity(owner, Uuid::new_v5(&bots[1], b"thread")));
     assert!(routes.accepts_identity(owner, Uuid::new_v4()));
