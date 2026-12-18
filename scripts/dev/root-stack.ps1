@@ -304,7 +304,11 @@ try {
     if ($preview) {
         $env:KORU_ROOT = $Root
         $env:KORU_ENABLE_AGENTS = '1'
-        Write-Host "[Koru] local cloud Bot preview enabled"
+        if ($env:BOT_CHECKOUT_SANDBOX -eq '1') {
+            Write-Host "[Koru] Cloud Bots checkout test mode (simulated deployment)"
+        } else {
+            Write-Host "[Koru] Cloud Bots placement preview (real VM)"
+        }
     }
     Use-SharedDevelopmentDictionaries $repo
     Write-Host "[Koru] isolated root: $Root"

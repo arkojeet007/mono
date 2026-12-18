@@ -678,6 +678,14 @@ settings. The profile keeps its own binaries and placement tickets in
 `target\cloud-preview`. Reopen with `koru.bat root-open .dev-data\root-cloud`.
 Other custom roots continue to use the ordinary build.
 
+For repeat checkout tests, put `BOT_CHECKOUT_SANDBOX=1` in the test
+profile's `.dev-data\root-cloud\.env.local` and restart that profile.
+The shell takes precedence over the file. Check that the launcher prints
+`checkout test mode (simulated deployment)`. A flag set in one PowerShell
+session does not persist when launching from a new terminal. If you see
+`placement preview (real VM)`, Move to cloud requests a real session
+for the signed-in account and the current workspace.
+
 In New Bot, choose Cloud while signed out and check that the sign-in
 prompt opens before creation. After signing in, select Cloud with a
 supported provider. Create once, then cancel the cloud review. The same

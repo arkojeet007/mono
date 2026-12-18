@@ -85,7 +85,7 @@ class RootArguments(unittest.TestCase):
             )
         self.env = os.environ.copy()
         for key in list(self.env):
-            if key.startswith(("KORU_", "ROOT_COMMAND_")) or key == "CARGO_TARGET_DIR":
+            if key.startswith(("KORU_", "ROOT_COMMAND_")) or key in ("CARGO_TARGET_DIR", "BOT_CHECKOUT_SANDBOX"):
                 del self.env[key]
         system = Path(os.environ["SystemRoot"]) / "System32"
         self.env.update({
@@ -147,8 +147,13 @@ class RootArguments(unittest.TestCase):
         for name in ("koru", "koru-agent", "koru-mcp", "koru-read-worker", "koru-bot-session"):
             (build / (name + ".exe")).touch()
         (build / "vm-existing.json").touch()
+        profile = self.repo / ".dev-data/root-cloud"
+        profile.mkdir()
+        (profile / ".env.local").write_text("BOT_CHECKOUT_SANDBOX=1\n")
         result = self.run_launcher("root", ".dev-data\\root-cloud")
         self.assert_ok(result)
+        self.assertIn("checkout test mode (simulated deployment)", result.stdout)
+        self.assertNotIn("placement preview (real VM)", result.stdout)
         features = self.calls("cargo")[0][-1].split(",")
         self.assertIn("koru/cloud-bot-preview", features)
         self.assertIn("koru-agent/cloud-bot-preview", features)

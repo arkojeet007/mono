@@ -171,7 +171,7 @@ impl Stage {
                 "Couldn’t connect all selected tools. Your bot stayed here. Check the connections or choose fewer tools."
             }
             Self::ChatUnavailable => {
-                "Could not connect. Check the VM login and model. Chat is on Windows."
+                "Koru couldn’t open a cloud session for this workspace. Your bot stayed on this device."
             }
             Self::ChatHeld => {
                 "VM session interrupted. Check the last reply before restoring local chat."
