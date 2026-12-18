@@ -477,6 +477,7 @@ pub(super) enum Check {
 }
 
 pub(super) struct Watch {
+    attempts: std::collections::BTreeMap<uuid::Uuid, uuid::Uuid>,
     // Keep each outstanding confirmation tied to the account that opened it.
     move_accounts: std::collections::BTreeMap<uuid::Uuid, (u64, String)>,
     moves: std::collections::BTreeMap<uuid::Uuid, SharedMove>,
@@ -517,6 +518,48 @@ fn rescan(
     last
 }
 
+// A second move of an unchanged conversation must not reuse a drained
+// placement. Keep consent validation on the original, unsalted selection.
+fn pool_selection(selector: &str, attempt: uuid::Uuid) -> Option<String> {
+    let selection = MoveSelection::parse(selector)?;
+    if selection.target != "s1" || attempt.is_nil() {
+        return None;
+    }
+    let digest = selection.payload.split('.').nth(4)?;
+    let mut hash = blake3::Hasher::new_derive_key("Koru confirmed cloud move v1");
+    hash.update(attempt.as_bytes());
+    hash.update(selector.as_bytes());
+    let start = selector
+        .split('.')
+        .take(5)
+        .map(|s| s.len() + 1)
+        .sum::<usize>();
+    let mut bound = selector.to_owned();
+    bound.replace_range(
+        start..start + digest.len(),
+        hash.finalize().to_hex().as_str(),
+    );
+    Some(bound)
+}
+
+#[derive(Default)]
+struct Rejoins(std::collections::BTreeMap<uuid::Uuid, (Instant, usize)>);
+
+impl Rejoins {
+    fn due(&mut self, bot: uuid::Uuid, now: Instant) -> bool {
+        let (next, n) = self.0.entry(bot).or_insert((now, 0));
+        let Some(delay) = [5, 20, 60, 120, 240].get(*n) else {
+            return false;
+        };
+        if now < *next {
+            return false;
+        }
+        *next = now + std::time::Duration::from_secs(*delay);
+        *n += 1;
+        true
+    }
+}
+
 impl Watch {
     pub(super) fn start(agent: Option<&crate::agent::AgentLink>) -> Self {
         let (send, changes) = std::sync::mpsc::channel();
@@ -551,6 +594,7 @@ impl Watch {
                     };
                     let mut handle = subscribe();
                     let mut seen: Option<Routes> = None;
+                    let mut retries = Rejoins::default();
                     let mut check = true;
                     while open.strong_count() > 0 {
                         let next = if check {
@@ -562,6 +606,34 @@ impl Watch {
                         };
                         if let Some(mut routes) = next {
                             routes.refresh_listeners();
+                            retries.0.retain(|id, _| routes.needs_rejoin(*id));
+                            if agent.account_state().stage
+                                == koru_agent_wire::AccountStage::SignedIn
+                            {
+                                for bot in routes.ids().filter(|id| routes.needs_rejoin(*id)) {
+                                    if !retries.due(bot, Instant::now()) {
+                                        continue;
+                                    }
+                                    // The companion holds the exclusive Bot lock. It can
+                                    // only attach using the original handoff and ticket.
+                                    use std::{
+                                        os::windows::process::CommandExt,
+                                        process::{Command, Stdio},
+                                    };
+                                    let _ = Command::new("python")
+                                        .args(["-I", "-B", "-u"])
+                                        .arg(dir.join("route.py"))
+                                        .arg("--rejoin-pool")
+                                        .arg(bot.simple().to_string())
+                                        .creation_flags(0x08000000)
+                                        .stdin(Stdio::null())
+                                        .stdout(Stdio::null())
+                                        .stderr(Stdio::null())
+                                        .spawn();
+                                }
+                            } else {
+                                retries.0.clear();
+                            }
                             if seen.as_ref() != Some(&routes) {
                                 if send.send(routes.clone()).is_err() {
                                     break;
@@ -599,6 +671,7 @@ impl Watch {
             changes,
             moves: Default::default(),
             move_accounts: Default::default(),
+            attempts: Default::default(),
             timeline: Default::default(),
             routes: Routes::default(),
             ready: cfg!(test) || agent.is_none(),
@@ -935,6 +1008,15 @@ impl MainView {
         let resume = tab
             .filter(|_| bot.is_some())
             .map(|tab| (tab, selector.clone()));
+        let attempt = shared.as_ref().and_then(|(id, _, _)| {
+            if resumed {
+                self.cloud_watch.attempts.remove(id)
+            } else {
+                let attempt = uuid::Uuid::new_v4();
+                self.cloud_watch.attempts.insert(*id, attempt);
+                Some(attempt)
+            }
+        });
         let (sender, receiver) = std::sync::mpsc::channel();
         #[cfg(not(test))]
         {
@@ -948,8 +1030,26 @@ impl MainView {
             if std::thread::Builder::new()
                 .name("cloud-check".into())
                 .spawn(move || {
-                    let end = run_check(selector.clone(), |s| send(Progress::Stage(s)))
-                        .unwrap_or(Stage::Failed);
+                    let pool = selector.starts_with("s1.")
+                        && tab.is_some()
+                        && std::env::current_exe()
+                            .is_ok_and(|p| p.with_file_name("agent37.pool").is_file());
+                    let selector = if pool {
+                        let Some(bound) = attempt.and_then(|id| pool_selection(&selector, id))
+                        else {
+                            send(Progress::Stage(Stage::Failed));
+                            return;
+                        };
+                        bound
+                    } else {
+                        selector
+                    };
+                    let end = if pool && !resumed {
+                        Stage::ChatUnavailable
+                    } else {
+                        run_check(selector.clone(), |s| send(Progress::Stage(s)))
+                            .unwrap_or(Stage::Failed)
+                    };
                     send(Progress::Stage(match end {
                         Stage::ChatUnavailable if tab.is_some() && !resumed => {
                             send(Progress::Stage(Stage::SigningIn));
@@ -974,7 +1074,7 @@ impl MainView {
         }
         #[cfg(test)]
         {
-            let _ = resumed;
+            let _ = (resumed, attempt);
             let _ = sender.send(Progress::Stage(Stage::ChatFailed));
         }
         if let Some((id, tab, approved)) = shared {

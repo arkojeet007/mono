@@ -27,6 +27,7 @@ enum State {
 
 #[derive(Default, Clone, PartialEq, Eq)]
 pub(crate) struct Routes {
+    pool: bool,
     light_available: bool,
     bots: BTreeMap<Uuid, State>,
     disconnected: BTreeSet<Uuid>,
@@ -108,6 +109,7 @@ impl Routes {
         let exe = std::env::current_exe()?;
         let dir = exe.parent().ok_or(std::io::ErrorKind::NotFound)?;
         let mut routes = Self {
+            pool: dir.join("agent37.pool").is_file(),
             light_available: dir.join("agent37.light").is_file(),
             host: Host::read(dir)?,
             ..Self::default()
@@ -157,6 +159,12 @@ impl Routes {
     pub(crate) fn contains(&self, bot: Uuid) -> bool {
         self.bots.contains_key(&bot)
     }
+    pub(crate) fn needs_rejoin(&self, bot: Uuid) -> bool {
+        self.pool
+            && self.disconnected(bot)
+            && matches!(self.bots.get(&bot),Some(State::Active(s)) if s.route.remote && !s.route.paired)
+    }
+
     pub(crate) fn disconnected(&self, bot: Uuid) -> bool {
         self.disconnected.contains(&bot)
     }
@@ -332,6 +340,10 @@ impl Routes {
     }
 
     pub(crate) fn switch_target(&self, bot: Uuid) -> Option<bool> {
+        // Mode changes require a new capacity decision from the pool.
+        if self.pool {
+            return None;
+        }
         let State::Active(stamp) = self.bots.get(&bot)? else {
             return None;
         };

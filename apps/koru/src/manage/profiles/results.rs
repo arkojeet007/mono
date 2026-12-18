@@ -375,6 +375,7 @@ impl ProfilesController {
             | AccountOperationResult::CloudFileRemoval { .. }
             | AccountOperationResult::CloudSubscription { .. }
             | AccountOperationResult::CloudAccess { .. }
+            | AccountOperationResult::BotSession { .. }
             | AccountOperationResult::CheckoutFinished { .. }
             | AccountOperationResult::CloudSync { .. } => return false,
             AccountOperationResult::AccountCreationRequired => {

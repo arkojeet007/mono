@@ -6,6 +6,28 @@ mod cloud_document;
 mod cloud_sync;
 
 #[test]
+fn move_key_survives_key_rotation_and_binds_account_mode_and_scope() {
+    let owner = uuid::Uuid::new_v4().to_string();
+    let ids = (1..=5)
+        .map(|id| uuid::Uuid::from_u128(id).simple().to_string())
+        .collect::<String>();
+    let selector = format!("m1.{}.{ids}.grok.61.{}.2.0", "a".repeat(32), "b".repeat(64));
+    let get = |o: &str, desktop, key: &str| {
+        bot_session_ids(o, &selector, desktop, &key.repeat(64)).unwrap()
+    };
+    let (req, workspace, bot) = get(&owner, false, "a");
+    assert_eq!(workspace.0, uuid::Uuid::from_u128(3));
+    assert_eq!(bot.0, uuid::Uuid::from_u128(4));
+    assert_eq!(req.0, get(&owner, false, "b").0.0);
+    assert_ne!(req.0, get(&owner, true, "a").0.0);
+    assert_ne!(
+        req.0,
+        get(&uuid::Uuid::new_v4().to_string(), false, "a").0.0
+    );
+    assert!(bot_session_ids(&owner, "m1.invalid", false, &"a".repeat(64)).is_err());
+}
+
+#[test]
 fn rate_limited_account_calls_remain_retryable_and_do_not_revoke_session() {
     let error = ClientError::RateLimited {
         retry_after_millis: 42_000,

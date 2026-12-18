@@ -120,6 +120,24 @@ fn local_vm_is_only_available_in_internal_builds() {
 }
 
 #[test]
+fn only_a_missing_pool_listener_requests_rejoin() {
+    let owner = Uuid::new_v4();
+    let bot = Uuid::new_v4();
+    let local = Uuid::new_v4();
+    let mut routes = Routes::shared_fixture(owner, &[]);
+    routes.observe(bot, &hosted_ticket(bot, owner, 0));
+    routes.observe(local, &ticket(local, owner, false, false));
+    routes.observe_listeners(&BTreeSet::new());
+    assert!(!routes.needs_rejoin(bot));
+    routes.pool = true;
+    assert!(routes.needs_rejoin(bot));
+    assert!(!routes.needs_rejoin(local));
+    assert_eq!(routes.switch_target(bot), None);
+    routes.disconnected.clear();
+    assert!(!routes.needs_rejoin(bot));
+}
+
+#[test]
 fn shared_routes_keep_each_viewer_and_chat_separate_through_return_and_reconnect() {
     let owner = Uuid::new_v4();
     let local = Uuid::new_v4();

@@ -1,5 +1,42 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
+
+#[test]
+fn new_move_of_unchanged_chat_has_a_distinct_pool_binding() {
+    let original = format!(
+        "s1.{}.{}.grok.64656661756c74.{}.1.0.light.tools-treg",
+        "1".repeat(32),
+        "2".repeat(160),
+        "3".repeat(64)
+    );
+    let attempt = uuid::Uuid::new_v4();
+    let bound = pool_selection(&original, attempt).unwrap();
+    assert_eq!(pool_selection(&original, attempt).unwrap(), bound);
+    assert_ne!(
+        pool_selection(&original, uuid::Uuid::new_v4()).unwrap(),
+        bound
+    );
+    let (_, request) = MoveSelection::parse(&bound).unwrap().signin();
+    assert_eq!(format!("s1.{}.light.tools-treg", &request[3..]), bound);
+    assert_ne!(bound, original);
+}
+
+#[test]
+fn pool_rejoin_is_per_bot_and_bounded_across_rescans() {
+    let mut retries = Rejoins::default();
+    let a = uuid::Uuid::from_u128(1);
+    let b = uuid::Uuid::from_u128(2);
+    let now = Instant::now();
+    assert!(retries.due(a, now));
+    assert!(!retries.due(a, now));
+    assert!(retries.due(b, now));
+    for seconds in [5, 25, 85, 205] {
+        assert!(retries.due(a, now + std::time::Duration::from_secs(seconds)));
+    }
+    assert!(!retries.due(a, now + std::time::Duration::from_secs(1000)));
+    retries.0.remove(&a);
+    assert!(retries.due(a, now));
+}
 use koru_ai_core::bots::{BotId, BotRequestId, DeviceId};
 use koru_store_core::ids::WorkspaceId;
 

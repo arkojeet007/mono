@@ -134,20 +134,43 @@ pub struct Carrier {
     recv: iroh::endpoint::RecvStream,
 }
 impl Carrier {
-    /// A sign-in ticket has a one-way challenge stream. The existing
-    /// provider-specific challenge parser must validate links before use.
-    pub async fn sign_in(mut self, writer: impl tokio::io::AsyncWrite + Unpin) -> io::Result<()> {
-        use tokio::io::AsyncReadExt;
+    /// The provider-specific challenge parser validates links. Only a
+    /// provider requiring a pasted code receives a single response.
+    pub async fn sign_in(
+        mut self,
+        writer: impl tokio::io::AsyncWrite + Unpin,
+        code: Option<impl tokio::io::AsyncRead + Unpin>,
+    ) -> io::Result<()> {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt};
         self.send
             .write_all(&[1])
             .await
             .map_err(|_| io::ErrorKind::BrokenPipe)?;
         let mut writer = writer;
         let mut input = self.recv.take(32769);
-        let bytes = tokio::time::timeout(
-            Duration::from_secs(350),
-            tokio::io::copy(&mut input, &mut writer),
-        )
+        let respond = async {
+            if let Some(reader) = code {
+                let mut line = Vec::new();
+                tokio::io::BufReader::new(reader.take(514))
+                    .read_until(b'\n', &mut line)
+                    .await?;
+                if !line.ends_with(b"\n") || line.len() > 513 {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                self.send
+                    .write_all(&line)
+                    .await
+                    .map_err(|_| io::ErrorKind::BrokenPipe)?;
+                self.send.finish().map_err(|_| io::ErrorKind::BrokenPipe)?;
+            }
+            std::future::pending::<io::Result<u64>>().await
+        };
+        let bytes = tokio::time::timeout(Duration::from_secs(350), async {
+            tokio::select! {
+                result=respond=>result,
+                result=tokio::io::copy(&mut input,&mut writer)=>result,
+            }
+        })
         .await
         .map_err(|_| io::ErrorKind::TimedOut)??;
         self.link.close(0u32.into(), b"done");
@@ -173,6 +196,22 @@ impl Carrier {
             sent=tokio::io::copy(&mut reader,&mut send)=>sent.map(|_|()),
             received=tokio::io::copy(&mut recv,&mut writer)=>received.map(|_|()),
             _=link.closed()=>Err(io::ErrorKind::ConnectionAborted.into())
+        };
+        let result = match result {
+            Ok(()) => tokio::time::timeout(Duration::from_secs(16), async {
+                let mut receipt = link
+                    .accept_uni()
+                    .await
+                    .map_err(|_| io::ErrorKind::ConnectionAborted)?;
+                if matches!(receipt.read_to_end(8).await.as_deref(), Ok(b"closed")) {
+                    Ok(())
+                } else {
+                    Err(io::ErrorKind::InvalidData.into())
+                }
+            })
+            .await
+            .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into())),
+            err => err,
         };
         link.close(0u32.into(), b"detach");
         endpoint.close().await;

@@ -999,6 +999,7 @@ fn operation_result(
         // Desktop-only card query has no mobile command or projection yet.
         AccountOperationResult::CloudSubscription { .. }
         | AccountOperationResult::CloudAccess { .. }
+        | AccountOperationResult::BotSession { .. }
         | AccountOperationResult::CheckoutFinished { .. } => "completed",
         AccountOperationResult::AccountCreationRequired => "account_creation_required",
         AccountOperationResult::SignedOut => "signed_out",

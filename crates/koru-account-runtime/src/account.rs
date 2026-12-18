@@ -2740,6 +2740,7 @@ impl AccountService for ProductionAccountService {
             AccountCommand::InspectAccountSession
                 | AccountCommand::InspectCloudSubscription { .. }
                 | AccountCommand::InspectCloudAccess { .. }
+                | AccountCommand::OpenBotSession { .. }
                 | AccountCommand::StartCheckout { .. }
                 | AccountCommand::InspectCloudPlan { .. }
                 | AccountCommand::InspectCloudUsageWorkspaces { .. }
@@ -2757,6 +2758,7 @@ impl AccountService for ProductionAccountService {
             AccountCommand::InspectAccountSession
                 | AccountCommand::InspectCloudSubscription { .. }
                 | AccountCommand::InspectCloudAccess { .. }
+                | AccountCommand::OpenBotSession { .. }
                 | AccountCommand::StartCheckout { .. }
                 | AccountCommand::InspectCloudPlan { .. }
                 | AccountCommand::InspectCloudUsageWorkspaces { .. }
@@ -2905,6 +2907,55 @@ impl AccountService for ProductionAccountService {
                         current: subscription.map(|status| status.current),
                         access: subscription.map(|status| status.cloud_access),
                         subscription_kind: kind,
+                    },
+                    follow_up: None,
+                })
+            }
+            AccountCommand::OpenBotSession {
+                account,
+                intent,
+                desktop,
+                client,
+                selector,
+            } => {
+                use koru_account_client::compute::{Intent, Session};
+                use koru_agent_wire::BotSessionIntent;
+                if self.unacknowledged_session_id.is_some()
+                    || cancel.cancelled()
+                    || !self
+                        .durable_owner
+                        .is_some_and(|o| o.account.to_string() == account)
+                {
+                    return Err(ServiceError::terminal("bot_session_unavailable"));
+                }
+                let (request, workspace_id, bot_id) =
+                    bot_session_ids(&account, &selector, desktop, &client)?;
+                let intent = match intent {
+                    BotSessionIntent::Login => Intent::Login,
+                    BotSessionIntent::Offer => Intent::Offer,
+                    BotSessionIntent::Rejoin => Intent::Rejoin,
+                };
+                let session = Session {
+                    workspace_id,
+                    bot_id,
+                    desktop,
+                    client: &client,
+                    selector: &selector,
+                    intent,
+                };
+                let peer = self
+                    .client
+                    .bot_session(&self.authorization()?, request, &session)
+                    .map_err(|_| ServiceError::terminal("bot_session_unavailable"))?;
+                if cancel.cancelled() {
+                    return Err(ServiceError::terminal("cancelled"));
+                }
+                Ok(ServiceOutcome {
+                    state: self.state(generation, AccountStage::SignedIn),
+                    credential: CredentialChange::Keep,
+                    result: AccountOperationResult::BotSession {
+                        request: request.0.to_string(),
+                        peer,
                     },
                     follow_up: None,
                 })
@@ -3773,6 +3824,54 @@ fn validate_candidate_id(value: &str) -> Result<(), ServiceError> {
     }
     Ok(())
 }
+type BotId = koru_account_wire::cloud_plan::ReadUuid;
+
+fn bot_session_ids(
+    account: &str,
+    selector: &str,
+    desktop: bool,
+    client: &str,
+) -> Result<(BotId, BotId, BotId), ServiceError> {
+    let bad = || ServiceError::terminal("invalid_request");
+    let owner = cloud_inventory::read_uuid(account)?;
+    let hex = |s: &str| {
+        s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    };
+    if client.len() != 64
+        || !hex(client)
+        || selector.len() > 800
+        || !selector.starts_with("m1.")
+        || !selector
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.')
+    {
+        return Err(bad());
+    }
+    let ids = selector
+        .split('.')
+        .nth(2)
+        .filter(|s| s.len() == 160 && hex(s))
+        .ok_or_else(bad)?;
+    let id = |s: &str| {
+        uuid::Uuid::parse_str(s)
+            .ok()
+            .filter(|id| !id.is_nil())
+            .map(koru_account_wire::cloud_plan::ReadUuid)
+            .ok_or_else(bad)
+    };
+    // Keep the same request for sign-in, admission and recovery. A new
+    // ephemeral transport key must never change the placement identity.
+    let request = uuid::Uuid::new_v5(
+        &owner.0,
+        format!("koru/bot/session/2/{desktop}/{selector}").as_bytes(),
+    );
+    Ok((
+        koru_account_wire::cloud_plan::ReadUuid(request),
+        id(&ids[64..96])?,
+        id(&ids[96..128])?,
+    ))
+}
 fn validate_command(command: &AccountCommand) -> Result<(), ServiceError> {
     match command {
         AccountCommand::SwitchAccount { account_id } => KoruIdentityId::from_str(account_id)
@@ -3920,6 +4019,9 @@ fn validate_command(command: &AccountCommand) -> Result<(), ServiceError> {
                 cloud_inventory::read_uuid(node_id)?;
             }
             Ok(())
+        }
+        AccountCommand::OpenBotSession { account,selector,desktop,client,.. } => {
+            bot_session_ids(account,selector,*desktop,client).map(|_|())
         }
         AccountCommand::InspectCloudUsageWorkspaces { cursor, .. } => {
             cloud_inventory::validate_cursor(cursor)

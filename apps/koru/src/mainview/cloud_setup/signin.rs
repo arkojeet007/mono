@@ -100,8 +100,22 @@ pub(super) fn run(selector: &str, send: impl Fn(Progress)) -> std::io::Result<St
     let (command, request) = selection.signin();
     // The matching companion resolves the same destination as the move.
     // Never try a second sign-in path after a missing or outdated helper.
-    let mut child = Command::new(env::current_exe()?.with_file_name("cloud_peer.exe"))
-        .arg(command)
+    let exe = env::current_exe()?;
+    let pool = selection.target == "s1" && exe.with_file_name("agent37.pool").is_file();
+    let mut login = if pool {
+        let light = selector
+            .split(".tools-")
+            .next()
+            .is_some_and(|s| s.ends_with(".light"));
+        let mut cmd = Command::new(exe.with_file_name("koru-bot-session.exe"));
+        cmd.args(["login", if light { "light" } else { "resident" }]);
+        cmd
+    } else {
+        let mut cmd = Command::new(exe.with_file_name("cloud_peer.exe"));
+        cmd.arg(command);
+        cmd
+    };
+    let mut child = login
         .arg(request)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -183,6 +197,9 @@ pub(super) fn run(selector: &str, send: impl Fn(Progress)) -> std::io::Result<St
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     drop(child.stdin.take());
+                    if pool {
+                        let _ = child.kill();
+                    }
                     cancelled = true;
                     answers = None;
                 }

@@ -346,6 +346,31 @@ try {
         if ($preview) {
             # Leave the live companion, its private ticket and the guest intact on rebuild.
             if (!$placed -and !(Get-ChildItem -LiteralPath $bin -Filter "vm-*.json" -File -ErrorAction Stop)) {
+                $pool = Join-Path $companion 'agent37.pool'
+                $poolEnabled = Test-Path -LiteralPath $pool -PathType Leaf
+                if ($poolEnabled) {
+                    foreach ($folder in $companion,$bin) {
+                        foreach ($legacy in 'agent37-host.json','agent37-pilot.json','agent37.independent') {
+                            if (Test-Path -LiteralPath (Join-Path $folder $legacy)) {
+                                throw "Use an isolated companion and output directory for pool tests."
+                            }
+                        }
+                    }
+                    $selected = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($pool))
+                    foreach ($file in 'agent37.host','agent37.shared','agent37.light') {
+                        if ($selected -cnotmatch '\A[0-9a-f]{64}\z' -or
+                            [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes((Join-Path $companion $file))) -cne $selected) {
+                            throw "Pool preview markers do not match."
+                        }
+                    }
+                    & cargo build --target-dir (Split-Path -Parent $buildBin) -p koru-account-runtime --features bot-session --bin koru-bot-session
+                    if ($LASTEXITCODE -ne 0) { throw "The Bot session helper did not build." }
+                    if ($offline) {
+                        Copy-Item -LiteralPath (Join-Path $buildBin 'koru-bot-session.exe') -Destination $bin -Force -ErrorAction Stop
+                    }
+                } elseif (Test-Path -LiteralPath (Join-Path $bin 'agent37.pool')) {
+                    throw "Use a clean output directory before switching away from the pool preview."
+                }
                 foreach ($name in 'koru-cloud-prepare.ps1','koru-cloud-setup.ps1','cloud_peer.exe','computer.py','route.py','viewer.py') {
                     Copy-Item -LiteralPath (Join-Path $companion $name) -Destination $bin -Force
                 }
@@ -360,6 +385,7 @@ try {
                 $hostMarker = Join-Path $companion 'agent37.host'
                 $shared = Join-Path $companion 'agent37.shared'
                 $destinationFiles = @('agent37-host.json','agent37.host')
+                if ($poolEnabled) { $destinationFiles = @('agent37.pool','agent37.host') }
                 if (Test-Path -LiteralPath $shared) {
                     # Only stage sharing with a matching host pin and no live
                     # placements. Never change an active operator's mode.

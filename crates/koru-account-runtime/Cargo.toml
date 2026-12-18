@@ -9,8 +9,16 @@ description = "Account session and Profile-scoped enrollment state machines with
 
 [features]
 test-support = []
+bot-session = ["dep:koru-channel", "dep:koru-ipc", "tokio/io-std", "tokio/io-util"]
+
+[[bin]]
+name = "koru-bot-session"
+path = "src/bin/bot_session.rs"
+required-features = ["bot-session"]
 
 [dependencies]
+koru-channel = { path = "../koru-channel", optional = true }
+koru-ipc = { path = "../koru-ipc", optional = true }
 koru-account-client = { path = "../koru-account-client" }
 koru-account-core = { path = "../koru-account-core" }
 koru-account-wire = { path = "../koru-account-wire" }

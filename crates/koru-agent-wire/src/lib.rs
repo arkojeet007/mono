@@ -255,7 +255,8 @@ use serde::{Deserialize, Serialize};
 /// Q-G: a Profile created from Manage never renames the account) and adds
 /// browser email sign-in, Cloud access / checkout handoff, and subscription
 /// kind labels. A 50 agent cannot read those commands; the handshake refuses it.
-pub const PROTOCOL_VERSION: u32 = 52;
+/// 53 adds scoped cloud Bot session requests and requester-only peer pins.
+pub const PROTOCOL_VERSION: u32 = 53;
 
 /// The frame version the agent's stream stamps, handed to `koru_ipc::frame`.
 ///
@@ -1249,6 +1250,14 @@ impl OnboardingAb {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BotSessionIntent {
+    Login,
+    Offer,
+    Rejoin,
+}
+
 /// Commands accepted by the account worker. String ids remain strings on this
 /// leaf IPC crate and are validated by the owning account/Profile domains.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1335,6 +1344,14 @@ pub enum AccountCommand {
     /// (trialing, active, or complimentary grant).
     InspectCloudAccess {
         request_id: u64,
+    },
+    /// A fresh client public key for an exact, previously confirmed move.
+    OpenBotSession {
+        account: String,
+        intent: BotSessionIntent,
+        desktop: bool,
+        client: String,
+        selector: String,
     },
     /// Mint a signed desktop checkout handoff, open Koru's Stripe Embedded
     /// Checkout page in the browser, wait for its loopback return, and verify
@@ -1490,6 +1507,7 @@ impl std::fmt::Debug for AccountCommand {
             Self::RemoveCloudFile { .. } => "AccountCommand::RemoveCloudFile",
             Self::InspectCloudSubscription { .. } => "AccountCommand::InspectCloudSubscription",
             Self::InspectCloudAccess { .. } => "AccountCommand::InspectCloudAccess",
+            Self::OpenBotSession { .. } => "AccountCommand::OpenBotSession",
             Self::StartCheckout { .. } => "AccountCommand::StartCheckout(<redacted>)",
             Self::SetProfileCloudSync { .. } => "AccountCommand::SetProfileCloudSync(<redacted>)",
             Self::InspectCloudSync { .. } => "AccountCommand::InspectCloudSync",
@@ -1927,6 +1945,11 @@ pub enum AccountOperationResult {
         request_id: u64,
         active: Option<bool>,
     },
+    /// Correlated by owner scope and generation. No bearer credential.
+    BotSession {
+        request: String,
+        peer: String,
+    },
     /// Outcome of a browser checkout attempt started by `StartCheckout`.
     CheckoutFinished {
         active: bool,
@@ -2014,6 +2037,7 @@ impl std::fmt::Debug for AccountOperationResult {
             Self::CloudFileRemoval { .. } => "CloudFileRemoval(<redacted>)",
             Self::CloudSubscription { .. } => "CloudSubscription(<redacted>)",
             Self::CloudAccess { .. } => "CloudAccess(<redacted>)",
+            Self::BotSession { .. } => "BotSession(<redacted>)",
             Self::CheckoutFinished { .. } => "CheckoutFinished(<redacted>)",
             Self::CloudSync { .. } => "CloudSync(<redacted>)",
             Self::AccountSelected { .. } => "AccountSelected(<redacted>)",
