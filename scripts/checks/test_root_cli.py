@@ -133,6 +133,32 @@ class RootArguments(unittest.TestCase):
             self.assertEqual(call[-2:], ["--root", expected])
             self.assertIn(str(self.repo / "target/debug/koru-mcp.exe"), call)
 
+    def test_cloud_root_builds_matching_preview_with_isolated_tickets(self):
+        companion = self.repo / ".dev-data/cloud-bot-preview"
+        companion.mkdir(parents=True)
+        (companion / "novnc").mkdir()
+        for name in ("koru-cloud-prepare.ps1", "koru-cloud-setup.ps1", "cloud_peer.exe",
+                     "computer.py", "route.py", "viewer.py"):
+            (companion / name).touch()
+        for name in ("agent37.host", "agent37.pool", "agent37.shared", "agent37.light"):
+            (companion / name).write_text("a" * 64)
+        build = self.repo / "target/debug"
+        build.mkdir(parents=True)
+        for name in ("koru", "koru-agent", "koru-mcp", "koru-read-worker", "koru-bot-session"):
+            (build / (name + ".exe")).touch()
+        (build / "vm-existing.json").touch()
+        result = self.run_launcher("root", ".dev-data\\root-cloud")
+        self.assert_ok(result)
+        features = self.calls("cargo")[0][-1].split(",")
+        self.assertIn("koru/cloud-bot-preview", features)
+        self.assertIn("koru-agent/cloud-bot-preview", features)
+        out = self.repo / "target/cloud-preview"
+        for name in ("koru.exe", "koru-agent.exe", "koru-bot-session.exe",
+                     "koru-cloud-prepare.ps1", "preview-agent.sha256", "agent37.pool"):
+            self.assertTrue((out / name).is_file(), name)
+        self.assertFalse((out / "vm-existing.json").exists())
+        self.assertFalse((self.repo / "target/offline-preview").exists())
+
     def test_spaces_metacharacters_and_trailing_slash_in_either_order(self):
         path = str(self.repo / "data !&%TEST_BRANCH%^ space") + "\\"
         self.env["CARGO_TARGET_DIR"] = "custom target"

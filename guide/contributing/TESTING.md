@@ -672,6 +672,17 @@ Cloud configuration and keeps any account you sign in to on later launches.
 Close the normal root before rebuilding. Use one device per pilot host.
 To reopen without rebuilding use `koru.bat root-open .dev-data\root-offline`.
 
+For the Cloud test profile, use `koru.bat root .dev-data\root-cloud`.
+On a provisioned checkout this enables Cloud in both New Bot and Bot
+settings. The profile keeps its own binaries and placement tickets in
+`target\cloud-preview`. Reopen with `koru.bat root-open .dev-data\root-cloud`.
+Other custom roots continue to use the ordinary build.
+
+In New Bot, choose Cloud while signed out and check that the sign-in
+prompt opens before creation. After signing in, select Cloud with a
+supported provider. Create once, then cancel the cloud review. The same
+Bot should be available on this device for a later Move to cloud.
+
 With Cloud configured, choose Move to cloud while signed out. Cancel must
 leave the Bot local. Sign in should open the same Cloud settings as Welcome.
 After signing in, choose Move to cloud again to review the destination.

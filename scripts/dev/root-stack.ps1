@@ -207,10 +207,13 @@ try {
     $Root = [System.IO.Path]::GetFullPath($Root)
     $buildBin = $bin
     $offline = $Root -eq $offlineRoot
-    if ($offline) {
+    $cloudRoot = $Root -eq [IO.Path]::GetFullPath((Join-Path $repo '.dev-data\root-cloud'))
+    $isolated = $offline -or $cloudRoot
+    if ($isolated) {
         # Keep the separate device's companion tickets beside its own binaries.
         # Never sign out an existing account or copy the normal root's data.
-        $bin = Join-Path $repo 'target\offline-preview'
+        $output = if ($offline) { 'target\offline-preview' } else { 'target\cloud-preview' }
+        $bin = Join-Path $repo $output
         $bridge = Join-Path $bin 'koru-mcp.exe'
     }
     $agent = Join-Path $bin "koru-agent.exe"
@@ -220,7 +223,7 @@ try {
     # neither the operator tools nor the experimental routing features.
     $companion = Join-Path $repo ".dev-data\cloud-bot-preview"
     $preview = (Test-Path -LiteralPath (Join-Path $companion 'koru-cloud-prepare.ps1')) -and
-        ($offline -or $Root -eq [IO.Path]::GetFullPath((Join-Path $repo ".dev-data\root-mode"))) -and
+        ($isolated -or $Root -eq [IO.Path]::GetFullPath((Join-Path $repo ".dev-data\root-mode"))) -and
         ($buildBin -eq [IO.Path]::GetFullPath((Join-Path $repo "target\debug")))
     $placed = @(Get-ChildItem -LiteralPath $bin -Filter "vm-*.json" -File -ErrorAction SilentlyContinue).Count -gt 0
     if ($Action -ne 'Stop' -and $placed -and !$preview) {
@@ -337,7 +340,7 @@ try {
         if ($LASTEXITCODE -ne 0) {
             throw "the root stack did not build (close any Koru window using this debug binary and retry)"
         }
-        if ($offline) {
+        if ($isolated) {
             [IO.Directory]::CreateDirectory($bin) | Out-Null
             foreach ($name in 'koru.exe','koru-agent.exe','koru-mcp.exe','koru-read-worker.exe') {
                 Copy-Item -LiteralPath (Join-Path $buildBin $name) -Destination $bin -Force
@@ -365,7 +368,7 @@ try {
                     }
                     & cargo build --target-dir (Split-Path -Parent $buildBin) -p koru-account-runtime --features bot-session --bin koru-bot-session
                     if ($LASTEXITCODE -ne 0) { throw "The Bot session helper did not build." }
-                    if ($offline) {
+                    if ($isolated) {
                         Copy-Item -LiteralPath (Join-Path $buildBin 'koru-bot-session.exe') -Destination $bin -Force -ErrorAction Stop
                     }
                 } elseif (Test-Path -LiteralPath (Join-Path $bin 'agent37.pool')) {
