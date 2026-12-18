@@ -7340,6 +7340,12 @@ the tools you want available in chat, then choose **Cloud Light** for chat
 and Routines without a browser or **Cloud Desktop** for a browser and a
 desktop you can control. Keep this PC online during the preview.
 
+In an internal checkout test, choose **Cloud** in **New Bot** to see Light
+and Desktop. **Subscribe** opens the selected test plan in the browser and
+keeps your draft open. New subscribers get one seven-day trial across both
+plans. Checkout requires a test card and simulates monthly billing unless
+you cancel. You can finish creating your Bot separately.
+
 If an internal test build asks you to **Connect to the Cloud Bots test**,
 use the same test account in Koru and the dashboard. Choose **Connect desktop**
 in the browser, then **Check plan** in Koru. The connection lasts 15 minutes.

@@ -37,6 +37,10 @@ impl Link {
         let binding = hash(&format!("{challenge}:{}", self.owner.1));
         format!("{DASHBOARD}?desktop={challenge}.{binding}")
     }
+    fn checkout_url(&self, desktop: bool) -> String {
+        let plan = if desktop { "desktop" } else { "light" };
+        format!("{}&plan={plan}", self.url())
+    }
 }
 impl Sandbox {
     pub(super) fn configured() -> Option<Self> {
@@ -90,7 +94,7 @@ impl Prompt {
             ),
             Self::Preparing => (
                 "Preparing your test computer",
-                "Payment confirmed. Wait a few seconds, then check your plan again.",
+                "Subscription confirmed. Wait a few seconds, then check your plan again.",
                 "Check plan",
                 None,
             ),
@@ -217,6 +221,23 @@ fn check(action: Action, token: &str) -> Option<Outcome> {
 impl MainView {
     pub(in crate::mainview) fn testing_bot_plans(&self) -> bool {
         self.cloud_watch.billing.is_some()
+    }
+    /// Open the plan review without creating a Bot or dismissing its draft.
+    pub(in crate::mainview) fn open_draft_checkout(&mut self, desktop: bool) -> bool {
+        let Some(owner) = self.move_account() else {
+            return self.open_cloud_setup(Err("Sign in again to choose a Cloud Bots plan."));
+        };
+        let Some(sandbox) = self.cloud_watch.billing.as_mut() else {
+            return false;
+        };
+        if sandbox.link.as_ref().is_none_or(|l| l.owner != owner) {
+            sandbox.link = Some(Link::new(owner));
+        }
+        let url = sandbox.link.as_ref().unwrap().checkout_url(desktop);
+        if koru_editor::browser::open(&url).is_err() {
+            return self.open_cloud_setup(Err("Couldn’t open the test dashboard."));
+        }
+        true
     }
     fn show_plan_question(&mut self, prompt: Prompt) -> bool {
         self.confirm = Some((prompt.dialog(), ConfirmSubject::TestBotPlan(prompt)));

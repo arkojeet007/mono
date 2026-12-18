@@ -158,10 +158,14 @@ impl MainView {
             }
             Outcome::OpenForm => self.new_bot_into_tab(),
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            Outcome::Subscribe { desktop } => self.open_draft_checkout(desktop),
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
             Outcome::ChooseCloud => {
                 if self.cloud_choice_signed_in() {
+                    let checkout = self.testing_bot_plans();
                     if let Some(dialog) = &mut self.first_bot.dialog {
                         dialog.cloud = true;
+                        dialog.checkout = checkout;
                     }
                 } else if let Some(home) = self.current_workspace() {
                     self.first_bot.parked = self.first_bot.dialog.take().map(|dialog| {
@@ -195,11 +199,14 @@ impl MainView {
     fn settle_bots_empty(&mut self, outcome: Outcome) -> bool {
         match outcome {
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            Outcome::Subscribe { desktop } => self.open_draft_checkout(desktop),
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
             Outcome::ChooseCloud => {
                 if self.cloud_choice_signed_in()
                     && let Some((dialog, _)) = self.first_bot.embedded.borrow_mut().as_mut()
                 {
                     dialog.cloud = true;
+                    dialog.checkout = self.testing_bot_plans();
                 }
                 true
             }

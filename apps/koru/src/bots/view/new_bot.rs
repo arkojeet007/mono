@@ -133,6 +133,8 @@ pub(crate) const DICEBEAR_URL: &str = "https://www.dicebear.com/";
 pub(crate) const RUNS: Key = Key::surface(SURFACE, "runs");
 pub(crate) const THIS_DEVICE: Key = Key::surface(SURFACE, "this-device");
 pub(crate) const CLOUD: Key = Key::surface(SURFACE, "cloud");
+const SUBSCRIBE_LIGHT: Key = Key::surface(SURFACE, "subscribe-light");
+const SUBSCRIBE_DESKTOP: Key = Key::surface(SURFACE, "subscribe-desktop");
 pub(super) const CLOUD_AVAILABLE: bool = cfg!(all(windows, feature = "cloud-bot-preview"));
 pub(crate) const LOCAL_NOTE: Key = Key::surface(SURFACE, "local-note");
 pub(crate) const CLOUD_NOTE: Key = Key::surface(SURFACE, "cloud-note");
@@ -374,6 +376,8 @@ pub(crate) enum Outcome {
     ManageAgents,
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
     ChooseCloud,
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    Subscribe { desktop: bool },
 }
 
 /// What the dialog publishes to an assistive technology: its controls as
@@ -423,6 +427,7 @@ struct CachedNewBotFrame {
 
 pub(crate) struct NewBotDialog {
     pub(crate) cloud: bool,
+    pub(crate) checkout: bool,
     /// The create tab behind the dialog: the draft, its link and its agent
     /// catalog. Not in the strip until the Bot is made, or the dialog is
     /// closed while the owner may hold the creation.
@@ -513,6 +518,7 @@ impl NewBotDialog {
         let lang = host.lang;
         Self {
             cloud: false,
+            checkout: false,
             host,
             presentation,
             channel_root,
@@ -964,13 +970,15 @@ impl NewBotDialog {
     }
 
     /// Cloud is a draft preference. Only a confirmed move changes placement.
-    fn runs(&self) -> El {
+    fn runs(&self, engine: &mut TextEngine) -> El {
         let editable = self.form().is_some_and(|form| form.editable());
         let track = device_track(self.lang, editable, self.cloud, editable)
             .child(Self::sentence(
                 "New bot local note",
                 LOCAL_NOTE,
-                if !self.cloud_supported() {
+                if self.cloud && self.checkout {
+                    "New subscribers get 7 days free, then pay monthly until canceled. Test plans simulate 3 vCPUs and 6 GiB of persistent storage shared across your bots.".into()
+                } else if !self.cloud_supported() {
                     "Choose Grok, Claude or Codex to run in the cloud.".into()
                 } else if self.cloud {
                     "After you create your bot, review its cloud options. It stays on this device until the move finishes.".into()
@@ -979,7 +987,59 @@ impl NewBotDialog {
                 },
                 Ink::Secondary,
             ));
-        if CLOUD_AVAILABLE {
+        if self.cloud && self.checkout {
+            let mut plans = track;
+            for (key, label, price, detail) in [
+                (
+                    SUBSCRIBE_LIGHT,
+                    "Subscribe to Light",
+                    "$9.99/month",
+                    "896 MiB RAM per bot. Chat, Routines and public web access.",
+                ),
+                (
+                    SUBSCRIBE_DESKTOP,
+                    "Subscribe to Desktop",
+                    "$14.99/month",
+                    "1,280 MiB RAM per bot. Includes Light, a browser and a desktop you can control.",
+                ),
+            ] {
+                plans = plans.child(
+                    row("New bot cloud plan")
+                        .items_center()
+                        .gap(Space::S2)
+                        .child(
+                            col("New bot plan details")
+                                .fill()
+                                .gap(Space::S0_5)
+                                .child(text(price.to_owned()).named("New bot monthly price"))
+                                .child(
+                                    text(detail.to_owned())
+                                        .named("New bot plan description")
+                                        .role(roles::META)
+                                        .ink(Ink::Secondary)
+                                        .wrap(),
+                                ),
+                        )
+                        .child(self.button(
+                            engine,
+                            "New bot subscribe",
+                            key,
+                            label.into(),
+                            ActionStyle::Secondary,
+                            !editable,
+                        )),
+                );
+            }
+            if !self.cloud_supported() {
+                plans = plans.child(Self::sentence(
+                    "New bot provider requirement",
+                    Key::surface(SURFACE, "provider-required"),
+                    "Choose Grok, Claude or Codex to run in the cloud.".into(),
+                    Ink::Secondary,
+                ));
+            }
+            plans
+        } else if CLOUD_AVAILABLE {
             track
         } else {
             track.child(cloud_note(self.lang))
@@ -1097,7 +1157,7 @@ impl NewBotDialog {
                     .child(self.credit()),
             )
             .child(divider(Line::Divider))
-            .child(self.runs())
+            .child(self.runs(engine))
             .child(self.runtime_choices(engine, locked))
             .child(self.folder_controls(locked));
 
@@ -1258,6 +1318,7 @@ impl NewBotDialog {
         let mut h = DefaultHasher::new();
         self.passed.hash(&mut h);
         self.cloud.hash(&mut h);
+        self.checkout.hash(&mut h);
         self.channel_root.hash(&mut h);
         if let Some(form) = self.form() {
             true.hash(&mut h);
@@ -1763,6 +1824,15 @@ impl NewBotDialog {
             k if k == CREATE => self.host.perform_create(Act::Create),
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             k if k == CLOUD && !self.cloud => return Outcome::ChooseCloud,
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            k if self.cloud
+                && self.checkout
+                && [SUBSCRIBE_LIGHT, SUBSCRIBE_DESKTOP].contains(&k) =>
+            {
+                return Outcome::Subscribe {
+                    desktop: k == SUBSCRIBE_DESKTOP,
+                };
+            }
             k if k == THIS_DEVICE && self.cloud => {
                 self.cloud = false;
                 true
@@ -1847,6 +1917,8 @@ impl NewBotDialog {
             CREDIT,
             JOIN_WAITLIST,
             CLOUD,
+            SUBSCRIBE_LIGHT,
+            SUBSCRIBE_DESKTOP,
             THIS_DEVICE,
             MANAGE_AGENTS,
             AGENT_SETTINGS,

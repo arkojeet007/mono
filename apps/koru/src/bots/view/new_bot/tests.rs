@@ -706,6 +706,25 @@ fn cloud_selection_needs_the_windows_account_check_before_it_changes_the_draft()
     fx.nothing_sent();
 }
 
+#[cfg(all(windows, feature = "cloud-bot-preview"))]
+#[test]
+fn cloud_subscriptions_preserve_the_draft_and_never_send_create() {
+    let mut fx = open();
+    fx.dialog.type_name("Scout");
+    fx.dialog.cloud = true;
+    assert!(!fx.has(SUBSCRIBE_LIGHT));
+    fx.dialog.checkout = true;
+    for (key, desktop) in [(SUBSCRIBE_LIGHT, false), (SUBSCRIBE_DESKTOP, true)] {
+        assert!(fx.dialog.tab_stops().contains(&key));
+        assert!(NewBotDialog::enter_presses(key));
+        assert_eq!(fx.press(key), Outcome::Subscribe { desktop });
+        assert_eq!(fx.dialog.name(), "Scout");
+    }
+    assert_eq!(fx.press(THIS_DEVICE), Outcome::Changed);
+    assert!(!fx.has(SUBSCRIBE_LIGHT) && !fx.has(SUBSCRIBE_DESKTOP));
+    fx.nothing_sent();
+}
+
 /// **Cloud is there and cannot be chosen**: drawn, named as not available
 /// yet, inert to the pointer, off the keyboard's walk, and never selected.
 /// *This device* is the choice, and the words under the track say where

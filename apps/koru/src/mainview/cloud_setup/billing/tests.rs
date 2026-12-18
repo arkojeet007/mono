@@ -8,6 +8,8 @@ fn link_is_ephemeral_and_url_contains_no_account_or_bearer() {
     let owner = (3, uuid::Uuid::new_v4().to_string());
     let link = Link::new(owner.clone());
     let url = link.url();
+    assert_eq!(link.checkout_url(false), format!("{url}&plan=light"));
+    assert_eq!(link.checkout_url(true), format!("{url}&plan=desktop"));
     assert!(!url.contains(&link.token) && !url.contains(&owner.1));
     assert_ne!(url, Link::new(owner).url());
     assert_eq!(

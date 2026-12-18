@@ -749,7 +749,7 @@ impl MainView {
                 ),
                 _ => (
                     "Sign in to Koru Cloud",
-                    "Sign in to move your bot to the cloud. Then choose Move to cloud again to review your options.",
+                    "Cloud Bots require a Koru account. Sign in to continue.",
                     "Sign in",
                 ),
             };
