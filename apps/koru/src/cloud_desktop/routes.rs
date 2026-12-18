@@ -360,6 +360,13 @@ impl Routes {
         !self.light(bot) && self.reachable(bot)
     }
 
+    pub(crate) fn preview(&self, bot: Uuid) -> Option<(Route, blake3::Hash)> {
+        match self.bots.get(&bot)? {
+            State::Active(s) if !s.route.paired && self.can_view(bot) => Some((s.route, s.revision)),
+            _ => None,
+        }
+    }
+
     pub(crate) fn reachable(&self, bot: Uuid) -> bool {
         if self.disconnected(bot) {
             return false;

@@ -196,7 +196,14 @@ impl MainView {
         // Resolve the pose during painting. The shared clock never changes
         // the context data, layout, scroll position or focused control.
         self.bot_context.live_face = data.as_ref().map(|d| self.explore.bots().live_face(d.bot));
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        let preview_changed = self.bot_context.preview.select(
+            data.as_ref()
+                .and_then(|d| self.cloud_watch.routes.preview(d.bot.as_uuid())),
+        );
         let changed = self.bot_context.update(data, area, floating);
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        let changed = changed || preview_changed;
         if self.bot_context.data.is_some()
             && floating
             && self.bot_context.focus.is_none()
@@ -247,6 +254,23 @@ impl MainView {
             );
         }
         self.bot_context.paint(&mut self.engine, scene_out, root);
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        {
+            let visible = self
+                .bot_context
+                .with_frame(|frame| {
+                    frame
+                        .node(crate::bots::view::context_library::PREVIEW)
+                        .is_some_and(|n| {
+                            let r = n.rect;
+                            r.w > 0. && r.h > 0. && r.y < area.y + area.h && r.y + r.h > area.y
+                        })
+                })
+                .unwrap_or(false);
+            self.bot_context
+                .preview
+                .show(visible, self.agent.wake_proxy());
+        }
     }
     pub(super) fn focus_bot_context(&mut self) -> bool {
         self.sync_bot_context();
@@ -328,6 +352,13 @@ impl MainView {
         self.apply_bot_context_action(action)
     }
     pub(super) fn apply_bot_context_action(&mut self, action: Action) -> bool {
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        if let Action::Control(bot) = action {
+            return self.bot_context_current()
+                && self.bot_context.data.as_ref().is_some_and(|d| d.bot == bot)
+                && self.cloud_watch.routes.can_view(bot.as_uuid())
+                && self.choose_bot_roster_action(Some(bot), super::MenuAction::ControlCloud);
+        }
         if let Action::Section(section) = &action {
             let changed = self.context_view.select(*section);
             self.sync_bot_context();

@@ -31,6 +31,10 @@ pub(crate) const THREADS_SECTION: Key = Key::surface(SURFACE, "section-threads")
 pub(crate) const ARTIFACTS_SECTION: Key = Key::surface(SURFACE, "section-artifacts");
 pub(crate) const ROUTINES_SECTION: Key = Key::surface(SURFACE, "section-routines");
 const SECTIONS: Key = Key::surface(SURFACE, "sections");
+#[cfg(all(windows, feature = "cloud-bot-preview"))]
+pub(crate) const PREVIEW: Key = Key::surface(SURFACE, "preview");
+#[cfg(all(windows, feature = "cloud-bot-preview"))]
+const CONTROL: Key = Key::surface(SURFACE, "take-control");
 static NEXT_OCCURRENCE: AtomicU64 = AtomicU64::new(1);
 /// A row that opens: lit under the pointer, ringed under the keyboard.
 static ROW_STATES: koru_draw::el::StateRecipe = koru_draw::el::StateRecipe {
@@ -80,6 +84,8 @@ pub(crate) struct Data {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Action {
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    Control(BotId),
     Section(Section),
     Routine(super::context_routines::Action),
     Open(BotPage),
@@ -265,6 +271,8 @@ impl BotView {
         };
         match action {
             Action::Section(_) | Action::Routine(_) => false,
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            Action::Control(_) => false,
             Action::Thread(chat) => {
                 if !self.conversations.listed().iter().any(|c| c.id == chat) {
                     return false;
@@ -294,6 +302,8 @@ impl BotView {
 
 #[derive(PartialEq)]
 struct LayoutKey {
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    preview: Option<blake3::Hash>,
     area: [u32; 4],
     scroll: u32,
     hot: Option<Key>,
@@ -314,6 +324,8 @@ struct CachedLayout {
 }
 
 pub(crate) struct Surface {
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    pub(crate) preview: crate::cloud_desktop::preview::Preview,
     pub(crate) live_face: Option<crate::bots::faces::LiveFacePose>,
     pub data: Option<Data>,
     pub area: Rect,
@@ -332,6 +344,8 @@ pub(crate) struct Surface {
 impl Default for Surface {
     fn default() -> Self {
         Self {
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            preview: Default::default(),
             live_face: None,
             data: None,
             area: Rect::new(0.0, 0.0, 0.0, 0.0),
@@ -412,6 +426,10 @@ impl Surface {
             return Vec::new();
         };
         let mut keys = vec![THREADS_SECTION, ROUTINES_SECTION, ARTIFACTS_SECTION];
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        if self.preview.revision().is_some() {
+            keys.insert(0, CONTROL);
+        }
         if data.section == Section::Threads {
             keys.extend(
                 data.threads
@@ -446,6 +464,10 @@ impl Surface {
     }
     pub(crate) fn action(&self, key: Key) -> Option<Action> {
         let data = self.data.as_ref()?;
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        if key == CONTROL && self.preview.revision().is_some() {
+            return Some(Action::Control(data.bot));
+        }
         if key == THREADS_SECTION {
             return Some(Action::Section(Section::Threads));
         }
@@ -693,6 +715,8 @@ impl Surface {
     fn layout_key(&self) -> LayoutKey {
         let cx = FrameCx::root();
         LayoutKey {
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            preview: self.preview.revision(),
             area: [
                 self.area.x.to_bits(),
                 self.area.y.to_bits(),
@@ -760,6 +784,21 @@ impl Surface {
         )
         .semantic()
         .id(SECTIONS);
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        let computer = self.preview.revision().map(|_| {
+            col("Bot computer")
+                .pad_x(Space::S3)
+                .pad_top(Space::S2_5)
+                .gap(Space::S1)
+                .child(
+                    leaf("Live desktop", self.preview.leaf(width.max(1.)))
+                        .decorative()
+                        .id(PREVIEW),
+                )
+                .child(self.button(engine, CONTROL, "Take control".into(), false))
+        });
+        #[cfg(not(all(windows, feature = "cloud-bot-preview")))]
+        let computer: Option<El> = None;
         let tree = scroll_y("Bot context")
             .id(BODY)
             .offset(self.scroll)
@@ -807,6 +846,7 @@ impl Surface {
                                     .truncate(),
                             ),
                     )
+                    .children(computer)
                     .child(
                         col("Bot context sections row")
                             .pad_x(Space::S3)

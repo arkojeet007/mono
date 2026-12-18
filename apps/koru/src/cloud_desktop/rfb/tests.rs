@@ -50,6 +50,18 @@ fn offline_framebuffer_probe_rejects_a_sibling_desktop() {
 }
 
 #[test]
+fn pane_requests_only_zrle_raw_and_desktop_size() {
+    let mut wire = server(1280, 800);
+    negotiate(&mut wire, b"aaaabbbb", None, true).unwrap();
+    assert_eq!(
+        &wire.output[50..],
+        &[
+            2, 0, 0, 3, 0, 0, 0, 16, 0, 0, 0, 0, 255, 255, 255, 33, 3, 0, 0, 0, 0, 0, 5, 0, 3, 32
+        ]
+    );
+}
+
+#[test]
 fn authenticates_and_requests_zrle_first_with_raw_fallback() {
     let mut wire = server(1280, 800);
     let frame = connect(&mut wire, b"aaaabbbb").unwrap();

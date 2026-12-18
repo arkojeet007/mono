@@ -189,6 +189,15 @@ pub(super) fn connect_checked(
     password: &[u8; 8],
     expected_name: Option<&[u8]>,
 ) -> io::Result<Frame> {
+    negotiate(stream, password, expected_name, false)
+}
+
+pub(super) fn negotiate(
+    stream: &mut (impl Read + Write),
+    password: &[u8; 8],
+    expected_name: Option<&[u8]>,
+    preview: bool,
+) -> io::Result<Frame> {
     require(&read::<12>(stream)? == VERSION)?;
     stream.write_all(VERSION)?;
     stream.flush()?;
@@ -232,7 +241,15 @@ pub(super) fn connect_checked(
     stream.write_all(&[
         0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 0, 8, 16, 0, 0, 0,
     ])?;
-    encodings(stream, true, Encoding::default())?;
+    if preview {
+        // Watch pixels only. Never negotiate clipboard or send desktop input.
+        stream.write_all(&[2, 0, 0, 3])?;
+        for encoding in [ZRLE, 0, DESKTOP_SIZE] {
+            stream.write_all(&encoding.to_be_bytes())?;
+        }
+    } else {
+        encodings(stream, true, Encoding::default())?;
+    }
     let frame = Frame {
         width,
         height,

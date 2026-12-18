@@ -4484,6 +4484,12 @@ its monitor button with the keyboard. The button takes the place of the
 unread dot. Click it to **Take control** or bring the viewer back to the front.
 In the compact rail, right-click the Bot for **Take control**.
 
+In the Bot’s context pane, a connected Desktop Bot shows a live preview
+below its name. Choose **Take control** beneath the picture to open the
+viewer. While the viewer is open the preview pauses. Close the viewer to
+resume watching. Switching Bots or closing the pane clears the picture.
+Light Bots have no desktop to preview.
+
 Open the **Agents** column and look under **Routines**, beside the
 Projects and Runs sections. Each routine is labeled by the name you gave it.
 Open its fold to see its rule in ordinary words — for example, *Every weekday

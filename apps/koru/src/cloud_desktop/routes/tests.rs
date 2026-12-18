@@ -41,6 +41,8 @@ fn light_bot_can_return_but_only_its_desktop_sibling_can_open_a_viewer() {
     routes.observe(b, &serde_json::to_vec(&ticket).unwrap());
     assert!(routes.reachable(a) && routes.reachable(b));
     assert!(routes.can_view(a) && routes.can_return(a));
+    assert_eq!(routes.preview(a).unwrap().0.bot, a);
+    assert!(routes.preview(b).is_none());
     assert!(!routes.can_view(b) && routes.can_return(b));
     assert!(!routes.supports_light());
     assert_eq!(routes.switch_target(a), None);

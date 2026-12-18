@@ -118,7 +118,9 @@ impl MainView {
             return self.move_active_bot_to_cloud();
         }
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
-        let mut changed = self.maintain_cloud_placement() | self.maintain_cloud_check();
+        let mut changed = self.maintain_cloud_placement()
+            | self.maintain_cloud_check()
+            | self.bot_context.preview.refresh();
         #[cfg(not(all(windows, feature = "cloud-bot-preview")))]
         let mut changed = false;
         if let Some((bot, tab, action)) = self.bot_roster_action {

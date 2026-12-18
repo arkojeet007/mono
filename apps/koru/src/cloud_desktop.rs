@@ -2,6 +2,7 @@
 //! Standalone Koru window for a native RFB connection. Operators already
 //! serving a desktop can still launch the previous local WebView viewer.
 mod native;
+pub(crate) mod preview;
 mod rfb;
 pub(crate) mod routes;
 mod ticket;

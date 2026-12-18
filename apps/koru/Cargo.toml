@@ -206,6 +206,8 @@ rusqlite.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 flate2 = { workspace = true, optional = true }
+hmac = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
 windows = { version = "0.62.2", features = [
     "Win32_Foundation",
     "Win32_Security",
@@ -231,7 +233,7 @@ koru-winres = { path = "../../crates/koru-winres" }
 
 [features]
 # Local Windows acceptance only. Requires an operator-installed setup helper.
-cloud-bot-preview = ["windows/Win32_Security_Cryptography", "windows/Win32_System_DataExchange", "windows/Win32_NetworkManagement_IpHelper", "dep:flate2"]
+cloud-bot-preview = ["windows/Win32_Security_Cryptography", "windows/Win32_System_DataExchange", "windows/Win32_NetworkManagement_IpHelper", "dep:flate2", "dep:hmac", "dep:sha2"]
 # The element layer's fixture theme in the running app, for the preview
 # ELEMENTS-PLAN P1 describes: `KORU_FIXTURE_THEME=1` applies it at startup in
 # place of the preference, `KORU_FIXTURE_CONTRAST=1` its high-contrast table.

@@ -115,6 +115,31 @@ fn press(v: &mut MainView, ws: &mut koru_core::schema::WorkspaceDoc, key: NamedK
 }
 
 #[test]
+#[cfg(all(windows, feature = "cloud-bot-preview"))]
+fn desktop_card_belongs_to_the_visible_bot_and_precedes_sections() {
+    use crate::bots::view::context_library::{PREVIEW, THREADS_SECTION};
+    use crate::cloud_desktop::routes::Routes;
+    let (mut v, _w) = on_document();
+    let bot = bot();
+    let _link = install(&mut v, &bot, vec![], None);
+    assert!(v.bot_context.preview.revision().is_none());
+    v.cloud_watch.routes = Routes::shared_fixture(uuid::Uuid::new_v4(), &[bot.id.as_uuid()]);
+    v.sync_bot_context();
+    let at = rect(&v, PREVIEW);
+    assert!(at.w > 100. && at.h > 60. && at.y + at.h <= rect(&v, THREADS_SECTION).y);
+    let key = v.bot_context.keys()[0];
+    assert_eq!(v.bot_context.action(key), Some(Action::Control(bot.id)));
+    let control = rect(&v, key);
+    assert!(control.y >= at.y + at.h - 0.1);
+    assert!(control.y + control.h <= rect(&v, THREADS_SECTION).y);
+    v.cloud_watch.routes = Routes::default();
+    v.sync_bot_context();
+    assert!(v.bot_context.preview.revision().is_none());
+    assert!(v.bot_context.action(key).is_none());
+    assert!(!v.apply_bot_context_action(Action::Control(bot.id)));
+}
+
+#[test]
 fn threads_tab_uses_its_own_segment_and_keeps_bot_main_open() {
     use crate::bots::view::context_library::{ROUTINES_SECTION, THREADS_SECTION};
     let (mut v, mut w) = on_document();
