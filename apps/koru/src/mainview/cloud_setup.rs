@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! Windows operator preview. Preparing a runtime does not change Bot ownership.
+pub(super) mod billing;
 pub(super) mod grok;
 mod signin;
 mod timeline;
@@ -467,6 +468,7 @@ fn run_check(selector: String, mut send: impl FnMut(Stage)) -> std::io::Result<S
 }
 
 pub(super) enum Check {
+    Billing(billing::Pending),
     Startup {
         receiver: std::sync::mpsc::Receiver<Progress>,
         signin: Option<SignIn>,
@@ -477,6 +479,7 @@ pub(super) enum Check {
 }
 
 pub(super) struct Watch {
+    billing: Option<billing::Sandbox>,
     attempts: std::collections::BTreeMap<uuid::Uuid, uuid::Uuid>,
     // Keep each outstanding confirmation tied to the account that opened it.
     move_accounts: std::collections::BTreeMap<uuid::Uuid, (u64, String)>,
@@ -669,6 +672,7 @@ impl Watch {
         }
         Self {
             changes,
+            billing: billing::Sandbox::configured(),
             moves: Default::default(),
             move_accounts: Default::default(),
             attempts: Default::default(),
@@ -834,6 +838,9 @@ impl MainView {
         if self.cloud_check.is_some() {
             return Some("Wait for the current cloud operation to finish, then reopen this menu.");
         }
+        if !placed && self.testing_bot_plans() {
+            return None;
+        }
         if !self.cloud_watch.ready || self.cloud_watch.routes.needs_retry() {
             return Some("Koru is checking the connection. Reopen this menu in a moment.");
         }
@@ -848,6 +855,9 @@ impl MainView {
     }
 
     pub(super) fn ask_cloud_mode_switch(&mut self, bot: uuid::Uuid, light: bool) -> bool {
+        if self.testing_bot_plans() {
+            return self.begin_plan_test();
+        }
         if self.confirm.is_some()
             || !self.chat_move_enabled(bot, super::MenuAction::SwitchCloudMode { light })
         {
@@ -969,6 +979,15 @@ impl MainView {
             Ok(s) => s,
             Err(reason) => return self.open_cloud_setup(Err(reason)),
         };
+        if self.testing_bot_plans()
+            && ["s1.", "a1.", "l1.", "d1."]
+                .iter()
+                .any(|prefix| selector.starts_with(prefix))
+        {
+            return self.open_cloud_setup(Err(
+                "Test mode is on. Use Move to cloud to test a plan without changing any bots.",
+            ));
+        }
         let start = if selector.starts_with("c1.") {
             Stage::Opening
         } else if selector.starts_with("l1.") || selector.starts_with("d1.") {
@@ -1223,6 +1242,9 @@ impl MainView {
 
     fn maintain_foreground_check(&mut self) -> bool {
         use std::sync::mpsc::TryRecvError;
+        if matches!(self.cloud_check, Some(Check::Billing(_))) {
+            return self.finish_plan_test();
+        }
         if matches!(self.cloud_check, Some(Check::Grok(_))) {
             return self.finish_grok_move();
         }

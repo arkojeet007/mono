@@ -43,6 +43,8 @@ pub(super) enum ConfirmSubject {
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
     SignInForCloudMove,
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    TestBotPlan(super::cloud_setup::billing::Prompt),
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
     SwitchCloudMode {
         bot: uuid::Uuid,
         light: bool,
@@ -567,6 +569,8 @@ impl MainView {
     fn settle_confirm_alternative(&mut self) -> bool {
         match self.confirm.take() {
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            Some((_, ConfirmSubject::TestBotPlan(prompt))) => self.answer_plan_test(prompt, true),
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
             Some((
                 dialog,
                 ConfirmSubject::SendGrokTest {
@@ -974,6 +978,8 @@ impl MainView {
             ConfirmSubject::SignInForCloudMove => {
                 return self.open_manage(crate::manage::Page::Cloud);
             }
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            ConfirmSubject::TestBotPlan(prompt) => return self.answer_plan_test(prompt, false),
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             ConfirmSubject::SwitchCloudMode { bot, light } => {
                 return self.switch_cloud_mode(bot, light);

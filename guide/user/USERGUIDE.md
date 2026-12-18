@@ -7340,6 +7340,12 @@ the tools you want available in chat, then choose **Cloud Light** for chat
 and Routines without a browser or **Cloud Desktop** for a browser and a
 desktop you can control. Keep this PC online during the preview.
 
+If an internal test build asks you to **Connect to the Cloud Bots test**,
+use the same test account in Koru and the dashboard. Choose **Connect desktop**
+in the browser, then **Check plan** in Koru. The connection lasts 15 minutes.
+**Test Light** and **Test Desktop** simulate deployment. Your Bot stays where
+it is and its Routines keep their current schedule.
+
 On Cloud Desktop, choose **Connect** under the live preview in the Bot’s
 context pane. If the Bot reports a blocked page or needs you to sign in,
 you may also see **Take control** below its reply. Both open the same
