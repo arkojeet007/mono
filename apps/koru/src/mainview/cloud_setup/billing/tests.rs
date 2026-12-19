@@ -61,10 +61,10 @@ fn light_can_review_upgrade_but_cannot_start_desktop() {
 #[test]
 fn test_move_requires_signin_and_discards_results_on_account_switch() {
     let (mut view, _) = crate::mainview::harness::on_document();
-    view.cloud_watch.billing = Some(Sandbox::default());
+    assert!(view.testing_bot_plans());
     let bot = BotId::mint();
     view.account_state.stage = koru_agent_wire::AccountStage::SignedOut;
-    assert!(view.choose_bot_roster_action(Some(bot), MenuAction::RouteGrokChat));
+    assert!(view.choose_bot_roster_action(Some(bot), MenuAction::TestPodCheckout));
     assert!(matches!(
         view.confirm,
         Some((_, ConfirmSubject::SignInForCloudMove))
@@ -72,7 +72,7 @@ fn test_move_requires_signin_and_discards_results_on_account_switch() {
     assert!(view.settle_confirm(false));
     view.account_state.stage = koru_agent_wire::AccountStage::SignedIn;
     view.account_state.active_account_id = Some(uuid::Uuid::new_v4().to_string());
-    assert!(view.choose_bot_roster_action(Some(bot), MenuAction::RouteGrokChat));
+    assert!(view.choose_bot_roster_action(Some(bot), MenuAction::TestPodCheckout));
     assert!(matches!(
         view.confirm,
         Some((_, ConfirmSubject::TestBotPlan(Prompt::Connect)))

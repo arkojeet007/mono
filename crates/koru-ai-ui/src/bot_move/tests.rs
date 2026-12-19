@@ -138,6 +138,43 @@ fn codex_copy_is_a_separate_target_at_both_widths() {
     }
 }
 #[test]
+fn move_card_alone_docks_the_composer_even_after_failure() {
+    for width in [360., 1260.] {
+        let (mut chat, _, _) = surface();
+        let state = chat.managed.as_mut().unwrap();
+        state.snapshot.turns.clear();
+        state.messages.clear();
+        chat.transcript = Some(state.transcript());
+        let viewport = Rect::new(0., 32., width, 1080.);
+        chat.set_viewport(viewport);
+        let empty = chat.composer_rect();
+        let mut ui = moving();
+        ui.progress = None;
+        let card = &mut ui.events[0];
+        card.title = "Move didn’t finish".into();
+        card.body = "Your bot stayed on this device.".into();
+        card.primary = Some(Action::Retry);
+        card.provider = None;
+        card.expires = None;
+        chat.set_bot_move(Some(Arc::new(ui)));
+        chat.draw(&mut Scene::new(), Affine::IDENTITY);
+        let composer = chat.composer_box();
+        assert_eq!(
+            composer.y + composer.h + chat.composer_footer_h(),
+            viewport.y + viewport.h - crate::COMPOSER_BOTTOM_MARGIN
+        );
+        assert!(composer.y > empty.y);
+        assert!(chat.greeting().is_none());
+        assert_eq!(chat.transcript_is_empty(), Some(true));
+        let (button, action) = chat.bot_move.hits[0];
+        assert_eq!(action, Action::Retry);
+        assert!(button.y + button.h < composer.y);
+        chat.set_bot_move(None);
+        assert_eq!(chat.composer_rect(), empty);
+    }
+}
+
+#[test]
 fn move_card_uses_its_own_buttons_and_stays_above_progress() {
     for width in [360., 860.] {
         let (mut chat, _, _) = surface();

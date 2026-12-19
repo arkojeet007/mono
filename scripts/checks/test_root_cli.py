@@ -147,12 +147,10 @@ class RootArguments(unittest.TestCase):
         for name in ("koru", "koru-agent", "koru-mcp", "koru-read-worker", "koru-bot-session"):
             (build / (name + ".exe")).touch()
         (build / "vm-existing.json").touch()
-        profile = self.repo / ".dev-data/root-cloud"
-        profile.mkdir()
-        (profile / ".env.local").write_text("BOT_CHECKOUT_SANDBOX=1\n")
         result = self.run_launcher("root", ".dev-data\\root-cloud")
         self.assert_ok(result)
-        self.assertIn("checkout test mode (simulated deployment)", result.stdout)
+        self.assertIn("Move to cloud uses an existing account Pod", result.stdout)
+        self.assertIn("Test Pod checkout simulates deployment with Stripe test mode", result.stdout)
         self.assertNotIn("placement preview (real VM)", result.stdout)
         features = self.calls("cargo")[0][-1].split(",")
         self.assertIn("koru/cloud-bot-preview", features)

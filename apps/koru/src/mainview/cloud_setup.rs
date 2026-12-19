@@ -479,6 +479,8 @@ pub(super) enum Check {
 }
 
 pub(super) struct Watch {
+    // Targeted session display data only. Never place this in a route or ticket.
+    sync_email: Option<((u64, String), String)>,
     billing: Option<billing::Sandbox>,
     attempts: std::collections::BTreeMap<uuid::Uuid, uuid::Uuid>,
     // Keep each outstanding confirmation tied to the account that opened it.
@@ -551,14 +553,19 @@ struct Rejoins(std::collections::BTreeMap<uuid::Uuid, (Instant, usize)>);
 impl Rejoins {
     fn due(&mut self, bot: uuid::Uuid, now: Instant) -> bool {
         let (next, n) = self.0.entry(bot).or_insert((now, 0));
-        let Some(delay) = [5, 20, 60, 120, 240].get(*n) else {
-            return false;
-        };
         if now < *next {
             return false;
         }
-        *next = now + std::time::Duration::from_secs(*delay);
-        *n += 1;
+        // A Pod can take longer than the initial retry window to recover.
+        // Stagger the long tail across Bots without resetting on rescans.
+        let delay = match [5, 20, 60, 120].get(*n) {
+            Some(&delay) => {
+                *n += 1;
+                delay
+            }
+            None => 240 + (bot.as_u128() % 61) as u64,
+        };
+        *next = now + std::time::Duration::from_secs(delay);
         true
     }
 }
@@ -598,6 +605,8 @@ impl Watch {
                     let mut handle = subscribe();
                     let mut seen: Option<Routes> = None;
                     let mut retries = Rejoins::default();
+                    let mut helpers =
+                        std::collections::BTreeMap::<uuid::Uuid, std::process::Child>::new();
                     let mut check = true;
                     while open.strong_count() > 0 {
                         let next = if check {
@@ -609,12 +618,17 @@ impl Watch {
                         };
                         if let Some(mut routes) = next {
                             routes.refresh_listeners();
+                            // A successful helper becomes the resident carrier. Never
+                            // terminate it on a rescan or overlap a slow reconnect.
+                            helpers.retain(|_, child| matches!(child.try_wait(), Ok(None)));
                             retries.0.retain(|id, _| routes.needs_rejoin(*id));
                             if agent.account_state().stage
                                 == koru_agent_wire::AccountStage::SignedIn
                             {
                                 for bot in routes.ids().filter(|id| routes.needs_rejoin(*id)) {
-                                    if !retries.due(bot, Instant::now()) {
+                                    if helpers.contains_key(&bot)
+                                        || !retries.due(bot, Instant::now())
+                                    {
                                         continue;
                                     }
                                     // The companion holds the exclusive Bot lock. It can
@@ -623,7 +637,7 @@ impl Watch {
                                         os::windows::process::CommandExt,
                                         process::{Command, Stdio},
                                     };
-                                    let _ = Command::new("python")
+                                    if let Ok(child) = Command::new("python")
                                         .args(["-I", "-B", "-u"])
                                         .arg(dir.join("route.py"))
                                         .arg("--rejoin-pool")
@@ -632,7 +646,10 @@ impl Watch {
                                         .stdin(Stdio::null())
                                         .stdout(Stdio::null())
                                         .stderr(Stdio::null())
-                                        .spawn();
+                                        .spawn()
+                                    {
+                                        helpers.insert(bot, child);
+                                    }
                                 }
                             } else {
                                 retries.0.clear();
@@ -675,6 +692,7 @@ impl Watch {
             billing: billing::Sandbox::configured(),
             moves: Default::default(),
             move_accounts: Default::default(),
+            sync_email: None,
             attempts: Default::default(),
             timeline: Default::default(),
             routes: Routes::default(),
@@ -723,6 +741,12 @@ impl MainView {
 
     pub(super) fn authorize_cloud_move(&mut self, bot: uuid::Uuid) -> bool {
         if let Some(account) = self.move_account() {
+            if self.sync_email().is_none() {
+                self.ask_pane(koru_workspace_host::PaneRequest::AccountOwned {
+                    owner_scope: account.0,
+                    command: koru_agent_wire::AccountCommand::InspectAccountSession,
+                });
+            }
             self.cloud_watch.move_accounts.insert(bot, account);
             return true;
         }
@@ -730,31 +754,65 @@ impl MainView {
         self.cloud_choice_signed_in()
     }
 
+    fn sync_email(&self) -> Option<&str> {
+        let (owner, email) = self.cloud_watch.sync_email.as_ref()?;
+        (self.move_account().as_ref() == Some(owner)).then_some(email)
+    }
+
+    pub(super) fn clear_move_identity(&mut self) {
+        self.cloud_watch.sync_email = None;
+        self.cloud_watch.move_accounts.clear();
+        if matches!(self.confirm,Some((_, super::trash::ConfirmSubject::SendGrokTest{ref selection,..})) if !selection.starts_with("r1."))
+        {
+            self.confirm = None;
+        }
+    }
+
+    pub(super) fn note_move_identity(&mut self, scope: u64, email: &str) -> bool {
+        let Some(owner) = self.move_account().filter(|(s, _)| *s == scope) else {
+            return false;
+        };
+        if email.trim().is_empty() || email.chars().any(char::is_control) {
+            return false;
+        }
+        self.cloud_watch.sync_email = Some((owner.clone(), email.to_owned()));
+        if let Some((dialog, super::trash::ConfirmSubject::SendGrokTest { bot, .. })) =
+            &mut self.confirm
+            && self.cloud_watch.move_accounts.get(&bot.as_uuid()) == Some(&owner)
+        {
+            dialog.update_detail(0, email.to_owned());
+            return true;
+        }
+        false
+    }
+
     pub(super) fn cloud_choice_signed_in(&mut self) -> bool {
+        use crate::cloud_desktop::words::{self, word};
         if self.move_account().is_some() {
             return true;
         }
         if self.confirm.is_none() {
             use koru_agent_wire::AccountStage;
             let (title, body, action) = match self.account_state.stage {
-                AccountStage::NotConfigured => (
-                    "Koru Cloud isn’t set up",
-                    "This build needs a Koru Cloud connection before you can move a bot.",
-                    "Cloud settings",
-                ),
                 AccountStage::Restoring | AccountStage::Refreshing | AccountStage::Unavailable => (
                     "Check your Koru Cloud connection",
                     "Koru couldn’t verify your account yet. Your bot will stay on this computer.",
                     "Cloud settings",
                 ),
                 _ => (
-                    "Sign in to Koru Cloud",
-                    "Cloud Bots require a Koru account. Sign in to continue.",
-                    "Sign in",
+                    word(&words::SETUP),
+                    word(&words::SETUP_BODY),
+                    word(&words::OPEN_SYNC),
                 ),
             };
             self.confirm = Some((
-                koru_ui::Confirm::asking(title, body, action, "Cancel").declaring_no_default(),
+                koru_ui::Confirm::asking(
+                    title,
+                    body,
+                    action,
+                    koru_i18n::t(crate::format::lang(), koru_i18n::Key::RunCancelAction),
+                )
+                .declaring_no_default(),
                 super::trash::ConfirmSubject::SignInForCloudMove,
             ));
         }
@@ -838,9 +896,6 @@ impl MainView {
         if self.cloud_check.is_some() {
             return Some("Wait for the current cloud operation to finish, then reopen this menu.");
         }
-        if !placed && self.testing_bot_plans() {
-            return None;
-        }
         if !self.cloud_watch.ready || self.cloud_watch.routes.needs_retry() {
             return Some("Koru is checking the connection. Reopen this menu in a moment.");
         }
@@ -855,9 +910,6 @@ impl MainView {
     }
 
     pub(super) fn ask_cloud_mode_switch(&mut self, bot: uuid::Uuid, light: bool) -> bool {
-        if self.testing_bot_plans() {
-            return self.begin_plan_test();
-        }
         if self.confirm.is_some()
             || !self.chat_move_enabled(bot, super::MenuAction::SwitchCloudMode { light })
         {
@@ -980,12 +1032,13 @@ impl MainView {
             Err(reason) => return self.open_cloud_setup(Err(reason)),
         };
         if self.testing_bot_plans()
-            && ["s1.", "a1.", "l1.", "d1."]
-                .iter()
-                .any(|prefix| selector.starts_with(prefix))
+            && ((selector.starts_with("s1.") && !self.cloud_watch.routes.account_pod())
+                || ["a1.", "l1.", "d1."]
+                    .iter()
+                    .any(|prefix| selector.starts_with(prefix)))
         {
             return self.open_cloud_setup(Err(
-                "Test mode is on. Use Move to cloud to test a plan without changing any bots.",
+                "No account Pod is available for this move. Your bot hasn’t moved.",
             ));
         }
         let start = if selector.starts_with("c1.") {

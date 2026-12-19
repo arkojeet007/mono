@@ -306,7 +306,7 @@ impl MainView {
         // found the question's words missing).
         let body = (!dialog.body().trim().is_empty()).then(|| {
             SemanticNode::new(cx.surface(SHELL, CONFIRM_BODY), Role::Label)
-                .with_label(dialog.body())
+                .with_label(dialog.description().into_owned())
                 .with_bounds(body_rect)
         });
         let buttons = answers.into_iter().filter_map(|(outcome, label, rect)| {
@@ -328,7 +328,9 @@ impl MainView {
             .into_iter()
             .enumerate()
             .map(|(i, (label, state, rect))| {
-                let role = if state.is_some() {
+                let role = if dialog.is_choice(i) {
+                    Role::RadioButton
+                } else if state.is_some() {
                     Role::CheckBox
                 } else {
                     Role::Button
@@ -348,7 +350,7 @@ impl MainView {
         Some(
             SemanticNode::new(cx.surface(SHELL, blocker_part(blockers)), Role::Dialog)
                 .with_label(dialog.title())
-                .with_description(dialog.body())
+                .with_description(dialog.description().into_owned())
                 .with_bounds(koru_draw::geometry::Rect::new(
                     0.0,
                     0.0,

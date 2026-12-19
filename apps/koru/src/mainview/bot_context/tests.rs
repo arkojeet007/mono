@@ -116,6 +116,51 @@ fn press(v: &mut MainView, ws: &mut koru_core::schema::WorkspaceDoc, key: NamedK
 
 #[test]
 #[cfg(all(windows, feature = "cloud-bot-preview"))]
+fn cloud_profile_tracks_only_this_bot_and_rejects_stale_actions() {
+    use crate::bots::view::context_library::{MOVE, PROFILE_SECTION};
+    use crate::cloud_desktop::routes::Routes;
+    let (mut v, mut w) = on_document();
+    let first = bot();
+    let _link = install(&mut v, &first, vec![], None);
+    v.cloud_watch.routes = Routes::account_pod_fixture();
+    click(&mut v, &mut w.ws, PROFILE_SECTION);
+    assert_eq!(v.context_view.section(), Section::BotProfile);
+    assert_eq!(
+        v.bot_context.action(MOVE),
+        Some(Action::Move(first.id, false))
+    );
+    let area = v.bot_context.area;
+    let action = rect(&v, MOVE);
+    assert!(
+        action.y >= area.y + area.h - 110. && action.y + action.h <= area.y + area.h,
+        "{area:?} {action:?}"
+    );
+    let old = v.bot_context.occurrence(MOVE).unwrap();
+    v.cloud_watch.routes = Routes::shared_fixture(uuid::Uuid::new_v4(), &[first.id.as_uuid()]);
+    assert!(!v.apply_bot_context_action(Action::Move(first.id, false)));
+    v.sync_bot_context();
+    assert_ne!(v.bot_context.occurrence(MOVE), Some(old));
+    assert_eq!(
+        v.bot_context.action(MOVE),
+        Some(Action::Move(first.id, true))
+    );
+    let second = bot();
+    let _second = install(&mut v, &second, vec![], None);
+    assert!(!v.apply_bot_context_action(Action::Move(first.id, true)));
+    assert!(
+        !v.bot_context
+            .data
+            .as_ref()
+            .unwrap()
+            .profile
+            .as_ref()
+            .unwrap()
+            .placed
+    );
+}
+
+#[test]
+#[cfg(all(windows, feature = "cloud-bot-preview"))]
 fn desktop_card_belongs_to_the_visible_bot_and_precedes_sections() {
     use crate::bots::view::context_library::{PREVIEW, THREADS_SECTION};
     use crate::cloud_desktop::routes::Routes;
@@ -219,7 +264,13 @@ fn context_library_subject_excludes_creation_trash_and_stale_document() {
     let _first_link = install(&mut v, &first, vec![page(&first)], None);
     assert_eq!(
         v.context_sections(),
-        [Section::Threads, Section::Routines, Section::Artifacts]
+        [
+            Section::Threads,
+            Section::Routines,
+            Section::Artifacts,
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            Section::BotProfile
+        ]
     );
     assert!(
         v.history_target().is_none(),
@@ -559,10 +610,16 @@ fn context_library_bound_memory_and_geometry_are_host_fed() {
     let semantic = v.bot_context_semantics(&cx).unwrap();
     assert_eq!(
         semantic.children.len(),
-        5,
-        "three selectors and one row per artifact"
+        SECTIONS_ORDER.len() + 2,
+        "one selector per section and one row per artifact"
     );
     for (index, key, selected) in [
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        (
+            3,
+            crate::bots::view::context_library::PROFILE_SECTION,
+            false,
+        ),
         (
             2,
             crate::bots::view::context_library::ARTIFACTS_SECTION,

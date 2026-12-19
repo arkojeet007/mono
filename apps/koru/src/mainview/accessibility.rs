@@ -606,7 +606,13 @@ impl MainView {
         // presses (it moves with the keyboard's Tab).
         if let Some((dialog, _)) = &self.confirm {
             rev.str(dialog.title());
-            rev.str(dialog.body());
+            rev.str(&dialog.description());
+            rev.u64(dialog.option_page() as u64);
+            rev.u64(dialog.focused_option().unwrap_or(usize::MAX) as u64);
+            rev.byte(dialog.review_expanded() as u8);
+            for index in dialog.selected_options() {
+                rev.u64(index as u64);
+            }
             rev.byte(match dialog.default_action() {
                 None => 0,
                 Some(koru_ui::confirm::Outcome::Cancel) => 1,

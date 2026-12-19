@@ -6,7 +6,7 @@ use super::{MainView, tab::TabView};
 
 #[cfg(test)]
 mod tests;
-use crate::bots::view::context_library::{Action, Data};
+use crate::bots::view::context_library::{Action, Data, SECTIONS_ORDER};
 use crate::panes::context::Section;
 use koru_draw::el::Key;
 use koru_draw::geometry::Rect;
@@ -19,6 +19,22 @@ impl MainView {
         let tab = self.tabs().active_tab();
         match &tab.view {
             TabView::Bot(view) => {
+                #[cfg(all(windows, feature = "cloud-bot-preview"))]
+                if self.context_view.section() == Section::BotProfile {
+                    use crate::cloud_desktop::words;
+                    let mut data = view.context_profile(tab.id)?;
+                    let id = data.bot.as_uuid();
+                    let profile = data.profile.as_mut()?;
+                    profile.location = self.cloud_watch.routes.location(id);
+                    profile.placed = self.chat_connected(id);
+                    profile.move_label = if profile.placed {
+                        words::LOCAL[data.lang as usize]
+                    } else {
+                        words::CLOUD[data.lang as usize]
+                    };
+                    profile.enabled = self.chat_move_enabled(id, self.chat_move_action(id));
+                    return Some(data);
+                }
                 let data = if self.context_view.section() == Section::Threads {
                     view.context_threads(tab.id)
                 } else if self.context_view.section() == Section::Routines {
@@ -50,21 +66,6 @@ impl MainView {
                 } else {
                     view.context_library_data(tab.id)
                 };
-                #[cfg(all(windows, feature = "cloud-bot-preview"))]
-                let data = data.map(|mut item| {
-                    if self.chat_connected(item.bot.as_uuid()) {
-                        let routes = &self.cloud_watch.routes;
-                        let id = item.bot.as_uuid();
-                        item.name.push_str(if routes.light(id) {
-                            " · Cloud Light"
-                        } else if routes.can_view(id) {
-                            " · Cloud Desktop"
-                        } else {
-                            " · Cloud"
-                        });
-                    }
-                    item
-                });
                 data
             }
             _ => None,
@@ -77,7 +78,7 @@ impl MainView {
     }
     pub(super) fn context_sections(&self) -> Vec<Section> {
         if self.has_bot_context() {
-            vec![Section::Threads, Section::Routines, Section::Artifacts]
+            SECTIONS_ORDER.to_vec()
         } else if self.snapshot_target_agrees() {
             Section::visible()
         } else {
@@ -119,18 +120,12 @@ impl MainView {
     pub(super) fn sync_bot_context(&mut self) -> bool {
         let data = self.active_context_library();
         if data.is_some() {
-            if !matches!(
-                self.context_view.section(),
-                Section::Threads | Section::Artifacts | Section::Routines
-            ) {
+            if !SECTIONS_ORDER.contains(&self.context_view.section()) {
                 self.context_document_section = self.context_view.section();
                 self.context_view.select(Section::Artifacts);
             }
         } else if !matches!(&self.tabs().active_tab().view, TabView::Bot(view) if view.bot().is_some())
-            && matches!(
-                self.context_view.section(),
-                Section::Threads | Section::Artifacts | Section::Routines
-            )
+            && SECTIONS_ORDER.contains(&self.context_view.section())
         {
             // A new conversation tab knows its Bot before its settings arrive.
             // Clear the previous tab's rows below, but keep the section until
@@ -153,7 +148,7 @@ impl MainView {
             .as_ref()
             .map(|d| (d.tab, d.instance, d.bot, d.section));
         let active_shown = match &self.tabs().active_tab().view {
-            TabView::Bot(_) if section == Section::Threads => true,
+            TabView::Bot(_) if matches!(section, Section::Threads | Section::BotProfile) => true,
             TabView::Bot(view) if section == Section::Routines => view.routines.visible(),
             TabView::Bot(view) => view.context_library_shown(),
             _ => false,
@@ -360,6 +355,32 @@ impl MainView {
         self.apply_bot_context_action(action)
     }
     pub(super) fn apply_bot_context_action(&mut self, action: Action) -> bool {
+        if let Action::Settings(bot) | Action::Move(bot, _) = action {
+            if !self.bot_context_current()
+                || !self
+                    .bot_context
+                    .data
+                    .as_ref()
+                    .is_some_and(|d| d.bot == bot && d.section == Section::BotProfile)
+            {
+                return false;
+            }
+            if let Action::Settings(_) = action {
+                return self.choose_bot_roster_action(Some(bot), super::MenuAction::BotSettings);
+            }
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            if let Action::Move(_, placed) = action {
+                if self.chat_connected(bot.as_uuid()) != placed {
+                    return false;
+                }
+                return if placed {
+                    self.move_chat_local(bot.as_uuid())
+                } else {
+                    self.move_active_bot_to_cloud()
+                };
+            }
+            return false;
+        }
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
         if let Action::Control(bot) = action {
             return self.bot_context_current()
@@ -616,7 +637,8 @@ impl MainView {
                     Some(crate::bots::view::context_library::THREADS_SECTION) => 0,
                     Some(crate::bots::view::context_library::ROUTINES_SECTION) => 1,
                     Some(crate::bots::view::context_library::ARTIFACTS_SECTION) => 2,
-                    _ => 3,
+                    Some(crate::bots::view::context_library::PROFILE_SECTION) => 3,
+                    _ => 4,
                 });
                 nodes
                     .into_iter()
@@ -665,7 +687,9 @@ impl MainView {
             .unwrap_or_default();
         let mut label = koru_i18n::t(
             data.lang,
-            if data.section == Section::Threads {
+            if data.section == Section::BotProfile {
+                koru_i18n::Key::SetupProfileLabel
+            } else if data.section == Section::Threads {
                 koru_i18n::Key::BotThreads
             } else if data.section == Section::Routines {
                 koru_i18n::Key::BotsRoutines
@@ -674,7 +698,7 @@ impl MainView {
             },
         )
         .to_owned();
-        if data.section == Section::Routines {
+        if matches!(data.section, Section::Routines | Section::BotProfile) {
             // Read-only observations are semantic text too, not just paint
             // between actionable controls. Use the same allocated frame.
             if let Some(lines) = self.bot_context.with_frame(|frame| {

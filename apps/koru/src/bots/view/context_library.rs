@@ -35,6 +35,26 @@ const SECTIONS: Key = Key::surface(SURFACE, "sections");
 pub(crate) const PREVIEW: Key = Key::surface(SURFACE, "preview");
 #[cfg(all(windows, feature = "cloud-bot-preview"))]
 const CONTROL: Key = Key::surface(SURFACE, "take-control");
+pub(crate) const PROFILE_SECTION: Key = Key::surface(SURFACE, "section-profile");
+const SETTINGS: Key = Key::surface(SURFACE, "profile-settings");
+pub(crate) const MOVE: Key = Key::surface(SURFACE, "profile-move");
+pub(crate) const SECTIONS_ORDER: &[Section] = &[
+    Section::Threads,
+    Section::Routines,
+    Section::Artifacts,
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    Section::BotProfile,
+];
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Profile {
+    pub workspace: Option<String>,
+    pub model: String,
+    pub location: (&'static str, &'static str),
+    pub move_label: &'static str,
+    pub placed: bool,
+    pub enabled: bool,
+}
 static NEXT_OCCURRENCE: AtomicU64 = AtomicU64::new(1);
 /// A row that opens: lit under the pointer, ringed under the keyboard.
 static ROW_STATES: koru_draw::el::StateRecipe = koru_draw::el::StateRecipe {
@@ -81,11 +101,14 @@ pub(crate) struct Data {
     pub loading: bool,
     pub section: Section,
     pub routines: Option<super::context_routines::Data>,
+    pub profile: Option<Profile>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Action {
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
     Control(BotId),
+    Settings(BotId),
+    Move(BotId, bool),
     Section(Section),
     Routine(super::context_routines::Action),
     Open(BotPage),
@@ -123,7 +146,23 @@ impl BotView {
             loading: false,
             section: Section::Artifacts,
             routines: None,
+            profile: None,
         })
+    }
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    pub(crate) fn context_profile(&self, tab: u64) -> Option<Data> {
+        let mut data = self.context_subject(tab)?;
+        let bot = self.settings.bot()?;
+        data.section = Section::BotProfile;
+        data.profile = Some(Profile {
+            workspace: self.home_name(),
+            model: bot.config.model.requested_model.clone(),
+            location: ("", ""),
+            move_label: "",
+            placed: false,
+            enabled: false,
+        });
+        Some(data)
     }
     pub(crate) fn context_identity(
         &self,
@@ -133,6 +172,7 @@ impl BotView {
         let subject = self.context_subject(tab)?;
         let (revision, section, routines_revision) = match section {
             Section::Threads => (subject.revision, Section::Threads, None),
+            Section::BotProfile => (subject.revision, Section::BotProfile, None),
             Section::Routines => (
                 subject.revision,
                 Section::Routines,
@@ -270,7 +310,9 @@ impl BotView {
             return false;
         };
         match action {
-            Action::Section(_) | Action::Routine(_) => false,
+            Action::Section(_) | Action::Routine(_) | Action::Move(..) | Action::Settings(_) => {
+                false
+            }
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             Action::Control(_) => false,
             Action::Thread(chat) => {
@@ -369,7 +411,9 @@ impl Surface {
             != data.as_ref().map(|d| (d.tab, d.bot, d.instance))
             || self.data.as_ref().map(|d| d.section) != data.as_ref().map(|d| d.section);
         let revision = |d: &Data| (d.revision, d.routines.as_ref().map(|r| r.revision));
-        let revised = self.data.as_ref().map(revision) != data.as_ref().map(revision);
+        let revised = self.data.as_ref().map(revision) != data.as_ref().map(revision)
+            || self.data.as_ref().and_then(|d| d.profile.as_ref())
+                != data.as_ref().and_then(|d| d.profile.as_ref());
         let changed = self.data != data || self.area != area || self.floating != floating;
         if switched {
             self.focus = None;
@@ -427,8 +471,17 @@ impl Surface {
         };
         let mut keys = vec![THREADS_SECTION, ROUTINES_SECTION, ARTIFACTS_SECTION];
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
-        if self.preview.revision().is_some() {
+        keys.push(PROFILE_SECTION);
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        if data.profile.is_none() && self.preview.revision().is_some() {
             keys.insert(0, CONTROL);
+        }
+        if let Some(profile) = &data.profile {
+            keys.push(SETTINGS);
+            if profile.enabled {
+                keys.push(MOVE);
+            }
+            return keys;
         }
         if data.section == Section::Threads {
             keys.extend(
@@ -465,7 +518,7 @@ impl Surface {
     pub(crate) fn action(&self, key: Key) -> Option<Action> {
         let data = self.data.as_ref()?;
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
-        if key == CONTROL && self.preview.revision().is_some() {
+        if key == CONTROL && data.profile.is_none() && self.preview.revision().is_some() {
             return Some(Action::Control(data.bot));
         }
         if key == THREADS_SECTION {
@@ -476,6 +529,17 @@ impl Surface {
         }
         if key == ROUTINES_SECTION {
             return Some(Action::Section(Section::Routines));
+        }
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        if key == PROFILE_SECTION {
+            return Some(Action::Section(Section::BotProfile));
+        }
+        if let Some(profile) = &data.profile {
+            return match key {
+                SETTINGS => Some(Action::Settings(data.bot)),
+                MOVE if profile.enabled => Some(Action::Move(data.bot, profile.placed)),
+                _ => None,
+            };
         }
         if data.section == Section::Threads {
             if key == RELOAD && data.retry {
@@ -736,7 +800,42 @@ impl Surface {
     }
 
     fn build_layout(&self, engine: &mut TextEngine, data: &Data) -> (El, Frame) {
-        let content = if data.section == Section::Threads {
+        let content = if let Some(profile) = &data.profile {
+            let mut content = col("Bot profile").pad(Space::S3).gap(Space::S2);
+            for (label, value) in [
+                (Words::CloudInventoryWorkspace, profile.workspace.as_deref()),
+                (Words::DelegateModelLabel, Some(profile.model.as_str())),
+            ] {
+                let Some(value) = value.filter(|s| !s.is_empty()) else {
+                    continue;
+                };
+                let caption = t(data.lang, label);
+                content = content.child(
+                    col("Profile field")
+                        .gap(Space::S1)
+                        .child(
+                            text(caption)
+                                .name_text(caption)
+                                .role(roles::META)
+                                .ink(Ink::Secondary),
+                        )
+                        .child(
+                            text(value)
+                                .named("Profile detail")
+                                .name_text(value)
+                                .role(roles::ROW)
+                                .truncate(),
+                        ),
+                );
+            }
+            content.child(row("Bot settings").child(self.button_styled(
+                engine,
+                SETTINGS,
+                t(data.lang, Words::BotsSettingsTitle).into(),
+                false,
+                Some(ActionStyle::Secondary),
+            )))
+        } else if data.section == Section::Threads {
             self.threads_content(engine, data)
         } else if let Some(routines) = &data.routines {
             routines.content(self, engine, data.lang)
@@ -747,15 +846,24 @@ impl Surface {
             t(data.lang, Words::BotThreads).to_owned(),
             t(data.lang, Words::BotsRoutines).to_owned(),
             t(data.lang, Words::ArtifactsTitle).to_owned(),
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            t(data.lang, Words::SetupProfileLabel).to_owned(),
         ];
-        let section_keys = [THREADS_SECTION, ROUTINES_SECTION, ARTIFACTS_SECTION];
+        let section_keys = [
+            THREADS_SECTION,
+            ROUTINES_SECTION,
+            ARTIFACTS_SECTION,
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            PROFILE_SECTION,
+        ];
         // Keep the full accessible names even where a translated label is
         // wider than its share of the track.
         let width = self.area.w - 2. * Space::S3.px(koru_draw::theme::Profile::Desktop);
         let natural =
             koru_ui::segmented::Segmented::width(engine, &labels.each_ref().map(String::as_str));
         let visible = if natural > width {
-            let label_width = (width - 2. * koru_ui::segmented::Segmented::INSET) / 3.
+            let label_width = (width - 2. * koru_ui::segmented::Segmented::INSET)
+                / labels.len() as f32
                 - 2. * koru_ui::segmented::Segmented::PAD_X;
             labels.each_ref().map(|label| {
                 engine
@@ -768,6 +876,7 @@ impl Surface {
         let selected = match data.section {
             Section::Threads => 0,
             Section::Routines => 1,
+            Section::BotProfile => 3,
             _ => 2,
         };
         let selector = leaf(
@@ -785,24 +894,28 @@ impl Surface {
         .semantic()
         .id(SECTIONS);
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
-        let computer = self.preview.revision().map(|_| {
-            col("Bot computer")
-                .pad_x(Space::S3)
-                .pad_top(Space::S2_5)
-                .gap(Space::S1)
-                .child(
-                    leaf("Live desktop", self.preview.leaf(width.max(1.)))
-                        .decorative()
-                        .id(PREVIEW),
-                )
-                .child(row("Desktop connection").child(self.button_styled(
-                    engine,
-                    CONTROL,
-                    "Connect".into(),
-                    false,
-                    Some(ActionStyle::Secondary),
-                )))
-        });
+        let computer = self
+            .preview
+            .revision()
+            .filter(|_| data.profile.is_none())
+            .map(|_| {
+                col("Bot computer")
+                    .pad_x(Space::S3)
+                    .pad_top(Space::S2_5)
+                    .gap(Space::S1)
+                    .child(
+                        leaf("Live desktop", self.preview.leaf(width.max(1.)))
+                            .decorative()
+                            .id(PREVIEW),
+                    )
+                    .child(row("Desktop connection").child(self.button_styled(
+                        engine,
+                        CONTROL,
+                        "Connect".into(),
+                        false,
+                        Some(ActionStyle::Secondary),
+                    )))
+            });
         #[cfg(not(all(windows, feature = "cloud-bot-preview")))]
         let computer: Option<El> = None;
         let tree = scroll_y("Bot context")
@@ -810,7 +923,9 @@ impl Surface {
             .offset(self.scroll)
             .scrollbar()
             .semantics(Role::Group)
-            .name(if data.section == Section::Threads {
+            .name(if data.section == Section::BotProfile {
+                Words::SetupProfileLabel
+            } else if data.section == Section::Threads {
                 Words::BotThreads
             } else if data.section == Section::Routines {
                 Words::BotsRoutines
@@ -861,6 +976,64 @@ impl Surface {
                     )
                     .child(content),
             );
+        let tree = if let Some(profile) = &data.profile {
+            let (place, status) = profile.location;
+            let compact = self.area.w >= 310.;
+            let associated = row("Associated computer");
+            let footer = if compact {
+                row("Bot location").items_center()
+            } else {
+                col("Bot location")
+            }
+            .pad(Space::S3)
+            .gap(Space::S2)
+            .child(
+                (if compact {
+                    associated.fill()
+                } else {
+                    associated
+                })
+                .items_center()
+                .gap(Space::S2)
+                .child(
+                    koru_draw::el::icon(
+                        if profile.placed {
+                            koru_draw::icons::CLOUD
+                        } else {
+                            koru_draw::icons::DESKTOP
+                        },
+                        koru_draw::theme::IconSize::S,
+                    )
+                    .decorative()
+                    .ink(Ink::Secondary),
+                )
+                .child(
+                    col("Location and mode")
+                        .fill()
+                        .child(text(place).name_text(place).role(roles::ROW).truncate())
+                        .child(
+                            text(status)
+                                .name_text(status)
+                                .role(roles::META)
+                                .ink(Ink::Secondary)
+                                .truncate(),
+                        ),
+                ),
+            )
+            .child(
+                self.button_styled(
+                    engine,
+                    MOVE,
+                    profile.move_label.into(),
+                    !profile.enabled,
+                    Some(ActionStyle::Secondary),
+                )
+                .hug_w(),
+            );
+            col("Bot profile panel").child(tree.fill()).child(footer)
+        } else {
+            tree
+        };
         let mut frame = tree.layout(
             engine,
             &mut self.cache.borrow_mut(),
@@ -1005,6 +1178,7 @@ impl Surface {
         self.focus = self.data.as_ref().map(|data| match data.section {
             Section::Threads => THREADS_SECTION,
             Section::Routines => ROUTINES_SECTION,
+            Section::BotProfile => PROFILE_SECTION,
             _ => ARTIFACTS_SECTION,
         });
         self.reveal();

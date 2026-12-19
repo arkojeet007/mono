@@ -19,6 +19,15 @@ fn hosted_ticket(bot: Uuid, owner: Uuid, slot: u16) -> Vec<u8> {
 }
 
 impl Routes {
+    pub(crate) fn account_pod_fixture() -> Self {
+        Self {
+            host: Host::Shared,
+            pool: true,
+            light_available: true,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn shared_fixture(owner: Uuid, bots: &[Uuid]) -> Self {
         let mut routes = Self {
             host: Host::Shared,
@@ -29,6 +38,38 @@ impl Routes {
         }
         routes
     }
+}
+
+#[test]
+fn cloud_location_is_specific_to_a_live_account_route() {
+    let bot = Uuid::new_v4();
+    let mut routes = Routes::account_pod_fixture();
+    assert_eq!(routes.location(bot).1, "This device");
+    routes.observe(bot, &hosted_ticket(bot, Uuid::new_v4(), 1));
+    assert_eq!(
+        routes.location(bot),
+        (Routes::ACCOUNT_POD, "Running · Desktop mode")
+    );
+    assert_eq!(routes.location(Uuid::new_v4()).1, "This device");
+    routes.disconnected.insert(bot);
+    assert_eq!(routes.location(bot).1, "Connection interrupted");
+    let local = Uuid::new_v4();
+    routes.observe(local, &ticket(local, Uuid::new_v4(), false, false));
+    assert_eq!(routes.location(local).0, "Local VM");
+}
+
+#[test]
+fn only_an_unambiguous_pool_offers_account_pod_moves() {
+    let mut routes = Routes::account_pod_fixture();
+    assert!(routes.account_pod());
+    routes.pool = false;
+    assert!(!routes.account_pod());
+    routes.pool = true;
+    routes.host = Host::Single;
+    assert!(!routes.account_pod());
+    routes.host = Host::Shared;
+    routes.pilots.insert(Uuid::new_v4());
+    assert!(!routes.account_pod());
 }
 
 #[test]

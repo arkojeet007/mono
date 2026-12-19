@@ -44,11 +44,8 @@ impl Link {
 }
 impl Sandbox {
     pub(super) fn configured() -> Option<Self> {
-        (cfg!(debug_assertions)
-            && !cfg!(test)
-            && ReleaseChannel::of_this_build() == ReleaseChannel::Internal
-            && std::env::var("BOT_CHECKOUT_SANDBOX").as_deref() == Ok("1"))
-        .then(Self::default)
+        // Test checkout is independent of the signed-in account's hosted Pod.
+        ReleaseChannel::this_build_is_internal().then(Self::default)
     }
 }
 
@@ -87,8 +84,8 @@ impl Prompt {
                 Some("Open dashboard"),
             ),
             Self::Choose => (
-                "Choose a Cloud Bots test plan",
-                "Cloud Light runs chats and Routines. Cloud Desktop adds a browser and a desktop you can control. Review monthly prices on the dashboard.",
+                "Choose a Koru Pod test plan",
+                "Choose Micro or Small on Shared or Full VM. Review monthly prices on the dashboard. Your bot stays on this device.",
                 "View plans",
                 Some("Check plan"),
             ),
@@ -99,13 +96,13 @@ impl Prompt {
                 None,
             ),
             Self::Light => (
-                "Test Cloud Light",
+                "Test a Shared Pod",
                 "Test deployment without a browser. To try a desktop you can control, review the upgrade in the dashboard. Your bot won’t move.",
                 "Test Light",
                 Some("Review upgrade"),
             ),
             Self::Desktop => (
-                "Test Cloud Desktop",
+                "Test a Full VM Pod",
                 "Check whether a simulated bot can start in Desktop or Light mode. This won’t move your bot or run its Routines.",
                 "Test Desktop",
                 Some("Test Light"),
@@ -275,7 +272,8 @@ impl MainView {
             return false;
         };
         if self.move_account().as_ref() != Some(&link.owner) || self.cloud_check.is_some() {
-            return self.open_cloud_setup(Err("The account changed. Choose Move to cloud again."));
+            return self
+                .open_cloud_setup(Err("The account changed. Choose Test Pod checkout again."));
         }
         if matches!(action, Action::Pair | Action::Dashboard) {
             let url = if action == Action::Pair {

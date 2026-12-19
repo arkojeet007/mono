@@ -373,6 +373,15 @@ impl BotView {
         true
     }
 
+    /// Reveal the existing conversation without rebinding it or disturbing
+    /// the composer when the chat is already in front.
+    pub(crate) fn return_to_chat(&mut self) {
+        if self.settings_open {
+            self.set_settings_open(false);
+        }
+        self.close_compact_list();
+    }
+
     /// Hand a list read to the link. `false` when it would not take it.
     pub(super) fn send_list(&mut self, command: crate::bots::link::Command) -> bool {
         let sent = self.link.as_ref().is_some_and(|link| link.send(command));

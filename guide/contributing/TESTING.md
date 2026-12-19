@@ -678,23 +678,33 @@ settings. The profile keeps its own binaries and placement tickets in
 `target\cloud-preview`. Reopen with `koru.bat root-open .dev-data\root-cloud`.
 Other custom roots continue to use the ordinary build.
 
-For repeat checkout tests, put `BOT_CHECKOUT_SANDBOX=1` in the test
-profile's `.dev-data\root-cloud\.env.local` and restart that profile.
-The shell takes precedence over the file. Check that the launcher prints
-`checkout test mode (simulated deployment)`. A flag set in one PowerShell
-session does not persist when launching from a new terminal. If you see
-`placement preview (real VM)`, Move to cloud requests a real session
-for the signed-in account and the current workspace.
+Internal Windows builds with `cloud-bot-preview` keep Stripe in test mode.
+Use **Test Pod checkout** on a local Bot for the simulator. Verify that the
+first check after sign-in offers **Connect to the Cloud Bots test** and
+that no successful checkout moves the Bot or creates a placement ticket.
+
+With the account pool configured, **Move to cloud** opens the real move
+flow. Check for the Bot’s name and the Light or Desktop choice before
+confirming. The hosted service verifies the account grant independently
+of checkout. Check that the same menu still works after testing checkout
+and that **Move local** returns only the selected Bot. Rebuild both
+preview roots when upgrading from older clients.
 
 In New Bot, choose Cloud while signed out and check that the sign-in
 prompt opens before creation. After signing in, select Cloud with a
-supported provider. Create once, then cancel the cloud review. The same
-Bot should be available on this device for a later Move to cloud.
+supported provider. Check that both test plans appear and opening either
+plan preserves the draft. A created Bot should stay on this device.
 
 With Cloud configured, choose Move to cloud while signed out. Cancel must
 leave the Bot local. Sign in should open the same Cloud settings as Welcome.
-After signing in, choose Move to cloud again to review the destination.
-Changing accounts during confirmation should prevent the hosted move.
+After signing in, choose **Test Pod checkout** to connect to test checkout.
+Changing accounts must discard pending results. Check that a simulated
+deployment leaves the Bot local and creates no placement ticket.
+
+#### Hosted placement checks
+
+The following real placement checks require an invited account and a
+configured pool. A test subscription alone does not grant admission.
 
 Right-click a local Bot. **Move to cloud** stays visible for an active
 Bot. The preview enables it for Grok, Claude and Codex when the slot

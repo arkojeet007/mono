@@ -422,6 +422,8 @@ pub enum MenuAction {
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
     RouteGrokChat,
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    TestPodCheckout,
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
     RouteLocalVm,
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
     MoveLocal,
@@ -1506,6 +1508,8 @@ impl MenuAction {
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             MenuAction::RouteGrokChat => "Move to cloud",
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            MenuAction::TestPodCheckout => "Test Pod checkout",
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
             MenuAction::RouteLocalVm => "Run in local VM",
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             MenuAction::MoveLocal => "Move local",
@@ -2023,6 +2027,8 @@ impl MenuAction {
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             MenuAction::RouteGrokChat => Some(koru_draw::icons::CLOUD),
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            MenuAction::TestPodCheckout => Some(koru_draw::icons::CLOUD),
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
             MenuAction::RouteLocalVm => Some(koru_draw::icons::DESKTOP),
             MenuAction::BotRooms => Some(koru_draw::icons::CHATS_CIRCLE),
             MenuAction::BotArchived(_) | MenuAction::ArchiveBot => Some(koru_draw::icons::ARCHIVE),
@@ -2225,6 +2231,7 @@ impl koru_ui::MenuItem for MenuAction {
             Self::ControlCloud
                 | Self::MoveLocal
                 | Self::RouteGrokChat
+                | Self::TestPodCheckout
                 | Self::RouteLocalVm
                 | Self::SwitchCloudMode { .. }
         ) {

@@ -304,11 +304,7 @@ try {
     if ($preview) {
         $env:KORU_ROOT = $Root
         $env:KORU_ENABLE_AGENTS = '1'
-        if ($env:BOT_CHECKOUT_SANDBOX -eq '1') {
-            Write-Host "[Koru] Cloud Bots checkout test mode (simulated deployment)"
-        } else {
-            Write-Host "[Koru] Cloud Bots placement preview (real VM)"
-        }
+        Write-Host "[Koru] Move to cloud uses an existing account Pod. Test Pod checkout simulates deployment with Stripe test mode."
     }
     Use-SharedDevelopmentDictionaries $repo
     Write-Host "[Koru] isolated root: $Root"

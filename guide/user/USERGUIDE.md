@@ -4453,7 +4453,9 @@ you turn them on.
 In the Windows cloud preview, choose **Cloud** when creating a Bot or in
 its settings. Sign in to Koru Cloud if prompted. For a new Bot, Koru
 creates it on this device first, then lets you review the move. The chat
-composer stays locked while the Bot moves. Koru checks progress automatically.
+composer stays at the bottom of the chat while move updates are visible,
+even before your first message. It stays locked during the move and unlocks
+when the move finishes or fails. Koru checks progress automatically.
 Only development builds offer **Local VM**. **Move local** returns a cloud Bot
 to this device and remains available in all channels that support cloud Bots.
 
@@ -7335,21 +7337,34 @@ connections separately.
 
 ### Moving a Bot to the cloud on Windows
 
-In the cloud preview, choose **Move to cloud** from the Bot’s menu. Select
-the tools you want available in chat, then choose **Cloud Light** for chat
-and Routines without a browser or **Cloud Desktop** for a browser and a
-desktop you can control. Keep this PC online during the preview.
+In the Windows preview, choose **Move to cloud** from the Bot’s menu or
+from **Profile** in its context pane. Check the source workspace, Koru
+Cloud sync account and destination Pod. If Koru asks you to set up sync,
+open sync settings and sign in, then start the move again. Signing in to
+an agent such as Claude leaves your Koru account unchanged.
 
-In an internal checkout test, choose **Cloud** in **New Bot** to see Light
-and Desktop. **Subscribe** opens the selected test plan in the browser and
-keeps your draft open. New subscribers get one seven-day trial across both
-plans. Checkout requires a test card and simulates monthly billing unless
+The preview assigns one Pod to your Koru account. Choose **Light** for chat
+and Routines or **Desktop** for browser control when available. Expand
+**Tools from this PC** to grant access to specific tools for chat. No tools
+are selected initially. Review the choices and confirm the move. Keep this
+PC online during the preview.
+
+Open **Profile** in the Bot’s context pane to see where it runs and its
+current mode. **Move local** returns only this Bot to your device. Other
+Bots can keep running on the same Pod, including Bots from other workspaces.
+
+For a simulation, choose **Test Pod checkout** in the Bot’s menu.
+Checkout always uses Stripe test mode. You can also choose **Cloud** in **New Bot** and
+open **View Shared** or **View Full VM**. Choose Micro or Small in the
+browser while your draft stays open. New subscribers get one seven-day
+trial across all four Pods. Checkout requires a test card and simulates monthly billing unless
 you cancel. You can finish creating your Bot separately.
 
 If an internal test build asks you to **Connect to the Cloud Bots test**,
 use the same test account in Koru and the dashboard. Choose **Connect desktop**
 in the browser, then **Check plan** in Koru. The connection lasts 15 minutes.
-**Test Light** and **Test Desktop** simulate deployment. Your Bot stays where
+Shared Pods offer **Test Light**. Full VMs also offer **Test Desktop**.
+Both simulate deployment. Your Bot stays where
 it is and its Routines keep their current schedule.
 
 On Cloud Desktop, choose **Connect** under the live preview in the Bot’s

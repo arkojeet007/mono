@@ -44,6 +44,8 @@ use winit::keyboard::{Key, NamedKey};
 use winit::window::CursorIcon;
 
 use crate::button::{self, ButtonRole};
+mod review;
+use review::Review;
 
 const WIDTH: f32 = 420.0;
 const PAD: f32 = 20.0;
@@ -83,6 +85,7 @@ enum Hit {
 }
 
 pub struct Confirm {
+    review: Option<Box<Review>>,
     options: Option<Box<Options>>,
     title: String,
     body: String,
@@ -112,6 +115,7 @@ pub struct Confirm {
 }
 
 struct Options {
+    page_size: usize,
     heading: String,
     actions: Vec<String>,
     disabled: Vec<usize>,
@@ -124,7 +128,7 @@ impl Options {
         if self.actions.len() == 2 {
             self.rows.len()
         } else {
-            (self.rows.len() - self.start).min(Confirm::PAGE)
+            (self.rows.len() - self.start).min(self.page_size)
         }
     }
 }
@@ -141,6 +145,7 @@ impl Confirm {
     ) -> Self {
         if !labels.is_empty() {
             self.options = Some(Box::new(Options {
+                page_size: Self::PAGE,
                 heading: heading.into(),
                 actions: vec![all.into(), none.into()],
                 disabled: vec![],
@@ -171,7 +176,10 @@ impl Confirm {
     pub fn with_option_status(mut self, disabled: Vec<usize>, previous: &str, next: &str) -> Self {
         if let Some(o) = self.options.as_mut() {
             o.disabled = disabled;
-            if o.rows.len() > Self::PAGE && o.actions.len() == 2 {
+            if self.review.is_some() {
+                o.page_size = 3;
+            }
+            if o.rows.len() > o.page_size && o.actions.len() == 2 {
                 o.actions.extend([previous.to_owned(), next.to_owned()]);
             }
         }
@@ -181,11 +189,16 @@ impl Confirm {
     const PAGE: usize = 5;
 
     pub fn option_page(&self) -> usize {
-        self.options.as_ref().map_or(0, |o| o.start / Self::PAGE)
+        self.options.as_ref().map_or(0, |o| o.start / o.page_size)
     }
 
     pub fn option_enabled(&self, i: usize) -> bool {
-        let Some(o) = &self.options else { return false };
+        let Some(i) = self.checklist_index(i) else {
+            return i < self.review_count();
+        };
+        let Some(o) = self.visible_options() else {
+            return false;
+        };
         if i < 2 {
             return o.rows.len() > 0 && (0..o.rows.len()).any(|n| !o.disabled.contains(&n));
         }
@@ -193,12 +206,12 @@ impl Confirm {
             return if i == 2 {
                 o.start > 0
             } else {
-                o.start + Self::PAGE < o.rows.len()
+                o.start + o.page_size < o.rows.len()
             };
         }
         let n = o.start + (i - o.actions.len());
         n < o.rows.len()
-            && (o.actions.len() == 2 || n < o.start + Self::PAGE)
+            && (o.actions.len() == 2 || n < o.start + o.page_size)
             && !o.disabled.contains(&n)
     }
 
@@ -206,6 +219,11 @@ impl Confirm {
         if !self.option_enabled(i) {
             return false;
         }
+        let control = i;
+        let Some(i) = self.checklist_index(i) else {
+            self.activate_review(i);
+            return true;
+        };
         let Some(o) = self.options.as_mut() else {
             return false;
         };
@@ -215,16 +233,16 @@ impl Confirm {
             }
         } else if i < o.actions.len() {
             if i == 2 {
-                o.start -= Self::PAGE
+                o.start -= o.page_size
             } else {
-                o.start += Self::PAGE
+                o.start += o.page_size
             }
         } else if let Some((_, on)) = o.rows.get_mut(o.start + i - o.actions.len()) {
             *on = !*on;
         } else {
             return false;
         }
-        self.focus = Hit::Option(i);
+        self.focus = Hit::Option(control);
         self.focus_moved = true;
         true
     }
@@ -235,19 +253,22 @@ impl Confirm {
         engine: &mut TextEngine,
         viewport: (f32, f32),
     ) -> Vec<(&str, Option<bool>, Rect)> {
-        let Some(o) = &self.options else {
+        if self.review.is_none() && self.options.is_none() {
             return vec![];
-        };
+        }
         let body = self.body_rect(engine, viewport);
-        let y = body.y + body.h + 12.0;
-        let mut controls = Vec::new();
+        let mut controls = self.review_controls(body);
+        let Some(o) = self.visible_options() else {
+            return controls;
+        };
+        let y = body.y + body.h + self.review_height() + 12.0;
         let mut end = body.x + body.w;
         for label in o.actions.iter().rev() {
             let w = engine.simple_layout(label, body_style()).width() + 16.0;
             end -= w;
             controls.push((label.as_str(), None, Rect::new(end, y, w, button::H)));
         }
-        controls.reverse();
+        controls[self.review_count()..].reverse();
         for (i, (label, on)) in o.rows.iter().skip(o.start).take(o.visible()).enumerate() {
             controls.push((
                 label.as_str(),
@@ -275,6 +296,7 @@ impl Confirm {
         cancel_label: impl Into<String>,
     ) -> Self {
         Self {
+            review: None,
             options: None,
             title: title.into(),
             body: body.into(),
@@ -479,14 +501,19 @@ impl Confirm {
             .simple_layout_wrapped(&self.body, body_style(), w)
             .height();
         let options = self
-            .options
-            .as_ref()
+            .visible_options()
             .map_or(0.0, |o| 12.0 + (o.visible() + 1) as f32 * button::H);
-        PAD + title + 8.0 + body + options + 18.0 + button::H + PAD
+        let notice = self.notice().map_or(0., |s| {
+            12. + engine
+                .simple_layout_wrapped(s, theme::role::meta(), w)
+                .height()
+        });
+        PAD + title + 8.0 + body + self.review_height() + options + notice + 18.0 + button::H + PAD
     }
 
     pub fn panel(&self, engine: &mut TextEngine, viewport: (f32, f32)) -> Rect {
-        let w = WIDTH.min(viewport.0 - EDGE * 2.0).max(0.0);
+        let width = if self.review.is_some() { 490.0 } else { WIDTH };
+        let w = width.min(viewport.0 - EDGE * 2.0).max(0.0);
         let h = self.height(engine, w).min(viewport.1 - EDGE * 2.0);
         Rect::new((viewport.0 - w) * 0.5, (viewport.1 - h) * 0.5, w, h)
     }
@@ -550,10 +577,14 @@ impl Confirm {
             | Key::Named(NamedKey::ArrowRight)
             | Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown) => {
                 let mut hits = self.hits();
-                if let Some(o) = &self.options {
+                let count = self.review_count()
+                    + self
+                        .visible_options()
+                        .map_or(0, |o| o.visible() + o.actions.len());
+                if count > 0 {
                     hits.splice(
                         ..0,
-                        (0..o.visible() + o.actions.len())
+                        (0..count)
                             .filter(|&i| self.option_enabled(i))
                             .map(Hit::Option),
                     );
@@ -561,9 +592,9 @@ impl Confirm {
                     return Outcome::Keep;
                 }
                 let at = hits.iter().position(|hit| *hit == self.focus).unwrap_or(0);
-                let backward = self.options.is_some()
-                    && matches!(key, Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowUp));
-                self.focus = if !self.focus_moved && self.options.is_some() {
+                let backward =
+                    count > 0 && matches!(key, Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowUp));
+                self.focus = if !self.focus_moved && count > 0 {
                     hits[if backward { hits.len() - 1 } else { 0 }]
                 } else {
                     hits[(at + if backward { hits.len() - 1 } else { 1 }) % hits.len()]
@@ -718,14 +749,15 @@ impl Confirm {
             );
         }
 
-        if let Some(o) = &self.options {
+        self.draw_review(scene, root, engine, viewport);
+        if let Some(o) = self.visible_options() {
             let controls = self.option_controls(engine, viewport);
             let heading = if o.actions.len() > 2 {
                 format!(
                     "{} {}/{}",
                     o.heading,
                     self.option_page() + 1,
-                    o.rows.len().div_ceil(Self::PAGE)
+                    o.rows.len().div_ceil(o.page_size)
                 )
             } else {
                 o.heading.clone()
@@ -736,10 +768,12 @@ impl Confirm {
                 root,
                 &title,
                 tx,
-                controls[0].2.y + (button::H - title.height()) * 0.5,
+                controls[self.review_count()].2.y + (button::H - title.height()) * 0.5,
                 Some(p.text),
             );
-            for (i, (label, checked, r)) in controls.into_iter().enumerate() {
+            for (i, (label, checked, r)) in
+                controls.into_iter().enumerate().skip(self.review_count())
+            {
                 let enabled = self.option_enabled(i);
                 if enabled && self.hover == Some(Hit::Option(i)) {
                     scene::fill(scene, root, p.hover_tint, &scene::rect(r.x, r.y, r.w, r.h));
@@ -760,7 +794,10 @@ impl Confirm {
                 } else {
                     (r.x + 8.0, p.accent)
                 };
-                let line = engine.simple_layout(label, body_style());
+                let label = engine
+                    .elided(label, body_style(), (r.x + r.w - x - 4.).max(1.))
+                    .to_owned();
+                let line = engine.simple_layout(&label, body_style());
                 scene::draw_layout_first_line(
                     scene,
                     root,

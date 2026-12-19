@@ -341,6 +341,7 @@ fn cloud_choice_preserves_the_offline_draft_and_requires_sign_in() {
     v.account_state.active_account_id = Some("test".into());
     assert!(v.settle_new_bot(Outcome::ChooseCloud));
     assert!(v.first_bot.dialog.as_ref().unwrap().cloud);
+    assert!(v.first_bot.dialog.as_ref().unwrap().checkout);
 }
 
 /// **Manage opens Settings, and only Settings** (Steven, 2026-12-03:
@@ -816,6 +817,33 @@ fn one_cloud_check_per_window_with_an_in_app_result() {
             .contains("Could not start")
     );
     assert!(!v.maintain_cloud_check());
+}
+
+#[cfg(all(windows, feature = "cloud-bot-preview"))]
+#[test]
+fn existing_pod_move_and_checkout_test_are_separate_actions() {
+    use crate::cloud_desktop::routes::Routes;
+    use crate::mainview::trash::ConfirmSubject;
+    let (mut v, _w) = on_bots();
+    let bot = a_bot(&v, "Scout");
+    let id = bot.id;
+    listed(&mut v, vec![RosterBot::from(bot)]);
+    v.account_state.stage = koru_agent_wire::AccountStage::SignedIn;
+    v.account_state.active_account_id = Some(uuid::Uuid::new_v4().to_string());
+    v.cloud_watch.routes = Routes::account_pod_fixture();
+    assert!(v.testing_bot_plans());
+    assert!(v.choose_bot_roster_action(Some(id), MenuAction::TestPodCheckout));
+    assert!(matches!(
+        v.confirm,
+        Some((_, ConfirmSubject::TestBotPlan(_)))
+    ));
+    assert!(v.bot_roster_action.is_none());
+    assert!(v.settle_confirm(false));
+    assert!(v.choose_bot_roster_action(Some(id), MenuAction::RouteGrokChat));
+    assert!(v.confirm.is_none() && v.cloud_check.is_none());
+    assert!(
+        matches!(v.bot_roster_action, Some((selected, _, MenuAction::RouteGrokChat)) if selected == id)
+    );
 }
 
 #[cfg(all(windows, feature = "cloud-bot-preview"))]

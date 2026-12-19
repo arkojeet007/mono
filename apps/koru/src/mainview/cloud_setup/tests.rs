@@ -33,7 +33,14 @@ fn pool_rejoin_is_per_bot_and_bounded_across_rescans() {
     for seconds in [5, 25, 85, 205] {
         assert!(retries.due(a, now + std::time::Duration::from_secs(seconds)));
     }
-    assert!(!retries.due(a, now + std::time::Duration::from_secs(1000)));
+    let later = |seconds| now + std::time::Duration::from_secs(seconds);
+    assert!(!retries.due(a, later(445)));
+    assert!(retries.due(a, later(446)));
+    assert!(!retries.due(a, later(447)));
+    // Sleeping overnight earns one attempt, never a burst of missed retries.
+    assert!(retries.due(a, later(86400)));
+    assert!(!retries.due(a, later(86400)));
+    assert!(retries.due(a, later(86700)));
     retries.0.remove(&a);
     assert!(retries.due(a, now));
 }

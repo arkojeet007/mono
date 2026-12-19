@@ -19,6 +19,10 @@ fn signed_out_move_offers_the_welcome_cloud_page_before_any_preparation() {
             view.confirm,
             Some((_, ConfirmSubject::SignInForCloudMove))
         ));
+        assert_eq!(
+            view.confirm.as_ref().unwrap().0.title(),
+            "Set up Koru Cloud sync first"
+        );
         assert!(view.settle_confirm(accept));
         if accept {
             assert!(matches!(
@@ -34,8 +38,107 @@ fn signed_out_move_offers_the_welcome_cloud_page_before_any_preparation() {
 }
 
 #[test]
+fn cloud_review_keeps_identity_and_mode_out_of_the_tool_grant() {
+    let offer = r#"s1.test.catalog:[{"id":"koru","label":"Koru"},{"id":"","label":"Unavailable"}]"#;
+    let modes = MoveModes::Both;
+    let mut dialog = review_move(
+        "Claudio",
+        offer,
+        modes,
+        Some(("Offline", "owner@example.com")),
+    );
+    let mut engine = koru_draw::text::TextEngine::new();
+    let viewport = (1120., 704.);
+    assert!(dialog.description().contains("Offline"));
+    assert!(dialog.description().contains("owner@example.com"));
+    assert!(dialog.description().contains("Destination Pod"));
+    assert_eq!(dialog.default_action(), None);
+    let controls = dialog.option_controls(&mut engine, viewport);
+    assert_eq!(controls.len(), 3);
+    assert_eq!(controls[1].1, Some(true));
+    let light = controls[0].2;
+    assert_eq!(modes.choose(offer, &dialog, false).unwrap(), "s1.test");
+    dialog.mouse_down(&mut engine, viewport, light.x + 5., light.y + 5.);
+    assert_eq!(
+        modes.choose(offer, &dialog, false).unwrap(),
+        "s1.test.light"
+    );
+    assert!(!dialog.activate_option(3));
+    assert!(dialog.activate_option(2));
+    assert!(dialog.activate_option(3));
+    assert!(!dialog.activate_option(6));
+    assert!(dialog.activate_option(2));
+    assert_eq!(
+        modes.choose(offer, &dialog, false).unwrap(),
+        "s1.test.light.tools-koru"
+    );
+    assert!(dialog.activate_option(1));
+    assert_eq!(
+        modes.choose(offer, &dialog, false).unwrap(),
+        "s1.test.tools-koru"
+    );
+    let light = review_move(
+        "Claudio",
+        offer,
+        MoveModes::Light,
+        Some(("Offline", "owner@example.com")),
+    );
+    assert_eq!(
+        MoveModes::Light.choose(offer, &light, false).unwrap(),
+        "s1.test.light"
+    );
+}
+
+#[test]
+fn cloud_review_tools_fit_above_the_commit_button() {
+    let entries = (0..9)
+        .map(|i| format!(r#"{{"id":"x{i:032x}","label":"Tool {i}"}}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut dialog = review_move(
+        "Claudio",
+        &format!("s1.test.catalog:[{entries}]"),
+        MoveModes::Both,
+        Some(("Offline", "owner@example.com")),
+    );
+    let mut engine = koru_draw::text::TextEngine::new();
+    assert!(dialog.activate_option(2));
+    let viewport = (1120., 704.);
+    let controls = dialog.option_controls(&mut engine, viewport);
+    let last = controls.last().unwrap().2;
+    let button = dialog.answers(&mut engine, viewport)[0].2;
+    let mut scene = vello::Scene::new();
+    dialog.draw(
+        &mut scene,
+        vello::kurbo::Affine::IDENTITY,
+        &mut engine,
+        viewport,
+    );
+    assert!(last.y + last.h + 60. <= button.y, "{last:?} {button:?}");
+    assert!(dialog.activate_option(6));
+    assert_eq!(dialog.option_page(), 1);
+    assert!(dialog.activate_option(7));
+    assert_eq!(dialog.selected_options().collect::<Vec<_>>(), [3]);
+}
+
+#[test]
+fn cloud_review_never_shows_another_sync_accounts_email() {
+    let (mut view, _) = crate::mainview::harness::on_document();
+    view.account_state.stage = koru_agent_wire::AccountStage::SignedIn;
+    view.account_state.active_account_id = Some("account".into());
+    view.account_state.active_scope = 7;
+    view.note_move_identity(9, "other@example.com");
+    assert_eq!(view.sync_email(), None);
+    view.note_move_identity(7, "owner@example.com");
+    assert_eq!(view.sync_email(), Some("owner@example.com"));
+    view.account_state.active_account_id = Some("unrelated".into());
+    assert_eq!(view.sync_email(), None);
+}
+
+#[test]
 fn cloud_move_cannot_cross_accounts_between_confirmation_and_launch() {
     let (mut view, _) = crate::mainview::harness::on_document();
+    view.cloud_watch.billing = None; // Exercise the hosted placement guard.
     let (bot, _, _) = fixture();
     let selector = format!(
         "s1.{}.{}{}.grok.64656661756c74.{}.0.0",
@@ -56,6 +159,7 @@ fn cloud_move_cannot_cross_accounts_between_confirmation_and_launch() {
 fn shared_cloud_signin_rechecks_the_approved_bot_after_switching_tabs() {
     use crate::mainview::cloud_setup::{Progress, SharedMove, Stage};
     let (mut view, _workspace) = crate::mainview::harness::on_document();
+    view.cloud_watch.billing = None; // Resume a hosted sign-in fixture.
     let (mut bot, _, _) = fixture();
     let (_, profile, _, Some(workspace)) = view.pane_context.as_ref().unwrap() else {
         panic!()

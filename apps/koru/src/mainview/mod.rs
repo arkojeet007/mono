@@ -5398,6 +5398,10 @@ impl MainView {
             // (`bot_operation_pending`), and the tab says which change.
             MenuSubject::BotRoster { bot } => match (bot, action) {
                 #[cfg(all(windows, feature = "cloud-bot-preview"))]
+                (Some(_), MenuAction::TestPodCheckout) => {
+                    self.testing_bot_plans() && self.cloud_check.is_none()
+                }
+                #[cfg(all(windows, feature = "cloud-bot-preview"))]
                 (
                     Some(bot),
                     MenuAction::RouteGrokChat
@@ -7457,10 +7461,7 @@ impl MainView {
         }
         // **The roster asks; this window opens** — the Bot's tab, or the one
         // already on its conversation (Bots P1.8 S4).
-        let opened = match self.explore.bots_mut().take_wants_open() {
-            Some(bot) => self.open_bot_tab(bot),
-            None => false,
-        };
+        let opened = self.open_requested_bot_chat();
         // A running or Needs-you sub-row (S10): that conversation, in its
         // Bot's tab. Every conversation the activity read names is the
         // Bot's, which the window now knows wherever else it is opened.
@@ -16614,6 +16615,12 @@ impl View for MainView {
         generation: u64,
         result: koru_agent_wire::AccountOperationResult,
     ) -> bool {
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        let identity_changed = matches!(&result,
+            koru_agent_wire::AccountOperationResult::SignedInIdentity { verified_email, .. }
+            if self.note_move_identity(owner_scope, verified_email));
+        #[cfg(not(all(windows, feature = "cloud-bot-preview")))]
+        let identity_changed = false;
         // The first local Profile the reconciliation says was deleted, which
         // is the one the controller blocks on: its page carries the choice.
         let deleted_local = match &result {
@@ -16653,7 +16660,7 @@ impl View for MainView {
         // -> local CAS). Each link leaves through the ordinary PaneRequest
         // queue in this same event-loop turn, never through an idle poll.
         self.sync_cloud_cache();
-        opened | changed | self.drain_manage_profiles_request()
+        opened | changed | identity_changed | self.drain_manage_profiles_request()
     }
 
     fn account_command_failed(
@@ -16726,6 +16733,8 @@ impl View for MainView {
             )
         {
             self.cloud_cache = None;
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            self.clear_move_identity();
         }
         let explore_changed = self.explore.set_account_state(&state);
         let scope_changed = self.account_scope != state.active_scope;

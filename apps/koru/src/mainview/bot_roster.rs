@@ -15,9 +15,6 @@ impl MainView {
         };
         let Some(bot) = view.bot() else { return false };
         let tab = tab.id;
-        if self.testing_bot_plans() {
-            return self.begin_plan_test();
-        }
         if !self.authorize_cloud_move(bot.as_uuid()) {
             return true;
         }
@@ -68,7 +65,7 @@ impl MainView {
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
         let preparing = matches!(action, MenuAction::RouteGrokChat | MenuAction::RouteLocalVm);
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
-        if action == MenuAction::RouteGrokChat && self.testing_bot_plans() {
+        if action == MenuAction::TestPodCheckout {
             return self.begin_plan_test();
         }
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
@@ -253,7 +250,12 @@ impl MainView {
                         if self.chat_move_enabled(bot.as_uuid(), MenuAction::RouteLocalVm) {
                             items.insert(at, MenuAction::RouteLocalVm);
                         }
-                        items.insert(at, self.chat_move_action(bot.as_uuid()));
+                        if self.testing_bot_plans() {
+                            items.insert(at, MenuAction::TestPodCheckout);
+                        }
+                        if !self.testing_bot_plans() || self.cloud_watch.routes.account_pod() {
+                            items.insert(at, self.chat_move_action(bot.as_uuid()));
+                        }
                     }
                     items
                 };

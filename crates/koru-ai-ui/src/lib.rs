@@ -7571,13 +7571,18 @@ impl ChatSurface {
         }
     }
 
+    /// Move events take the greeting's place even before the first message.
+    /// Keep them out of transcript_is_empty so a move can't finish Bot setup.
+    fn shows_greeting(&self) -> bool {
+        !self.bot_move.has_events() && self.chat_is_empty() && !self.hosts_empty()
+    }
+
     /// The empty chat's greeting, picked at random the first time this chat
     /// shows it and held while it is shown. A chat made for a surface that
     /// was waiting for one keeps the line it was already showing; another
     /// chat gets a new one.
     fn greeting(&mut self) -> Option<koru_i18n::Key> {
-        // A host that draws the empty transcript draws its own opening.
-        if !self.chat_is_empty() || self.hosts_empty() {
+        if !self.shows_greeting() {
             return None;
         }
         let chat = self.transcript.as_ref().map(|t| t.chat.id);
@@ -7687,9 +7692,7 @@ impl ChatSurface {
         // block: the box stands on it rather than on the window's edge.
         let below = self.composer_footer_h();
         let bottom = self.viewport.y + self.viewport.h - COMPOSER_BOTTOM_MARGIN - below - height;
-        // A host-drawn empty transcript has the room above the composer:
-        // the composer stays where it sits once the chat has begun.
-        let y = if self.chat_is_empty() && !self.hosts_empty() {
+        let y = if self.shows_greeting() {
             // The greeting, the composer and its row as one block, centred;
             // never lower than where the composer sits once the chat has begun.
             let above = role::title().metrics.line_height + GREETING_GAP + COMPOSER_GAP;
@@ -9161,14 +9164,12 @@ impl ChatSurface {
         // The empty transcript: the host's content where it asked to draw
         // it, in the greeting's place and under everything that floats;
         // else the chat's own greeting, exactly as before.
-        if !self.bot_move.has_events() {
-            match host {
-                Some(paint) if self.hosts_empty() => {
-                    let area = self.conversation_rect();
-                    paint(canvas, root, area);
-                }
-                _ => self.draw_greeting(canvas, root),
+        match host {
+            Some(paint) if self.hosts_empty() => {
+                let area = self.conversation_rect();
+                paint(canvas, root, area);
             }
+            _ => self.draw_greeting(canvas, root),
         }
         let locked = self.bot_move.locked();
         if locked {

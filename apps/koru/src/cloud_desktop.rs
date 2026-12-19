@@ -6,6 +6,7 @@ pub(crate) mod preview;
 mod rfb;
 pub(crate) mod routes;
 mod ticket;
+pub(crate) mod words;
 use native::{Desktop, Wake};
 mod header;
 use header::{Header, Hit};

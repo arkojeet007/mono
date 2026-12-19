@@ -62,6 +62,7 @@ pub enum Section {
     /// Host-composed owner overview, never a document section.
     Routines,
     Threads,
+    BotProfile,
 }
 
 impl Section {
@@ -105,7 +106,8 @@ impl Section {
             | Self::History
             | Self::Artifacts
             | Self::Routines
-            | Self::Threads => true,
+            | Self::Threads
+            | Self::BotProfile => true,
         }
     }
 
@@ -130,6 +132,7 @@ impl Section {
             Self::Artifacts => "Artifacts",
             Self::Routines => "Routines",
             Self::Threads => "Threads",
+            Self::BotProfile => "Profile",
         }
     }
 
@@ -144,6 +147,7 @@ impl Section {
             Self::Artifacts => icons::LIST_CHECKS,
             Self::Routines => icons::CLOCK,
             Self::Threads => icons::CHAT_CIRCLE,
+            Self::BotProfile => icons::ROBOT,
         }
     }
 
@@ -169,7 +173,7 @@ impl Section {
             // there is one, and this stands only until then.
             Self::CloudSync => "No Cloud pass has run for this document yet.",
             Self::Artifacts => "",
-            Self::Routines | Self::Threads => "",
+            Self::Routines | Self::Threads | Self::BotProfile => "",
         }
     }
 }

@@ -67,6 +67,27 @@ fn on_chat(v: &MainView, chat: ChatId) -> Vec<&'static str> {
         .collect()
 }
 
+#[test]
+fn pressing_a_bot_row_returns_from_settings_to_the_existing_main_chat() {
+    let (mut v, _w) = container();
+    let bot = scout();
+    v.explore.bots_mut().listed_for_test(vec![bot.clone()]);
+    assert!(v.open_bot_tab(bot.clone()));
+    let original = v.tabs().active_tab().id;
+    let TabView::Bot(view) = v.active_view() else {
+        panic!("expected Bot tab")
+    };
+    view.set_settings_open(true);
+    assert!(!view.conversation_visible());
+    assert!(v.explore.bots_mut().ask_open(bot.id));
+    assert!(v.open_requested_bot_chat());
+    let tab = v.tabs().active_tab();
+    assert_eq!(tab.id, original);
+    assert!(matches!(&tab.view, TabView::Bot(view) if view.conversation_visible()));
+    assert_eq!(on_chat(&v, bot.main_chat), ["bot"]);
+    assert!(!v.open_requested_bot_chat());
+}
+
 /// **The same ChatId from the roster and from anywhere else focuses one
 /// container.** The roster's press opens the Bot tab; a link to its
 /// conversation, a search hit (`open_ai_chat_tab_for`) and a second press

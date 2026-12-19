@@ -255,6 +255,7 @@ pub(super) const RECORDS: &[Entry] = &[
                         literal("Artifacts"),
                         literal("Routines"),
                         literal("Threads"),
+                        literal("BotProfile"),
                     ],
                 )],
             ),

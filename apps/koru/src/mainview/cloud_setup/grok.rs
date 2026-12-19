@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Revalidate the selected main chat after consent and before starting the VM.
 use super::{Bot, Check, MainView, check_request, request};
+use crate::cloud_desktop::words::{self, word};
 use koru_ai_core::bots::BotChatPurpose;
 #[cfg(not(test))]
 use koru_ai_core::bots::{BotCommand, BotResponse};
@@ -291,7 +292,8 @@ impl MoveModes {
             return None;
         }
         let chosen = select_tools(selection, dialog);
-        Some(if alternative || self == Self::Light {
+        let light = self == Self::Both && dialog.review_choice() == Some(0);
+        Some(if alternative || light || self == Self::Light {
             light_selection(&chosen)
         } else {
             chosen
@@ -300,12 +302,79 @@ impl MoveModes {
 }
 
 fn move_dialog(name: &str, selection: &str, modes: MoveModes) -> koru_ui::Confirm {
+    review_move(name, selection, modes, None)
+}
+
+fn review_move(
+    name: &str,
+    selection: &str,
+    modes: MoveModes,
+    pod: Option<(&str, &str)>,
+) -> koru_ui::Confirm {
     let (_, offered) = catalog(selection);
     let disabled = offered
         .iter()
         .enumerate()
         .filter_map(|(i, r)| r.id.is_empty().then_some(i))
         .collect();
+    if let Some((workspace, account)) = pod {
+        use koru_i18n::{Key, fill, t};
+        let lang = crate::format::lang();
+        let light = ("Light".into(), word(&words::LIGHT).into());
+        let desktop = ("Desktop".into(), word(&words::DESKTOP).into());
+        let (choices, selected) = match modes {
+            MoveModes::Both => (vec![light, desktop], 1),
+            MoveModes::Light => (vec![light], 0),
+            MoveModes::Desktop => (vec![desktop], 0),
+            MoveModes::LocalVm => unreachable!("a local VM is not an account Pod"),
+        };
+        let source = fill(word(&words::SOURCE), &[workspace]);
+        let mut lines = vec![word(&words::EFFECT)];
+        if modes == MoveModes::Light {
+            lines.push(word(&words::FULL));
+        }
+        if !offered.is_empty() {
+            lines.push(word(&words::TOOL_WARNING));
+        }
+        let action = if name.chars().count() <= 22 {
+            fill(word(&words::MOVE), &[name])
+        } else {
+            word(&words::MOVE_BOT).into()
+        };
+        return koru_ui::Confirm::asking(
+            fill(word(&words::MOVE_TITLE), &[name]),
+            source,
+            action,
+            t(lang, Key::RunCancelAction),
+        )
+        .with_options(
+            t(lang, Key::BotsRunSectionTools),
+            t(lang, Key::ReminderFilterAll),
+            t(lang, Key::UiLabOptionNone),
+            offered.into_iter().map(|r| r.label).collect(),
+        )
+        .with_review(
+            vec![
+                (word(&words::ACCOUNT).into(), account.into()),
+                (
+                    word(&words::DESTINATION).into(),
+                    super::Routes::ACCOUNT_POD.into(),
+                ),
+            ],
+            word(&words::MODE),
+            choices,
+            selected,
+            word(&words::TOOLS),
+            word(&words::NONE),
+        )
+        .with_review_notice(lines.join("\n"))
+        .with_option_status(
+            disabled,
+            t(lang, Key::Back),
+            t(lang, Key::BotsReviewSkipToNext),
+        )
+        .declaring_no_default();
+    }
     let (description, action) = match modes {
         MoveModes::Both => (
             "Cloud Light runs chat and Routines without a browser.\nCloud Desktop adds a browser and lets you take control.",
@@ -506,6 +575,11 @@ impl MainView {
         };
         match p.action {
             Action::Route { local_vm } => {
+                if !local_vm && self.testing_bot_plans() && !self.cloud_watch.routes.account_pod() {
+                    return self.open_cloud_setup(Err(
+                        "No account Pod is available. Choose Test Pod checkout to simulate a deployment.",
+                    ));
+                }
                 if self.confirm.is_some() {
                     return self.open_cloud_setup(Err("Finish the open question and try again."));
                 }
@@ -559,7 +633,31 @@ impl MainView {
                 );
                 self.toast = None;
                 self.confirm = Some((
-                    if !selection.starts_with("r1.") {
+                    if selection.starts_with("s1.") && routes.account_pod() {
+                        if self.move_account().is_none()
+                            || self.cloud_watch.move_accounts.get(&bot)
+                                != self.move_account().as_ref()
+                        {
+                            return self.open_cloud_setup(Err(word(&words::UNVERIFIED)));
+                        }
+                        let workspace = self
+                            .pane_context
+                            .as_ref()
+                            .and_then(|(_, _, rows, current)| {
+                                rows.iter().find(|w| Some(w.id) == *current)
+                            })
+                            .map(|w| w.name.as_str())
+                            .unwrap_or("—");
+                        review_move(
+                            &p.selected.config.name,
+                            &selection,
+                            modes,
+                            Some((
+                                workspace,
+                                self.sync_email().unwrap_or_else(|| word(&words::SIGNED_IN)),
+                            )),
+                        )
+                    } else if !selection.starts_with("r1.") {
                         move_dialog(&p.selected.config.name, &selection, modes)
                     } else {
                         koru_ui::Confirm::asking(

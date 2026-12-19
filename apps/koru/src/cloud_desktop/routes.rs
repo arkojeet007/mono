@@ -241,6 +241,46 @@ impl Routes {
         compatible(&routes, remote_limit).then_some(routes)
     }
 
+    pub(crate) fn account_pod(&self) -> bool {
+        self.pool && self.hosted_prefix() == Some("s1")
+    }
+
+    /// The preview releases one full VM per account. There is no customer
+    /// name or list of selectable machines in the placement contract.
+    pub(crate) const ACCOUNT_POD: &'static str = "Koru Pod · Full VM";
+
+    pub(crate) fn location(&self, bot: Uuid) -> (&'static str, &'static str) {
+        use super::words::{self, word};
+        let Some(State::Active(stamp)) = self.bots.get(&bot) else {
+            return (
+                word(&words::LOCATION),
+                if self.contains(bot) {
+                    word(&words::CHECK)
+                } else {
+                    koru_i18n::t(
+                        crate::format::lang(),
+                        koru_i18n::Key::ScheduleNavigatorThisDevice,
+                    )
+                },
+            );
+        };
+        let name = if !stamp.route.remote {
+            word(&words::LOCAL_VM)
+        } else if self.account_pod() {
+            Self::ACCOUNT_POD
+        } else {
+            word(&words::REMOTE)
+        };
+        let status = if self.disconnected(bot) {
+            word(&words::DISCONNECTED)
+        } else if stamp.light {
+            word(&words::RUNNING_LIGHT)
+        } else {
+            word(&words::RUNNING_DESKTOP)
+        };
+        (name, status)
+    }
+
     pub(crate) fn hosted_prefix(&self) -> Option<&'static str> {
         if !self.pilots.is_empty() {
             return None;

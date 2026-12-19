@@ -467,6 +467,21 @@ impl MainView {
             .map(|entry| entry.name.clone())
     }
 
+    /// A roster row targets the conversation. Menu commands also focus the
+    /// same tab, but can need its existing settings page and focus intact.
+    pub(super) fn open_requested_bot_chat(&mut self) -> bool {
+        let Some(bot) = self.explore.bots_mut().take_wants_open() else {
+            return false;
+        };
+        if !self.open_bot_tab(bot) {
+            return false;
+        }
+        if let TabView::Bot(view) = self.active_view() {
+            view.return_to_chat();
+        }
+        true
+    }
+
     /// **Open `bot` — the roster's press — or focus the tab that already
     /// shows its conversation**, in any pane. A tab found is told what the
     /// roster now says about the Bot; nothing is ever opened twice.

@@ -507,7 +507,7 @@ impl BotsRoster {
         }
     }
 
-    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    #[cfg(any(test, all(windows, feature = "cloud-bot-preview")))]
     pub(crate) fn set_move_badges(
         &mut self,
         moves: Vec<(BotId, koru_ai_ui::bot_move::Badge, std::time::Instant)>,

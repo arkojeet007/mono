@@ -977,7 +977,7 @@ impl NewBotDialog {
                 "New bot local note",
                 LOCAL_NOTE,
                 if self.cloud && self.checkout {
-                    "New subscribers get 7 days free, then pay monthly until canceled. Test plans simulate 3 vCPUs and 6 GiB of persistent storage shared across your bots.".into()
+                    "Choose a Koru Pod size in your browser. New subscribers get 7 days free. Test checkout simulates monthly billing and keeps your bots here.".into()
                 } else if !self.cloud_supported() {
                     "Choose Grok, Claude or Codex to run in the cloud.".into()
                 } else if self.cloud {
@@ -992,15 +992,15 @@ impl NewBotDialog {
             for (key, label, price, detail) in [
                 (
                     SUBSCRIBE_LIGHT,
-                    "Subscribe to Light",
-                    "$9.99/month",
-                    "896 MiB RAM per bot. Chat, Routines and public web access.",
+                    "View Shared",
+                    "Micro $9.99 · Small $19.99/month",
+                    "Shared compute for agents, previews and Routines.",
                 ),
                 (
                     SUBSCRIBE_DESKTOP,
-                    "Subscribe to Desktop",
-                    "$14.99/month",
-                    "1,280 MiB RAM per bot. Includes Light, a browser and a desktop you can control.",
+                    "View Full VM",
+                    "Micro $24.99 · Small $49.99/month",
+                    "Private Linux machine for desktop apps, builds and browser testing.",
                 ),
             ] {
                 plans = plans.child(
