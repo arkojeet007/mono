@@ -26,6 +26,7 @@ pub enum Badge {
     Local,
     SignIn,
     Checking,
+    Reconnecting,
     Disconnected,
     Ready,
     Desktop,
@@ -627,7 +628,7 @@ impl Badge {
             Self::Local => (icons::DESKTOP, delta),
             Self::Cloud | Self::UpgradeToDesktop | Self::DowngradeToLight => (icons::CLOUD, -delta),
             Self::SignIn => (icons::KEY, 0.),
-            Self::Checking => (icons::ARROWS_CLOCKWISE, 0.),
+            Self::Checking | Self::Reconnecting => (icons::ARROWS_CLOCKWISE, 0.),
             Self::Ready | Self::Desktop => (icons::CLOUD, 0.),
             Self::Disconnected => (icons::CLOUD_SLASH, 0.),
         };

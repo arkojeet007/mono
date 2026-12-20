@@ -14,6 +14,8 @@ pub(super) struct Navigation {
     pub menu: Option<(Option<BotId>, Option<(f32, f32)>)>,
     pub drag: Option<Drag>,
     pub unread: HashSet<BotId>,
+    // The local Routine snapshot is frozen for the duration of a cloud move.
+    cloud_queues: std::collections::HashMap<BotId, bool>,
     pub current: Option<ChatId>,
 }
 
@@ -273,6 +275,7 @@ impl BotsRoster {
         self.navigation.drag = None;
         self.navigation.menu = None;
         self.navigation.unread.clear();
+        self.navigation.cloud_queues.clear();
         self.navigation.current = None;
     }
 
@@ -285,8 +288,30 @@ impl BotsRoster {
     }
 
     pub(crate) fn has_unread(&self, bot: BotId) -> bool {
-        self.row(bot)
-            .is_some_and(|row| summary::needs_attention(row, self.navigation.unread.contains(&bot)))
+        self.row(bot).is_some_and(|row| {
+            summary::needs_attention(
+                row,
+                self.navigation.unread.contains(&bot),
+                self.navigation.cloud_queues.get(&bot).copied(),
+            )
+        })
+    }
+
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    pub(crate) fn update_cloud_queue(&mut self, bot: BotId, pending: bool) -> bool {
+        self.navigation.cloud_queues.insert(bot, pending) != Some(pending)
+    }
+
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    pub(crate) fn set_cloud_queues(
+        &mut self,
+        queues: std::collections::HashMap<BotId, bool>,
+    ) -> bool {
+        if self.navigation.cloud_queues == queues {
+            return false;
+        }
+        self.navigation.cloud_queues = queues;
+        true
     }
 
     pub(crate) fn set_unread(&mut self, unread: HashSet<BotId>) -> bool {

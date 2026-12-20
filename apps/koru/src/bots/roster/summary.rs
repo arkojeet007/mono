@@ -2,12 +2,18 @@
 //! Flat-row display and unread facts, independent of conversation activity.
 use super::*;
 
-pub(super) fn needs_attention(bot: &RosterBot, main_unread: bool) -> bool {
+pub(super) fn needs_attention(
+    bot: &RosterBot,
+    main_unread: bool,
+    cloud_queue: Option<bool>,
+) -> bool {
     main_unread
+        || cloud_queue
+            .unwrap_or_else(|| bot.summary.as_ref().is_some_and(|s| s.pending_results > 0))
         || bot
             .summary
             .as_ref()
-            .is_some_and(|s| s.pending_results > 0 || s.open_requests > 0 || s.failed_starts > 0)
+            .is_some_and(|s| s.open_requests > 0 || s.failed_starts > 0)
 }
 
 pub(super) fn caption(bot: &RosterBot, lang: koru_i18n::Lang) -> String {
@@ -66,6 +72,7 @@ pub(super) fn labels(
         Some(Badge::Local) => "Moving to this device…".into(),
         Some(Badge::SignIn) => "Sign-in needed".into(),
         Some(Badge::Checking) => "Checking connection…".into(),
+        Some(Badge::Reconnecting) => "Reconnecting to cloud…".into(),
         Some(Badge::Disconnected) => "Cloud connection lost".into(),
         Some(Badge::Ready | Badge::Desktop) => {
             let recent = caption(bot, lang);

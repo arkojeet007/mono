@@ -18,9 +18,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use koru_ai_ui::ChatId;
-use koru_git::paths_equal;
-#[cfg(not(test))]
-use koru_git::platform_case_insensitive;
+use koru_git::{paths_equal, platform_case_insensitive};
 use koru_session_profiles::{ProfileLabel, is_valid_resume_session_id};
 use koru_session_protocol::SessionId;
 use rusqlite::{Connection, OpenFlags};
@@ -849,11 +847,7 @@ pub fn discover_worktree_sessions(
     stats.koru_chats_ms = elapsed_ms(koru_started);
     stats.koru_chats_count = items.len().saturating_sub(before_koru);
 
-    #[cfg(test)]
-    let _ = worktree_path;
-
     // 2. External CLI sessions (Claude Code, Codex, Antigravity, OpenCode).
-    #[cfg(not(test))]
     if let Some(home) = user_home_dir() {
         let ci = platform_case_insensitive();
 
@@ -1018,6 +1012,12 @@ pub fn filter_running_in_koru(
                 .any(|(p, id)| p == profile && id == session_id),
         })
         .collect()
+}
+
+// Keep discovery type-checked in tests without opening the developer's files.
+#[cfg(test)]
+fn user_home_dir() -> Option<PathBuf> {
+    None
 }
 
 #[cfg(not(test))]

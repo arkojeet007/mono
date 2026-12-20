@@ -4,6 +4,33 @@ use super::*;
 struct Fixture(String);
 
 #[test]
+fn old_inventory_keeps_the_picker_without_guessing_assignments() {
+    struct Legacy;
+    impl Transport for Legacy {
+        fn send(&self, request: HttpRequest) -> Result<HttpResponse, TransportError> {
+            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+            let new = body.get("assignments").is_some();
+            Ok(HttpResponse {
+                status: if new { 400 } else { 200 },
+                document_removal: false,
+                body: if new {
+                    vec![]
+                } else {
+                    serde_json::to_vec(&serde_json::json!([{
+                        "id":uuid::Uuid::from_u128(7), "name":"Studio",
+                        "region":"us","desktop":true,"status":"online"
+                    }]))
+                    .unwrap()
+                },
+            })
+        }
+    }
+    let auth = AccountAuthorization::Bearer(&AccessToken("test-token".into()));
+    let client = AccountClient::with_transport(Arc::new(Legacy));
+    assert!(client.bot_pods(&auth, None).unwrap()[0].bots.is_empty());
+}
+
+#[test]
 fn pages_are_bound_to_the_active_account_and_move_forward() {
     let id = ReadUuid(uuid::Uuid::from_u128(7));
     struct Pods;
@@ -17,13 +44,16 @@ fn pages_are_bound_to_the_active_account_and_move_forward() {
                     .any(|(key, value)| key == "authorization" && value == "Bearer test-token")
             );
             let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
-            assert_eq!(body.as_object().unwrap().len(), 1);
+            assert_eq!(body.as_object().unwrap().len(), 3);
+            assert_eq!(body["assignments"], true);
+            assert_eq!(body["inventory"], true);
             assert!(body.get("after").is_some());
             Ok(HttpResponse {
                 status: 200,
                 document_removal: false,
                 body: serde_json::to_vec(&serde_json::json!([{
-                    "id":uuid::Uuid::from_u128(7),"name":"Studio","region":"us","desktop":true
+                    "id":uuid::Uuid::from_u128(7),"name":"Studio","region":"us","desktop":false,"status":"offline",
+                    "bots":[uuid::Uuid::from_u128(8)]
                 }]))
                 .unwrap(),
             })
@@ -31,7 +61,10 @@ fn pages_are_bound_to_the_active_account_and_move_forward() {
     }
     let auth = AccountAuthorization::Bearer(&AccessToken("test-token".into()));
     let client = AccountClient::with_transport(Arc::new(Pods));
-    assert_eq!(client.bot_pods(&auth, None).unwrap()[0].id, id);
+    let pods = client.bot_pods(&auth, None).unwrap();
+    assert_eq!(pods[0].id, id);
+    assert_eq!(pods[0].bots[0].0, uuid::Uuid::from_u128(8));
+    assert_eq!(pods[0].status, "offline");
     assert!(matches!(
         client.bot_pods(&auth, Some(id)),
         Err(ClientError::ContractMismatch)

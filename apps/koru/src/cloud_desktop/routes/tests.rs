@@ -38,6 +38,13 @@ impl Routes {
         }
         routes
     }
+
+    pub(crate) fn placed_fixture(owner: Uuid, bots: &[Uuid]) -> Self {
+        Self {
+            pool: true,
+            ..Self::shared_fixture(owner, bots)
+        }
+    }
 }
 
 #[test]
@@ -67,6 +74,11 @@ fn cloud_location_is_specific_to_a_live_account_route() {
     assert_eq!(routes.location(Uuid::new_v4()).1, "This device");
     routes.disconnected.insert(bot);
     assert_eq!(routes.location(bot).1, "Connection interrupted");
+    routes.set_rejoining(std::iter::once(bot));
+    assert_eq!(routes.location(bot).1, "Reconnecting to cloud…");
+    routes.observe_listeners(&BTreeSet::from([32801]));
+    assert!(!routes.reconnecting(bot));
+    assert_eq!(routes.location(bot).1, "Running · Desktop mode");
     let local = Uuid::new_v4();
     routes.observe(local, &ticket(local, Uuid::new_v4(), false, false));
     assert_eq!(routes.location(local).0, "Local VM");

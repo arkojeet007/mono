@@ -2937,6 +2937,8 @@ impl AccountService for ProductionAccountService {
                     .into_iter()
                     .map(|p| koru_agent_wire::BotPod {
                         id: p.id.0.to_string(),
+                        bots: p.bots.into_iter().map(|b| b.0.to_string()).collect(),
+                        status: p.status,
                         name: p.name,
                         region: p.region,
                         desktop: p.desktop,

@@ -32,6 +32,13 @@ pub(crate) struct Routes {
     light_available: bool,
     bots: BTreeMap<Uuid, State>,
     disconnected: BTreeSet<Uuid>,
+    rejoining: BTreeSet<Uuid>,
+    // Display only. These names cannot authorize a move or reconnect.
+    pod_account: Option<(u64, Uuid)>,
+    pod_names: BTreeMap<Uuid, String>,
+    // The first item can change even if a new run replaces a cleared one
+    // between two reads, leaving the same total.
+    pub(crate) pod_reviews: BTreeMap<Uuid, (u64, Option<Uuid>)>,
     host: Host,
     // Discovery only. The companion verifies the operator selection and
     // its pin. Selection alone never marks a Bot as placed.
@@ -171,6 +178,7 @@ impl Routes {
             .chain(next.bots.keys())
             .filter(|id| {
                 self.bots.get(id) != next.bots.get(id)
+                    || self.pod_reviews.get(id) != next.pod_reviews.get(id)
                     || self.disconnected.contains(id) != next.disconnected.contains(id)
             })
             .copied()
@@ -195,6 +203,14 @@ impl Routes {
 
     pub(crate) fn disconnected(&self, bot: Uuid) -> bool {
         self.disconnected.contains(&bot)
+    }
+
+    pub(crate) fn set_rejoining(&mut self, attempts: impl Iterator<Item = Uuid>) {
+        self.rejoining = attempts.collect();
+    }
+
+    pub(crate) fn reconnecting(&self, bot: Uuid) -> bool {
+        self.rejoining.contains(&bot) && self.needs_rejoin(bot)
     }
 
     // A missing listener proves the local carrier is gone. A present one
@@ -234,6 +250,7 @@ impl Routes {
         } else {
             self.bots.remove(&bot);
             self.disconnected.remove(&bot);
+            self.rejoining.remove(&bot);
         }
     }
 
@@ -281,6 +298,77 @@ impl Routes {
         self.pool && self.hosted_prefix() == Some("s1")
     }
 
+    pub(crate) fn signed_in_account(
+        account: &koru_agent_wire::AccountState,
+    ) -> Option<(u64, Uuid)> {
+        if account.stage != koru_agent_wire::AccountStage::SignedIn {
+            return None;
+        }
+        let id = Uuid::parse_str(account.active_account_id.as_deref()?).ok()?;
+        Some((account.active_scope, id))
+    }
+
+    // Ticket owner is the Bot's local user scope. Only the signed-in inventory
+    // ties a Bot ID to a cloud account and its current Pod.
+    pub(crate) fn account_placements(&self) -> BTreeMap<Uuid, blake3::Hash> {
+        self.bots
+            .iter()
+            .filter_map(|(&bot, state)| {
+                let State::Active(s) = state else { return None };
+                (self.account_pod() && s.route.remote && !s.route.paired && !s.return_ready)
+                    .then_some((bot, s.revision))
+            })
+            .collect()
+    }
+
+    pub(crate) fn pod_queue(
+        &self,
+        bot: Uuid,
+        account: &koru_agent_wire::AccountState,
+    ) -> Option<bool> {
+        let State::Active(s) = self.bots.get(&bot)? else {
+            return None;
+        };
+        if !self.account_pod() || !s.route.remote || s.route.paired || s.return_ready {
+            return None;
+        }
+        Some(
+            self.pod_name(bot, account).is_some()
+                && self
+                    .pod_reviews
+                    .get(&bot)
+                    .is_some_and(|(count, _)| *count > 0),
+        )
+    }
+
+    pub(crate) fn set_pod_names(
+        &mut self,
+        account: Option<(u64, Uuid)>,
+        names: BTreeMap<Uuid, String>,
+    ) {
+        self.pod_account = account;
+        self.pod_names = names;
+    }
+
+    pub(crate) fn pod_name(
+        &self,
+        bot: Uuid,
+        account: &koru_agent_wire::AccountState,
+    ) -> Option<&str> {
+        let State::Active(s) = self.bots.get(&bot)? else {
+            return None;
+        };
+        if !self.account_pod()
+            || !s.route.remote
+            || s.route.paired
+            || s.return_ready
+            || Some(Self::signed_in_account(account)?) != self.pod_account
+        {
+            return None;
+        }
+        self.pod_names.get(&bot).map(String::as_str)
+    }
+
     /// Older local tickets do not have a verified display name.
     pub(crate) const ACCOUNT_POD: &'static str = "Koru Pod · Full VM";
 
@@ -308,6 +396,8 @@ impl Routes {
         };
         let status = if self.return_ready(bot) {
             word(&words::RETURN_READY)
+        } else if self.reconnecting(bot) {
+            word(&words::RECONNECTING)
         } else if self.disconnected(bot) {
             word(&words::DISCONNECTED)
         } else if stamp.light {

@@ -26,9 +26,14 @@ fn dot_is_main_unread_or_pending_result_or_open_request_and_request_overrides_pr
                         active_at_ms: 1,
                     });
                     assert_eq!(
-                        needs_attention(&bot, unread),
+                        needs_attention(&bot, unread, None),
                         unread || pending != 0 || requests != 0 || failed != 0
                     );
+                    assert_eq!(
+                        needs_attention(&bot, unread, Some(false)),
+                        unread || requests != 0 || failed != 0
+                    );
+                    assert!(needs_attention(&bot, unread, Some(true)));
                     assert_eq!(
                         caption(&bot, Lang::En),
                         if requests > 0 {
@@ -61,6 +66,15 @@ fn flat_rows_clip_preview_and_keep_only_bot_and_menu_keyboard_targets() {
     });
     let mut roster = BotsRoster::default();
     roster.take(Ok(vec![bot.clone()]));
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    {
+        assert!(roster.has_unread(bot.id));
+        roster.set_cloud_queues([(bot.id, true)].into());
+        assert!(roster.update_cloud_queue(bot.id, false));
+        assert!(!roster.has_unread(bot.id));
+        roster.set_cloud_queues(Default::default());
+        assert!(roster.has_unread(bot.id));
+    }
     let mut renamed = bot.clone();
     renamed.config.name = "Scout renamed".into();
     renamed.summary = None;

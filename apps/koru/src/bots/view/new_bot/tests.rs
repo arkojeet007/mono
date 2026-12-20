@@ -1073,7 +1073,7 @@ fn every_published_control_has_a_name_and_answers_a_click() {
     let mut fx = open();
     fx.dialog.type_name("Scout");
     let published = fx.dialog.published();
-    assert_eq!(published.focus, NAME);
+    assert_eq!(fx.dialog.focus(), NAME);
     assert_eq!(published.name, "Scout");
     fn walk(nodes: &[SemNode], out: &mut Vec<SemNode>) {
         for node in nodes {

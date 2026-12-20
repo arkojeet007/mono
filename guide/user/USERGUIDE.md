@@ -7461,20 +7461,35 @@ Cloud sync account and destination Pod. If Koru asks you to set up sync,
 open sync settings and sign in, then start the move again. Signing in to
 an agent such as Claude leaves your Koru account unchanged.
 
-When your account has several available Pods, open **Destination Pod** and
-choose the one that should run this Bot. Check the name, region and short
-ID. If only one Pod is available, Koru selects it for you. If the selected
-Pod becomes unavailable, try the move again and choose a destination.
-Reconnecting a Bot keeps it on its original Pod.
+Open **Destination Pod** to choose where this Bot should run. Check the
+name, status, region and short ID. Pods marked **Offline**, **On hold**,
+**Full** or **Unavailable** stay visible but cannot accept a move.
+**Light** means only Light slots are available. If your Bot needs Desktop,
+that Pod shows **Desktop full**. If a Pod restarts, reopen **Move to cloud**
+to refresh the list. Reconnecting a Bot keeps it on its original Pod.
 
 Choose **Light** for chat and Routines or **Desktop** for browser control
 when available. Pod capacity is checked separately for each Pod. Expand
 **Tools from this PC** to grant access to specific tools for chat. No tools
-are selected initially. Review the choices and confirm the move. Keep this
-PC online during the preview.
+are selected initially. Review the choices and confirm the move. After the
+move finishes, scheduled Routines and Pod restart recovery can run while
+your PC is off. Tools shared from this PC require it to be online. Reopen
+Koru to chat or take control of the Desktop.
 
-Open **Profile** in the Bot’s context pane to see where it runs and its
-current mode. **Move local** returns only this Bot to your device. Other
+If the cloud agent can’t use the model named in the move card, your Bot
+stays on this device. Choose another model in the Bot’s main chat, then
+try the move again. The move uses the chat’s selection even when the
+Bot’s profile shows **Default**.
+
+The Bot’s context pane shows its Pod name when available. Open **Profile**
+to see the Pod and current mode together. After a restart, **Reconnecting
+to cloud…** means Koru is trying to reconnect to the existing Bot.
+The blue dot includes results waiting for review on the Bot’s current Pod.
+To schedule a repeating task in the cloud, send a message such as “Run a
+routine every 5 minutes to ask me a random question”. The **Routines**
+list refreshes when the Bot replies. Repeating that request keeps the
+existing schedule.
+**Move local** returns only this Bot to your device. Other
 Bots can keep running on the same Pod, including Bots from other workspaces.
 
 If the connection is lost, Koru keeps the Bot reserved while it checks

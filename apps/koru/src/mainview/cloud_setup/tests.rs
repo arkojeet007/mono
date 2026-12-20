@@ -2,6 +2,14 @@
 use super::*;
 
 #[test]
+fn helper_failure_matches_the_operation_that_started_it() {
+    assert_eq!(Stage::Opening.failure_for_start(), Stage::ViewerFailed);
+    assert_eq!(Stage::WaitingIdle.failure_for_start(), Stage::ModeFailed);
+    assert_eq!(Stage::ChatClosing.failure_for_start(), Stage::ChatWorking);
+    assert_eq!(Stage::ChatStarting.failure_for_start(), Stage::ChatFailed);
+}
+
+#[test]
 fn new_move_of_unchanged_chat_has_a_distinct_pool_binding() {
     let original = format!(
         "s1.{}.{}.grok.64656661756c74.{}.1.0.light.tools-treg",
@@ -218,6 +226,11 @@ fn vm_chat_progress_requires_ready_and_clean_return() {
         Stage::ProviderStartFailed
     );
     assert_eq!(run("provider-start\n", true), Stage::Failed);
+    assert_eq!(run("starting\nmodel-failed\n", false), Stage::ModelFailed);
+    assert_eq!(run("starting\nmodel-timeout\n", false), Stage::ModelTimeout);
+    assert_eq!(run("starting\nmodel-failed\n", true), Stage::Failed);
+    assert_eq!(run("starting\nmodel-failed extra\n", false), Stage::Failed);
+    assert_eq!(run("starting\nready\nmodel-failed\n", false), Stage::Failed);
     assert_eq!(
         run("starting\nintegration\n", false),
         Stage::IntegrationUnavailable

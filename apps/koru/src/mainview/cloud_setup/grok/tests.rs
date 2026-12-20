@@ -11,8 +11,10 @@ fn pod_choice_binds_the_visible_identity_without_granting_tools() {
     use koru_ui::confirm::Outcome;
     use winit::keyboard::{Key, NamedKey};
     let item = |n: u128| koru_agent_wire::BotPod {
+        bots: Vec::new(),
         id: Uuid::from_u128(n).to_string(),
         name: format!("Test {n}"),
+        status: "online".into(),
         region: "us".into(),
         desktop: n != 2,
     };
@@ -22,6 +24,23 @@ fn pod_choice_binds_the_visible_identity_without_granting_tools() {
     assert!(destinations(dialog(), vec![], modes).is_err());
     assert!(destinations(dialog(), vec![item(2), item(2)], modes).is_err());
     let (single, ids) = destinations(dialog(), vec![item(1)], modes).unwrap();
+    let offline = |n| koru_agent_wire::BotPod {
+        status: "offline".into(),
+        desktop: false,
+        ..item(n)
+    };
+    let (held, _) = destinations(dialog(), vec![offline(1)], modes).unwrap();
+    assert!(held.description().contains("Offline"));
+    assert!(!held.confirm_enabled() && held.review_destination().is_none());
+    let mut page: Vec<_> = (1..=6).map(offline).collect();
+    page.push(item(7));
+    let (mut paged, page_ids) = destinations(dialog(), page, modes).unwrap();
+    assert!(paged.activate_option(3));
+    assert!(!paged.activate_option(0) && !paged.confirm_enabled());
+    assert!(paged.activate_option(6));
+    assert_eq!(paged.picker_page(), Some(1));
+    assert!(paged.activate_option(1) && paged.confirm_enabled());
+    assert_eq!(page_ids[paged.review_destination().unwrap()], Uuid::from_u128(7));
     let desktop = MoveModes::Desktop;
     let desktop_dialog = || {
         review_move(

@@ -196,6 +196,15 @@ impl MainView {
             self.context_rect()
         };
         let data = self.active_context_library().filter(|_| visible);
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        let data = data.map(|mut d| {
+            d.pod_name = self
+                .cloud_watch
+                .routes
+                .pod_name(d.bot.as_uuid(), &self.account_state)
+                .map(str::to_owned);
+            d
+        });
         // Resolve the pose during painting. The shared clock never changes
         // the context data, layout, scroll position or focused control.
         self.bot_context.live_face = data.as_ref().map(|d| self.explore.bots().live_face(d.bot));

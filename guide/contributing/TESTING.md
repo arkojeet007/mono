@@ -673,6 +673,11 @@ placement tickets in `target\offline-preview`. It still reads the checkout's
 Cloud configuration and keeps any account you sign in to on later launches.
 Close the normal root before rebuilding. Use one device per pilot host.
 To reopen without rebuilding use `koru.bat root-open .dev-data\root-offline`.
+When rebuilding either isolated preview with live Bots, existing connections
+keep their running session helper. New connections use the rebuilt helper.
+Windows may retain the old image as `koru-bot-session.exe.<id>.old` until
+a launch after those connections close. Leave it in place for the launcher
+to clean up.
 
 For the Cloud test profile, use `koru.bat root .dev-data\root-cloud`.
 On a provisioned checkout this enables Cloud in both New Bot and Bot
@@ -695,6 +700,10 @@ the account session helper alongside the Agent even with an active
 placement. It keeps the existing peer, host pins and Bot tickets.
 After a rebuild with an assigned Bot, open **Move to cloud** on a
 different local Bot and check the destination before confirming.
+Check that an offline Pod stays visible and cannot be selected by mouse
+or keyboard. Repeat with all Pods offline. Bring one back, reopen the
+picker and check that its modes are available again. Lose capacity after
+selection and verify that the move never switches to another Pod.
 If Pods fail to load, verify that the account API serving this root
 has both the Pod list and session routes enabled.
 

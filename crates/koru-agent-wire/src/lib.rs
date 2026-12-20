@@ -266,7 +266,11 @@ use serde::{Deserialize, Serialize};
 /// The Cloud Bots preview also adds scoped cloud Bot session requests and requester-only peer pins.
 /// 54 lists the active account's Pods and binds login to a selected Pod.
 /// Refuse older workers that could silently ignore the destination.
-pub const PROTOCOL_VERSION: u32 = 54;
+/// 55 includes unavailable Pods. Older clients cannot safely select from this list.
+/// 56 combines the Launcher pushes with the preview's Pod inventory. An
+/// existing 55 preview cannot handle the new Launcher pushes.
+/// 57 includes the signed-in account's active Bot IDs in Pod inventory.
+pub const PROTOCOL_VERSION: u32 = 57;
 
 /// The frame version the agent's stream stamps, handed to `koru_ipc::frame`.
 ///
@@ -1306,11 +1310,13 @@ pub enum BotSessionIntent {
     Rejoin,
 }
 
-/// An eligible account destination. No host address or credential.
+/// An account Pod. Only online destinations can be selected.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BotPod {
     pub id: String,
+    pub bots: Vec<String>,
+    pub status: String,
     pub name: String,
     pub region: String,
     pub desktop: bool,

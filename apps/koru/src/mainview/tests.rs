@@ -9960,10 +9960,11 @@ fn alt_digits_show_the_views_and_the_icons_teach_them() {
     v.toggle_sidebar();
     v.sidebar.advance(Instant::now() + Duration::from_secs(5));
     v.relayout();
+    let apps = v.explore.navigator_mode_rects(v.rail_area());
     for mode in NavigatorMode::visible() {
         let (x, y) = mode_icon(&v, mode).centre();
         let tip = v
-            .navigator_mode_tooltip(x, y)
+            .navigator_mode_tooltip_in(&apps, x, y)
             .unwrap_or_else(|| panic!("{mode:?} has a tooltip"));
         assert_eq!(tip.label, mode.label());
         // Each icon teaches its slot's chord, from the registry.

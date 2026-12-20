@@ -174,9 +174,13 @@ impl MainView {
                 let facts = open.entry(chat).or_default();
                 facts.working |= view.is_working();
                 facts.needs_you |= view.needs_you();
-                facts.arrived |= view.take_arrival();
+                let arrived = view.take_arrival();
+                facts.arrived |= arrived;
                 facts.moved |= view.take_activity();
                 facts.newest = facts.newest.or(view.newest_seen_message());
+                if arrived && let TabView::Bot(bot) = &mut tab.view {
+                    changed |= bot.cloud_chat_arrived();
+                }
             }
         }
         // The side pane: looked at while it is open.

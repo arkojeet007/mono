@@ -75,6 +75,36 @@ try {
 }
 if ($ValidateOnly) { exit 0 }
 
+function Install-BotSessionHelper([string] $Source, [string] $Directory) {
+    $target = Join-Path $Directory 'koru-bot-session.exe'
+    # A live connection can keep its previous image mapped across rebuilds.
+    # Retire only our own backups, retrying locked ones on the next launch.
+    foreach ($file in Get-ChildItem -LiteralPath $Directory -File -Filter 'koru-bot-session.exe.*.old') {
+        if ($file.Name -cmatch '\Akoru-bot-session\.exe\.[a-f0-9]{32}\.old\z') {
+            Remove-Item -LiteralPath $file.FullName -ErrorAction SilentlyContinue
+        }
+    }
+    $installed = Test-Path -LiteralPath $target -PathType Leaf
+    if ($installed -and (Get-FileHash -LiteralPath $Source).Hash -eq (Get-FileHash -LiteralPath $target).Hash) {
+        return
+    }
+    # Windows denies in-place writes to a running executable. Publish the
+    # complete new image by name and let existing connections keep the old one.
+    $prefix = "$target.$([Guid]::NewGuid().ToString('N'))"
+    $staged = "$prefix.new"
+    try {
+        [IO.File]::Copy($Source, $staged)
+        if ($installed) {
+            [IO.File]::Replace($staged, $target, "$prefix.old")
+            Remove-Item -LiteralPath "$prefix.old" -ErrorAction SilentlyContinue
+        } else {
+            [IO.File]::Move($staged, $target)
+        }
+    } finally {
+        [IO.File]::Delete($staged)
+    }
+}
+
 function Import-DotenvFile([string] $Path, [string] $Label) {
     # Every name in the file, not a list this script keeps in step by hand.
     # The cherry-picking version is why a person who set a value once had it
@@ -409,14 +439,14 @@ try {
                 }
                 Copy-Item -LiteralPath (Join-Path $companion 'novnc') -Destination $bin -Recurse -Force
             }
-            # A placement pins the peer and its ticket. The disposable session
-            # helper speaks the local Agent protocol and must follow its build,
+            # A placement pins the peer and its ticket. New session helpers
+            # speak the local Agent protocol and must follow its build,
             # even when this root still uses a previously staged pool.
             if (Test-Path -LiteralPath (Join-Path $bin 'agent37.pool') -PathType Leaf) {
                 & cargo build --target-dir (Split-Path -Parent $buildBin) -p koru-account-runtime --features bot-session --bin koru-bot-session
                 if ($LASTEXITCODE -ne 0) { throw "The Bot session helper did not build." }
                 if ($isolated) {
-                    Copy-Item -LiteralPath (Join-Path $buildBin 'koru-bot-session.exe') -Destination $bin -Force -ErrorAction Stop
+                    Install-BotSessionHelper (Join-Path $buildBin 'koru-bot-session.exe') $bin
                 }
             }
             (Get-FileHash -LiteralPath $agent).Hash | Set-Content -LiteralPath (Join-Path $bin 'preview-agent.sha256') -Encoding ASCII

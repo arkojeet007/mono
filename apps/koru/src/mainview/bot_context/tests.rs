@@ -168,8 +168,19 @@ fn desktop_card_belongs_to_the_visible_bot_and_precedes_sections() {
     let bot = bot();
     let _link = install(&mut v, &bot, vec![], None);
     assert!(v.bot_context.preview.revision().is_none());
-    v.cloud_watch.routes = Routes::shared_fixture(uuid::Uuid::new_v4(), &[bot.id.as_uuid()]);
+    let owner = uuid::Uuid::new_v4();
+    v.account_state.stage = koru_agent_wire::AccountStage::SignedIn;
+    v.account_state.active_account_id = Some(owner.to_string());
+    v.cloud_watch.routes = Routes::placed_fixture(bot.user_scope.as_uuid(), &[bot.id.as_uuid()]);
+    v.cloud_watch.routes.set_pod_names(
+        Some((v.account_state.active_scope, owner)),
+        [(bot.id.as_uuid(), "Pod A".into())].into(),
+    );
     v.sync_bot_context();
+    assert_eq!(
+        v.bot_context.data.as_ref().unwrap().pod_name.as_deref(),
+        Some("Pod A")
+    );
     let at = rect(&v, PREVIEW);
     assert!(at.w > 100. && at.h > 60. && at.y + at.h <= rect(&v, THREADS_SECTION).y);
     let key = v.bot_context.keys()[0];

@@ -1034,6 +1034,18 @@ impl ChatSurface {
         }
         Some(label)
     }
+    /// Share the main chat's queue with its roster row. A filtered thread,
+    /// failed read or outstanding refresh cannot establish an empty queue.
+    pub fn bot_reviews_pending(&self, bot: BotId) -> Option<bool> {
+        (self.review_subject()?.0 == bot
+            && self.review.assignment.is_none()
+            && self.review.stamp.is_some()
+            && self.review.pending.is_none()
+            && !self.review.failed
+            && !self.review.dirty)
+            .then(|| self.review_total() != 0)
+    }
+
     /// Everything waiting, whichever Routine is shown.
     fn review_total(&self) -> u64 {
         if self.review.filter.is_some() {

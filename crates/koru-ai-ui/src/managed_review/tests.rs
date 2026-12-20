@@ -89,6 +89,7 @@ fn replacement_reloads_only_the_current_bot_and_keeps_the_draft() {
     view.composer.set_text("Do not send this");
     assert!(view.review_response(thread, first, Err(dropped_review("not_allowed", false))));
     assert!(view.review.failed && view.review.retry_read_at.is_none());
+    assert_eq!(view.bot_reviews_pending(bot), None);
     assert_eq!(
         view.status.as_deref(),
         Some(t(view.lang, Words::AssignDenied))
@@ -121,6 +122,8 @@ fn replacement_reloads_only_the_current_bot_and_keeps_the_draft() {
     ));
     assert!(!view.review.failed && view.review.pending.is_none());
     assert!(view.status.is_none() && view.review_label().is_none());
+    assert_eq!(view.bot_reviews_pending(bot), Some(false));
+    assert_eq!(view.bot_reviews_pending(BotId::mint()), None);
     assert_eq!(view.composer.text(), "Do not send this");
     assert!(commands.try_recv().is_err());
 }

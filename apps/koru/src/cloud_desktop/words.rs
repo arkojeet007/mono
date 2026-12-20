@@ -24,6 +24,12 @@ pub(crate) fn word(row: &'static [&'static str; 8]) -> &'static str {
     row[crate::format::lang() as usize]
 }
 words! {
+    RECONNECTING => ["Reconnecting to cloud…","Reconectando a la nube…","Reconectando à nuvem…","Cloud wird erneut verbunden…","Reconnexion au cloud…","جارٍ إعادة الاتصال بالسحابة…","正在重新连接云端…","クラウドに再接続中…"],
+    POD_ONLINE => ["Online","En línea","Online","Online","En ligne","متصل","在线","オンライン"],
+    POD_OFFLINE => ["Offline","Sin conexión","Offline","Offline","Hors ligne","غير متصل","离线","オフライン"],
+    POD_HELD => ["On hold","En espera","Em espera","Gesperrt","En attente","معلّق","已暂停","保留中"],
+    POD_FULL => ["Full","Lleno","Lotado","Voll","Complet","ممتلئ","已满","空きなし"],
+    POD_UNAVAILABLE => ["Unavailable","No disponible","Indisponível","Nicht verfügbar","Indisponible","غير متاح","不可用","利用不可"],
     NO_DESKTOP => ["Desktop full","Escritorio lleno","Desktop lotado","Desktop belegt","Bureau complet","سطح المكتب ممتلئ","桌面已满","デスクトップ満員"],
     RETURN_READY => ["Ready to move local","Listo para mover aquí","Pronto para mover para cá","Bereit zum lokalen Verschieben","Prêt à déplacer ici","جاهز للنقل إلى هذا الجهاز","可以移回本机","この端末に戻せます"],
     PICK_POD => ["Select a Pod","Selecciona un Pod","Selecione um Pod","Pod auswählen","Choisir un Pod","اختر Pod","选择 Pod","Pod を選択"],

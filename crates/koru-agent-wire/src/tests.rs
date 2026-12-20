@@ -691,8 +691,9 @@ fn the_two_version_numbers_are_not_the_same_declaration() {
     // and then caught root-catalog Plan 2.2 taking the protocol to 46 for
     // `Push::RootSync` while the frame stayed at 1, and welcome taking it to
     // 51 for optional `owner_display_name` on `CreateProfile`, browser email
-    // sign-in and desktop checkout handoff, and the Launcher taking it to 53.
-    assert_eq!(PROTOCOL_VERSION, 54);
+    // sign-in and desktop checkout handoff, Launcher at 53, and the combined
+    // Launcher and Cloud Bots protocol after the two branches merged.
+    assert_eq!(PROTOCOL_VERSION, 57);
     assert_eq!(FRAME_VERSION, 1);
 }
 

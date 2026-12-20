@@ -3,6 +3,7 @@
 //! Windows operator preview. Preparing a runtime does not change Bot ownership.
 pub(super) mod billing;
 pub(super) mod grok;
+mod pod_names;
 mod signin;
 mod timeline;
 use super::{Instant, MainView, ToastPayload};
@@ -41,17 +42,7 @@ pub(super) fn request(bot: &Bot) -> Result<String, &'static str> {
     let kind = runtime(model.provider.as_str())
         .ok_or("This Bot's runtime is unavailable in the preview.")?;
     let id = &model.requested_model;
-    let base = if kind == "claude" {
-        id.strip_suffix("[1m]").unwrap_or(id)
-    } else {
-        id
-    };
-    if base.is_empty()
-        || id.len() > 230
-        || !base
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_./:+@".contains(&b))
-    {
+    if !valid_model_id(kind, id) {
         return Err("Choose a supported model in Bot settings first.");
     }
     let ids = [
@@ -66,6 +57,19 @@ pub(super) fn request(bot: &Bot) -> Result<String, &'static str> {
     let scope = ids.map(|id| id.simple().to_string()).join("");
     let model: String = id.bytes().map(|b| format!("{b:02x}")).collect();
     Ok(format!("v1.{scope}.{kind}.{model}"))
+}
+
+fn valid_model_id(kind: &str, id: &str) -> bool {
+    let base = if kind == "claude" {
+        id.strip_suffix("[1m]").unwrap_or(id)
+    } else {
+        id
+    };
+    !base.is_empty()
+        && id.len() <= 230
+        && base
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_./:+@".contains(&b))
 }
 
 impl MainView {
@@ -118,6 +122,8 @@ pub(super) enum Stage {
     ChatStopped,
     ChatFailed,
     ProviderStartFailed,
+    ModelFailed,
+    ModelTimeout,
     ChatHeld,
     ChatUnavailable,
     IntegrationUnavailable,
@@ -136,6 +142,15 @@ pub(super) enum Stage {
 }
 
 impl Stage {
+    fn failure_for_start(self) -> Self {
+        match self {
+            Self::Opening => Self::ViewerFailed,
+            Self::WaitingIdle => Self::ModeFailed,
+            Self::ChatClosing => Self::ChatWorking,
+            _ => Self::ChatFailed,
+        }
+    }
+
     fn text(self) -> &'static str {
         match self {
             Self::WaitingIdle => "Waiting for chat and Routines to finish…",
@@ -165,7 +180,13 @@ impl Stage {
                 "Could not start cloud chat. Check the local cloud service and try again."
             }
             Self::ProviderStartFailed => {
-                "Your bot stayed on this device. The cloud computer started, but the agent couldn’t open a chat. If you picked a model, choose Default and try moving again."
+                "Your bot stayed on this device. The cloud session couldn’t start. Try moving again."
+            }
+            Self::ModelFailed => {
+                "Your bot stayed on this device. The selected model couldn’t start in the cloud. Choose another model in this chat, then try moving again."
+            }
+            Self::ModelTimeout => {
+                "Your bot stayed on this device. The cloud agent timed out while checking the model. Try moving again."
             }
             Self::IntegrationUnavailable => {
                 "Couldn’t connect all selected tools. Your bot stayed here. Check the connections or choose fewer tools."
@@ -276,6 +297,16 @@ impl<'a> MoveSelection<'a> {
         })
     }
 
+    // Use the approved chat selection, never a model name from the remote helper.
+    fn model_name(&self) -> Option<String> {
+        let bytes = (0..self.model.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(self.model.get(i..i + 2)?, 16).ok())
+            .collect::<Option<Vec<_>>>()?;
+        let id = String::from_utf8(bytes).ok()?;
+        (id != "default" && valid_model_id(self.provider, &id)).then_some(id)
+    }
+
     fn admitted(&self, routes: &Routes) -> bool {
         let Ok(bot) = uuid::Uuid::parse_str(&self.scope[96..128]) else {
             return false;
@@ -322,6 +353,8 @@ fn chat_progress(
             (Stage::Allocate, "closing") if returning => Stage::ChatClosing,
             (Stage::ChatStarting, "unavailable") => Stage::ChatUnavailable,
             (Stage::ChatStarting, "provider-start") => Stage::ProviderStartFailed,
+            (Stage::ChatStarting, "model-failed") => Stage::ModelFailed,
+            (Stage::ChatStarting, "model-timeout") => Stage::ModelTimeout,
             (Stage::ChatStarting, "integration") => Stage::IntegrationUnavailable,
             (Stage::ChatStarting, "busy") => Stage::Busy,
             (Stage::Allocate | Stage::ChatStarting | Stage::ChatReady, "held") => Stage::ChatHeld,
@@ -459,7 +492,11 @@ fn run_check(selector: String, mut send: impl FnMut(Stage)) -> std::io::Result<S
         Stage::ChatStopped if status.success() && !viewing => Stage::ChatStopped,
         Stage::ChatClosing if status.success() && returning => Stage::ChatClosing,
         Stage::ChatUnavailable if status.code() == Some(3) => Stage::ChatUnavailable,
-        Stage::ProviderStartFailed if status.code() == Some(7) => Stage::ProviderStartFailed,
+        Stage::ProviderStartFailed | Stage::ModelFailed | Stage::ModelTimeout
+            if status.code() == Some(7) =>
+        {
+            result
+        }
         Stage::IntegrationUnavailable if status.code() == Some(6) => Stage::IntegrationUnavailable,
         Stage::ChatHeld => Stage::ChatHeld,
         Stage::Busy if status.code() == Some(75) => Stage::Busy,
@@ -605,6 +642,7 @@ impl Watch {
                     let mut handle = subscribe();
                     let mut seen: Option<Routes> = None;
                     let mut retries = Rejoins::default();
+                    let mut names = pod_names::PodNames::default();
                     let mut helpers =
                         std::collections::BTreeMap::<uuid::Uuid, std::process::Child>::new();
                     let mut check = true;
@@ -622,9 +660,8 @@ impl Watch {
                             // terminate it on a rescan or overlap a slow reconnect.
                             helpers.retain(|_, child| matches!(child.try_wait(), Ok(None)));
                             retries.0.retain(|id, _| routes.needs_rejoin(*id));
-                            if agent.account_state().stage
-                                == koru_agent_wire::AccountStage::SignedIn
-                            {
+                            let account = agent.account_state();
+                            if account.stage == koru_agent_wire::AccountStage::SignedIn {
                                 for bot in routes.ids().filter(|id| routes.needs_rejoin(*id)) {
                                     if helpers.contains_key(&bot)
                                         || !retries.due(bot, Instant::now())
@@ -654,6 +691,8 @@ impl Watch {
                             } else {
                                 retries.0.clear();
                             }
+                            routes.set_rejoining(retries.0.keys().copied());
+                            names.refresh(&mut routes, &account);
                             if seen.as_ref() != Some(&routes) {
                                 if send.send(routes.clone()).is_err() {
                                     break;
@@ -709,6 +748,14 @@ impl MainView {
         };
         self.cloud_watch.ready = true;
         let changed = self.cloud_watch.routes.changed(&next);
+        let queues = next
+            .ids()
+            .filter_map(|id| {
+                let pending = next.pod_queue(id, &self.account_state)?;
+                Some((koru_ai_core::bots::BotId::from_uuid(id), pending))
+            })
+            .collect();
+        self.explore.bots_mut().set_cloud_queues(queues);
         self.cloud_watch.routes = next;
         self.cloud_watch.reconcile_returns();
         for (_, group) in self.panes.iter_groups_mut() {
@@ -882,6 +929,11 @@ impl MainView {
         provider: &str,
     ) -> Option<&'static str> {
         let placed = self.chat_connected(bot);
+        if self.cloud_watch.routes.reconnecting(bot) {
+            return Some(crate::cloud_desktop::words::word(
+                &crate::cloud_desktop::words::RECONNECTING,
+            ));
+        }
         if self.cloud_watch.routes.disconnected(bot) && !self.cloud_watch.routes.return_ready(bot) {
             return Some(
                 "The cloud connection was interrupted. This bot’s slot is still reserved.",
@@ -1143,10 +1195,7 @@ impl MainView {
                             signin::run(&selector, destination, &send)
                                 .unwrap_or(Stage::ChatUnavailable)
                         }
-                        Stage::Failed if start == Stage::Opening => Stage::ViewerFailed,
-                        Stage::Failed if start == Stage::WaitingIdle => Stage::ModeFailed,
-                        Stage::Failed if start == Stage::ChatClosing => Stage::ChatWorking,
-                        Stage::Failed => Stage::ChatFailed,
+                        Stage::Failed => start.failure_for_start(),
                         other => other,
                     }));
                 })
@@ -1263,7 +1312,8 @@ impl MainView {
                     self.resume_move(job.tab, id, job.selector, Some(job.approved));
                 }
             } else {
-                self.cloud_watch.stage(id, job.stage);
+                self.cloud_watch
+                    .move_stage(id, job.stage, Some(&job.selector));
                 if matches!(job.stage, Stage::ChatReady | Stage::ChatHeld) {
                     self.cloud_watch.routes.mark(id, true);
                 }
@@ -1349,7 +1399,8 @@ impl MainView {
         let Some(stage) = last else { return false };
         let id = *bot;
         if let Some(id) = id {
-            self.cloud_watch.stage(id, stage);
+            self.cloud_watch
+                .move_stage(id, stage, resume.as_ref().map(|(_, s)| s.as_str()));
         }
         if stage == Stage::SignedIn
             && let Some((tab, selection)) = resume.take()

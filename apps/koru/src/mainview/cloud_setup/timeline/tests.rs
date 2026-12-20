@@ -2,6 +2,40 @@
 use super::*;
 
 #[test]
+fn failed_move_names_only_the_approved_model_for_this_chat() {
+    let main = Uuid::new_v4();
+    let model = "grok-4.7-build-fast";
+    let card = |stage, thread: Uuid, id: &str| {
+        let encoded: String = id.bytes().map(|b| format!("{b:02x}")).collect();
+        let selector = format!(
+            "s1.{}.{}.grok.{encoded}.{}.22.0.light.tools-treg",
+            thread.simple(),
+            "2".repeat(160),
+            "3".repeat(64)
+        );
+        let mut h = History::default();
+        h.begin(false, Some(main), 0, "Bot");
+        h.move_stage(stage, Some(&selector));
+        assert!(h.ui.progress.is_none());
+        let event = h.ui.events.last().unwrap();
+        assert_eq!(event.primary, Some(Action::Retry));
+        event.body.clone()
+    };
+    let body = card(Stage::ModelFailed, main, model);
+    assert!(body.contains(model));
+    assert!(body.contains("Choose another model in this chat"));
+    for id in ["default", "bad\nvalue"] {
+        assert_eq!(
+            card(Stage::ModelFailed, main, id),
+            Stage::ModelFailed.text()
+        );
+    }
+    assert!(!card(Stage::ModelFailed, Uuid::new_v4(), model).contains(model));
+    assert!(!card(Stage::ProviderStartFailed, main, model).contains("model"));
+    assert!(card(Stage::ModelTimeout, main, model).contains("timed out"));
+}
+
+#[test]
 fn mode_switch_badge_tracks_the_destination_while_waiting_and_restarting() {
     for (light, badge) in [
         (true, Badge::DowngradeToLight),

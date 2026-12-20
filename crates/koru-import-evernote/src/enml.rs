@@ -2052,7 +2052,7 @@ fn href_class(href: &str) -> HrefClass {
 
 /// Compact human-readable details from an `<en-media>` tag whose resource was
 /// missing from the Evernote export (e.g. `image/png, 16×16, alt: "icon", hash: 8a3f9c12`).
-pub(super) fn media_detail(element: &EnmlElement) -> Option<String> {
+fn media_detail(element: &EnmlElement) -> Option<String> {
     let mut parts = Vec::new();
     if let Some(mime) = element
         .attribute("type")

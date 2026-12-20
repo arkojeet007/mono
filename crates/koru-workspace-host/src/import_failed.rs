@@ -95,16 +95,6 @@ pub(crate) struct ImportReportSummary {
     pub already_known: usize,
 }
 
-pub(crate) fn document(
-    workspace: koru_store_core::ids::WorkspaceId,
-    parent: koru_store_core::ids::DocumentId,
-    source: &Path,
-    intro: &str,
-    failed: &Failed,
-) -> Result<koru_import::ImportedDocument, String> {
-    document_with_summary(workspace, parent, source, intro, failed, None)
-}
-
 pub(crate) fn document_with_summary(
     workspace: koru_store_core::ids::WorkspaceId,
     parent: koru_store_core::ids::DocumentId,
@@ -300,12 +290,13 @@ mod tests {
         failed.push(None, "The export ended early.".into());
         failed.push(Some("Frozen Foods"), "Failed A".into());
         failed.push(Some("Smart Shades"), "Failed B".into());
-        let imported = document(
+        let imported = document_with_summary(
             koru_store_core::ids::WorkspaceId::new(),
             koru_store_core::ids::DocumentId::new(),
             Path::new("INFA.enex"),
             intro(),
             &failed,
+            None,
         )
         .unwrap();
 
@@ -331,12 +322,13 @@ mod tests {
         }
         failed.push(Some("Clipped page"), "Merged cells were flattened.".into());
         failed.push(Some("  "), "No title to list it under.".into());
-        let imported = document(
+        let imported = document_with_summary(
             koru_store_core::ids::WorkspaceId::new(),
             koru_store_core::ids::DocumentId::new(),
             Path::new("INFA.enex"),
             intro(),
             &failed,
+            None,
         )
         .unwrap();
 
@@ -364,12 +356,13 @@ mod tests {
             None,
             "Archive.one: attachment missing\nsecond detail".into(),
         );
-        let imported = document(
+        let imported = document_with_summary(
             koru_store_core::ids::WorkspaceId::new(),
             parent,
             Path::new("Notebook.one"),
             intro(),
             &failed,
+            None,
         )
         .unwrap();
 

@@ -22101,14 +22101,6 @@ impl MainView {
     /// and its **slot's** `Alt+digit`, from the registry
     /// (`ExploreView::rail_shortcut`). Keys past the caption's and well
     /// short of the history rows' 100+.
-    fn navigator_mode_tooltip(&self, x: f32, y: f32) -> Option<TooltipContent> {
-        if self.carrying() || self.sidebar.animating() {
-            return None;
-        }
-        let apps = self.explore.navigator_mode_rects(self.rail_area());
-        self.navigator_mode_tooltip_in(&apps, x, y)
-    }
-
     fn navigator_mode_tooltip_in(
         &self,
         apps: &[(crate::panes::explore::NavigatorMode, Rect)],

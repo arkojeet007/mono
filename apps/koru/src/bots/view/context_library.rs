@@ -102,6 +102,7 @@ pub(crate) struct Data {
     pub section: Section,
     pub routines: Option<super::context_routines::Data>,
     pub profile: Option<Profile>,
+    pub pod_name: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Action {
@@ -147,6 +148,7 @@ impl BotView {
             section: Section::Artifacts,
             routines: None,
             profile: None,
+            pod_name: None,
         })
     }
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
@@ -412,6 +414,8 @@ impl Surface {
             || self.data.as_ref().map(|d| d.section) != data.as_ref().map(|d| d.section);
         let revision = |d: &Data| (d.revision, d.routines.as_ref().map(|r| r.revision));
         let revised = self.data.as_ref().map(revision) != data.as_ref().map(revision)
+            || self.data.as_ref().and_then(|d| d.pod_name.as_ref())
+                != data.as_ref().and_then(|d| d.pod_name.as_ref())
             || self.data.as_ref().and_then(|d| d.profile.as_ref())
                 != data.as_ref().and_then(|d| d.profile.as_ref());
         let changed = self.data != data || self.area != area || self.floating != floating;
@@ -893,6 +897,18 @@ impl Surface {
         )
         .semantic()
         .id(SECTIONS);
+        let pod_label = data
+            .pod_name
+            .as_deref()
+            .filter(|_| data.profile.is_none())
+            .map(|name| {
+                text(name)
+                    .named("Bot Pod name")
+                    .name_text(name)
+                    .role(roles::META)
+                    .ink(Ink::Secondary)
+                    .truncate()
+            });
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
         let computer = self
             .preview
@@ -968,6 +984,13 @@ impl Surface {
                             ),
                     )
                     .children(computer)
+                    .children(pod_label.map(|label| {
+                        col("Bot Pod")
+                            .items_center()
+                            .pad_x(Space::S3)
+                            .pad_top(Space::S1)
+                            .child(label)
+                    }))
                     .child(
                         col("Bot context sections row")
                             .pad_x(Space::S3)
@@ -978,6 +1001,7 @@ impl Surface {
             );
         let tree = if let Some(profile) = &data.profile {
             let (place, status) = profile.location;
+            let place = data.pod_name.as_deref().unwrap_or(place);
             let compact = self.area.w >= 310.;
             let associated = row("Associated computer");
             let footer = if compact {

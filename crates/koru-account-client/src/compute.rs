@@ -43,9 +43,12 @@ fn pin(key: &str) -> bool {
 #[serde(deny_unknown_fields)]
 pub struct Pod {
     pub id: ReadUuid,
+    #[serde(default)]
+    pub bots: Vec<ReadUuid>,
     pub name: String,
     pub region: String,
     pub desktop: bool,
+    pub status: String,
 }
 
 impl AccountClient {
@@ -54,18 +57,38 @@ impl AccountClient {
         authorization: &AccountAuthorization<'_>,
         after: Option<ReadUuid>,
     ) -> Result<Vec<Pod>, ClientError> {
-        let pods: Vec<Pod> = self.send_json_at(
-            RouteId::CreateProfile,
-            "/v1/account/compute/pods".into(),
-            &serde_json::json!({"after":after}),
-            authorization,
-        )?;
+        let page = |body: serde_json::Value| {
+            self.send_json_at(
+                RouteId::CreateProfile,
+                "/v1/account/compute/pods".into(),
+                &body,
+                authorization,
+            )
+        };
+        // A previous preview API rejects unknown fields. Keep the picker
+        // available there without assuming any Bot-to-Pod correspondence.
+        let pods: Vec<Pod> = match page(serde_json::json!({
+            "after":after, "inventory":true, "assignments":true
+        })) {
+            Err(ClientError::ApiWithoutCode { status: 400 }) => {
+                page(serde_json::json!({"after":after, "inventory":true}))?
+            }
+            result => result?,
+        };
         let mut last = after.map(|id| id.0).unwrap_or_default();
         if pods.len() > 64 {
             return Err(ClientError::ContractMismatch);
         }
+        let mut assigned = std::collections::BTreeSet::new();
         for p in &pods {
             if p.id.0 <= last
+                || p.bots.len() > 5
+                || p.bots.iter().any(|b| b.0.is_nil() || !assigned.insert(b.0))
+                || !matches!(
+                    p.status.as_str(),
+                    "online" | "held" | "full" | "offline" | "unavailable"
+                )
+                || (p.status != "online" && p.desktop)
                 || p.name.trim().is_empty()
                 || p.name.chars().count() > 48
                 || p.name.chars().any(char::is_control)

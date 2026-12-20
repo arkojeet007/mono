@@ -843,6 +843,39 @@ fn change_folder_moves_a_bot_whose_folder_is_fixed() {
 }
 
 #[test]
+fn only_a_visible_cloud_routine_list_rereads_on_chat_arrival() {
+    let mut f = fixture();
+    let bot = f.bot.id;
+    f.view.routines.show(Some(bot), true);
+    let Some(Command::ReadRoutines { seq, .. }) = f.view.routines.read() else {
+        panic!("initial read")
+    };
+    assert!(!f.view.cloud_chat_arrived(), "local tools signal changes");
+    f.view.set_cloud_placed(true);
+    assert!(f.view.cloud_chat_arrived());
+    assert!(f.view.cloud_chat_arrived());
+    assert!(f.view.routines.read().is_none(), "still in flight");
+    let page = koru_ai_core::bots::routines::BotRoutineListPage {
+        bot_id: bot,
+        bot_revision: 1,
+        effective_model: koru_ai_core::bots::routines::BotRoutineModelObservation::Configured {
+            provider: f.bot.config.model.provider.clone(),
+            requested_model: f.bot.config.model.requested_model.clone(),
+        },
+        items: vec![],
+        next_schedule: None,
+    };
+    assert!(f.view.routines.answer(seq, bot, Ok(page.clone())));
+    let Some(Command::ReadRoutines { seq, .. }) = f.view.routines.read() else {
+        panic!("the earlier answer cannot satisfy the new read")
+    };
+    assert!(f.view.routines.answer(seq, bot, Ok(page)));
+    assert!(!f.view.routines.loading(), "arrivals coalesced");
+    f.view.routines.show(Some(bot), false);
+    assert!(!f.view.cloud_chat_arrived());
+}
+
+#[test]
 fn cloud_permission_is_explicit_and_does_not_edit_local_defaults() {
     let mut bot = unpaused();
     bot.config.model.provider = koru_ai_core::AiProviderId::parse("agent-grok").unwrap();

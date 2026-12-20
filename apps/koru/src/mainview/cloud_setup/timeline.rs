@@ -191,6 +191,9 @@ impl History {
         }
     }
     pub(super) fn stage(&mut self, stage: Stage) {
+        self.move_stage(stage, None);
+    }
+    fn move_stage(&mut self, stage: Stage, selector: Option<&str>) {
         if self.ui.progress.is_none() {
             return;
         }
@@ -313,7 +316,18 @@ impl History {
                 };
                 if !e.success {
                     e.card = true;
-                    e.body = stage.text().into();
+                    e.body = if stage == Stage::ModelFailed
+                        && let Some(model) = selector
+                            .and_then(super::MoveSelection::parse)
+                            .filter(|s| Some(s.thread) == self.main)
+                            .and_then(|s| s.model_name())
+                    {
+                        format!(
+                            "Your bot stayed on this device. The cloud agent couldn’t use {model}. Choose another model in this chat, then try moving again."
+                        )
+                    } else {
+                        stage.text().into()
+                    };
                     if !matches!(stage, Stage::ChatHeld | Stage::Cancelled) {
                         e.primary = Some(Action::Retry);
                     }
@@ -328,8 +342,11 @@ impl History {
 
 impl Watch {
     pub(super) fn stage(&mut self, id: Uuid, stage: Stage) {
+        self.move_stage(id, stage, None)
+    }
+    pub(super) fn move_stage(&mut self, id: Uuid, stage: Stage, selector: Option<&str>) {
         if let Some(h) = self.timeline.bots.get_mut(&id) {
-            h.stage(stage)
+            h.move_stage(stage, selector)
         }
     }
     pub(in crate::mainview) fn move_deadline(&self) -> Option<Instant> {
@@ -494,7 +511,9 @@ impl MainView {
             {
                 badges.push((
                     koru_ai_core::bots::BotId::from_uuid(id),
-                    if self.cloud_watch.routes.disconnected(id) {
+                    if self.cloud_watch.routes.reconnecting(id) {
+                        Badge::Reconnecting
+                    } else if self.cloud_watch.routes.disconnected(id) {
                         Badge::Disconnected
                     } else if self.cloud_watch.routes.can_view(id) {
                         Badge::Desktop
@@ -512,14 +531,27 @@ impl MainView {
                 let super::super::TabView::Bot(view) = &mut tab.view else {
                     continue;
                 };
-                let Some(id) = view.bot().map(|v| v.as_uuid()) else {
+                let Some(bot) = view.bot() else {
                     continue;
                 };
+                let id = bot.as_uuid();
                 let chat_id = view.chat_id().as_uuid();
                 let Some(chat) = view.conversation_mut() else {
                     continue;
                 };
                 let surface = chat.dictation_surface_mut();
+                // Keep a just-cleared queue clear when this tab goes into the
+                // background, even before the next Pod inventory refresh.
+                if i == active
+                    && self
+                        .cloud_watch
+                        .routes
+                        .pod_name(id, &self.account_state)
+                        .is_some()
+                    && let Some(pending) = surface.bot_reviews_pending(bot)
+                {
+                    changed |= self.explore.bots_mut().update_cloud_queue(bot, pending);
+                }
                 let ui = moving.bots.get(&id).and_then(|h| h.for_chat(chat_id));
                 if let Some((generation, action)) = surface.take_bot_move_action()
                     && i == active

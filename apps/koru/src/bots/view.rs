@@ -2378,6 +2378,13 @@ impl BotView {
         std::mem::take(&mut self.conversation_roster_dirty)
     }
 
+    /// A cloud schedule can finish as an ordinary reply without a local
+    /// tool event or Bot revision. Reconcile the visible list on arrival,
+    /// even when the entire turn happened between two observations.
+    pub(crate) fn cloud_chat_arrived(&mut self) -> bool {
+        self.cloud_placed && self.routines.bot_changed()
+    }
+
     pub(crate) fn identity_loaded(&self) -> bool {
         self.settings.bot().is_some()
     }

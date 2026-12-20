@@ -27,7 +27,7 @@ pub(in crate::mainview) struct Pending {
 }
 
 #[cfg(not(test))]
-fn load_pods((scope, account): (u64, String)) -> Option<Vec<koru_agent_wire::BotPod>> {
+pub(super) fn load_pods((scope, account): (u64, String)) -> Option<Vec<koru_agent_wire::BotPod>> {
     use std::{os::windows::process::CommandExt, process::Command};
     let exe = std::env::current_exe()
         .ok()?
@@ -58,7 +58,7 @@ fn destinations(
     let mut ids = Vec::new();
     let mut rows = Vec::new();
     for pod in pods {
-        let unavailable = modes == MoveModes::Desktop && !pod.desktop;
+        let unavailable = pod.status != "online" || (modes == MoveModes::Desktop && !pod.desktop);
         let id = Uuid::parse_str(&pod.id)
             .ok()
             .filter(|id| !id.is_nil() && id.to_string() == pod.id)
@@ -68,14 +68,16 @@ fn destinations(
         }
         ids.push(id);
         let region = pod.region.to_ascii_uppercase();
-        let name = format!("{} · {region} · {}", pod.name, &pod.id[..8]);
-        let label = if unavailable {
-            format!("{name} · {}", word(&words::NO_DESKTOP))
-        } else if !pod.desktop && modes == MoveModes::Both {
-            format!("{name} · Light")
-        } else {
-            name
+        let status = match pod.status.as_str() {
+            "online" if !pod.desktop && modes == MoveModes::Desktop => word(&words::NO_DESKTOP),
+            "online" if !pod.desktop => "Light",
+            "online" => word(&words::POD_ONLINE),
+            "offline" => word(&words::POD_OFFLINE),
+            "held" => word(&words::POD_HELD),
+            "full" => word(&words::POD_FULL),
+            _ => word(&words::POD_UNAVAILABLE),
         };
+        let label = format!("{} · {status} · {region} · {}", pod.name, &pod.id[..8]);
         rows.push((
             label,
             if unavailable {

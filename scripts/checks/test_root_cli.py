@@ -170,10 +170,23 @@ class RootArguments(unittest.TestCase):
         (out / "vm-assigned.json").write_text("keep ticket")
         (out / "cloud_peer.exe").write_bytes(b"keep peer")
         (out / "agent37.pool").write_text("b" * 64)
-        (out / "koru-bot-session.exe").write_bytes(b"old")
+        helper = out / "koru-bot-session.exe"
+        # A live Bot keeps its executable mapped for the entire connection.
+        # sort waits on stdin and lets us prove the old process survives.
+        shutil.copyfile(Path(os.environ["SystemRoot"]) / "System32/sort.exe", helper)
         (build / "koru-bot-session.exe").write_bytes(b"new")
         self.log.unlink()
+        with subprocess.Popen([str(helper)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              creationflags=subprocess.CREATE_NO_WINDOW) as live:
+            try:
+                self.assert_ok(self.run_launcher("root", ".dev-data\\root-cloud"))
+                self.assertEqual(helper.read_bytes(), b"new")
+                self.assertIsNone(live.poll())
+            finally:
+                output, _ = live.communicate(b"live\r\n", timeout=5)
+        self.assertEqual(output.strip(), b"live")
         self.assert_ok(self.run_launcher("root", ".dev-data\\root-cloud"))
+        self.assertEqual(list(out.glob("koru-bot-session.exe.*")), [])
         self.assertIn("koru-bot-session", self.calls("cargo")[-1])
         self.assertEqual((out / "koru-bot-session.exe").read_bytes(), b"new")
         self.assertEqual((out / "vm-assigned.json").read_text(), "keep ticket")

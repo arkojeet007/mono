@@ -381,13 +381,11 @@ pub(crate) enum Outcome {
 }
 
 /// What the dialog publishes to an assistive technology: its controls as
-/// the frame holds them, where the panel is, the name typed so far and the
-/// control the keyboard is on.
+/// the frame holds them, where the panel is and the name typed so far.
 pub(crate) struct Published {
     pub(crate) panel: Rect,
     pub(crate) nodes: Vec<SemNode>,
     pub(crate) name: String,
-    pub(crate) focus: Key,
 }
 
 /// How the *New bot* surface is presented: a modal dialog over the whole
@@ -1657,7 +1655,6 @@ impl NewBotDialog {
             panel,
             nodes: frame.semantics(),
             name: self.name(),
-            focus: self.focus,
         })
     }
 
