@@ -479,6 +479,8 @@ pub fn delta_of_command(
         }
         // The same task in the same queue: the numbers do not move.
         TaskCommand::CreateHome { .. }
+        // Whether it goes is known once the write has run.
+        | TaskCommand::TakeBack { .. }
         | TaskCommand::SetColor { .. }
         | TaskCommand::SetRank { .. }
         | TaskCommand::Retitle { .. } => {}

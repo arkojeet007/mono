@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
+use koru_core::{AttrValue, DocRef, NodeId, Ref};
+
 use super::*;
 
 #[test]

@@ -128,16 +128,9 @@ impl koru_store_api::routes::search::SearchService for Port {
                 .map_err(failed)?,
             recent_queries: request
                 .recent_queries
-                // Recent query text is not attributable to one workspace.
-                // Suppress it under a restricted grant rather than risk
-                // leaking a query made in another profile/workspace.
-                .filter(|_| {
-                    matches!(
-                        scope,
-                        koru_store_api::routes::search::WorkspaceSearchScope::AllLocal
-                    )
-                })
-                .map(|limit| self.0.recent_queries(limit))
+                // Scoped as the page is: a search made in a workspace this
+                // query does not cover is not told.
+                .map(|limit| self.0.recent_queries(&query, limit))
                 .transpose()
                 .map_err(failed)?,
         })

@@ -31,6 +31,8 @@ pub enum Choice {
     SpellingAddWord,
     /// Add this word to the workspace dictionary — valid for collaborators.
     SpellingAddWorkspaceWord,
+    /// Turn spell checking off (shortcut to Settings' spell check toggle).
+    SpellingDisable,
     Open,
     OpenInNewTab,
     OpenInNewWindow,
@@ -359,8 +361,8 @@ impl SpellContext<'_> {
         if self.only {
             // Suggestions (or the one placeholder) + Ignore + Ignore in this
             // document + Add to personal dictionary + Add to workspace
-            // dictionary. No divider: the block is the whole menu.
-            self.suggestions.map_or(1, |s| s.len().max(1)) + 4
+            // dictionary + divider + Disable spell check.
+            self.suggestions.map_or(1, |s| s.len().max(1)) + 6
         } else {
             // The full menu carries one drill-in row and its divider; the
             // corrections live a level down (acceptance: the inline block
@@ -414,6 +416,11 @@ fn spelling_rows(spell: &SpellContext<'_>, lang: koru_i18n::Lang) -> Vec<menu::R
     rows.push(
         menu::Row::item(koru_i18n::t(lang, koru_i18n::Key::SpellingAddToWorkspace))
             .with_icon(icons::TAG),
+    );
+    rows.push(menu::Row::Divider);
+    rows.push(
+        menu::Row::item(koru_i18n::t(lang, koru_i18n::Key::SpellingDisable))
+            .with_icon(icons::EYE_SLASH),
     );
     rows
 }
@@ -855,6 +862,7 @@ fn full_rows(
         .enabled(has_reminder_target),
         menu::Row::item(koru_i18n::t(lang, koru_i18n::Key::AssignToBot))
             .with_icon(icons::ROBOT)
+            .with_shortcut(menu::Chord::Id(koru_keys::ShortcutId::AssignToBot))
             .with_trailing(menu::Trailing::Note(if lang.is_rtl() {
                 "‹"
             } else {
@@ -1077,20 +1085,23 @@ fn full_choice_at(
                     return (index == 0).then_some(Choice::SpellingMenu);
                 }
                 let suggestions = spell.suggestions.map_or(0, <[String]>::len);
-                // The four action rows close the block, whether the rows
-                // above them hold suggestions or a placeholder.
+                // The four word actions, a divider, and *Disable spell check*
+                // close the block, whether the rows above them hold suggestions
+                // or a placeholder.
                 return if index < suggestions {
                     Some(Choice::Spelling(index))
-                } else if index == prefix - 4 {
+                } else if index == prefix - 6 {
                     Some(Choice::SpellingIgnore)
-                } else if index == prefix - 3 {
+                } else if index == prefix - 5 {
                     Some(Choice::SpellingIgnoreDocument)
-                } else if index == prefix - 2 {
+                } else if index == prefix - 4 {
                     Some(Choice::SpellingAddWord)
-                } else if index == prefix - 1 {
+                } else if index == prefix - 3 {
                     Some(Choice::SpellingAddWorkspaceWord)
+                } else if index == prefix - 1 {
+                    Some(Choice::SpellingDisable)
                 } else {
-                    // The placeholder does nothing.
+                    // The placeholder or divider does nothing.
                     None
                 };
             }
@@ -1882,13 +1893,16 @@ mod tests {
             Some(&spell),
             koru_i18n::Lang::En,
         );
-        // One suggestion + the four word actions, and nothing else.
-        assert_eq!(with.len(), 5);
+        // One suggestion + the four word actions + divider + Disable spell check.
+        assert_eq!(with.len(), 7);
         assert!(matches!(&with[0], menu::Row::Item { label, .. } if label.as_ref() == "the"));
         assert!(
             matches!(&with[4], menu::Row::Item { label, .. } if label.as_ref() == "Add to workspace dictionary")
         );
-        assert!(!with.iter().any(|row| matches!(row, menu::Row::Divider)));
+        assert!(matches!(&with[5], menu::Row::Divider));
+        assert!(
+            matches!(&with[6], menu::Row::Item { label, .. } if label.as_ref() == "Disable spell check")
+        );
         assert_eq!(
             super::choice_at(0, PillContext::None, Some(&spell), None),
             Some(Choice::Spelling(0))
@@ -1900,6 +1914,14 @@ mod tests {
         assert_eq!(
             super::choice_at(4, PillContext::None, Some(&spell), None),
             Some(Choice::SpellingAddWorkspaceWord)
+        );
+        assert_eq!(
+            super::choice_at(5, PillContext::None, Some(&spell), None),
+            None
+        );
+        assert_eq!(
+            super::choice_at(6, PillContext::None, Some(&spell), None),
+            Some(Choice::SpellingDisable)
         );
     }
 
@@ -1952,7 +1974,7 @@ mod tests {
                 Some(&spell),
                 koru_i18n::Lang::En,
             );
-            assert_eq!(with.len(), 5);
+            assert_eq!(with.len(), 7);
             assert!(
                 matches!(&with[0], menu::Row::Item { label: l, enabled: false, .. } if l.as_ref() == label)
             );
@@ -1978,6 +2000,14 @@ mod tests {
             assert_eq!(
                 super::choice_at(4, PillContext::None, Some(&spell), None),
                 Some(Choice::SpellingAddWorkspaceWord)
+            );
+            assert_eq!(
+                super::choice_at(5, PillContext::None, Some(&spell), None),
+                None
+            );
+            assert_eq!(
+                super::choice_at(6, PillContext::None, Some(&spell), None),
+                Some(Choice::SpellingDisable)
             );
         }
     }
@@ -2842,10 +2872,17 @@ mod chip_menu_tests {
                 let expected = koru_i18n::t(lang, koru_i18n::Key::AssignToBot);
                 let mut count = 0;
                 for (index, row) in drawn.iter().enumerate() {
-                    if let menu::Row::Item { label, .. } = row {
+                    if let menu::Row::Item {
+                        label, shortcut, ..
+                    } = row
+                    {
                         assert_ne!(label.to_string(), "Delegate…");
                         if label.to_string() == expected {
                             count += 1;
+                            assert_eq!(
+                                *shortcut,
+                                Some(menu::Chord::Id(koru_keys::ShortcutId::AssignToBot))
+                            );
                             assert_eq!(
                                 choice_at(index, PillContext::None, None, None),
                                 Some(Choice::AssignToBot)

@@ -1,0 +1,45 @@
+title = "Unified Launcher, standalone windows, new logo and Logo tone, inline dictation, and Bots allowance recovery"
+
+summary = [
+  "Open Koru's new unified Launcher in New Tab (Ctrl+T / +), in-page (Ctrl+K), or globally over other apps to search, run commands, capture tasks with natural-language dates, and paste images, files, or multi-line text.",
+  "Open tasks, chats, shells, and agent terminals in standalone windows without revealing the main window, and move them back into your main tabs anytime with Dock in Koru.",
+  "Koru has a new rainbow spiral logo with per-theme Logo tone settings, compact inline chat dictation with live High accuracy streaming, and Bots out-of-allowance notices with one-click account switching and missed-routine reruns.",
+  "Large workspaces use less memory and index notes ahead of OCR, imports always write a summary Import report, and fixes resolve Windows typing beeps and focus drops as well as a macOS idle CPU spin.",
+]
+
+body = """
+All UI changes in this release apply to desktop (Windows, macOS, and Linux); platform-specific behavior is called out below.
+
+## Unified Launcher and standalone windows
+
+- **One Launcher everywhere**: `Ctrl+T` / `+` open a single reusable New Tab (closing the last tab leaves a New Tab, and `Ctrl+Shift+W` closes other tabs), `Ctrl+K` opens the same Launcher over the current page, and the global Launcher opens over other apps (via the global shortcut on Windows and macOS, or from the tray menu on Linux) centered on the active display. Results stay visible between keystrokes, recent searches stay scoped to their workspace, and clearing Recent clears it across every window of the profile.
+- **Durable quick capture with natural-language dates**: Capture tasks (with multi-word due dates across all eight languages), documents, or chats straight from the Launcher (`Alt+T`, `Alt+D`, `Alt+C`). Entries from the global Launcher save durably to disk until stored so nothing is lost on crash or restart; Windows shows a non-focus-stealing confirmation toast with **Open** and **Undo**, while macOS and Linux confirm inline.
+- **Paste pictures, files, and multi-line text**: Press `Ctrl+V` in the Launcher to route copied images, files, or multi-line text into a chat, document, task, or workspace files (`Alt+F`), keeping typed words as a note on the file. Multi-line pastes in chat and Bot composers also attach cleanly beside the message (`Ctrl+Shift+V` still pastes inline).
+- **Standalone windows and Dock in Koru**: Tasks, chats, shells, and agent terminals opened from the global Launcher (or with `Ctrl+Enter`) open in their own windows without raising the main window out of the tray. Click **Dock in Koru** in the title bar to return the item to your main window while preserving cursor position, selection, scroll offset, and unsent drafts.
+
+## New logo and Logo tone
+
+- **Refreshed Koru logo**: Updated Koru's mark to the new rainbow spiral, with linear premultiplied downsampling so small chrome icons (16–64 px) render cleanly without dark halos or ringing.
+- **Per-theme Logo tone**: Pick **Logo tone** directly above **Base color** in **Settings → Appearance** (all eight languages) to keep the colorful mark or switch to theme ink or an accent hue independently for Light and Dark modes, updating in-app marks, the system tray icon, running Windows taskbar/Alt+Tab icons, and the macOS Dock icon live.
+
+## Bots, chat, and coding agents
+
+- **Bots out-of-allowance recovery**: When a Bot's agent account hits 0% allowance, Koru shows a dismissible notice in the **Bots** pane and a composer-docked banner in affected Bot chats, with amber paused indicators, one-click account switching via account tiles, optional main-chat handover, deduplicated catch-up reruns for missed routines, and amber missed-run badges on collapsed routine pills.
+- **Collapsed routine runs and decision filters**: Two or more consecutive completed Bot routine runs between the same chat messages fold into a single expandable pill with pagination and automatic scroll-into-view; active, failed, and waiting runs always stay visible. Right-clicking unread decision card pills or headers opens routine filters and **Clear all** directly.
+- **Compact inline chat dictation**: Recording in a chat composer now shows an inline pill beside **Send** (`■ 0:07` with live audio bars) and lets you press **Escape** to cancel without interrupting a reply. High accuracy streams live words at the caret and sends on click once words appear; Compact mode keeps typed drafts visible and adds an inline **Switch to High accuracy** upgrade with download progress.
+- **Streaming selection, 1M Claude context, and folder links**: Text selected in a chat reply now stays selected while streaming, Claude `[1m]` models (and sessions past 200k tokens) display the full 1M context window in the context ring, and local folder links in chat replies include an **Open in terminal** button beside **Copy** and **Open**.
+- **Agent accounts and shortcuts**: Press `Ctrl+Shift+A` (`Cmd+Shift+A` on macOS) to assign a paragraph, document, or task to a Bot. Every **New bot** entry point uses the same modal and switching tabs dismisses an empty New bot view. In **Settings → Agents**, rename and choose a badge color for each agent's **Default** CLI login; the picker's **Switch to …** button stays compact with account initials, and on **Windows**, CLI sign-in opens the browser in the foreground.
+
+## Projects, tray menu, Voice, and editor
+
+- **Projects view**: The **Code** view is renamed **Projects** across all eight languages with a cube icon. Opening a local folder enters the project directly without an extra setup form, clicking the empty **No projects yet** card opens **New project**, and worktree/session forms use Koru's standard localized controls.
+- **Rebuilt Koru Agent tray menu and unified Voice settings**: Reorganized and translated Koru Agent's tray menu across all eight languages (**Open Launcher**, **Open Koru**, **Workspaces**, **Voice**, **Advanced**, **Check for updates**, **Send feedback**, build info, and **Quit**). On **Windows**, dictating into other apps and its global shortcut move into **Settings → Voice**, retiring the separate Koru Voice window.
+- **Profiles and editor polish**: Right-click a Profile in the sidebar rail or Profiles popover for **Rename**, **Change Icon & Color**, and **Settings**; inline Profile rename hides the static title and stray focus box cleanly. Misspelled words now include **Disable spell check** in their context menu, and double-clicking over a viewer or modal no longer leaves rows stuck dragging.
+
+## Imports, OCR, performance, and platform fixes
+
+- **Import reports and unified progress**: Archive and notebook imports always create an **Import report** summarizing imported notes, attachments, and skipped duplicates on a single monotonic 0–100% progress bar across all four stages. Evernote exports include missing-resource details in both the report and in-note placeholders.
+- **Lower memory and clearer OCR controls**: Bounded the store's idle open-document cache per workspace so large workspaces and bulk imports stay within normal memory bounds. Search indexes notes ahead of automatic OCR (skipping tiny images unless requested), Settings clearly labels **OCR — Text in pictures and PDFs**, Search's reading banner adds a **Turn off** button, and Cloud sync wakes immediately on control reconnect.
+- **Windows**: Fixed a window-input bug where a foreground Koru window could lose keyboard focus, causing ordinary keystrokes to trigger Windows system beeps and be dropped until switching windows.
+- **macOS**: Fixed an idle event-loop CPU spin and added automatic retries for transient storage contention errors during startup.
+"""

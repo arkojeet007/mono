@@ -85,7 +85,7 @@ thread_local! {
 /// tests* build surfaces by the dozen, so a location taken by default would
 /// mean a `cargo test` run rewriting the choices of whoever ran it. Silence is
 /// the safe answer, and it is the default. The same reasoning as
-/// `SearchSurface::start_reader`'s.
+/// `LauncherSurface::start_reader`'s.
 static STATE_FILE: OnceLock<Option<PathBuf>> = OnceLock::new();
 
 /// Keep profile and sort choices in `path` from now on. Call once, before the
@@ -301,6 +301,8 @@ pub(super) enum SearchMenu {
     /// scope and refreshes against only the workspaces that profile owns.
     Profiles,
     Workspaces,
+    /// The workspace new things go to.
+    Destinations,
     /// The query box's `#tag` completion.
     ///
     /// **A menu rather than a surface of its own**, so it inherits everything
@@ -315,7 +317,7 @@ pub(super) enum SearchMenu {
     /// **One arm for both halves**, for the reason above and one more: the two
     /// halves are one gesture, and a second `SearchMenu` would let a stale
     /// value list survive a key that had already been re-chosen. Which half is
-    /// showing is [`SearchSurface::filter_context`](crate::SearchSurface)'s
+    /// showing is [`LauncherSurface::filter_context`](crate::LauncherSurface)'s
     /// answer, recomputed from the caret on every keystroke.
     Filters,
 }
@@ -323,7 +325,7 @@ pub(super) enum SearchMenu {
 /// Which workspaces this session has been told to leave out.
 ///
 /// Profile selection is not kept here: it is an authorization scope owned by
-/// `SearchSurface`. This state only records explicit workspace exclusions.
+/// `LauncherSurface`. This state only records explicit workspace exclusions.
 #[derive(Clone, Debug, Default)]
 pub(super) struct FilterState {
     workspaces: HashSet<String>,

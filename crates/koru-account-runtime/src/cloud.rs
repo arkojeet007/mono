@@ -595,6 +595,14 @@ pub trait Api: Send + 'static {
 /// Neither is implemented here: this module never opens a Store file, dials a
 /// route or frames a control message.
 pub trait Host: Send + Sync + 'static {
+    /// Whether the local Store control channel is ready to accept Cloud
+    /// control requests right now. When `false`, the coordinator defers the
+    /// pass without making remote Cloud API calls that would immediately fail
+    /// locally, and retries as soon as the host wakes it or backoff expires.
+    fn is_ready(&self) -> bool {
+        true
+    }
+
     /// Does this device already hold the Workspace with a manifest identity?
     /// This is the originating-device branch of HOST-CONTROL §3.1
     /// (`read_cloud_bootstrap`): the account and the issued Workspace

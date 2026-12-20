@@ -708,7 +708,7 @@ fn picture_engine(name: &str, bytes: Vec<u8>) -> (Engine, fixtures::Seen) {
 /// orientation, and the answer is page 1 with its confidence.
 #[test]
 fn a_picture_is_read_upright_with_its_confidence() {
-    let photo = fixtures::pictures::png_with_exif(&fixtures::pictures::grid(30, 20), Some(6));
+    let photo = fixtures::pictures::png_with_exif(&fixtures::pictures::grid(80, 64), Some(6));
     let (engine, seen) = picture_engine("objects/b3-photo", photo);
     assert_eq!(engine.recognition.loads(), 0);
     let (got, end) = read_all(&engine, &recognize("objects/b3-photo", "image/png"));
@@ -716,13 +716,13 @@ fn a_picture_is_read_upright_with_its_confidence() {
         got,
         [(
             1,
-            "a picture of 20 by 30".to_string(),
+            "a picture of 64 by 80".to_string(),
             Source::Recognized,
             Some(77)
         )]
     );
     assert_eq!(end, done(ReadingStatus::Read, None, 1));
-    assert_eq!(seen.sizes(), [(20, 30)], "turned before it was read");
+    assert_eq!(seen.sizes(), [(64, 80)], "turned before it was read");
 }
 
 /// The recorded type does not decide: a JPEG-labelled PNG is still read.
@@ -730,11 +730,11 @@ fn a_picture_is_read_upright_with_its_confidence() {
 fn a_picture_is_decoded_by_its_bytes() {
     let (engine, seen) = picture_engine(
         "objects/b3-p",
-        fixtures::pictures::png(&fixtures::pictures::grid(4, 4)),
+        fixtures::pictures::png(&fixtures::pictures::grid(64, 64)),
     );
     let (_, end) = read_all(&engine, &recognize("objects/b3-p", "image/jpeg"));
     assert_eq!(end, done(ReadingStatus::Read, None, 1));
-    assert_eq!(seen.sizes(), [(4, 4)]);
+    assert_eq!(seen.sizes(), [(64, 64)]);
 }
 
 #[test]
@@ -742,12 +742,36 @@ fn a_picture_with_no_words_is_empty() {
     let (recognition, _) = fixtures::fake_recognition(|_, _| String::new());
     let engine = engine(Memory::default().with(
         "objects/b3-p",
-        fixtures::pictures::png(&fixtures::pictures::grid(4, 4)),
+        fixtures::pictures::png(&fixtures::pictures::grid(64, 64)),
     ))
     .with_recognition(recognition);
     let (got, end) = read_all(&engine, &recognize("objects/b3-p", "image/png"));
     assert_eq!(got, [(1, String::new(), Source::Recognized, Some(77))]);
     assert_eq!(end, done(ReadingStatus::Empty, None, 1));
+}
+
+#[test]
+fn a_tiny_icon_picture_skips_ocr_unless_forced() {
+    for (w, h) in [(1, 1), (32, 32), (600, 2)] {
+        let (engine, seen) = picture_engine(
+            "objects/b3-tiny",
+            fixtures::pictures::png(&fixtures::pictures::grid(w, h)),
+        );
+        let (got, end) = read_all(&engine, &recognize("objects/b3-tiny", "image/png"));
+        assert!(got.is_empty(), "{w}x{h} should emit no OCR page");
+        assert_eq!(end, done(ReadingStatus::Empty, None, 1));
+        assert!(seen.sizes().is_empty(), "{w}x{h} should not invoke OCR");
+    }
+
+    let (engine, seen) = picture_engine(
+        "objects/b3-icon",
+        fixtures::pictures::png(&fixtures::pictures::grid(32, 32)),
+    );
+    let mut forced = recognize("objects/b3-icon", "image/png");
+    forced.want = Want::ForceRecognize;
+    let (_, end) = read_all(&engine, &forced);
+    assert_eq!(end, done(ReadingStatus::Read, None, 1));
+    assert_eq!(seen.sizes(), [(32, 32)]);
 }
 
 /// Broken bytes in a known format are damaged on every device; a format this

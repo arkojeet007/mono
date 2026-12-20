@@ -123,6 +123,7 @@
 
 mod calendar;
 mod expression;
+mod split;
 pub mod vocab;
 
 use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta};
@@ -132,6 +133,7 @@ pub use expression::{
     DurationSign, Language, TemporalExpression, TimeExpression, parse_expression,
     parse_expression_in, parse_reminder_expression,
 };
+pub use split::{SplitDue, split_due_phrase};
 pub use vocab::{DurationUnit, ENGLISH, Vocabulary};
 
 /// What a phrase resolved to.
@@ -339,6 +341,15 @@ fn tokenize(lowered: &str, words: &Vocabulary) -> Vec<String> {
         if words.is_meridiem(token)
             && let Some(prev) = out.last_mut()
             && is_clock_digits(prev)
+        {
+            prev.push_str(token);
+            continue;
+        }
+        // Spanish writes its `at` as two words, `a las`, and the table holds
+        // them as one. Left apart, the time alone would read as the phrase.
+        if let Some(prev) = out.last_mut()
+            && Vocabulary::is(words.at_word, prev)
+            && Vocabulary::is(words.at_word, &format!("{prev}{token}"))
         {
             prev.push_str(token);
             continue;

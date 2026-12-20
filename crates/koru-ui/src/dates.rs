@@ -132,3 +132,32 @@ mod tests {
         );
     }
 }
+
+/// The date grammar's name for an app language.
+pub fn phrase_language(lang: koru_i18n::Lang) -> koru_when::Language {
+    use koru_i18n::Lang;
+    use koru_when::Language;
+
+    match lang {
+        Lang::En => Language::English,
+        Lang::Es => Language::Spanish,
+        Lang::PtBr => Language::PortugueseBrazil,
+        Lang::De => Language::German,
+        Lang::Fr => Language::French,
+        Lang::Ar => Language::Arabic,
+        Lang::ZhHans => Language::ChineseSimplified,
+        Lang::Ja => Language::Japanese,
+    }
+}
+
+/// Which number a typed slash date puts first, as this locale writes them.
+pub fn typed_date_order(locale: &koru_i18n::time::LocaleFormat) -> koru_when::DateOrder {
+    use koru_i18n::time::NumericDateOrder;
+    use koru_when::DateOrder;
+
+    match locale.date_order() {
+        NumericDateOrder::MonthDayYear => DateOrder::MonthFirst,
+        NumericDateOrder::DayMonthYear => DateOrder::DayFirst,
+        NumericDateOrder::YearMonthDay => DateOrder::YearFirst,
+    }
+}

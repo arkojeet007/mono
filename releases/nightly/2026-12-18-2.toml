@@ -1,0 +1,21 @@
+title = "Collapsed Bot routine runs, Open in terminal on folder links, and Projects/Profile polish"
+
+summary = [
+  "Consecutive completed Bot routine runs in chat now fold into a single expandable pill instead of repeating a row for every run.",
+  "Local folder links in chat replies now include an Open in terminal button right beside Open, launching your default shell in that folder as a tab.",
+  "The empty \"No projects yet\" card in the Projects sidebar now opens New project on click, and renaming a Profile inline cleanly hides the static header title and hover outline.",
+]
+
+body = """
+All changes in this nightly are on desktop (Windows, macOS, and Linux).
+
+## Bots and chat
+
+- **Collapsed consecutive Bot routine runs**: Two or more consecutive completed routine runs (done, skipped, missed, or stopped) from the same Bot between the same chat messages now fold into one quiet inline pill showing the Bot's avatar, run count, and top routine breakdown. Click the pill (or use Tab and Enter/Space) to expand an inline card of clickable run rows with pagination past 5 runs; active runs, failed runs, and runs waiting on you always stay visible outside the fold.
+- **Open folder links in a terminal**: Hovering a local folder path in a chat reply now shows an **Open in terminal** button beside **Copy** and **Open** (localized across all eight languages), opening your default shell in that folder in a tab beside the chat. File and web link cards stay unchanged.
+
+## Projects and Profile settings
+
+- **Clickable empty Projects card**: Clicking the dashed **No projects yet** card in the Projects sidebar now opens **New project** with hover feedback, matching the **+** button in the sidebar header.
+- **Cleaner inline Profile rename**: Renaming a Profile on its Settings page now hides the static header title, hover background, and focus box while the rename input is open, and mouse clicks no longer leave a stray focus outline around the Profile name.
+"""

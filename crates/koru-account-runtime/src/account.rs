@@ -2849,9 +2849,9 @@ impl AccountService for ProductionAccountService {
                 let started = self.clock.monotonic();
                 let payload = self
                     .client
-                    .cloud_plan_cancelable(&self.authorization()?, &|| cancel.cancelled())
+                    .cloud_plan_read_cancelable(&self.authorization()?, &|| cancel.cancelled())
                     .ok()
-                    .and_then(|plan| serde_json::to_string(&plan).ok())
+                    .and_then(|plan| plan.to_json().ok())
                     .and_then(|json| koru_agent_wire::CloudPlanPayload::new(json).ok());
                 let elapsed = self.clock.monotonic().saturating_duration_since(started);
                 Ok(ServiceOutcome {

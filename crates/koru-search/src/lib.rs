@@ -171,7 +171,7 @@ impl Search {
     ) -> SearchResult<()> {
         let index = self.lock();
         index.record_open(workspace, document, node, storage::now_ms())?;
-        index.record_query(query, storage::now_ms())
+        index.record_query(workspace, query, storage::now_ms())
     }
 
     /// Which workspaces this answer may be behind on: not yet compared against
@@ -219,8 +219,13 @@ impl Search {
         self.lock().facets()
     }
 
-    pub fn recent_queries(&self, limit: usize) -> SearchResult<Vec<RecentQuery>> {
-        self.lock().recent_queries(limit)
+    /// The last queries that led somewhere in the workspaces `query` is about.
+    pub fn recent_queries(
+        &self,
+        query: &SearchQuery,
+        limit: usize,
+    ) -> SearchResult<Vec<RecentQuery>> {
+        self.lock().recent_queries(query, limit)
     }
 
     pub fn preview(

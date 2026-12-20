@@ -41,17 +41,15 @@ const MIN_MIP: u32 = 16;
 ///
 /// Kept as an `image` buffer rather than only as a brush because every mip is
 /// resampled from it; `logo_brush` hands out the brush over the same pixels.
+/// In-app marks always keep the full colorful master (while taskbar/tray/dock
+/// icons apply the build channel's tint separately) so the Appearance "Colorful"
+/// tone draws the true colorful logo on every channel.
 fn master() -> &'static image::RgbaImage {
     static MASTER: OnceLock<image::RgbaImage> = OnceLock::new();
     MASTER.get_or_init(|| {
-        let mut rgba = image::load_from_memory(include_bytes!("../../../assets/logo.png"))
+        image::load_from_memory(include_bytes!("../../../assets/logo.png"))
             .expect("embedded app logo is a valid image")
-            .to_rgba8();
-        // The channel's tint, applied once here so every mip, brush and
-        // caller inherits it — a nightly window is amber in its own chrome,
-        // not only in the taskbar. Stable is a no-op.
-        koru_channel::tint::apply(&mut rgba, koru_channel::tint::tint());
-        rgba
+            .to_rgba8()
     })
 }
 
@@ -72,29 +70,172 @@ pub fn logo_brush() -> &'static ImageBrush {
     LOGO.get_or_init(|| brush_from(master()))
 }
 
+/// Resample `master()` to `size` square using exact linear-light
+/// premultiplied area averaging (separable box integration).
+///
+/// Rust's `image::imageops::resize` filters straight-alpha RGBA channels
+/// independently, which bleeds `(0, 0, 0, 0)` transparent black into partial
+/// coverage edges (creating a muddy dark halo on light backgrounds), and
+/// Lanczos3's negative lobes add grey ringing fringes outside curved edges.
+/// Integrating in linear premultiplied space with strictly non-negative area
+/// weights eliminates both artifacts and preserves pure edge hues at every
+/// small size (16–64 px).
+fn resample_master(size: u32) -> image::RgbaImage {
+    let src = master();
+    let (src_w, src_h) = src.dimensions();
+    let dst = size.max(1) as usize;
+    if dst == src_w as usize && dst == src_h as usize {
+        return src.clone();
+    }
+    if dst > src_w as usize || dst > src_h as usize {
+        return image::imageops::resize(
+            src,
+            dst as u32,
+            dst as u32,
+            image::imageops::FilterType::Triangle,
+        );
+    }
+
+    let lut = srgb_to_linear_lut();
+    let src_w_usize = src_w as usize;
+    let src_h_usize = src_h as usize;
+    let raw = src.as_raw();
+
+    // Horizontal pass: src_h x dst in linear premultiplied RGBA.
+    let mut horiz = vec![[0.0f32; 4]; src_h_usize * dst];
+    let scale_x = src_w as f32 / dst as f32;
+    for dx in 0..dst {
+        let start = dx as f32 * scale_x;
+        let end = (dx + 1) as f32 * scale_x;
+        let lo = (start.floor() as usize).min(src_w_usize - 1);
+        let hi = (end.ceil() as usize).min(src_w_usize);
+        for y in 0..src_h_usize {
+            let row_off = y * src_w_usize * 4;
+            let mut acc = [0.0f32; 4];
+            let mut w_sum = 0.0f32;
+            for sx in lo..hi {
+                let w = (end.min((sx + 1) as f32) - start.max(sx as f32)).max(0.0);
+                if w == 0.0 {
+                    continue;
+                }
+                let idx = row_off + sx * 4;
+                let a = raw[idx + 3] as f32 * (1.0 / 255.0);
+                let wa = w * a;
+                acc[0] += lut[raw[idx] as usize] * wa;
+                acc[1] += lut[raw[idx + 1] as usize] * wa;
+                acc[2] += lut[raw[idx + 2] as usize] * wa;
+                acc[3] += wa;
+                w_sum += w;
+            }
+            if w_sum > 0.0 {
+                let inv = 1.0 / w_sum;
+                horiz[y * dst + dx] = [acc[0] * inv, acc[1] * inv, acc[2] * inv, acc[3] * inv];
+            }
+        }
+    }
+
+    // Vertical pass: dst x dst, un-premultiplied back to straight sRGB RGBA8.
+    let mut out = image::RgbaImage::new(dst as u32, dst as u32);
+    let out_raw = out.as_mut();
+    let scale_y = src_h as f32 / dst as f32;
+    for dy in 0..dst {
+        let start = dy as f32 * scale_y;
+        let end = (dy + 1) as f32 * scale_y;
+        let lo = (start.floor() as usize).min(src_h_usize - 1);
+        let hi = (end.ceil() as usize).min(src_h_usize);
+        for dx in 0..dst {
+            let mut acc = [0.0f32; 4];
+            let mut w_sum = 0.0f32;
+            for sy in lo..hi {
+                let w = (end.min((sy + 1) as f32) - start.max(sy as f32)).max(0.0);
+                if w == 0.0 {
+                    continue;
+                }
+                let px = horiz[sy * dst + dx];
+                acc[0] += px[0] * w;
+                acc[1] += px[1] * w;
+                acc[2] += px[2] * w;
+                acc[3] += px[3] * w;
+                w_sum += w;
+            }
+            let idx = (dy * dst + dx) * 4;
+            if w_sum > 0.0 {
+                let inv = 1.0 / w_sum;
+                let a = (acc[3] * inv).clamp(0.0, 1.0);
+                if a > 1e-6 {
+                    let inv_a = inv / a;
+                    out_raw[idx] = linear_to_srgb_u8(acc[0] * inv_a);
+                    out_raw[idx + 1] = linear_to_srgb_u8(acc[1] * inv_a);
+                    out_raw[idx + 2] = linear_to_srgb_u8(acc[2] * inv_a);
+                    out_raw[idx + 3] = (a * 255.0).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+    }
+    out
+}
+
+fn srgb_to_linear_lut() -> &'static [f32; 256] {
+    static LUT: OnceLock<[f32; 256]> = OnceLock::new();
+    LUT.get_or_init(|| {
+        std::array::from_fn(|i| {
+            let s = i as f32 / 255.0;
+            if s <= 0.04045 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        })
+    })
+}
+
+fn linear_to_srgb_u8(linear: f32) -> u8 {
+    let c = linear.clamp(0.0, 1.0);
+    let s = if c <= 0.003_130_8 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    };
+    (s * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
+/// The Koru mark rendered as RGBA8 pixels at `size` square for OS icon surfaces
+/// (window/taskbar icons, system tray, and overlays): colorful when `color` is
+/// `None`, or monochrome-tinted using the mark's alpha channel when `Some(rgb)`.
+pub fn logo_icon_rgba(size: u32, color: Option<u32>) -> (Vec<u8>, u32, u32) {
+    let mut small = resample_master(size);
+    if let Some(rgb) = color {
+        let r = (rgb >> 16) as u8;
+        let g = (rgb >> 8) as u8;
+        let b = rgb as u8;
+        for pixel in small.pixels_mut() {
+            pixel.0[0] = r;
+            pixel.0[1] = g;
+            pixel.0[2] = b;
+        }
+    }
+    let (w, h) = small.dimensions();
+    (small.into_raw(), w, h)
+}
+
 /// The master resampled to `size` square, cached.
 ///
-/// Sizes are quantised to powers of two by the caller, so the cache holds a
-/// handful of entries for the life of the process however the window is scaled
-/// or zoomed — and an animation that squashes the mark cannot thrash it.
+/// Exact destination pixel sizes are cached (bounded so smooth scaling cannot
+/// grow the map without limit), so small chrome icons land 1:1 with exact area
+/// coverage rather than going through a second bilinear downscale.
 fn mip(size: u32) -> ImageBrush {
     static MIPS: OnceLock<Mutex<HashMap<u32, ImageBrush>>> = OnceLock::new();
     let mips = MIPS.get_or_init(|| Mutex::new(HashMap::new()));
     let mut mips = mips.lock().expect("logo mip cache is not poisoned");
-    mips.entry(size)
-        .or_insert_with(|| {
-            // Lanczos3 over the whole source: every one of the ~650 master
-            // pixels behind a 20 px destination pixel contributes, which is
-            // the difference between an antialiased edge and a staircase.
-            let small = image::imageops::resize(
-                master(),
-                size,
-                size,
-                image::imageops::FilterType::Lanczos3,
-            );
-            brush_from(&small)
-        })
-        .clone()
+    if let Some(existing) = mips.get(&size) {
+        return existing.clone();
+    }
+    if mips.len() >= 64 {
+        mips.clear();
+    }
+    let brush = brush_from(&resample_master(size));
+    mips.insert(size, brush.clone());
+    brush
 }
 
 /// The scale `transform` applies, in device pixels per logical pixel.
@@ -109,15 +250,17 @@ fn device_scale(transform: Affine) -> f64 {
 
 /// Which source size a destination of `wanted` device pixels should sample.
 ///
-/// Rounded *up* to a power of two: never resample from less detail than the
-/// destination needs, and never from wildly more. `None` asks for the master —
-/// either because the destination is larger than it, or because there is
-/// nothing sane to derive from a degenerate transform.
+/// Matched to the destination's integer pixel size (clamped to `[MIN_MIP, native]`):
+/// avoids a secondary GPU bilinear pass over a power-of-two mip (which aliases
+/// near `2^k + 1` like 18 px or 36 px) while keeping every destination pixel
+/// integrated directly from the full master. `None` asks for the master —
+/// either because the destination is at least as large as it, or because there
+/// is nothing sane to derive from a degenerate transform.
 fn source_size(wanted: f64, native: u32) -> Option<u32> {
     if !wanted.is_finite() || wanted <= 0.0 || wanted >= native as f64 {
         return None;
     }
-    Some((wanted as u32).next_power_of_two().clamp(MIN_MIP, native))
+    Some((wanted.round() as u32).clamp(MIN_MIP, native))
 }
 
 // ---------------------------------------------------------- launch products
@@ -387,23 +530,59 @@ pub fn for_profile(key: &str) -> Option<ProfileMark> {
     }
 }
 
+/// Draw the Koru mark using the active theme's Appearance logo tone: colorful
+/// by default, or monochrome-tinted when a color is chosen for the active
+/// light/dark mode.
 pub fn draw_logo(scene: &mut Scene, root: Affine, area: Rect) {
+    if let Some(rgb) = crate::theme::logo_color(crate::theme::is_dark()) {
+        draw_logo_tinted(
+            scene,
+            root,
+            area,
+            [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, 255],
+        );
+    } else {
+        draw_logo_colorful(scene, root, area);
+    }
+}
+
+fn image_transform(root: Affine, area: Rect, width: u32, height: u32) -> Affine {
+    let [a, b, c, d, tx, ty] = root.as_coeffs();
+    let iw = width.max(1) as f64;
+    let ih = height.max(1) as f64;
+    if b == 0.0 && c == 0.0 && a > 0.0 && d > 0.0 {
+        // Snap the origin to whole device pixels so an exact-size mip lands 1:1
+        // on pixel centers instead of half-pixel blurring across bilinear taps.
+        let dev_x = (a * area.x as f64 + tx).round();
+        let dev_y = (d * area.y as f64 + ty).round();
+        Affine::new([
+            a * area.w as f64 / iw,
+            0.0,
+            0.0,
+            d * area.h as f64 / ih,
+            dev_x,
+            dev_y,
+        ])
+    } else {
+        root * Affine::translate((area.x as f64, area.y as f64))
+            * Affine::scale_non_uniform(area.w as f64 / iw, area.h as f64 / ih)
+    }
+}
+
+/// Draw the untinted colorful Koru mark, ignoring the Appearance logo tone
+/// preference (used to preview "Colorful" in Settings).
+pub fn draw_logo_colorful(scene: &mut Scene, root: Affine, area: Rect) {
     if area.w <= 0.0 || area.h <= 0.0 {
         return;
     }
     let native = master().width().max(master().height());
-    let wanted = (area.w.max(area.h) as f64 * device_scale(root)).ceil();
+    let wanted = (area.w.max(area.h) as f64 * device_scale(root)).round();
     let logo = match source_size(wanted, native) {
         Some(size) => mip(size),
         None => logo_brush().clone(),
     };
 
-    let transform = root
-        * Affine::translate((area.x as f64, area.y as f64))
-        * Affine::scale_non_uniform(
-            area.w as f64 / logo.image.width.max(1) as f64,
-            area.h as f64 / logo.image.height.max(1) as f64,
-        );
+    let transform = image_transform(root, area, logo.image.width, logo.image.height);
     scene.draw_image(&logo, transform);
 }
 
@@ -416,16 +595,11 @@ pub fn draw_logo_tinted(scene: &mut Scene, root: Affine, area: Rect, color: [u8;
         return;
     }
     let native = master().width().max(master().height());
-    let wanted = (area.w.max(area.h) as f64 * device_scale(root)).ceil();
+    let wanted = (area.w.max(area.h) as f64 * device_scale(root)).round();
     let size = source_size(wanted, native).unwrap_or(native);
     let logo = tinted_mip(size, color);
 
-    let transform = root
-        * Affine::translate((area.x as f64, area.y as f64))
-        * Affine::scale_non_uniform(
-            area.w as f64 / logo.image.width.max(1) as f64,
-            area.h as f64 / logo.image.height.max(1) as f64,
-        );
+    let transform = image_transform(root, area, logo.image.width, logo.image.height);
     scene.draw_image(&logo, transform);
 }
 
@@ -436,23 +610,22 @@ fn tinted_mip(size: u32, color: [u8; 4]) -> ImageBrush {
     static TINTED_MIPS: OnceLock<Mutex<HashMap<(u32, [u8; 4]), ImageBrush>>> = OnceLock::new();
     let mips = TINTED_MIPS.get_or_init(|| Mutex::new(HashMap::new()));
     let mut mips = mips.lock().expect("tinted logo mip cache is not poisoned");
-    mips.entry((size, color))
-        .or_insert_with(|| {
-            let mut small = image::imageops::resize(
-                master(),
-                size,
-                size,
-                image::imageops::FilterType::Lanczos3,
-            );
-            for pixel in small.pixels_mut() {
-                pixel.0[0] = color[0];
-                pixel.0[1] = color[1];
-                pixel.0[2] = color[2];
-                pixel.0[3] = (pixel.0[3] as u16 * color[3] as u16 / 255) as u8;
-            }
-            brush_from(&small)
-        })
-        .clone()
+    if let Some(existing) = mips.get(&(size, color)) {
+        return existing.clone();
+    }
+    if mips.len() >= 128 {
+        mips.clear();
+    }
+    let mut small = resample_master(size);
+    for pixel in small.pixels_mut() {
+        pixel.0[0] = color[0];
+        pixel.0[1] = color[1];
+        pixel.0[2] = color[2];
+        pixel.0[3] = (pixel.0[3] as u16 * color[3] as u16 / 255) as u8;
+    }
+    let brush = brush_from(&small);
+    mips.insert((size, color), brush.clone());
+    brush
 }
 
 #[cfg(test)]

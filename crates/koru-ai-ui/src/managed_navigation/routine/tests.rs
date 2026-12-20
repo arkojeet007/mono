@@ -259,24 +259,42 @@ fn main_chat_keeps_two_published_occurrences_when_a_third_is_running() {
     assert!(!restarted.unchanged);
     view.rebuild_managed_navigation(420.0);
     view.place_managed_navigation(None, 0.);
-    let rows: Vec<_> = view
+    let groups: Vec<_> = view
         .navigation()
         .rows
         .iter()
-        .filter(|r| matches!(r.action, Some(Action::Timeline(..))))
+        .filter(|r| matches!(r.action, Some(Action::RoutineGroup)))
         .collect();
-    assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0].id, first.id);
-    assert_eq!(rows[1].id, second.id);
-    assert!(rows[0].body.contains("Brief 1"));
-    assert!(rows[1].body.contains("Brief 2"));
-    assert!(rows[0].height > 0. && rows[1].top >= rows[0].top + rows[0].height);
+    assert_eq!(
+        groups.len(),
+        1,
+        "two consecutive completed runs fold into one group"
+    );
+    let group = groups[0].routine_group.as_ref().unwrap();
+    assert_eq!(group.runs.len(), 2);
+    assert_eq!(group.runs[0].card_id, first.id);
+    assert_eq!(group.runs[1].card_id, second.id);
+    assert!(group.runs[0].detail.contains("Brief 1"));
+    assert!(group.runs[1].detail.contains("Brief 2"));
+    assert!(groups[0].height > 0.);
     let index = view
         .navigation()
         .rows
         .iter()
-        .position(|r| r.id == second.id)
+        .position(|r| r.id == first.id)
         .unwrap();
+    // Expand the group, then activate the second occurrence inside it.
+    view.navigation_mut().cursor = index;
+    view.navigation_mut().target_cursor = 0;
+    assert!(view.activate_managed_navigation(index));
+    assert!(
+        view.navigation().rows[index]
+            .routine_group
+            .as_ref()
+            .unwrap()
+            .expanded
+    );
+    view.navigation_mut().target_cursor = 2;
     assert!(view.activate_managed_navigation(index));
     assert_eq!(view.take_open_bot_conversation().unwrap().2, chat);
     assert!(commands.try_recv().is_err());

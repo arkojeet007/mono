@@ -71,6 +71,10 @@ const FADE: Duration = Duration::from_millis(250);
 
 const MESSAGE: theme::TextStyle =
     theme::TextStyle::new(theme::text_metrics::SM, theme::FontWeight::Medium);
+/// The icon a toast may lead with.
+const LEAD: f32 = theme::CAPTION_ICON;
+/// Between it and the message.
+const LEAD_GAP: f32 = 8.0;
 const ACTION: theme::TextStyle =
     theme::TextStyle::new(theme::text_metrics::SM, theme::FontWeight::SemiBold);
 
@@ -103,6 +107,10 @@ pub struct Toast {
     secondary: Option<&'static str>,
     progress: Option<ProgressBar>,
     monospace_digits: bool,
+    /// An icon before the message.
+    leading_icon: Option<char>,
+    /// Whether it offers its close box.
+    closable: bool,
     /// A second paragraph under the message with answers of its own — see
     /// [`with_line`](Self::with_line). Never on a progress toast.
     line: Option<Line>,
@@ -138,6 +146,8 @@ impl Toast {
             secondary: None,
             progress: None,
             monospace_digits: false,
+            leading_icon: None,
+            closable: true,
             line: None,
             line_hover: None,
             line_focus: None,
@@ -214,6 +224,20 @@ impl Toast {
         self
     }
 
+    /// Lead with an icon, in the accent: what happened, before a word of it
+    /// is read.
+    pub fn with_leading_icon(mut self, icon: char) -> Self {
+        self.leading_icon = Some(icon);
+        self
+    }
+
+    /// Only words: no close box either. For a toast that goes by itself and
+    /// has nothing to press.
+    pub fn without_close(mut self) -> Self {
+        self.closable = false;
+        self
+    }
+
     pub fn secondary(&self) -> Option<&'static str> {
         self.secondary
     }
@@ -273,6 +297,20 @@ impl Toast {
     }
 
     // ---------------------------------------------------------- geometry
+
+    /// From the chip's edge to its words.
+    fn words_x(&self, engine: &mut TextEngine) -> f32 {
+        PAD_X
+            + self.leading_icon.map_or(0.0, |icon| {
+                engine.icon_layout(icon, LEAD).width() + LEAD_GAP
+            })
+    }
+
+    /// What the chip's width holds beside its words.
+    fn chrome(&self, engine: &mut TextEngine) -> f32 {
+        let close = if self.closable { GAP + CLOSE } else { 0.0 };
+        self.words_x(engine) + PAD_X + close
+    }
 
     /// Message layout plus the action's position in the same text flow.
     ///
@@ -345,7 +383,7 @@ impl Toast {
             .and(self.action)
             .map(|label| GAP + engine.simple_layout(label, ACTION).width())
             .unwrap_or(0.0);
-        let chrome = PAD_X * 2.0 + GAP + CLOSE;
+        let chrome = self.chrome(engine);
         let content_w = (natural.width() + action_w).max(
             self.progress
                 .is_some()
@@ -430,10 +468,14 @@ impl Toast {
     /// Where the line starts inside the chip `r`, and the width it flows in:
     /// under the message block, at the message's left edge.
     fn line_origin(&self, engine: &mut TextEngine, r: Rect) -> (f32, f32, f32) {
-        let chrome = PAD_X * 2.0 + GAP + CLOSE;
+        let chrome = self.chrome(engine);
         let flow_w = (r.w - chrome).max(40.0);
         let (_, _, _, message_h) = self.flow(engine, flow_w);
-        (r.x + PAD_X, r.y + PAD_Y + message_h + LINE_GAP, flow_w)
+        (
+            r.x + self.words_x(engine),
+            r.y + PAD_Y + message_h + LINE_GAP,
+            flow_w,
+        )
     }
 
     /// **Where each of the line's answers is**, in reading order, in the
@@ -491,14 +533,15 @@ impl Toast {
         );
         // Keep the hit box square-ish and at least CLOSE tall.
         let close = Rect::new(close.x, r.y + (r.h.min(H_MIN) - CLOSE) * 0.5, CLOSE, CLOSE);
-        let chrome = PAD_X * 2.0 + GAP + CLOSE;
+        let chrome = self.chrome(engine);
         let flow_w = (r.w - chrome).max(40.0);
         let (_, action, secondary, _, _) = self.flow_all(engine, flow_w);
+        let words_x = r.x + self.words_x(engine);
         if let Some(action) = action {
             out.push((
                 Hit::Action,
                 Rect::new(
-                    r.x + PAD_X + action.x,
+                    words_x + action.x,
                     r.y + PAD_Y + action.y,
                     action.w,
                     action.h,
@@ -508,7 +551,7 @@ impl Toast {
                 out.push((
                     Hit::Secondary,
                     Rect::new(
-                        r.x + PAD_X + second.x,
+                        words_x + second.x,
                         r.y + PAD_Y + second.y,
                         second.w,
                         second.h,
@@ -520,7 +563,9 @@ impl Toast {
         {
             out.push((Hit::Action, action));
         }
-        out.push((Hit::Close, close));
+        if self.closable {
+            out.push((Hit::Close, close));
+        }
         out
     }
 
@@ -703,6 +748,14 @@ impl Toast {
         (fading < 1.0).then(|| 1.0 - fading)
     }
 
+    /// When it starts to go, for a host that sleeps until something happens.
+    /// `None` while it is held, or going already.
+    pub fn deadline(&self, now: Instant) -> Option<Instant> {
+        let held = self.progress.is_some() || self.over_chip || self.line_focus.is_some();
+        let due = self.shown + HOLD;
+        (!held && now < due).then_some(due)
+    }
+
     /// **Only during the fade or indeterminate progress.** See the module docs
     /// — holding a message still is not an animation, and asking for 8 ms frames
     /// to do it would cost about 625 of them. Hover freezes a transient hold, so
@@ -748,14 +801,26 @@ impl Toast {
                 .faded(alpha),
         );
 
-        let chrome = PAD_X * 2.0 + GAP + CLOSE;
+        let chrome = self.chrome(engine);
         let flow_w = (r.w - chrome).max(40.0);
         let (msg, _, _, _) = self.flow(engine, flow_w);
+        if let Some(icon) = self.leading_icon {
+            let icon = engine.icon_layout(icon, LEAD);
+            let line = scene::first_line_height(&msg);
+            scene::draw_layout(
+                scene,
+                root,
+                &icon,
+                r.x + PAD_X,
+                r.y + PAD_Y + (line - icon.height()) * 0.5,
+                Some(p.bubble_accent.multiply_alpha(alpha)),
+            );
+        }
         scene::draw_layout(
             scene,
             root,
             &msg,
-            r.x + PAD_X,
+            r.x + self.words_x(engine),
             r.y + PAD_Y,
             Some(p.bubble_fg.multiply_alpha(alpha)),
         );
@@ -793,7 +858,7 @@ impl Toast {
                 let colour = if self.line_hover == Some(index) {
                     p.on_accent
                 } else {
-                    p.accent
+                    p.bubble_accent
                 };
                 scene::draw_layout(
                     scene,
@@ -819,7 +884,7 @@ impl Toast {
                     let colour = if self.hover == Some(hit) {
                         p.on_accent
                     } else {
-                        p.accent
+                        p.bubble_accent
                     };
                     scene::draw_layout(
                         scene,

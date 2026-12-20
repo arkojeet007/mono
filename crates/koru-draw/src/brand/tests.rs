@@ -11,20 +11,17 @@ use super::*;
 #[test]
 fn a_small_tile_samples_a_small_source() {
     let native = 512;
-    // The caption tile, at 100% and at the two common Windows scalings.
-    assert_eq!(source_size(20.0, native), Some(32));
-    assert_eq!(source_size(30.0, native), Some(32));
-    assert_eq!(source_size(40.0, native), Some(64));
+    // The caption tile, at 100% and at the two common Windows scalings: exact
+    // pixel mips so small icons land 1:1 without a second bilinear downscale.
+    assert_eq!(source_size(18.0, native), Some(18));
+    assert_eq!(source_size(20.0, native), Some(20));
+    assert_eq!(source_size(30.0, native), Some(30));
+    assert_eq!(source_size(40.0, native), Some(40));
     // The welcome tile.
-    assert_eq!(source_size(56.0, native), Some(64));
-    // Never more than one power of two above what is asked for.
+    assert_eq!(source_size(56.0, native), Some(56));
     for wanted in 1..native {
         let chosen = source_size(wanted as f64, native).unwrap_or(native);
-        assert!(chosen >= wanted.max(MIN_MIP), "{wanted} sampled {chosen}");
-        assert!(
-            chosen <= (wanted * 2).max(MIN_MIP),
-            "{wanted} sampled {chosen}"
-        );
+        assert_eq!(chosen, wanted.max(MIN_MIP), "{wanted} sampled {chosen}");
     }
 }
 
@@ -157,4 +154,49 @@ fn for_profile_maps_the_frozen_wire_keys() {
     // An unknown key keeps the caller's generic glyph.
     assert_eq!(for_profile("some-future-agent"), None);
     assert_eq!(for_profile(""), None);
+}
+
+#[test]
+fn logo_icon_rgba_renders_colorful_and_tinted_at_requested_size() {
+    let (colorful, w, h) = logo_icon_rgba(64, None);
+    assert_eq!((w, h), (64, 64));
+    assert_eq!(colorful.len(), 64 * 64 * 4);
+    // Corners are transparent; opaque pixels retain varied colorful hues.
+    assert_eq!(colorful[3], 0);
+    let opaque: Vec<_> = colorful.chunks_exact(4).filter(|px| px[3] > 200).collect();
+    assert!(!opaque.is_empty());
+    assert!(
+        opaque.iter().any(|px| px[0] != px[1] || px[1] != px[2]),
+        "colorful icon must not be desaturated"
+    );
+
+    let (tinted, tw, th) = logo_icon_rgba(64, Some(0x1F7A7A));
+    assert_eq!((tw, th), (64, 64));
+    for (c, t) in colorful.chunks_exact(4).zip(tinted.chunks_exact(4)) {
+        assert_eq!(c[3], t[3], "alpha must be preserved");
+        assert_eq!((t[0], t[1], t[2]), (0x1F, 0x7A, 0x7A));
+    }
+}
+
+/// Regression: straight-alpha resampling bleeds `(0,0,0,0)` transparent black
+/// into partial-coverage edges, turning bright rainbow edges muddy grey on a
+/// light header. Premultiplied linear-light area resampling keeps every edge
+/// pixel's un-premultiplied hue vivid.
+#[test]
+fn downsampled_edges_keep_bright_unpremultiplied_hues_without_dark_halo() {
+    let (rgba, w, _h) = logo_icon_rgba(27, None);
+    let mid_x = (w / 2) as usize;
+    // Walk down from the top edge until we hit the first partial-coverage pixel
+    // of the yellow top arc.
+    let edge = (0..w as usize)
+        .map(|y| {
+            let i = (y * w as usize + mid_x) * 4;
+            (rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3])
+        })
+        .find(|&(_, _, _, a)| a > 16 && a < 240)
+        .expect("top arc has an antialiased edge pixel");
+    assert!(
+        edge.0 > 180 && edge.1 > 180,
+        "partial-coverage yellow edge must stay bright (not darkened by transparent black): {edge:?}"
+    );
 }

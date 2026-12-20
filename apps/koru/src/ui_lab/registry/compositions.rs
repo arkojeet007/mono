@@ -171,23 +171,6 @@ pub(super) const RECORDS: &[Entry] = &[
         ],
     ),
     record(
-        "C-LAUNCHER",
-        "KoruLauncher",
-        Key::UiLabLauncherName,
-        Key::UiLabLauncherPurpose,
-        Kind::Widget,
-        None,
-        &["KoruLauncher"],
-        ui("koru_ui::launcher", "crates/koru-ui/src/launcher.rs"),
-        DESKTOP_NOT_ON_PHONES,
-        &[
-            composed("koru_ui::launcher::Launcher"),
-            support("koru_ui::launcher::Tile"),
-            support("koru_ui::launcher::Outcome"),
-            support("koru_ui::launcher::Semantics"),
-        ],
-    ),
-    record(
         "C-MEDIA-VIEWER",
         "KoruMediaViewer",
         Key::UiLabMediaViewerName,

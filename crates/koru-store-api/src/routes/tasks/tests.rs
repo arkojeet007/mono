@@ -60,6 +60,10 @@ impl TaskService for Recording {
             None => Err(TaskServiceError::Failed("no answer was armed".into())),
         }
     }
+
+    fn lists(&self, _: WorkspaceId) -> Result<Vec<TaskListSummary>, TaskServiceError> {
+        Ok(Vec::new())
+    }
 }
 
 struct Refuses(TaskServiceError);
@@ -70,6 +74,10 @@ impl TaskService for Refuses {
             TaskServiceError::Invalid(why) => TaskServiceError::Invalid(why.clone()),
             TaskServiceError::Failed(why) => TaskServiceError::Failed(why.clone()),
         })
+    }
+
+    fn lists(&self, _: WorkspaceId) -> Result<Vec<TaskListSummary>, TaskServiceError> {
+        Err(TaskServiceError::Failed("refused".into()))
     }
 }
 
@@ -269,4 +277,40 @@ async fn a_malformed_query_and_a_broken_read_model_are_told_apart() {
     .await
     .expect_err("a broken read model is a failure");
     assert_eq!(error.0.code(), Code::StorageFailed);
+}
+
+/// **"Nobody to ask" is never "you have no lists"**, and an unknown workspace
+/// is a 404 before anybody is asked.
+#[tokio::test]
+async fn lists_nobody_can_read_are_refused_rather_than_answered_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state(dir.path());
+    let at = koru_store_core::model::Timestamp::from_millis;
+    let workspace = {
+        let mut store = state.store.lock().unwrap();
+        let locale = koru_store_core::text::Locale::parse("en").unwrap();
+        let owner = store.create_profile("Ada", None, None, locale, at(1));
+        let owner = owner.unwrap().id;
+        store.create_workspace(owner, "Notes", at(2)).unwrap().id
+    };
+    let ask = |workspace: WorkspaceId, scope: Scope| {
+        lists(
+            State(state.clone()),
+            Extension(caller(vec![scope])),
+            Path(workspace.to_storage()),
+        )
+    };
+
+    let refused = ask(workspace, Scope::ReadDocuments).await.unwrap_err();
+    assert_eq!(refused.0.code, Code::ProjectionUnavailable);
+    assert!(state.set_task_service(Recording::answering(a_response())));
+    let Json(lists) = ask(workspace, Scope::ReadDocuments).await.unwrap();
+    assert!(lists.is_empty(), "the service's own answer");
+
+    let unknown = ask(WorkspaceId::new(), Scope::ReadDocuments).await;
+    assert_eq!(unknown.unwrap_err().0.code, Code::WorkspaceNotFound);
+    assert!(
+        ask(workspace, Scope::EditDocuments).await.is_err(),
+        "reading lists is reading documents"
+    );
 }

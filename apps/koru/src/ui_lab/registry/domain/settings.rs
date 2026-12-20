@@ -105,6 +105,7 @@ pub(super) const RECORDS: &[Entry] = &[
                 )],
             ),
             support("koru_settings_ui::SettingsSurface::adopt_global"),
+            support("koru_settings_ui::SettingsSurface::adopt_host_switches"),
             support("koru_settings_ui::SettingsSurface::adopt_terminal"),
             support("koru_settings_ui::SettingsSurface::take_requests"),
             support("koru_settings_ui::SettingsSurface::notice"),
@@ -126,6 +127,7 @@ pub(super) const RECORDS: &[Entry] = &[
                     Declared::Enum,
                     &[
                         literal("SetBotsCapacity"),
+                        literal("SaveGlobal"),
                         literal("ZoomIn"),
                         literal("ZoomOut"),
                         literal("MoreFonts"),

@@ -47,6 +47,7 @@
 use koru_api_client::SearchHit;
 use koru_i18n::{Key, Lang, fill, number, t};
 use koru_store_wire::search::Lifecycle;
+use koru_ui::highlighted_text::Span;
 
 /// What joins two pieces of one line: *Page 12 · …*, *Acme / Files · In
 /// Trash*.
@@ -110,11 +111,8 @@ fn page_words(lang: Lang, page: u32) -> String {
 pub(crate) fn context_line(breadcrumb: &str, lifecycle: Lifecycle) -> String {
     let mut line = breadcrumb.to_owned();
     if lifecycle == Lifecycle::Trashed {
-        // Untranslated, as it was before this module: the surface's own labels
-        // have not been through `koru-i18n` yet, and moving them is not this
-        // change.
         line.push_str(SEPARATOR);
-        line.push_str("In Trash");
+        line.push_str(t(koru_i18n::current(), Key::LchInTrash));
     }
     line
 }
@@ -125,6 +123,44 @@ pub(crate) fn context(hit: &SearchHit) -> String {
         Some(path) => path,
         None => context_line(&hit.breadcrumb, hit.lifecycle),
     }
+}
+
+/// **Where the result is, for the end of its row**: its context line without
+/// its own title, which the row has already said, and the matches in what is
+/// left.
+pub(crate) fn place(hit: &SearchHit) -> (String, Vec<Span>) {
+    let (path, spans) = match list_path(koru_i18n::current(), hit) {
+        // This surface's own sentence, so the store's spans over its
+        // breadcrumb do not index into it.
+        Some(path) => (path, Vec::new()),
+        None => (
+            hit.breadcrumb.clone(),
+            hit.breadcrumb_spans
+                .iter()
+                .map(|span| Span {
+                    start: span.start,
+                    end: span.end,
+                })
+                .collect(),
+        ),
+    };
+    let within = path
+        .strip_suffix(hit.title.as_str())
+        .filter(|_| !hit.title.is_empty())
+        .and_then(|rest| rest.strip_suffix(t(koru_i18n::current(), Key::TaskListPathSeparator)))
+        .unwrap_or(&path)
+        .to_owned();
+    let spans = spans
+        .into_iter()
+        .filter(|span| span.end <= within.len())
+        .collect();
+    let line = match within.as_str() {
+        "" if hit.lifecycle == Lifecycle::Trashed => {
+            t(koru_i18n::current(), Key::LchInTrash).to_owned()
+        }
+        _ => context_line(&within, hit.lifecycle),
+    };
+    (line, spans)
 }
 
 /// Where a task list is: *Tasks / Top 3 / Backlog*, in the reader's language

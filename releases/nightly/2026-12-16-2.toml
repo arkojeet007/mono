@@ -1,0 +1,37 @@
+title = "Inline composer dictation, Assign to Bot shortcut, faster large-workspace indexing, and Windows focus fix"
+
+summary = [
+  "Chat dictation now uses a compact inline recording pill beside Send, streams live words on High accuracy, and lets you upgrade from Compact without leaving the composer.",
+  "Press Ctrl+Shift+A (Cmd+Shift+A on macOS) to assign a paragraph, document, or task to a Bot, right-click Profiles or unread Bot decision cards for quick actions, and disable spell check straight from a misspelled word's menu.",
+  "Large workspaces use less memory and index notes ahead of OCR, with OCR clearly labeled in Settings and a Turn off action in Search's reading banner.",
+  "Fixed spurious Windows typing beeps and lost keyboard focus, plus a macOS idle CPU spin and transient startup storage retries.",
+]
+
+body = """
+All UI changes in this nightly are on desktop (Windows, macOS, and Linux); Windows-only and macOS-only fixes are called out below.
+
+## Composer dictation and chat
+
+- **Compact inline recording pill**: Recording in a chat composer now shows an inline pill beside **Send** (`■ 0:07` with live audio bars) instead of a full-width bar, keeping **+** and **Send** in place. Press **Escape** to cancel the current utterance without stopping a running reply.
+- **Realtime High accuracy and one-click upgrade from Compact**: High accuracy streams words live at the caret, grows multiline as needed, and activates **Send** once words appear so clicking **Send** stops and sends as soon as the final transcript commits. Compact mode keeps any existing typed draft visible and adds a **Switch to High accuracy** link with inline model download progress and a **Cancel** control inside the composer.
+- **Right-click filter on unread Bot decision cards**: Right-clicking a Bot composer's unread decision cards pill (or an open decision card's header) opens the **Show** / **All routines** / per-routine filter and **Clear all** popover directly.
+- **More breathing room in stacked composers**: Two-row chat composers now give the text field extra top and side padding so words clear the rounded top-left corner cleanly.
+
+## Shortcuts, Bots, Profiles, and editing
+
+- **Assign to Bot shortcut**: Press `Ctrl+Shift+A` (`Cmd+Shift+A` on macOS) from a paragraph, selection, document title, or selected task to open the **Assign to Bot** picker.
+- **Consistent New bot modal**: Every **New bot** entry point (sidebar heading, tab **+** menu, creation picker, and Assign to Bot picker) now opens the same modal instead of a separate legacy full-tab screen.
+- **Profile right-click menu**: Right-clicking a Profile in the sidebar rail or Profiles popover now offers **Rename**, **Change Icon & Color**, and **Settings**, matching Workspaces. Choosing **Rename** opens Profile settings with the name field focused and selected.
+- **Disable spell check from context menu**: Misspelled words now include a **Disable spell check** action in their right-click menu, matching **Settings → Editor → Spelling** and clearing underlines immediately.
+
+## Performance, indexing, and OCR
+
+- **Lower memory in large workspaces**: Bounded the store's idle open-document cache per workspace so bulk imports and background sweeps stay within normal memory bounds.
+- **Notes indexed before OCR**: Search now separates note indexing from OCR, yields automatic OCR while workspace projection or search is catching up, and skips automatic OCR on tiny images (under 16 px on a side or smaller than 64×64 px) unless requested explicitly.
+- **Clearer OCR controls and import feedback**: Settings now labels the card **OCR — Text in pictures and PDFs** and **OCR status** across all eight languages, Search's "Still reading…" banner adds a **Turn off** button, import progress uses its own toast slot, and skipped-duplicate import messages explain more clearly when files were already in the workspace.
+
+## Platform fixes
+
+- **Windows — typing beeps and lost focus**: Fixed a window-input bug where a foreground Koru window could briefly lose keyboard focus, causing ordinary keystrokes to trigger Windows system beeps and be dropped until switching windows. Keystrokes are now handled cleanly without spurious beeps, and clicking, focusing, or releasing Alt recovers keyboard focus automatically.
+- **macOS — idle CPU and startup resilience**: Fixed an idle event-loop spin on macOS and added automatic retries for transient storage contention errors during startup.
+"""

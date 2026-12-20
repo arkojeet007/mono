@@ -354,7 +354,12 @@ pub(super) const RECORDS: &[Entry] = &[
                     "koru_ai_ui::DictationPress",
                     DICTATION,
                     Declared::Enum,
-                    &[literal("Stop"), literal("Cancel")],
+                    &[
+                        literal("Stop"),
+                        literal("Cancel"),
+                        literal("StopAndSend"),
+                        literal("SwitchToHighAccuracy"),
+                    ],
                 )],
             ),
             support("koru_ai_ui::ChatSurface::offer_dictation"),

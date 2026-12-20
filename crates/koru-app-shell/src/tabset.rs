@@ -206,6 +206,16 @@ impl<T> TabSet<T> {
         self.active
     }
 
+    /// Put `tab` where the active one is, and drop that one. Returns the index.
+    pub fn replace_active(&mut self, tab: T) -> usize {
+        if self.tabs.is_empty() {
+            return self.push(tab);
+        }
+        self.tabs[self.active] = tab;
+        self.stamp();
+        self.active
+    }
+
     /// Close tab `i`.
     ///
     /// Closing the **last** tab mints a fresh one through the host's factory

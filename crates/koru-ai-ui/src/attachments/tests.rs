@@ -238,6 +238,54 @@ fn a_paste_on_a_chat_that_is_not_an_agents_says_so_and_reads_nothing() {
     assert!(!surface.clipboard_reading);
 }
 
+const LONG: &str = "First the site.\nThen the mail.";
+
+/// **A long text stands beside the message**, as a file the agent reads. Two
+/// of them can be told apart.
+#[test]
+fn a_pasted_text_stands_beside_the_message() {
+    let (mut surface, _chat, _commands) = surface_with_agent_chat();
+    surface.composer.set_text("is this clear?");
+    for _ in 0..2 {
+        surface.bring(Brought::Text(LONG.into()));
+        assert!(surface.begin_attachment_paste());
+    }
+    let names: Vec<_> = surface
+        .strip()
+        .iter()
+        .map(|d| d.file_name.as_str())
+        .collect();
+    assert_eq!(names, ["Pasted text.txt", "Pasted text 2.txt"]);
+    for draft in surface.strip() {
+        assert_eq!(draft.kind, AttachmentKind::File);
+        assert_eq!(draft.bytes.as_deref(), Some(LONG.as_bytes()));
+    }
+    assert_eq!(surface.composer.text(), "is this clear?");
+}
+
+/// The message box keeps the text where nobody can take it beside: in a chat
+/// with a model that reads no files, and in a message that is full.
+#[test]
+fn a_text_stays_in_the_message_where_it_cannot_stand_beside_it() {
+    let mut surface = ChatSurface::new();
+    surface.transcript = Some(agent_transcript(AiProviderId::OPENAI));
+    assert!(!surface.takes_text_aside());
+    // From the Launcher, which cannot know who answers.
+    surface.hand_words("is this clear?", true);
+    surface.bring(Brought::Text(LONG.into()));
+    assert!(surface.begin_attachment_paste());
+    assert_eq!(surface.composer.text(), format!("is this clear?\n\n{LONG}"));
+    assert!(surface.status.is_none());
+    assert!(surface.asked.is_some(), "and it still goes by itself");
+
+    let (mut surface, chat, _commands) = surface_with_agent_chat();
+    assert!(surface.takes_text_aside());
+    for _ in 0..koru_ai_core::attachments::MAX_ATTACHMENTS_PER_MESSAGE {
+        surface.add_draft(chat, Draft::pasted_text("a\nb".into(), "a.txt".into()));
+    }
+    assert!(!surface.takes_text_aside());
+}
+
 #[test]
 fn a_draft_widens_the_composer_and_holds_the_send_until_it_is_stored() {
     let (mut surface, chat, commands) = surface_with_agent_chat();
@@ -1362,4 +1410,63 @@ fn the_composers_pictures_step_in_the_viewer() {
         surface.attachment_work.viewer_paths,
         vec![Some(first), Some(second)]
     );
+}
+
+/// **A question from the Launcher waits for its picture**: both go together,
+/// once the picture is stored.
+#[test]
+fn a_question_is_sent_with_the_picture_that_was_brought() {
+    for brought in [
+        Brought::Picture(png(8, 4)),
+        Brought::PictureFile("0b1c.png".into()),
+    ] {
+        let (mut surface, chat, commands) = surface_with_agent_chat();
+        surface.hand_words("what is this?", true);
+        surface.bring(brought);
+        assert!(surface.maintain_brought());
+        let now = Instant::now();
+        surface.maintain_asked(now);
+        assert!(
+            !commands
+                .try_iter()
+                .any(|one| matches!(one, Command::Send(_)))
+        );
+
+        let [draft] = surface.strip() else {
+            panic!("one picture is attached");
+        };
+        let draft = draft.clone();
+        assert!(draft.file_name.starts_with("screenshot-"), "never its id");
+        surface.attachment_work.inject(stored(chat, &draft));
+        surface.maintain_attachments();
+        assert!(surface.maintain_asked(now));
+        let sent = commands.iter().find_map(|command| match command {
+            Command::Send(request) => Some(request),
+            _ => None,
+        });
+        let sent = sent.expect("both go");
+        assert_eq!(sent.markdown, "what is this?");
+        assert_eq!(sent.attachment_ids, [draft.id]);
+    }
+}
+
+/// The chat cannot look at it: nothing is sent without it, and the words are
+/// still there.
+#[test]
+fn a_chat_that_takes_no_files_keeps_the_question() {
+    let mut surface = ChatSurface::new();
+    let (reader, commands, _updates) = Reader::test_pair();
+    surface.reader = Some(reader);
+    surface.transcript = Some(agent_transcript(AiProviderId::OPENAI));
+    surface.hand_words("what is this?", true);
+    surface.bring(Brought::Files(vec![path("plan.pdf")]));
+    surface.maintain_brought();
+    surface.maintain_asked(Instant::now());
+    assert!(
+        !commands
+            .try_iter()
+            .any(|one| matches!(one, Command::Send(_)))
+    );
+    assert_eq!(surface.composer.text(), "what is this?");
+    assert!(surface.status.is_some());
 }

@@ -515,9 +515,13 @@ impl ChatSurface {
         if self.composer_context_menu(x, y) {
             return true;
         }
+        if self.review_context_menu(x, y) {
+            return true;
+        }
+        let review_dismissed = self.dismiss_review_menu();
         if !self.response_selection_contains(x, y) {
             self.response_menu_anchor = None;
-            return self.response_menu.take().is_some();
+            return review_dismissed || self.response_menu.take().is_some();
         }
         let add = koru_i18n::t(self.lang, koru_i18n::Key::AiAddToChat);
         let mut menu = Menu::aligned(

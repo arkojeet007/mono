@@ -118,6 +118,10 @@ pub struct ManageView {
     devices: crate::mainview::linked_devices::LinkedDevices,
     /// This computer's rename field, while it is open.
     device_rename: Option<koru_ui::TextInput>,
+    /// The Profile whose header name is currently covered by the window's
+    /// inline rename field, so the underlying hover/focus box and static title
+    /// stand aside while editing.
+    renaming_profile: Option<ProfileId>,
     /// The account switcher, which replaces the page while it is open — Koru
     /// Cloud's *Accounts…* and the nav's *{n} Profiles hidden*.
     switcher: koru_workspace_host::account_ui::switcher::AccountSwitcher,
@@ -178,6 +182,7 @@ impl ManageView {
             page: None,
             devices: Default::default(),
             device_rename: None,
+            renaming_profile: None,
             switcher: Default::default(),
             disclosed: None,
             in_front: false,
@@ -332,6 +337,21 @@ impl ManageView {
             w,
             line,
         ))
+    }
+
+    /// Scroll the Profile page back to the top when `profile`'s page is
+    /// showing so an inline rename field over its header is visible.
+    pub fn reveal_profile_header(&mut self, profile: ProfileId) {
+        if self.page == Some(Page::Profile(profile)) {
+            self.page_scroll = 0.0;
+        }
+    }
+
+    /// Tell the Profile page which Profile's header name is being renamed in
+    /// place so the static title and hover/focus box do not bleed behind the
+    /// rename field.
+    pub fn set_renaming_profile(&mut self, profile: Option<ProfileId>) {
+        self.renaming_profile = profile;
     }
 
     pub fn set_client(&mut self, client: Option<koru_api_client::Client>) {

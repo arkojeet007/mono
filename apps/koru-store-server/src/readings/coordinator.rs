@@ -804,6 +804,15 @@ impl Coordinator {
             self.counts.waiting_for_reader = 0;
             self.worker_down = None;
         }
+        // **Note indexing always goes first.** While projection or the search
+        // indexer is catching up on text notes (e.g. right after a bulk
+        // import), yield automatic OCR so it does not compete for CPU or the
+        // Store lock. Explicit user requests (`next.requested`) still run.
+        if self.plan.front().is_some_and(|next| !next.requested) && note_indexing_busy(&self.state)
+        {
+            self.publish();
+            return false;
+        }
         // **A backlog pauses under battery saver; a fresh file does not**
         // (TECHNICAL §14). Fresh pairs are always at the front, so only a
         // backlog pair at the head asks. Paused, this step does nothing and
@@ -2377,6 +2386,30 @@ fn local_code(code: FailureCode) -> Option<AttemptCode> {
         FailureCode::Internal => Some(AttemptCode::Internal),
         FailureCode::Busy | FailureCode::Cancelled => None,
     }
+}
+
+/// Whether note projection or note search indexing still has unindexed notes
+/// catching up. Returns `false` when the debug counters have not been
+/// populated (e.g. in unit tests that do not spawn those workers).
+fn note_indexing_busy(state: &Weak<AppState>) -> bool {
+    let Some(state) = state.upgrade() else {
+        return false;
+    };
+    let projection_busy = state.projection.lock().ok().is_some_and(|v| {
+        v.get("pending").and_then(|n| n.as_u64()).unwrap_or(0) > 0
+            || v.get("sweeping").and_then(|b| b.as_bool()).unwrap_or(false)
+            || v.get("sweep_remaining")
+                .and_then(|n| n.as_u64())
+                .unwrap_or(0)
+                > 0
+    });
+    if projection_busy {
+        return true;
+    }
+    state.search.lock().ok().is_some_and(|v| {
+        v.get("pending").and_then(|n| n.as_u64()).unwrap_or(0) > 0
+            || v.get("behind").and_then(|n| n.as_u64()).unwrap_or(0) > 0
+    })
 }
 
 #[cfg(test)]

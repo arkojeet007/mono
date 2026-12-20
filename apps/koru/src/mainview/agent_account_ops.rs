@@ -38,12 +38,16 @@ impl MainView {
             .filter(|row| row.on && agent_accounts::supported(&row.key))
             .map(|row| {
                 let active = registry.active.get(&row.key).cloned();
-                let own_label = t(lang, Key::AgentAccountSystemDefault).to_owned();
+                let own_label = registry
+                    .default_name(&row.key)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| t(lang, Key::AgentAccountSystemDefault).to_owned());
+                let own_color = registry.default_color(&row.key).map(str::to_owned);
                 let own: Who = (row.key.clone(), None);
                 let mut rows = vec![AgentAccountRow {
                     id: None,
                     letter: agent_accounts::tile_letter(&own_label),
-                    color: None,
+                    color: own_color,
                     label: own_label.clone(),
                     detail: detail(
                         active.is_none(),
@@ -225,8 +229,12 @@ impl MainView {
                     }
                     None => views.clone(),
                 };
-                view.conversation_mut()
-                    .is_some_and(|chat| chat.set_agent_accounts(bot_views))
+                let banner = bot_allowance_banner(view.facts());
+                view.conversation_mut().is_some_and(|chat| {
+                    let a = chat.set_agent_accounts(bot_views);
+                    let b = chat.set_allowance_banner(banner);
+                    a || b
+                })
             }
             other => other
                 .chat_view_mut()
@@ -249,14 +257,31 @@ impl MainView {
             Option<(String, Option<String>)>,
             koru_ai_ui::AccountRequest,
         )> = Vec::new();
+        let mut banner_actions: Vec<(
+            koru_ai_core::bots::BotId,
+            koru_ai_core::ChatId,
+            koru_ai_core::AiProviderId,
+            koru_ai_ui::AllowanceBannerAction,
+        )> = Vec::new();
         if let Some(request) = self.ai_chat.take_account_request() {
             requests.push((None, self.ai_chat.model_picker_shown_account(), request));
         }
+        let mut banner_updated = false;
         self.each_tab_mut(|tab| {
             let bot = match &tab.view {
                 TabView::Bot(view) => view.bot().map(|id| id.as_uuid().hyphenated().to_string()),
                 _ => None,
             };
+            if let TabView::Bot(view) = &mut tab.view {
+                let facts = view.facts().cloned();
+                let banner = bot_allowance_banner(facts.as_ref());
+                if let Some(chat) = view.conversation_mut() {
+                    banner_updated |= chat.set_allowance_banner(banner);
+                    if let (Some(f), Some(action)) = (facts, chat.take_allowance_banner_action()) {
+                        banner_actions.push((f.id, f.main_chat, f.provider, action));
+                    }
+                }
+            }
             if let Some(view) = tab.view.chat_view_mut() {
                 let shown = view.model_picker_shown_account();
                 if let Some(shown) = &shown {
@@ -276,7 +301,7 @@ impl MainView {
         });
         // **Signing in needs no accounts service**: an agent without
         // accounts signs in through its own command.
-        let mut changed = false;
+        let mut changed = banner_updated;
         requests.retain(|(_, _, request)| match request {
             koru_ai_ui::AccountRequest::SignIn(key) => {
                 changed |= self.sign_in_agent(key);
@@ -313,6 +338,50 @@ impl MainView {
                         agent_accounts::want_usage(&(key, account), true);
                     } else {
                         agent_accounts::want_active_usage(&key, true);
+                    }
+                    true
+                }
+            };
+            switched |= applied;
+            changed |= applied;
+        }
+        for (bot_id, main_chat, provider, action) in banner_actions {
+            let applied = match action {
+                koru_ai_ui::AllowanceBannerAction::AddAccount(kind) => {
+                    self.add_agent_account(&kind)
+                }
+                koru_ai_ui::AllowanceBannerAction::Switch {
+                    kind,
+                    from_label,
+                    target_account,
+                    target_label,
+                    rerun_missed,
+                } => {
+                    let existing = crate::bots::allowance::bot_exhaustion(bot_id, &provider);
+                    let holder_id = bot_id.as_uuid().hyphenated().to_string();
+                    let _ = agent_accounts::switch(
+                        &kind,
+                        koru_agent_accounts::Holder::Bot(&holder_id),
+                        target_account.as_deref(),
+                    );
+                    crate::bots::allowance::hand_over_main_chats(vec![
+                        crate::bots::allowance::HandoverTarget {
+                            bot_id,
+                            main_chat,
+                            from_label,
+                            to_label: target_label,
+                            target_account,
+                        },
+                    ]);
+                    if let Some((exhausted, routines)) = existing {
+                        if rerun_missed && !routines.missed_routines.is_empty() {
+                            crate::bots::allowance::rerun_missed_routines(routines.missed_routines);
+                        }
+                        crate::bots::allowance::clear_episode(&(
+                            exhausted.kind,
+                            exhausted.account_id,
+                            exhausted.resets_at_ms,
+                        ));
                     }
                     true
                 }
@@ -438,6 +507,36 @@ fn switch_holder<'a>(
     } else {
         chat.map(koru_agent_accounts::Holder::Chat)
     }
+}
+
+fn bot_allowance_banner(
+    facts: Option<&crate::bots::view::BotFacts>,
+) -> Option<koru_ai_ui::AllowanceBannerView> {
+    let facts = facts?;
+    if facts.paused || facts.archived || facts.trashed {
+        return None;
+    }
+    let (exhausted, routines) = crate::bots::allowance::bot_exhaustion(facts.id, &facts.provider)?;
+    crate::bots::allowance::ensure_bot_scanned(
+        facts.id,
+        (
+            exhausted.kind.clone(),
+            exhausted.account_id.clone(),
+            exhausted.resets_at_ms,
+        ),
+    );
+    Some(koru_ai_ui::AllowanceBannerView {
+        kind: exhausted.kind,
+        provider_name: exhausted.provider_name,
+        account_id: exhausted.account_id,
+        account_letter: exhausted.account_letter,
+        account_label: exhausted.account_label,
+        resets_at_ms: exhausted.resets_at_ms,
+        resets_short: exhausted.resets_short,
+        missed_routines: routines.missed_routines.len(),
+        choices: exhausted.choices,
+        has_ready_alternative: exhausted.has_ready_alternative,
+    })
 }
 
 #[cfg(test)]

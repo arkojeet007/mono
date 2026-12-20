@@ -1,0 +1,32 @@
+title = "New Koru logo and Logo tone, Bots out-of-allowance recovery, and steadier streaming chat"
+
+summary = [
+  "Koru has a new rainbow spiral logo, plus a per-theme Logo tone selector under Settings → Appearance that updates in-app marks, the tray, and running taskbar/Dock icons live.",
+  "When a Bot's agent account runs out of allowance, Koru now surfaces dismissible notices in the Bots pane and chat composer to switch accounts, hand over chats, and rerun missed routines.",
+  "Text selected in a chat reply stays selected while streaming, Claude [1m] models report the full 1M context window, and each agent's Default CLI login can be renamed and colored in Settings.",
+  "Expanded Bot routine groups scroll cleanly into view, picker Switch buttons stay compact, and CLI sign-in opens the browser in the foreground on Windows.",
+]
+
+body = """
+All UI changes in this nightly are on desktop (Windows, macOS, and Linux); mobile icon updates and Windows-specific behavior are noted below.
+
+## New logo and Logo tone
+
+- **Refreshed Koru logo**: Updated Koru's mark to the new rainbow spiral across desktop, Android, and iOS launcher icons, with linear premultiplied downsampling so small marks (16–64 px) stay crisp without dark halos or ringing.
+- **Per-theme Logo tone**: Choose **Logo tone** directly above **Base color** in **Settings → Appearance** (localized across all eight languages) to keep the colorful mark or switch to theme ink or an accent hue independently for Light and Dark modes.
+- **Live OS icons**: Changing Logo tone or flipping themes updates in-app marks, the system tray icon (Windows, macOS, and Linux), running Windows taskbar and Alt+Tab icons, and the macOS Dock icon immediately.
+
+## Bots out-of-allowance recovery
+
+- **Global Bots strip and in-chat banner**: When an agent account hits 0% allowance, a dismissible notice appears at the top of the **Bots** pane and directly above the composer in affected Bot chats, showing affected Bots, paused routines, and reset timing across all eight languages.
+- **Account switching and missed-routine reruns**: Pick an alternate account tile directly inside the strip or banner to switch affected Bots, optionally hand over main chats, and trigger one deduplicated catch-up run per missed routine.
+- **Clearer paused indicators**: Affected Bots show an amber paused status and dot in the roster, an amber composer agent ring, and an amber missed-run count badge on collapsed routine-run pills.
+- **Routine group scrolling**: Expanding or paginating a collapsed routine-run group now recomputes conversation extent and scrolls the revealed rows into view cleanly.
+
+## Chat, Claude 1M context, and agent accounts
+
+- **Selection preserved during streaming**: Text you select in an AI or Bot reply now stays selected while the response continues streaming instead of clearing on each update.
+- **Accurate 1M context window for Claude**: Sessions running a Claude `[1m]` model (or reporting usage above 200k tokens) now display the full 1M context window in the composer's context ring instead of capping at 200k.
+- **Rename and color Default CLI logins**: Customize the display name and badge color of each coding agent's **Default** CLI login in **Settings → Agents**, reflected across Settings and the chat account picker.
+- **Compact Switch button and foreground sign-in**: The account picker's **Switch to …** button now uses account initials for emails and long names so it stays inside the popover. On **Windows**, launching a CLI agent account sign-in now allows the sign-in browser window to open in the foreground.
+"""

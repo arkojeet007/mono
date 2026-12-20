@@ -32,6 +32,7 @@ pub(crate) fn lay_out(b: &mut Builder<'_>, lang: Lang, query: &str) {
         Layer::Editor,
         Layer::Terminal,
         Layer::Chat,
+        Layer::Launcher,
     ] {
         b.card(Some(layer.name()));
         for entry in REGISTRY.iter().filter(|entry| {

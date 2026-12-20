@@ -930,6 +930,31 @@ impl crate::ChatSurface {
             .map(|choice| choice.id.clone())
     }
 
+    /// Compact label for the *Switch to …* button: keeps short custom names
+    /// (e.g. *Personal*, *Koru team*) and falls back to the tile's initials
+    /// (e.g. *SG*) for email addresses or long names so the button never
+    /// overflows the popover.
+    fn account_switch_label_for(
+        &self,
+        provider: &AiProviderId,
+        account: &Option<String>,
+    ) -> Option<String> {
+        let key = agent_key(provider)?;
+        let choice = self
+            .agent_accounts
+            .iter()
+            .find(|view| view.key == key)?
+            .choices
+            .iter()
+            .find(|choice| &choice.id == account)?;
+        let compact = choice.label.contains('@') || choice.label.chars().count() > 14;
+        if compact && !choice.letter.trim().is_empty() {
+            Some(choice.letter.clone())
+        } else {
+            Some(choice.label.clone())
+        }
+    }
+
     /// Display name for a given account choice on `provider`.
     pub(crate) fn account_label_for(
         &self,
@@ -1062,7 +1087,7 @@ impl crate::ChatSurface {
             self.handoff_choice = None;
             return;
         }
-        let account_label = self.account_label_for(&provider, &account);
+        let account_label = self.account_switch_label_for(&provider, &account);
         let note = self
             .handoff_choice
             .as_ref()

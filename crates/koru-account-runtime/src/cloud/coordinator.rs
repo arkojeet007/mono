@@ -238,6 +238,12 @@ pub(super) struct Coordinator<A: Api, H: Host> {
     /// anything (2026-11-11). It is asked again after that, so a Profile
     /// linked again is picked up with nothing restarted.
     refused_profiles: BTreeMap<ProfileId, Instant>,
+    /// Datasets paused by `account_note_limit` and when they may next retry
+    /// `(current_delay, next_allowed_at)`. Exponential backoff (60s -> 15m)
+    /// stops the 30s heartbeat from hammering a note-limited account all night,
+    /// while an explicit `Wake` (catalog edit/delete, plan change) or new
+    /// authority clears it immediately.
+    pub(super) note_limit_backoff: BTreeMap<Owner, (Duration, Instant)>,
     /// When the pass in hand started, for the rule above.
     pass_at: Option<Instant>,
     /// A selection was written during this pass, so the receipt the pass
@@ -299,6 +305,7 @@ impl<A: Api, H: Host> Coordinator<A, H> {
             remembered: None,
             selected: BTreeSet::new(),
             refused_profiles: BTreeMap::new(),
+            note_limit_backoff: BTreeMap::new(),
             pass_at: None,
             selected_this_pass: false,
             binding_retried: false,
@@ -368,6 +375,7 @@ impl<A: Api, H: Host> Coordinator<A, H> {
             Command::Refresh(previous, next) => self.refresh(previous, next),
             Command::Wake => {
                 self.account_check_due = true;
+                self.note_limit_backoff.clear();
                 self.schedule_change(clock);
             }
             Command::Tick => self.schedule_change(clock),
@@ -454,6 +462,7 @@ impl<A: Api, H: Host> Coordinator<A, H> {
         self.refused_units.clear();
         self.selected.clear();
         self.refused_profiles.clear();
+        self.note_limit_backoff.clear();
         self.selected_this_pass = false;
         self.records.clear();
         self.deferred.clear();
@@ -628,6 +637,15 @@ impl<A: Api, H: Host> Coordinator<A, H> {
         self.failure_code = None;
         self.retry_at_millis = None;
         self.publish_progress();
+        if !self.host.is_ready() {
+            tracing::info!(
+                target: "koru_cloud",
+                "cloud pass: local Store control channel is not ready yet; deferring pass"
+            );
+            self.stage = Stage::Connecting;
+            self.settle(clock, Some(Failure::Unavailable));
+            return;
+        }
         let mut failure: Option<Failure> = None;
 
         // **Replay the last check rather than repeat it**, when nothing asked
@@ -850,6 +868,7 @@ impl<A: Api, H: Host> Coordinator<A, H> {
         }
         self.live = permits;
 
+        let session_now = clock.monotonic();
         let sessions: Vec<Session> = admitted
             .iter()
             .map(|admission| Session {
@@ -860,6 +879,11 @@ impl<A: Api, H: Host> Coordinator<A, H> {
                 owner: Owner::Profile(*profile),
                 scoped: scoped.clone(),
             }))
+            .filter(|session| {
+                self.note_limit_backoff
+                    .get(&session.owner)
+                    .is_none_or(|&(_, next_at)| session_now >= next_at)
+            })
             .collect();
         let hinted = self.run_sessions(sessions, clock, &mut failure);
 

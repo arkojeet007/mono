@@ -309,6 +309,26 @@ pub const REGISTRY: &[SettingSpec] = &[
               (16).",
     },
     SettingSpec {
+        field: "logo_color_light",
+        section: Section::Global,
+        storage: StorageClass::Roaming,
+        backing: Backing::PreferencesConf,
+        kind: ValueKind::Nullable,
+        doc: "The Koru logo tone in the light theme, written as `logo_color_light=#rrggbb`. \
+              Any `#rrggbb`, not only the swatches offered. Absent, or `null` in a patch, \
+              shows the colorful logo.",
+    },
+    SettingSpec {
+        field: "logo_color_dark",
+        section: Section::Global,
+        storage: StorageClass::Roaming,
+        backing: Backing::PreferencesConf,
+        kind: ValueKind::Nullable,
+        doc: "The Koru logo tone in the dark theme, written as `logo_color_dark=#rrggbb`. \
+              Kept apart from the light one. Absent, or `null` in a patch, shows the colorful \
+              logo.",
+    },
+    SettingSpec {
         field: "base_color_light",
         section: Section::Global,
         storage: StorageClass::Roaming,
@@ -670,6 +690,37 @@ pub const REGISTRY: &[SettingSpec] = &[
               delegate dialog follow it. Absent — and an empty list — is the \
               built-in order, Claude first; an agent it does not name \
               follows the named ones. Device-local beside disabled_agents.",
+    },
+    SettingSpec {
+        field: "launcher_destination_workspace",
+        section: Section::Global,
+        storage: StorageClass::DeviceLocal,
+        backing: Backing::DesktopJson,
+        kind: ValueKind::Nullable,
+        doc: "The workspace the launcher puts new documents, tasks and chats \
+              in, by workspace id. `null` — and an absent key — is the \
+              workspace last used, and so is one that no longer exists.",
+    },
+    SettingSpec {
+        field: "default_task_lists",
+        section: Section::Global,
+        storage: StorageClass::DeviceLocal,
+        backing: Backing::DesktopJson,
+        kind: ValueKind::Nullable,
+        doc: "The list a new task goes to, by workspace id. A workspace that \
+              is not named, or whose list is gone, uses its Inbox. A patch \
+              changes only the workspaces it names; `null` for one puts its \
+              Inbox back.",
+    },
+    SettingSpec {
+        field: "default_agent_terminal",
+        section: Section::Global,
+        storage: StorageClass::DeviceLocal,
+        backing: Backing::DesktopJson,
+        kind: ValueKind::Nullable,
+        doc: "The agent a new agent terminal starts, by agent key. `null` — \
+              and an absent key — is the last one used. Separate from \
+              default_agent, which is the chat's.",
     },
     SettingSpec {
         field: "text_rendering_backends",

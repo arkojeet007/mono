@@ -19,6 +19,26 @@ fn bots_capacity_uses_the_existing_global_owner_and_preserves_other_settings() {
     assert_eq!(view.delegate_folder.authoritative(), &expected);
 }
 
+/// **The page's own switches are saved through the window's one Global
+/// link**, and only the fields the page named move.
+#[test]
+fn a_settings_page_switch_is_saved_through_the_windows_global_link() {
+    let mut view = MainView::new();
+    let before = view.delegate_folder.authoritative().clone();
+    let chord = koru_settings::DictationShortcut::try_new("Ctrl+Alt+M").unwrap();
+    view.perform_settings_request(koru_settings_ui::Request::SaveGlobal(Box::new(
+        koru_settings::GlobalPatch {
+            global_dictation_enabled: Some(true),
+            global_dictation_shortcut: Some(chord.clone()),
+            ..Default::default()
+        },
+    )));
+    let mut expected = before;
+    expected.global_dictation_enabled = Some(true);
+    expected.global_dictation_shortcut = chord;
+    assert_eq!(view.delegate_folder.authoritative(), &expected);
+}
+
 fn profile(key: &str) -> LaunchProfile {
     koru_session_profiles::coding_agents()
         .into_iter()

@@ -11,7 +11,9 @@ use crate::subscription::{
 use serde::{Deserialize, Serialize};
 
 pub const FREE_BYTES: u64 = 1_000_000_000;
-pub const FREE_NOTES: u64 = 100;
+/// Hosted assistant calls a Koru Free account may make per UTC day, across
+/// all of its connections. Local MCP is never counted.
+pub const FREE_DAILY_TOOL_CALLS: u32 = 500;
 pub const PRO_BYTES: u64 = 5_000_000_000;
 pub const PLUS_BYTES: u64 = 100_000_000_000;
 pub const MAX_TB_BYTES: u64 = 1_000_000_000_000;
@@ -141,22 +143,27 @@ pub fn select_purchase(
     (Ok(selected.map(|s| s.summary(true, now_millis))), purchase)
 }
 
-/// Active non-trashed note cap for `tier`, across all workspaces of an account.
-/// `Some(FREE_NOTES)` for Free accounts; `None` for paid or unbilled plans.
-pub const fn note_limit_for_tier(tier: CloudTier) -> Option<u64> {
+/// Hosted assistant calls per UTC day for `tier`: `Some` on Free, `None` (no
+/// daily cap) on Plus and unbilled deployments. Notes have no count limit on
+/// any plan.
+pub const fn daily_tool_calls_for_tier(tier: CloudTier) -> Option<u32> {
     match tier {
-        CloudTier::Free => Some(FREE_NOTES),
+        CloudTier::Free => Some(FREE_DAILY_TOOL_CALLS),
         CloudTier::Plus | CloudTier::Unbilled | CloudTier::Local | CloudTier::Unknown => None,
     }
+}
+
+/// The next 00:00 UTC strictly after `now_millis`: when a UTC day's count
+/// resets.
+pub const fn next_utc_midnight_millis(now_millis: i64) -> i64 {
+    const DAY: i64 = 86_400_000;
+    (now_millis.div_euclid(DAY) + 1) * DAY
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CloudPlanPolicy {
     pub tier: CloudTier,
     pub allowance: CloudAllowance,
-    /// Maximum active non-trashed notes synced for this plan across all
-    /// workspaces of the account (`Some(FREE_NOTES)` on Free, `None` otherwise).
-    pub note_limit: Option<u64>,
     pub access: CloudAccessState,
     pub reason: CloudAccessReason,
     pub mcp_allowed: Option<bool>,
@@ -172,7 +179,6 @@ impl CloudPlanPolicy {
         let mut result = Self {
             tier: CloudTier::Unknown,
             allowance: CloudAllowance::Unavailable,
-            note_limit: None,
             access: CloudAccessState::Unavailable,
             reason: CloudAccessReason::PolicyUnavailable,
             mcp_allowed: None,
@@ -233,14 +239,13 @@ impl CloudPlanPolicy {
             result.mcp_allowed = Some(true);
         } else {
             // Every active Koru account includes 1 GB of Cloud file storage,
-            // up to 100 synced notes, and Hosted MCP access automatically
-            // (no separate waitlist or place cap).
+            // unlimited notes, and hosted MCP access up to a daily number of
+            // calls (no separate waitlist or place cap).
             result.tier = CloudTier::Free;
             result.allowance = CloudAllowance::Finite {
                 base_bytes: FREE_BYTES,
                 effective_bytes: FREE_BYTES,
             };
-            result.note_limit = Some(FREE_NOTES);
             result.access = CloudAccessState::ReadWrite;
             result.reason = CloudAccessReason::FreeActive;
             result.mcp_allowed = Some(true);
@@ -256,7 +261,6 @@ impl CloudPlanPolicy {
                 base_bytes: FREE_BYTES,
                 effective_bytes: FREE_BYTES,
             },
-            note_limit: Some(FREE_NOTES),
             access: CloudAccessState::ReadWrite,
             reason: CloudAccessReason::FreeActive,
             mcp_allowed: Some(true),

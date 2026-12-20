@@ -442,29 +442,31 @@ impl Shell {
         koru_ipc::frame::decode(&raw).expect("a message")
     }
 
+    /// Whether `push` is an ambient status push every shell connection earns on
+    /// `Hello` or on broadcast changes (Shortcut, GlobalDictation, reminder
+    /// diagnostics, organization sync status), rather than a routed delivery.
+    fn is_ambient_push(push: &Push) -> bool {
+        matches!(
+            push,
+            Push::Shortcut { .. }
+                | Push::GlobalDictation { .. }
+                | Push::ReminderDiagnostics { .. }
+                | Push::RootSync { .. }
+        )
+    }
+
     /// The next push, or `None` if the agent stays quiet for `within`.
     ///
-    /// Cached Shortcut and ReminderDiagnostics pushes are skipped: both may
+    /// Ambient status pushes (`Self::is_ambient_push`) are skipped: they may
     /// arrive after every Hello and precede whatever a test is actually
-    /// waiting for — it is never the delivery under test here.
+    /// waiting for — they are never the delivery under test here.
     fn next_push(&mut self, within: Duration) -> Option<Push> {
         koru_ipc::set_timeouts(&self.stream, Some(within));
         let mut read = &self.stream;
         let out = loop {
             match koru_ipc::frame::read_raw(&mut read) {
                 Ok((_, raw)) => match koru_ipc::frame::decode::<FromAgent>(&raw) {
-                    // The ambient pushes a connection earns whatever it
-                    // asked for: a Shortcut per Hello (protocol 11),
-                    // reminder diagnostics, and the organization sync
-                    // status, which is broadcast to every window whenever
-                    // it changes (root-catalog Plan 2.2). A test waiting
-                    // for *its* push must not be answered by one of these.
-                    Ok(FromAgent::Push {
-                        body:
-                            Push::Shortcut { .. }
-                            | Push::ReminderDiagnostics { .. }
-                            | Push::RootSync { .. },
-                    }) => continue,
+                    Ok(FromAgent::Push { ref body }) if Self::is_ambient_push(body) => continue,
                     Ok(FromAgent::Push { body }) => break Some(body),
                     _ => break None,
                 },
@@ -2202,22 +2204,13 @@ fn the_shell_that_was_active_last_receives_the_target() {
     // with a channel deadline the standard library guarantees.
     let (sent, received) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        // Skip the ambient pushes a connection earns regardless of routing:
-        // the Shortcut every Hello earns (protocol 11), reminder
-        // diagnostics, and the organization sync status, which is broadcast
-        // to every window by design (root-catalog Plan 2.2). Silence here
-        // means "no *delivery*", not "no frame of any kind", so anything
-        // else arriving — a `Push::Open` above all — still fails this.
+        // Skip the ambient pushes a connection earns regardless of routing
+        // (`Shell::is_ambient_push`). Silence here means "no *delivery*", not
+        // "no frame of any kind", so anything else arriving — a `Push::Open`
+        // above all — still fails this.
         loop {
             let frame = second.next_frame();
-            if matches!(
-                frame,
-                FromAgent::Push {
-                    body: Push::Shortcut { .. }
-                        | Push::ReminderDiagnostics { .. }
-                        | Push::RootSync { .. }
-                }
-            ) {
+            if matches!(frame, FromAgent::Push { ref body } if Shell::is_ambient_push(body)) {
                 continue;
             }
             let _ = sent.send(frame);

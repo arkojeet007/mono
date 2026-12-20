@@ -605,7 +605,7 @@ pub const VARS: &[EnvVar] = &[
     ),
     switch_var(
         name::KORU_ENABLE_CODE,
-        "Shows Koru Code (the Code rail view, projects, Git worktrees, worktree sessions, worktree headers and the Code files pane), which also needs KORU_ENABLE_AGENTS on. On by default on nightly and local internal/dev builds, off on stable and beta; a release can bake it on or off for koru-release, and a set value overrides the baked one at run time.",
+        "Shows Koru Code (the Projects rail view, its projects, Git worktrees, worktree sessions, worktree headers and its files pane), which also needs KORU_ENABLE_AGENTS on. On by default on nightly and local internal/dev builds, off on stable and beta; a release can bake it on or off for koru-release, and a set value overrides the baked one at run time.",
         "koru.exe (product surfaces)",
     ),
     switch_var(

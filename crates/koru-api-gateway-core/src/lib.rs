@@ -30,6 +30,7 @@ use koru_store_wire::search::{MAX_PAGE_SIZE, SearchRequest, SearchResponse};
 
 mod docs_viewer;
 pub mod mini_app_pins;
+pub mod recents;
 mod session_bridge;
 mod session_routes;
 pub mod settings;
@@ -1045,6 +1046,8 @@ pub struct GatewayState {
     store: WorkerHandle,
     ai: Option<AiDomain>,
     bots_engine: std::sync::OnceLock<Arc<bots_engine::Gateway>>,
+    /// What this device opened lately. Empty when `recents.db` did not open.
+    recents: std::sync::OnceLock<Arc<recents::RecentsStore>>,
     /// The embedded events worker — the same worker-beside-the-gateway shape
     /// as the Store. `None` only in hosts that did not open one (older tests);
     /// its routes then answer 503 rather than 404, because the API exists.
@@ -1169,6 +1172,7 @@ impl GatewayState {
             store,
             ai,
             bots_engine: std::sync::OnceLock::new(),
+            recents: std::sync::OnceLock::new(),
             events,
             session_bridge,
             confirmations: workspaces::Ledger::default(),
@@ -1490,6 +1494,7 @@ pub fn router(state: Arc<GatewayState>) -> Router {
         // a misleading 404 for a route that exists.
         .merge(settings::router())
         .merge(mini_app_pins::router())
+        .merge(recents::router())
         // Also ahead of it, and inside the Store's own `/v1/workspaces` prefix
         // on purpose: this is the operation the Store's removal routes exist
         // underneath, and a caller that finds it beside them is a caller that
@@ -1842,6 +1847,17 @@ async fn federated_search(
             );
         }
     };
+    let recents_profile = match (request.include_recents, request.profile) {
+        (false, _) => None,
+        (true, Some(profile)) => Some(profile),
+        (true, None) => {
+            return failure(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "include_recents needs the profile whose list it is",
+            );
+        }
+    };
     let cursor = match request
         .cursor
         .as_deref()
@@ -1914,7 +1930,17 @@ async fn federated_search(
             Err(_) => SourceResult::TimedOut,
         }
     };
-    let (store_result, ai_result) = tokio::join!(store_future, ai_future);
+    let recents_future = async {
+        match recents_profile {
+            Some(profile) => recents::page(&state, &principal, profile, &request.query).await,
+            None => None,
+        }
+    };
+    let (store_result, ai_result, recents) = tokio::join!(store_future, ai_future, recents_future);
+    let (recents, recents_cleared_at_ms) = match recents {
+        Some((items, cleared_at_ms)) => (Some(items), cleared_at_ms),
+        None => (None, None),
+    };
 
     let mut sources = Vec::with_capacity(2);
     // The reading counts for the query's workspaces (OCR Plan 2.4), carried
@@ -2037,6 +2063,8 @@ async fn federated_search(
         facets,
         recent_queries,
         sources,
+        recents,
+        recents_cleared_at_ms,
     })
     .into_response()
 }
@@ -2276,6 +2304,7 @@ pub fn public_openapi() -> serde_json::Value {
     run_mcp::extend_openapi(&mut document);
     settings::extend_openapi(&mut document);
     mini_app_pins::extend_openapi(&mut document);
+    recents::extend_openapi(&mut document);
     workspaces::extend_openapi(&mut document);
     let paths = document["paths"]
         .as_object_mut()
@@ -2461,7 +2490,11 @@ pub fn markdown_reference() -> String {
             koru_delegate_api::CAPABILITY,
         ));
     }
-    for route in settings::ROUTES.iter().chain(mini_app_pins::ROUTES) {
+    for route in settings::ROUTES
+        .iter()
+        .chain(mini_app_pins::ROUTES)
+        .chain(recents::ROUTES)
+    {
         output.push_str(&format!(
             "## {} `{}`\n\n{}\n\nReturns: {}\n\nRequires: `{}`.\n\n",
             route.method, route.path, route.summary, route.returns, route.scope
@@ -2548,7 +2581,11 @@ pub fn internal_markdown_reference() -> String {
             route.scope.as_str()
         ));
     }
-    for route in settings::ROUTES.iter().chain(mini_app_pins::ROUTES) {
+    for route in settings::ROUTES
+        .iter()
+        .chain(mini_app_pins::ROUTES)
+        .chain(recents::ROUTES)
+    {
         output.push_str(&format!(
             "- {} `{}` — {} ({})\n",
             route.method, route.path, route.summary, route.scope

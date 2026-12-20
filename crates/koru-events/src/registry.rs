@@ -583,6 +583,7 @@ pub const MCP_TOOL_CODES: &[&str] = &[
     "permission_denied",
     "authorization_revoked",
     "cloud_subscription_ended",
+    "cloud_free_daily_limit",
     "authorization_unavailable",
     "workspace_loading",
     "cloud_unavailable",

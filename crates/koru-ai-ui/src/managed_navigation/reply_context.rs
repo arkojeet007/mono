@@ -50,6 +50,7 @@ pub(super) fn rows(state: &managed::State, lang: koru_i18n::Lang) -> Vec<Row> {
                 targets: Vec::new(),
                 replies: Vec::new(),
                 routine: false,
+                routine_group: None,
                 stalled: None,
                 tile: None,
                 handoff: None,

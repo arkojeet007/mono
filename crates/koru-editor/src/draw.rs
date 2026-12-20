@@ -382,7 +382,7 @@ pub fn draw_document(
         }
         // The page-settings `…`, in the title's own lane. On hover like the
         // grip: a mark sitting permanently beside the name reads as part of it.
-        if row.is_title && (on_row || hover == Some(Hover::TitleMenu)) {
+        if row.is_title && !row.chips_below && (on_row || hover == Some(Hover::TitleMenu)) {
             let (slot, _) = rowlayout::gutter_affordances(row, oy);
             let hovered = hover == Some(Hover::TitleMenu);
             if hovered {
@@ -869,6 +869,7 @@ pub(crate) fn reminder_flow_anchor(
             });
     let x = crate::chips::chip_boxes(row, engine, tags, lists)
         .last()
+        .filter(|_| !row.chips_below)
         .map_or(row.text_x() + offset + advance + GAP, |chip| {
             chip.rect.x + chip.rect.w + GAP
         })
@@ -945,7 +946,6 @@ pub fn missing_image_detail(
             "paused_by_person" => Some(Key::ImageHeldByYou),
             "cloud_access_unavailable" => Some(Key::ImageHeldByCloudOff),
             "object_too_large" => Some(Key::ImageHeldTooLarge),
-            "account_note_limit" => Some(Key::ImageHeldNoteLimit),
             _ => None,
         };
         return match key {
@@ -2394,12 +2394,15 @@ impl LinkCardAction {
     }
 }
 
-/// Where a link card is, and its copy and action buttons in it.
+/// Where a link card is, and its copy and action buttons in it — and, on a
+/// card for a local folder, the shell button right of the action (Steven,
+/// 2026-12-18: "a shell icon right from the open external").
 #[derive(Copy, Clone, PartialEq, Debug)]
 pub struct LinkCardGeom {
     pub rect: koru_draw::geometry::Rect,
     pub copy: koru_draw::geometry::Rect,
     pub action: koru_draw::geometry::Rect,
+    pub shell: Option<koru_draw::geometry::Rect>,
 }
 
 /// What on a link card is under a point.
@@ -2409,25 +2412,41 @@ pub enum LinkCardHit {
     Body,
     Copy,
     Action,
+    /// The shell button of a card for a local folder.
+    Shell,
+}
+
+/// The width of a card's `buttons` buttons and the gaps between them.
+fn link_card_buttons_w(buttons: usize) -> f32 {
+    LINK_CHIP_BTN * buttons as f32 + LINK_CHIP_GAP * buttons.saturating_sub(1) as f32
 }
 
 impl LinkCardGeom {
     /// The two buttons at the right end of a card at `rect`.
     pub fn in_rect(rect: koru_draw::geometry::Rect) -> Self {
+        Self::in_rect_with(rect, false)
+    }
+
+    /// The buttons at the right end of a card at `rect`: copy and the
+    /// action, then the shell button when `shell`.
+    pub fn in_rect_with(rect: koru_draw::geometry::Rect, shell: bool) -> Self {
+        let buttons = if shell { 3 } else { 2 };
         let btn_y = rect.y + (rect.h - LINK_CHIP_BTN) * 0.5;
-        let copy = koru_draw::geometry::Rect::new(
-            rect.x + rect.w - LINK_CHIP_PAD - LINK_CHIP_BTN * 2.0 - LINK_CHIP_GAP,
-            btn_y,
-            LINK_CHIP_BTN,
-            LINK_CHIP_BTN,
-        );
-        let action = koru_draw::geometry::Rect::new(
-            copy.x + LINK_CHIP_BTN + LINK_CHIP_GAP,
-            btn_y,
-            LINK_CHIP_BTN,
-            LINK_CHIP_BTN,
-        );
-        Self { rect, copy, action }
+        let button = |index: usize, first: f32| {
+            koru_draw::geometry::Rect::new(
+                first + (LINK_CHIP_BTN + LINK_CHIP_GAP) * index as f32,
+                btn_y,
+                LINK_CHIP_BTN,
+                LINK_CHIP_BTN,
+            )
+        };
+        let first = rect.x + rect.w - LINK_CHIP_PAD - link_card_buttons_w(buttons);
+        Self {
+            rect,
+            copy: button(0, first),
+            action: button(1, first),
+            shell: shell.then(|| button(2, first)),
+        }
     }
 
     pub fn hit(&self, x: f32, y: f32) -> LinkCardHit {
@@ -2435,6 +2454,8 @@ impl LinkCardGeom {
             LinkCardHit::Copy
         } else if self.action.contains(x, y) {
             LinkCardHit::Action
+        } else if self.shell.is_some_and(|shell| shell.contains(x, y)) {
+            LinkCardHit::Shell
         } else if self.rect.contains(x, y) {
             LinkCardHit::Body
         } else {
@@ -2472,7 +2493,18 @@ pub fn link_card_label(
     text: &str,
     bounds_w: f32,
 ) -> parley::Layout<theme::Brush> {
-    let buttons_w = LINK_CHIP_BTN * 2.0 + LINK_CHIP_GAP;
+    link_card_label_with(engine, text, bounds_w, false)
+}
+
+/// [`link_card_label`] beside the buttons of a card that has the shell
+/// button when `shell`.
+pub fn link_card_label_with(
+    engine: &mut TextEngine,
+    text: &str,
+    bounds_w: f32,
+    shell: bool,
+) -> parley::Layout<theme::Brush> {
+    let buttons_w = link_card_buttons_w(if shell { 3 } else { 2 });
     let max_w = (bounds_w - 24.0 - buttons_w - LINK_CHIP_PAD).max(80.0);
     engine.simple_layout_wrapped(&elide_link_label(text), theme::role::hint(), max_w)
 }
@@ -2485,7 +2517,18 @@ pub fn link_card_geom(
     anchor: koru_draw::geometry::Rect,
     bounds: koru_draw::geometry::Rect,
 ) -> LinkCardGeom {
-    let buttons_w = LINK_CHIP_BTN * 2.0 + LINK_CHIP_GAP;
+    link_card_geom_with(label_w, label_h, anchor, bounds, false)
+}
+
+/// [`link_card_geom`] for a card that has the shell button when `shell`.
+pub fn link_card_geom_with(
+    label_w: f32,
+    label_h: f32,
+    anchor: koru_draw::geometry::Rect,
+    bounds: koru_draw::geometry::Rect,
+    shell: bool,
+) -> LinkCardGeom {
+    let buttons_w = link_card_buttons_w(if shell { 3 } else { 2 });
     let w = (label_w + buttons_w + LINK_CHIP_PAD * 3.0).max(120.0);
     let h = label_h.max(LINK_CHIP_BTN) + LINK_CHIP_PAD * 2.0;
     let (left, right) = (bounds.x + 8.0, bounds.x + bounds.w - w - 8.0);
@@ -2497,7 +2540,7 @@ pub fn link_card_geom(
     } else {
         below
     };
-    LinkCardGeom::in_rect(koru_draw::geometry::Rect::new(x, y, w, h))
+    LinkCardGeom::in_rect_with(koru_draw::geometry::Rect::new(x, y, w, h), shell)
 }
 
 /// Draw a link card: its panel, its label, and copy and `action`, the one
@@ -2535,10 +2578,16 @@ pub fn draw_link_card(
         Some(pal.bubble_fg),
     );
 
+    let shell = card
+        .shell
+        .map(|rect| (rect, icons::TERMINAL, hit == LinkCardHit::Shell));
     for (rect, glyph, active) in [
         (card.copy, icons::COPY, hit == LinkCardHit::Copy),
         (card.action, action.glyph(), hit == LinkCardHit::Action),
-    ] {
+    ]
+    .into_iter()
+    .chain(shell)
+    {
         if active {
             fill(
                 scene,

@@ -21,6 +21,38 @@ black and white pixel rows against the desktop after resizing, maximizing,
 restoring and snapping to each half. The rows should stay distinct throughout.
 See the [window guide](../../guide/contributing/deps/WINIT.md).
 
+## Windows `WM_SYSCHAR` beep and null-focus recovery
+
+In upstream `winit 0.30.13`, `keyboard_callback` consumes `WM_CHAR`,
+`WM_DEADCHAR`, `WM_SYSCHAR`, and `WM_SYSDEADCHAR` by setting
+`result = ProcResult::Value(0)`, and the subsequent `match msg` block in
+`public_window_callback_inner` lacks an arm for those messages — so its `_ =>`
+branch unconditionally overwrites `result` back to `DefWindowProcW`. When a
+foreground window temporarily has `GetFocus() == 0` (`NULL`), Windows delivers
+ordinary keys to the active window as `WM_SYSKEYDOWN` + `WM_SYSCHAR` with
+`KF_ALTDOWN` clear (`lparam & (1 << 29) == 0`). `DefWindowProcW(WM_SYSCHAR)`
+then bypasses `WM_MENUCHAR` and plays `MessageBeep(0)` on every character
+except Escape.
+
+Meanwhile, neither `WM_LBUTTONDOWN` nor `Window::focus_window()` (which returns
+early when `GetForegroundWindow() == self.window`) called `SetFocus`, leaving a
+foreground window trapped at `GetFocus() == 0` until the user switched windows
+and returned.
+
+The patch fixes both halves on Windows:
+
+- Keep `keyboard_callback`'s `ProcResult` for `WM_CHAR`, `WM_DEADCHAR`,
+  `WM_SYSCHAR`, and `WM_SYSDEADCHAR` instead of clobbering it in `_ =>`. For
+  `WM_SYSCHAR`, pass through to `DefWindowProcW` only when `KF_ALTDOWN` is set
+  and either `wparam == VK_SPACE` (system menu) or `GetMenu(window) != 0`
+  (native menu-bar mnemonics); consume all other `WM_SYSCHAR` messages with `0`.
+- Restore `SetFocus(window)` via `restore_keyboard_focus` when the window is
+  foreground, non-minimized, non-`WS_EX_NOACTIVATE`, and does not already hold
+  `GetFocus()`: on `Window::focus_window()` (preserving focus inside child HWNDs
+  such as WebView2), on `WM_LBUTTONDOWN` directly on the parent HWND (reclaiming
+  focus from `NULL` or a child), and on `WM_SYSKEYUP` with `KF_ALTDOWN == 0`
+  (recovering after a key-up without duplicating a held key in `WM_SETFOCUS`).
+
 ## Why the host needs IME lifetime boundaries
 
 Public `Ime` events do not identify the editor or selection that owned their
@@ -125,12 +157,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/checks/winit-native-
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/checks/winit-native-input.ps1 -CheckTarget aarch64-apple-darwin
 ```
 
-The Windows run executes 18 pure tests, including five existing event/error
-tests and thirteen regressions in these modules.
+The Windows run executes 23 pure tests, including five existing event/error
+tests and eighteen regressions in these modules.
 
 | Module | Regression tests |
 | --- | --- |
 | `platform_impl::windows::window_state::shadow_tests` | `shadow_client_fits_the_window_on_either_monitor`, `no_shadow_row_for_plain_decorated_or_fullscreen_windows` |
+| `platform_impl::windows::event_loop::focus_and_syschar_tests` | `syschar_without_alt_is_consumed_to_prevent_defwindowproc_beep`, `syschar_with_alt_preserves_alt_space_and_native_menu_mnemonics`, `restore_focus_recovers_null_focus_on_foreground_window`, `restore_focus_never_steals_background_minimized_or_noactivate_windows`, `restore_focus_respects_child_hwnd_unless_parent_is_clicked` |
 | `platform_impl::ime_lifetime::tests` | `retiring_rejects_queued_enabled_and_commit_without_waiting_for_disabled`, `reset_from_clear_preedit_callback_retires_the_rest_of_that_batch`, `windows_and_seats_have_independent_lifetimes`, `wayland_accepts_old_but_current_serial_and_rejects_previous_enable`, `wayland_serial_wrap_keeps_context_boundaries` |
 | `platform_impl::windows::event_loop::runner::tests` | `buffered_ime_cannot_claim_a_replacement_target`, `reentrant_clear_preedit_reset_discards_buffered_commit` |
 | `platform_impl::windows::ime::tests` | `inline_enable_overtaking_posted_disable_resets_before_reuse`, `idle_reset_does_not_depend_on_a_disabled_callback`, `reset_failure_detaches_and_retries_before_enabling`, `native_reentry_cannot_apply_old_completion_to_a_new_epoch` |
@@ -144,7 +177,7 @@ Validation performed for this patch:
 | Check | Result |
 | --- | --- |
 | Production library, Windows / Linux X11+Wayland / macOS | All three compile checks passed without warnings |
-| Windows fetched-source unit tests | 18 passed |
+| Windows fetched-source unit tests | 23 passed |
 | Linux / macOS fetched-source test code | Both cross compile checks passed; tests not executed there |
 | Verified published archive plus patch | Clean application reproduced all 224 fetched files byte-for-byte |
 | Native desktop IME sessions | Not performed; acceptance remains open |

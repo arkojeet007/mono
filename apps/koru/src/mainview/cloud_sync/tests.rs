@@ -980,7 +980,6 @@ fn quota_holds_explain_local_retention_without_stopping_other_files() {
             "file_exceeds_plan_allowance",
             "usage_unknown",
             "account_over_quota",
-            "account_note_limit",
             "cloud_document_count_limit",
             "cloud_stored_document_bytes_limit",
             "cloud_physical_bytes_limit",

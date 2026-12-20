@@ -388,9 +388,7 @@ impl WindowsInsertBackend {
     }
 
     pub fn current_display(&mut self) -> Option<TargetDisplay> {
-        let foreground = unsafe { GetForegroundWindow() };
-        let root = unsafe { GetAncestor(foreground, GA_ROOT) };
-        Self::display_for_root(root)
+        foreground_display()
     }
 
     pub fn target_display(&mut self, target: &WindowsTarget) -> Option<TargetDisplay> {
@@ -413,6 +411,13 @@ impl WindowsInsertBackend {
         let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) } as usize;
         classify_direct_insertion(sent, inputs.len())
     }
+}
+
+/// The display of the window in front.
+pub fn foreground_display() -> Option<TargetDisplay> {
+    let foreground = unsafe { GetForegroundWindow() };
+    let root = unsafe { GetAncestor(foreground, GA_ROOT) };
+    WindowsInsertBackend::display_for_root(root)
 }
 
 pub(crate) fn element_refusal(error: windows::core::Error) -> Refusal {

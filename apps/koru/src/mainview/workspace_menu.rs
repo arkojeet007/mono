@@ -306,6 +306,57 @@ impl MainView {
         true
     }
 
+    /// Open the profile menu at the pointer — from a right-click on the rail's
+    /// profile tile or on a Profile row in the switcher popover.
+    pub(super) fn open_profile_menu(&mut self, id: ProfileId, at: (f32, f32)) -> bool {
+        self.explore.highlight_popover_profile(id);
+        if !self.profiles().iter().any(|profile| profile.id == id) {
+            return false;
+        }
+        // Clear any workspace refusal snapshot so a stale workspace refusal for
+        // `ChangeIconAndColor` never attaches to this menu.
+        context_menu::set_workspace_menu_snapshot(Vec::new(), Vec::new());
+        let mut m = ContextMenu::aligned(
+            &mut self.engine,
+            MenuSubject::Profile(id),
+            at,
+            context_menu::profile_items(),
+            MenuAnchor::Cursor,
+        );
+        let enabled = self.enabled_items(&m);
+        m.step(&enabled, 1);
+        self.submenu = None;
+        self.nested = None;
+        self.menu = Some(m);
+        true
+    }
+
+    /// Whether a profile menu row can be chosen.
+    pub(super) fn profile_menu_enabled(&self, id: ProfileId, action: MenuAction) -> bool {
+        self.profiles().iter().any(|profile| profile.id == id)
+            && matches!(
+                action,
+                MenuAction::Rename | MenuAction::ChangeIconAndColor | MenuAction::ProfileSettings
+            )
+    }
+
+    /// Do what a profile menu row means.
+    ///
+    /// Matches [`run_workspace_menu_action`](Self::run_workspace_menu_action):
+    /// `Rename` keeps an open popover up so the inline field can sit over the
+    /// row; `ChangeIconAndColor` and `ProfileSettings` close it.
+    pub(super) fn run_profile_menu_action(&mut self, id: ProfileId, action: MenuAction) -> bool {
+        let leaves_the_list = action != MenuAction::Rename;
+        let done = match action {
+            MenuAction::Rename => self.start_profile_rename(id),
+            MenuAction::ChangeIconAndColor => self.start_profile_icon(id),
+            MenuAction::ProfileSettings => self.open_manage(crate::manage::Page::Profile(id)),
+            _ => false,
+        };
+        let shut = leaves_the_list && self.explore.close_popover();
+        done | shut
+    }
+
     /// Do what a workspace menu row means.
     ///
     /// The menu can hang over the who/where popover's page (a right-click on

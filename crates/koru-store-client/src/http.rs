@@ -1954,6 +1954,17 @@ impl Client {
         self.post("/v1/tasks/query", query)
     }
 
+    /// A workspace's live task lists, in rail order.
+    pub fn task_lists(
+        &self,
+        workspace: WorkspaceId,
+    ) -> Result<Vec<koru_store_wire::tasks::TaskListSummary>> {
+        self.get(&format!(
+            "/v1/workspaces/{}/task-lists",
+            workspace.to_storage()
+        ))
+    }
+
     /// The document a client joins to see what a workspace contains.
     pub fn manifest(&self, workspace: WorkspaceId) -> Result<DocumentId> {
         let reference: ManifestRef = self.get(&format!(

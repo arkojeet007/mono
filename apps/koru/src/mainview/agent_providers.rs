@@ -8,7 +8,7 @@
 //! setup guide is, and the switch that hides it.
 //!
 //! **The status is read, not probed again here.** Whether an agent's
-//! program is on `PATH` is the `+` menu's presence probe
+//! program is on `PATH` is the session menu's presence probe
 //! ([`ProfileProbe`](super::profile_probe::ProfileProbe), off the loop
 //! thread); whether an installed agent is signed out, on a version Koru does
 //! not accept, or missing the program its chats run through is the session
@@ -454,13 +454,15 @@ impl MainView {
     pub(super) fn sync_agent_providers(&mut self) -> bool {
         let rows = self.agent_provider_rows();
         let defaults = self.agent_defaults(&rows);
-        let capacity = self.delegate_folder.authoritative().bots_session_capacity;
+        let section = self.delegate_folder.authoritative().clone();
+        let capacity = section.bots_session_capacity;
         let cards = self.agent_account_cards();
         self.each_tab_mut(|tab| match &mut tab.view {
             TabView::Settings(view) => {
                 let rows_moved =
                     view.set_agent_providers(rows.clone()) | view.set_agent_accounts(cards.clone());
-                let capacity_moved = view.set_bots_capacity(capacity);
+                let capacity_moved =
+                    view.set_bots_capacity(capacity) | view.adopt_host_switches(&section);
                 view.set_agent_defaults(defaults.clone()) || capacity_moved || rows_moved
             }
             _ => false,

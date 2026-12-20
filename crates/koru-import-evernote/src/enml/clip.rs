@@ -101,10 +101,24 @@ pub(super) enum Held {
 ///
 /// `resource` is asked for each `en-media` the page names, with its hash in
 /// lower case.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn page(
     title: &str,
     from: Option<&str>,
     clip: &EnmlElement,
+    resource: &mut dyn FnMut(&str) -> Held,
+) -> Vec<u8> {
+    let mut missing = Vec::new();
+    page_with_missing(title, from, clip, &mut missing, resource)
+}
+
+/// One clipped page as a whole HTML file, recording details for each
+/// `en-media` reference whose resource was absent from the Evernote export.
+pub(super) fn page_with_missing(
+    title: &str,
+    from: Option<&str>,
+    clip: &EnmlElement,
+    missing: &mut Vec<Option<String>>,
     resource: &mut dyn FnMut(&str) -> Held,
 ) -> Vec<u8> {
     let mut html = String::with_capacity(64 * 1024);
@@ -128,7 +142,7 @@ pub(super) fn page(
         html.push_str("</a></p>\n");
     }
     // The clip's own element is written too: its style is the page's.
-    write_element(&mut html, clip, resource);
+    write_element(&mut html, clip, missing, resource);
     html.push_str("\n</body>\n</html>\n");
     html.into_bytes()
 }
@@ -164,22 +178,32 @@ pub(super) fn filename(title: &str, note_ordinal: usize, clip_ordinal: usize) ->
     }
 }
 
-fn write_nodes(html: &mut String, nodes: &[EnmlNode], resource: &mut dyn FnMut(&str) -> Held) {
+fn write_nodes(
+    html: &mut String,
+    nodes: &[EnmlNode],
+    missing: &mut Vec<Option<String>>,
+    resource: &mut dyn FnMut(&str) -> Held,
+) {
     for node in nodes {
         match node {
             EnmlNode::Text(text) => push_text(html, text),
-            EnmlNode::Element(element) => write_element(html, element, resource),
+            EnmlNode::Element(element) => write_element(html, element, missing, resource),
         }
     }
 }
 
-fn write_element(html: &mut String, element: &EnmlElement, resource: &mut dyn FnMut(&str) -> Held) {
+fn write_element(
+    html: &mut String,
+    element: &EnmlElement,
+    missing: &mut Vec<Option<String>>,
+    resource: &mut dyn FnMut(&str) -> Held,
+) {
     let name = element.name.as_str();
     if LEFT_OUT.contains(&name) || !is_name(name) {
         return;
     }
     match name {
-        "en-media" => return write_media(html, element, resource),
+        "en-media" => return write_media(html, element, missing, resource),
         "en-todo" => {
             html.push_str("<input type=\"checkbox\" disabled");
             if super::todo_checked(element) {
@@ -209,13 +233,18 @@ fn write_element(html: &mut String, element: &EnmlElement, resource: &mut dyn Fn
     if VOID.contains(&name) {
         return;
     }
-    write_nodes(html, &element.children, resource);
+    write_nodes(html, &element.children, missing, resource);
     html.push_str("</");
     html.push_str(name);
     html.push('>');
 }
 
-fn write_media(html: &mut String, element: &EnmlElement, resource: &mut dyn FnMut(&str) -> Held) {
+fn write_media(
+    html: &mut String,
+    element: &EnmlElement,
+    missing: &mut Vec<Option<String>>,
+    resource: &mut dyn FnMut(&str) -> Held,
+) {
     let held = match element.attribute("hash") {
         Some(hash) => resource(&hash.trim().to_ascii_lowercase()),
         None => Held::Elsewhere(None),
@@ -237,9 +266,17 @@ fn write_media(html: &mut String, element: &EnmlElement, resource: &mut dyn FnMu
             }
             html.push('>');
         }
-        Held::Elsewhere(name) => {
+        Held::Elsewhere(Some(name)) => {
             html.push_str("<span style=\"color: #777;\">[");
-            push_text(html, name.as_deref().unwrap_or("Missing attachment"));
+            push_text(html, &name);
+            html.push_str("]</span>");
+        }
+        Held::Elsewhere(None) => {
+            let detail = super::media_detail(element);
+            let label = super::missing_placeholder(detail.as_deref());
+            missing.push(detail);
+            html.push_str("<span style=\"color: #777;\">[");
+            push_text(html, &label);
             html.push_str("]</span>");
         }
     }

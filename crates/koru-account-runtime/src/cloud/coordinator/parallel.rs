@@ -72,7 +72,9 @@ impl<A: Api, H: Host> Coordinator<A, H> {
                             running += 1;
                             break;
                         }
-                        Err(error) => self.finish_session(lane, Err(error), failure, &mut hinted),
+                        Err(error) => {
+                            self.finish_session(lane, Err(error), clock, failure, &mut hinted)
+                        }
                     }
                 }
             }
@@ -114,7 +116,7 @@ impl<A: Api, H: Host> Coordinator<A, H> {
             if (expired || removed) && lane.attempt == 0 {
                 lane.attempt = 1;
             } else {
-                self.finish_session(lane, result, failure, &mut hinted);
+                self.finish_session(lane, result, clock, failure, &mut hinted);
             }
         }
         hinted
@@ -172,15 +174,32 @@ impl<A: Api, H: Host> Coordinator<A, H> {
         &mut self,
         lane: &mut Lane,
         result: Result<SessionReport, Failure>,
+        clock: &dyn Clock,
         failure: &mut Option<Failure>,
         hinted: &mut bool,
     ) {
+        const ACCOUNT_NOTE_LIMIT: &str = "account_note_limit";
+        const NOTE_LIMIT_BACKOFF_BASE: Duration = Duration::from_secs(60);
+        const NOTE_LIMIT_BACKOFF_CAP: Duration = Duration::from_secs(15 * 60);
+
         let session = lane.current.take().expect("active session");
         let permit = &session.scoped.permit;
         match result {
             Ok(report) => {
                 if report.error_code.is_none() {
                     self.removal_refresh.remove(&session.owner);
+                }
+                if report.error_code == Some(ACCOUNT_NOTE_LIMIT) {
+                    let next_delay = self
+                        .note_limit_backoff
+                        .get(&session.owner)
+                        .map(|&(prev, _)| prev.saturating_mul(2).min(NOTE_LIMIT_BACKOFF_CAP))
+                        .unwrap_or(NOTE_LIMIT_BACKOFF_BASE);
+                    let next_at = clock.monotonic() + next_delay;
+                    self.note_limit_backoff
+                        .insert(session.owner, (next_delay, next_at));
+                } else {
+                    self.note_limit_backoff.remove(&session.owner);
                 }
                 // A lane that answered with a code says something; a settled
                 // one is the ordinary end of every pass and goes to debug.

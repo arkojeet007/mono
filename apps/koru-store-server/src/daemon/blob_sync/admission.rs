@@ -5,7 +5,7 @@
 //! return that exact Workspace/incarnation in its owner-only usage page.
 
 use super::*;
-use koru_account_core::{cloud_admission::Binding, cloud_plan::CloudTier};
+use koru_account_core::cloud_admission::Binding;
 use koru_network_iroh::cloud::client_io::reconcile::UploadAdmissionHolds;
 use std::{collections::BTreeMap, sync::Weak, time::Duration};
 use uuid::Uuid;
@@ -23,7 +23,6 @@ pub(super) struct Observer {
     access: Arc<ControlAccess>,
     control: Arc<HttpControlPlane>,
     owners: Mutex<BTreeMap<Uuid, BTreeMap<WorkspaceId, Entry>>>,
-    tiers: Mutex<BTreeMap<Uuid, (CloudTier, i64)>>,
 }
 
 impl Observer {
@@ -37,50 +36,7 @@ impl Observer {
             access,
             control,
             owners: Mutex::new(BTreeMap::new()),
-            tiers: Mutex::new(BTreeMap::new()),
         })
-    }
-
-    /// Current Cloud tier for `owner`, cached until its `valid_until_millis`
-    /// boundary (at most 60s). Returns `None` if no authenticated Cloud access
-    /// is available or the read fails, so transient offline states never
-    /// falsely pause sync.
-    pub(super) async fn ensure_account_tier(
-        &self,
-        owner: Uuid,
-        workspace: WorkspaceId,
-    ) -> Option<CloudTier> {
-        let now = now_millis();
-        if let Some(&(tier, valid_until)) = self
-            .tiers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&owner)
-            && now < valid_until
-        {
-            return Some(tier);
-        }
-        let access = self.access.access(workspace)?;
-        let fetched = tokio::time::timeout(
-            Duration::from_secs(10),
-            self.control.cloud_plan_tier(&access),
-        )
-        .await
-        .ok()
-        .and_then(Result::ok);
-        if let Some((tier, valid_until)) = fetched {
-            self.tiers
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(owner, (tier, valid_until));
-            Some(tier)
-        } else {
-            self.tiers
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(&owner)
-                .map(|(tier, _)| *tier)
-        }
     }
 
     pub(super) fn register(

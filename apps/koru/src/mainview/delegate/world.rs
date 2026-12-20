@@ -199,7 +199,7 @@ pub(crate) fn agents_for(
 /// **Where a run may work**, from the session projects this window knows.
 ///
 /// A project with no root is listed and **dimmed with the reason**, never
-/// hidden: "Set folder…" is a thing a person does to a project, and a row that
+/// hidden: *Change folder* is a thing a person does to a project, and a row that
 /// vanished would be a project they cannot find out about. The temporary
 /// folder closes the list, because it is the answer for work that belongs to
 /// no project rather than the first thing to reach for.

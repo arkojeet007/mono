@@ -37,7 +37,7 @@ use winit::event::MouseScrollDelta;
 use winit::keyboard::{Key, ModifiersState};
 use winit::window::CursorIcon;
 
-use crate::code::dialog::AgentOption;
+use crate::code::agent_option::AgentOption;
 
 /// A concrete `(agent, model, effort, fast)` selection returned when the user
 /// picks a model or adjusts Effort / Fast / Context in the shared picker.

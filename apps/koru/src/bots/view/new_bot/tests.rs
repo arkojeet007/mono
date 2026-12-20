@@ -973,15 +973,14 @@ fn a_failure_keeps_the_dialog_open_with_the_forms_own_words() {
         BotCommand::RetryBotCreation { request_id },
         "by the same request"
     );
-    // Closing it now keeps the creation: the create tab, not nothing.
-    assert_eq!(fx.key(NamedKey::Escape), Outcome::OpenForm);
-    assert_eq!(fx.dialog.dismiss(), Outcome::OpenForm);
-    let tab = fx.dialog.into_tab();
-    assert!(tab.is_creating());
+    // Closing it now parks the held creation instead of opening a create tab.
+    assert_eq!(fx.key(NamedKey::Escape), Outcome::Park);
+    assert_eq!(fx.dialog.dismiss(), Outcome::Park);
+    assert!(fx.dialog.held());
     assert_eq!(
-        tab.create_form().map(|form| form.request()),
+        fx.dialog.host.create_form().map(|form| form.request()),
         Some(request_id),
-        "the same draft, in the strip"
+        "the same draft stays parked"
     );
 
     // A refusal before anything was made.

@@ -1752,7 +1752,7 @@ pub fn paste_unformatted<E: Editing + ?Sized>(e: &mut E, ws: &mut WorkspaceDoc) 
 
 /// The clipboard's visible text, flattened the way
 /// [`paste_unformatted`] flattens it. `None` when it holds nothing readable.
-fn unformatted_text(ws: &WorkspaceDoc) -> Option<String> {
+pub(crate) fn unformatted_text(ws: &WorkspaceDoc) -> Option<String> {
     let label = |attr: &Attr| pillinfo::info_for(ws, attr).label;
     let text = match take() {
         Taken::Rows(rows, _) => rows
@@ -3702,6 +3702,28 @@ mod tests {
                 .has(Mark::Bold),
             "the visible text arrived without the source mark"
         );
+    }
+
+    /// A message's host may keep a long text beside it. A line still goes in,
+    /// and *Paste as plain text* always does.
+    #[test]
+    fn a_message_hands_out_a_long_text_when_its_host_takes_it() {
+        let pasted = |text: &str, action| {
+            fixture();
+            assert!(platform_set_text(text));
+            let (mut ws, mut e) = editor_over(&[("", 0)]);
+            e.view.apply_policy(crate::policy::Policy::Composer);
+            e.view.sets_long_paste_aside = true;
+            assert!(e.act(&mut ws, action));
+            let rows = e.body.rows.iter().map(|row| row.text.to_string());
+            (e.view.wants_paste_aside.take(), rows.collect::<Vec<_>>())
+        };
+        let empty = vec![String::new()];
+        let long = "one\ntwo";
+        assert_eq!(pasted(long, Action::Paste), (Some(long.into()), empty));
+        let lines = vec!["one".to_owned(), "two".to_owned()];
+        assert_eq!(pasted(long, Action::PastePlain), (None, lines));
+        assert_eq!(pasted("one", Action::Paste), (None, vec!["one".into()]));
     }
 
     /// ...and it is export only. Nothing parses `#` on the way in, or the old

@@ -1077,16 +1077,19 @@ impl crate::ChatSurface {
             self.agent_status
                 .entry(id.clone())
                 .or_insert(AgentStatus::Checking);
-            self.send_command(crate::reader::Command::Validate(id));
+            // Nobody waits for it, so a full queue is nothing to report: one
+            // that did not fit still reads as checking, and is asked again.
+            self.send_model_prefetch(id);
         }
     }
 
-    /// While the picker or the *Local agents* card is showing and some agent
-    /// is still being checked, ask again every little while: the service
+    /// While the picker or the *Local agents* card is showing, or words wait to
+    /// be sent, and some agent is still being checked, ask again every little while: the service
     /// answers from a cached snapshot, and a re-probe it asked the host for
     /// lands there without anyone pressing anything.
     pub(crate) fn follow_agent_checks(&mut self, now: std::time::Instant) {
         let showing = self.chat_model_open
+            || self.waits_to_send()
             || (self.setup_open && self.setup_provider == crate::SetupProvider::Agents);
         if !showing
             || !self

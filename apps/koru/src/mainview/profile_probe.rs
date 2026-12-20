@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Which `+` menu profile rows this machine can launch, probed off the loop
+//! Which session menu profile rows this machine can launch, probed off the loop
 //! thread.
 //!
-//! The `+` menu's *Shell* and *Agents* flyouts list programs a machine
+//! The session menu's *Shell* and *Agents* flyouts list programs a machine
 //! may not have, and a row that launches nothing should say so before it is
 //! pressed — the same probe-and-dim Koru Terminal's launch menus do. An
 //! *Agents* flyout goes one further and leaves a missing agent out
@@ -17,7 +17,7 @@
 //! rows when a fresh one lands.
 //!
 //! Why not the session backend's `BackendEvent::Profiles`? That backend is
-//! made on first session *use* and probes once at spawn — the `+` menu needs
+//! made on first session *use* and probes once at spawn — the session menu needs
 //! an answer before any session exists and a fresh one each time it opens.
 //! The wake plumbing is the same either way: `AgentLink::wake_proxy`, the
 //! proxy every per-window worker wakes the loop through.
@@ -85,7 +85,7 @@ impl ProfileProbe {
     }
 
     /// Start a probe on a worker, unless one is already out. Never blocks:
-    /// the caller (opening the `+` menu) shows the last known answer and the
+    /// the caller (opening the session menu) shows the last known answer and the
     /// wake ends the loop's wait when the fresh one lands. `wake` is `None`
     /// exactly when the shell has no event loop — every test — and the cache
     /// still updates; only the unprompted repaint is lost.

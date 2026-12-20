@@ -136,3 +136,55 @@ fn workspace_image_viewer_ignores_a_superseded_or_other_workspace_delivery() {
         Some(PaneRequest::OpenFile(first))
     );
 }
+
+/// The second press of a double-click grabs the row, and the picture the first
+/// click asked for arrives before the release. The viewer takes that release.
+#[test]
+fn a_row_pressed_before_the_viewer_opened_is_let_go_by_the_release_the_viewer_takes() {
+    let (mut view, mut workspace) = crate::mainview::harness::container();
+    let file = DocumentId::new();
+    let node = NodeId::from_uuid(file.as_uuid());
+    View::set_entries(
+        &mut view,
+        vec![koru_core::explore::ExploreEntry {
+            id: file,
+            parent: None,
+            ordinal: 0,
+            title: "Picture.png".into(),
+            kind: koru_core::explore::KIND_FILE.into(),
+            mime: Some("image/png".into()),
+            note: None,
+            trashed_at: None,
+            trashed_by: None,
+        }],
+        None,
+    );
+    assert!(View::open_file_search_target(&mut view, node));
+    view.refresh_explore(&workspace.ws, true);
+    let (_, row) = view
+        .explore
+        .row_rects(view.explore_area())
+        .into_iter()
+        .find(|(i, _)| view.explore.row_node(*i) == Some(node))
+        .expect("the picture has a row");
+    let (x, y) = (row.x + row.w * 0.4, row.centre().1);
+
+    for drag_first in [false, true] {
+        assert!(view.begin_file_image(file));
+        View::mouse_down(&mut view, &mut workspace.ws, x, y, false);
+        assert!(view.explore.drag_active(), "the press grabs the row");
+        if drag_first {
+            View::mouse_move(&mut view, x, y + 40.0);
+            assert!(view.explore.drag_armed());
+        }
+        assert!(view.receive_file_image(file, "Picture.png".into(), picture()));
+        assert!(View::mouse_up(&mut view, &mut workspace.ws));
+        assert!(!view.explore.pointer_active(), "the release lets it go");
+        assert!(view.lifted_viewer().is_some(), "and the viewer stays open");
+
+        assert!(view.file_image_input(|_| Outcome::Close));
+        View::mouse_move(&mut view, x, y + 80.0);
+        assert!(!view.explore.drag_active(), "nothing follows the pointer");
+        view.refresh_explore(&workspace.ws, true);
+    }
+}

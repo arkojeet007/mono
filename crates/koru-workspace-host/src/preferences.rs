@@ -54,6 +54,8 @@ pub fn adopt(section: &GlobalSettings, into: &mut Settings) -> bool {
     into.heading_weight = section.heading_weight;
     into.doc_text_size = section.document_text_size.chosen().map(|size| size.px());
     into.app_text_size = section.app_text_size.chosen().map(|size| size.px());
+    into.logo_color_light = section.logo_color_light.map(RgbColor::rgb);
+    into.logo_color_dark = section.logo_color_dark.map(RgbColor::rgb);
     into.base_color_light = section.base_color_light.map(RgbColor::rgb);
     into.base_color_dark = section.base_color_dark.map(RgbColor::rgb);
     into.accent_color_light = section.accent_color_light.map(RgbColor::rgb);
@@ -203,6 +205,16 @@ pub fn patch(authoritative: &GlobalSettings, settings: &Settings) -> GlobalPatch
     // swatch comes first in the row, so going back to the theme is a change
     // and is sent as a clear.
     for (chosen, stored, slot) in [
+        (
+            settings.logo_color_light,
+            authoritative.logo_color_light,
+            &mut patch.logo_color_light,
+        ),
+        (
+            settings.logo_color_dark,
+            authoritative.logo_color_dark,
+            &mut patch.logo_color_dark,
+        ),
         (
             settings.base_color_light,
             authoritative.base_color_light,
@@ -359,7 +371,7 @@ type Preferences = (
     ),
     (bool, Option<koru_spell::SpellLang>, bool, bool),
     (Option<u32>, Option<u32>, u8),
-    (Option<u32>, Option<u32>),
+    ((Option<u32>, Option<u32>), (Option<u32>, Option<u32>)),
     koru_settings::TextRenderingPreferences,
     u16,
 );
@@ -411,7 +423,10 @@ fn snapshot(settings: &Settings) -> Preferences {
             settings.base_color_dark,
             settings.scroll_speed,
         ),
-        (settings.accent_color_light, settings.accent_color_dark),
+        (
+            (settings.accent_color_light, settings.accent_color_dark),
+            (settings.logo_color_light, settings.logo_color_dark),
+        ),
         settings.text_rendering,
         settings.heading_weight,
     )

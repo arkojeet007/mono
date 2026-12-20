@@ -592,6 +592,14 @@ fn start_sign_in(id: &str) {
     let Some(accounts) = service().accounts.clone() else {
         return;
     };
+    // Grant foreground activation rights before spawning the hidden CLI so the
+    // browser window it launches comes to the foreground instead of opening
+    // behind Koru.
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+        let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+    }
     let signin = match accounts.start_sign_in(id) {
         Ok(signin) => Arc::new(Mutex::new(signin)),
         Err(error) => {
@@ -1092,7 +1100,15 @@ pub(crate) fn picker_choices(
         resets: limit.resets,
         low: limit.low,
     };
-    let own = koru_i18n::t(lang, koru_i18n::Key::AgentAccountSystemDefault).to_owned();
+    let own = registry
+        .default_name(kind)
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            koru_i18n::t(lang, koru_i18n::Key::AgentAccountSystemDefault).to_owned()
+        });
+    let own_color = registry
+        .default_color(kind)
+        .and_then(koru_draw::theme::workspace_color);
     let (own_limits, own_note) = limits(&(kind.to_owned(), None));
     let mut choices = Vec::new();
     // *Default*, unless the person removed it from Koru.
@@ -1100,7 +1116,7 @@ pub(crate) fn picker_choices(
         choices.push(AccountChoice {
             id: None,
             letter: tile_letter(&own),
-            color: None,
+            color: own_color,
             detail: None,
             label: own,
             active: chosen.is_none(),
@@ -1195,4 +1211,98 @@ pub(crate) fn open_sign_in_page(id: &str) {
 /// The last operation that failed, taken once.
 pub(crate) fn take_failure() -> Option<String> {
     shared().failure.take()
+}
+
+/// **An account whose active plan window is at 0%**, ready for the Bots pane
+/// and in-chat allowance banners to surface.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ExhaustedAccount {
+    pub kind: String,
+    pub provider_name: String,
+    pub account_id: Option<String>,
+    pub account_letter: String,
+    pub account_label: String,
+    pub resets_at_ms: Option<i64>,
+    pub resets_short: Option<String>,
+    pub choices: Vec<koru_ai_ui::agent_catalog::config::picker::AccountChoice>,
+    pub has_ready_alternative: bool,
+}
+
+/// Map an `AiProviderId` (e.g. `agent-claude`) to its `koru_agent_accounts`
+/// kind (`"claude"`) when accounts are supported for that provider.
+pub(crate) fn provider_kind(provider: &koru_ai_core::AiProviderId) -> Option<&str> {
+    let kind = provider.as_str().strip_prefix("agent-")?;
+    supported(kind).then_some(kind)
+}
+
+/// Short human name for an agent account kind: `"Claude"`, `"Codex"`, etc.
+pub(crate) fn provider_display_name(kind: &str) -> String {
+    match kind {
+        "claude" => "Claude".to_owned(),
+        "codex" => "Codex".to_owned(),
+        "gemini" => "Gemini".to_owned(),
+        other => plan_label(other),
+    }
+}
+
+/// Inspect `account_id` on `kind` and return its [`ExhaustedAccount`] summary
+/// when any active usage window is at 0%.
+pub(crate) fn exhausted_account_for(
+    kind: &str,
+    account_id: Option<&str>,
+) -> Option<ExhaustedAccount> {
+    if !available() || !supported(kind) {
+        return None;
+    }
+    let usage = usage(&(kind.to_owned(), account_id.map(str::to_owned)))?;
+    let reading = usage.reading()?;
+    let now_wall = now_ms();
+    let active = koru_agent_accounts::live_usage::prune_expired(&reading.windows, now_wall);
+    let exhausted: Vec<_> = active
+        .iter()
+        .filter(|window| window.left_percent() <= 0.0)
+        .collect();
+    if exhausted.is_empty() {
+        return None;
+    }
+    // When multiple windows are exhausted (e.g. 5h and week), the account is
+    // blocked until the latest of those resets.
+    let resets_at_ms = exhausted.iter().filter_map(|w| w.resets_at_ms).max();
+    let lang = crate::format::lang();
+    let resets_short = resets_at_ms.map(|at| koru_i18n::time::relative_narrow(lang, now_wall, at));
+    let choices = picker_choices(kind, account_id);
+    let (account_letter, account_label) = choices
+        .iter()
+        .find(|c| c.id.as_deref() == account_id)
+        .map(|c| (c.letter.clone(), c.label.clone()))
+        .unwrap_or_else(|| {
+            let fallback = koru_i18n::t(lang, koru_i18n::Key::AgentAccountSystemDefault).to_owned();
+            (tile_letter(&fallback), fallback)
+        });
+    let has_ready_alternative = choices.iter().any(|c| {
+        c.id.as_deref() != account_id && c.usable && !c.limits.iter().any(|l| l.left <= 0.0)
+    });
+    Some(ExhaustedAccount {
+        kind: kind.to_owned(),
+        provider_name: provider_display_name(kind),
+        account_id: account_id.map(str::to_owned),
+        account_letter,
+        account_label,
+        resets_at_ms,
+        resets_short,
+        choices,
+        has_ready_alternative,
+    })
+}
+
+/// Short remaining-allowance string for a staged alternative account tile
+/// (e.g. `"95% left"`), using its tightest active window.
+pub(crate) fn choice_remaining_label(
+    choice: &koru_ai_ui::agent_catalog::config::picker::AccountChoice,
+) -> Option<String> {
+    choice
+        .limits
+        .iter()
+        .min_by(|a, b| a.left.total_cmp(&b.left))
+        .map(|limit| limit.amount.clone())
 }

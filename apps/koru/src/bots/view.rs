@@ -858,6 +858,11 @@ impl BotView {
         ))
     }
 
+    /// Whose conversation this is, once that is known.
+    pub(crate) fn known_bot(&self) -> Option<BotId> {
+        self.bot
+    }
+
     /// Whether this tab is still finding out whose its conversation is.
     pub(crate) fn opening(&self) -> Option<Opening> {
         (self.bot.is_none() && self.create.is_none()).then_some(self.opening)
@@ -926,9 +931,7 @@ impl BotView {
         self.create.is_none().then_some(self.chat)
     }
 
-    /// What the tab knows of its Bot. Test only: the window reads a tab's
-    /// home through [`Self::home`], which a create tab answers too (S8).
-    #[cfg(test)]
+    /// What the tab knows of its Bot.
     pub(crate) fn facts(&self) -> Option<&BotFacts> {
         self.facts.as_ref()
     }

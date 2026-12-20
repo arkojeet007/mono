@@ -227,8 +227,11 @@ fn note_limit_pause_projects_onto_account_state_and_clears_when_resumed() {
         records: vec![record(Stage::Unavailable, Some("account_note_limit"))],
         ..Default::default()
     };
+    // Notes are unlimited: even a held `account_note_limit` record from an
+    // older store never reports the account as paused.
+    state.cloud_note_limit_paused = true;
     project(&mut state, &snapshot);
-    assert!(state.cloud_note_limit_paused);
+    assert!(!state.cloud_note_limit_paused);
 
     snapshot.records = vec![record(Stage::Settled, None)];
     project(&mut state, &snapshot);

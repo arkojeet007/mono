@@ -111,10 +111,12 @@ tested without Store, I/O or telemetry. Declaration bounds are not allocated
 capacity; fresh causal content is not SQL/disk/worker evidence. Historical
 artifact source pins remain immutable rather than being relaxed for new code.
 
-Koru Voice activation adds three pure boundaries. koru-voice-ui tests its model,
-shared draw/hit geometry, keyboard behavior, every language, and real raster
+Koru Voice activation adds three pure boundaries. koru-voice-ui tests the
+pill's state, shared draw/hit geometry, every language, and real raster
 output at representative scales without opening a microphone, Store, browser,
-vault, or model cache. Agent hotkey tests use an in-memory registrar and
+vault, or model cache. The switch and chord for dictating into other apps are
+on Settings' Voice page, so koru-settings-ui tests them: with a Global link of
+its own, and handed to a host that holds the link (Koru). Agent hotkey tests use an in-memory registrar and
 command queue, including pre-ready enqueue, post failure, rapid replacement
 and stale generations. Coordinator tests fake RestoreHint, accessibility,
 Voice and insertion, proving preparation performs no UIA work and a focus race
@@ -124,7 +126,7 @@ application compatibility remain machine acceptance.
 Plan 1.6 adds colocated Voice HUD tests. koru-voice-ui pins all four lifecycle
 states, every language, representative scales, real WGPU pixels, 0/8 meter
 boundaries, shared draw/hit geometry, and proves level-only updates reuse label
-layout. Agent's voice_window tests pin Settings precedence, one terminal
+layout. Agent's voice_window tests pin one terminal
 deadline, active-state replacement, physical-position/logical-size mixed-DPI
 geometry, and counters showing no creation, draw, redraw, deadline, animation,
 or level work while hidden. koru-window pins that its passive style preserves

@@ -45,6 +45,9 @@ pub(crate) struct State {
     scan: Vec<wire::Card>,
     pub next: Option<Uuid>,
     rows: Vec<Row>,
+    /// Expanded consecutive routine timeline groups, keyed by a member card's
+    /// id and holding the current visible row limit.
+    expanded_groups: HashMap<Uuid, usize>,
     // Scope native actions to this reader, including in a split view
     // showing the same Room twice.
     room_token: Uuid,
@@ -73,6 +76,7 @@ enum Action {
         rtl: bool,
     },
     Timeline(koru_ai_core::bots::BotId, String, ChatId),
+    RoutineGroup,
     Thread(koru_ai_core::bots::BotId, String, ChatId),
     Document(DocumentId),
     /// **A file on this computer**, opened as a changed file's path is: a
@@ -94,6 +98,8 @@ struct Row {
     targets: Vec<exchange::Target>,
     replies: Vec<reply::Reply>,
     routine: bool,
+    /// Consecutive quiet routine runs collapsed into one inline control.
+    routine_group: Option<timeline::Group>,
     /// A recipient's turn that could not start: the row offers *Retry*.
     stalled: Option<exchange::Stalled>,
     /// **A document a Bot made, drawn as its tile** (2026-12-01).
@@ -137,16 +143,35 @@ impl Row {
     fn compact(&self) -> bool {
         self.tile.is_some()
             || self.handoff.is_some()
+            || self.routine_group.is_some()
             || matches!(
                 self.action,
                 Some(
                     Action::Timeline(..)
+                        | Action::RoutineGroup
                         | Action::Thread(..)
                         | Action::Review(..)
                         | Action::RoomPause { .. }
                         | Action::AddParticipant { .. }
                 ) | None
             )
+    }
+    fn focus_stops(&self) -> usize {
+        if let Some(group) = &self.routine_group {
+            group.focus_stops()
+        } else {
+            self.targets.len()
+        }
+    }
+    fn focus_key(&self, target_cursor: usize) -> koru_draw::el::Key {
+        if let Some(group) = &self.routine_group {
+            group.focus_key(target_cursor)
+        } else {
+            self.targets
+                .get(target_cursor)
+                .map(exchange::target_key)
+                .unwrap_or_else(|| koru_draw::el::Key::model(self.id.as_u128(), "bot-thread"))
+        }
     }
     fn compact_tree(
         &self,
@@ -157,6 +182,9 @@ impl Row {
     ) -> koru_draw::el::El {
         if let Some(tile) = &self.tile {
             return tile::tree(self, tile);
+        }
+        if let Some(group) = &self.routine_group {
+            return timeline::group_tree(group, engine, faces, width);
         }
         if matches!(self.action, Some(Action::Timeline(..))) {
             return timeline::tree(self, engine, faces, width);
@@ -507,6 +535,7 @@ impl ChatSurface {
                 targets: Vec::new(),
                 replies: Vec::new(),
                 routine: false,
+                routine_group: None,
                 stalled: None,
                 tile: None,
                 handoff: None,
@@ -730,17 +759,18 @@ impl ChatSurface {
                 );
             }
         }
+        let mut routine_runs: HashMap<Uuid, timeline::Run> = HashMap::new();
         for card in &state.navigation.items {
             if state.snapshot.conversation.label.purpose == koru_ai_core::bots::BotChatPurpose::Main
                 && card.dispatches.is_empty()
                 && let (Some(bot), Some(thread)) = (card.bot, card.thread)
             {
                 if !oldest_loaded.is_some_and(|oldest| card.sequence < oldest) {
-                    let (heading, body) = timeline::describe(
-                        card,
-                        state.navigation.references.items.get(&card.id),
-                        lang,
-                    );
+                    let summary = state.navigation.references.items.get(&card.id);
+                    let (heading, body) = timeline::describe(card, summary, lang);
+                    if let Some(run) = timeline::collapsible_run(card, summary, lang, now) {
+                        routine_runs.insert(card.id, run);
+                    }
                     push(
                         card.id,
                         heading,
@@ -809,6 +839,7 @@ impl ChatSurface {
                     targets: Vec::new(),
                     replies: Vec::new(),
                     routine: false,
+                    routine_group: None,
                     stalled: None,
                     handoff: None,
                     tile: Some(tile::Tile {
@@ -853,6 +884,7 @@ impl ChatSurface {
                 targets: Vec::new(),
                 replies: Vec::new(),
                 routine: false,
+                routine_group: None,
                 stalled: None,
                 handoff: None,
                 tile: Some(tile::Tile {
@@ -902,6 +934,7 @@ impl ChatSurface {
                 targets: Vec::new(),
                 replies: Vec::new(),
                 routine: false,
+                routine_group: None,
                 stalled: None,
                 tile: None,
                 handoff: Some(card),
@@ -984,6 +1017,7 @@ impl ChatSurface {
                         | Action::AddParticipant { .. }
                         | Action::RoomPause { .. }
                         | Action::Timeline(..)
+                        | Action::RoutineGroup
                         | Action::Document(..)
                         | Action::File(..)
                         | Action::Review(..),
@@ -993,6 +1027,12 @@ impl ChatSurface {
                 sequences.get(&row.id).copied().unwrap_or(0),
             )
         });
+        timeline::collapse_runs(
+            &mut rows,
+            &mut routine_runs,
+            &state.navigation.expanded_groups,
+            lang,
+        );
         // Tiles side by side where the chat is wide enough: each line's
         // second place goes to the next tile under the same message.
         let two_up = width >= tile::TWO_UP_MIN;
@@ -1072,8 +1112,20 @@ impl ChatSurface {
             Vec::new()
         };
         if let Some(id) = focused {
-            if let Some(index) = rows.iter().position(|r| r.id == id && r.action.is_some()) {
+            if let Some(index) = rows.iter().position(|r| {
+                r.action.is_some()
+                    && (r.id == id
+                        || r.routine_group
+                            .as_ref()
+                            .is_some_and(|g| g.runs.iter().any(|run| run.card_id == id)))
+            }) {
                 state.navigation.cursor = index;
+                let stops = rows[index].focus_stops();
+                if stops > 0 {
+                    state.navigation.target_cursor = state.navigation.target_cursor.min(stops - 1);
+                } else {
+                    state.navigation.target_cursor = 0;
+                }
             } else {
                 self.focus = Focus::Composer;
                 self.composer.set_focused(true);
@@ -1226,22 +1278,21 @@ impl ChatSurface {
                 let tree = row.compact_tree(&mut self.engine, &self.bot_faces, rect.w, &links);
                 let bounds =
                     questions::elements::layout(&tree, rect, koru_draw::el::FrameCx::root());
-                let key = row
-                    .targets
-                    .get(nav.target_cursor)
-                    .map(exchange::target_key)
-                    .unwrap_or_else(|| koru_draw::el::Key::model(row.id.as_u128(), "bot-thread"));
+                let key = row.focus_key(nav.target_cursor);
                 let frame = questions::elements::layout(
                     &tree,
                     rect,
                     koru_draw::el::FrameCx::root().with_interaction(koru_draw::el::Interaction {
-                        hot: bounds.hit_at(self.pointer.0, self.pointer.1),
+                        hot: pointer.and_then(|(px, py)| bounds.hit_at(px, py)),
                         pressed: None,
                         focused: (self.focus == Focus::ManagedNavigation && nav.cursor == i)
                             .then_some(key),
                     }),
                 );
                 frame.paint(&tree, canvas, root, &mut self.engine);
+                if row.routine_group.is_some() {
+                    timeline::paint_group_border(&frame, canvas, root);
+                }
                 continue;
             }
             Actions {
@@ -1318,6 +1369,33 @@ impl ChatSurface {
                 continue;
             }
             if row.compact() {
+                if let Some(group) = row.routine_group.clone() {
+                    let tree =
+                        timeline::group_tree(&group, &mut self.engine, &self.bot_faces, rect.w);
+                    let frame =
+                        questions::elements::layout(&tree, rect, koru_draw::el::FrameCx::root());
+                    let Some(hit) = frame.hit_at(x, y) else {
+                        return None;
+                    };
+                    if hit == timeline::group_toggle_key(group.id) {
+                        self.toggle_routine_group(&group);
+                        return Some(true);
+                    }
+                    if hit == timeline::group_more_key(group.id) {
+                        self.show_more_routine_group(&group);
+                        return Some(true);
+                    }
+                    if let Some(run) = group
+                        .visible_runs()
+                        .iter()
+                        .find(|run| timeline::run_key(run.card_id) == hit)
+                    {
+                        self.navigation_mut().open =
+                            Some((run.bot, run.bot_name.clone(), run.thread));
+                        return Some(true);
+                    }
+                    return None;
+                }
                 if !row.targets.is_empty() || row.routine {
                     let tree = row.compact_tree(
                         &mut self.engine,
@@ -1443,7 +1521,7 @@ impl ChatSurface {
             .as_mut()
             .map_or(&mut self.host_navigation, |state| &mut state.navigation);
         if matches!(key, Key::Named(NamedKey::Tab)) && !koru_keys::is_chord(mods) {
-            let targets = nav.rows.get(nav.cursor).map_or(0, |row| row.targets.len());
+            let targets = nav.rows.get(nav.cursor).map_or(0, Row::focus_stops);
             if !mods.shift_key() && nav.target_cursor + 1 < targets {
                 nav.target_cursor += 1;
                 return Some(true);
@@ -1462,7 +1540,7 @@ impl ChatSurface {
             if let Some(index) = next {
                 nav.cursor = index;
                 nav.target_cursor = if mods.shift_key() {
-                    nav.rows[index].targets.len().saturating_sub(1)
+                    nav.rows[index].focus_stops().saturating_sub(1)
                 } else {
                     0
                 };
@@ -1490,6 +1568,30 @@ impl ChatSurface {
         None
     }
     fn activate_managed_navigation(&mut self, index: usize) -> bool {
+        if let Some(group) = self
+            .navigation()
+            .rows
+            .get(index)
+            .and_then(|row| row.routine_group.clone())
+        {
+            let cursor = self.navigation().target_cursor;
+            if !group.expanded || cursor == 0 {
+                self.toggle_routine_group(&group);
+                return true;
+            }
+            let visible = group.visible_count();
+            if cursor <= visible
+                && let Some(run) = group.runs.get(cursor - 1)
+            {
+                self.navigation_mut().open = Some((run.bot, run.bot_name.clone(), run.thread));
+                return true;
+            }
+            if group.has_more() {
+                self.show_more_routine_group(&group);
+                return true;
+            }
+            return false;
+        }
         if let Some(target) = self
             .navigation()
             .rows
@@ -1555,6 +1657,7 @@ impl ChatSurface {
                 }
             }
             Action::Review(bot, occurrence) => return self.open_routine_result(bot, occurrence),
+            Action::RoutineGroup => return false,
             Action::Thread(bot, name, chat) | Action::Timeline(bot, name, chat) => {
                 state.navigation.open = Some((bot, name, chat));
                 return true;
@@ -1580,6 +1683,118 @@ impl ChatSurface {
             self.messages_dirty = true;
         }
         true
+    }
+
+    fn toggle_routine_group(&mut self, group: &timeline::Group) {
+        let nav = self.navigation_mut();
+        let was_expanded = group.expanded;
+        for run in &group.runs {
+            nav.expanded_groups.remove(&run.card_id);
+        }
+        if !was_expanded {
+            nav.expanded_groups
+                .insert(group.id, timeline::INITIAL_VISIBLE);
+        }
+        nav.target_cursor = 0;
+        self.refresh_managed_navigation_layout((!was_expanded).then_some(group.id));
+    }
+
+    fn show_more_routine_group(&mut self, group: &timeline::Group) {
+        let next_limit = group.visible_limit.saturating_add(timeline::PAGE_STEP);
+        let nav = self.navigation_mut();
+        for run in &group.runs {
+            nav.expanded_groups.remove(&run.card_id);
+        }
+        nav.expanded_groups.insert(group.id, next_limit);
+        self.refresh_managed_navigation_layout(Some(group.id));
+    }
+
+    fn refresh_managed_navigation_layout(&mut self, reveal_group: Option<Uuid>) {
+        let width = if self.message_width > 0.0 {
+            self.message_width
+        } else if self.conversation_hit_rect.w > 0.0 {
+            self.conversation_hit_rect.w
+        } else {
+            self.conversation_rect().w
+        };
+        if width <= 0.0 {
+            self.messages_dirty = true;
+            return;
+        }
+        self.rebuild_managed_navigation(width);
+        self.position_conversation_items();
+        let viewport_h = if self.conversation_hit_rect.h > 0.0 {
+            self.conversation_hit_rect.h
+        } else {
+            self.conversation_rect().h
+        };
+        let content_extent = self.conversation_content_extent();
+        self.conversation_extent = self
+            .pending_question_anchor
+            .into_iter()
+            .chain(self.question_navigation_anchor)
+            .fold(content_extent, |extent, top| extent.max(top + viewport_h));
+        if viewport_h > 0.0 {
+            if let Some(group_id) = reveal_group
+                && let Some((row_top, row_bottom)) = self
+                    .navigation()
+                    .rows
+                    .iter()
+                    .find(|row| {
+                        row.top.is_finite()
+                            && row
+                                .routine_group
+                                .as_ref()
+                                .is_some_and(|group| group.id == group_id)
+                    })
+                    .map(|row| (row.top, row.top + row.height + CARD_GAP))
+                && row_bottom > self.conversation_scroll + viewport_h
+            {
+                let target = (row_bottom - viewport_h)
+                    .min(row_top)
+                    .max(self.conversation_scroll);
+                self.conversation_scroll = target;
+            }
+            let max_scroll = (self.conversation_extent - viewport_h).max(0.0);
+            self.conversation_scroll = self.conversation_scroll.clamp(0.0, max_scroll);
+        }
+    }
+
+    pub(crate) fn managed_navigation_hover_changed(
+        &mut self,
+        old: (f32, f32),
+        now: (f32, f32),
+        covered: bool,
+    ) -> bool {
+        let area = self.conversation_hit_rect;
+        let old_in = area.contains(old.0, old.1);
+        let now_in = !covered && area.contains(now.0, now.1);
+        if !old_in && !now_in {
+            return false;
+        }
+        let hit_at =
+            |surface: &mut Self, x: f32, y: f32, active: bool| -> Option<koru_draw::el::Key> {
+                if !active {
+                    return None;
+                }
+                let scroll = surface.conversation_scroll;
+                let index = surface.navigation().rows.iter().position(|row| {
+                    row.routine_group.is_some() && row.rect(area, scroll).contains(x, y)
+                })?;
+                let rect = surface.navigation().rows[index].rect(area, scroll);
+                let group = surface.navigation().rows[index]
+                    .routine_group
+                    .as_ref()?
+                    .clone();
+                let tree =
+                    timeline::group_tree(&group, &mut surface.engine, &surface.bot_faces, rect.w);
+                let frame =
+                    questions::elements::layout(&tree, rect, koru_draw::el::FrameCx::root());
+                frame.hit_at(x, y)
+            };
+        let before = hit_at(self, old.0, old.1, old_in);
+        let after = hit_at(self, now.0, now.1, now_in);
+        before != after
     }
 }
 

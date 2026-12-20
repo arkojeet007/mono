@@ -66,6 +66,7 @@ use koru_workspace_host::accessibility::{
 use koru_workspace_host::routing::Blockers;
 
 use super::MainView;
+pub(crate) use super::new_bot::element_node;
 use super::tab::TabView;
 use crate::panes::explore::accessibility::Context as ExploreContext;
 
@@ -302,6 +303,7 @@ impl MainView {
         // it exposes is drawn there, and somebody walking the chrome on their
         // way into the document passes "is my work saved" before they arrive
         // rather than after they have left. See `persistence.rs`.
+        out.extend(self.dock_semantics(cx));
         out.extend(self.persistence_semantics(cx));
         // **Beside the save status, and for its reason.** *Is my work saved*
         // and *when will Koru remind me about this* are the two questions a
@@ -441,6 +443,9 @@ impl MainView {
             && let Some(key) = view.focus()
         {
             return Some(bot_occurrence(&cx, key));
+        }
+        if let Some(focus) = self.new_tab_focus(&cx) {
+            return Some(focus);
         }
         if let Some(query) = commands::focus(self, &cx) {
             return Some(query);
@@ -654,16 +659,7 @@ impl MainView {
                 rev.byte(0);
             }
         }
-        // The launcher, the same: a new opening, or its highlight moving.
-        match self.launcher.as_ref().map(|ask| &ask.launcher) {
-            Some(launcher) => {
-                rev.u64(launcher.instance());
-                rev.u64(launcher.tile_instance(launcher.highlight()));
-            }
-            None => {
-                rev.byte(0);
-            }
-        }
+        self.revise_launcher(rev);
         // The Tasks page, when it is the tab in front of the person. It is part
         // of the chrome's fingerprint rather than the body's because it is
         // re-sent whole with the chrome: a row ticked on it has to make the
@@ -683,6 +679,7 @@ impl MainView {
         // What the Store has confirmed about the document in front of the
         // person, and whether anything about saving has become news.
         self.persistence_revision(rev);
+        rev.bool(self.dock_rect().is_some());
         // …and what it has confirmed about that item's reminders.
         self.reminder_revision(rev);
         commands::revise(self, rev);
@@ -762,7 +759,10 @@ impl MainView {
         if place_chooser::action(self, ws, target, action) {
             return true;
         }
-        if launcher::action(self, target, action) {
+        if self.launcher_action(target, action) {
+            return true;
+        }
+        if self.dock_action(target, action) {
             return true;
         }
         if persistence::action(self, target, action) {
@@ -1206,6 +1206,7 @@ impl MainView {
                     .tasks_semantics(cx)
                     .or_else(|| self.manage_semantics(cx))
                     .or_else(|| self.ocr_semantics(cx))
+                    .or_else(|| self.new_tab_semantics(cx))
                 {
                     node = node.with_children(vec![page]);
                 } else if let Some(canvas) = self.canvas_semantics(cx) {

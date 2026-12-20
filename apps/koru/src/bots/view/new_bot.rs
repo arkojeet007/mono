@@ -367,10 +367,10 @@ pub(crate) enum Outcome {
     Changed,
     /// Take the dialog down. Nothing was sent, so nothing was created.
     Cancel,
-    /// Take the dialog down and put its draft in the strip as the create
-    /// tab: the person closed the dialog while the owner may hold the
-    /// creation.
-    OpenForm,
+    /// Take the dialog down and keep its held creation parked in the window:
+    /// maintenance keeps advancing it to completion, and *New bot* brings the
+    /// modal back on the same draft rather than opening the retired create tab.
+    Park,
     /// Put the dialog aside with its draft and open the agents settings;
     /// *New bot* brings it back.
     ManageAgents,
@@ -555,6 +555,11 @@ impl NewBotDialog {
     /// answers by.
     pub(crate) fn draft_bot(&self) -> Option<BotId> {
         self.host.create_bot()
+    }
+
+    /// The workspace this draft is creating a Bot in.
+    pub(crate) fn home(&self) -> Option<WorkspaceId> {
+        self.host.home()
     }
 
     /// The name typed so far.
@@ -1849,10 +1854,10 @@ impl NewBotDialog {
 
     /// **Cancel, Escape and Close.** With nothing sent the draft is dropped
     /// and nothing was created; once the owner may hold the creation the
-    /// draft goes to the strip as the create tab instead.
+    /// dialog steps aside with it parked instead of opening a create tab.
     pub(crate) fn dismiss(&mut self) -> Outcome {
         if self.held() {
-            Outcome::OpenForm
+            Outcome::Park
         } else {
             Outcome::Cancel
         }

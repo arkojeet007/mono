@@ -5,7 +5,7 @@
 use super::*;
 use crate::model::{LifecycleFilter, SearchQuery, field};
 use koru_projection::model::ListedDocument;
-use koru_store_core::ids::DocumentId;
+use koru_store_core::ids::{DocumentId, WorkspaceId};
 
 fn listed(document: &DocumentId, title: &str) -> ListedDocument {
     ListedDocument {
@@ -501,6 +501,82 @@ fn an_empty_query_answers_with_recents() {
     assert_eq!(page.hits.len(), 1);
     assert_eq!(page.hits[0].title, "Roadmap");
     assert_eq!(page.hits[0].breadcrumb, "Acme / Roadmap");
+}
+
+/// A search is remembered where it led. One made in a workspace of another
+/// profile is never offered here, whatever it says.
+#[test]
+fn a_search_is_offered_only_where_it_led() {
+    let index = SearchIndex::in_memory().unwrap();
+    let (work, home) = (WorkspaceId::new(), WorkspaceId::new());
+    let at = |workspace: &WorkspaceId, text: &str, when| {
+        index
+            .record_query(&workspace.to_storage(), text, when)
+            .unwrap();
+    };
+    at(&work, "salary review", 1);
+    at(&work, "Roadmap", 2);
+    at(&home, "roadmap", 3);
+    at(&home, "dentist", 4);
+
+    let offered = |workspaces: Vec<WorkspaceId>, excluded_workspaces: Vec<WorkspaceId>| {
+        let query = SearchQuery {
+            workspaces,
+            excluded_workspaces,
+            ..Default::default()
+        };
+        let recent = index.recent_queries(&query, 8).unwrap();
+        recent.into_iter().map(|r| r.text).collect::<Vec<_>>()
+    };
+    assert_eq!(offered(vec![work], vec![]), ["Roadmap", "salary review"]);
+    assert_eq!(offered(vec![home], vec![]), ["dentist", "roadmap"]);
+    assert_eq!(offered(vec![], vec![home]), ["Roadmap", "salary review"]);
+    // Both: each text once, as it was last written.
+    assert_eq!(
+        offered(vec![work, home], vec![]),
+        ["dentist", "roadmap", "salary review"]
+    );
+
+    // Twenty are kept for each, so one workspace cannot push out another's.
+    for n in 0..30 {
+        at(&work, &format!("query {n}"), 10 + n);
+    }
+    assert_eq!(
+        index
+            .recent_queries(&SearchQuery::default(), 99)
+            .unwrap()
+            .len(),
+        20
+    );
+    assert_eq!(offered(vec![home], vec![]), ["dentist", "roadmap"]);
+}
+
+/// The list before did not say where a search was made, so it is not kept.
+#[test]
+fn searches_kept_without_their_workspace_are_dropped() {
+    let connection = Connection::open_in_memory().unwrap();
+    connection
+        .execute_batch(
+            "CREATE TABLE recent_queries (
+                normalized TEXT PRIMARY KEY, text TEXT NOT NULL, used_at_ms INTEGER NOT NULL);
+             INSERT INTO recent_queries VALUES ('salary', 'salary', 1);",
+        )
+        .unwrap();
+    connection
+        .pragma_update(None, "user_version", SEARCH_SCHEMA_VERSION)
+        .unwrap();
+    let index = SearchIndex::over(connection, crate::fuzzy::SharedVocabulary::ready()).unwrap();
+    let left: i64 = index
+        .connection
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name = 'recent_queries'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
+    let offered = index.recent_queries(&SearchQuery::default(), 8).unwrap();
+    assert!(offered.is_empty());
 }
 
 /// A preview reads document order and starts after the title rather than

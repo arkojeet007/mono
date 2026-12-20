@@ -85,10 +85,6 @@ pub(crate) enum Layer {
     /// opening it takes any menu down, so the two never stand together, and
     /// it is the more recent of the two by construction.
     PlaceChooser,
-    /// The `+` button's New… dialog. Beside the place chooser and above
-    /// `Menu` for the same reason: opening it takes any menu down, and
-    /// Alt on a tile closes it before the chooser opens.
-    Launcher,
     Menu,
     ReminderOverlay,
     ReminderManagement,
@@ -109,7 +105,7 @@ impl Layer {
     /// projection publishes the standing blocker and nothing beneath it, and
     /// the test that every kind of blocker publishes the control it focuses
     /// walks *this* table rather than a second list of kinds to keep in step.
-    pub(crate) const ALL: [Self; 25] = [
+    pub(crate) const ALL: [Self; 24] = [
         Self::FontPicker,
         Self::MoveTo,
         Self::Search,
@@ -128,7 +124,6 @@ impl Layer {
         Self::Recording,
         Self::NewBot,
         Self::PlaceChooser,
-        Self::Launcher,
         Self::Menu,
         Self::ReminderOverlay,
         Self::ReminderManagement,
@@ -166,7 +161,6 @@ impl Layer {
             // dictation surface this release.
             Self::NewBot => Blockers::Modal(ModalKind::NewBot),
             Self::PlaceChooser => Blockers::Modal(ModalKind::PlaceChooser),
-            Self::Launcher => Blockers::Modal(ModalKind::Launcher),
             Self::Menu => Blockers::Modal(ModalKind::ContextMenu),
             Self::ReminderOverlay => Blockers::Modal(ModalKind::ReminderOverlay),
             Self::ReminderManagement => Blockers::Modal(ModalKind::ReminderManagement),
@@ -195,6 +189,7 @@ impl MainView {
                 TabView::Leaf(_) => "document",
                 TabView::Welcome(_) => "welcome",
                 TabView::Home(_) => "home",
+                TabView::NewTab(_) => "new-tab",
                 TabView::Trash(_) => "trash",
                 TabView::Tasks(_) => "tasks",
                 TabView::Settings(_) => "settings",
@@ -248,7 +243,6 @@ impl MainView {
             Layer::Recording => self.recording_modal.is_some(),
             Layer::NewBot => self.new_bot_open(),
             Layer::PlaceChooser => self.place_chooser.is_some(),
-            Layer::Launcher => self.launcher.is_some(),
             Layer::Menu => self.menu.is_some() || self.mini_app_pins.menu.is_some(),
             Layer::ReminderOverlay => self.reminder_shell.overlay_live(),
             Layer::ReminderManagement => self.reminder_creation.is_management(),
@@ -322,6 +316,7 @@ impl MainView {
                 .focused_body_leaf()
                 .map(|leaf| leaf.editable_target(TabId(self.tabs().active())))
                 .unwrap_or(EditableTarget::None),
+            TabView::NewTab(_) => EditableTarget::Field(FieldId::Search),
             TabView::Welcome(_)
             | TabView::Home(_)
             | TabView::Settings(_)
@@ -498,26 +493,46 @@ impl MainView {
                 // Search owns result/completion invalidation. Editing its bare
                 // field would show words while leaving the old result page.
                 if field == FieldId::Search {
-                    return self.search.as_mut().is_some_and(|s| s.dictate(action));
+                    let front = self.panes.focused_mut().active_mut();
+                    let page = match (&mut self.search, &mut front.view) {
+                        (Some(search), _) => Some(search),
+                        (None, TabView::NewTab(page)) => page.surface_mut(),
+                        _ => None,
+                    };
+                    return page.is_some_and(|page| page.dictate(action));
                 }
-                let Some(mut compose) = self.compose_into(field) else {
-                    return false;
+                let handled = {
+                    let Some(mut compose) = self.compose_into(field) else {
+                        return false;
+                    };
+                    match action {
+                        DictationAction::Begin { .. } => compose.begin(),
+                        DictationAction::Update { text, .. } => {
+                            compose.update(text.as_str());
+                            true
+                        }
+                        DictationAction::Commit { text, .. } => {
+                            compose.commit(text.as_str());
+                            true
+                        }
+                        DictationAction::Cancel { .. } => {
+                            compose.cancel();
+                            true
+                        }
+                    }
                 };
-                match action {
-                    DictationAction::Begin { .. } => compose.begin(),
-                    DictationAction::Update { text, .. } => {
-                        compose.update(text.as_str());
-                        true
-                    }
-                    DictationAction::Commit { text, .. } => {
-                        compose.commit(text.as_str());
-                        true
-                    }
-                    DictationAction::Cancel { .. } => {
-                        compose.cancel();
-                        true
+                if field == FieldId::Ai {
+                    match action {
+                        DictationAction::Commit { .. } => {
+                            self.ai_chat.finish_armed_dictation_send();
+                        }
+                        DictationAction::Cancel { .. } => {
+                            self.ai_chat.clear_dictation_send();
+                        }
+                        _ => {}
                     }
                 }
+                handled
             }
         }
     }

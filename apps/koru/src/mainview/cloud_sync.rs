@@ -805,7 +805,6 @@ pub(crate) fn hold_sentence(lang: Lang, code: &str) -> String {
         "file_exceeds_plan_allowance" => Some(Key::CloudUploadFileAllowance),
         "usage_unknown" => Some(Key::CloudUploadUsageUnknown),
         "account_over_quota" => Some(Key::CloudUploadAccountQuota),
-        "account_note_limit" => Some(Key::CloudUploadNoteLimit),
         "cloud_document_count_limit" => Some(Key::CloudUploadDocumentCount),
         "cloud_stored_document_bytes_limit" => Some(Key::CloudUploadDocumentBytes),
         "cloud_physical_bytes_limit" => Some(Key::CloudUploadPhysicalBytes),

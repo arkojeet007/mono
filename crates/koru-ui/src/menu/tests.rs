@@ -159,6 +159,21 @@ fn a_button_anchored_menu_hangs_back_under_the_button() {
     assert_eq!(p.x + p.w, 300.0, "the point is the menu's right edge");
 }
 
+/// A button's menu is under it, or over it when the window ends first: never
+/// on the button.
+#[test]
+fn a_buttons_menu_is_under_it_or_over_it() {
+    let hung = |y| {
+        let rows = vec![Row::Item("one"), Row::Item("two")];
+        let anchor = Anchor::Button { height: 28.0 };
+        Menu::at_width((300.0, y), rows, anchor, 200.0).panel((1280.0, 720.0))
+    };
+    let under = hung(40.0);
+    assert_eq!((under.x, under.y), (300.0, 40.0 + 28.0 + BUTTON_GAP));
+    let over = hung(680.0);
+    assert_eq!((over.x, over.y + over.h), (300.0, 680.0 - BUTTON_GAP));
+}
+
 /// A centred menu sits with its middle on the point — what a key opens it
 /// with, in the window's middle.
 #[test]

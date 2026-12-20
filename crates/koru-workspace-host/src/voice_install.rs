@@ -636,6 +636,13 @@ impl VoiceModels {
     pub fn complete(&self) -> bool {
         self.tiers.into_iter().all(|installed| installed)
     }
+
+    pub fn has_tier(&self, tier: ModelTier) -> bool {
+        match tier {
+            ModelTier::Compact => self.tiers[0],
+            ModelTier::HighAccuracy => self.tiers[1],
+        }
+    }
 }
 
 /// **Ask the disk what is installed. Never a stored answer.**
@@ -658,21 +665,26 @@ impl VoiceModels {
 /// the tray already takes: *nothing usable* is what a person can act on, and
 /// the specific failure belongs in the log beside it.
 pub fn installed_models() -> VoiceModels {
+    installed_models_at(crate::cli::root_from_args().as_deref())
+}
+
+/// Ask the disk what is installed under an explicit channel `root` (or the
+/// machine's default cache when `None`).
+pub fn installed_models_at(root: Option<&Path>) -> VoiceModels {
     if cfg!(feature = "no-model-reader") {
         return VoiceModels::default();
     }
-    let paths =
-        match koru_voice_models::ModelPaths::resolve(crate::cli::root_from_args().as_deref()) {
-            Ok(paths) => paths,
-            Err(error) => {
-                tracing::debug!(
-                    target: "koru::voice",
-                    error = %error,
-                    "no speech-model cache could be resolved on this machine"
-                );
-                return VoiceModels::default();
-            }
-        };
+    let paths = match koru_voice_models::ModelPaths::resolve(root) {
+        Ok(paths) => paths,
+        Err(error) => {
+            tracing::debug!(
+                target: "koru::voice",
+                error = %error,
+                "no speech-model cache could be resolved on this machine"
+            );
+            return VoiceModels::default();
+        }
+    };
     let store = DiskModelStore::offline(paths);
     match store.installed() {
         Ok(models) => {
@@ -844,6 +856,10 @@ pub(crate) struct VoiceSetup {
     ///
     /// [`busy`]: VoiceSetup::busy
     pub removing: bool,
+    /// Set when the user clicked *Switch to High accuracy* in a chat composer
+    /// and the High accuracy model had to be downloaded first: once the install
+    /// completes, switch the saved tier to High accuracy.
+    pub select_high_accuracy_on_finish: bool,
 }
 
 impl VoiceSetup {
@@ -861,6 +877,7 @@ impl VoiceSetup {
             installing: false,
             asking_devices: false,
             removing: false,
+            select_high_accuracy_on_finish: false,
         }
     }
 
@@ -878,6 +895,7 @@ impl VoiceSetup {
         self.removing = false;
         self.entries = None;
         self.cancel = None;
+        self.select_high_accuracy_on_finish = false;
     }
 }
 

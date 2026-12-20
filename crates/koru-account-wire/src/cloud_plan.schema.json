@@ -8,6 +8,9 @@
     },
     {
       "$ref": "#/$defs/page"
+    },
+    {
+      "$ref": "#/$defs/plan_v2"
     }
   ],
   "$defs": {
@@ -1029,6 +1032,286 @@
         "catalog_revision_digest",
         "items",
         "next_cursor"
+      ],
+      "additionalProperties": false
+    },
+    "usage_v2": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "enum": [
+            "known",
+            "unknown",
+            "building"
+          ]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "enum": [
+                "usage_unknown",
+                "cloud_schema_update_required"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "algorithm": {
+          "enum": [
+            "files-plain-v0",
+            "files-and-documents-v1"
+          ]
+        },
+        "generation": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stored_bytes": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "maxLength": 19
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reserved_bytes": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "maxLength": 19
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "total_bytes": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "maxLength": 19
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "headroom_bytes": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "maxLength": 19
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "state",
+        "reason",
+        "algorithm",
+        "generation",
+        "stored_bytes",
+        "reserved_bytes",
+        "total_bytes",
+        "headroom_bytes"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "known"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "reason": {
+                "const": null
+              },
+              "generation": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+              },
+              "stored_bytes": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]*)$",
+                "maxLength": 19
+              },
+              "reserved_bytes": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]*)$",
+                "maxLength": 19
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "building"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "reason": {
+                "const": null
+              },
+              "generation": {
+                "const": null
+              },
+              "stored_bytes": {
+                "const": null
+              },
+              "headroom_bytes": {
+                "const": null
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "unknown"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "reason": {
+                "enum": [
+                  "usage_unknown",
+                  "cloud_schema_update_required"
+                ]
+              },
+              "generation": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+              },
+              "stored_bytes": {
+                "const": null
+              },
+              "headroom_bytes": {
+                "const": null
+              },
+              "reserved_bytes": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]*)$",
+                "maxLength": 19
+              }
+            }
+          }
+        }
+      ]
+    },
+    "assistant_calls": {
+      "type": "object",
+      "properties": {
+        "used": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "maxLength": 19
+        },
+        "limit": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "maxLength": 19
+        },
+        "resets_at_millis": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "maxLength": 19
+        }
+      },
+      "required": [
+        "used",
+        "limit",
+        "resets_at_millis"
+      ],
+      "additionalProperties": false
+    },
+    "plan_v2": {
+      "type": "object",
+      "properties": {
+        "contract": {
+          "const": "cloud-plan-v2"
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "maxLength": 19
+        },
+        "policy_revision": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "maxLength": 19
+        },
+        "evaluated_at_millis": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "maxLength": 19
+        },
+        "valid_until_millis": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "maxLength": 19
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "policy": {
+          "$ref": "#/$defs/policy"
+        },
+        "usage": {
+          "$ref": "#/$defs/usage_v2"
+        },
+        "assistant_calls": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/assistant_calls"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "contract",
+        "revision",
+        "policy_revision",
+        "evaluated_at_millis",
+        "valid_until_millis",
+        "policy",
+        "usage",
+        "assistant_calls"
       ],
       "additionalProperties": false
     }

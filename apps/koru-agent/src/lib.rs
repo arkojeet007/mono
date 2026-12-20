@@ -50,11 +50,12 @@
 //! conflicts. Startup and URL registration remain unavailable to that root.
 
 pub mod account;
-pub mod agents_menu;
 pub mod app;
 pub mod bots_host;
 pub mod bots_worker;
 pub mod build_stamp;
+pub mod capture_spool;
+pub mod chat_prompts;
 pub mod cli;
 pub mod cli_updates;
 pub mod client;
@@ -91,6 +92,8 @@ pub mod server;
 pub mod service;
 pub mod session_host;
 pub mod session_worker;
+pub mod task_capture;
+mod toast_window;
 pub mod tray;
 pub mod update;
 pub mod voice_window;

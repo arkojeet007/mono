@@ -467,7 +467,17 @@ impl MainView {
     pub(crate) fn maintain_delegate_folder(&mut self) -> bool {
         let before = self.delegate_temporary_base();
         let agents_before = self.agent_settings_snapshot();
-        let capacity_before = self.delegate_folder.authoritative().bots_session_capacity;
+        // What a Settings page draws from this section: the Bots limit, and
+        // the switches the page hands here to save.
+        let page_reads = |section: &koru_settings::GlobalSettings| {
+            (
+                section.bots_session_capacity,
+                section.start_on_login,
+                section.global_dictation_enabled,
+                section.global_dictation_shortcut.clone(),
+            )
+        };
+        let capacity_before = page_reads(self.delegate_folder.authoritative());
         if self.delegate_folder.poll().is_none() {
             return false;
         }
@@ -475,8 +485,7 @@ impl MainView {
         // and where a new chat starts: what another window changed, or the
         // stored settings arriving at start, reach every surface here.
         let agents_moved = self.agent_settings_snapshot() != agents_before;
-        let capacity_moved =
-            self.delegate_folder.authoritative().bots_session_capacity != capacity_before;
+        let capacity_moved = page_reads(self.delegate_folder.authoritative()) != capacity_before;
         if agents_moved {
             self.apply_hidden_agents();
         }

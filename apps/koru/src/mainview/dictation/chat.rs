@@ -27,14 +27,15 @@
 use std::time::Instant;
 
 use koru_ai_ui::{
-    ChatSurface, DictationPress, DictationShown, MicrophoneAsk, MicrophoneDevice, Microphones,
+    ChatSurface, DictationDownload, DictationPress, DictationShown, MicrophoneAsk,
+    MicrophoneDevice, Microphones,
 };
 use koru_dictation::{DictationAction, Stage, State, Status};
 use koru_ui::dictation::ComposeInto;
 use koru_workspace_host::PaneRequest;
 use koru_workspace_host::routing::{EditableTarget, FieldId};
 use koru_workspace_host::voice_devices;
-use koru_workspace_host::voice_prefs::{self, InputChoice};
+use koru_workspace_host::voice_prefs::{self, InputChoice, ModelTier};
 
 use crate::mainview::MainView;
 use crate::mainview::tab_rules::KoruTabs;
@@ -49,13 +50,14 @@ pub(crate) enum ChatDictation {
 }
 
 /// **What the composer draws about a session**: its level, whether the
-/// microphone is open, and whether the last words are being finished. Never
-/// the words.
+/// microphone is open, whether the last words are being finished, and whether
+/// the selected model streams live. Never the words.
 pub(crate) fn shown(status: Status) -> DictationShown {
     DictationShown {
         level: status.level.step(),
         listening: status.stage == Stage::Live && status.worker == State::Listening,
         finishing: status.stage == Stage::Finalising || status.worker == State::Finalising,
+        realtime: voice_prefs::tier() == ModelTier::HighAccuracy,
     }
 }
 
@@ -120,20 +122,88 @@ impl MainView {
         let Some(surface) = self.chat_surface_mut(ChatDictation::Tab(tab)) else {
             return false;
         };
-        let mut compose = ComposeInto::Held(surface.dictation_composer());
-        match action {
-            DictationAction::Begin { .. } => compose.begin(),
-            DictationAction::Update { text, .. } => {
-                compose.update(text.as_str());
-                true
+        let handled = {
+            let mut compose = ComposeInto::Held(surface.dictation_composer());
+            match action {
+                DictationAction::Begin { .. } => compose.begin(),
+                DictationAction::Update { text, .. } => {
+                    compose.update(text.as_str());
+                    true
+                }
+                DictationAction::Commit { text, .. } => {
+                    compose.commit(text.as_str());
+                    true
+                }
+                DictationAction::Cancel { .. } => {
+                    compose.cancel();
+                    true
+                }
             }
-            DictationAction::Commit { text, .. } => {
-                compose.commit(text.as_str());
-                true
+        };
+        match action {
+            DictationAction::Commit { .. } => {
+                surface.finish_armed_dictation_send();
             }
             DictationAction::Cancel { .. } => {
-                compose.cancel();
-                true
+                surface.clear_dictation_send();
+            }
+            _ => {}
+        }
+        handled
+    }
+
+    /// Arm sending the active chat composer's message once its stopping
+    /// dictation commits.
+    pub(crate) fn arm_chat_dictation_send(&mut self) {
+        if let Some(which) = self.chat_dictation()
+            && let Some(surface) = self.chat_surface_mut(which)
+        {
+            surface.arm_dictation_send();
+        }
+    }
+
+    /// Remember which chat composer initiated a *Switch to High accuracy*
+    /// upgrade so the subsequent model download renders inline inside that
+    /// composer rather than in the global toast.
+    pub(crate) fn arm_chat_voice_download(&mut self) {
+        let target = self.chat_dictation().or_else(|| {
+            if self.ai_visible() && self.ai_focused {
+                Some(ChatDictation::Pane)
+            } else if self.tabs().active_tab().view.chat_view().is_some() {
+                Some(ChatDictation::Tab(self.tabs().active()))
+            } else {
+                None
+            }
+        });
+        self.chat_voice_download = target;
+    }
+
+    /// Push inline High accuracy download progress into the armed chat
+    /// composer, or clear any inline download state when `download` is `None`.
+    pub(crate) fn set_chat_voice_download(&mut self, download: Option<DictationDownload>) -> bool {
+        match download {
+            Some(download) => {
+                let Some(which) = self.chat_voice_download else {
+                    return false;
+                };
+                if let Some(surface) = self.chat_surface_mut(which) {
+                    surface.set_dictation_download(Some(download));
+                    return true;
+                }
+                self.chat_voice_download = None;
+                false
+            }
+            None => {
+                let armed = self.chat_voice_download.take().is_some();
+                let mut changed = self.ai_chat.set_dictation_download(None);
+                for (_, group) in self.panes.iter_groups_mut() {
+                    for tab in group.iter_tabs_mut() {
+                        if let Some(view) = tab.view.chat_view_mut() {
+                            changed |= view.dictation_surface_mut().set_dictation_download(None);
+                        }
+                    }
+                }
+                armed || changed
             }
         }
     }
@@ -243,12 +313,18 @@ impl MainView {
     /// person's *Voice* preferences (`voice_prefs`), so the Settings tabs'
     /// mirrors follow them and the next dictation records from the device.
     pub(crate) fn serve_chat_microphones(&mut self) -> bool {
+        let mut cancel_download = self.ai_chat.take_wants_cancel_voice_download();
         let mut asks = self.ai_chat.take_microphone_asks();
         if let Some(view) = self.tabs_mut().active_view().chat_view_mut() {
-            asks.extend(view.dictation_surface_mut().take_microphone_asks());
+            let surface = view.dictation_surface_mut();
+            cancel_download |= surface.take_wants_cancel_voice_download();
+            asks.extend(surface.take_microphone_asks());
+        }
+        if cancel_download {
+            self.ask_pane(PaneRequest::CancelVoiceDownload);
         }
         if asks.is_empty() {
-            return false;
+            return cancel_download;
         }
         let mut moved = false;
         for ask in asks {
@@ -271,7 +347,7 @@ impl MainView {
         if moved {
             self.push_voice_preferences();
         }
-        self.push_chat_microphones() | moved
+        self.push_chat_microphones() | moved | cancel_download
     }
 
     /// **A chat's microphone was pressed**: the pane's, which also takes the

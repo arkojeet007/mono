@@ -107,7 +107,8 @@ impl ManageView {
                 &scene::rrect(t.x - 3.0, t.y - 3.0, t.w + 6.0, t.h + 6.0, 9.0),
             );
         }
-        if name_lit {
+        let renaming_name = self.renaming_profile == Some(profile.id);
+        if !renaming_name && name_lit {
             let n = header.name;
             scene::fill(
                 canvas,
@@ -115,7 +116,7 @@ impl ManageView {
                 p.hover_tint,
                 &scene::rrect(n.x - 6.0, n.y, n.w + 12.0, n.h, 6.0),
             );
-            if name_focused {
+            if name_focused && koru_draw::focus::shown() {
                 scene::stroke(
                     canvas,
                     root,
@@ -127,7 +128,11 @@ impl ManageView {
         }
         let head = page::Head {
             title: Rect::new(header.text_x, header.name.y, header.text_w, header.name.h),
-            title_text: header.name_text.clone(),
+            title_text: if renaming_name {
+                String::new()
+            } else {
+                header.name_text.clone()
+            },
             lead: header.status,
             lead_text: header.status_text.clone(),
         };

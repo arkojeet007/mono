@@ -93,7 +93,7 @@ impl<H: Host> App<H> {
         }
         self.document_purge_asked
             .retain(|id| prompts.iter().any(|p| p.document == *id));
-        if self.in_tray || self.panes.is_empty() {
+        if self.nothing_shown() || self.panes.is_empty() {
             return;
         }
         // A background Keep completion must not open a hidden editor or make

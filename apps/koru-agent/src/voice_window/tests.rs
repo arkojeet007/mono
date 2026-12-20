@@ -45,22 +45,6 @@ fn hidden_after_a_visible_flight_ignores_repeated_idle_levels_and_maintenance() 
 }
 
 #[test]
-fn settings_surface_has_precedence_over_hud() {
-    let mut host = VoiceWindowHost::default();
-    host.open_surface(koru_voice_ui::VoiceSurface::new(
-        koru_i18n::Lang::En,
-        koru_voice_ui::ViewModel::default(),
-    ));
-    assert!(!host.sync_hud(snapshot(Phase::Listening, 4), false, Instant::now()));
-    assert!(host.has_surface());
-    assert!(!host.has_hud());
-    assert_eq!(
-        host.window_activation(),
-        koru_window::WindowActivation::Focused
-    );
-}
-
-#[test]
 fn active_levels_finalising_and_one_terminal_deadline_drive_only_visible_work() {
     let mut host = VoiceWindowHost::default();
     let now = Instant::now();
@@ -91,19 +75,6 @@ fn active_levels_finalising_and_one_terminal_deadline_drive_only_visible_work() 
     assert_eq!(host.work_counts().deadline_expirations, 1);
     assert_eq!(host.maintenance_deadline(), None);
     assert!(!host.visible());
-}
-
-#[test]
-fn settings_window_stays_opaque_while_the_hud_window_is_transparent() {
-    let mut host = VoiceWindowHost::default();
-    assert!(host.sync_hud(snapshot(Phase::Listening, 4), false, Instant::now()));
-    assert!(host.window(None).transparent);
-
-    host.open_surface(koru_voice_ui::VoiceSurface::new(
-        koru_i18n::Lang::En,
-        koru_voice_ui::ViewModel::default(),
-    ));
-    assert!(!host.window(None).transparent);
 }
 
 #[test]

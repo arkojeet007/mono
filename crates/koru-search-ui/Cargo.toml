@@ -33,6 +33,11 @@ koru-store-core = { path = "../koru-store-core" }
 koru-store-wire = { path = "../koru-store-wire" }
 # Drawing: the palette, the text engine, the scene helpers, the icons.
 koru-draw = { path = "../koru-draw" }
+# Pictures and copied files pasted into the Launcher: read off the thread that
+# answers the person.
+koru-clipboard = { path = "../koru-clipboard" }
+# The type of a line set by it, held between measuring a row and painting it.
+parley.workspace = true
 # The widgets: the text box, the list, the popover, the tooltip — and `keys`,
 # which is the one normalisation of what a Ctrl chord is on.
 koru-ui = { path = "../koru-ui" }

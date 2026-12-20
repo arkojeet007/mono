@@ -5,7 +5,7 @@
 use koru_draw::{geometry::Rect, inspect, scene, theme};
 use vello::{Scene, kurbo::Affine, peniko::Fill};
 
-use crate::{SURFACE_RADIUS, SearchSurface};
+use crate::{LauncherSurface, SURFACE_RADIUS};
 
 /// Shared search modal geometry and paint; the host routes input and dismissal.
 #[derive(Clone, Copy, Debug)]
@@ -16,8 +16,8 @@ pub struct SearchModal {
 
 impl SearchModal {
     pub fn new(viewport: (f32, f32)) -> Self {
-        let w = 640.0_f32.min((viewport.0 - 32.0).max(1.0));
-        let h = 400.0_f32.min((viewport.1 - 32.0).max(1.0));
+        let w = 680.0_f32.min((viewport.0 - 32.0).max(1.0));
+        let h = 500.0_f32.min((viewport.1 - 32.0).max(1.0));
         let y = 96.0_f32.min((viewport.1 - h - 16.0).max(16.0));
         Self {
             viewport,
@@ -31,7 +31,7 @@ impl SearchModal {
 
     pub fn draw(
         &self,
-        search: &mut SearchSurface,
+        search: &mut LauncherSurface,
         canvas: &mut Scene,
         root: Affine,
         caret_on: bool,

@@ -105,9 +105,32 @@ pub fn plain() -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+/// One line of more than this many letters reads as several.
+const LINE_CHARS: usize = 280;
+
+/// Whether pasted `text` is more than a line. Where a message or a search is
+/// written such a text stands as one object beside the words, and only a line
+/// goes in among them. Typed text is never asked about.
+pub fn is_more_than_a_line(text: &str) -> bool {
+    let text = text.trim();
+    text.contains(['\n', '\r']) || text.chars().nth(LINE_CHARS).is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_line_or_a_very_long_one_is_more_than_a_line() {
+        for line in ["", "one line", "\r\n  copied with its line break\r\n"] {
+            assert!(!is_more_than_a_line(line), "{line:?}");
+        }
+        assert!(!is_more_than_a_line(&"é".repeat(LINE_CHARS)));
+        assert!(is_more_than_a_line(&"é".repeat(LINE_CHARS + 1)));
+        for text in ["one\ntwo", "one\r\ntwo", "one\rtwo"] {
+            assert!(is_more_than_a_line(text), "{text:?}");
+        }
+    }
 
     /// The rule a one-line field lives by: a multi-line paste is flattened
     /// rather than dropped.

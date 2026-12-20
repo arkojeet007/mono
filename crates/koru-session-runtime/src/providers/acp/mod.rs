@@ -1069,12 +1069,6 @@ impl AcpControl {
             self.live_commands = Some(commands.clone());
             self.queue(AgentEvent::CommandsUpdated { commands })?;
         }
-        if let Some((early_session, used, size)) = self.early_context_usage.take()
-            && early_session == native_session
-        {
-            self.context_usage = Some((used, size));
-            self.queue(AgentEvent::ContextUsage { used, size })?;
-        }
         self.model_options = models::config_models(&session, self.config.route.provider.as_str());
         if let Some(read) = modes::read(&session) {
             self.modes = Some(read.modes);
@@ -1115,6 +1109,19 @@ impl AcpControl {
         // and the model itself, for one chosen after the start.
         self.thought_level = models::thought_level(latest.as_ref().unwrap_or(&session));
         self.turn_model = models::current_model(latest.as_ref().unwrap_or(&session));
+        if let Some((early_session, used, mut size)) = self.early_context_usage.take()
+            && early_session == native_session
+        {
+            if self.config.route.is_claude() {
+                size = claude::effective_context_size(
+                    self.turn_model.as_ref().map(|model| model.as_str()),
+                    used,
+                    size,
+                );
+            }
+            self.context_usage = Some((used, size));
+            self.queue(AgentEvent::ContextUsage { used, size })?;
+        }
         if let Some(level) = self.config.requested_reasoning() {
             let options = latest.as_ref().unwrap_or(&session);
             self.apply_reasoning(&native_session, options, level, start.session_id)?;

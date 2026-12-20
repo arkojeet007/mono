@@ -10847,6 +10847,687 @@
     "title": "CloudPlanResponseV1",
     "type": "object"
   },
+  "cloud_plan::CloudPlanResponseV2": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "assistant_calls": {
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "limit": {
+                "maxLength": 19,
+                "pattern": "^(0|[1-9][0-9]*)$",
+                "type": "string"
+              },
+              "resets_at_millis": {
+                "maxLength": 19,
+                "pattern": "^(0|[1-9][0-9]*)$",
+                "type": "string"
+              },
+              "used": {
+                "maxLength": 19,
+                "pattern": "^(0|[1-9][0-9]*)$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "used",
+              "limit",
+              "resets_at_millis"
+            ],
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "contract": {
+        "const": "cloud-plan-v2"
+      },
+      "evaluated_at_millis": {
+        "maxLength": 19,
+        "pattern": "^(0|[1-9][0-9]*)$",
+        "type": "string"
+      },
+      "policy": {
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "else": {
+              "properties": {
+                "access": {
+                  "properties": {
+                    "state": {
+                      "enum": [
+                        "read_write",
+                        "read_only",
+                        "none"
+                      ]
+                    }
+                  }
+                },
+                "allowance": {
+                  "properties": {
+                    "state": {
+                      "enum": [
+                        "finite",
+                        "unbounded"
+                      ]
+                    }
+                  }
+                },
+                "mcp_allowed": {
+                  "type": "boolean"
+                }
+              }
+            },
+            "if": {
+              "properties": {
+                "tier": {
+                  "const": "unknown"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "access": {
+                  "properties": {
+                    "reason": {
+                      "const": "policy_unavailable"
+                    },
+                    "state": {
+                      "const": "unavailable"
+                    }
+                  }
+                },
+                "allowance": {
+                  "properties": {
+                    "state": {
+                      "const": "unavailable"
+                    }
+                  }
+                },
+                "mcp_allowed": {
+                  "const": null
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "tier": {
+                  "const": "unbilled"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "allowance": {
+                  "properties": {
+                    "state": {
+                      "const": "unbounded"
+                    }
+                  }
+                },
+                "mcp_allowed": {
+                  "const": true
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "tier": {
+                  "const": "local"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "access": {
+                  "properties": {
+                    "state": {
+                      "const": "none"
+                    }
+                  }
+                },
+                "allowance": {
+                  "properties": {
+                    "base_bytes": {
+                      "const": "0"
+                    },
+                    "effective_bytes": {
+                      "const": "0"
+                    },
+                    "state": {
+                      "const": "finite"
+                    }
+                  }
+                },
+                "mcp_allowed": {
+                  "const": false
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "tier": {
+                  "const": "free"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "allowance": {
+                  "properties": {
+                    "state": {
+                      "const": "finite"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "tier": {
+                  "const": "plus"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "allowance": {
+                  "properties": {
+                    "state": {
+                      "const": "finite"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ],
+        "properties": {
+          "access": {
+            "additionalProperties": false,
+            "properties": {
+              "download_until_millis": {
+                "anyOf": [
+                  {
+                    "maxLength": 19,
+                    "pattern": "^(0|[1-9][0-9]*)$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "reason": {
+                "enum": [
+                  "plus_active",
+                  "trial_active",
+                  "complimentary_active",
+                  "free_active",
+                  "unbilled",
+                  "cloud_not_enabled",
+                  "entitlement_inactive",
+                  "policy_unavailable"
+                ]
+              },
+              "removal_at_millis": {
+                "anyOf": [
+                  {
+                    "maxLength": 19,
+                    "pattern": "^(0|[1-9][0-9]*)$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "state": {
+                "enum": [
+                  "read_write",
+                  "read_only",
+                  "none",
+                  "unavailable"
+                ]
+              }
+            },
+            "required": [
+              "state",
+              "reason",
+              "download_until_millis",
+              "removal_at_millis"
+            ],
+            "type": "object"
+          },
+          "allowance": {
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "base_bytes": {
+                    "maxLength": 19,
+                    "pattern": "^(0|[1-9][0-9]*)$",
+                    "type": "string"
+                  },
+                  "effective_bytes": {
+                    "maxLength": 19,
+                    "pattern": "^(0|[1-9][0-9]*)$",
+                    "type": "string"
+                  },
+                  "state": {
+                    "const": "finite"
+                  }
+                },
+                "required": [
+                  "state",
+                  "base_bytes",
+                  "effective_bytes"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "state": {
+                    "const": "unbounded"
+                  }
+                },
+                "required": [
+                  "state"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "reason": {
+                    "const": "policy_unavailable"
+                  },
+                  "state": {
+                    "const": "unavailable"
+                  }
+                },
+                "required": [
+                  "state",
+                  "reason"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "mcp_allowed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "purchase": {
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "available_intervals": {
+                    "items": {
+                      "enum": [
+                        "month",
+                        "year"
+                      ]
+                    },
+                    "maxItems": 2,
+                    "type": "array",
+                    "uniqueItems": true
+                  },
+                  "interval": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "month",
+                          "year"
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "manageable": {
+                    "type": "boolean"
+                  },
+                  "reason": {
+                    "const": null
+                  },
+                  "state": {
+                    "const": "known"
+                  },
+                  "status": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "incomplete",
+                          "incomplete_expired",
+                          "trialing",
+                          "active",
+                          "past_due",
+                          "canceled",
+                          "unpaid",
+                          "paused"
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "state",
+                  "reason",
+                  "manageable",
+                  "status",
+                  "interval",
+                  "available_intervals"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "available_intervals": {
+                    "const": null
+                  },
+                  "interval": {
+                    "const": null
+                  },
+                  "manageable": {
+                    "const": null
+                  },
+                  "reason": {
+                    "const": "purchase_unavailable"
+                  },
+                  "state": {
+                    "const": "unavailable"
+                  },
+                  "status": {
+                    "const": null
+                  }
+                },
+                "required": [
+                  "state",
+                  "reason",
+                  "manageable",
+                  "status",
+                  "interval",
+                  "available_intervals"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "tier": {
+            "enum": [
+              "local",
+              "free",
+              "plus",
+              "unbilled",
+              "unknown"
+            ]
+          }
+        },
+        "required": [
+          "tier",
+          "allowance",
+          "access",
+          "mcp_allowed",
+          "purchase"
+        ],
+        "type": "object"
+      },
+      "policy_revision": {
+        "maxLength": 19,
+        "pattern": "^(0|[1-9][0-9]*)$",
+        "type": "string"
+      },
+      "revision": {
+        "maxLength": 19,
+        "pattern": "^(0|[1-9][0-9]*)$",
+        "type": "string"
+      },
+      "usage": {
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "state": {
+                  "const": "known"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "generation": {
+                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                  "type": "string"
+                },
+                "reason": {
+                  "const": null
+                },
+                "reserved_bytes": {
+                  "maxLength": 19,
+                  "pattern": "^(0|[1-9][0-9]*)$",
+                  "type": "string"
+                },
+                "stored_bytes": {
+                  "maxLength": 19,
+                  "pattern": "^(0|[1-9][0-9]*)$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "state": {
+                  "const": "building"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "generation": {
+                  "const": null
+                },
+                "headroom_bytes": {
+                  "const": null
+                },
+                "reason": {
+                  "const": null
+                },
+                "stored_bytes": {
+                  "const": null
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "state": {
+                  "const": "unknown"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "generation": {
+                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                  "type": "string"
+                },
+                "headroom_bytes": {
+                  "const": null
+                },
+                "reason": {
+                  "enum": [
+                    "usage_unknown",
+                    "cloud_schema_update_required"
+                  ]
+                },
+                "reserved_bytes": {
+                  "maxLength": 19,
+                  "pattern": "^(0|[1-9][0-9]*)$",
+                  "type": "string"
+                },
+                "stored_bytes": {
+                  "const": null
+                }
+              }
+            }
+          }
+        ],
+        "properties": {
+          "algorithm": {
+            "enum": [
+              "files-plain-v0",
+              "files-and-documents-v1"
+            ]
+          },
+          "generation": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "headroom_bytes": {
+            "anyOf": [
+              {
+                "maxLength": 19,
+                "pattern": "^(0|[1-9][0-9]*)$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "usage_unknown",
+                  "cloud_schema_update_required"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reserved_bytes": {
+            "anyOf": [
+              {
+                "maxLength": 19,
+                "pattern": "^(0|[1-9][0-9]*)$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "enum": [
+              "known",
+              "unknown",
+              "building"
+            ]
+          },
+          "stored_bytes": {
+            "anyOf": [
+              {
+                "maxLength": 19,
+                "pattern": "^(0|[1-9][0-9]*)$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "total_bytes": {
+            "anyOf": [
+              {
+                "maxLength": 19,
+                "pattern": "^(0|[1-9][0-9]*)$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "state",
+          "reason",
+          "algorithm",
+          "generation",
+          "stored_bytes",
+          "reserved_bytes",
+          "total_bytes",
+          "headroom_bytes"
+        ],
+        "type": "object"
+      },
+      "valid_until_millis": {
+        "anyOf": [
+          {
+            "maxLength": 19,
+            "pattern": "^(0|[1-9][0-9]*)$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "contract",
+      "revision",
+      "policy_revision",
+      "evaluated_at_millis",
+      "valid_until_millis",
+      "policy",
+      "usage",
+      "assistant_calls"
+    ],
+    "title": "CloudPlanResponseV2",
+    "type": "object"
+  },
   "cloud_plan::CloudUsageWorkspacesQueryV1": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": false,

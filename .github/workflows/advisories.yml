@@ -63,7 +63,23 @@ jobs:
       # third-party crates the workspace names by path (third-party/README.md).
       - name: Fetch third-party code
         run: bash scripts/setup/fetch-third-party.sh
-      # EmbarkStudios/cargo-deny-action v2.1.1, as ci.yml pins it.
-      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25
-        with:
-          command: check advisories
+      # Install the pinned cargo-deny release binary directly from GitHub
+      # Releases, as ci.yml does, avoiding Docker Hub pulls on hosted runners.
+      - name: Install cargo-deny
+        run: |
+          set -euo pipefail
+          version="0.20.2"
+          target="x86_64-unknown-linux-musl"
+          archive="cargo-deny-${version}-${target}.tar.gz"
+          expected="9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f"
+          curl -fsSL --retry 3 --retry-delay 2 \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/${version}/${archive}" \
+            -o "${RUNNER_TEMP}/${archive}"
+          echo "${expected}  ${RUNNER_TEMP}/${archive}" | sha256sum -c -
+          tar -xzf "${RUNNER_TEMP}/${archive}" -C "${RUNNER_TEMP}" "cargo-deny-${version}-${target}/cargo-deny"
+          install -d "${RUNNER_TEMP}/cargo-deny-bin"
+          install -m 0755 "${RUNNER_TEMP}/cargo-deny-${version}-${target}/cargo-deny" "${RUNNER_TEMP}/cargo-deny-bin/cargo-deny"
+          echo "${RUNNER_TEMP}/cargo-deny-bin" >> "${GITHUB_PATH}"
+          rm -rf "${RUNNER_TEMP}/${archive}" "${RUNNER_TEMP}/cargo-deny-${version}-${target}"
+      - name: cargo deny
+        run: cargo deny check advisories

@@ -91,6 +91,8 @@ mod code;
 pub(crate) mod context_menu;
 pub(crate) mod delegate;
 pub(crate) mod dictation;
+mod dock;
+pub(crate) use dock::place_in;
 mod document_appearance;
 mod document_previews;
 pub(crate) mod draw;
@@ -105,7 +107,7 @@ mod history;
 mod icon_action;
 mod import_dialog;
 mod keys;
-mod launcher;
+pub(crate) mod launcher;
 pub(crate) mod layout;
 mod link_device;
 pub(crate) mod linked_devices;
@@ -119,6 +121,7 @@ mod new_bot;
 mod new_document;
 mod new_list;
 mod open;
+pub(crate) mod opened;
 pub mod panes;
 mod place_chooser;
 mod profile_probe;
@@ -317,19 +320,6 @@ fn epoch_millis() -> i64 {
         .unwrap_or(0)
 }
 
-fn reminder_language(lang: koru_i18n::Lang) -> koru_editor::utils::when::Language {
-    match lang {
-        koru_i18n::Lang::En => koru_editor::utils::when::Language::English,
-        koru_i18n::Lang::Es => koru_editor::utils::when::Language::Spanish,
-        koru_i18n::Lang::PtBr => koru_editor::utils::when::Language::PortugueseBrazil,
-        koru_i18n::Lang::De => koru_editor::utils::when::Language::German,
-        koru_i18n::Lang::Fr => koru_editor::utils::when::Language::French,
-        koru_i18n::Lang::Ar => koru_editor::utils::when::Language::Arabic,
-        koru_i18n::Lang::ZhHans => koru_editor::utils::when::Language::ChineseSimplified,
-        koru_i18n::Lang::Ja => koru_editor::utils::when::Language::Japanese,
-    }
-}
-
 fn reminder_system_week_start() -> koru_editor::utils::when::WeekStart {
     use koru_editor::utils::when::WeekStart;
     use koru_workspace_host::environment::FirstDayOfWeek;
@@ -364,8 +354,8 @@ fn reminder_environment() -> ReminderEnvironment {
     );
     let resolution = koru_editor::utils::when::ResolutionContext {
         now_ms: chrono::Utc::now().timestamp_millis(),
-        language: reminder_language(locale.lang()),
-        date_order: reminder_date_order(&locale),
+        language: koru_ui::dates::phrase_language(locale.lang()),
+        date_order: koru_ui::dates::typed_date_order(&locale),
         current_zone,
         selection: None,
         end_of_day: None,
@@ -377,19 +367,6 @@ fn reminder_environment() -> ReminderEnvironment {
         resolution,
         locale,
         display_rules,
-    }
-}
-
-fn reminder_date_order(
-    locale: &koru_i18n::time::LocaleFormat,
-) -> koru_editor::utils::when::DateOrder {
-    use koru_editor::utils::when::DateOrder;
-    use koru_i18n::time::NumericDateOrder;
-
-    match locale.date_order() {
-        NumericDateOrder::MonthDayYear => DateOrder::MonthFirst,
-        NumericDateOrder::DayMonthYear => DateOrder::DayFirst,
-        NumericDateOrder::YearMonthDay => DateOrder::YearFirst,
     }
 }
 
@@ -619,9 +596,6 @@ pub(crate) enum ToastPayload {
     Open(koru_core::DocumentId),
     /// Switch Explore to Files and reveal the imported file there.
     ShowFile(koru_core::DocumentId),
-    /// A running import. Its action asks the shell to cancel; the marker also
-    /// prevents worker updates from recreating the toast after it is closed.
-    ImportProgress,
     /// A running speech-model download. Its action is **Stop** and asks the
     /// shell for cooperative cancellation; the marker keeps a stage update
     /// from recreating the toast somebody closed, exactly as the import's
@@ -632,9 +606,6 @@ pub(crate) enum ToastPayload {
     /// A trusted device deleted a Profile; reveal the remaining Profiles so
     /// the person can choose where to go next.
     OpenProfiles,
-    /// Cloud sync paused by the Free 100-note limit: open *Koru Cloud* so the
-    /// person can inspect workspaces or upgrade.
-    OpenCloud,
     /// A feedback report both attempts failed to deliver. Its action reopens
     /// the form, which the restored draft has already refilled, so the person
     /// can look at what they wrote before pressing Send again.
@@ -645,6 +616,14 @@ pub(crate) enum ToastPayload {
         document: koru_core::DocumentId,
         node: NodeId,
         target: crate::panes::explore::rail::RailTarget,
+    },
+    /// A task saved from the Launcher. *Open* goes to it; *Undo* deletes it
+    /// while it is still as it was saved.
+    TaskSaved {
+        document: koru_core::DocumentId,
+        node: NodeId,
+        target: crate::panes::explore::rail::RailTarget,
+        planted: Option<Box<koru_workspace::tasks::PlantedTask>>,
     },
     /// **An import's summary that also offers to read the pictures and
     /// scanned PDFs it brought** (OCR Plan 3.3): its action goes where `go`
@@ -688,6 +667,19 @@ pub(crate) enum Landing {
     /// say where, with a way there and a way back.
     Announce {
         message: String,
+        target: crate::panes::explore::rail::RailTarget,
+    },
+    /// Saved from the Launcher, which stays where it is: say the task is in
+    /// `place`, or with `open` go to it.
+    Saved {
+        title: String,
+        place: String,
+        target: crate::panes::explore::rail::RailTarget,
+        open: bool,
+    },
+    /// The Launcher's *Undo* on such a task.
+    TakenBack {
+        node: NodeId,
         target: crate::panes::explore::rail::RailTarget,
     },
 }
@@ -738,7 +730,10 @@ enum AiChatFolderSource {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum ProjectFolderAsk {
     SetProjectRoot(koru_session_protocol::ProjectId),
-    CodeHome { open_existing: bool },
+    /// *Open a folder*: the folder is opened as a project.
+    OpenProject,
+    /// *Change folder* on the New worktree form.
+    WorktreeFolder,
 }
 
 #[derive(Clone, Copy)]
@@ -973,9 +968,11 @@ pub struct MainView {
     /// The place chooser an Alt+click on a reference opened, while it stands
     /// (`place_chooser`). Modal the way the menu is, and never up beside it.
     place_chooser: Option<place_chooser::PlaceAsk>,
-    /// The Ctrl+N New… dialog (`launcher`), centred over the window.
-    /// Modal the way the place chooser is; Alt on a tile hands over to it.
-    launcher: Option<launcher::LauncherAsk>,
+    /// What the New Tab pages and the panel over the window keep between
+    /// turns (`launcher`).
+    launched: launcher::Launched,
+    /// What each tab shows, to tell this device's Recent what was opened.
+    opened: opened::Opened,
     /// The modal opened by the taskbar's “New document” action. It is kept at
     /// container level so completing it can create a document and open its tab
     /// in one workspace edit.
@@ -1078,6 +1075,9 @@ pub struct MainView {
     /// with a path to reveal. A plain notice (including Move to… undo) carries
     /// [`ToastPayload::None`].
     toast: Option<(koru_ui::Toast, ToastPayload)>,
+    /// Dedicated slot for an active import's progress bar so transient notices
+    /// (such as Cloud sync paused / note limit) never overwrite or hide it.
+    import_toast: Option<koru_ui::Toast>,
     /// The registration of Koru's bridge in an agent's configuration that is
     /// running (`agent_mcp.rs`), and what it will answer.
     agent_mcp: agent_mcp::Install,
@@ -1224,6 +1224,10 @@ pub struct MainView {
     /// alarm, and this is a state a store restart puts a window in for a second
     /// at a time.
     offline_open: bool,
+    /// *Dock in Koru*, in the caption of a window of its own.
+    dock: crate::dock_button::DockButton,
+    /// A docked session the window it came from has not let go of yet.
+    handed_over: Option<dock::HandedOver>,
     /// **What the Store has confirmed, per document, and what has already been
     /// said about it.** Pushed by the shell — and only while a screen reader is
     /// attached, so an ordinary session never fills it in. The subsystem is
@@ -1520,6 +1524,9 @@ pub struct MainView {
     /// nothing is being said. See [`dictation`] for why that `None` is the
     /// lifetime rule rather than a flag anybody has to remember to clear.
     listening: Option<dictation::Listening>,
+    /// Chat composer that initiated a *Switch to High accuracy* upgrade and
+    /// owns inline voice model download progress instead of the global toast.
+    chat_voice_download: Option<dictation::chat::ChatDictation>,
     /// Store-backed title search for the inline `@` picker. Presentation and
     /// anchoring stay in the editor; this owns the non-blocking service seam.
     entity_search: koru_search_ui::EntitySearch,
@@ -1648,7 +1655,7 @@ pub struct MainView {
     /// out). Drained by the shell, the only thing that can open a window; it
     /// duplicates a container and seats the session there.
     wants_session_popout: Option<koru_session_protocol::SessionId>,
-    /// Which `+` menu profile rows this machine can launch — the off-thread
+    /// Which session menu profile rows this machine can launch — the off-thread
     /// presence probe's cached answer, refreshed each time the menu opens.
     /// See `mainview/profile_probe.rs`.
     profile_probe: profile_probe::ProfileProbe,
@@ -1984,12 +1991,18 @@ impl MainView {
         self.panes.group_mut(source)?.take_tab(index)
     }
 
-    /// The `+` menu's *Move*: lift the active tab out of its group and split
-    /// the focused pane on `side`, landing the tab in the new pane — the same
-    /// path a cross-pane drag to an edge takes.
-    fn move_active_to_split(&mut self, side: koru_editor::SplitSide) -> bool {
+    /// *Move to split*: lift a tab of the focused pane out of its group and
+    /// split that pane on `side`, landing the tab in the new one — the same
+    /// path a cross-pane drag to an edge takes. A pane's only tab stays: there
+    /// is nothing to split it away from.
+    fn move_tab_to_split(&mut self, index: usize, side: koru_editor::SplitSide) -> bool {
         let source = self.panes.focused_path().clone();
-        let tab_id = self.tabs().active_tab().id;
+        let Some(tab_id) = self.tabs().get(index).map(|tab| tab.id) else {
+            return false;
+        };
+        if self.tabs().len() < 2 {
+            return false;
+        }
         let Some(tab) = self.take_tab_from_group(&source, tab_id) else {
             return false;
         };
@@ -1997,20 +2010,6 @@ impl MainView {
         self.panes
             .split(&source, place_chooser::split_dir(side), tab);
         self.settle_pane_drop(doc);
-        true
-    }
-
-    /// Move focus to the next pane, in tree order, wrapping. `false` when the
-    /// window has a single pane, so there is nowhere to move to.
-    fn focus_next_pane(&mut self) -> bool {
-        let groups: Vec<panes::PanePath> = self.panes.iter_groups().map(|(path, _)| path).collect();
-        if groups.len() <= 1 {
-            return false;
-        }
-        let current = self.panes.focused_path().clone();
-        let at = groups.iter().position(|path| *path == current).unwrap_or(0);
-        let next = groups[(at + 1) % groups.len()].clone();
-        self.panes.set_focus(next);
         true
     }
 
@@ -2238,7 +2237,8 @@ impl MainView {
             hover: None,
             menu: None,
             place_chooser: None,
-            launcher: None,
+            launched: launcher::Launched::default(),
+            opened: opened::Opened::default(),
             new_document: None,
             code: crate::code::CodeState::default(),
             new_workspace_owner: None,
@@ -2267,6 +2267,7 @@ impl MainView {
             file_images: file_images::FileImages::default(),
             pending_file_paste_draft: None,
             toast: None,
+            import_toast: None,
             agent_mcp: agent_mcp::Install::default(),
             move_undo: None,
             move_to: None,
@@ -2310,6 +2311,8 @@ impl MainView {
             trashed_documents: None,
             trash_empties: false,
             offline_open: false,
+            dock: crate::dock_button::DockButton::default(),
+            handed_over: None,
             save_status: accessibility::persistence::Persistence::default(),
             reminder_news: accessibility::reminders::ReminderNews::default(),
             active_document: None,
@@ -2380,6 +2383,7 @@ impl MainView {
             search: None,
             dictation: None,
             listening: None,
+            chat_voice_download: None,
             // The window's own store, like the global-search overlay — never
             // the channel default, or a rooted window's mention picker would
             // offer another profile's workspaces and documents.
@@ -2977,114 +2981,18 @@ impl MainView {
         };
         let bounds = self.search_bounds();
         View::set_viewport(&mut search, bounds.w, bounds.h);
-        search.configure_modal(Self::command_bar_chips());
-        if let Some(workspace) = self.current_workspace() {
-            let bots = crate::bots::shown()
-                .then(|| {
-                    self.explore
-                        .bots()
-                        .bots()
-                        .iter()
-                        .map(|bot| (bot.id.as_uuid(), bot.name.clone(), bot.avatar))
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
-            search.offer_places(workspace, koru_features::tasks(), bots);
+        if !self.search_only {
+            search.host_in_app(koru_search_ui::LauncherFrame::Compact);
+            self.freshen_launchers();
         }
         self.search = Some(search);
+        self.feed_launchers();
         // The observation, not the work: one channel send, a no-op under
         // `cargo test` (nothing starts the host there).
         koru_workspace_host::events_host::search_opened(
             koru_workspace_host::events_host::SearchSurface::InApp,
         );
         true
-    }
-
-    /// The footer's chips: ↑↓ move · ↵ open · Ctrl+↵ open in window. The `/`
-    /// and `@` chips of the canvas wait for the keys they name (rung 7).
-    fn command_bar_chips() -> Vec<koru_search_ui::FooterChip> {
-        use koru_i18n::{Key, t};
-        let lang = crate::format::lang();
-        let chord = |id| koru_keys::show_hint(id, koru_keys::Section::Tooltip).unwrap_or_default();
-        vec![
-            koru_search_ui::FooterChip {
-                key: "\u{2191}\u{2193}".to_owned(),
-                label: t(lang, Key::ChipMove).to_owned(),
-            },
-            koru_search_ui::FooterChip {
-                key: "\u{21b5}".to_owned(),
-                label: t(lang, Key::ChipOpen).to_owned(),
-            },
-            koru_search_ui::FooterChip {
-                key: {
-                    let open = chord(koru_keys::ShortcutId::NewTab);
-                    // The registry prints the platform's primary modifier
-                    // for any container chord; the window's enter is that
-                    // modifier with ↵.
-                    let primary = open.split('+').next().unwrap_or("Ctrl").to_owned();
-                    format!("{primary}+\u{21b5}")
-                },
-                label: t(lang, Key::ChipOpenInWindow).to_owned(),
-            },
-        ]
-    }
-
-    fn service_search_outputs(&mut self) {
-        let Some(search) = self.search.as_mut() else {
-            return;
-        };
-        // Drain first: recording a jump mutably borrows `self`, and cannot
-        // overlap the search surface borrow.
-        let mut requests = Vec::new();
-        while let Some(request) = View::take_pane_request(search) {
-            requests.push(request);
-        }
-        let bot = search.take_chosen_bot();
-        let window_request = View::take_window_request(search);
-        // Forwarded rather than replacing: the search panel's ask joins
-        // whatever this view has already queued. A same-window target records
-        // *here* — the shell landing that follows must not, or a workspace
-        // switch would insert the destination's default document into Back.
-        for request in requests {
-            if matches!(
-                &request,
-                koru_workspace_host::PaneRequest::Navigate {
-                    disposition: koru_workspace_host::SearchTargetDisposition::CurrentWindow,
-                    ..
-                }
-            ) {
-                self.record_jump();
-            }
-            self.pane_requests.push_back(request);
-        }
-        // A Bot chosen in search opens as its tab, as its link does.
-        if let Some(bot) = bot {
-            let opened = self.open_ai_document_link(
-                koru_link::KoruLink::Bot {
-                    bot,
-                    name: String::new(),
-                },
-                false,
-            );
-            // **Choosing a result closes search** (Steven, 2026-11-29:
-            // "close the search when I press enter"), as it does for a
-            // document, a file and a task list: the surface is kept, not
-            // dropped, so reopening it is where it was. A Bot was the one
-            // result that opened behind a search still standing over it. A
-            // Bot that is gone opens nothing, and the search stays to say
-            // so by still being there. A search window has nothing under
-            // it to show and is left as it is.
-            if opened && !self.search_only {
-                self.retained_search = self.search.take();
-            }
-        }
-        if let Some(request) = window_request {
-            if self.search_only {
-                self.window_request = Some(request);
-            } else {
-                self.search = None;
-            }
-        }
     }
 
     // ------------------------------------------------------------------ tabs
@@ -3578,7 +3486,7 @@ impl MainView {
             .agent_project_root(project_id)
             .map(std::path::PathBuf::from);
         self.ask_pane(koru_workspace_host::PaneRequest::ChooseProjectFolder {
-            title: koru_i18n::t(crate::format::lang(), koru_i18n::Key::TerminalSetFolder)
+            title: koru_i18n::t(crate::format::lang(), koru_i18n::Key::TerminalChangeFolder)
                 .to_owned(),
             start,
         });
@@ -3783,14 +3691,14 @@ impl MainView {
         true
     }
 
-    /// The `+` menu's *Agents* flyout on its own, at the pointer — what
+    /// The session menu's *Agents* flyout on its own, at the pointer — what
     /// Welcome's *Run an agent in a terminal* opens. The same rows, off the
     /// same probe — the installed agents, then *Manage…* — and a pick opens
     /// the same session tab as it does from `+`. Nothing opens when this
     /// build shows no agents.
     fn open_agents_menu(&mut self) -> bool {
         self.profile_probe.refresh(self.agent.wake_proxy());
-        self.snapshot_plus_menu();
+        self.snapshot_session_menus();
         let items = context_menu::shown(context_menu::agent_plus_items());
         if items.is_empty() {
             return false;
@@ -3804,7 +3712,7 @@ impl MainView {
 
     /// A right-click in the Agents tree, as the pane reported it: a project
     /// row's menu, or the launch-only menu for the bucket and empty space.
-    /// The probe refresh is the `+` menu's own, so the profile rows dim off
+    /// The probe refresh is the session menu's own, so the profile rows dim off
     /// the same answer wherever they are opened from.
     fn open_agent_tree_menu(
         &mut self,
@@ -3812,13 +3720,14 @@ impl MainView {
         at: (f32, f32),
     ) -> bool {
         self.profile_probe.refresh(self.agent.wake_proxy());
-        self.snapshot_plus_menu();
+        self.snapshot_session_menus();
+        let has_git = project.is_some_and(|id| self.explore.agent_project_has_git(id));
         let has_github = project.and_then(|id| self.project_github_url(id)).is_some();
         let mut menu = ContextMenu::new(
             &mut self.engine,
             MenuSubject::AgentTree { project },
             at,
-            context_menu::agent_tree_items(project.is_some(), has_github),
+            context_menu::agent_tree_items(project.is_some(), has_git, has_github),
         );
         let enabled = self.enabled_items(&menu);
         menu.step(&enabled, 1);
@@ -4360,9 +4269,6 @@ impl MainView {
                 // store, so there is no folder branch left to take here.
                 self.new_document = None;
                 self.ask_pane(koru_workspace_host::PaneRequest::CreateDocument(title));
-                if self.account_state.cloud_note_limit_paused {
-                    self.show_cloud_note_limit_notice();
-                }
                 return true;
             }
             NewDocumentAction::CreateWorkspace(name) => {
@@ -4718,6 +4624,7 @@ impl MainView {
     }
 
     fn select(&mut self, i: usize) -> bool {
+        let dismissed_bots_empty = self.dismiss_bots_empty();
         if i != self.tabs().active()
             && let Some(surface) = self.bot_work_surface_mut()
         {
@@ -4730,7 +4637,7 @@ impl MainView {
             self.record_jump();
         }
         if !self.tabs_mut().select(i) {
-            return false;
+            return dismissed_bots_empty;
         }
         self.dismiss_stale_assignment_pane();
         self.sync_metrics();
@@ -4870,15 +4777,17 @@ impl MainView {
     /// Close tab `i` **because the user asked for this tab to go** — its ✕,
     /// `Ctrl+W`, or *Close* in its menu.
     ///
-    /// **Closing the last one closes what contains it.** `TabSet` still refuses
-    /// to be empty, and mints a welcome tab rather than leaving none; that is
-    /// right for every other way a tab goes away — popping one out leaves the
-    /// window you popped it from, and *Close All Tabs* means *start again*,
-    /// which is why both keep going through [`close`](Self::close) directly. But
-    /// ✕ on the only tab you have is the gesture every browser answers by going
-    /// away — so the *pane* goes when the split has others, and only the last
-    /// pane standing answers with the window close.
+    /// **The last tab of a pane takes the pane with it** while the split has
+    /// others; the last tab of the window leaves a New Tab, and the window
+    /// stays. Only the window's own ✕ closes the window.
+    ///
+    /// **A New Tab that is the window's only tab stays as it is.** Closing it
+    /// would put the same page back, drawn again, with whatever was typed in
+    /// it gone.
     fn close_requested(&mut self, i: usize) -> bool {
+        if self.is_lone_new_tab() {
+            return false;
+        }
         if self.draft_close_veto(|index| index == i) {
             return true;
         }
@@ -4889,26 +4798,32 @@ impl MainView {
             return true;
         }
         self.remember_closed_tab(i);
-        if self.tabs().pinned_count() == 0 && self.tabs().len() <= 1 {
-            if self.panes.iter_groups().count() > 1 {
-                // Take, not close: close floors at a welcome tab, and this pane
-                // is meant to go away, not to start again.
-                let before = self.shown_documents();
-                if self.panes.focused_mut().take_tab(i).is_none() {
-                    return false;
-                }
-                self.panes.collapse_empty_groups();
-                self.released(before);
-                self.flush_closed_tab_bursts();
-                self.slides_mut().clear();
-                self.mark_tab_widths_stale();
-                self.relayout();
-                self.wake_workspaces_tab();
-                return true;
+        let last_here = self.tabs().pinned_count() == 0 && self.tabs().len() <= 1;
+        if last_here && self.panes.iter_groups().count() > 1 {
+            // Take, not close: close leaves a New Tab, and this pane is meant
+            // to go away.
+            let before = self.shown_documents();
+            if self.panes.focused_mut().take_tab(i).is_none() {
+                return false;
             }
-            return self.ask_window(WindowRequest::Close);
+            self.panes.collapse_empty_groups();
+            self.released(before);
+            self.flush_closed_tab_bursts();
+            self.slides_mut().clear();
+            self.mark_tab_widths_stale();
+            self.relayout();
+            self.wake_workspaces_tab();
+            return true;
         }
         self.close(i)
+    }
+
+    /// Whether the window shows one tab in one pane and it is a New Tab:
+    /// what closing the last tab would leave anyway.
+    fn is_lone_new_tab(&self) -> bool {
+        self.panes.iter_groups().count() == 1
+            && self.tabs().len() == 1
+            && matches!(self.tabs().active_tab().view, TabView::NewTab(_))
     }
 
     /// Whether tab `i` is a document that can be popped out into its own window.
@@ -5122,6 +5037,9 @@ impl MainView {
     /// is never empty ([`TabSet`]) — so this is one action rather than a loop
     /// that has to stop before the end.
     fn close_all(&mut self) -> bool {
+        if self.is_lone_new_tab() {
+            return false;
+        }
         if self.draft_close_veto(|_| true) {
             return true;
         }
@@ -5214,11 +5132,6 @@ impl MainView {
                 // (`context_menu::agent_missing`); the dim is what a row
                 // fixed before the answer landed falls back to.
                 MenuAction::TerminalProfile(index) => self.profile_probe.row_enabled(index),
-                MenuAction::NewTaskIn(_) => true,
-                MenuAction::TaskListRow(..) => true,
-                // Move splits the focused pane; with one tab there is nothing
-                // to split it away from.
-                MenuAction::Move => self.tabs().len() > 1,
                 // Dimmed, with its reason beside it, when this build carries
                 // no configuration for the importer (C6) — never hidden.
                 MenuAction::ImportFormat(id) => {
@@ -5230,30 +5143,12 @@ impl MainView {
                 }
                 _ => matches!(
                     action,
-                    MenuAction::Documents
-                        | MenuAction::OpenWelcome
-                        | MenuAction::ViewOpenTabs
-                        | MenuAction::Socials
-                        | MenuAction::NewDocument
-                        | MenuAction::NewBot
-                        | MenuAction::MiniApp
-                        | MenuAction::OpenRecentDocument(_)
-                        | MenuAction::Canvases
-                        | MenuAction::NewCanvas
-                        | MenuAction::NewShell
+                    MenuAction::NewShell
                         | MenuAction::NewAgent
                         | MenuAction::ManageAgents
                         | MenuAction::ActiveShells
                         | MenuAction::ActiveAgents
                         | MenuAction::OpenRunningSession(_)
-                        | MenuAction::Chats
-                        | MenuAction::NewAiChat
-                        | MenuAction::Tasks
-                        | MenuAction::NewList
-                        | MenuAction::Move
-                        | MenuAction::MoveToSplit(_)
-                        | MenuAction::OpenRecentChat(_)
-                        | MenuAction::ClearRecents
                         | MenuAction::ImportAs
                         | MenuAction::ImportFiles
                         | MenuAction::OcrSettings(_)
@@ -5298,6 +5193,8 @@ impl MainView {
                     MenuAction::ShowTabTitle => in_range && pinned && !show_title,
                     MenuAction::HideTabTitle => in_range && pinned && show_title,
                     MenuAction::Close => in_range,
+                    // A pane's only tab has nothing to be split away from.
+                    MenuAction::Move | MenuAction::MoveToSplit(_) => in_range && n > 1,
                     MenuAction::CloseOthers => {
                         in_range && self.tabs().main_count() > if pinned { 0 } else { 1 }
                     }
@@ -5331,6 +5228,7 @@ impl MainView {
             // (`workspace_menu`): a workspace archived in another window while
             // the menu stands open dims what it can no longer do.
             MenuSubject::Workspace(id) => self.workspace_refusal(*id, action).is_none(),
+            MenuSubject::Profile(id) => self.profile_menu_enabled(*id, action),
             MenuSubject::AgentTree { project } => match action {
                 MenuAction::NewShell
                 | MenuAction::NewAgent
@@ -5338,13 +5236,11 @@ impl MainView {
                 | MenuAction::ActiveShells
                 | MenuAction::ActiveAgents
                 | MenuAction::OpenRunningSession(_) => true,
-                // The same presence probe and the same rule as the `+`
-                // menu's rows: a missing shell dims, a missing agent is not
-                // listed.
+                // A missing shell dims; a missing agent is not listed.
                 MenuAction::TerminalProfile(index) => self.profile_probe.row_enabled(index),
                 MenuAction::SetProjectFolder | MenuAction::Rename => project.is_some(),
-                MenuAction::CodeNewWorktree | MenuAction::CodeProjectSettings => {
-                    project.is_some_and(|id| self.explore.agent_project_root(id).is_some())
+                MenuAction::CodeNewWorktree => {
+                    project.is_some_and(|id| self.explore.agent_project_has_git(id))
                 }
                 MenuAction::CodeViewInGitHub => project.is_some(),
                 // Always offered on a project row: if sessions are running, the
@@ -5775,25 +5671,10 @@ impl MainView {
                 _ => false,
             },
             MenuSubject::NewTab => match action {
-                MenuAction::NewDocument => self.new_tab(),
-                MenuAction::NewBot => self.open_new_bot_dialog(),
-                MenuAction::MiniApp => self.open_mini_app_fixture(),
-                MenuAction::OpenWelcome => self.open_welcome_tab(),
-                // The quick switch, for somebody who has not met its chord.
-                MenuAction::ViewOpenTabs => self.cycle_tab(1),
-                MenuAction::Socials => self.open_socials_tab(),
-                MenuAction::NewCanvas => self.new_canvas(),
-                MenuAction::OpenRecentDocument(id) => self.open_recent_document(id),
-                MenuAction::Documents
-                | MenuAction::Canvases
-                | MenuAction::NewShell
+                MenuAction::NewShell
                 | MenuAction::NewAgent
                 | MenuAction::ActiveShells
-                | MenuAction::ActiveAgents
-                | MenuAction::Chats
-                | MenuAction::Tasks
-                | MenuAction::Move => false,
-                MenuAction::MoveToSplit(side) => self.move_active_to_split(side),
+                | MenuAction::ActiveAgents => false,
                 MenuAction::OpenRunningSession(session) => {
                     self.open_session_tab_for_existing(session)
                 }
@@ -5801,23 +5682,12 @@ impl MainView {
                 // this window (TERMINATAB W4) — the separate Koru Terminal app
                 // is no longer this row's answer.
                 MenuAction::TerminalProfile(index) => {
-                    // The `+` menu's session has no placement: Unassigned.
+                    // The session menu's session has no placement: Unassigned.
                     self.open_session_tab_for_profile(index, None)
                 }
-                // The launcher's Shift+T: that page, caret in Add a task.
-                MenuAction::NewTaskIn(target) => self.new_task_in(target, None),
-                // The `+` menu's Tasks flyout: a list row adds a task to it.
-                MenuAction::TaskListRow(id, ..) => {
-                    self.new_task_in(crate::panes::explore::rail::RailTarget::List(id), None)
-                }
-                // *New list*: make one where it lives — the rail's field.
-                MenuAction::NewList => self.begin_new_list_from_plus(),
-                MenuAction::NewAiChat => self.open_ai_chat_tab(),
                 MenuAction::ManageAgents => {
                     self.open_settings_page(koru_settings_ui::PageId::AgentProviders)
                 }
-                MenuAction::OpenRecentChat(id) => self.open_ai_chat_tab_for(id),
-                MenuAction::ClearRecents => self.clear_recents(),
                 MenuAction::ImportFormat(format) => {
                     // The who/where page stayed under its format menu; a
                     // chosen format is the end of that interaction.
@@ -5834,7 +5704,6 @@ impl MainView {
                 MenuAction::RescanAllFiles => self.current_workspace().is_some_and(|workspace| {
                     self.ask_pane(PaneRequest::RescanWorkspaceFiles(workspace))
                 }),
-                MenuAction::ImportAs => false,
                 _ => false,
             },
             MenuSubject::Tab(tab) => match action {
@@ -5878,6 +5747,7 @@ impl MainView {
                         self.close_requested(tab)
                     }
                 }
+                MenuAction::MoveToSplit(side) => self.move_tab_to_split(tab, side),
                 MenuAction::PinTab => self.pin_tab(tab),
                 MenuAction::UnpinTab => self.unpin_tab(tab),
                 MenuAction::ShowTabTitle => self.set_pinned_title(tab, true),
@@ -5917,6 +5787,7 @@ impl MainView {
                 _ => false,
             },
             MenuSubject::Workspace(id) => self.run_workspace_menu_action(id, action),
+            MenuSubject::Profile(id) => self.run_profile_menu_action(id, action),
             // Every mutation is a typed backend verb; the tree only reflects
             // the `ProjectsChanged`/catalog that answers (ADR-264). *Shell*
             // and *Agents* act through their flyouts, so the parent rows
@@ -5936,9 +5807,6 @@ impl MainView {
                 }
                 MenuAction::CodeNewWorktree => {
                     project.is_some_and(|id| self.open_new_worktree_tab(id))
-                }
-                MenuAction::CodeProjectSettings => {
-                    project.is_some_and(|id| self.open_project_git_settings(id))
                 }
                 MenuAction::CodeViewInGitHub => {
                     if let Some(url) = project.and_then(|id| self.project_github_url(id)) {
@@ -7495,7 +7363,57 @@ impl MainView {
             ),
             None => false,
         };
-        changed || opened || created || asked || page || navigation_changed
+        let allowance_acted = match self.explore.bots_mut().take_allowance_action() {
+            Some(crate::bots::roster::AllowanceAction::AddAccount(kind)) => {
+                self.add_agent_account(&kind)
+            }
+            Some(crate::bots::roster::AllowanceAction::Switch {
+                episode,
+                kind,
+                from_label,
+                target_account,
+                target_label,
+                bots,
+                bot_chats,
+                hand_over_main,
+                missed_routines,
+            }) => {
+                // Set the chosen account as default for this provider and pin
+                // every affected Bot to it.
+                let mut any = crate::agent_accounts::use_account(&kind, target_account.as_deref());
+                for bot_id in &bots {
+                    let holder_id = bot_id.as_uuid().hyphenated().to_string();
+                    any |= crate::agent_accounts::switch(
+                        &kind,
+                        koru_agent_accounts::Holder::Bot(&holder_id),
+                        target_account.as_deref(),
+                    );
+                }
+                if hand_over_main {
+                    let targets = bot_chats
+                        .into_iter()
+                        .map(
+                            |(bot_id, main_chat)| crate::bots::allowance::HandoverTarget {
+                                bot_id,
+                                main_chat,
+                                from_label: from_label.clone(),
+                                to_label: target_label.clone(),
+                                target_account: target_account.clone(),
+                            },
+                        )
+                        .collect();
+                    crate::bots::allowance::hand_over_main_chats(targets);
+                }
+                if !missed_routines.is_empty() {
+                    crate::bots::allowance::rerun_missed_routines(missed_routines);
+                }
+                crate::bots::allowance::clear_episode(&episode);
+                self.maintain_agent_accounts();
+                any || hand_over_main
+            }
+            None => false,
+        };
+        changed || opened || created || asked || page || navigation_changed || allowance_acted
     }
 
     /// **The Chats view's own pass** (AGENTUX I5).
@@ -7903,7 +7821,7 @@ impl MainView {
     /// Send a chat's new title through the chat surface's rename command —
     /// the one the chat's title row used. **An AI chat tab on the chat
     /// first**, so its tab takes the name; else the side pane's surface,
-    /// started if it has not been, the way the `+` menu starts it to list
+    /// started if it has not been, the way the session menu starts it to list
     /// chats. Either one tells the Chats view to refresh when it lands.
     /// An empty or unchanged title renames nothing.
     fn rename_ai_chat(&mut self, chat: koru_ai_ui::ChatId, title: &str) -> bool {
@@ -7981,6 +7899,25 @@ impl MainView {
         else {
             return false;
         };
+        // Match `start_workspace_rename`: the field draws over the Profile row
+        // in an open Profiles popover or over the Profile header in Settings.
+        // Started from the rail with neither visible, open that Profile's
+        // settings page first so the field has its anchor and focus.
+        let on_the_page = self
+            .explore
+            .popover_profile_rect(self.explore_popover_area(), self.viewport, id)
+            .is_some();
+        let on_a_manage_row = matches!(
+            &self.tabs().active_tab().view,
+            TabView::Settings(view) if view.manage_visible() && view.manage.profile_name_rect(id).is_some()
+        );
+        if !on_the_page && !on_a_manage_row {
+            self.open_manage(crate::manage::Page::Profile(id));
+        } else if !on_the_page
+            && let TabView::Settings(view) = &mut self.tabs_mut().active_mut().view
+        {
+            view.manage.reveal_profile_header(id);
+        }
         self.workspace_rename = Some(WorkspaceRename::for_profile(&mut self.engine, id, &name));
         true
     }
@@ -8014,12 +7951,13 @@ impl MainView {
                 }
                 // The Manage tab's Profile header, out of the view's
                 // coordinates into the window's.
-                let TabView::Settings(crate::settings_view::SettingsView { manage, .. }) =
-                    &self.tabs().active_tab().view
-                else {
+                let TabView::Settings(view) = &self.tabs().active_tab().view else {
                     return None;
                 };
-                let local = manage.profile_name_rect(id)?;
+                if !view.manage_visible() {
+                    return None;
+                }
+                let local = view.manage.profile_name_rect(id)?;
                 let view = self.focused_view_rect();
                 return Some(Rect::new(
                     view.x + local.x,
@@ -8082,12 +8020,13 @@ impl MainView {
         };
         // A Profile page's row, out of the view's coordinates into the
         // window's.
-        let TabView::Settings(crate::settings_view::SettingsView { manage, .. }) =
-            &self.tabs().active_tab().view
-        else {
+        let TabView::Settings(view) = &self.tabs().active_tab().view else {
             return None;
         };
-        let local = manage.workspace_name_rect(id)?;
+        if !view.manage_visible() {
+            return None;
+        }
+        let local = view.manage.workspace_name_rect(id)?;
         let view = self.focused_view_rect();
         Some(Rect::new(
             view.x + local.x,
@@ -8367,21 +8306,6 @@ impl MainView {
         let enabled = self.enabled_items(&m);
         m.step(&enabled, 1);
         self.menu = Some(m);
-        true
-    }
-
-    /// Tell the user that Cloud sync is paused under the Free 100-note limit
-    /// and new notes won't be synced, with a button to open *Koru Cloud*.
-    fn show_cloud_note_limit_notice(&mut self) -> bool {
-        let lang = crate::format::lang();
-        self.toast = Some((
-            koru_ui::Toast::new(
-                koru_i18n::t(lang, koru_i18n::Key::CloudUploadNoteLimit).to_owned(),
-                Some(koru_i18n::t(lang, koru_i18n::Key::CloudTabSection)),
-                Instant::now(),
-            ),
-            ToastPayload::OpenCloud,
-        ));
         true
     }
 
@@ -8894,7 +8818,7 @@ impl MainView {
         true
     }
 
-    /// Select the one Welcome tab, or reopen it from the `+` menu.
+    /// Select the one Welcome tab, or reopen it.
     fn open_welcome_tab(&mut self) -> bool {
         let existing = self
             .tabs()
@@ -9242,15 +9166,10 @@ impl MainView {
         true
     }
 
-    fn snapshot_plus_menu(&self) {
+    /// What the *Shell* and *Agents* flyouts read while they stand: the running
+    /// sessions, and which programs are here.
+    fn snapshot_session_menus(&self) {
         use koru_session_protocol::{ProcessState, ProfileKind};
-        let (canvases, recents) = self.split_canvas_recents(
-            self.recent_documents()
-                .into_iter()
-                .take(context_menu::PLUS_RECENT_MAX)
-                .map(|(title, id)| (id, title))
-                .collect(),
-        );
         // Kind comes from the launch profile, not from RawPty vs Managed:
         // Claude and OpenCode run as a PTY and would otherwise land under
         // Shell.
@@ -9272,24 +9191,7 @@ impl MainView {
                 .map(|session| (session.id, session.display_name.clone()))
                 .collect()
         };
-        let shells = live(false);
-        let agents = live(true);
-        let chats = self.plus_recent_chats();
-        context_menu::set_plus_snapshots(recents, shells, agents, chats);
-        context_menu::set_plus_canvases(canvases);
-        context_menu::set_task_lists(
-            self.list_table
-                .iter()
-                .map(|node| {
-                    (
-                        node.entry.id,
-                        node.entry.name.clone(),
-                        context_menu::static_accent_token(node.entry.color.as_deref()),
-                        node.depth,
-                    )
-                })
-                .collect(),
-        );
+        context_menu::set_running_sessions(live(false), live(true));
         context_menu::set_profile_presence(self.profile_probe.snapshot());
     }
 
@@ -9297,7 +9199,7 @@ impl MainView {
     /// new answer and rebuild an open *Agents* flyout — under `+` or the
     /// Agents tree — so the agents it leaves out leave now, rather than at
     /// the next open. The flyout's rows are fixed per opening, so this is a
-    /// new opening, the way [`refresh_open_plus_chats`] rebuilds *Chats*.
+    /// new opening.
     /// A menu that *is* the agent list (Welcome's *Run an agent*) keeps its
     /// rows; a row there whose program turned out missing dims with its note.
     fn refresh_open_agent_flyout(&mut self) -> bool {
@@ -9313,11 +9215,11 @@ impl MainView {
         self.rebuild_open_flyout(MenuAction::NewAgent)
     }
 
-    /// Chats the `+` flyout can name. The right-hand pane is the usual source;
-    /// a chat tab that has already booted is the fallback when the pane has
-    /// never been opened.
-    fn plus_recent_chats(&self) -> Vec<(koru_ai_ui::ChatId, String)> {
-        let limit = context_menu::PLUS_RECENT_MAX;
+    /// Chats a menu can name. The right-hand pane is the usual source; a chat
+    /// tab that has already booted is the fallback when the pane has never been
+    /// opened.
+    fn recent_chats(&self) -> Vec<(koru_ai_ui::ChatId, String)> {
+        let limit = context_menu::RECENT_CHATS_MAX;
         let pane = self.ai_chat.recent_chats(limit);
         if !pane.is_empty() {
             return pane;
@@ -9334,24 +9236,6 @@ impl MainView {
                 })
             })
             .unwrap_or_default()
-    }
-
-    /// Re-snapshot chats and rebuild the open Chats flyout if the list arrived
-    /// while Add… was up. Rows are fixed at open, so a flyout built empty
-    /// would otherwise stay empty until the next open.
-    fn refresh_open_plus_chats(&mut self) {
-        if !matches!(
-            self.menu.as_ref().map(|m| &m.subject),
-            Some(MenuSubject::NewTab)
-        ) {
-            return;
-        }
-        self.snapshot_plus_menu();
-        self.rebuild_plus_chats_flyout();
-    }
-
-    fn rebuild_plus_chats_flyout(&mut self) {
-        self.rebuild_open_flyout(MenuAction::Chats);
     }
 
     /// Reopen the flyout hanging off the open menu's `parent` row, if that
@@ -9585,7 +9469,7 @@ impl MainView {
             Outcome::SelectTab(i) => self.select(i),
             Outcome::CloseTab(i) => self.close_requested(i),
             Outcome::MoveTab { from, to } => self.move_tab(from, to),
-            Outcome::NewTab => self.open_new_tab_menu(),
+            Outcome::NewTab => self.open_new_tab(),
             Outcome::NewChildDocument(parent) => self.prompt_new_child_document(parent),
             Outcome::Search => self.open_search(),
             Outcome::OpenHelp => self.open_help_beside(),
@@ -9793,6 +9677,7 @@ impl MainView {
             Outcome::WorkspaceMenu { workspace, at } => {
                 self.open_workspace_menu(workspace, at, false)
             }
+            Outcome::ProfileMenu { profile, at } => self.open_profile_menu(profile, at),
             Outcome::OpenSettings => self.open_settings_tab(),
             Outcome::OpenHome => self.open_home_tab(),
             Outcome::OpenRecentDocument(id) => self.open_recent_document(id),
@@ -10130,9 +10015,9 @@ impl MainView {
                 Outcome::Consumed
             }
             Hit::ToggleContext => Outcome::ToggleContext,
-            // The lane's New opens the same launcher as Ctrl+N.
+            // The lane's New is the tab strip's `+`.
             Hit::New => {
-                return if self.open_launcher() {
+                return if self.open_new_tab() {
                     Outcome::Consumed
                 } else {
                     Outcome::Ignored
@@ -11013,8 +10898,7 @@ impl MainView {
     }
 
     /// Open the inline field over the rail's *+ New list* row, for `parent`
-    /// (`None` is the top level). The rail's own request and the `+` menu's
-    /// *New list* both reach here.
+    /// (`None` is the top level). The rail's own request reaches here.
     fn begin_new_list(&mut self, parent: Option<koru_core::ids::ListId>) -> bool {
         let color = self.explore.rail().suggested_color().to_owned();
         let origin = self.explore.rail().focus();
@@ -11027,16 +10911,6 @@ impl MainView {
         let top = self.explore.rail_top(area);
         self.explore.rail_mut().reveal_new_list(content, top);
         true
-    }
-
-    /// The `+` menu's *New list*: the field lives in the rail, so show the
-    /// Tasks navigator first, then open the field.
-    fn begin_new_list_from_plus(&mut self) -> bool {
-        if !self.sidebar.is_open() {
-            self.toggle_sidebar();
-        }
-        self.explore.show_tasks();
-        self.begin_new_list(None)
     }
 
     /// The names the open field may not take, so it can refuse a duplicate
@@ -11257,8 +11131,8 @@ impl MainView {
         self.clear_doc_view_prefs.set(true);
     }
 
-    /// **+ → Documents → Clear recents.** The container owns the persisted
-    /// list (`Settings::recents`), so the wipe happens here, and the Jump List
+    /// Recent was cleared. The container owns the persisted list
+    /// (`Settings::recents`), so the wipe happens here, and the Jump List
     /// follows on its next sync.
     fn clear_recents(&mut self) -> bool {
         if self.recents.is_empty() {
@@ -11801,6 +11675,14 @@ impl MainView {
                 );
                 self.sync_agent_providers();
             }
+            // The page's own switches on the Global section, saved through
+            // the one link this window holds on it. What the link then holds
+            // goes back to every open page.
+            Request::SaveGlobal(patch) => {
+                self.delegate_folder
+                    .save(*patch, |patch, section| patch.clone().apply(section));
+                self.sync_agent_providers();
+            }
             // The Settings page carries these out itself, on its own thread
             // to the Store (`settings_view::reader_link`); none reaches here
             // from it, and nothing else raises them.
@@ -11941,8 +11823,15 @@ impl MainView {
         }
     }
 
+    /// Which document `ws` is. `active_document` is what the shell last said,
+    /// and another window can have made its own document the active one since,
+    /// so a tab over the old one would be looked for in the wrong document.
+    fn document_of(&self, ws: &WorkspaceDoc) -> Option<koru_core::DocumentId> {
+        ws.stamped_document_id().or(self.active_document)
+    }
+
     fn refresh_labels(&mut self, ws: &WorkspaceDoc) {
-        let active_document = self.active_document;
+        let active_document = self.document_of(ws);
         let naming = self.naming;
         // Each listed entry's name and whether it is a file, for the lanes.
         let mut titles: std::collections::HashMap<koru_core::DocumentId, (String, bool)> = self
@@ -12173,6 +12062,11 @@ impl MainView {
                 return true;
             }
         }
+        // In the caption band like the chip, and ahead of it for the same reason.
+        if self.error.is_none() && self.dock_rect().is_some_and(|at| at.contains(x, y)) {
+            self.dock.press();
+            return true;
+        }
         if self.error.is_some() {
             return self.error_mouse_down(x, y);
         }
@@ -12319,11 +12213,6 @@ impl MainView {
         // opens the reference there, a press anywhere else closes it, and
         // neither reaches what is underneath.
         if let Some(handled) = self.place_chooser_mouse_down(ws, x, y) {
-            return handled;
-        }
-        // The launcher, on the same terms: a tile is made, anywhere else
-        // closes it.
-        if let Some(handled) = self.launcher_mouse_down(x, y) {
             return handled;
         }
         // An open context menu is modal: the press either chooses an item or
@@ -12618,7 +12507,12 @@ impl MainView {
             let shut = !door && self.explore.close_popover();
             let was_code =
                 self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Code;
+            let hit_app = matches!(
+                self.explore.rail_hit(self.rail_area(), x, y),
+                Some(crate::panes::sidebar::apps_rail::Hit::App(_))
+            );
             let out = self.explore.apps_rail_mouse_down(self.rail_area(), x, y);
+            let revealed_bots_empty = hit_app && self.reveal_bots_empty();
             let now_code =
                 self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Code;
             self.sync_code_visibility();
@@ -12629,7 +12523,7 @@ impl MainView {
             };
             let applied = self.apply(ws, out);
             let resized = self.sync_sidebar_mode_width();
-            return applied || shut || resized || opened_home;
+            return applied || shut || resized || opened_home || revealed_bots_empty;
         }
         if hit == Hit::Sidebar {
             // Reached only by a press that landed in the column, so it is on
@@ -12709,6 +12603,7 @@ impl MainView {
                 View::set_mods(h, mods);
                 View::mouse_down(h, doc, lx, ly, ctrl)
             }
+            TabView::NewTab(n) => View::mouse_down(n.as_mut(), doc, lx, ly, ctrl),
             TabView::BotMetrics(f) => View::mouse_down(f.as_mut(), doc, lx, ly, ctrl),
             TabView::Feedback(f) => View::mouse_down(f, doc, lx, ly, ctrl),
             TabView::CodeHome(c) => View::mouse_down(c, doc, lx, ly, ctrl),
@@ -12773,6 +12668,78 @@ impl MainView {
             self.adopt_siblings(ws);
         }
         handled
+    }
+
+    /// The release, to whatever stands over the window, else to the window.
+    fn mouse_up_over(&mut self, ws: &mut WorkspaceDoc) -> bool {
+        if self.file_preview.is_some() {
+            return true;
+        }
+        if self.font_picker.is_some() {
+            self.font_picker_mouse_up();
+            return true;
+        }
+        if let Some(fab) = self.fab.as_mut() {
+            let changed = fab.mouse_up();
+            self.gather_support_intents();
+            return changed;
+        }
+        if let Some(search) = self.search.as_mut() {
+            return View::mouse_up(search, ws);
+        }
+        let handled = MainView::mouse_up(self, ws);
+        let before = ws.version();
+        let acted = self.drain_trash_all(ws);
+        if ws.version() != before {
+            self.adopt_siblings(ws);
+        }
+        if handled || acted {}
+        handled || acted
+    }
+
+    /// **A release ends whatever was carried, whoever took it.** Something can
+    /// open over the window between a press and its release: the second press
+    /// of a double-click on a picture in Files grabs its row, then the viewer
+    /// opens and takes the release. Without this the row followed the pointer
+    /// once the viewer closed.
+    ///
+    /// Nothing is dropped anywhere: what was carried goes back to its place. A
+    /// width keeps where the pointer left it, since that is what is drawn.
+    fn let_go(&mut self) -> bool {
+        let row_drag = self.explore.drag_active();
+        let mut held = self.explore.cancel_pointer();
+        // An armed drag folded and reordered the cached rows.
+        self.explore_stale |= row_drag;
+        held |= self.group_drag_mut().take().is_some();
+        held |= self.pane_drag.take().is_some();
+        if held {
+            self.drop_slot = None;
+            self.split_intent = None;
+        }
+        if self.tab_scroll_drag().is_some() {
+            self.set_tab_scroll_drag(None);
+            held = true;
+        }
+        if self.sidebar_drag.take().is_some() {
+            self.sidebar_drag_from_bots_rail = false;
+            self.commit_sidebar_width();
+            held = true;
+        }
+        if self.ai_drag.take().is_some() {
+            self.commit_ai_width();
+            held = true;
+        }
+        if self.context_drag.take().is_some() {
+            self.commit_context_width();
+            held = true;
+        }
+        if let Some(drag) = self.divider_drag.take() {
+            if drag.moved {
+                self.relayout();
+            }
+            held = true;
+        }
+        held
     }
 
     fn mouse_up_inner(&mut self, ws: &mut WorkspaceDoc) -> bool {
@@ -13018,6 +12985,7 @@ impl MainView {
             TabView::Reminders(r) => View::mouse_up(r, doc),
             TabView::Settings(s) => View::mouse_up(s, doc),
             TabView::Home(h) => View::mouse_up(h, doc),
+            TabView::NewTab(n) => View::mouse_up(n.as_mut(), doc),
             TabView::BotMetrics(f) => View::mouse_up(f.as_mut(), doc),
             TabView::Feedback(f) => View::mouse_up(f, doc),
             TabView::CodeHome(c) => View::mouse_up(c, doc),
@@ -13125,6 +13093,13 @@ impl View for MainView {
         match &self.tabs().active_tab().view {
             TabView::MiniApp(app) => app.pending.map(|(request, _)| request),
             _ => None,
+        }
+    }
+
+    fn document_is_back(&mut self, document: koru_core::DocumentId) {
+        if self.active_document != Some(document) {
+            self.active_document = Some(document);
+            self.explore_stale = true;
         }
     }
 
@@ -13310,6 +13285,22 @@ impl View for MainView {
         self.chat_dictation_press(x, y) == Some(koru_ai_ui::DictationPress::Cancel)
     }
 
+    fn dictation_send_hit(&self, x: f32, y: f32) -> bool {
+        self.chat_dictation_press(x, y) == Some(koru_ai_ui::DictationPress::StopAndSend)
+    }
+
+    fn arm_dictation_send(&mut self) {
+        self.arm_chat_dictation_send();
+    }
+
+    fn dictation_switch_high_accuracy_hit(&self, x: f32, y: f32) -> bool {
+        self.chat_dictation_press(x, y) == Some(koru_ai_ui::DictationPress::SwitchToHighAccuracy)
+    }
+
+    fn arm_chat_voice_download(&mut self) {
+        MainView::arm_chat_voice_download(self);
+    }
+
     fn dictation_records(&self) -> bool {
         self.chat_dictation().is_some()
     }
@@ -13442,13 +13433,14 @@ impl View for MainView {
             Blockers::Prompt(PromptKind::Search) => {
                 if let Some(search) = self.search.as_mut() {
                     let handled = View::key(search, ws, key, text, mods);
-                    self.service_search_outputs();
+                    self.service_launchers();
                     return handled;
                 }
             }
             _ => {}
         }
         let handled = MainView::key(self, ws, key, text, mods);
+        self.service_launchers();
         let before = ws.version();
         let acted = self.drain_trash_all(ws);
         if ws.version() != before {
@@ -13502,10 +13494,11 @@ impl View for MainView {
             }
             let (x, y) = self.search_point(x, y);
             let handled = View::mouse_down(self.search.as_mut().unwrap(), ws, x, y, ctrl);
-            self.service_search_outputs();
+            self.service_launchers();
             return handled;
         }
         let handled = MainView::mouse_down(self, ws, x, y, ctrl);
+        self.service_launchers();
         let attachment_opened = self.open_pending_ai_attachment();
         let before = ws.version();
         let acted = self.drain_trash_all(ws);
@@ -13517,29 +13510,8 @@ impl View for MainView {
     }
 
     fn mouse_up(&mut self, ws: &mut WorkspaceDoc) -> bool {
-        if self.file_preview.is_some() {
-            return true;
-        }
-        if self.font_picker.is_some() {
-            self.font_picker_mouse_up();
-            return true;
-        }
-        if let Some(fab) = self.fab.as_mut() {
-            let changed = fab.mouse_up();
-            self.gather_support_intents();
-            return changed;
-        }
-        if let Some(search) = self.search.as_mut() {
-            return View::mouse_up(search, ws);
-        }
-        let handled = MainView::mouse_up(self, ws);
-        let before = ws.version();
-        let acted = self.drain_trash_all(ws);
-        if ws.version() != before {
-            self.adopt_siblings(ws);
-        }
-        if handled || acted {}
-        handled || acted
+        let handled = self.mouse_up_over(ws);
+        self.let_go() || handled
     }
 
     fn context_menu(&mut self, ws: &mut WorkspaceDoc, x: f32, y: f32) -> bool {
@@ -13584,7 +13556,7 @@ impl View for MainView {
         }
         // A right press dismisses the place chooser the way any press outside
         // it does, and goes no further: a menu must not open beside it.
-        if self.dismiss_place_chooser() | self.dismiss_launcher() {
+        if self.dismiss_place_chooser() {
             return true;
         }
         if self.error.is_some()
@@ -13745,9 +13717,14 @@ impl View for MainView {
                 true
             }
             // A library row's menu — the same one its `…` opens, anchored at
-            // the cursor rather than under a button.
+            // the cursor rather than under a button. Route rail hits directly
+            // to the apps rail, matching `mouse_down` and `mouse_move`.
             Hit::Sidebar => {
                 self.refresh_explore(ws, true);
+                if self.rail_area().contains(x, y) {
+                    let out = self.explore.apps_rail_context_menu(self.rail_area(), x, y);
+                    return self.apply(ws, out);
+                }
                 let out = self.explore.context_menu(self.explore_area(), x, y);
                 self.apply(ws, out)
             }
@@ -13784,7 +13761,8 @@ impl View for MainView {
                     | TabView::CodeWorktree(_)
                     | TabView::CodeFile(_)
                     | TabView::BotMetrics(_)
-                    | TabView::Home(_) => false,
+                    | TabView::Home(_)
+                    | TabView::NewTab(_) => false,
                     TabView::Diff(_) => false,
                     // The AI surface draws and handles its own popovers.
                     TabView::AiChat(chat) => chat.context_menu(lx, ly),
@@ -14110,6 +14088,7 @@ impl View for MainView {
             TabView::Reminders(r) => View::mouse_double_click(r, doc, lx, ly),
             TabView::Settings(s) => View::mouse_double_click(s, doc, lx, ly),
             TabView::Home(h) => View::mouse_double_click(h, doc, lx, ly),
+            TabView::NewTab(n) => View::mouse_double_click(n.as_mut(), doc, lx, ly),
             TabView::BotMetrics(f) => View::mouse_double_click(f.as_mut(), doc, lx, ly),
             TabView::Feedback(f) => View::mouse_double_click(f, doc, lx, ly),
             TabView::CodeHome(c) => View::mouse_double_click(c, doc, lx, ly),
@@ -14384,6 +14363,7 @@ impl View for MainView {
             TabView::Reminders(r) => View::scroll_by(r, delta),
             TabView::Settings(s) => View::scroll_by(s, delta),
             TabView::Home(h) => View::scroll_by(h, delta),
+            TabView::NewTab(n) => View::scroll_by(n.as_mut(), delta),
             TabView::BotMetrics(f) => View::scroll_by(f.as_mut(), delta),
             TabView::Feedback(f) => View::scroll_by(f, delta),
             TabView::CodeHome(c) => View::scroll_by(c, delta),
@@ -14609,9 +14589,6 @@ impl View for MainView {
         if let Some(icon) = self.place_chooser_cursor() {
             return icon;
         }
-        if let Some(icon) = self.launcher_cursor() {
-            return icon;
-        }
         if let Some(menu) = &self.menu {
             let i = menu.item_at(self.viewport, self.pointer.0, self.pointer.1);
             let enabled = self.enabled_items(menu);
@@ -14622,6 +14599,11 @@ impl View for MainView {
         }
         // The toast sits over the document: the plain arrow across the whole
         // chip — never the I-beam the row underneath would earn.
+        if let Some(toast) = &self.import_toast
+            && toast.over_chip()
+        {
+            return toast.cursor();
+        }
         if let Some((toast, _)) = &self.toast
             && toast.over_chip()
         {
@@ -14740,6 +14722,7 @@ impl View for MainView {
                 TabView::Reminders(r) => View::cursor_icon(r),
                 TabView::Settings(s) => View::cursor_icon(s),
                 TabView::Home(h) => View::cursor_icon(h),
+                TabView::NewTab(n) => View::cursor_icon(n.as_ref()),
                 TabView::BotMetrics(f) => View::cursor_icon(f.as_ref()),
                 TabView::Feedback(f) => View::cursor_icon(f),
                 TabView::CodeHome(c) => View::cursor_icon(c),
@@ -14827,8 +14810,8 @@ impl View for MainView {
         if let TabView::Leaf(l) = self.active_view() {
             l.reflow();
         }
-        let active_document = self.active_document;
-        if self.tabs_mut().retain_live(ws, active_document) {
+        let document = self.document_of(ws);
+        if self.tabs_mut().retain_live(ws, document) {
             // A tab deleted in another window renumbers the strip, so any slide
             // in flight now belongs to the wrong tab.
             self.slides_mut().clear();
@@ -14989,6 +14972,7 @@ impl View for MainView {
         // to re-measure them, or the chip keeps the size of a face nobody is
         // drawing in any more.
         self.remeasure_dictation();
+        self.dock.remeasure();
         // **Every pane group, not only the focused one.** A document split
         // beside the Settings page is in a group of its own; walking only the
         // focused group left it shaped in the old face, so a font preview or
@@ -15014,6 +14998,7 @@ impl View for MainView {
                     TabView::Reminders(r) => View::invalidate(r),
                     TabView::Settings(s) => View::invalidate(s),
                     TabView::Home(h) => View::invalidate(h),
+                    TabView::NewTab(n) => View::invalidate(n.as_mut()),
                     TabView::BotMetrics(f) => View::invalidate(f.as_mut()),
                     TabView::Feedback(f) => View::invalidate(f),
                     TabView::CodeHome(c) => View::invalidate(c),
@@ -15243,9 +15228,8 @@ impl View for MainView {
                 }
                 false
             }
-            ProjectFolderAsk::CodeHome { open_existing } => {
-                self.deliver_code_home_folder(chosen, open_existing)
-            }
+            ProjectFolderAsk::OpenProject => self.open_project_folder(chosen),
+            ProjectFolderAsk::WorktreeFolder => self.deliver_worktree_folder(chosen),
         }
     }
 
@@ -15497,9 +15481,6 @@ impl View for MainView {
             // synchronously before taking another request (including Agent's).
             self.queued_drafts.pop_front();
             self.promoting = Some(origin);
-            if self.account_state.cloud_note_limit_paused {
-                self.show_cloud_note_limit_notice();
-            }
             return Some(match child_of {
                 Some(parent) => PaneRequest::CreateDocumentIn {
                     parent,
@@ -15832,6 +15813,19 @@ impl View for MainView {
         // Tasks, a search hit — each opens in a tab, and the person stays
         // where they were looking. Only the explicit *show me where this tab
         // lives* switches the view (`reveal_tab_in_explore`).
+        // **A window of its own makes its document the active one**, whenever it
+        // is the one typed into, and tells no other window. The shell then has
+        // nothing to load for a target in that document, and nothing to
+        // announce: what it hands over here is the answer. Without reading it
+        // this window asked for the document again, and was answered the same,
+        // for as long as it was open.
+        let handed = ws.stamped_document_id();
+        if handed.is_some()
+            && handed != self.active_document
+            && document.map(|id| id.as_uuid()) == handed.map(|id| id.as_uuid())
+        {
+            self.active_document = handed;
+        }
         let completing_history_route = self.history_pending_routed && self.restoring;
         if completing_history_route && self.history_pending.is_none() {
             // `show_active_document` already restored the spot. Landing again
@@ -16164,6 +16158,11 @@ impl View for MainView {
             && t.page_document() == Some(active)
         {
             self.finish_explore_gesture(ws);
+            return true;
+        }
+        // A chat, a shell or a page in a window of its own stays that. What
+        // was opened in another window is no tab here.
+        if active != was && self.keeps_to_itself() {
             return true;
         }
         // Shell announcement, not a user gesture — history was recorded when
@@ -16715,14 +16714,10 @@ impl View for MainView {
         if self.account_state == state {
             return false;
         }
-        let was_note_limit_paused = self.account_state.cloud_note_limit_paused;
         let account_changed = self.account_state.active_scope != state.active_scope
             || self.account_state.active_account_id != state.active_account_id;
         self.account_state = state.clone();
         self.sync_welcome_lists();
-        let note_limit_notice = state.cloud_note_limit_paused
-            && !was_note_limit_paused
-            && self.show_cloud_note_limit_notice();
         if account_changed
             || matches!(
                 state.stage,
@@ -16770,11 +16765,7 @@ impl View for MainView {
                 owner_scope: self.account_scope,
                 command: koru_agent_wire::AccountCommand::ReconcileProfileLifecycles,
             });
-        changed
-            | explore_changed
-            | reconciled
-            | note_limit_notice
-            | self.drain_manage_profiles_request()
+        changed | explore_changed | reconciled | self.drain_manage_profiles_request()
     }
 
     fn account_result(
@@ -17061,6 +17052,11 @@ impl View for MainView {
     }
 
     fn show_voice_download(&mut self, message: String, fraction: Option<f32>) -> bool {
+        if self.chat_voice_download.is_some()
+            && self.set_chat_voice_download(Some(koru_ai_ui::DictationDownload { fraction }))
+        {
+            return true;
+        }
         self.toast = Some((
             koru_ui::Toast::new(
                 message,
@@ -17078,6 +17074,11 @@ impl View for MainView {
     }
 
     fn update_voice_download(&mut self, message: String, fraction: Option<f32>) -> bool {
+        if self.chat_voice_download.is_some()
+            && self.set_chat_voice_download(Some(koru_ai_ui::DictationDownload { fraction }))
+        {
+            return true;
+        }
         if let Some((toast, ToastPayload::VoiceDownload)) = self.toast.as_mut() {
             toast.set_progress(message, voice_progress(fraction), Instant::now());
         }
@@ -17088,6 +17089,9 @@ impl View for MainView {
     }
 
     fn cancel_voice_download(&mut self, message: String) -> bool {
+        if self.chat_voice_download.is_some() {
+            return self.set_chat_voice_download(None);
+        }
         if let Some((toast, ToastPayload::VoiceDownload)) = self.toast.as_mut() {
             toast.set_progress(
                 message,
@@ -17102,6 +17106,7 @@ impl View for MainView {
     }
 
     fn clear_voice_download(&mut self) -> bool {
+        let chat = self.set_chat_voice_download(None);
         if matches!(
             self.toast.as_ref().map(|(_, payload)| payload),
             Some(ToastPayload::VoiceDownload)
@@ -17109,7 +17114,7 @@ impl View for MainView {
             self.toast = None;
             return true;
         }
-        false
+        chat
     }
 
     fn show_import_progress(
@@ -17125,15 +17130,14 @@ impl View for MainView {
                 koru_ui::ProgressMode::Determinate(fraction)
             }
         };
-        self.toast = Some((
+        self.import_toast = Some(
             koru_ui::Toast::new(message, Some("Stop"), Instant::now()).with_progress(progress),
-            ToastPayload::ImportProgress,
-        ));
+        );
         true
     }
 
     fn cancel_import_progress(&mut self, message: String) -> bool {
-        if let Some((toast, ToastPayload::ImportProgress)) = self.toast.as_mut() {
+        if let Some(toast) = self.import_toast.as_mut() {
             toast.set_progress(
                 message,
                 koru_ui::ProgressMode::Indeterminate,
@@ -17157,7 +17161,7 @@ impl View for MainView {
                 koru_ui::ProgressMode::Determinate(fraction)
             }
         };
-        if let Some((toast, ToastPayload::ImportProgress)) = self.toast.as_mut() {
+        if let Some(toast) = self.import_toast.as_mut() {
             toast.set_progress(message, progress, Instant::now());
         }
         // This container owns import feedback even when the person dismissed
@@ -17166,14 +17170,7 @@ impl View for MainView {
     }
 
     fn clear_import_progress(&mut self) -> bool {
-        if matches!(
-            self.toast.as_ref().map(|(_, payload)| payload),
-            Some(ToastPayload::ImportProgress)
-        ) {
-            self.toast = None;
-            return true;
-        }
-        false
+        self.import_toast.take().is_some()
     }
 
     fn show_import_notice(
@@ -17219,6 +17216,36 @@ impl View for MainView {
         self.wants_session_popout.take()
     }
 
+    fn set_dockable(&mut self, dockable: bool) -> bool {
+        self.dock.offer(dockable, &mut self.engine)
+    }
+
+    fn take_wants_dock(&mut self) -> bool {
+        self.dock.take_pressed()
+    }
+
+    fn take_docked(&mut self) -> Option<koru_workspace_host::Docked> {
+        self.docked()
+    }
+
+    fn keep_docked(&mut self, item: koru_workspace_host::Docked) {
+        MainView::keep_docked(self, item);
+    }
+
+    fn dock(
+        &mut self,
+        ws: &WorkspaceDoc,
+        item: koru_workspace_host::Docked,
+        replace: bool,
+    ) -> Option<koru_workspace_host::Docked> {
+        self.dock_item(ws, item, replace)
+    }
+
+    /// Another window, and what it opens on.
+    fn take_wants_new_window(&mut self) -> Option<Box<dyn std::any::Any>> {
+        Some(Box::new(self.take_new_window()?))
+    }
+
     /// Seat `session` as a tab in this (freshly duplicated) container — the
     /// receiving end of another window's *Move to new window*, and of the
     /// notification area's Agents rows. Attaches by id, never launches, the
@@ -17261,6 +17288,9 @@ impl View for MainView {
     /// as a tab". The same path a document pill takes, so a restored tab lands
     /// exactly where opening it fresh would.
     fn restore_tab(&mut self, ws: &WorkspaceDoc, doc: NodeId) {
+        // The window it comes from made its document the active one, and told
+        // nobody (`open_search_target`).
+        self.active_document = self.document_of(ws);
         self.open_node(ws, doc);
     }
 
@@ -18449,6 +18479,9 @@ impl View for MainView {
             self.welcome_progress
                 .deadline()
                 .map(|at| (at, "view:welcome")),
+            self.opened.deadline().map(|at| (at, "view:recents")),
+            self.launcher_deadline().map(|at| (at, "view:launcher")),
+            self.handed_over_deadline().map(|at| (at, "view:dock")),
             self.task_pages_deadline().map(|at| (at, "view:task_pages")),
             self.reminders.deadline().map(|at| (at, "view:reminders")),
             self.reminder_shell
@@ -18574,6 +18607,8 @@ impl View for MainView {
         self.refresh_device_names();
         let root_sync_changed = self.refresh_root_sync();
         let welcome_ticks = self.welcome_progress.maintain(now);
+        self.service_launchers();
+        let launched = self.finish_waiting(now) | self.feed_launchers() | self.maintain_opened(now);
         if welcome_ticks {
             self.sync_welcome_lists();
         }
@@ -18786,7 +18821,7 @@ impl View for MainView {
         if self.explore.take_quick_filter_stale() {
             self.explore_stale = true;
         }
-        let landing_changed = self.finish_search_landing(now);
+        let landing_changed = self.finish_search_landing(now) | self.ask_for_handed_over(now);
         let context_tasks_changed = self.refresh_context_tasks(ws) | landing_changed;
         let workspace = self.current_workspace();
         let mut page_changed = self.maintain_task_pages(now, told);
@@ -18884,7 +18919,7 @@ impl View for MainView {
         // The artifacts column's reader answered: fold it in on the pass
         // that is already running, never on a timer of its own.
         let artifacts_changed = self.maintain_artifacts();
-        // The presence probe answered since the last pass: the `+` menu's
+        // The presence probe answered since the last pass: the session menu's
         // profile rows may dim (or undim) without the pointer moving.
         let probe_changed = self.profile_probe.take_dirty();
         // Not short-circuited: the report is taken note of either way, or
@@ -18900,18 +18935,6 @@ impl View for MainView {
         }
         drop(sessions_runs_watch);
         let ai_bots_watch = koru_core::timing::Watch::start("views.ai_bots");
-        // **Only while Add… is standing.** This snapshot exists to notice the
-        // chat list arriving under an open flyout, and `recent_chats` clones
-        // its titles — a tick with no menu up must not pay for an answer
-        // nobody is waiting on. `refresh_open_plus_chats` asks the same
-        // question again; it is the precondition of the operation, this is the
-        // guard on the work.
-        let plus_menu_open = matches!(
-            self.menu.as_ref().map(|m| &m.subject),
-            Some(MenuSubject::NewTab)
-        );
-        let chats_before =
-            plus_menu_open.then(|| self.ai_chat.recent_chats(context_menu::PLUS_RECENT_MAX));
         let pane_changed = self.maintain_assignment_pane();
         let ai_changed = pane_changed
             | if self.ai_visible() && !self.assignment_slot.waiting() {
@@ -18920,12 +18943,6 @@ impl View for MainView {
             } else {
                 self.ai_chat.drain_updates()
             };
-        if ai_changed
-            && let Some(before) = chats_before
-            && before != self.ai_chat.recent_chats(context_menu::PLUS_RECENT_MAX)
-        {
-            self.refresh_open_plus_chats();
-        }
         let ai_credential_saved = self.save_pending_ai_credential();
         // The Chats view's pass, **after** the pane's updates were drained so
         // news it just heard is acted on this pass: told by every chat surface
@@ -19152,6 +19169,7 @@ impl View for MainView {
             || reminder_preferences_changed
             || reminder_settings_view_changed
             || welcome_ticks
+            || launched
             || preview_changed
             || reminder_clock_changed
             || reminder_health_changed
@@ -19218,6 +19236,7 @@ impl View for MainView {
             || self.quick_switch.is_some()
             || self.tooltip.is_present()
             || self.toast.is_some()
+            || self.import_toast.is_some()
             || self.split_intent.is_some()
             || self.divider_drag.is_some()
             || self.sidebar_drag.is_some()
@@ -19371,16 +19390,9 @@ impl MainView {
             }
             return true;
         }
-        // **Ctrl+T while the + menu stands moves it to the next pane's `+`**,
-        // so the chord cycles the split panes' create points rather than being
-        // swallowed by the open menu.
+        // A menu standing open does not swallow Ctrl+T: the New Tab closes it.
         if self.menu.is_some() && keys::resolve(key, text, mods) == Some(Chord::NewTab) {
-            self.menu = None;
-            self.submenu = None;
-            self.nested = None;
-            self.focus_next_pane();
-            self.open_new_tab_menu();
-            return true;
+            return self.open_new_tab();
         }
         // **Writing is using.** A key that types, with nothing standing over
         // the page to take it, stamps the tab in front as the one last used:
@@ -19401,7 +19413,7 @@ impl MainView {
             self.mark_tab_used();
         }
         self.trace_input_state("key");
-        if self.code_modal_key(key, text, mods) {
+        if self.code_modal_key(key, mods) {
             return true;
         }
         // **The blocking prefix, in an order this function no longer owns.**
@@ -19530,9 +19542,6 @@ impl MainView {
             // The place chooser, on the menu's terms: its arrows, Enter and
             // Escape, and nothing else gets past it.
             Blockers::Modal(ModalKind::PlaceChooser) => return self.place_chooser_key(ws, key),
-            // The launcher: its letters, arrows, Enter and Escape, with the
-            // modifiers the key came with (Alt asks where, Shift which).
-            Blockers::Modal(ModalKind::Launcher) => return self.launcher_key(key, mods),
             Blockers::Modal(ModalKind::ReminderOverlay) => {
                 let bell = self.reminder_bell_rect();
                 let (handled, intent) =
@@ -19797,12 +19806,11 @@ impl MainView {
                 return true;
             }
             return match chord {
-                // Ctrl+T is the tab strip's `+`: the New menu, not a document.
-                Chord::NewTab => self.open_new_tab_menu(),
-                Chord::New => self.open_launcher(),
+                Chord::NewTab => self.open_new_tab(),
+                Chord::NewWindow => self.ask_new_window(),
                 Chord::CloseTab => self.close_requested(self.tabs().active()),
                 Chord::ReopenClosedTab => self.reopen_closed_tab(),
-                Chord::CloseAllTabs => self.close_all(),
+                Chord::CloseOtherTabs => self.close_others(self.tabs().active()),
                 Chord::Search => self.open_search(),
                 Chord::SelectWorkspace(i) => self
                     .explore
@@ -19833,6 +19841,7 @@ impl MainView {
                 Chord::FocusChromeBack => self.focus_chrome_back(),
                 Chord::ToggleRecording => self.toggle_recording(),
                 Chord::Reminders => self.open_reminders_here(ws),
+                Chord::AssignToBot => self.open_assignment_here(ws),
             };
         }
         if self.profile_wait_key(key, mods) {
@@ -19897,6 +19906,7 @@ impl MainView {
             TabView::Reminders(r) => View::key(r, doc, key, text, mods),
             TabView::Settings(s) => View::key(s, doc, key, text, mods),
             TabView::Home(h) => View::key(h, doc, key, text, mods),
+            TabView::NewTab(n) => View::key(n.as_mut(), doc, key, text, mods),
             TabView::BotMetrics(f) => View::key(f.as_mut(), doc, key, text, mods),
             TabView::Feedback(f) => View::key(f, doc, key, text, mods),
             TabView::CodeHome(c) => View::key(c, doc, key, text, mods),
@@ -20803,7 +20813,7 @@ impl MainView {
             .map(|bot| bot.main_chat)
             .collect();
         let chats: Vec<_> = self
-            .plus_recent_chats()
+            .recent_chats()
             .into_iter()
             .filter(|(chat, _)| !bots.contains(chat))
             .collect();
@@ -21858,6 +21868,7 @@ impl MainView {
             self.select(i);
             return true;
         }
+        self.dismiss_bots_empty();
         self.record_jump();
         self.tabs_mut().push(Tab::home());
         self.slides_mut().clear();
@@ -22051,7 +22062,7 @@ impl MainView {
                         koru_i18n::t(crate::format::lang(), koru_i18n::Key::LauncherTooltip),
                     )
                     .with_optional_shortcut(koru_keys::show_hint(
-                        koru_keys::ShortcutId::New,
+                        koru_keys::ShortcutId::NewTab,
                         koru_keys::Section::Tooltip,
                     ))
                 })
@@ -22163,6 +22174,7 @@ impl MainView {
             }
         }
         self.retain_rail_focus(rail_focus);
+        self.reveal_bots_empty();
         self.sync_code_visibility();
         self.explore_stale = true;
         self.sync_sidebar_mode_width();
@@ -22187,6 +22199,11 @@ impl MainView {
         // paint change even when `Hit` stays Tab/TabScroll.
         let thumb_tone = self.tab_scrollbar_active_at(self.pointer.0, self.pointer.1)
             != self.tab_scrollbar_active_at(x, y);
+        let left_dock = self.dock.hovered && !self.dock_rect().is_some_and(|at| at.contains(x, y));
+        if left_dock {
+            self.dock.hovered = false;
+        }
+        let thumb_tone = thumb_tone || left_dock;
         self.pointer = (x, y);
         // **Nothing is explained while something is carried** (the user's
         // screenshot, 2026-11-03: *Chats* hanging over the rail while a
@@ -22317,9 +22334,6 @@ impl MainView {
         if let Some(changed) = self.place_chooser_mouse_move(x, y) {
             return changed;
         }
-        if let Some(changed) = self.launcher_mouse_move(x, y) {
-            return changed;
-        }
         // **Innermost flyout first.** Nested overlaps the submenu, the submenu
         // overlaps the parent; asking the parent first would track a row under
         // the flyout and close it by hovering the row that opened it.
@@ -22399,6 +22413,15 @@ impl MainView {
             self.pointer_in_content = false;
             self.tooltip.clear();
             return true;
+        }
+        if self.dock_rect().is_some_and(|at| at.contains(x, y)) {
+            self.active_view().clear_hover();
+            self.pointer_in_content = false;
+            let changed = !self.dock.hovered || self.hover.is_some();
+            self.dock.hovered = true;
+            self.hover = None;
+            let tooltip = self.dock_tooltip();
+            return self.tooltip.set_hover(tooltip, Instant::now()) || changed;
         }
         let bell = self.reminder_bell_rect();
         let reminder_moved = self.reminder_shell.pointer_move(self.viewport, bell, x, y);
@@ -22726,6 +22749,7 @@ impl MainView {
             TabView::Reminders(r) => View::mouse_move(r, lx, ly),
             TabView::Settings(s) => View::mouse_move(s, lx, ly),
             TabView::Home(h) => View::mouse_move(h, lx, ly),
+            TabView::NewTab(n) => View::mouse_move(n.as_mut(), lx, ly),
             TabView::BotMetrics(f) => View::mouse_move(f.as_mut(), lx, ly),
             TabView::Feedback(f) => View::mouse_move(f, lx, ly),
             TabView::CodeHome(c) => View::mouse_move(c, lx, ly),

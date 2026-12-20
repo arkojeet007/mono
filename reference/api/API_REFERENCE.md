@@ -578,6 +578,12 @@ Which nodes carry these attributes, across workspaces, from the read model
 
 Returns: a page of rows — each carrying workspace, document and node together, every attribute the node holds, an excerpt, and the source document's title and inherited trashed flag — plus the attribute definitions and tag tables in scope, so a filter UI builds from types. A POST because the query travels in the body: a filter can name an attribute key or a tag, and a URL is written to the access log. `group_by: "tag"` adds `groups` — a count per tag over the **whole** matching corpus rather than the page, with merged tags folded into the tag they were merged into and binned rows counted and flagged. `updating_workspaces` names any workspace the answer may be behind on rather than waiting for it
 
+## GET `/v1/workspaces/{id}/task-lists`
+
+A workspace's task lists, in the order its rail shows them
+
+Returns: every live list with its name, color, the live list it sits under and its place, depth first. Read from the workspace itself, so a list made a moment ago is in it
+
 ## POST `/v1/tasks/query`
 
 What is outstanding, across workspaces, from the read model
@@ -1243,6 +1249,22 @@ Add, remove or place one device-local mini-app pin
 Returns: Requires settings.write and store.read_documents; Add also requires artifacts.read. The authoritative ordered references after an idempotent mutation. Unpin never deletes artifacts.
 
 Requires: `settings.write`.
+
+## POST `/v1/recents`
+
+Put something the person just opened at the top of this device's recent list
+
+Returns: when it was recorded. Opening the same thing again moves it to the top. Read the list through `POST /v1/search` with `include_recents`
+
+Requires: `store.edit_documents`.
+
+## DELETE `/v1/recents`
+
+Forget everything one profile opened on this device
+
+Returns: the profile's new clear token. Covers every workspace of that profile; another profile's list and token are untouched
+
+Requires: `store.edit_documents`.
 
 ## POST `/v1/workspaces/{id}/lifecycle/confirmation`
 

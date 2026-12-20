@@ -115,11 +115,28 @@ jobs:
       # third-party crates the workspace names by path (third-party/README.md).
       - name: Fetch third-party code
         run: bash scripts/setup/fetch-third-party.sh
-      # EmbarkStudios/cargo-deny-action v2.1.1. Licenses, advisories, bans
-      # and sources, as configured in deny.toml.
-      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25
-        with:
-          command: check advisories bans licenses sources
+      # Install the pinned cargo-deny release binary directly from GitHub
+      # Releases instead of EmbarkStudios/cargo-deny-action, whose Dockerfile
+      # pulls from Docker Hub and fails on anonymous runner IP 429/401s.
+      - name: Install cargo-deny
+        run: |
+          set -euo pipefail
+          version="0.20.2"
+          target="x86_64-unknown-linux-musl"
+          archive="cargo-deny-${version}-${target}.tar.gz"
+          expected="9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f"
+          curl -fsSL --retry 3 --retry-delay 2 \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/${version}/${archive}" \
+            -o "${RUNNER_TEMP}/${archive}"
+          echo "${expected}  ${RUNNER_TEMP}/${archive}" | sha256sum -c -
+          tar -xzf "${RUNNER_TEMP}/${archive}" -C "${RUNNER_TEMP}" "cargo-deny-${version}-${target}/cargo-deny"
+          install -d "${RUNNER_TEMP}/cargo-deny-bin"
+          install -m 0755 "${RUNNER_TEMP}/cargo-deny-${version}-${target}/cargo-deny" "${RUNNER_TEMP}/cargo-deny-bin/cargo-deny"
+          echo "${RUNNER_TEMP}/cargo-deny-bin" >> "${GITHUB_PATH}"
+          rm -rf "${RUNNER_TEMP}/${archive}" "${RUNNER_TEMP}/cargo-deny-${version}-${target}"
+      # Licenses, advisories, bans and sources, as configured in deny.toml.
+      - name: cargo deny
+        run: cargo deny check advisories bans licenses sources
 
   # **Linux compiles (docs/features/linux, D10), checked on main only.** A
   # Linux break shows up the commit after it merges rather than on the pull

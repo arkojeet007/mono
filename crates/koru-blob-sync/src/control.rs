@@ -133,6 +133,18 @@ impl HttpControlPlane {
         access: &CloudAccessFacts,
         path: &str,
     ) -> Result<T, TransferError> {
+        self.account_read_if_served(access, path)
+            .await?
+            .ok_or(TransferError::Unreachable)
+    }
+
+    /// As [`Self::account_read`], but `None` when the server answers 404: an
+    /// older server that does not serve this route yet.
+    pub(crate) async fn account_read_if_served<T: serde::de::DeserializeOwned>(
+        &self,
+        access: &CloudAccessFacts,
+        path: &str,
+    ) -> Result<Option<T>, TransferError> {
         let mut response = self
             .client
             .get(Self::url(access, path)?)
@@ -141,6 +153,9 @@ impl HttpControlPlane {
             .send()
             .await
             .map_err(|_| TransferError::Unreachable)?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
         if !response.status().is_success() {
             return Err(TransferError::Unreachable);
         }
@@ -155,7 +170,9 @@ impl HttpControlPlane {
             }
             body.extend_from_slice(&chunk);
         }
-        serde_json::from_slice(&body).map_err(|_| TransferError::Unreachable)
+        serde_json::from_slice(&body)
+            .map(Some)
+            .map_err(|_| TransferError::Unreachable)
     }
 
     async fn send<T: serde::de::DeserializeOwned>(

@@ -90,13 +90,6 @@ pub(super) const HEADER_SWATCH: f32 = 11.0;
 /// the number the suite holds the step to, and what the heading's press
 /// targets (the square, the title's field) are placed by.
 pub(super) const SWATCH_GAP: f32 = 10.0;
-/// The most trailing words the capture row will try to read as a date.
-///
-/// Three, because the longest phrase the grammar accepts in this position is
-/// three words (`in 3 days`, `next tuesday morning`). Trying every suffix would
-/// let a four-word title lose its last three words to a phrase nobody typed.
-const DATE_WORDS: usize = 3;
-
 /// One line of the table. Not one row: a week rule is a line and is not a task,
 /// and the capture row is a line and is not a task either.
 #[derive(Clone, PartialEq, Debug)]
@@ -1424,6 +1417,29 @@ impl TasksView {
 
     pub(crate) fn take_artifact_open(&mut self) -> Option<koru_editor::assignments::Split> {
         self.artifact_open.take()
+    }
+
+    /// The single selected task row when the task list holds keyboard focus
+    /// (not inside capture, rename, a picker/overflow menu, or the page note),
+    /// paired with a Tasks-view anchor point for the Bot picker.
+    pub(crate) fn assignment_target(&self) -> Option<(&TaskEntry, (f32, f32))> {
+        if self.heading_rename.is_some()
+            || self.rename.is_some()
+            || self.capture.is_some()
+            || self.picker.is_some()
+            || self.overflow.is_some()
+            || self.body.as_ref().is_some_and(|b| b.focused)
+        {
+            return None;
+        }
+        if self.selection().len() != 1 {
+            return None;
+        }
+        let i = self.selected_row()?;
+        let row = self.rows.get(i)?;
+        let line = self.lines.iter().position(|l| l == &Line::Task(i))?;
+        let r = self.table().row_rect(&self.bands(), line);
+        Some((row, (r.x + 24.0, r.y + r.h)))
     }
 
     /// The child editor is inset within its band. Its own hit tests take
@@ -3746,30 +3762,16 @@ pub(crate) fn temporal_of(parsed: Parsed) -> koru_core::time::Temporal {
     when::to_temporal(parsed)
 }
 
-/// Split a typed line into its title and the date word at its end.
-///
-/// The **longest** trailing phrase that parses wins, so `chase the sign-off
-/// next tuesday` loses three words rather than one. A phrase that would leave
-/// no title at all is refused: somebody typing only `tomorrow` means a task
-/// called *tomorrow*, and turning it into an untitled task due tomorrow is the
-/// parser deciding what they meant.
+/// Split a typed line into its title and the date at its end, in the app's
+/// language and the order this machine writes dates in.
 pub fn split_date(input: &str, today: NaiveDate) -> Option<(String, Parsed)> {
-    let trimmed = input.trim_end();
-    let words: Vec<&str> = trimmed.split_whitespace().collect();
-    let at = Reference::without_selection(today.and_hms_opt(12, 0, 0)?);
-    for take in (1..=DATE_WORDS.min(words.len().saturating_sub(1))).rev() {
-        let split = words.len() - take;
-        let phrase = words[split..].join(" ");
-        let Some(parsed) = when::parse(&phrase, at, when::DEFAULT_DATE_ORDER) else {
-            continue;
-        };
-        let head = words[..split].join(" ");
-        if head.is_empty() {
-            continue;
-        }
-        return Some((head, parsed));
-    }
-    None
+    let split = when::split_due_phrase(
+        input,
+        Reference::without_selection(today.and_hms_opt(12, 0, 0)?),
+        crate::format::typed_date_order(),
+        koru_ui::dates::phrase_language(crate::format::lang()),
+    )?;
+    Some((split.title, split.due.into()))
 }
 
 /// Which rule-label group a dated row falls under.

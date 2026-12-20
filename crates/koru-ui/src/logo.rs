@@ -9,10 +9,20 @@
 //! treatment rather than an anonymous raster rect.
 
 use koru_draw::geometry::Rect;
-use koru_draw::{brand, inspect, scene};
+use koru_draw::{brand, inspect, scene, theme};
 use vello::Scene;
 use vello::kurbo::Affine;
 use vello::peniko::Color;
+
+#[derive(Copy, Clone, Debug, PartialEq)]
+enum Tone {
+    /// Follow the active theme's Appearance logo tone (colorful by default).
+    Theme,
+    /// Always draw the untinted colorful mark (e.g. the Colorful swatch).
+    Colorful,
+    /// Monochrome recolor of the brand alpha to an explicit caller color.
+    Tint(Color),
+}
 
 /// The product mark, square.
 ///
@@ -23,19 +33,29 @@ use vello::peniko::Color;
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct KoruLogo {
     size: f32,
-    tint: Option<Color>,
+    tone: Tone,
 }
 
 impl KoruLogo {
     pub const fn new(size: f32) -> Self {
-        Self { size, tint: None }
+        Self {
+            size,
+            tone: Tone::Theme,
+        }
     }
 
-    /// Recolour the mark to one colour — the brand alpha is the shape, the
-    /// colour the fill. Without it the mark draws as the brand bitmap, which
-    /// the channel tint recolours at build time.
+    /// Always draw the untinted colorful mark, ignoring the Appearance logo
+    /// tone preference.
+    pub const fn colorful(mut self) -> Self {
+        self.tone = Tone::Colorful;
+        self
+    }
+
+    /// Recolor the mark to one color — the brand alpha is the shape, the
+    /// color the fill. Without it the mark follows the Appearance logo tone
+    /// (colorful by default).
     pub const fn tint(mut self, color: Color) -> Self {
-        self.tint = Some(color);
+        self.tone = Tone::Tint(color);
         self
     }
 
@@ -53,24 +73,34 @@ impl KoruLogo {
             |r| {
                 r.property("implementation", "koru_ui::logo", "shared implementation");
                 r.property("size", self.size, "caller property; logical units, square");
-                match self.tint {
-                    Some(color) => r.property(
+                match self.tone {
+                    Tone::Tint(color) => r.property(
                         "colour",
                         inspect::color(color),
-                        "caller tint; monochrome recolour of the brand alpha",
+                        "caller tint; monochrome recolor of the brand alpha",
                     ),
-                    None => r.property(
+                    Tone::Colorful => r.property(
                         "colour",
                         "brand bitmap",
-                        "koru_draw::brand master; the channel tint applies at build",
+                        "koru_draw::brand colorful master; ignores logo tone preference",
                     ),
+                    Tone::Theme => match theme::logo_color(theme::is_dark()) {
+                        Some(rgb) => r.property(
+                            "colour",
+                            inspect::color(theme::rgb_hex(rgb)),
+                            "Appearance logo tone for the active theme",
+                        ),
+                        None => {
+                            r.property("colour", "brand bitmap", "koru_draw::brand colorful master")
+                        }
+                    },
                 }
                 r.property("docs", "docs/features/koruui/COMPONENTS.md", "catalog");
             },
         );
         let area = Rect::new(x, y, self.size, self.size);
-        match self.tint {
-            Some(color) => {
+        match self.tone {
+            Tone::Tint(color) => {
                 let [r, g, b, a] = color.components;
                 brand::draw_logo_tinted(
                     canvas,
@@ -84,7 +114,8 @@ impl KoruLogo {
                     ],
                 );
             }
-            None => brand::draw_logo(canvas, root, area),
+            Tone::Colorful => brand::draw_logo_colorful(canvas, root, area),
+            Tone::Theme => brand::draw_logo(canvas, root, area),
         }
     }
 }

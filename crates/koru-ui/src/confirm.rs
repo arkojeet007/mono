@@ -50,8 +50,8 @@ use review::Review;
 const WIDTH: f32 = 420.0;
 const PAD: f32 = 20.0;
 const RADIUS: f32 = 10.0;
-/// The exclamation in its tinted disc.
-const BADGE: f32 = 34.0;
+/// Between the warning mark and the title beside it.
+const MARK_GAP: f32 = 8.0;
 const EDGE: f32 = 16.0;
 
 fn title_style() -> theme::TextStyle {
@@ -59,6 +59,43 @@ fn title_style() -> theme::TextStyle {
 }
 fn body_style() -> theme::TextStyle {
     theme::role::row()
+}
+
+/// How far the warning mark moves a title in `style` along its line.
+pub fn warning_inset(style: theme::TextStyle) -> f32 {
+    style.metrics.line_height + MARK_GAP
+}
+
+/// **The mark a warning's title begins with**: an exclamation in a tinted
+/// disc, on the title's first line and as tall as it. `(x, y)` is where that
+/// line starts; the title follows [`warning_inset`] further on.
+pub fn draw_warning_mark(
+    scene: &mut Scene,
+    root: Affine,
+    engine: &mut TextEngine,
+    (x, y): (f32, f32),
+    style: theme::TextStyle,
+) {
+    let p = theme::p();
+    let side = style.metrics.line_height;
+    scene::fill(
+        scene,
+        root,
+        p.close_hover.multiply_alpha(0.18),
+        &vello::kurbo::Circle::new(
+            ((x + side * 0.5) as f64, (y + side * 0.5) as f64),
+            (side * 0.5) as f64,
+        ),
+    );
+    let bang = engine.simple_layout("!", style);
+    scene::draw_layout_first_line(
+        scene,
+        root,
+        &bang,
+        x + (side - bang.width()) * 0.5,
+        y + (side - bang.height()) * 0.5,
+        Some(p.close_hover),
+    );
 }
 
 /// What the dialog wants done.
@@ -420,19 +457,14 @@ impl Confirm {
     /// assistive technology as the dialog's text.
     pub fn body_rect(&self, engine: &mut TextEngine, viewport: (f32, f32)) -> Rect {
         let panel = self.panel(engine, viewport);
-        let tw = self.text_w(panel.w);
+        let w = Self::body_w(panel.w);
         let title = engine
-            .simple_layout_wrapped(&self.title, title_style(), tw)
+            .simple_layout_wrapped(&self.title, title_style(), self.title_w(panel.w))
             .height();
         let body = engine
-            .simple_layout_wrapped(&self.body, body_style(), tw)
+            .simple_layout_wrapped(&self.body, body_style(), w)
             .height();
-        Rect::new(
-            panel.x + self.text_inset(),
-            panel.y + PAD + title + 8.0,
-            tw,
-            body,
-        )
+        Rect::new(panel.x + PAD, panel.y + PAD + title + 8.0, w, body)
     }
 
     /// **The same dialog for a question that is not destructive**, with an
@@ -494,31 +526,37 @@ impl Confirm {
 
     // ---------------------------------------------------------- geometry
 
-    /// Where the text column starts, from the panel's left edge: beside the
-    /// badge when there is one, at the padding when there is not, so a
-    /// question without a badge does not leave an empty gutter for it.
-    fn text_inset(&self) -> f32 {
-        if self.badge { PAD + BADGE + 14.0 } else { PAD }
+    /// Where the title starts on its line: after the warning mark, when there
+    /// is one. Everything under it starts at the padding.
+    fn title_inset(&self) -> f32 {
+        if self.badge {
+            warning_inset(title_style())
+        } else {
+            0.0
+        }
     }
 
-    fn text_w(&self, panel_w: f32) -> f32 {
-        (panel_w - self.text_inset() - PAD).max(80.0)
+    fn body_w(panel_w: f32) -> f32 {
+        (panel_w - PAD * 2.0).max(80.0)
+    }
+
+    fn title_w(&self, panel_w: f32) -> f32 {
+        (panel_w - PAD * 2.0 - self.title_inset()).max(80.0)
     }
 
     fn height(&self, engine: &mut TextEngine, panel_w: f32) -> f32 {
-        let w = self.text_w(panel_w);
         let title = engine
-            .simple_layout_wrapped(&self.title, title_style(), w)
+            .simple_layout_wrapped(&self.title, title_style(), self.title_w(panel_w))
             .height();
         let body = engine
-            .simple_layout_wrapped(&self.body, body_style(), w)
+            .simple_layout_wrapped(&self.body, body_style(), Self::body_w(panel_w))
             .height();
         let options = self
             .visible_options()
             .map_or(0.0, |o| 12.0 + (o.visible() + 1) as f32 * button::H);
         let notice = self.notice().map_or(0., |s| {
             12. + engine
-                .simple_layout_wrapped(s, theme::role::meta(), w)
+                .simple_layout_wrapped(s, theme::role::meta(), Self::body_w(panel_w))
                 .height()
         });
         PAD + title + 8.0 + body + self.review_height() + options + notice + 18.0 + button::H + PAD
@@ -719,35 +757,16 @@ impl Confirm {
             &scene::Panel::popover(RADIUS),
         );
 
-        // The badge — a tinted disc with an exclamation, the same shape
-        // `ErrorDialog` uses, because this is the same register of message.
-        // A question that destroys nothing does not wear it: a warning badge
-        // over *Set up voice input?* would say something is wrong.
+        // A question that destroys nothing has no warning mark: one over *Set
+        // up voice input?* would say something is wrong.
         let bx = panel.x + PAD;
         let by = panel.y + PAD;
         if self.badge {
-            scene::fill(
-                scene,
-                root,
-                p.close_hover.multiply_alpha(0.18),
-                &vello::kurbo::Circle::new(
-                    ((bx + BADGE * 0.5) as f64, (by + BADGE * 0.5) as f64),
-                    (BADGE * 0.5) as f64,
-                ),
-            );
-            let bang = engine.simple_layout("!", title_style());
-            scene::draw_layout_first_line(
-                scene,
-                root,
-                &bang,
-                bx + (BADGE - bang.width()) * 0.5,
-                by + (BADGE - bang.height()) * 0.5,
-                Some(p.close_hover),
-            );
+            draw_warning_mark(scene, root, engine, (bx, by), title_style());
         }
 
-        let tx = panel.x + self.text_inset();
-        let tw = self.text_w(panel.w);
+        let tx = bx + self.title_inset();
+        let tw = self.title_w(panel.w);
         let title = engine.simple_layout_wrapped(&self.title, title_style(), tw);
         {
             let _part = crate::typography::part(
@@ -759,12 +778,13 @@ impl Confirm {
             );
             scene::draw_layout(scene, root, &title, tx, by, Some(p.text));
         }
-        let body = engine.simple_layout_wrapped(&self.body, body_style(), tw);
+        let bw = Self::body_w(panel.w);
+        let body = engine.simple_layout_wrapped(&self.body, body_style(), bw);
         {
             let _part = crate::typography::part(
                 "Dialog description",
                 root,
-                Rect::new(tx, by + title.height() + 8.0, tw, body.height()),
+                Rect::new(bx, by + title.height() + 8.0, bw, body.height()),
                 body_style(),
                 "theme::role::row()",
             );
@@ -772,7 +792,7 @@ impl Confirm {
                 scene,
                 root,
                 &body,
-                tx,
+                bx,
                 by + title.height() + 8.0,
                 Some(p.text_dim),
             );

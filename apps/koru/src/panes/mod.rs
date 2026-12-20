@@ -256,6 +256,13 @@ pub enum Outcome {
         workspace: WorkspaceId,
         at: (f32, f32),
     },
+    /// A right-click on the rail's profile tile or a Profile row in the
+    /// switcher popover. The container builds and owns the menu, matching
+    /// [`WorkspaceMenu`](Self::WorkspaceMenu).
+    ProfileMenu {
+        profile: koru_core::ProfileId,
+        at: (f32, f32),
+    },
     /// A Documents row's `+` (the review's note, Notion's *Add a page inside*):
     /// the container asks for a name and has the shell make a document as
     /// this row's last child.

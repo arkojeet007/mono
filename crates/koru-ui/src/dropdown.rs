@@ -78,6 +78,10 @@ pub struct Dropdown<'a> {
     pub dangerous: bool,
     pub open: bool,
     pub enabled: bool,
+    /// Whether room is kept before the value for a mark the caller draws in
+    /// [`Dropdown::lead_rect`]: an agent's or a product's own mark, which a
+    /// font glyph cannot be.
+    pub led: bool,
 }
 
 impl<'a> Dropdown<'a> {
@@ -88,6 +92,9 @@ impl<'a> Dropdown<'a> {
     const RADIUS: f32 = 6.0;
     /// The narrowest a field is drawn, so a short value does not make a stub.
     pub const MIN_W: f32 = 120.0;
+    /// The side of the square a led field keeps for its mark.
+    pub const LEAD: f32 = 16.0;
+    const LEAD_GAP: f32 = 8.0;
 
     pub const fn new(label: &'a str) -> Self {
         Self {
@@ -97,6 +104,33 @@ impl<'a> Dropdown<'a> {
             dangerous: false,
             open: false,
             enabled: true,
+            led: false,
+        }
+    }
+
+    /// Keep room before the value for a mark drawn in
+    /// [`Dropdown::lead_rect`].
+    pub const fn led(mut self, led: bool) -> Self {
+        self.led = led;
+        self
+    }
+
+    /// Where a led field's mark goes, for a field drawn in `rect`.
+    pub fn lead_rect(rect: Rect) -> Rect {
+        Rect::new(
+            rect.x + Self::PAD_X,
+            rect.y + (rect.h - Self::LEAD) * 0.5,
+            Self::LEAD,
+            Self::LEAD,
+        )
+    }
+
+    /// How far the value starts from the field's left edge.
+    fn value_inset(self) -> f32 {
+        if self.led {
+            Self::PAD_X + Self::LEAD + Self::LEAD_GAP
+        } else {
+            Self::PAD_X
         }
     }
 
@@ -134,7 +168,11 @@ impl<'a> Dropdown<'a> {
 
     /// The width the field needs for its current value.
     pub fn width(self, engine: &mut TextEngine) -> f32 {
-        (self.value_layout(engine).width() + Self::PAD_X * 2.0 + Self::CHEVRON_GAP + Self::CHEVRON)
+        (self.value_layout(engine).width()
+            + self.value_inset()
+            + Self::PAD_X
+            + Self::CHEVRON_GAP
+            + Self::CHEVRON)
             .max(Self::MIN_W)
     }
 
@@ -151,6 +189,7 @@ impl<'a> Dropdown<'a> {
                     open: false,
                     enabled: true,
                     dangerous: option.dangerous,
+                    led: false,
                 }
                 .width(engine)
             })
@@ -287,7 +326,7 @@ impl<'a> Dropdown<'a> {
             &value,
             self.label,
             self.highlight,
-            rect.x + Self::PAD_X,
+            rect.x + self.value_inset(),
             scene::centre_y_in(&reference, rect),
         );
         crate::typography::line(
@@ -295,7 +334,7 @@ impl<'a> Dropdown<'a> {
             canvas,
             root,
             &value,
-            rect.x + Self::PAD_X,
+            rect.x + self.value_inset(),
             scene::centre_y_in(&reference, rect),
             theme::role::row(),
             "theme::role::row()",

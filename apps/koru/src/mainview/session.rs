@@ -31,6 +31,7 @@ impl MainView {
         // `Workspace::document` is how each is reached. Everything below that
         // works on the *active* document still says `ws`.
         self.recents = settings.recents.clone();
+        self.opened.restore_cleared(settings.recents_cleared_at_ms);
         self.recents_stale = true;
         // Set rather than slid: motion on startup is motion nobody asked for,
         // and `animating` would be true before the first frame was even drawn.
@@ -130,7 +131,7 @@ impl MainView {
                     TabView::Reminders(r) => View::restore(r, workspace, settings),
                     TabView::Settings(s) => View::restore(s, workspace, settings),
                     // Home keeps no per-document prefs; it is fed each frame.
-                    TabView::Home(_) => {}
+                    TabView::Home(_) | TabView::NewTab(_) => {}
                     TabView::BotMetrics(f) => View::restore(f.as_mut(), workspace, settings),
                     TabView::Feedback(f) => View::restore(f, workspace, settings),
                     TabView::CodeHome(_) | TabView::CodeWorktree(_) | TabView::CodeFile(_) => {}
@@ -157,6 +158,7 @@ impl MainView {
                 }
             }
         }
+        self.tabs_arrived();
     }
 
     /// What a session tab keeps so it can offer a replacement when its session
@@ -200,6 +202,7 @@ impl MainView {
         settings.tabs = self.saved_main_tabs(self.panes.focused().tabs());
         settings.tab = self.panes.focused().tabs().main_active();
         settings.recents = self.recents.clone();
+        settings.recents_cleared_at_ms = self.opened.cleared_at;
         // Only this workspace's row is touched: writing the field would
         // discard every other workspace's, which is precisely the bug that made
         // a tree come back expanded after a switch.
@@ -235,7 +238,7 @@ impl MainView {
                     TabView::Tasks(t) => View::capture(t, settings),
                     TabView::Reminders(r) => View::capture(r, settings),
                     TabView::Settings(s) => View::capture(s, settings),
-                    TabView::Home(_) => {}
+                    TabView::Home(_) | TabView::NewTab(_) => {}
                     TabView::AiChat(_) | TabView::Bot(_) => {}
                     TabView::Socials(_) => {}
                     TabView::Session(_) => {}
@@ -584,6 +587,7 @@ impl MainView {
         let active = settings.tab.min(main.len().saturating_sub(1));
         self.tabs_mut().restore_main(main, active);
         self.tabs_mut().drop_lone_welcome_if_pinned();
+        self.tabs_arrived();
         self.mark_tab_widths_stale();
     }
 
@@ -731,7 +735,8 @@ impl MainView {
             // A diff is a working artifact over two fetched snapshots;
             // restoring it would need a re-fetch that can fail at startup,
             // so it is deliberately not part of the session. Nor is Socials.
-            TabView::Diff(_) | TabView::Socials(_) => return None,
+            // Nor is a New Tab, which holds nothing but what is being typed.
+            TabView::Diff(_) | TabView::Socials(_) | TabView::NewTab(_) => return None,
             // **A chat tab by its chat** (ADR-483-chattabrestore). A
             // new chat not sent yet has no id the service knows — the
             // `?` — and skips itself: there is nothing to reopen.
@@ -802,8 +807,8 @@ impl MainView {
 
     /// A main tab's saved token. **A tab with no saved form comes back as a
     /// Welcome tab** where it always has (Settings, Feedback, Home — until
-    /// SP-7 Settings *was* a `WelcomeView` with a flag set); a diff, Socials
-    /// and a run's pages are not part of the session at all.
+    /// SP-7 Settings *was* a `WelcomeView` with a flag set); a diff, Socials,
+    /// a run's pages and a New Tab are not part of the session at all.
     fn saved_main_tabs(&self, tabs: &koru_app_shell::TabStrip<Tab>) -> Vec<(TabRef, f32)> {
         tabs.iter()
             .filter(|t| !t.is_pinned())

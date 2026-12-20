@@ -3,12 +3,12 @@
 //! Sync and profile pages hosted by the same Settings tab and navigation.
 use super::*;
 use crate::manage::{ManageView, Page};
-use koru_settings_ui::{HostPage, PageId};
+use koru_settings_ui::{AccountPage, HostPage, PageId};
 
-const CLOUD: u128 = 1;
-const DEVICES: u128 = 2;
-const PROFILES: u128 = 3;
-const WORKSPACES: u128 = 4;
+const CLOUD: u128 = AccountPage::Cloud.id();
+const DEVICES: u128 = AccountPage::Devices.id();
+const PROFILES: u128 = AccountPage::Profiles.id();
+const WORKSPACES: u128 = AccountPage::Workspaces.id();
 
 impl SettingsView {
     pub(crate) fn with_workspace_controller(controller: crate::manage::SharedWorkspaces) -> Self {

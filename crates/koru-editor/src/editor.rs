@@ -5448,6 +5448,15 @@ pub trait Editing {
             Action::Paste | Action::PastePlain
                 if self.view().policy == crate::policy::Policy::Composer =>
             {
+                // *Paste as plain text* always means the text itself.
+                if action == Action::Paste
+                    && self.view().sets_long_paste_aside
+                    && let Some(text) = crate::clipboard::unformatted_text(ws)
+                    && koru_ui::clipboard::is_more_than_a_line(&text)
+                {
+                    self.view_mut().wants_paste_aside = Some(text);
+                    return true;
+                }
                 if crate::clipboard::paste_as_lines(self, ws) {
                     return true;
                 }
@@ -6900,6 +6909,10 @@ pub trait Editing {
             }
             return self.clear_chip(ws, row, hit);
         }
+        // In a window that is this one task, they are all its controls.
+        if self.body().rows.get(row).is_some_and(|r| r.chips_below) {
+            return self.edit_chip(ws, row, hit);
+        }
         // **The due chip is the task's own control, so pressing it goes to the
         // task** — the same place `Ctrl+Shift+E` lands, and the return leg of
         // *View in origin*.
@@ -6970,6 +6983,7 @@ pub trait Editing {
             crate::chips::ChipSpec::List(_) => {
                 Outcome::ClearAttr(nodes, koru_core::attributes::KEY_LIST.to_owned())
             }
+            crate::chips::ChipSpec::Unset(_) => return false,
         };
         self.attribute_outcome(ws, None, &outcome);
         true
@@ -7005,9 +7019,15 @@ pub trait Editing {
                 self.open_tag_chooser_focused(ws, trigger, nodes, Some(id))
             }
             crate::chips::ChipSpec::Due(_) => self.open_due_chooser(ws, trigger, nodes),
-            crate::chips::ChipSpec::Priority(_) => self.open_priority_chooser(ws, trigger, nodes),
+            crate::chips::ChipSpec::Priority(_)
+            | crate::chips::ChipSpec::Unset(crate::chips::Unset::Priority) => {
+                self.open_priority_chooser(ws, trigger, nodes)
+            }
             crate::chips::ChipSpec::Color(_) => self.open_color_chooser(ws, trigger, nodes),
-            crate::chips::ChipSpec::List(_) => self.open_list_chooser(ws, trigger, nodes),
+            crate::chips::ChipSpec::List(_)
+            | crate::chips::ChipSpec::Unset(crate::chips::Unset::List) => {
+                self.open_list_chooser(ws, trigger, nodes)
+            }
         }
         self.view_mut().active = true;
         self.reflow();
@@ -10796,6 +10816,9 @@ pub trait Editing {
     /// starts at exactly the same x as every paragraph under it. Putting it in
     /// the text column instead would indent the document's own name past its
     /// body, which reads as a mistake.
+    ///
+    /// None over a title whose chips stand under it: the lane is the task's
+    /// own checkbox there, and the window the host's.
     fn title_menu_rect(&self) -> Option<Rect> {
         if self.view().read_only {
             return None;
@@ -10804,7 +10827,7 @@ pub trait Editing {
             .body()
             .rows
             .first()
-            .filter(|_| self.body().is_title_row(0))?;
+            .filter(|row| self.body().is_title_row(0) && !row.chips_below)?;
         Some(rowlayout::gutter_affordances(row, row.y).0)
     }
 

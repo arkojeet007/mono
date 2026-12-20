@@ -258,7 +258,7 @@ pub enum WelcomeWant {
     Settings,
     /// *Set up your AI* — the Providers and models tab Settings → AI opens.
     AiSetup,
-    /// *Run an agent in a terminal* — the `+` menu's list of agents, at the
+    /// *Run an agent in a terminal* — the session menu's list of agents, at the
     /// pointer.
     Agents,
     /// *Add Koru to your app menu* — Linux's desktop entry, written by the

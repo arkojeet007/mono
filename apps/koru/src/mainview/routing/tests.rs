@@ -458,6 +458,7 @@ fn document_text(v: &MainView, ws: &WorkspaceDoc) -> String {
 fn tab_kind(v: &MainView) -> &'static str {
     match &v.tabs().active_tab().view {
         TabView::Welcome(_) => "welcome",
+        TabView::NewTab(_) => "new-tab",
         TabView::Home(_) => "home",
         TabView::Trash(_) => "trash",
         TabView::Settings(_) => "settings",
@@ -558,6 +559,12 @@ fn table() -> String {
 /// **Moved a fifth time, deliberately, for the sidebar's quick filter**
 /// (2026-11-16). With the sidebar holding the keyboard after a press on a
 /// row, `char-x` is the filter's: the document no longer gains the `x`.
+///
+/// **Moved a sixth time, deliberately, by the Launcher** (2026-12-16). Ctrl+T
+/// opens a New Tab, from a menu, a list or the sidebar too, so every `ctrl-t`
+/// row ends on one; under a prompt it still does nothing. The search panel
+/// remembers the last search, here the `x` typed in the state's first row: the
+/// arrows walk its Settings pages and `enter` opens the first.
 const EXPECTED: &str = include_str!("routing.table");
 
 #[test]

@@ -187,7 +187,8 @@ fn a_tiny_window_still_keeps_the_dialog_on_screen() {
 fn long_details_scroll_inside_the_well_and_clamp() {
     let long = "store_unreachable: could not reach the store: error sending request for url \
                 (http://127.0.0.1:60112/v1/workspaces/5184dae2-d5fa-4b37-88b3-2b754a4aa512/\
-                blobs/b3:1f92ba9552124f3a084d65763b0d233ef29bef80e3055c26bfdf8681fb2870d4)";
+                blobs/b3:1f92ba9552124f3a084d65763b0d233ef29bef80e3055c26bfdf8681fb2870d4): \
+                connection refused, and connection refused again after 3 more tries";
     let mut d = ErrorDialog::new(
         ErrorReport::new(
             "The file could not be opened",

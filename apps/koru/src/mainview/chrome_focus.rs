@@ -452,7 +452,7 @@ impl MainView {
                 self.open_search();
             }
             ChromeStop::Lane(LaneControl::New) => {
-                self.open_launcher();
+                self.open_new_tab();
             }
             // The control the ring is on, read the way the ring reads it:
             // Help, Settings and the profile square each do what a press on

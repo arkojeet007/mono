@@ -37,9 +37,8 @@ expose every Koru control, arbitrary actions or complete upstream A2UI support.
 ## The task/document view
 
 The experimental **Tasks and document** host places an existing task collection
-beside a document editor. Open **+ → Documents → Tasks and document**, or use
-**Ctrl+N** and choose **Tasks and document** in the New launcher. Use the arrow
-keys and Enter, a pointer, or accessible activation to choose the tile.
+beside a document editor. Nothing in Koru opens it at present: its entries were
+in the old New menu, and the Launcher that replaced that menu does not list it.
 The host remains experimental; native acceptance is still
 pending.
 

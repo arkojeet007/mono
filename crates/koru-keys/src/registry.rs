@@ -63,8 +63,11 @@ pub enum Layer {
     /// The AI chat's composer (`koru-ai-ui`), asked **after** its editor:
     /// a key the editor declines falls through to the chat.
     Chat = 5,
+    /// The Launcher (`koru-search-ui`), which has the whole keyboard while it
+    /// is up: as a panel over the window, or as the page of a new tab.
+    Launcher = 6,
     /// Standalone cloud Bot desktop preview, which has no workspace inspector.
-    BotViewer = 6,
+    BotViewer = 7,
 }
 
 impl Layer {
@@ -76,6 +79,7 @@ impl Layer {
             Self::View => "Document",
             Self::Editor => "Editing",
             Self::Chat => "AI chat",
+            Self::Launcher => "Launcher",
             Self::BotViewer => "Bot’s computer",
         }
     }
@@ -118,7 +122,7 @@ pub enum ShortcutId {
     /// this terminal keep swallowing `Ctrl+C`. Every terminal emulator worth
     /// copying reaches for `Ctrl+Shift+…` for its own tabs for the same reason.
     ///
-    /// `Ctrl+Shift+W` is free here (the container's *Close all tabs* has it and
+    /// `Ctrl+Shift+W` is free here (the container's *Close other tabs* has it and
     /// the two layers never coexist); `Ctrl+Shift+T` is **not** — the shell's
     /// [`PinWindow`](Self::PinWindow) owns it, and `Layer::Shell` coexists with
     /// everything. So a pair would have had to be split across two idioms, and
@@ -143,11 +147,12 @@ pub enum ShortcutId {
     TerminateSession,
     // ---------------------------------------------------------- the container
     NewTab,
-    /// The New… launcher: a document, a task, an agent or a shell, each
-    /// chosen by its letter, opened with Ctrl+N.
-    New,
+    /// Another window on this workspace, opening on a New Tab. It takes none
+    /// of this window's tabs or pins.
+    NewWindow,
     CloseTab,
-    CloseAllTabs,
+    /// Close every tab but the one showing.
+    CloseOtherTabs,
     /// Global search in this window.
     Search,
     ToggleExplore,
@@ -247,6 +252,16 @@ pub enum ShortcutId {
     /// `Ctrl+Shift+R` because the plain form is the editor's Align right and
     /// the shifted form is bound at no layer.
     Reminders,
+    /// **Assign the focused item, selection, document or task to a Bot** —
+    /// open the Bot assignment picker for whatever is currently focused.
+    ///
+    /// **The container, not the editor**, for `Reminders`'s reason: an
+    /// assignment is about the focused item (a document paragraph, selection,
+    /// whole document from its title, or a selected task in Tasks), and the
+    /// picker/composer is the container's own floating surface. `Ctrl+Shift+A`
+    /// because the plain form is the editor's Select all, `Ctrl+Alt+A` is the
+    /// shell's Keep window on top, and the shifted form is bound at no layer.
+    AssignToBot,
     // **There is deliberately no `TrashDocument`.** Trashing is offered by the
     // explore pane's context menu and by nothing else; the container binds no
     // chord for it, and `move_to_trash_has_no_keyboard_shortcut_and_fits_its_label`
@@ -424,6 +439,18 @@ pub enum ShortcutId {
     /// **Skip the Routine result the review card shows**, wherever the
     /// keyboard is in the Bot's chat, while the card is open.
     ReviewSkip,
+    // ---------------------------------------------------------- the Launcher
+    /// The New tiles' chords (launcher D11): they work while the search box has
+    /// the caret, so none of them is a bare letter.
+    LaunchDocument,
+    LaunchChat,
+    LaunchTask,
+    LaunchBot,
+    LaunchShell,
+    LaunchAgentTerminal,
+    /// Keep what was pasted into the search box as files of the workspace.
+    /// Nothing pasted, nothing to keep: the chord is free then.
+    LaunchFiles,
 }
 
 /// One row of the table.
@@ -665,9 +692,9 @@ pub const REGISTRY: &[Shortcut] = &[
         Chord::new(On::Letter('t'), PRIMARY),
     ),
     s(
-        ShortcutId::New,
+        ShortcutId::NewWindow,
         Layer::Container,
-        "New…",
+        "New window",
         Chord::new(On::Letter('n'), PRIMARY),
     ),
     Shortcut {
@@ -680,9 +707,9 @@ pub const REGISTRY: &[Shortcut] = &[
         )
     },
     s(
-        ShortcutId::CloseAllTabs,
+        ShortcutId::CloseOtherTabs,
         Layer::Container,
-        "Close all tabs",
+        "Close other tabs",
         Chord::new(On::Letter('w'), PRIMARY_SHIFT),
     ),
     s(
@@ -888,6 +915,12 @@ pub const REGISTRY: &[Shortcut] = &[
         Layer::Container,
         "Reminders",
         Chord::new(On::Letter('r'), PRIMARY_SHIFT),
+    ),
+    s(
+        ShortcutId::AssignToBot,
+        Layer::Container,
+        "Assign to Bot",
+        Chord::new(On::Letter('a'), PRIMARY_SHIFT),
     ),
     s(
         ShortcutId::SaveSnapshot,
@@ -1252,6 +1285,49 @@ pub const REGISTRY: &[Shortcut] = &[
         "Skip to the next result",
         Chord::new(On::Letter('n'), ALT),
     ),
+    // ----------------------------------------------------------- the Launcher
+    s(
+        ShortcutId::LaunchDocument,
+        Layer::Launcher,
+        "New document",
+        Chord::new(On::Letter('d'), crate::VIEW),
+    ),
+    s(
+        ShortcutId::LaunchChat,
+        Layer::Launcher,
+        "New chat",
+        Chord::new(On::Letter('c'), crate::VIEW),
+    ),
+    s(
+        ShortcutId::LaunchTask,
+        Layer::Launcher,
+        "New task",
+        Chord::new(On::Letter('t'), crate::VIEW),
+    ),
+    s(
+        ShortcutId::LaunchBot,
+        Layer::Launcher,
+        "New bot",
+        Chord::new(On::Letter('b'), crate::VIEW),
+    ),
+    s(
+        ShortcutId::LaunchShell,
+        Layer::Launcher,
+        "New shell",
+        Chord::new(On::Letter('s'), crate::VIEW),
+    ),
+    s(
+        ShortcutId::LaunchAgentTerminal,
+        Layer::Launcher,
+        "New agent terminal",
+        Chord::new(On::Letter('a'), crate::VIEW),
+    ),
+    s(
+        ShortcutId::LaunchFiles,
+        Layer::Launcher,
+        "Save what was pasted to workspace files",
+        Chord::new(On::Letter('f'), crate::VIEW),
+    ),
 ];
 
 impl ShortcutId {
@@ -1282,6 +1358,11 @@ impl ShortcutId {
             | Self::ReviewSkip => koru_features::ai(),
             Self::CopyCloudDetails => koru_features::cloud_sync(),
             Self::Reminders => koru_features::reminders(),
+            Self::LaunchChat => koru_features::ai(),
+            Self::LaunchTask => koru_features::tasks(),
+            Self::LaunchBot => koru_features::bots(),
+            Self::LaunchAgentTerminal => koru_features::agents(),
+            Self::AssignToBot => koru_features::bots(),
             // The rail's slots (`ShowRailView1`…) are never hidden by a
             // switch: a slot's chord is taught by whichever view sits in it,
             // and a slot with no view in it is never asked (`rail_slot`).
@@ -1365,6 +1446,7 @@ pub fn markdown() -> String {
         Layer::View,
         Layer::Editor,
         Layer::Chat,
+        Layer::Launcher,
     ] {
         out.push_str(&format!("\n## {}\n\n| | |\n| --- | --- |\n", layer.name()));
         for entry in of_layer(layer) {

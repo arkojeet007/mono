@@ -771,42 +771,44 @@ impl Converter<'_> {
         let (resources, spools, note_ordinal) = (self.resources, self.spools, self.note_ordinal);
         let mut budget = clip::PICTURE_BUDGET;
         let mut placed = Vec::new();
-        let mut missing = false;
-        let bytes = clip::page(self.title, from.as_deref(), element, &mut |hash| {
-            let Some(resource) = resources
-                .iter()
-                .find(|resource| resource.md5.as_deref() == Some(hash))
-            else {
-                missing = true;
-                return clip::Held::Elsewhere(None);
-            };
-            let name = resource.filename.clone().unwrap_or_else(|| {
-                generated_filename(note_ordinal, resource.ordinal, &resource.mime)
-            });
-            if !resource.mime.starts_with("image/") || resource.attachment {
-                return clip::Held::Elsewhere(Some(name));
-            }
-            let (Some(spools), Some(spool)) = (spools, resource.spool) else {
-                return clip::Held::Elsewhere(Some(name));
-            };
-            match spools.read_within(spool, budget) {
-                Ok(bytes) => {
-                    budget -= bytes.len() as u64;
-                    placed.push(resource.ordinal);
-                    clip::Held::Picture(clip::Picture {
-                        mime: resource.mime.clone(),
-                        bytes,
-                    })
+        let mut missing = Vec::new();
+        let bytes = clip::page_with_missing(
+            self.title,
+            from.as_deref(),
+            element,
+            &mut missing,
+            &mut |hash| {
+                let Some(resource) = resources
+                    .iter()
+                    .find(|resource| resource.md5.as_deref() == Some(hash))
+                else {
+                    return clip::Held::Elsewhere(None);
+                };
+                let name = resource.filename.clone().unwrap_or_else(|| {
+                    generated_filename(note_ordinal, resource.ordinal, &resource.mime)
+                });
+                if !resource.mime.starts_with("image/") || resource.attachment {
+                    return clip::Held::Elsewhere(Some(name));
                 }
-                Err(_) => clip::Held::Elsewhere(Some(name)),
-            }
-        });
+                let (Some(spools), Some(spool)) = (spools, resource.spool) else {
+                    return clip::Held::Elsewhere(Some(name));
+                };
+                match spools.read_within(spool, budget) {
+                    Ok(bytes) => {
+                        budget -= bytes.len() as u64;
+                        placed.push(resource.ordinal);
+                        clip::Held::Picture(clip::Picture {
+                            mime: resource.mime.clone(),
+                            bytes,
+                        })
+                    }
+                    Err(_) => clip::Held::Elsewhere(Some(name)),
+                }
+            },
+        );
         self.used_resources.extend(placed);
-        if missing {
-            self.warn_resource(
-                ImportWarningCode::EvernoteMissingResource,
-                "Evernote media referenced a missing resource",
-            );
+        for detail in missing {
+            self.warn_missing_resource(detail);
         }
 
         let ordinal = self.inline_pictures.len();
@@ -844,7 +846,7 @@ impl Converter<'_> {
             .attribute("hash")
             .map(|hash| hash.trim().to_ascii_lowercase())
         else {
-            return self.render_missing(parent);
+            return self.render_missing(parent, media_detail(element));
         };
         let Some(resource) = self
             .resources
@@ -852,7 +854,7 @@ impl Converter<'_> {
             .find(|resource| resource.md5.as_deref() == Some(hash.as_str()))
             .cloned()
         else {
-            return self.render_missing(parent);
+            return self.render_missing(parent, media_detail(element));
         };
         self.used_resources.insert(resource.ordinal);
         if let Some(media_type) = element.attribute("type")
@@ -1038,17 +1040,18 @@ impl Converter<'_> {
         }
     }
 
-    fn render_missing(&mut self, parent: NodeId) -> Result<bool, EnmlError> {
+    fn render_missing(
+        &mut self,
+        parent: NodeId,
+        detail: Option<String>,
+    ) -> Result<bool, EnmlError> {
         self.document
             .insert(
                 Parent::Node(parent),
-                Node::paragraph("Missing attachment").map_err(build_error)?,
+                Node::paragraph(missing_placeholder(detail.as_deref())).map_err(build_error)?,
             )
             .map_err(build_error)?;
-        self.warn_resource(
-            ImportWarningCode::EvernoteMissingResource,
-            "Evernote media referenced a missing resource",
-        );
+        self.warn_missing_resource(detail);
         Ok(true)
     }
 
@@ -1058,7 +1061,7 @@ impl Converter<'_> {
         parent: NodeId,
     ) -> Result<NodeId, EnmlError> {
         let Some(spool) = resource.spool else {
-            self.render_missing(parent)?;
+            self.render_missing(parent, resource_detail(resource))?;
             return Ok(parent);
         };
         let filename = resource.filename.clone().unwrap_or_else(|| {
@@ -1143,6 +1146,20 @@ impl Converter<'_> {
             code: Some(code),
             arguments: Vec::new(),
             message: message.to_owned(),
+        });
+    }
+
+    fn warn_missing_resource(&mut self, detail: Option<String>) {
+        let message = match detail.as_deref() {
+            Some(detail) => format!("Evernote media referenced a missing resource ({detail})"),
+            None => "Evernote media referenced a missing resource".to_owned(),
+        };
+        self.warnings.push(ImportWarning {
+            subject: None,
+            source: self.source.clone(),
+            code: Some(ImportWarningCode::EvernoteMissingResource),
+            arguments: detail.into_iter().collect(),
+            message,
         });
     }
 
@@ -2030,6 +2047,91 @@ fn href_class(href: &str) -> HrefClass {
         "http" | "https" | "mailto" | "tel" | "evernote" => HrefClass::Allowed,
         "javascript" | "data" | "file" | "vbscript" => HrefClass::Unsafe,
         _ => HrefClass::Unsupported,
+    }
+}
+
+/// Compact human-readable details from an `<en-media>` tag whose resource was
+/// missing from the Evernote export (e.g. `image/png, 16×16, alt: "icon", hash: 8a3f9c12`).
+pub(super) fn media_detail(element: &EnmlElement) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(mime) = element
+        .attribute("type")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        parts.push(crate::resources::log_token(mime));
+    }
+    let width = element
+        .attribute("width")
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let height = element
+        .attribute("height")
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let (Some(w), Some(h)) = (width, height) {
+        parts.push(format!("{w}×{h}"));
+    }
+    if let Some(label) = element
+        .attribute("alt")
+        .or_else(|| element.attribute("title"))
+        .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|s| !s.is_empty())
+    {
+        let mut short: String = label.chars().take(60).collect();
+        if label.chars().count() > 60 {
+            short.push('…');
+        }
+        parts.push(format!("alt: \"{short}\""));
+    }
+    match element
+        .attribute("hash")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+    {
+        Some(hash) => {
+            let short: String = hash.chars().take(8).collect();
+            parts.push(format!("hash: {short}"));
+        }
+        None => parts.push("no hash".to_owned()),
+    }
+    (!parts.is_empty()).then(|| parts.join(", "))
+}
+
+fn resource_detail(resource: &NoteResource) -> Option<String> {
+    let mut parts = Vec::new();
+    if !resource.mime.trim().is_empty() {
+        parts.push(crate::resources::log_token(&resource.mime));
+    }
+    if let (Some(w), Some(h)) = (resource.width, resource.height) {
+        parts.push(format!("{w}×{h}"));
+    }
+    if let Some(name) = resource
+        .filename
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        parts.push(format!("file: \"{name}\""));
+    }
+    if let Some(hash) = resource
+        .md5
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let short: String = hash.chars().take(8).collect();
+        parts.push(format!("hash: {short}"));
+    }
+    (!parts.is_empty()).then(|| parts.join(", "))
+}
+
+pub(super) fn missing_placeholder(detail: Option<&str>) -> String {
+    match detail {
+        Some(detail) if !detail.is_empty() => {
+            format!("Attachment missing from Evernote export ({detail})")
+        }
+        _ => "Attachment missing from Evernote export".to_owned(),
     }
 }
 

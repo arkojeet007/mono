@@ -41,6 +41,13 @@ pub const INTERNAL_CLAIMS_PATH: &str = "/internal/v1/mcp/claims";
 pub const INTERNAL_CLAIM_PATH: &str = "/internal/v1/mcp/claims/{claim_id}";
 /// Every live claim in one workspace, with the call's handles marked.
 pub const INTERNAL_CLAIMS_CHECK_PATH: &str = "/internal/v1/mcp/claims/check";
+/// Count one hosted tool call against the connection's account, immediately
+/// before it runs. The API reads the account and its plan from the
+/// connection; the host never names an account.
+pub const INTERNAL_TOOL_CALLS_PATH: &str = "/internal/v1/mcp/connections/{connection_id}/calls";
+/// A Koru Free account has used today's hosted assistant calls: the code of
+/// the internal refusal (HTTP 429) and of the tool error the assistant reads.
+pub const CLOUD_FREE_DAILY_LIMIT: &str = "cloud_free_daily_limit";
 /// A claim handle, in bytes: what any presented handle is bounded by. The
 /// API mints 43 (32 random bytes, unpadded base64url).
 pub const MAX_CLAIM_HANDLE_BYTES: usize = 128;
@@ -116,6 +123,11 @@ pub const INTERNAL_ROUTES: &[ProtocolRoute] = &[
         method: Method::Post,
         path: INTERNAL_CLAIMS_CHECK_PATH,
         summary: "Every live claim in a workspace, the presented handles marked",
+    },
+    ProtocolRoute {
+        method: Method::Post,
+        path: INTERNAL_TOOL_CALLS_PATH,
+        summary: "Count one hosted tool call against the account's daily allowance",
     },
 ];
 
@@ -922,3 +934,25 @@ impl From<AppConnectionEvaluationV1> for koru_account_core::app_connections::Gra
 
 #[cfg(test)]
 mod tests;
+
+/// `POST /internal/v1/mcp/connections/{connection_id}/calls`, 200: the call
+/// may run. `limit` and `used` are absent when the plan has no daily cap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ToolCallAllowedV1 {
+    pub version: Version1,
+    pub limit: Option<u32>,
+    pub used: Option<u32>,
+    pub resets_at_millis: Option<i64>,
+}
+
+/// The same route, 429 `cloud_free_daily_limit`: today's allowance is used.
+/// The call does not run; the connection stays usable and the next UTC day
+/// starts at `resets_at_millis`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ToolCallDailyLimitV1 {
+    pub code: String,
+    pub limit: u32,
+    pub resets_at_millis: i64,
+}

@@ -48,7 +48,7 @@ impl MainView {
     /// **A canvas this build hides** (`ENABLE_CANVAS` off, koru-features):
     /// every door that builds a document tab asks this first and opens
     /// nothing, so a search result, a link or a background open cannot put
-    /// a canvas in a tab the Canvases view and the `+` menu no longer offer.
+    /// a canvas in a tab the Canvases view and the Launcher no longer offer.
     /// A canvas is not opened as a page instead: its children are placed
     /// objects, and the page editor would let a person reshape them as rows.
     /// (The one exception is a door that opened before the listing named the
@@ -175,7 +175,7 @@ impl MainView {
         }
     }
 
-    /// **New canvas**: the `+` menu's Canvases flyout and the empty Canvases
+    /// **New canvas**: the Launcher's tile and the empty Canvases
     /// section's button.
     ///
     /// **Made at once**, not drafted: a canvas is created when it is chosen
@@ -189,19 +189,6 @@ impl MainView {
             return false;
         }
         self.ask_pane(PaneRequest::CreateCanvas(String::new()))
-    }
-
-    /// The `+` menu's recents **split by kind**: `(canvases, pages)`, for the
-    /// Canvases and Documents flyouts. Order is kept on both sides, so each
-    /// flyout lists its kind most recent first.
-    #[allow(clippy::type_complexity)]
-    pub(super) fn split_canvas_recents(
-        &self,
-        recents: Vec<(DocumentId, String)>,
-    ) -> (Vec<(DocumentId, String)>, Vec<(DocumentId, String)>) {
-        recents
-            .into_iter()
-            .partition(|(id, _)| self.is_canvas_document(*id))
     }
 
     /// **Primary+wheel or a pinch over a canvas zooms the canvas**, not the app.

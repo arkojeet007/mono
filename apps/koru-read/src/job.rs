@@ -289,8 +289,9 @@ fn read_plain(
     }
 }
 
-/// How one picture's read went, inside its budget.
-type PictureRead = Result<Result<Recognized, FailureCode>, DecodeError>;
+/// How one picture's read went, inside its budget. `None` means the picture
+/// was valid but too small for automatic OCR (tracking pixel, icon, spacer).
+type PictureRead = Result<Result<Option<Recognized>, FailureCode>, DecodeError>;
 
 fn read_picture(
     engine: &Engine,
@@ -300,6 +301,7 @@ fn read_picture(
     emit: &mut dyn FnMut(Event) -> bool,
 ) -> Event {
     let id = job.job;
+    let force_ocr = job.want == Want::ForceRecognize;
     let failed = |code| Event::Failed { job: id, code };
     let reader = match engine.recognition.take() {
         Ok(reader) => reader,
@@ -316,7 +318,10 @@ fn read_picture(
             let mut reader = reader;
             let result: PictureRead = picture::decode(&bytes).and_then(|pixels| {
                 let picture = pixels.picture().ok_or(DecodeError::Damaged)?;
-                Ok(reader.read(&picture).map_err(|error| error.code))
+                if !force_ocr && picture::is_too_small_for_ocr(picture.width(), picture.height()) {
+                    return Ok(Ok(None));
+                }
+                Ok(reader.read(&picture).map(Some).map_err(|error| error.code))
             });
             (reader, result)
         },
@@ -334,7 +339,15 @@ fn read_picture(
         Outcome::Cancelled => return failed(FailureCode::Cancelled),
     };
     let recognized = match result {
-        Ok(Ok(recognized)) => recognized,
+        Ok(Ok(Some(recognized))) => recognized,
+        Ok(Ok(None)) => {
+            return Event::Done {
+                job: id,
+                status: ReadingStatus::Empty,
+                reason: None,
+                pages_done: 1,
+            };
+        }
         Ok(Err(code)) => return failed(code),
         Err(DecodeError::Damaged) => {
             return Event::Done {

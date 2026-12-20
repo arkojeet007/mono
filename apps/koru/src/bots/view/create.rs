@@ -183,14 +183,6 @@ impl BotView {
         Some(self.create.as_deref()?.form.bot())
     }
 
-    /// A create tab with nothing sent yet: the one the window brings
-    /// forward rather than open a second beside it.
-    pub(crate) fn create_untouched(&self) -> bool {
-        self.create
-            .as_deref()
-            .is_some_and(|create| create.form.untouched())
-    }
-
     /// The form being drawn in the conversation's place: the settings, or
     /// the create form, which is always open.
     pub(crate) fn form_open(&self) -> bool {

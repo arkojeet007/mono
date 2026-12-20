@@ -769,17 +769,18 @@ fn exited_and_failed_sessions_never_linger_in_code_projection() {
     assert_eq!(sessions[0].id, live.id);
 }
 
+/// **Open project is one button, and it leads to no form.** Pressing it, or
+/// Enter, asks for a folder; what the shell does with the folder is its own
+/// (`open_project_folder`), and this page has no second step to go to.
 #[test]
-fn code_home_open_project_chooser_and_existing_folder_setup() {
-    use std::path::PathBuf;
-
+fn open_project_asks_for_a_folder_and_has_no_form() {
     use koru_workspace_host::View;
     use vello::Scene;
     use vello::kurbo::Affine;
     use winit::keyboard::{Key, ModifiersState, NamedKey};
 
-    use super::dialog::AgentOption;
-    use super::home::{CodeHomeAction, CodeHomeStep, CodeHomeView, FolderSource, StartSurface};
+    use super::agent_option::AgentOption;
+    use super::home::{CodeHomeAction, CodeHomeStep, CodeHomeView, StartSurface};
 
     let agents = vec![AgentOption {
         id: "agent-claude".to_owned(),
@@ -802,10 +803,9 @@ fn code_home_open_project_chooser_and_existing_folder_setup() {
 
     assert_eq!(home.step(), CodeHomeStep::Start);
     assert_eq!(home.tab_title(), "Open project");
-    assert_eq!(home.source(), FolderSource::NewFolder);
     assert_eq!(home.start_in(), StartSurface::Chat);
 
-    // Draw the chooser and verify the standard primary "Open a folder" button.
+    // The standard primary button, centred.
     let mut scene = Scene::new();
     home.draw(
         &mut scene,
@@ -819,73 +819,102 @@ fn code_home_open_project_chooser_and_existing_folder_setup() {
     assert!(open_rect.w >= koru_ui::button::MIN_W && open_rect.h == koru_ui::button::H);
     assert!(((open_rect.x + open_rect.w * 0.5) - 550.0).abs() < 1.0);
 
-    // Clicking "Open a folder" asks for the native folder picker.
     assert!(home.mouse_down(
         &mut ws,
         open_rect.x + open_rect.w * 0.5,
         open_rect.y + open_rect.h * 0.5,
         false,
     ));
-    assert_eq!(
-        home.take_action(),
-        Some(CodeHomeAction::PickFolder {
-            open_existing: true,
-            start: None,
-        })
-    );
+    assert_eq!(home.take_action(), Some(CodeHomeAction::OpenFolder));
 
-    // Pressing Enter on Start triggers the same "Open a folder" action.
     assert!(home.key(
         &mut ws,
         &Key::Named(NamedKey::Enter),
         None,
         ModifiersState::empty(),
     ));
+    assert_eq!(home.take_action(), Some(CodeHomeAction::OpenFolder));
     assert_eq!(
-        home.take_action(),
-        Some(CodeHomeAction::PickFolder {
-            open_existing: true,
-            start: None,
-        })
+        home.step(),
+        CodeHomeStep::Start,
+        "the page stays where it is"
     );
+}
 
-    // Applying an "Open a folder" pick enters Step 2 in ExistingFolder mode.
-    home.apply_picked_folder(PathBuf::from("D:/repos/my-existing-app"), true);
-    assert_eq!(home.step(), CodeHomeStep::Setup);
-    assert_eq!(home.tab_title(), "New project");
-    assert_eq!(home.source(), FolderSource::ExistingFolder);
+/// **The New worktree form is the library's controls on one grid.** The name
+/// field and the buttons are a button's height; the agent field and the
+/// *Start in* track are one height, start on one line, share the column in
+/// two halves and end at its edges; and the folder button and the last
+/// button end where the name field ends.
+#[test]
+fn the_new_worktree_form_lines_its_controls_up() {
+    use std::path::PathBuf;
 
-    #[cfg(target_os = "macos")]
-    let primary = ModifiersState::SUPER;
-    #[cfg(not(target_os = "macos"))]
-    let primary = ModifiersState::CONTROL;
+    use koru_workspace_host::View;
+    use vello::Scene;
+    use vello::kurbo::Affine;
 
-    home.key(&mut ws, &Key::Named(NamedKey::Enter), None, primary);
-    let existing_action = home
-        .take_action()
-        .expect("expected CreateProject for existing folder");
-    match existing_action {
-        CodeHomeAction::CreateProject {
-            name,
-            folder,
-            create_new_folder,
-            task,
-            start_in,
-            ..
-        } => {
-            assert_eq!(name, "my-existing-app");
-            assert_eq!(folder, PathBuf::from("D:/repos/my-existing-app"));
-            assert!(!create_new_folder);
-            assert!(task.is_none());
-            assert_eq!(start_in, StartSurface::Chat);
-        }
-        other => panic!("unexpected action: {other:?}"),
-    }
+    use super::agent_option::AgentOption;
+    use super::home::{CodeHomeView, NewWorktreeContext};
 
-    // Resetting returns to Start with "Open project" tab title.
-    home.reset_to_start();
-    assert_eq!(home.step(), CodeHomeStep::Start);
-    assert_eq!(home.tab_title(), "Open project");
+    let agents = vec![AgentOption {
+        id: "agent-claude".into(),
+        label: "Claude".into(),
+        model: "default".into(),
+        mode: String::new(),
+        ready: true,
+        readiness: koru_ai_ui::agent_catalog::config::picker::Readiness::Ready,
+        reasoning: koru_ai_core::ReasoningChoice::Default,
+        fast: None,
+    }];
+    let mut home = CodeHomeView::new(agents);
+    let workspace = koru_workspace::Workspace::new(
+        koru_core::schema::WorkspaceDoc::create(koru_core::WorkspaceId::new(), "t").unwrap(),
+    );
+    let images = koru_draw::ImageCache::new();
+    home.set_viewport(1100.0, 800.0);
+    home.enter_new_worktree(
+        NewWorktreeContext {
+            project_id: ProjectId::mint(),
+            project_name: "Koru".into(),
+            project_root: PathBuf::from("D:/work/koru-mono"),
+            base: "origin/main".into(),
+            parent_folder: PathBuf::from("D:/work/koru-mono/.wt"),
+            custom_folder: false,
+        },
+        None,
+    );
+    let mut scene = Scene::new();
+    home.draw(
+        &mut scene,
+        &workspace,
+        &images,
+        Affine::IDENTITY,
+        false,
+        (0.0, 0.0),
+    );
+    let form = home.form_rects();
+    let name = form.name.expect("a worktree has a name field");
+    let change = form.change_folder.expect("and a folder button");
+    let right = name.x + name.w;
+    let near = |a: f32, b: f32| (a - b).abs() < 0.5;
+
+    assert_eq!(name.h, koru_ui::button::H);
+    assert_eq!(change.h, koru_ui::button::H);
+    assert_eq!(form.agent.h, koru_ui::dropdown::Dropdown::H);
+    assert_eq!(form.start_in.h, koru_ui::segmented::Segmented::H);
+    assert_eq!(form.agent.h, form.start_in.h, "one height side by side");
+    assert_eq!(form.agent.y, form.start_in.y, "and one line");
+    assert!(near(form.agent.x, name.x), "the column's left edge");
+    assert!(near(form.agent.w, form.start_in.w), "two equal halves");
+    assert!(near(form.start_in.x + form.start_in.w, right));
+    assert!(near(change.x + change.w, right));
+    assert!(near(form.submit.x + form.submit.w, right));
+    assert_eq!(form.cancel.y, form.submit.y);
+    assert!(
+        form.cancel.x + form.cancel.w < form.submit.x,
+        "Cancel first"
+    );
 }
 
 #[test]
@@ -896,7 +925,7 @@ fn code_home_new_worktree_defaults_to_dot_wt_and_accepts_custom_location() {
     use koru_workspace_host::View;
     use winit::keyboard::{Key, ModifiersState, NamedKey};
 
-    use super::dialog::AgentOption;
+    use super::agent_option::AgentOption;
     use super::home::{
         CodeHomeAction, CodeHomeStep, CodeHomeView, NewWorktreeContext, StartSurface,
     };
@@ -966,7 +995,7 @@ fn code_home_new_worktree_defaults_to_dot_wt_and_accepts_custom_location() {
 
     // Clear busy via error, pick a custom location, and resubmit.
     home.set_error("name taken".into());
-    home.apply_picked_folder(PathBuf::from("D:/custom-wt"), false);
+    home.set_worktree_folder(PathBuf::from("D:/custom-wt"));
     home.key(
         &mut ws,
         &Key::Named(NamedKey::Enter),
@@ -1354,8 +1383,8 @@ fn agent_model_popover_opens_searches_across_agents_and_selects_model() {
     use vello::kurbo::Affine;
     use winit::keyboard::{Key, ModifiersState, NamedKey};
 
+    use super::agent_option::AgentOption;
     use super::agent_picker::{AgentModelPopover, friendly_agent_name};
-    use super::dialog::AgentOption;
 
     assert_eq!(friendly_agent_name("opencode"), "OpenCode");
     assert_eq!(friendly_agent_name("claude"), "Claude");
@@ -1471,8 +1500,8 @@ fn agent_model_popover_exposes_effort_and_fast_controls() {
     use vello::Scene;
     use vello::kurbo::Affine;
 
+    use super::agent_option::AgentOption;
     use super::agent_picker::AgentModelPopover;
-    use super::dialog::AgentOption;
 
     let mut agents = vec![AgentOption {
         id: "agent-codex".to_owned(),
@@ -1672,7 +1701,7 @@ fn worktree_overview_empty_and_sessions_actions_and_state_mapping() {
     use vello::Scene;
     use vello::kurbo::Affine;
 
-    use super::dialog::AgentOption;
+    use super::agent_option::AgentOption;
     use super::sessions::{WorktreeSessionItem, WorktreeSessionTarget};
     use super::worktree_view::{
         RunningSessionRow, WorktreeOverviewAction, WorktreeOverviewData, WorktreeOverviewView,

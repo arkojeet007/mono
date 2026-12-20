@@ -29,7 +29,14 @@ data class CloudStorageSnapshot internal constructor(
             require(raw.length <= 32_768)
             require(raw.toByteArray(Charsets.UTF_8).size <= 32_768)
             val root = JSONObject(raw)
-            require(root.getString("contract") == "cloud-plan-v1")
+            // cloud-plan-v2 from a current server; the frozen V1 from an
+            // older one. v2 keeps stored and reserved bytes apart and adds
+            // Koru Free's daily assistant count.
+            val v2 = when (root.getString("contract")) {
+                "cloud-plan-v2" -> true
+                "cloud-plan-v1" -> false
+                else -> error("unknown contract")
+            }
             val evaluated = root.decimal("evaluated_at_millis")!!
             val until = root.decimal("valid_until_millis", nullable = true)
             require(until == null || until > evaluated)
@@ -46,7 +53,11 @@ data class CloudStorageSnapshot internal constructor(
                 allowanceValue.decimal("effective_bytes")!!
             } else null
             val value = root.getJSONObject("usage")
-            require(value.getString("algorithm") == "files-plain-v0")
+            val algorithm = value.getString("algorithm")
+            require(
+                algorithm == "files-plain-v0" ||
+                    (v2 && algorithm == "files-and-documents-v1")
+            )
             val reason = value.requiredNullableString("reason")
             val usage = when (value.getString("state")) {
                 "known" -> { require(reason == null); CloudStorageUsage.Known }
@@ -58,12 +69,14 @@ data class CloudStorageSnapshot internal constructor(
                 }
                 else -> error("unknown usage state")
             }
-            val used = value.decimal("used_bytes", true)
-            require(value.decimal("files_bytes", true) == used)
+            val used = value.decimal(if (v2) "stored_bytes" else "used_bytes", true)
+            if (!v2) require(value.decimal("files_bytes", true) == used)
             require(value.decimal("total_bytes", true) == total)
-            val available = value.decimal("available_bytes", true)
             val reserved = value.decimal("reserved_bytes", true)
-            val headroom = value.decimal("upload_headroom_bytes", true)
+            val headroom = value.decimal(if (v2) "headroom_bytes" else "upload_headroom_bytes", true)
+            val available = if (v2) {
+                if (usage == CloudStorageUsage.Known) total?.let { (it - used!!).coerceAtLeast(0) } else null
+            } else value.decimal("available_bytes", true)
             if (usage == CloudStorageUsage.Known) {
                 require(used != null && reserved != null)
                 require(available == total?.let { (it - used).coerceAtLeast(0) })

@@ -317,6 +317,149 @@ impl MainView {
         changed
     }
 
+    pub(super) fn open_assignment_here(&mut self, ws: &koru_core::schema::WorkspaceDoc) -> bool {
+        if !koru_features::bots()
+            || self.profile_wait_visible()
+            || self.bots_empty_visible()
+            || (self.ai_visible() && self.ai_focused)
+            || ((self.sidebar.is_open() || self.explore_preview) && self.explore.has_focus())
+            || self.assignments.open()
+        {
+            return false;
+        }
+        let pane = self.focused_view_rect();
+        enum Target {
+            Document {
+                document: DocumentId,
+                title: String,
+                anchor: Option<(f32, f32)>,
+            },
+            Node {
+                document: DocumentId,
+                node: NodeId,
+                excerpt: String,
+                task: bool,
+                anchor: Option<(f32, f32)>,
+            },
+        }
+        let tab_label = self.tabs().active_tab().label.clone();
+        let tab_document = self.tabs().active_tab().edits();
+        let target = match self.active_view() {
+            super::TabView::Leaf(leaf) => {
+                let Some(document) = tab_document else {
+                    return false;
+                };
+                let Some((node, excerpt, is_title, caret)) =
+                    leaf.request_keyboard_bot_assignment(ws)
+                else {
+                    return false;
+                };
+                let anchor = caret.map(|c| (pane.x + c.x, pane.y + c.y + c.h));
+                if is_title {
+                    let title = if excerpt.is_empty() {
+                        tab_label
+                    } else {
+                        excerpt
+                    };
+                    Target::Document {
+                        document,
+                        title,
+                        anchor,
+                    }
+                } else {
+                    Target::Node {
+                        document,
+                        node,
+                        excerpt,
+                        task: false,
+                        anchor,
+                    }
+                }
+            }
+            super::TabView::MiniApp(app) => {
+                let Some(document) = tab_document else {
+                    return false;
+                };
+                if !app.owns(ws) {
+                    return false;
+                }
+                let Some(leaf) = app.focused_leaf() else {
+                    return false;
+                };
+                let Some((node, excerpt, _, caret)) = leaf.request_keyboard_bot_assignment(ws)
+                else {
+                    return false;
+                };
+                let anchor = caret.map(|c| (pane.x + c.x, pane.y + c.y + c.h));
+                Target::Node {
+                    document,
+                    node,
+                    excerpt,
+                    task: false,
+                    anchor,
+                }
+            }
+            super::TabView::Tasks(tasks) => {
+                if let Some((_, _, offset, true)) = tasks.assignment_note() {
+                    let Some(document) = tab_document else {
+                        return false;
+                    };
+                    let Some(leaf) = tasks.body_leaf_in(ws) else {
+                        return false;
+                    };
+                    let Some((node, excerpt, _, caret)) = leaf.request_keyboard_bot_assignment(ws)
+                    else {
+                        return false;
+                    };
+                    let anchor =
+                        caret.map(|c| (pane.x + offset.0 + c.x, pane.y + offset.1 + c.y + c.h));
+                    Target::Node {
+                        document,
+                        node,
+                        excerpt,
+                        task: false,
+                        anchor,
+                    }
+                } else if let Some((row, at)) = tasks.assignment_target() {
+                    Target::Node {
+                        document: row.document,
+                        node: row.node,
+                        excerpt: row.title.clone(),
+                        task: true,
+                        anchor: Some((pane.x + at.0, pane.y + at.1)),
+                    }
+                } else {
+                    return false;
+                }
+            }
+            _ => return false,
+        };
+        let (opened, anchor) = match target {
+            Target::Document {
+                document,
+                title,
+                anchor,
+            } => (self.begin_document_assignment(document, title), anchor),
+            Target::Node {
+                document,
+                node,
+                excerpt,
+                task,
+                anchor,
+            } => (
+                self.begin_assignment(document, node, excerpt, None, task),
+                anchor,
+            ),
+        };
+        if opened
+            && let Some(anchor) = anchor
+            && let Some(m) = self.assignments.modal.as_mut()
+        {
+            m.anchor = anchor;
+        }
+        opened
+    }
+
     pub(super) fn assignment_flyout(&mut self, ws: &koru_core::schema::WorkspaceDoc) -> bool {
         if !koru_features::bots() || self.assignments.open() {
             return false;
@@ -443,6 +586,8 @@ impl MainView {
         }
         let job = match action {
             Action::Cancel | Action::Close | Action::New => {
+                let workspace =
+                    koru_store_core::ids::WorkspaceId::from_uuid(modal.workspace.as_uuid());
                 let waiting = modal.job.take();
                 let cancel = modal.draft.cancel();
                 if waiting.is_some() || cancel.is_some() {
@@ -460,7 +605,7 @@ impl MainView {
                 }
                 self.assignments.modal = None;
                 if action == Action::New {
-                    self.open_bot_create_tab();
+                    self.open_new_bot_dialog_in(workspace);
                 }
                 return;
             }

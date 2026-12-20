@@ -628,3 +628,220 @@ fn assignment_modal_publishes_controls_focus_and_errors_and_rejects_stale_action
     assert!(!view.accessibility_action(&mut workspace.ws, choice, Request::Click, None));
     assert!(view.pending_assignment_pills.is_empty());
 }
+
+#[test]
+fn ctrl_shift_a_assigns_document_paragraph_title_and_selected_task() {
+    use crate::panes::explore::rail::{Bucket, RailTarget};
+    use koru_core::node::Node;
+    use koru_core::schema::Parent;
+    use koru_workspace_host::View;
+    use winit::keyboard::{Key as Input, ModifiersState};
+
+    let primary_shift = ModifiersState::from_bits_truncate(
+        koru_keys::PRIMARY.bits() | ModifiersState::SHIFT.bits(),
+    );
+
+    // 1. Document body paragraph & title row.
+    koru_features::testing::with(koru_features::Features::ALL_ON, || {
+        let (mut view, mut workspace) = super::super::harness::on_document();
+        view.viewport = (980., 720.);
+        view.pointer = (900., 680.);
+        let document = DocumentId::new();
+        let tab = view.tabs_mut().active_mut();
+        tab.document = Some(document);
+        tab.home = Some(WorkspaceId::new());
+
+        let root = view.assignment_document_root(document).unwrap();
+        let para = workspace
+            .ws
+            .insert(
+                Parent::Node(root),
+                Node::paragraph("Draft the rollout plan").unwrap(),
+            )
+            .unwrap();
+        let para_row = if let super::super::TabView::Leaf(leaf) = view.active_view() {
+            leaf.set_viewport(900., 640.);
+            View::adopt(leaf, &workspace.ws);
+            leaf.view_mut().active = true;
+            let row = leaf
+                .body()
+                .rows
+                .iter()
+                .position(|r| r.id == para)
+                .expect("inserted paragraph row");
+            leaf.place_caret_at(row, 5);
+            row
+        } else {
+            panic!("expected document leaf");
+        };
+
+        // Caret in paragraph -> paragraph assignment anchored near caret, not stale pointer.
+        assert!(view.key(
+            &mut workspace.ws,
+            &Input::Character("a".into()),
+            Some("a"),
+            primary_shift
+        ));
+        let modal = view.assignments.modal.take().expect("picker opened");
+        assert_eq!(modal.page, Page::Bots);
+        assert_eq!(modal.node, para);
+        assert_eq!(modal.draft.entity.entity_kind, "paragraph");
+        assert_eq!(modal.draft.entity.node_id, Some(para.as_uuid()));
+        assert_eq!(
+            modal.draft.entity.excerpt_snapshot,
+            "Draft the rollout plan"
+        );
+        assert_ne!(modal.anchor, (900., 680.));
+
+        // Caret on title row with no multi-row selection -> whole-document assignment.
+        if let super::super::TabView::Leaf(leaf) = view.active_view() {
+            leaf.place_caret_at(0, 0);
+        }
+        assert!(view.key(
+            &mut workspace.ws,
+            &Input::Character("a".into()),
+            Some("a"),
+            primary_shift
+        ));
+        let modal = view
+            .assignments
+            .modal
+            .take()
+            .expect("document picker opened");
+        assert_eq!(modal.page, Page::Bots);
+        assert_eq!(modal.node, root);
+        assert_eq!(modal.draft.entity.entity_kind, "document");
+        assert_eq!(modal.draft.entity.node_id, None);
+        assert_eq!(modal.draft.entity.excerpt_snapshot, "Notes");
+
+        // Open right-click context menu is dismissed and replaced by the picker.
+        if let super::super::TabView::Leaf(leaf) = view.active_view() {
+            leaf.place_caret_at(para_row, 0);
+            let y = leaf.body().rows[para_row].y + 2.0;
+            assert!(View::context_menu(leaf, &mut workspace.ws, 200.0, y));
+            assert!(leaf.menu_open());
+        }
+        assert!(view.key(
+            &mut workspace.ws,
+            &Input::Character("a".into()),
+            Some("a"),
+            primary_shift
+        ));
+        assert!(view.assignments.modal.take().is_some());
+        if let super::super::TabView::Leaf(leaf) = view.active_view() {
+            assert!(!leaf.menu_open(), "context menu dismissed when chord fires");
+        }
+
+        // Read-only document refuses keyboard assignment.
+        if let super::super::TabView::Leaf(leaf) = view.active_view() {
+            leaf.view_mut().read_only = true;
+        }
+        assert!(!view.key(
+            &mut workspace.ws,
+            &Input::Character("a".into()),
+            Some("a"),
+            primary_shift
+        ));
+        assert!(!view.assignments.open());
+
+        // 2. Tasks view: single selected task opens task assignment; capture blocks it.
+        assert!(view.open_tasks_tab(RailTarget::Bucket(Bucket::Today), false));
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+        let node = NodeId::new();
+        let row = crate::tasks_view::TaskEntry::of(
+            &koru_store_wire::tasks::TaskRow {
+                workspace: koru_store_core::ids::WorkspaceId::new(),
+                document: koru_store_core::ids::DocumentId::new(),
+                node: node.to_storage(),
+                task: "task".into(),
+                node_kind: "paragraph".into(),
+                lifecycle: "open".into(),
+                document_trashed: false,
+                in_trash: false,
+                breadcrumb: String::new(),
+                title: "Ship keyboard shortcut".into(),
+                attributes: Vec::new(),
+                bucket: None,
+            },
+            today,
+            0,
+        )
+        .unwrap();
+        let task_doc = row.document;
+        let super::super::TabView::Tasks(page) = view.active_view() else {
+            panic!()
+        };
+        page.seed_for_test(vec![row], today);
+        assert!(page.select_task(task_doc, node));
+        assert!(view.key(
+            &mut workspace.ws,
+            &Input::Character("a".into()),
+            Some("a"),
+            primary_shift
+        ));
+        let modal = view.assignments.modal.take().expect("task picker opened");
+        assert_eq!(modal.page, Page::Bots);
+        assert_eq!(modal.document, task_doc);
+        assert_eq!(modal.node, node);
+        assert_eq!(modal.draft.entity.entity_kind, "task");
+        assert_eq!(
+            modal.draft.entity.excerpt_snapshot,
+            "Ship keyboard shortcut"
+        );
+
+        // While quick capture has focus, Ctrl+Shift+A does not open assignment.
+        if let super::super::TabView::Tasks(page) = view.active_view() {
+            page.begin_capture();
+        }
+        assert!(!view.key(
+            &mut workspace.ws,
+            &Input::Character("a".into()),
+            Some("a"),
+            primary_shift
+        ));
+        assert!(!view.assignments.open());
+    });
+
+    // 3. Choosing + New bot from the Assign to Bot picker opens the New bot
+    // modal (never the retired full-tab create screen), for that workspace.
+    koru_features::testing::with(koru_features::Features::ALL_ON, || {
+        let (mut view, _) = super::super::harness::on_document();
+        let document = DocumentId::new();
+        let home = WorkspaceId::new();
+        let tab = view.tabs_mut().active_mut();
+        tab.document = Some(document);
+        tab.home = Some(home);
+        let tabs_before = view.tabs().len();
+        assert!(view.begin_assignment(document, NodeId::new(), "Draft".into(), None, false));
+        view.assignment_action(Action::New);
+        assert!(!view.assignments.open(), "assignment picker dismissed");
+        assert!(view.new_bot_open(), "New bot modal opened");
+        assert_eq!(view.tabs().len(), tabs_before, "no create tab was pushed");
+        assert_eq!(
+            view.first_bot.dialog.as_ref().and_then(|d| d.home()),
+            Some(koru_store_core::ids::WorkspaceId::from_uuid(home.as_uuid()))
+        );
+    });
+
+    // 4. When bots are hidden by feature flag, Ctrl+Shift+A does not open assignment.
+    koru_features::testing::with(
+        koru_features::Features {
+            agents: false,
+            ..koru_features::Features::ALL_ON
+        },
+        || {
+            let (mut view, mut workspace) = super::super::harness::on_document();
+            let document = DocumentId::new();
+            let tab = view.tabs_mut().active_mut();
+            tab.document = Some(document);
+            tab.home = Some(WorkspaceId::new());
+            assert!(!view.key(
+                &mut workspace.ws,
+                &Input::Character("a".into()),
+                Some("a"),
+                primary_shift
+            ));
+            assert!(!view.assignments.open());
+        },
+    );
+}

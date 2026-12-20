@@ -55,6 +55,9 @@ fn appearance_colors_follow_the_active_theme_without_changing_the_other() {
     let _guard = GLOBALS.lock().unwrap_or_else(|held| held.into_inner());
     let was_dark = theme::is_dark();
     let was = [theme::caret_color_for(false), theme::caret_color_for(true)];
+    let was_logo = [theme::logo_color(false), theme::logo_color(true)];
+    theme::set_logo_color(false, None);
+    theme::set_logo_color(true, None);
     let mut surface = koru();
     surface.show_page(PageId::Appearance);
     for (dark, color, _active, _hidden) in [
@@ -75,8 +78,14 @@ fn appearance_colors_follow_the_active_theme_without_changing_the_other() {
         surface.relayout();
         let lines = page_lines(&surface);
         let at = |label: &str| lines.iter().position(|line| line == label).unwrap();
-        assert!(at("Theme") < at("Base color"));
+        assert!(at("Theme") < at("Logo tone"));
+        assert!(at("Logo tone") < at("Base color"));
+        assert!(at("Base color") < at("Accent color"));
         assert!(at("Accent color") < at("Text rendering"));
+        assert_eq!(
+            lines.iter().filter(|l| l.as_str() == "Logo tone").count(),
+            1
+        );
         assert_eq!(
             lines.iter().filter(|l| l.as_str() == "Base color").count(),
             1
@@ -88,14 +97,36 @@ fn appearance_colors_follow_the_active_theme_without_changing_the_other() {
                 .count(),
             1
         );
+        let logo_rects = swatches(&surface, "Logo tone");
+        assert_eq!(logo_rects.len(), 1 + theme::LOGO_TONES_LIGHT.len());
+        // Picking a tone in this mode sets only this mode's logo color.
+        assert!(press_rect(&mut surface, logo_rects[1]));
+        let expected_ink = if dark {
+            theme::LOGO_TONES_DARK[0]
+        } else {
+            theme::LOGO_TONES_LIGHT[0]
+        };
+        assert_eq!(theme::logo_color(dark), Some(expected_ink));
         surface.perform(crate::action::Action::CaretColor(color));
     }
+    assert_eq!(theme::logo_color(false), Some(theme::LOGO_TONES_LIGHT[0]));
+    assert_eq!(theme::logo_color(true), Some(theme::LOGO_TONES_DARK[0]));
+    // First swatch restores Colorful (`None`) for the active theme only.
+    theme::set_dark(false);
+    surface.relayout();
+    let light_logo_rects = swatches(&surface, "Logo tone");
+    assert!(press_rect(&mut surface, light_logo_rects[0]));
+    assert_eq!(theme::logo_color(false), None);
+    assert_eq!(theme::logo_color(true), Some(theme::LOGO_TONES_DARK[0]));
+
     theme::set_dark(false);
     assert_eq!(theme::caret_color(), theme::CaretColor::Blue);
     theme::set_dark(true);
     assert_eq!(theme::caret_color(), theme::CaretColor::Violet);
     theme::set_caret_color_for(false, was[0]);
     theme::set_caret_color_for(true, was[1]);
+    theme::set_logo_color(false, was_logo[0]);
+    theme::set_logo_color(true, was_logo[1]);
     theme::set_dark(was_dark);
 }
 
@@ -1378,5 +1409,224 @@ fn the_app_menu_switch_shows_the_file_and_asks_the_host_to_change_it() {
             PageId::System.matches(koru_i18n::Lang::En, word),
             "a search for `{word}` keeps the System page"
         );
+    }
+}
+
+// ------------------------------------------------- dictation into other apps
+
+const DICTATE: &str = "Dictate into other apps";
+
+fn with_other_apps(start_on_login: bool, shortcut: Option<&str>) -> crate::SettingsSurface {
+    let mut surface = crate::SettingsSurface::with_links(
+        Sections::koru(),
+        crate::SettingsLinks::inert(true, false),
+    );
+    surface.set_viewport(1000.0, 700.0);
+    surface.set_voice_facts(crate::tests::voice_facts());
+    surface.set_renderer(crate::tests::renderer_row());
+    surface.set_other_apps(Some(crate::OtherApps {
+        start_on_login,
+        shortcut: shortcut.map(str::to_owned),
+    }));
+    surface
+}
+
+fn voice_lines(surface: &mut crate::SettingsSurface) -> Vec<String> {
+    surface.show_page(PageId::Voice);
+    surface.relayout();
+    page_lines(surface)
+}
+
+/// The card is the Agent's to offer: a host whose Agent takes no machine-wide
+/// input says nothing, and nothing is drawn.
+#[test]
+fn dictation_into_other_apps_is_drawn_only_when_the_agent_offers_it() {
+    let _guard = GLOBALS.lock().unwrap_or_else(|held| held.into_inner());
+    let mut surface = koru();
+    let drawn = |surface: &mut crate::SettingsSurface| {
+        voice_lines(surface).iter().any(|line| line == DICTATE)
+    };
+    assert!(!drawn(&mut surface));
+    assert!(surface.set_other_apps(Some(crate::OtherApps::default())));
+    assert!(drawn(&mut surface));
+    assert!(
+        voice_lines(&mut surface)
+            .iter()
+            .any(|line| line == "Other apps")
+    );
+    assert!(surface.set_other_apps(None));
+    assert!(!drawn(&mut surface));
+}
+
+/// **The first switch-on also starts the Agent at sign-in**, where that is the
+/// Agent's to do, and says so before it is pressed. After that the two are
+/// separate switches.
+#[test]
+fn the_first_switch_on_also_starts_the_agent_at_sign_in() {
+    let _guard = GLOBALS.lock().unwrap_or_else(|held| held.into_inner());
+    let mut surface = with_other_apps(true, Some("Ctrl+Shift+D"));
+    assert!(
+        voice_lines(&mut surface)
+            .iter()
+            .any(|line| line.contains("starts silently with Windows"))
+    );
+    assert!(flip(&mut surface, DICTATE));
+    assert_eq!(surface.global.global_dictation_enabled, Some(true));
+    let first = surface.links.take_outstanding_global().unwrap();
+    assert_eq!(first.global_dictation_enabled, Some(true));
+    assert_eq!(first.start_on_login, Some(true));
+    assert!(
+        !voice_lines(&mut surface)
+            .iter()
+            .any(|line| line.contains("starts silently with Windows"))
+    );
+
+    assert!(switch_on(&mut surface, DICTATE));
+    assert!(flip(&mut surface, DICTATE));
+    assert!(!switch_on(&mut surface, DICTATE));
+    let off = surface.links.take_outstanding_global().unwrap();
+    assert_eq!(off.global_dictation_enabled, Some(false));
+    assert_eq!(off.start_on_login, None);
+
+    assert!(flip(&mut surface, DICTATE));
+    let again = surface.links.take_outstanding_global().unwrap();
+    assert_eq!(again.global_dictation_enabled, Some(true));
+    assert_eq!(again.start_on_login, None, "only the first time");
+
+    // An Agent on a root of its own is not started at sign-in.
+    let mut rooted = with_other_apps(false, Some("Ctrl+Shift+D"));
+    assert!(flip(&mut rooted, DICTATE));
+    let patch = rooted.links.take_outstanding_global().unwrap();
+    assert_eq!(patch.start_on_login, None);
+}
+
+/// **In Koru the window's shell saves it.** Koru's page holds no Global link,
+/// so a press is handed over whole and the saved value comes back from the
+/// shell; a press that only moved the control would be a switch that looks on
+/// and is not.
+#[test]
+fn a_host_with_the_global_link_is_asked_to_save_and_says_what_is_saved() {
+    let _guard = GLOBALS.lock().unwrap_or_else(|held| held.into_inner());
+    let mut surface = crate::SettingsSurface::with_links(
+        Sections::koru(),
+        crate::SettingsLinks::inert(false, false),
+    );
+    surface.set_viewport(1000.0, 700.0);
+    surface.set_voice_facts(crate::tests::voice_facts());
+    surface.set_renderer(crate::tests::renderer_row());
+    surface.set_other_apps(Some(crate::OtherApps {
+        start_on_login: true,
+        shortcut: Some("Ctrl+Shift+D".into()),
+    }));
+    surface.show_page(PageId::Voice);
+    let _ = surface.take_requests();
+
+    assert!(flip(&mut surface, DICTATE));
+    assert_eq!(
+        surface.take_requests(),
+        vec![Request::SaveGlobal(Box::new(koru_settings::GlobalPatch {
+            global_dictation_enabled: Some(true),
+            start_on_login: Some(true),
+            ..koru_settings::GlobalPatch::default()
+        }))]
+    );
+    assert!(switch_on(&mut surface, DICTATE));
+
+    surface.perform(crate::Action::GlobalDictationShortcut(
+        koru_settings::DictationShortcut::try_new("Ctrl+Alt+M").unwrap(),
+    ));
+    assert_eq!(
+        surface.take_requests(),
+        vec![Request::SaveGlobal(Box::new(koru_settings::GlobalPatch {
+            global_dictation_shortcut: Some(
+                koru_settings::DictationShortcut::try_new("Ctrl+Alt+M").unwrap()
+            ),
+            ..koru_settings::GlobalPatch::default()
+        }))]
+    );
+
+    // What the shell's link holds is what the page shows, and nothing else
+    // of the section is taken with it.
+    let saved = GlobalSettings {
+        global_dictation_enabled: Some(false),
+        start_on_login: true,
+        bots_session_capacity: Some(9),
+        ..GlobalSettings::default()
+    };
+    assert!(surface.adopt_host_switches(&saved));
+    assert!(!surface.adopt_host_switches(&saved));
+    surface.show_page(PageId::Voice);
+    assert!(!switch_on(&mut surface, DICTATE));
+    assert!(surface.global.start_on_login);
+    assert_eq!(surface.global.bots_session_capacity, None);
+}
+
+/// **A chord another program holds is said, with the one in use**, and only
+/// once the Agent has answered: a chord just chosen is not taken merely
+/// because it is not registered yet.
+#[test]
+fn a_chosen_chord_is_saved_and_a_refused_one_is_said() {
+    let _guard = GLOBALS.lock().unwrap_or_else(|held| held.into_inner());
+    let taken = |surface: &mut crate::SettingsSurface| {
+        voice_lines(surface)
+            .into_iter()
+            .find(|line| line.contains("already used"))
+    };
+    let mut surface = with_other_apps(false, Some("Ctrl+Shift+D"));
+    assert_eq!(taken(&mut surface), None);
+
+    assert!(press(&mut surface, "Ctrl+Alt+M"));
+    let patch = surface.links.take_outstanding_global().unwrap();
+    assert_eq!(
+        patch.global_dictation_shortcut.as_ref().map(|c| c.as_str()),
+        Some("Ctrl+Alt+M")
+    );
+    assert_eq!(patch.global_dictation_enabled, None);
+    assert_eq!(taken(&mut surface), None, "the Agent has not answered yet");
+
+    // Refused: the Agent says again, with the chord it still holds.
+    assert!(surface.set_other_apps(Some(crate::OtherApps {
+        start_on_login: false,
+        shortcut: Some("Ctrl+Shift+D".into()),
+    })));
+    assert_eq!(
+        taken(&mut surface).as_deref(),
+        Some("Ctrl+Alt+M is already used by another app. Koru is using Ctrl+Shift+D.")
+    );
+
+    // Given: nothing to say.
+    surface.set_other_apps(Some(crate::OtherApps {
+        start_on_login: false,
+        shortcut: Some("Ctrl+Alt+M".into()),
+    }));
+    assert_eq!(taken(&mut surface), None);
+
+    // No chord at all.
+    surface.set_other_apps(Some(crate::OtherApps::default()));
+    assert_eq!(
+        taken(&mut surface).as_deref(),
+        Some("Ctrl+Alt+M is already used by another app, so there is no shortcut. Choose another.")
+    );
+}
+
+/// A chord saved from somewhere else is still offered, so the list never
+/// shows nothing chosen.
+#[test]
+fn a_chord_from_elsewhere_is_listed_with_the_rest() {
+    let _guard = GLOBALS.lock().unwrap_or_else(|held| held.into_inner());
+    let mut surface = with_other_apps(false, Some("Ctrl+Win+7"));
+    surface.adopt_global(&GlobalSettings {
+        global_dictation_shortcut: koru_settings::DictationShortcut::try_new("Ctrl+Win+7").unwrap(),
+        ..GlobalSettings::default()
+    });
+    surface.show_page(PageId::Voice);
+    surface.relayout();
+    assert!(crate::tests::is_active(&surface, "Ctrl+Win+7"));
+    for chord in crate::global::OTHER_APPS_CHORDS {
+        assert!(
+            koru_settings::DictationShortcut::try_new(chord).is_ok(),
+            "{chord}"
+        );
+        assert!(crate::tests::find(&surface, chord).is_some(), "{chord}");
     }
 }

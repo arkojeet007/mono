@@ -25,11 +25,13 @@ mod document_retirement;
 pub mod durability;
 pub use document_retirement::DocumentReplacementError;
 pub mod explore;
+pub mod file_import;
 pub mod fromstore;
 mod store_open;
 use store_open::require_live_manifest;
 pub mod open;
 pub mod pages;
+pub mod pasted;
 pub mod profile;
 pub mod seed;
 pub mod session;
@@ -3297,6 +3299,34 @@ pub fn seed_document(doc: &mut WorkspaceDoc, title: &str, kind: &str) -> Option<
             .ok()?;
     }
     Some(root)
+}
+
+/// The Store keeps the content before it lists the document, so nothing ever
+/// opens one that has no row to write under.
+fn create_seeded(
+    client: &koru_api_client::Client,
+    workspace: koru_store_core::ids::WorkspaceId,
+    id: koru_store_core::ids::DocumentId,
+    title: &str,
+    kind: &str,
+) -> Result<koru_store_core::ids::DocumentId, koru_store_core::errors::Error> {
+    use koru_store_core::errors::{Code, Error};
+    let mut doc = WorkspaceDoc::create(
+        koru_core::WorkspaceId::from_uuid(workspace.as_uuid()),
+        title,
+    )
+    .map_err(tasks::internal)?;
+    seed_document(&mut doc, title, kind)
+        .ok_or_else(|| Error::new(Code::InvalidRequest, "the title cannot be a title row"))?;
+    doc.stamp_schema_version().map_err(tasks::internal)?;
+    let content = doc.export_snapshot().map_err(tasks::internal)?;
+    match client
+        .store()
+        .import_document_at(workspace, id, title, kind, None, content)
+    {
+        Err(error) if error.code == Code::DocumentExists => Ok(id),
+        other => other,
+    }
 }
 
 /// A **new** document, whatever else is called that.

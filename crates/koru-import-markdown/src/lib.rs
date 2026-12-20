@@ -31,6 +31,12 @@ use koru_import::{
 };
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
+mod body;
+mod looks;
+
+pub use body::insert_pasted;
+pub use looks::looks_like_markdown;
+
 pub static DESCRIPTOR: ImporterDescriptor = ImporterDescriptor {
     id: "markdown",
     name: "Markdown",
@@ -1401,13 +1407,34 @@ fn build_document(
         )
         .map_err(import_failed)?;
     let mut warnings = Vec::new();
+    insert_blocks(
+        &mut doc,
+        root,
+        parsed.blocks,
+        Some((source, context, &mut warnings)),
+        progress,
+    )?;
+    let snapshot = doc.export_snapshot().map_err(import_failed)?;
+    Ok((parsed.title, snapshot, warnings))
+}
+
+/// Write `blocks` at the end of `root`. `media` is where pictures come from and
+/// go to; without it nothing but the text is read, and a picture stays the
+/// link it was.
+fn insert_blocks(
+    doc: &mut WorkspaceDoc,
+    root: NodeId,
+    blocks: Vec<Block>,
+    mut media: Option<(&Path, &ImportContext<'_>, &mut Vec<ImportWarning>)>,
+    progress: &dyn ImportProgress,
+) -> Result<(), ImportError> {
     let mut lists: Vec<ListLevel> = Vec::new();
     let mut last_root = None;
     // The open callout boxes, innermost last: a block lands under the
     // innermost rather than under the document.
     let mut boxes: Vec<NodeId> = Vec::new();
-    let block_total = parsed.blocks.len();
-    for (index, block) in parsed.blocks.into_iter().enumerate() {
+    let block_total = blocks.len();
+    for (index, block) in blocks.into_iter().enumerate() {
         progress.update(ImportStage::ReadingMedia, index, Some(block_total));
         if progress.cancelled() {
             return Err(ImportError::cancelled());
@@ -1416,7 +1443,7 @@ fn build_document(
         if let Block::Text(text) = &block
             && text.list.is_some()
         {
-            insert_list_text(&mut doc, parent, &mut lists, &mut last_root, text)?;
+            insert_list_text(doc, parent, &mut lists, &mut last_root, text)?;
             continue;
         }
         lists.clear();
@@ -1449,28 +1476,24 @@ fn build_document(
                 let id = doc
                     .insert(Parent::Node(parent), node)
                     .map_err(import_failed)?;
-                decorate_text(&mut doc, id, &text)?;
+                decorate_text(doc, id, &text)?;
                 last_root = Some(id);
                 continue;
             }
             Block::Table(source) => Node::table(source),
             Block::Rule => Node::divider(),
             Block::Image(image) => {
+                let Some((source, context, warnings)) = &mut media else {
+                    fallback_link(doc, parent, &image)?;
+                    continue;
+                };
                 // Embedded (data-URI) and local images share one path: store the
                 // bytes, then build an image node carrying the intrinsic size.
                 match data_uri(&image.destination) {
                     Some((bytes, mime)) => {
                         let id = insert_image(
-                            &mut doc,
-                            parent,
-                            source,
-                            &image,
-                            bytes,
-                            &mime,
-                            None,
-                            None,
-                            context,
-                            &mut warnings,
+                            doc, parent, source, &image, bytes, &mime, None, None, context,
+                            warnings,
                         )?;
                         last_root = Some(id);
                         continue;
@@ -1480,7 +1503,7 @@ fn build_document(
                             Ok(bytes) => {
                                 let mime = image_mime(&path);
                                 let id = insert_image(
-                                    &mut doc,
+                                    doc,
                                     parent,
                                     source,
                                     &image,
@@ -1489,7 +1512,7 @@ fn build_document(
                                     path.file_name().and_then(|n| n.to_str()),
                                     path.file_stem().and_then(|s| s.to_str()),
                                     context,
-                                    &mut warnings,
+                                    warnings,
                                 )?;
                                 last_root = Some(id);
                                 continue;
@@ -1505,12 +1528,12 @@ fn build_document(
                                         path.display()
                                     ),
                                 });
-                                fallback_link(&mut doc, parent, &image)?;
+                                fallback_link(doc, parent, &image)?;
                                 continue;
                             }
                         },
                         None => {
-                            fallback_link(&mut doc, parent, &image)?;
+                            fallback_link(doc, parent, &image)?;
                             continue;
                         }
                     },
@@ -1523,8 +1546,7 @@ fn build_document(
             .map_err(import_failed)?;
         last_root = Some(id);
     }
-    let snapshot = doc.export_snapshot().map_err(import_failed)?;
-    Ok((parsed.title, snapshot, warnings))
+    Ok(())
 }
 
 /// One list line under `parent` — the document, or the callout box it is

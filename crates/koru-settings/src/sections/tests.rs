@@ -470,6 +470,43 @@ fn the_default_agent_patch_sets_clears_and_validates() {
     }
 }
 
+/// **The launcher's choices** are set, cleared and validated; a default list
+/// changes for the workspaces a patch names and no others.
+#[test]
+fn the_launcher_patch_changes_only_what_it_names() {
+    let mut section = GlobalSettings::default();
+    let patch = |json: &str| serde_json::from_str::<GlobalPatch>(json).unwrap();
+    let set = patch(
+        r#"{"launcher_destination_workspace":"w-1","default_agent_terminal":"codex",
+            "default_task_lists":{"w-1":"l-1","w-2":"l-2"}}"#,
+    );
+    assert!(set.touches_device() && !set.touches_roaming());
+    assert!(set.validate().is_ok());
+    set.apply(&mut section);
+    patch(r#"{"default_task_lists":{"w-1":null}}"#).apply(&mut section);
+    assert_eq!(
+        section.default_task_lists,
+        [("w-2".to_owned(), "l-2".to_owned())].into()
+    );
+    assert_eq!(
+        section.launcher_destination_workspace.as_deref(),
+        Some("w-1")
+    );
+    patch(r#"{"launcher_destination_workspace":null,"default_agent_terminal":null}"#)
+        .apply(&mut section);
+    assert_eq!(section.launcher_destination_workspace, None);
+    assert_eq!(section.default_agent_terminal, None);
+
+    for bad in [
+        r#"{"launcher_destination_workspace":""}"#,
+        r#"{"default_task_lists":{"a b":"l-1"}}"#,
+        r#"{"default_task_lists":{"w-1":""}}"#,
+        r#"{"default_agent_terminal":"Claude Code"}"#,
+    ] {
+        assert!(patch(bad).validate().is_err(), "{bad}");
+    }
+}
+
 /// **A section is read tolerantly** (the user's call, 2026-11-03): a Global
 /// section from a newer service, carrying a field this build has never
 /// heard of, still reads — every known value kept, the stranger ignored —

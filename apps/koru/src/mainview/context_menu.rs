@@ -76,6 +76,10 @@ pub enum MenuSubject {
     Help,
     Tab(usize),
     Workspace(WorkspaceId),
+    /// A right-click on the rail's profile tile or a Profile row in the
+    /// switcher popover. Identified by id for [`Workspace`](Self::Workspace)'s
+    /// reason.
+    Profile(koru_core::ProfileId),
     /// A right-click in the Agents navigator: a project row's menu, or —
     /// `project: None` — empty tree space and the Unassigned bucket, which
     /// offer only *New session*. The id, never a row index: the tree is a
@@ -253,30 +257,7 @@ pub enum MenuAction {
     SelectionHeader(usize),
 
     // --------------------------------------------------------- new content
-    /// Parent of the Documents flyout on the `+` menu.
-    Documents,
-    NewDocument,
-    NewBot,
-    MiniApp,
-    /// A recent document under Documents. Title comes from the snapshot
-    /// [`set_plus_snapshots`] captures when the menu opens.
-    ///
-    /// **Also a recent canvas under Canvases**: opening a recent is opening a
-    /// document by id, and the container builds the canvas's view from its
-    /// kind. The title comes from [`set_plus_canvases`]'s snapshot then.
-    OpenRecentDocument(koru_core::DocumentId),
-    /// Parent of the Canvases flyout on the `+` menu, beside Documents.
-    Canvases,
-    /// Make a canvas now — the Canvases flyout's first row (CANVAS P1.3).
-    NewCanvas,
-    /// The last row of the Documents flyout when it lists recents: forget
-    /// them. It moved here from the Welcome page, which no longer lists them.
-    ClearRecents,
-    /// Select the existing Welcome tab, or reopen it.
-    OpenWelcome,
-    /// *View open tabs*: the quick switch, from the New menu, with its
-    /// chord beside it so the menu teaches it.
-    ViewOpenTabs,
+    /// Parent of the Import list in the Files menu.
     ImportAs,
     /// One registered import format's row, carrying the format's stable id.
     /// The label comes from the format's descriptor — the registry decides
@@ -309,7 +290,7 @@ pub enum MenuAction {
     NewShell,
     /// Open a new terminal session running an agent profile.
     NewAgent,
-    /// A built-in terminal profile surfaced by the `+` menu's *Shell* or
+    /// A built-in terminal profile surfaced by the session menu's *Shell* or
     /// *Agents* flyout. The usize is the index into
     /// [`koru_session_profiles::built_in_profiles`].
     TerminalProfile(usize),
@@ -323,35 +304,17 @@ pub enum MenuAction {
     /// *Manage…*, at the foot of the *Agents* flyout: Settings on Coding →
     /// Agent providers, where agents are turned on and off.
     ManageAgents,
-    /// Parent of the Chats flyout on the `+` menu.
-    Chats,
-    /// Open a new Koru AI chat as a main tab.
-    NewAiChat,
-    /// Parent of the Tasks flyout on the `+` menu: *New list*, then the
-    /// workspace's lists, nested and wearing their colours.
-    Tasks,
-    /// *New list* — the Tasks flyout's first row: create a list.
-    NewList,
     /// **Open in chat**, on a document's `…`: a new Koru AI chat in a split
     /// beside the document, the document already a chip in its composer.
     OpenInChat,
     NewSocialPost,
-    Socials,
-    /// Parent of the Move flyout on the `+` menu: the current document moves
-    /// into a new pane split off on the chosen side.
+    /// Parent of the *Move to split* flyout on a tab's menu: the tab moves into
+    /// a new pane split off on the chosen side.
     Move,
-    /// One arm of *Move*: split the focused pane and put the current document
-    /// on that side.
+    /// One side of *Move to split*.
     MoveToSplit(koru_editor::SplitSide),
     /// Assign a task from its own menu.
     AssignTask,
-    /// **A Tasks page to write a new task on** — the New… launcher's
-    /// Shift+T list: the queues, then the person's lists. Choosing one opens
-    /// the page with the caret in its *Add a task* row.
-    NewTaskIn(crate::panes::explore::rail::RailTarget),
-    /// A task list in the Tasks flyout, wearing its colour and its depth.
-    /// Choosing it adds a task to that list.
-    TaskListRow(ListId, Option<&'static str>, usize),
     /// *Import files…* — the file picker, files kept as files. The first
     /// row of the New… launcher's Import list, above the content formats.
     ImportFiles,
@@ -364,9 +327,6 @@ pub enum MenuAction {
     /// The row a run with nothing registered shows instead of an empty menu.
     /// Never pressable: it is a statement, not an offer.
     RunHasNoResults,
-    /// A recent chat under Chats. Title comes from the snapshot
-    /// [`set_plus_snapshots`] captures when the menu opens.
-    OpenRecentChat(koru_ai_ui::ChatId),
     /// Set or change a project's directory on disk (`SetProjectRoot`).
     SetProjectFolder,
     /// Forward the message to a Bot's main conversation, by the Bot.
@@ -380,8 +340,6 @@ pub enum MenuAction {
     DeleteProject,
     /// Create a new Git worktree under this project (Koru Code).
     CodeNewWorktree,
-    /// Configure `koru.worktreeFolder`, `koru.setup`, and `koru.branchPrefix`.
-    CodeProjectSettings,
     /// Open the Remove worktree safety check and confirmation dialog.
     CodeRemoveWorktree,
     /// Start a new session inside a worktree (Frame 6 context menu).
@@ -523,6 +481,8 @@ pub enum MenuAction {
     OpenDocumentInNewWindow,
     Rename,
     ChangeIconAndColor,
+    /// Open the Profile settings page for the right-clicked Profile.
+    ProfileSettings,
     Pin,
     Unpin,
     Export,
@@ -798,15 +758,6 @@ fn checked(name: &str, on: bool) -> Cow<'static, str> {
 }
 
 thread_local! {
-    /// The person's task lists, for the Tasks flyout's rows: `(id, name,
-    /// colour token, depth)`. A session menu carries project **names**, which
-    /// are device state — the one kind of row text [`MenuAction::label`]
-    /// cannot derive from the `Copy` action alone — so the container snapshots
-    /// them here when it opens the menu, the same way `label` already reaches
-    /// the global `format::lang()`. Only the UI thread ever touches it, and
-    /// only one such menu is open at a time.
-    static TASK_LISTS: RefCell<Vec<(ListId, String, Option<&'static str>, usize)>> =
-        const { RefCell::new(Vec::new()) };
     static SESSION_PROJECT_NAMES: RefCell<Vec<(ProjectId, String)>> =
         const { RefCell::new(Vec::new()) };
     /// Why *Terminate* is refused for the session the open menu is about, or
@@ -870,21 +821,15 @@ fn run_result_label(index: usize) -> String {
 }
 
 thread_local! {
-    static PLUS_RECENTS: RefCell<Vec<(koru_core::DocumentId, String)>> =
+    static RUNNING_SHELLS: RefCell<Vec<(SessionId, String)>> =
         const { RefCell::new(Vec::new()) };
-    static PLUS_RUNNING_SHELLS: RefCell<Vec<(SessionId, String)>> =
-        const { RefCell::new(Vec::new()) };
-    static PLUS_RUNNING_AGENTS: RefCell<Vec<(SessionId, String)>> =
-        const { RefCell::new(Vec::new()) };
-    static PLUS_CHATS: RefCell<Vec<(koru_ai_ui::ChatId, String)>> =
-        const { RefCell::new(Vec::new()) };
-    static PLUS_CANVASES: RefCell<Vec<(koru_core::DocumentId, String)>> =
+    static RUNNING_AGENTS: RefCell<Vec<(SessionId, String)>> =
         const { RefCell::new(Vec::new()) };
 }
 
 thread_local! {
     /// The names a *Forward to* menu's rows read, by the Bot's or the
-    /// chat's id: snapshotted as the menu opens, as the `+` menu's are.
+    /// chat's id: snapshotted as the menu opens, as the session menu's are.
     static FORWARD_NAMES: RefCell<Vec<(uuid::Uuid, String)>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -909,30 +854,15 @@ fn forward_name(id: uuid::Uuid) -> String {
     })
 }
 
-/// How many recents the Documents and Chats flyouts offer. Matches the
-/// taskbar Jump List, so the same ten documents show in both places.
-pub const PLUS_RECENT_MAX: usize = crate::taskbar::RECENT_MAX;
+/// How many recent chats a menu offers.
+pub const RECENT_CHATS_MAX: usize = crate::taskbar::RECENT_MAX;
 
-/// Snapshot the `+` menu's recents and running sessions. Called as the menu
-/// opens, so a flyout opened a moment later still names what was true then.
-pub fn set_plus_snapshots(
-    recents: Vec<(koru_core::DocumentId, String)>,
-    running_shells: Vec<(SessionId, String)>,
-    running_agents: Vec<(SessionId, String)>,
-    chats: Vec<(koru_ai_ui::ChatId, String)>,
-) {
-    PLUS_RECENTS.with(|cell| *cell.borrow_mut() = recents);
-    PLUS_RUNNING_SHELLS.with(|cell| *cell.borrow_mut() = running_shells);
-    PLUS_RUNNING_AGENTS.with(|cell| *cell.borrow_mut() = running_agents);
-    PLUS_CHATS.with(|cell| *cell.borrow_mut() = chats);
-}
-
-/// Snapshot the `+` menu's recent **canvases**, beside
-/// [`set_plus_snapshots`]'s recent documents: the Documents flyout lists pages
-/// and the Canvases flyout lists canvases, so the container splits the one
-/// recents list by kind as the menu opens.
-pub fn set_plus_canvases(canvases: Vec<(koru_core::DocumentId, String)>) {
-    PLUS_CANVASES.with(|cell| *cell.borrow_mut() = canvases);
+/// Snapshot the running sessions the *Shell* and *Agents* flyouts list. Called
+/// as the menu opens, so a flyout opened a moment later still names what was
+/// true then.
+pub fn set_running_sessions(shells: Vec<(SessionId, String)>, agents: Vec<(SessionId, String)>) {
+    RUNNING_SHELLS.with(|cell| *cell.borrow_mut() = shells);
+    RUNNING_AGENTS.with(|cell| *cell.borrow_mut() = agents);
 }
 
 thread_local! {
@@ -1057,85 +987,6 @@ fn workspace_menu_refusal(action: MenuAction) -> Option<String> {
     })
 }
 
-/// Snapshot the person's task lists — id, name, colour and depth — for the
-/// Tasks flyout, `SESSION_PROJECT_NAMES`' reason: a row's label is read while
-/// the menu draws, long after the table it came from may have moved.
-pub fn set_task_lists(lists: Vec<(ListId, String, Option<&'static str>, usize)>) {
-    TASK_LISTS.with(|cell| *cell.borrow_mut() = lists);
-}
-
-/// A list's stored colour token, as the static token the palette knows —
-/// `None` for a token this build's palette does not carry (drawn neutral, as
-/// [`theme::accent_tone`] draws it).
-pub fn static_accent_token(color: Option<&str>) -> Option<&'static str> {
-    color.and_then(|token| {
-        koru_draw::theme::ACCENT_TOKENS
-            .iter()
-            .copied()
-            .find(|t| *t == token)
-    })
-}
-
-/// The Shift+T list: the four queues, then a rule and each snapshotted
-/// list, in the rail's order.
-pub fn task_destination_items() -> Vec<MenuAction> {
-    use crate::panes::explore::rail::{QUEUES, RailTarget};
-    let mut items: Vec<MenuAction> = QUEUES
-        .into_iter()
-        .map(|bucket| MenuAction::NewTaskIn(RailTarget::Bucket(bucket)))
-        .collect();
-    TASK_LISTS.with(|cell| {
-        let lists = cell.borrow();
-        if !lists.is_empty() {
-            items.push(MenuAction::Divider);
-        }
-        items.extend(
-            lists
-                .iter()
-                .map(|(id, ..)| MenuAction::NewTaskIn(RailTarget::List(*id))),
-        );
-    });
-    items
-}
-
-/// The Tasks flyout on the `+` menu: *New list*, then a rule and each list,
-/// nested and wearing its colour.
-pub fn task_plus_items() -> Vec<MenuAction> {
-    let mut items = vec![MenuAction::NewList];
-    TASK_LISTS.with(|cell| {
-        let lists = cell.borrow();
-        if !lists.is_empty() {
-            items.push(MenuAction::Divider);
-        }
-        items.extend(
-            lists
-                .iter()
-                .map(|(id, _, color, depth)| MenuAction::TaskListRow(*id, color.clone(), *depth)),
-        );
-    });
-    items
-}
-
-/// A list row's name from the snapshot, by id.
-fn task_list_name(id: ListId) -> String {
-    TASK_LISTS.with(|cell| {
-        cell.borrow()
-            .iter()
-            .find(|(list, ..)| *list == id)
-            .map(|(_, name, ..)| name.clone())
-            .unwrap_or_else(|| "List".to_owned())
-    })
-}
-
-fn task_destination_label(target: crate::panes::explore::rail::RailTarget) -> String {
-    use crate::panes::explore::rail::{RailTarget, bucket_label, reminders_label};
-    match target {
-        RailTarget::Bucket(bucket) => bucket_label(bucket).to_owned(),
-        RailTarget::List(id) => task_list_name(id),
-        RailTarget::Reminders => reminders_label(crate::format::lang()).to_owned(),
-    }
-}
-
 pub fn set_session_project_names(names: Vec<(ProjectId, String)>) {
     SESSION_PROJECT_NAMES.with(|cell| *cell.borrow_mut() = names);
 }
@@ -1211,12 +1062,10 @@ impl MenuAction {
         match self {
             // Agents (shell sessions stay).
             Self::NewAgent | Self::ActiveAgents | Self::ManageAgents => f::agents(),
-            Self::NewBot => f::bots(),
             // Koru Code: project, worktree, and Chat/Terminal UI switch actions.
             Self::SetProjectFolder
             | Self::DeleteProject
             | Self::CodeNewWorktree
-            | Self::CodeProjectSettings
             | Self::CodeRemoveWorktree
             | Self::CodeNewSession
             | Self::CodeOpenTerminalHere
@@ -1237,10 +1086,7 @@ impl MenuAction {
             }
             // Koru AI chat, with the runs and schedules Delegate has made —
             // those keep their menus whether or not a new one can be started.
-            Self::NewAiChat
-            | Self::OpenInChat
-            | Self::Chats
-            | Self::OpenRecentChat(_)
+            Self::OpenInChat
             | Self::ForwardToBot(_)
             | Self::ForwardToChat(_)
             | Self::DeleteAiChat
@@ -1281,13 +1127,8 @@ impl MenuAction {
             | Self::PageAddExisting
             | Self::DetachFromPage
             | Self::AttributePriority => f::tasks(),
-            // Canvases: the `+` flyout and its rows. A recent canvas is an
-            // `OpenRecentDocument`, listed only inside this flyout.
-            Self::Canvases | Self::NewCanvas => f::canvas(),
             // Socials authoring (the Agent's publisher runs regardless).
-            Self::Socials | Self::NewSocialPost => f::socials(),
-            Self::NewTaskIn(_) => f::tasks(),
-            Self::Tasks | Self::NewList | Self::TaskListRow(..) => f::tasks(),
+            Self::NewSocialPost => f::socials(),
             _ => true,
         }
     }
@@ -1364,31 +1205,16 @@ impl MenuAction {
                 ));
             }
             MenuAction::Divider => "",
-            MenuAction::Documents => "Documents",
-            MenuAction::OpenWelcome => "Welcome",
-            MenuAction::ViewOpenTabs => "View open tabs",
-            MenuAction::Move => "Move",
-            MenuAction::MoveToSplit(side) => match side {
-                koru_editor::SplitSide::Up => "Top",
-                koru_editor::SplitSide::Right => "Right",
-                koru_editor::SplitSide::Down => "Bottom",
-                koru_editor::SplitSide::Left => "Left",
-            },
-            MenuAction::Socials => {
-                koru_i18n::socials::t(crate::format::lang(), koru_i18n::socials::Key::Title)
-            }
-            MenuAction::NewDocument => "New",
-            MenuAction::NewBot => koru_i18n::t(crate::format::lang(), koru_i18n::Key::BotsNewBot),
-            MenuAction::MiniApp => {
-                koru_i18n::t(crate::format::lang(), koru_i18n::Key::MiniAppTitle)
-            }
-            MenuAction::Canvases => {
-                koru_i18n::t(crate::format::lang(), koru_i18n::Key::CanvasesTitle)
-            }
-            MenuAction::NewCanvas => koru_i18n::t(crate::format::lang(), koru_i18n::Key::CanvasNew),
-            MenuAction::OpenRecentDocument(id) => {
-                return Cow::Owned(plus_recent_title(id));
-            }
+            MenuAction::Move => koru_i18n::t(crate::format::lang(), koru_i18n::Key::LchMoveToSplit),
+            MenuAction::MoveToSplit(side) => koru_i18n::t(
+                crate::format::lang(),
+                match side {
+                    koru_editor::SplitSide::Up => koru_i18n::Key::LchSideUp,
+                    koru_editor::SplitSide::Right => koru_i18n::Key::LchSideRight,
+                    koru_editor::SplitSide::Down => koru_i18n::Key::LchSideDown,
+                    koru_editor::SplitSide::Left => koru_i18n::Key::LchSideLeft,
+                },
+            ),
             MenuAction::NewShell => "Shell",
             MenuAction::NewAgent => "Agents",
             MenuAction::ManageAgents => {
@@ -1407,18 +1233,11 @@ impl MenuAction {
             MenuAction::OpenRunningSession(id) => {
                 return Cow::Owned(plus_running_title(id));
             }
-            MenuAction::Chats => "Chats",
-            MenuAction::NewAiChat => "New",
-            MenuAction::Tasks => "Tasks",
-            MenuAction::NewList => "New list",
             MenuAction::OpenInChat => {
                 koru_i18n::t(crate::format::lang(), koru_i18n::Key::DocumentOpenInChat)
             }
             MenuAction::NewSocialPost => {
                 koru_i18n::socials::t(crate::format::lang(), koru_i18n::socials::Key::NewPost)
-            }
-            MenuAction::OpenRecentChat(id) => {
-                return Cow::Owned(plus_chat_title(id));
             }
             MenuAction::ForwardToBot(bot) => {
                 return Cow::Owned(forward_name(bot.as_uuid()));
@@ -1431,7 +1250,7 @@ impl MenuAction {
             MenuAction::SetProjectFolder => {
                 return Cow::Borrowed(koru_i18n::t(
                     crate::format::lang(),
-                    koru_i18n::Key::TerminalSetFolder,
+                    koru_i18n::Key::TerminalChangeFolder,
                 ));
             }
             MenuAction::DeleteProject => {
@@ -1444,12 +1263,6 @@ impl MenuAction {
                 return Cow::Borrowed(koru_i18n::code::t(
                     crate::format::lang(),
                     koru_i18n::code::Key::NewWorktree,
-                ));
-            }
-            MenuAction::CodeProjectSettings => {
-                return Cow::Borrowed(koru_i18n::code::t(
-                    crate::format::lang(),
-                    koru_i18n::code::Key::ProjectSettings,
                 ));
             }
             MenuAction::CodeRemoveWorktree => {
@@ -1683,7 +1496,6 @@ impl MenuAction {
                     koru_i18n::Key::TerminalTerminate,
                 ));
             }
-            MenuAction::ClearRecents => "Clear recents",
             MenuAction::ImportAs => "Import",
             MenuAction::ImportFiles => "Import files",
             MenuAction::OcrSettings(enabled) => koru_i18n::t(
@@ -1755,6 +1567,9 @@ impl MenuAction {
                 ));
             }
             MenuAction::ChangeIconAndColor => "Change Icon & Color",
+            MenuAction::ProfileSettings => {
+                koru_i18n::t(crate::format::lang(), koru_i18n::Key::SettingsTab)
+            }
             MenuAction::Pin => {
                 return Cow::Borrowed(koru_i18n::t(
                     crate::format::lang(),
@@ -1804,12 +1619,6 @@ impl MenuAction {
             MenuAction::DeletePermanently => "Delete permanently",
             MenuAction::EmptyTrash => "Empty Trash",
             MenuAction::RailOpenInNewTab => "Open in new tab",
-            MenuAction::NewTaskIn(target) => {
-                return Cow::Owned(task_destination_label(target));
-            }
-            MenuAction::TaskListRow(id, ..) => {
-                return Cow::Owned(task_list_name(id));
-            }
             MenuAction::TaskGoToOrigin => "Open document",
             MenuAction::TaskGoToList => "Go to list",
             MenuAction::TaskCreateDocument => "Add document",
@@ -1893,21 +1702,14 @@ impl MenuAction {
     }
 
     /// The letter a plain key chooses while the menu is open — underlined in
-    /// the label. `None` for a row without one. Only the `+` menu's flyouts
+    /// the label. `None` for a row without one. Only the session menu's flyouts
     /// and launchers carry one; the letters echo the launcher's (D, T, C, A,
     /// S, I) where they overlap.
     pub fn mnemonic(self) -> Option<char> {
         match self {
-            MenuAction::Documents => Some('d'),
-            MenuAction::Canvases => Some('v'),
-            MenuAction::Tasks => Some('t'),
             MenuAction::NewShell => Some('s'),
             MenuAction::NewAgent => Some('a'),
-            MenuAction::Chats => Some('c'),
-            MenuAction::Socials => Some('o'),
             MenuAction::Move => Some('m'),
-            MenuAction::ImportAs => Some('i'),
-            MenuAction::ViewOpenTabs => Some('w'),
             _ => None,
         }
     }
@@ -1948,15 +1750,11 @@ impl MenuAction {
                 let sep = if cfg!(target_os = "macos") { "" } else { "+" };
                 Some(format!("{}{sep}Click", primary()))
             }
-            // **Windows' own window-management chords**, which exist only there:
-            // the rows carrying them are `#[cfg(windows)]` for the same reason
-            // (`snap::place` is a no-op elsewhere).
-            // Literal Control on every platform: the chord is resolved from
-            // the physical key by the shell and is not in the registry.
-            MenuAction::ViewOpenTabs => Some("Ctrl+Tab".to_string()),
             MenuAction::WindowSnapLeft => cfg!(windows).then(|| "Win+Left".to_string()),
             MenuAction::WindowSnapRight => cfg!(windows).then(|| "Win+Right".to_string()),
-            _ => self.shortcut_id().map(koru_keys::label_of),
+            _ => self
+                .shortcut_id()
+                .and_then(|id| koru_keys::show_hint(id, koru_keys::Section::Menu)),
         }
     }
 
@@ -1978,10 +1776,12 @@ impl MenuAction {
         Some(match self {
             MenuAction::RailView { slot, .. } => return koru_keys::rail_slot(slot),
             MenuAction::Close => ShortcutId::CloseTab,
+            MenuAction::CloseOthers => ShortcutId::CloseOtherTabs,
             MenuAction::SessionTerminate => ShortcutId::TerminateSession,
             MenuAction::Rename | MenuAction::ScheduleRename => ShortcutId::RenameDocument,
             MenuAction::RevealInExplore => ShortcutId::ToggleExplore,
             MenuAction::MoveTo | MenuAction::MoveNodesTo(_) => ShortcutId::MoveDocument,
+            MenuAction::AssignTask => ShortcutId::AssignToBot,
             MenuAction::WindowAlwaysOnTop | MenuAction::WindowUnpinTop => ShortcutId::PinWindow,
             MenuAction::HeaderSettings => ShortcutId::Settings,
             // The stepper's three. They are never rows, so nothing draws these
@@ -2007,11 +1807,8 @@ impl MenuAction {
             MenuAction::RailView { mode, .. } => Some(
                 crate::panes::explore::ExploreView::navigator_mode_icon(mode),
             ),
-            MenuAction::Documents | MenuAction::NewDocument => Some(koru_draw::icons::DOCUMENT),
-            MenuAction::Canvases | MenuAction::NewCanvas => Some(koru_draw::icons::CANVAS),
             MenuAction::NewShell => Some(koru_draw::icons::TERMINAL),
             MenuAction::NewAgent => Some(koru_draw::icons::SPARKLE),
-            MenuAction::NewBot => Some(koru_draw::icons::ROBOT),
             MenuAction::BotSettings => Some(koru_draw::icons::GEAR),
             MenuAction::BotMetrics => Some(koru_draw::icons::CHART_BAR),
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
@@ -2048,12 +1845,9 @@ impl MenuAction {
                 Some(koru_draw::brand::ProfileMark::Glyph(glyph)) => Some(glyph),
                 _ => None,
             },
-            MenuAction::NewAiChat => Some(koru_draw::icons::CHATS_CIRCLE),
             // Koru AI's mark, the one the ✦ button this menu replaced wore.
             MenuAction::OpenInChat => Some(koru_draw::icons::SPARKLE),
-            MenuAction::Socials | MenuAction::NewSocialPost => Some(koru_draw::icons::MEGAPHONE),
-            MenuAction::OpenWelcome => Some(koru_draw::icons::HOUSE),
-            MenuAction::ViewOpenTabs => Some(koru_draw::icons::TABS),
+            MenuAction::NewSocialPost => Some(koru_draw::icons::MEGAPHONE),
             MenuAction::Move => Some(koru_draw::icons::ARROWS_IN_SIMPLE),
             MenuAction::MoveToSplit(side) => Some(match side {
                 koru_editor::SplitSide::Up => koru_draw::icons::CARET_UP,
@@ -2061,20 +1855,11 @@ impl MenuAction {
                 koru_editor::SplitSide::Down => koru_draw::icons::CARET_DOWN,
                 koru_editor::SplitSide::Left => koru_draw::icons::CARET_LEFT,
             }),
-            MenuAction::NewTaskIn(crate::panes::explore::rail::RailTarget::Bucket(bucket)) => {
-                Some(crate::panes::explore::rail::bucket_glyph(bucket))
-            }
-            MenuAction::NewTaskIn(_) => Some(koru_draw::icons::LIST),
             MenuAction::ImportAs | MenuAction::ImportFiles => Some(koru_draw::icons::IMPORT),
             MenuAction::AssignTask | MenuAction::AssignDocument => Some(koru_draw::icons::ROBOT),
             MenuAction::Assignment(verb) => Some(verb.icon()),
             // A result is a document, and it opens as one.
             MenuAction::OpenRunResult(_) => Some(koru_draw::icons::FILE),
-            MenuAction::Chats => Some(koru_draw::icons::CHATS_CIRCLE),
-            MenuAction::Tasks | MenuAction::NewList => Some(koru_draw::icons::LIST),
-            // A list row wears its colour square, never a glyph — the rail's
-            // rule, so the square here and the square in the rail are one list.
-            MenuAction::TaskListRow(..) => None,
             MenuAction::HeaderSettings => Some(koru_draw::icons::FADERS),
             MenuAction::HeaderTheme => Some(koru_draw::icons::CIRCLE_HALF),
             MenuAction::HeaderZoom => Some(koru_draw::icons::SEARCH),
@@ -2309,14 +2094,12 @@ impl koru_ui::MenuItem for MenuAction {
     fn swatch(&self) -> Option<Option<&str>> {
         match self {
             MenuAction::ListSwatch(token) => Some(Some(token)),
-            MenuAction::TaskListRow(_, color, _) => Some(color.as_deref()),
             _ => None,
         }
     }
 
     fn indent(&self) -> usize {
         match self {
-            MenuAction::TaskListRow(_, _, depth) => *depth,
             _ => 0,
         }
     }
@@ -2504,13 +2287,14 @@ pub(super) fn bot_action_items(archived: bool, paused: bool) -> Vec<MenuAction> 
 /// than at the head of a list of four ways to close things. It led that list
 /// before, which put the one constructive row where the eye lands first and the
 /// most-used one (*Close*) second.
-pub const TAB_ITEMS: [MenuAction; 7] = [
+pub const TAB_ITEMS: [MenuAction; 8] = [
     MenuAction::Close,
     MenuAction::CloseOthers,
     MenuAction::CloseLeft,
     MenuAction::CloseRight,
     MenuAction::CloseAll,
     MenuAction::Divider,
+    MenuAction::Move,
     MenuAction::PopOut,
 ];
 
@@ -2563,41 +2347,36 @@ pub fn tab_items_for(
         items.push(switch_action);
         items.push(MenuAction::Divider);
     }
-    items.extend_from_slice(&TAB_ITEMS);
+    // The two that move the tab stay last, under whatever its kind adds.
+    let (closing, moving) = TAB_ITEMS.split_at(TAB_ITEMS.len() - 2);
+    items.extend_from_slice(closing);
     // A session tab draws a terminal, so its theme and font are its own to
     // choose, per agent (ADR-475).
     if terminal_look {
-        let pop = items.pop();
         items.push(MenuAction::TerminalTheme);
         items.push(MenuAction::TerminalFont);
         items.push(MenuAction::Divider);
         // Ends the process, where *Close* only lets go of it.
         items.push(MenuAction::SessionTerminate);
         items.push(MenuAction::Divider);
-        items.extend(pop);
     }
     if let Some(registered) = mcp {
-        let pop = items.pop();
         items.push(if registered {
             MenuAction::UninstallMcp
         } else {
             MenuAction::InstallMcp
         });
         items.push(MenuAction::Divider);
-        items.extend(pop);
     }
     if document {
-        let pop = items.pop();
         items.push(MenuAction::RevealInExplore);
         items.push(MenuAction::CopyUrl);
         items.push(MenuAction::Rename);
         items.push(MenuAction::MoveToTrash);
         items.push(MenuAction::NewSocialPost);
         items.push(MenuAction::Divider);
-        if let Some(pop) = pop {
-            items.push(pop);
-        }
     }
+    items.extend_from_slice(moving);
     items
 }
 
@@ -2741,70 +2520,14 @@ pub fn shell_profile_items() -> Vec<MenuAction> {
     profile_items_of_kind(ProfileKind::Shell)
 }
 
-/// The tab strip's anchored list, with its existing content and session flyouts.
-pub fn new_tab_items() -> Vec<MenuAction> {
-    vec![
-        MenuAction::OpenWelcome,
-        MenuAction::Documents,
-        MenuAction::Canvases,
-        MenuAction::Tasks,
-        MenuAction::NewShell,
-        MenuAction::NewAgent,
-        MenuAction::Chats,
-        MenuAction::NewBot,
-        MenuAction::Socials,
-        MenuAction::Divider,
-        MenuAction::Move,
-        MenuAction::Divider,
-        MenuAction::ImportAs,
-        MenuAction::ViewOpenTabs,
-    ]
-}
-
 /// Built-in agent profiles, the lower half of the *Agents* flyout.
 pub fn agent_profile_items() -> Vec<MenuAction> {
     profile_items_of_kind(ProfileKind::Agent)
 }
 
-/// Documents flyout: New, then up to ten recents and *Clear recents* under
-/// them — offered only when there is something to clear.
-pub fn document_plus_items() -> Vec<MenuAction> {
-    let mut items = vec![MenuAction::NewDocument, MenuAction::MiniApp];
-    PLUS_RECENTS.with(|cell| {
-        let recents = cell.borrow();
-        if recents.is_empty() {
-            return;
-        }
-        items.push(MenuAction::Divider);
-        for (id, _) in recents.iter().take(PLUS_RECENT_MAX) {
-            items.push(MenuAction::OpenRecentDocument(*id));
-        }
-        items.push(MenuAction::Divider);
-        items.push(MenuAction::ClearRecents);
-    });
-    items
-}
-
-/// Canvases flyout: New canvas, then up to ten recent canvases — the
-/// Documents flyout's shape, over the other kind.
-pub fn canvas_plus_items() -> Vec<MenuAction> {
-    let mut items = vec![MenuAction::NewCanvas];
-    PLUS_CANVASES.with(|cell| {
-        let canvases = cell.borrow();
-        if canvases.is_empty() {
-            return;
-        }
-        items.push(MenuAction::Divider);
-        for (id, _) in canvases.iter().take(PLUS_RECENT_MAX) {
-            items.push(MenuAction::OpenRecentDocument(*id));
-        }
-    });
-    items
-}
-
 /// Shell flyout: *Active ▸* when any shell is running, then the profile list.
 pub fn shell_plus_items() -> Vec<MenuAction> {
-    PLUS_RUNNING_SHELLS.with(|cell| {
+    RUNNING_SHELLS.with(|cell| {
         active_then_profiles(
             !cell.borrow().is_empty(),
             MenuAction::ActiveShells,
@@ -2819,7 +2542,7 @@ pub fn shell_plus_items() -> Vec<MenuAction> {
 /// list is turned back on or installed. With nothing to list it is *Manage…*
 /// alone.
 pub fn agent_plus_items() -> Vec<MenuAction> {
-    let mut items = PLUS_RUNNING_AGENTS.with(|cell| {
+    let mut items = RUNNING_AGENTS.with(|cell| {
         active_then_profiles(
             !cell.borrow().is_empty(),
             MenuAction::ActiveAgents,
@@ -2860,46 +2583,8 @@ fn running_plus_items(
     })
 }
 
-/// Chats flyout: New, then up to ten recent chats.
-pub fn chat_plus_items() -> Vec<MenuAction> {
-    let mut items = vec![MenuAction::NewAiChat];
-    PLUS_CHATS.with(|cell| {
-        let chats = cell.borrow();
-        if chats.is_empty() {
-            return;
-        }
-        items.push(MenuAction::Divider);
-        for (id, _) in chats.iter().take(PLUS_RECENT_MAX) {
-            items.push(MenuAction::OpenRecentChat(*id));
-        }
-    });
-    items
-}
-
-fn plus_recent_title(id: koru_core::DocumentId) -> String {
-    let named = |cell: &RefCell<Vec<(koru_core::DocumentId, String)>>| {
-        cell.borrow()
-            .iter()
-            .find(|(document, _)| *document == id)
-            .map(|(_, title)| title.clone())
-    };
-    // A recent canvas is named from the Canvases snapshot, and an unnamed one
-    // reads *Untitled* the way its tab and its row do.
-    if let Some(title) = PLUS_CANVASES.with(named) {
-        return if title.is_empty() {
-            koru_i18n::t(crate::format::lang(), koru_i18n::Key::DocUntitled).to_owned()
-        } else {
-            title
-        };
-    }
-    PLUS_RECENTS
-        .with(named)
-        .filter(|title| !title.is_empty())
-        .unwrap_or_else(|| "Document".to_owned())
-}
-
 fn plus_running_title(id: SessionId) -> String {
-    let from_shells = PLUS_RUNNING_SHELLS.with(|cell| {
+    let from_shells = RUNNING_SHELLS.with(|cell| {
         cell.borrow()
             .iter()
             .find(|(session, _)| *session == id)
@@ -2907,7 +2592,7 @@ fn plus_running_title(id: SessionId) -> String {
     });
     from_shells
         .or_else(|| {
-            PLUS_RUNNING_AGENTS.with(|cell| {
+            RUNNING_AGENTS.with(|cell| {
                 cell.borrow()
                     .iter()
                     .find(|(session, _)| *session == id)
@@ -2918,18 +2603,7 @@ fn plus_running_title(id: SessionId) -> String {
         .unwrap_or_else(|| "Session".to_owned())
 }
 
-fn plus_chat_title(id: koru_ai_ui::ChatId) -> String {
-    PLUS_CHATS.with(|cell| {
-        cell.borrow()
-            .iter()
-            .find(|(chat, _)| *chat == id)
-            .map(|(_, title)| title.clone())
-            .filter(|title| !title.is_empty())
-            .unwrap_or_else(|| "Chat".to_owned())
-    })
-}
-
-/// The `+` menu's name for a built-in profile row.
+/// The session menu's name for a built-in profile row.
 ///
 /// **The shared projection, not the wire fallback.** Koru Terminal rendered
 /// these rows through `koru_session_profiles::display_name`, which is where
@@ -2941,7 +2615,7 @@ fn plus_chat_title(id: koru_ai_ui::ChatId) -> String {
 /// Owned rather than borrowed because the catalogue is built per ask; the
 /// alternative was a second copy of the mapping with `'static` names, which
 /// is the drift this function exists to end.
-fn terminal_profile_label(index: usize) -> String {
+pub(crate) fn terminal_profile_label(index: usize) -> String {
     let lang = crate::format::lang();
     built_in_profiles()
         .into_iter()
@@ -2959,7 +2633,7 @@ fn terminal_profile_label(index: usize) -> String {
         .unwrap_or_else(|| "Terminal".to_owned())
 }
 
-/// The `+` menu's mark for a built-in profile row: the shared
+/// The session menu's mark for a built-in profile row: the shared
 /// `koru_draw::brand::for_profile` projection over the profile's frozen wire
 /// key — the same mapping the session tab draws from, so the row you click
 /// and the tab it opens cannot wear different faces. `None` for an index the
@@ -3003,19 +2677,23 @@ fn profile_items_of_kind(kind: ProfileKind) -> Vec<MenuAction> {
 /// The Agents tree's right-click menu — Koru Terminal's project menu, spoken
 /// in this container's rows.
 ///
-/// *Shell ▸* and *Agents ▸* are **the `+` menu's own rows**, each opening
+/// *Shell ▸* and *Agents ▸* are **the session menu's own rows**, each opening
 /// the same flyout (*Active ▸* when anything of that kind is running, then
 /// `built_in_profiles()` partitioned by kind), so one catalogue stands behind
 /// every launch surface in the window.
 /// A project row adds Rename… and Delete project; the bucket and empty space
 /// offer only the launches — the bucket cannot be renamed or deleted
-/// (ADR-264), and a menu should not list what cannot be chosen there.
-pub fn agent_tree_items(project: bool, has_github: bool) -> Vec<MenuAction> {
+/// (ADR-264), and a menu should not list what cannot be chosen there. For the
+/// same reason a folder that is no Git repository is offered no worktree.
+pub fn agent_tree_items(project: bool, has_git: bool, has_github: bool) -> Vec<MenuAction> {
     let mut items = vec![MenuAction::NewShell, MenuAction::NewAgent];
     if project {
-        items.push(MenuAction::Divider);
-        items.push(MenuAction::CodeNewWorktree);
-        items.push(MenuAction::CodeProjectSettings);
+        if has_git || has_github {
+            items.push(MenuAction::Divider);
+        }
+        if has_git {
+            items.push(MenuAction::CodeNewWorktree);
+        }
         if has_github {
             items.push(MenuAction::CodeViewInGitHub);
         }
@@ -3311,6 +2989,17 @@ pub fn workspace_items(pinned: bool, archived: bool, deleted: bool) -> Vec<MenuA
     items
 }
 
+/// The profile menu, opened by right-clicking the rail's profile tile or a
+/// Profile row in the switcher popover.
+pub fn profile_items() -> Vec<MenuAction> {
+    vec![
+        MenuAction::Rename,
+        MenuAction::ChangeIconAndColor,
+        MenuAction::Divider,
+        MenuAction::ProfileSettings,
+    ]
+}
+
 /// The caption overflow menu: window state first, application destinations
 /// after it. Minimize, maximize and close remain direct caption controls.
 ///
@@ -3553,12 +3242,6 @@ pub fn submenu(self_: MenuAction) -> Option<Vec<MenuAction>> {
     if self_ == MenuAction::ListColor {
         return Some(list_color_items());
     }
-    if self_ == MenuAction::Documents {
-        return Some(document_plus_items());
-    }
-    if self_ == MenuAction::Canvases {
-        return Some(canvas_plus_items());
-    }
     if self_ == MenuAction::NewShell {
         return Some(shell_plus_items());
     }
@@ -3566,18 +3249,12 @@ pub fn submenu(self_: MenuAction) -> Option<Vec<MenuAction>> {
         return Some(agent_plus_items());
     }
     if self_ == MenuAction::ActiveShells {
-        let items = running_plus_items(&PLUS_RUNNING_SHELLS);
+        let items = running_plus_items(&RUNNING_SHELLS);
         return (!items.is_empty()).then_some(items);
     }
     if self_ == MenuAction::ActiveAgents {
-        let items = running_plus_items(&PLUS_RUNNING_AGENTS);
+        let items = running_plus_items(&RUNNING_AGENTS);
         return (!items.is_empty()).then_some(items);
-    }
-    if self_ == MenuAction::Chats {
-        return Some(chat_plus_items());
-    }
-    if self_ == MenuAction::Tasks {
-        return Some(task_plus_items());
     }
     if self_ == MenuAction::Move {
         use koru_editor::SplitSide;

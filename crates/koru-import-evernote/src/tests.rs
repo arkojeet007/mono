@@ -1218,7 +1218,8 @@ fn missing_media_reference_becomes_the_stable_placeholder_and_warning() {
         .unwrap();
     let note_doc = WorkspaceDoc::from_snapshot(&note.snapshot).unwrap();
     assert!(note_doc.walk_all().unwrap().into_iter().any(|(id, _)| {
-        note_doc.read(id).unwrap().content.as_text() == Some("Missing attachment")
+        note_doc.read(id).unwrap().content.as_text()
+            == Some("Attachment missing from Evernote export (application/pdf, hash: deadbeef)")
     }));
 }
 

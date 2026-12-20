@@ -119,6 +119,10 @@ pub struct Body {
     /// [`is_title_row`](Self::is_title_row). Off for a view with no
     /// root, and for a `ListBlock` opened as its own view.
     pub title_row: bool,
+    /// The title's chips stand under it and edit what they say — for a window
+    /// that is one task, whose list, due date and priority are its controls.
+    /// Off everywhere else: they trail the title's words.
+    pub title_chips_below: bool,
     /// A name drawn where the title row would be, for a document whose
     /// title is resolved rather than written — a note above a Tasks page in
     /// a tab of its own, named for its page. Shown only while `title_row` is
@@ -403,6 +407,7 @@ impl Body {
                 }
             };
             row.is_title = true;
+            row.chips_below = self.title_chips_below;
             row.wear_title_chips();
             self.index_assignments(&node, self.rows.len(), &row.runs);
             note_unfinished_children(ws, &mut row);
@@ -1290,10 +1295,17 @@ impl Body {
             if !row.is_title {
                 continue;
             }
+            let gap_start = row.y + row.height;
+            // Its own line of chips is the title's.
+            if row.chips_below
+                && doc_y > gap_start
+                && doc_y <= gap_start + crate::chips::BELOW_GAP + koru_draw::chip::CHIP_H
+            {
+                return Some(i);
+            }
             let Some(next) = self.rows.get(i + 1) else {
                 break;
             };
-            let gap_start = row.y + row.height;
             if doc_y > gap_start && doc_y < next.y - next.space_above {
                 return Some(i + 1);
             }

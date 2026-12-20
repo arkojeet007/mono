@@ -24,8 +24,8 @@ use koru_core::node::{BlobHash, Node};
 use koru_core::schema::{Parent, WorkspaceDoc};
 use koru_import::{
     ImportContext, ImportError, ImportOptions, ImportPreview, ImportProduct, ImportProgress,
-    ImportSource, ImportStage, ImportWarning, ImportedContent, ImportedDocument, Importer,
-    ImporterDescriptor, PreparedImport, PreviewNode, SourceRequest,
+    ImportSource, ImportStage, ImportWarning, ImportWarningCode, ImportedContent, ImportedDocument,
+    Importer, ImporterDescriptor, PreparedImport, PreviewNode, SourceRequest, StoredBlob,
 };
 use koru_store_core::ids::DocumentId;
 
@@ -51,6 +51,7 @@ pub struct FileImporter;
 
 struct PreparedFiles {
     paths: Vec<PathBuf>,
+    refused: Vec<ImportWarning>,
     preview: ImportPreview,
 }
 
@@ -71,20 +72,18 @@ impl Importer for FileImporter {
             return Err(ImportError::new("no files were selected"));
         }
         let mut accepted = Vec::new();
-        let mut warnings = Vec::new();
+        let mut refused = Vec::new();
         for (index, path) in paths.into_iter().enumerate() {
             progress.update(ImportStage::Inspecting, index, None);
-            match path.metadata() {
-                Ok(meta) if meta.is_file() && meta.len() <= MAX_FILE_BYTES => accepted.push(path),
-                Ok(meta) if meta.len() > MAX_FILE_BYTES => warnings.push(format!(
-                    "{} is larger than the {} GiB limit for one stored file",
-                    path.display(),
-                    MAX_FILE_BYTES / (1024 * 1024 * 1024)
-                )),
-                Ok(_) => warnings.push(format!("{} is not a file", path.display())),
-                Err(error) => warnings.push(format!("{}: {error}", path.display())),
+            match refusal(&path) {
+                None => accepted.push(path),
+                Some(warning) => refused.push(warning),
             }
         }
+        let warnings: Vec<String> = refused
+            .iter()
+            .map(|warning| warning.message.clone())
+            .collect();
         if accepted.is_empty() {
             return Err(ImportError::new(warnings.join("\n")));
         }
@@ -109,6 +108,7 @@ impl Importer for FileImporter {
         };
         Ok(Box::new(PreparedFiles {
             paths: accepted,
+            refused,
             preview,
         }))
     }
@@ -131,24 +131,26 @@ impl PreparedImport for PreparedFiles {
         let workspace = koru_core::WorkspaceId::from_uuid(store_workspace.as_uuid());
         let total = self.paths.len();
         let mut documents = Vec::with_capacity(total);
-        let mut warnings = Vec::new();
+        let mut warnings = self.refused;
         for (index, path) in self.paths.into_iter().enumerate() {
             if progress.cancelled() {
                 return Err(ImportError::cancelled());
             }
             progress.update(ImportStage::ReadingMedia, index, Some(total));
             let title = filename(&path);
+            // Opened once here first: a file that cannot be read is then named
+            // as that, not as whatever the upload makes of a body that failed
+            // on its first byte.
+            if let Err(error) = std::fs::File::open(&path) {
+                warnings.push(unreadable(&path, &error));
+                continue;
+            }
             let result: Result<ImportedDocument, ImportError> = (|| {
                 let mime = mime_for_name(&title);
                 // **Streamed, never read whole.** A file near the ceiling read
                 // into a `Vec` is that many bytes of memory held for the whole
                 // upload. The factory reopens the file from byte zero, which is
                 // what lets the sink retry without this crate keeping a copy.
-                //
-                // Opened once here first: a file that cannot be read is then
-                // reported in the operating system's words, not as whatever
-                // the upload makes of a body that failed on its first byte.
-                std::fs::File::open(&path).map_err(import_failed)?;
                 let source = path.clone();
                 let stored = context.blobs.put_from(
                     &move || match std::fs::File::open(&source) {
@@ -158,23 +160,7 @@ impl PreparedImport for PreparedFiles {
                     mime,
                     Some(&title),
                 )?;
-                let id = DocumentId::new();
-                let mut root = Node::file(&title, BlobHash(stored.hash), stored.mime.clone())
-                    .map_err(import_failed)?;
-                root.id = NodeId::from_uuid(id.as_uuid());
-                let mut doc = WorkspaceDoc::create(workspace, &title).map_err(import_failed)?;
-                doc.insert(Parent::Root, root).map_err(import_failed)?;
-                Ok(ImportedDocument {
-                    id,
-                    source: path.clone(),
-                    title,
-                    kind: koru_core::explore::KIND_FILE.into(),
-                    mime: Some(stored.mime),
-                    parent: None,
-                    trashed: false,
-                    trashed_at: None,
-                    snapshot: doc.export_snapshot().map_err(import_failed)?,
-                })
+                file_entry(workspace, title, stored, path.clone())
             })();
             match result {
                 Ok(document) => documents.push(document),
@@ -199,7 +185,75 @@ impl PreparedImport for PreparedFiles {
     }
 }
 
-fn filename(path: &Path) -> String {
+/// A file entry for bytes that are stored already: a tiny document whose one
+/// row names the file and where its bytes are.
+pub fn file_entry(
+    workspace: koru_core::WorkspaceId,
+    title: String,
+    stored: StoredBlob,
+    source: PathBuf,
+) -> Result<ImportedDocument, ImportError> {
+    let id = DocumentId::new();
+    let mut root =
+        Node::file(&title, BlobHash(stored.hash), stored.mime.clone()).map_err(import_failed)?;
+    root.id = NodeId::from_uuid(id.as_uuid());
+    let mut doc = WorkspaceDoc::create(workspace, &title).map_err(import_failed)?;
+    doc.insert(Parent::Root, root).map_err(import_failed)?;
+    Ok(ImportedDocument {
+        id,
+        source,
+        title,
+        kind: koru_core::explore::KIND_FILE.into(),
+        mime: Some(stored.mime),
+        parent: None,
+        trashed: false,
+        trashed_at: None,
+        snapshot: doc.export_snapshot().map_err(import_failed)?,
+    })
+}
+
+/// Why this cannot be stored as a file, or `None`. Nothing is opened. It says
+/// the name only: where a file is on somebody's computer is not for a message
+/// or a log.
+pub fn refusal(path: &Path) -> Option<ImportWarning> {
+    let name = filename(path);
+    let (code, message) = match path.metadata() {
+        Ok(meta) if meta.is_file() && meta.len() <= MAX_FILE_BYTES => return None,
+        Ok(meta) if meta.is_file() => (
+            ImportWarningCode::FileExceedsSizeLimit,
+            format!(
+                "{name} is larger than the {} GiB limit for one stored file",
+                MAX_FILE_BYTES / (1024 * 1024 * 1024)
+            ),
+        ),
+        Ok(_) => (
+            ImportWarningCode::FileIsNotRegularFile,
+            format!("{name} is not a file"),
+        ),
+        Err(error) => return Some(unreadable(path, &error)),
+    };
+    Some(ImportWarning {
+        subject: None,
+        source: path.to_owned(),
+        code: Some(code),
+        arguments: vec![name],
+        message,
+    })
+}
+
+fn unreadable(path: &Path, error: &std::io::Error) -> ImportWarning {
+    let name = filename(path);
+    ImportWarning {
+        subject: None,
+        source: path.to_owned(),
+        code: Some(ImportWarningCode::FileCouldNotBeRead),
+        message: format!("{name}: {error}"),
+        arguments: vec![name],
+    }
+}
+
+/// The name a file goes by.
+pub fn filename(path: &Path) -> String {
     path.file_name()
         .and_then(|name| name.to_str())
         .filter(|name| !name.is_empty())
@@ -351,6 +405,37 @@ mod tests {
         let root = doc.read(roots[0]).unwrap();
         assert_eq!(root.kind, koru_core::Kind::File);
         assert_eq!(root.meta.name.as_deref(), Some("report.pdf"));
+    }
+
+    /// A folder is no file, and no message says where on the computer it was.
+    #[test]
+    fn what_cannot_be_stored_is_named_and_not_located() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("Holiday");
+        std::fs::create_dir(&folder).unwrap();
+        let kept = temp.path().join("kept.txt");
+        std::fs::write(&kept, b"kept").unwrap();
+        let gone = temp.path().join("gone.txt");
+
+        assert_eq!(refusal(&kept), None);
+        for (path, code) in [
+            (&folder, ImportWarningCode::FileIsNotRegularFile),
+            (&gone, ImportWarningCode::FileCouldNotBeRead),
+        ] {
+            let warning = refusal(path).unwrap();
+            assert_eq!(warning.code, Some(code));
+            assert_eq!(warning.arguments, [filename(path)]);
+            assert!(!warning.message.contains(&*temp.path().to_string_lossy()));
+        }
+
+        let prepared = FileImporter
+            .inspect(
+                ImportSource::Files(vec![folder, kept, gone]),
+                &koru_import::NoProgress,
+            )
+            .unwrap();
+        assert_eq!(prepared.preview().document_count, 1);
+        assert_eq!(prepared.preview().warnings.len(), 2);
     }
 
     /// **An import restores; it never commands** (SPEC §5, ADR-273).

@@ -457,6 +457,23 @@ pub trait CloudEntitlementPort: Send + Sync {
         koru_identity_id: KoruIdentityId,
         now_millis: i64,
     ) -> PortFuture<'a, Result<CloudEntitlement, AppConnectionError>>;
+
+    /// The entitlement and the hosted assistant allowance, from one read of
+    /// the account's plan: what one hosted tool call is decided by.
+    fn assistant_allowance<'a>(
+        &'a self,
+        koru_identity_id: KoruIdentityId,
+        now_millis: i64,
+    ) -> PortFuture<'a, Result<AssistantAllowance, AppConnectionError>>;
+}
+
+/// What the account's plan allows its hosted assistants now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AssistantAllowance {
+    pub entitlement: CloudEntitlement,
+    /// Tool calls per UTC day across all of the account's connections;
+    /// `None` is no daily cap (Plus, unbilled deployments).
+    pub daily_tool_calls: Option<u32>,
 }
 
 #[cfg(test)]

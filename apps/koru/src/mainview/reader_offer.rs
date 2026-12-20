@@ -138,6 +138,7 @@ impl MainView {
                 self.stop_reader_download();
                 true
             }
+            LineAction::TurnOff => false,
         }
     }
 

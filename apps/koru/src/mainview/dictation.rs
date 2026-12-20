@@ -558,7 +558,7 @@ impl MainView {
     }
 }
 
-mod chat;
+pub(crate) mod chat;
 
 #[cfg(test)]
 mod tests;

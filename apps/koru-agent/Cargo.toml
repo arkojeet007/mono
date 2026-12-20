@@ -174,7 +174,20 @@ koru-time-zone = { path = "../../crates/koru-time-zone" }
 koru-native-notifications = { path = "../../crates/koru-native-notifications" }
 # The overlay: the same surface `apps/koru` shows, hosted here.
 koru-search-ui = { path = "../../crates/koru-search-ui" }
+# The pages of Settings and the words they are found by, for the Launcher. It
+# links no document, workspace or session crate, so neither does this.
+koru-settings-ui = { path = "../../crates/koru-settings-ui" }
 koru-voice-ui = { path = "../../crates/koru-voice-ui" }
+# The toast that confirms a captured task. Already in the graph through
+# `koru-search-ui`.
+koru-ui = { path = "../../crates/koru-ui" }
+# A task typed into the Launcher goes into the tasks document from here, also
+# with no window open: the document model, the one crate that writes tasks into
+# a workspace, and the date phrase the Launcher read. `koru-workspace` came
+# with `koru-mcp-server` already.
+koru-core = { path = "../../crates/koru-core" }
+koru-workspace = { path = "../../crates/koru-workspace" }
+koru-when = { path = "../../crates/koru-when" }
 # The window, the loop, and the machine-local preferences.
 koru-window = { path = "../../crates/koru-window" }
 koru-draw = { path = "../../crates/koru-draw" }
@@ -344,9 +357,7 @@ koru-recurrence = { path = "../../crates/koru-recurrence" }
 # the file by the same function the worker wrote it with rather than by a
 # path spelled twice.
 koru-delegate-context = { path = "../../crates/koru-delegate-context" }
-# The document model the attached page is built in, so the run is handed a
-# page the Markdown exporter can render rather than a bare Loro text.
-koru-core = { path = "../../crates/koru-core" }
+chrono.workspace = true
 axum.workspace = true
 tower = { version = "0.5", features = ["util"] }
 

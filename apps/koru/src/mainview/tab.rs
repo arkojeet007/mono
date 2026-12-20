@@ -36,6 +36,9 @@ pub enum TabView {
     Welcome(WelcomeView),
     /// Home's Today page (workspace foundation, rung 5); a singleton.
     Home(crate::panes::home::HomePage),
+    /// The Launcher as a page. Boxed: it holds a text engine, and lives only
+    /// until something is chosen.
+    NewTab(Box<crate::new_tab::NewTabView>),
     /// The Trash. A fourth arm rather than something inside [`Leaf`], for the
     /// reason the module docs give: it has no rows, so `Editing::parts` would
     /// have to be `unreachable!()`.
@@ -213,6 +216,7 @@ impl TabView {
             // sort of thing a typed seam should be able to say without a panic.
             Self::Welcome(_)
             | Self::Home(_)
+            | Self::NewTab(_)
             | Self::Reminders(_)
             | Self::Trash(_)
             | Self::Bot(_)
@@ -304,7 +308,8 @@ impl TabView {
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
             | Self::BotMetrics(_)
-            | Self::Home(_) => {}
+            | Self::Home(_)
+            | Self::NewTab(_) => {}
             // A diff is over two retained snapshots; the live document
             // changing does not change what was compared.
             Self::Diff(_) => {}
@@ -363,6 +368,7 @@ impl TabView {
             Self::Welcome(_)
             | Self::Settings(_)
             | Self::Home(_)
+            | Self::NewTab(_)
             | Self::Diff(_)
             | Self::AiChat(_)
             | Self::Bot(_)
@@ -415,6 +421,7 @@ impl TabView {
             Self::Reminders(r) => koru_workspace_host::View::reseat(r, ws),
             Self::Settings(s) => koru_workspace_host::View::reseat(s, ws),
             Self::Home(h) => koru_workspace_host::View::reseat(h, ws),
+            Self::NewTab(n) => View::reseat(n.as_mut(), ws),
             Self::BotMetrics(f) => koru_workspace_host::View::reseat(f.as_mut(), ws),
             Self::Feedback(f) => koru_workspace_host::View::reseat(f, ws),
             Self::CodeHome(c) => koru_workspace_host::View::reseat(c, ws),
@@ -443,11 +450,13 @@ impl TabView {
         match self {
             Self::Trash(_) => Some(koru_draw::icons::TRASH),
             Self::Home(_) => Some(koru_draw::icons::HOUSE),
+            Self::NewTab(n) if n.searching() => Some(koru_draw::icons::SEARCH),
+            Self::NewTab(_) => Some(koru_draw::icons::PLUS),
             Self::Tasks(_) => Some(koru_draw::icons::LIST_CHECKS),
             Self::Reminders(_) => Some(koru_draw::icons::BELL),
             Self::BotMetrics(_) => Some(koru_draw::icons::ACTIVITY),
             Self::Feedback(_) => Some(koru_draw::icons::USER_SOUND),
-            Self::CodeHome(_) => Some(koru_draw::icons::CODE),
+            Self::CodeHome(_) => Some(koru_draw::icons::CUBE),
             Self::CodeWorktree(_) => Some(koru_draw::icons::GIT_BRANCH),
             Self::CodeFile(f) => Some(crate::code::files_pane::file_icon_for_name(f.title())),
             Self::Diff(_) => Some(crate::diff::tab_icon()),
@@ -535,6 +544,7 @@ impl TabView {
             Self::Welcome(_)
             | Self::Settings(_)
             | Self::Home(_)
+            | Self::NewTab(_)
             | Self::Trash(_)
             | Self::Tasks(_)
             | Self::Reminders(_)
@@ -570,6 +580,7 @@ impl TabView {
             Self::Welcome(_)
             | Self::Settings(_)
             | Self::Home(_)
+            | Self::NewTab(_)
             | Self::Trash(_)
             | Self::Tasks(_)
             | Self::Reminders(_)
@@ -600,6 +611,7 @@ impl TabView {
             Self::Welcome(_)
             | Self::Settings(_)
             | Self::Home(_)
+            | Self::NewTab(_)
             | Self::Trash(_)
             | Self::Tasks(_)
             | Self::Reminders(_)
@@ -631,6 +643,7 @@ impl TabView {
             Self::Welcome(_)
             | Self::Settings(_)
             | Self::Home(_)
+            | Self::NewTab(_)
             | Self::Trash(_)
             | Self::Tasks(_)
             | Self::Reminders(_)
@@ -663,6 +676,7 @@ impl TabView {
             Self::Welcome(_)
             | Self::Settings(_)
             | Self::Home(_)
+            | Self::NewTab(_)
             | Self::Trash(_)
             | Self::Tasks(_)
             | Self::Reminders(_)
@@ -693,6 +707,7 @@ impl TabView {
             Self::Welcome(_)
             | Self::Settings(_)
             | Self::Home(_)
+            | Self::NewTab(_)
             | Self::Trash(_)
             | Self::Tasks(_)
             | Self::Reminders(_)
@@ -731,6 +746,7 @@ impl TabView {
             Self::Welcome(_)
             | Self::Settings(_)
             | Self::Home(_)
+            | Self::NewTab(_)
             | Self::Trash(_)
             | Self::Tasks(_)
             | Self::Reminders(_)
@@ -774,6 +790,7 @@ impl TabView {
             Self::Welcome(_)
             | Self::Settings(_)
             | Self::Home(_)
+            | Self::NewTab(_)
             | Self::Trash(_)
             | Self::Tasks(_)
             | Self::Reminders(_)
@@ -812,6 +829,7 @@ impl TabView {
             Self::Welcome(_)
             | Self::Settings(_)
             | Self::Home(_)
+            | Self::NewTab(_)
             | Self::Trash(_)
             | Self::Tasks(_)
             | Self::Reminders(_)
@@ -848,6 +866,7 @@ impl TabView {
             Self::Welcome(_)
             | Self::Settings(_)
             | Self::Home(_)
+            | Self::NewTab(_)
             | Self::Trash(_)
             | Self::Tasks(_)
             | Self::Reminders(_)
@@ -890,6 +909,7 @@ impl TabView {
             // channel: their asks go out as their own `Request` types.
             Self::Settings(_)
             | Self::Home(_)
+            | Self::NewTab(_)
             | Self::Trash(_)
             | Self::Diff(_)
             | Self::Tasks(_)
@@ -919,6 +939,7 @@ impl TabView {
             Self::Settings(view) => view.navigation_scroll(),
             Self::MiniApp(_) => 0.0,
             Self::Home(_)
+            | Self::NewTab(_)
             | Self::Trash(_)
             | Self::Tasks(_)
             | Self::Reminders(_)
@@ -988,6 +1009,7 @@ impl TabView {
             | Self::Result(_)
             | Self::RoutineNote(_)
             | Self::Diff(_) => false,
+            Self::NewTab(n) => View::animating(n.as_ref()),
             Self::AiChat(a) => View::animating(a),
             Self::Bot(b) => View::animating(b),
             Self::Socials(a) => View::animating(a),
@@ -1011,6 +1033,7 @@ impl TabView {
             | Self::RoutineNote(_)
             // Home's panel is driven by the frame, as the Tasks page's is.
             | Self::Home(_) => None,
+            Self::NewTab(n) => View::maintenance_deadline(n.as_ref()).map(|at| (at, "tab:new_tab")),
             // Only while typing in the note touched a task and the rows are
             // owed a re-ask once it settles; `None` otherwise.
             Self::Tasks(t) => t.task_touch_deadline().map(|at| (at, "tab:tasks")),
@@ -1054,6 +1077,7 @@ impl TabView {
             | Self::Result(_)
             | Self::RoutineNote(_)
             | Self::Home(_) => false,
+            Self::NewTab(n) => View::maintain(n.as_mut(), ws, now),
             Self::Tasks(t) => t.flush_task_touch(now),
             // The other half of the deadline above: without this the answer
             // is put on the wire and its reply never collected.
@@ -1304,6 +1328,15 @@ impl Tab {
         tab
     }
 
+    /// An empty New Tab: what `Ctrl+T` and `+` open, and what is left when
+    /// the last tab closes.
+    pub fn new_tab() -> Self {
+        let mut tab = Self::welcome();
+        tab.view = TabView::NewTab(Box::default());
+        tab.label = koru_i18n::t(crate::format::lang(), koru_i18n::Key::LchNewTab).to_owned();
+        tab
+    }
+
     pub fn feedback() -> Self {
         let mut tab = Self::welcome();
         tab.view = TabView::Feedback(crate::feedback::FeedbackView::new());
@@ -1311,7 +1344,7 @@ impl Tab {
         tab
     }
 
-    pub fn code_home(agents: Vec<crate::code::dialog::AgentOption>) -> Self {
+    pub fn code_home(agents: Vec<crate::code::agent_option::AgentOption>) -> Self {
         let mut tab = Self::welcome();
         let view = crate::code::home::CodeHomeView::new(agents);
         tab.label = view.tab_title().to_string();
@@ -2119,6 +2152,7 @@ impl Tab {
             TabView::Diff(v) => View::set_viewport(v, w, h),
             TabView::Settings(v) => View::set_viewport(v, w, h),
             TabView::Home(v) => View::set_viewport(v, w, h),
+            TabView::NewTab(v) => View::set_viewport(v.as_mut(), w, h),
             TabView::AiChat(a) => View::set_viewport(a, w, h),
             TabView::Bot(b) => View::set_viewport(b, w, h),
             TabView::Socials(a) => View::set_viewport(a, w, h),
@@ -2176,7 +2210,7 @@ pub(crate) fn cap_graphemes(text: &str, max: usize) -> String {
 
 /// The mark for a session tab's launch profile: the shared
 /// `koru_draw::brand::for_profile` projection over the session's frozen
-/// wire key — the same mapping the `+` menu's profile rows draw from, so the
+/// wire key — the same mapping the session menu's profile rows draw from, so the
 /// row you clicked and the tab it opened cannot wear different faces.
 ///
 /// `None` — and thus the TERMINAL fallback — for a session with no recorded

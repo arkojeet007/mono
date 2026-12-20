@@ -125,8 +125,10 @@ class RootArguments(unittest.TestCase):
         self.assertEqual(self.calls("cargo"), [[
             "build", "--target-dir", str(self.repo / "target"),
             "-p", "koru-agent", "-p", "koru", "-p", "koru-mcp",
-            "-p", "koru-read-worker", "--features", "koru-read-worker/recognition",
+            "-p", "koru-voice-worker", "-p", "koru-read-worker",
+            "--features", "koru-read-worker/recognition",
         ]])
+        self.assertIn(str(self.repo / "target/debug/koru-voice-worker.exe"), result.stdout)
         for cli in ["claude", "codex", "gemini"]:
             call = self.calls(cli)[0]
             self.assertIn("koru_sliechti_a2ui", call)
@@ -144,7 +146,8 @@ class RootArguments(unittest.TestCase):
             (companion / name).write_text("a" * 64)
         build = self.repo / "target/debug"
         build.mkdir(parents=True)
-        for name in ("koru", "koru-agent", "koru-mcp", "koru-read-worker", "koru-bot-session"):
+        for name in ("koru", "koru-agent", "koru-mcp", "koru-read-worker",
+                     "koru-voice-worker", "koru-bot-session"):
             (build / (name + ".exe")).touch()
         (build / "vm-existing.json").touch()
         result = self.run_launcher("root", ".dev-data\\root-cloud")
@@ -156,7 +159,7 @@ class RootArguments(unittest.TestCase):
         self.assertIn("koru/cloud-bot-preview", features)
         self.assertIn("koru-agent/cloud-bot-preview", features)
         out = self.repo / "target/cloud-preview"
-        for name in ("koru.exe", "koru-agent.exe", "koru-bot-session.exe",
+        for name in ("koru.exe", "koru-agent.exe", "koru-bot-session.exe", "koru-voice-worker.exe",
                      "koru-cloud-prepare.ps1", "preview-agent.sha256", "agent37.pool"):
             self.assertTrue((out / name).is_file(), name)
         self.assertFalse((out / "vm-existing.json").exists())

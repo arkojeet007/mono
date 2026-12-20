@@ -88,6 +88,50 @@ pub enum ChipSpec {
     /// colour; the title is the one line that names the whole document's
     /// task, so it names the list too, and pressing it opens the list's page.
     List(ListId),
+    /// **An attribute the task does not have yet**, offered where its value
+    /// would be — only on a title whose chips are its controls
+    /// ([`Paragraph::chips_below`]). Pressing it opens that attribute's
+    /// picker; there is nothing on it to remove.
+    Unset(Unset),
+}
+
+/// See [`ChipSpec::Unset`].
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Unset {
+    List,
+    Priority,
+}
+
+/// Between a title and its own line of chips.
+pub const BELOW_GAP: f32 = 8.0;
+
+/// Offer the list and the priority a task does not have yet, where they would
+/// be. The due chip is the task's own mark and is always there; a row without
+/// one is no task and is offered nothing. Answers whether anything was added.
+pub(crate) fn offer_unset(chips: &mut Vec<ChipSpec>) -> bool {
+    let before = chips.len();
+    let has = |chips: &[ChipSpec], is: fn(&ChipSpec) -> bool| chips.iter().any(is);
+    if !has(chips, |chip| matches!(chip, ChipSpec::Due(_))) {
+        return false;
+    }
+    if !has(chips, |chip| {
+        matches!(chip, ChipSpec::List(_) | ChipSpec::Unset(Unset::List))
+    }) {
+        chips.insert(0, ChipSpec::Unset(Unset::List));
+    }
+    if !has(chips, |chip| {
+        matches!(
+            chip,
+            ChipSpec::Priority(_) | ChipSpec::Unset(Unset::Priority)
+        )
+    }) {
+        let due = chips
+            .iter()
+            .position(|chip| matches!(chip, ChipSpec::Due(_)))
+            .expect("asked above");
+        chips.insert(due + 1, ChipSpec::Unset(Unset::Priority));
+    }
+    chips.len() != before
 }
 
 /// The chips `node`'s attributes earn, in display order: tags first (attr
@@ -435,6 +479,21 @@ fn face_of<'a>(
             lists.resolve(*id).map(str::to_owned),
             None,
         ),
+        ChipSpec::Unset(unset) => {
+            let (key, glyph) = match unset {
+                Unset::List => (koru_i18n::Key::A11yTaskListPicker, koru_draw::icons::LIST),
+                Unset::Priority => (
+                    koru_i18n::Key::A11yTaskPriorityPicker,
+                    koru_draw::icons::FLAG,
+                ),
+            };
+            (
+                ChipKind::Tag,
+                koru_i18n::t(koru_i18n::current(), key).to_owned(),
+                None,
+                Some(glyph),
+            )
+        }
     }
 }
 
@@ -639,6 +698,9 @@ pub struct ChipBox {
     pub lead: Option<char>,
     /// The label is struck — a completed task's due.
     pub struck: bool,
+    /// Whether there is a value to take off here: not on an
+    /// [`Unset`](ChipSpec::Unset) chip.
+    pub removable: bool,
 }
 
 impl ChipBox {
@@ -654,6 +716,7 @@ impl ChipBox {
             self.accent.as_deref(),
             self.lead,
             self.struck,
+            self.removable,
         )
     }
 }
@@ -665,11 +728,16 @@ fn face<'a>(
     accent: Option<&'a str>,
     lead: Option<char>,
     struck: bool,
+    removable: bool,
 ) -> LabelChip<'a> {
     LabelChip::attribute(kind, label, accent)
         .lead(lead.map_or(Lead::None, Lead::Glyph))
         .struck(struck)
-        .trail(Trail::Remove)
+        .trail(if removable {
+            Trail::Remove
+        } else {
+            Trail::None
+        })
 }
 
 /// Where a row's chips sit, in document coordinates — **the** geometry
@@ -714,8 +782,14 @@ pub fn chip_boxes_on(
         }
         None => (0.0, CHIP_H, 0.0),
     };
-    let mut x = row.text_x() + advance + CHIP_GAP;
-    let y = row.y + line_top + (line_h - CHIP_H) * 0.5;
+    let (mut x, y) = if row.chips_below {
+        (row.text_x(), row.y + row.height + BELOW_GAP)
+    } else {
+        (
+            row.text_x() + advance + CHIP_GAP,
+            row.y + line_top + (line_h - CHIP_H) * 0.5,
+        )
+    };
     // **Once for the row, not once per chip.** The lifecycle is a row-level
     // fact and the priority is a sibling chip's, so all four chips would get
     // the same answer; asking inside the loop would call `bucket` up to four
@@ -734,7 +808,8 @@ pub fn chip_boxes_on(
         // The measured label (or, for a swatch, its dot), plus the remove lane
         // every chip here carries beyond it — and the lead's lane, which is
         // inside the lozenge and therefore inside the measurement.
-        let chip = face(kind, &label, accent.as_deref(), lead, struck);
+        let removable = !matches!(spec, ChipSpec::Unset(_));
+        let chip = face(kind, &label, accent.as_deref(), lead, struck, removable);
         let w = chip.width(engine);
         let rect = Rect::new(x, y, w, CHIP_H);
         let close = chip.trail_rect(rect);
@@ -755,6 +830,7 @@ pub fn chip_boxes_on(
             accent,
             lead,
             struck,
+            removable,
         });
         x += w + CHIP_GAP;
     }

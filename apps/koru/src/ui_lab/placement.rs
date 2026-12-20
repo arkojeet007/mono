@@ -25,12 +25,8 @@ use winit::window::{Icon, Window, WindowAttributes};
 /// `None` when the bytes do not decode: a window with the system's default
 /// icon is a cosmetic loss, and one that refused to open would not be.
 pub(crate) fn icon() -> Option<Icon> {
-    let rgba = image::load_from_memory(include_bytes!("../../../../assets/logo.png"))
-        .ok()?
-        .to_rgba8();
-    let (width, height) = rgba.dimensions();
-    let mut pixels = rgba.into_raw();
-    koru_channel::tint::apply(&mut pixels, koru_channel::tint::tint());
+    let tone = koru_draw::theme::logo_color(koru_draw::theme::is_dark());
+    let (pixels, width, height) = koru_draw::brand::logo_icon_rgba(128, tone);
     Icon::from_rgba(pixels, width, height).ok()
 }
 
@@ -60,12 +56,19 @@ impl Placement {
     /// The window to create: undecorated like every Koru window, because the
     /// Lab draws its own caption, and wearing the Koru mark.
     pub(crate) fn attributes(self, title: &str) -> WindowAttributes {
-        Window::default_attributes()
+        let icon = icon();
+        let attrs = Window::default_attributes()
             .with_decorations(false)
-            .with_window_icon(icon())
+            .with_window_icon(icon.clone())
             .with_title(title)
             .with_inner_size(LogicalSize::new(self.size.0, self.size.1))
-            .with_min_inner_size(LogicalSize::new(MIN_SIZE.0, MIN_SIZE.1))
+            .with_min_inner_size(LogicalSize::new(MIN_SIZE.0, MIN_SIZE.1));
+        #[cfg(windows)]
+        let attrs = {
+            use winit::platform::windows::WindowAttributesExtWindows;
+            attrs.with_taskbar_icon(icon)
+        };
+        attrs
     }
 }
 

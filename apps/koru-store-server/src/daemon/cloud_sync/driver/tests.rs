@@ -121,7 +121,6 @@ fn parts<J: StoreJobs>(
         progress: |_| {},
         uploads: None,
         interest: None,
-        pause_gate: None,
     }
 }
 
@@ -795,7 +794,6 @@ async fn confirmed_versions_and_session_ends_are_reported() {
             permission: accept,
             uploads: None,
             interest: None,
-            pause_gate: None,
         },
     );
     passes(&driver, 1).await;
@@ -844,95 +842,5 @@ async fn confirmed_versions_and_session_ends_are_reported() {
             .any(|(_, ended)| *ended == Some(koru_replication::cloud::transfer::Error::UnitExists))
     })
     .await;
-    driver.stop().await;
-}
-
-/// A live Cloud session paused by a `PauseGate` (such as Free accounts over
-/// 100 active notes) runs no pass while paused, reports the pause code, and
-/// resumes automatically as soon as the condition clears and the store moves.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn pause_gate_holds_cloud_sync_until_cleared() {
-    struct ToggleGate {
-        paused: Arc<AtomicBool>,
-        reported: Arc<Mutex<Vec<&'static str>>>,
-    }
-    impl crate::daemon::cloud_sync::PauseGate for ToggleGate {
-        fn check(
-            &self,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<&'static str>> + Send + '_>>
-        {
-            let paused = self.paused.load(Ordering::SeqCst);
-            Box::pin(async move { paused.then_some("account_note_limit") })
-        }
-        fn on_paused(&self, code: &'static str) {
-            self.reported.lock().unwrap().push(code);
-        }
-    }
-
-    let device = device();
-    let cloud = FakeCloud::default();
-    let scope = workspace_scope(device.workspace, device.profile, device.manifest);
-    let paused = Arc::new(AtomicBool::new(true));
-    let reported = Arc::new(Mutex::new(Vec::new()));
-    let gate = Arc::new(ToggleGate {
-        paused: Arc::clone(&paused),
-        reported: Arc::clone(&reported),
-    });
-
-    let driver = Driver::spawn(
-        Sessions::new(cloud.clone(), scope, MemoryBudget::new(64 << 20), 1),
-        Parts {
-            pause_gate: Some(gate),
-            ..parts(
-                device.store.client(),
-                device.workspace,
-                Stage::Full,
-                anyone(),
-            )
-        },
-    );
-
-    eventually("pause code reported", || {
-        reported.lock().unwrap().contains(&"account_note_limit")
-    })
-    .await;
-    assert_eq!(
-        driver.status().borrow().passes,
-        0,
-        "no sync pass runs while paused"
-    );
-    assert!(cloud.log.lock().unwrap().uploaded.is_empty());
-
-    // Clear the pause condition (e.g. notes deleted back under 100) and touch
-    // the workspace so the live watch wakes the session immediately.
-    paused.store(false, Ordering::SeqCst);
-    let workspace = device.workspace;
-    let document = device.document;
-    device
-        .store
-        .with_store(move |store| {
-            let doc = loro::LoroDoc::new();
-            doc.import(&store.snapshot(workspace, document)?).unwrap();
-            let before = doc.oplog_vv();
-            doc.get_text("probe").insert(0, "resumed ").unwrap();
-            doc.commit();
-            let at = Timestamp::now();
-            store.apply_update(
-                workspace,
-                document,
-                doc.export(loro::ExportMode::updates(&before)).unwrap(),
-                at,
-                koru_store_core::ports::UpdateOrigin::Store,
-            )?;
-            store.flush(workspace, document, at).map(|_| ())
-        })
-        .unwrap()
-        .unwrap();
-
-    passes(&driver, 1).await;
-    assert!(
-        !cloud.log.lock().unwrap().uploaded.is_empty(),
-        "sync resumed and uploaded once pause cleared"
-    );
     driver.stop().await;
 }

@@ -114,9 +114,10 @@ impl ChatSurface {
             return;
         };
         let height = self.footer_height(words.height());
+        let allowance_h = self.allowance_banner_h(content.w);
         let rect = Rect::new(
             content.x,
-            composer.y - COMPOSER_GAP - self.queue_band_h() - height,
+            composer.y - COMPOSER_GAP - self.queue_band_h() - allowance_h - height,
             content.w,
             height,
         );

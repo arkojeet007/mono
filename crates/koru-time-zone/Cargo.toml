@@ -12,3 +12,4 @@ chrono.workspace = true
 chrono-tz.workspace = true
 iana-time-zone.workspace = true
 koru-core = { path = "../koru-core" }
+koru-when = { path = "../koru-when" }

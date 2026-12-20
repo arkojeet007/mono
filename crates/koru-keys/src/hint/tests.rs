@@ -74,6 +74,7 @@ fn a_hidden_surfaces_chord_is_not_advertised() {
         ShortcutId::ToggleAiPane,
         ShortcutId::CopyCloudDetails,
         ShortcutId::Reminders,
+        ShortcutId::AssignToBot,
         ShortcutId::Delegate,
     ];
     koru_features::testing::with(koru_features::Features::ALL_OFF, || {

@@ -71,6 +71,16 @@ pub trait TabElement {
         false
     }
 
+    /// A tab that exists to choose what comes next: **what opens from it takes
+    /// its place** rather than joining it.
+    ///
+    /// [`TabStrip::push`](crate::TabStrip::push) consults it on the tab in
+    /// front, so every way of opening something — at once, or when an answer
+    /// comes back later — behaves alike.
+    fn gives_way(&self) -> bool {
+        false
+    }
+
     /// Convenience: pinned is "has a pin scope", in one place.
     fn is_pinned(&self) -> bool {
         self.pinned_scope().is_some()

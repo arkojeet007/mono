@@ -5,10 +5,12 @@
 //! fail decoding so clients can show unavailable and refresh/update.
 
 use koru_account_core::cloud_plan::{
-    CloudAccessReason, CloudAccessState, CloudAllowance, CloudPlanPolicy, CloudPurchase, CloudTier,
+    CloudAccessReason, CloudAccessState, CloudAllowance, CloudPlanPolicy, CloudPurchase,
     PurchaseInterval,
 };
-pub use koru_account_core::cloud_plan::{FREE_NOTES, note_limit_for_tier};
+pub use koru_account_core::cloud_plan::{
+    CloudTier, FREE_DAILY_TOOL_CALLS, daily_tool_calls_for_tier,
+};
 use koru_account_core::subscription::SubscriptionStatus;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser};
 
@@ -495,3 +497,5 @@ impl Validate for CloudUsageWorkspacesResponseV1 {
 mod tests;
 
 pub mod documents;
+mod v2;
+pub use v2::*;

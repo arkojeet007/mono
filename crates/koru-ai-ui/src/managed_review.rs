@@ -22,6 +22,15 @@ pub(crate) struct Attachment {
     token: Uuid,
 }
 
+#[derive(Copy, Clone, PartialEq, Eq, Default, Debug)]
+enum MenuAnchor {
+    /// Opened from the open card's `< 1 of N ⌄ >` count button (or header).
+    #[default]
+    Count,
+    /// Opened by right-clicking the composer's unread decision cards pill.
+    Pill,
+}
+
 #[derive(Default)]
 pub(crate) struct State {
     /// Present only for a pane opened from a Needs you pill. The first
@@ -90,8 +99,11 @@ pub(crate) struct State {
     routines: Vec<wire::RoutineShare>,
     /// Only this Routine's cards are shown.
     filter: Option<Uuid>,
-    /// The count's menu is open.
+    /// The count's menu is open (from the card's count button or from
+    /// right-clicking the composer's unread decision cards pill).
     menu: bool,
+    /// Which surface opened the review menu, controlling anchor placement.
+    menu_anchor: MenuAnchor,
     /// Where the menu was last drawn.
     menu_at: Option<Rect>,
     /// A clear waiting on the person's word: every Routine's, or one's.
@@ -499,6 +511,7 @@ impl ChatSurface {
         self.review.selecting = false;
         self.review.resume_at = None;
         self.review.menu = false;
+        self.review.menu_at = None;
         self.review.confirm = None;
         self.review.run_open = false;
         self.review.run_list = None;
@@ -1099,8 +1112,18 @@ impl ChatSurface {
     /// (2026-11-24). The card starts from that Routine's newest.
     fn show_only(&mut self, routine: Option<Uuid>) -> bool {
         self.review.menu = false;
+        self.review.menu_at = None;
         self.review.confirm = None;
         if self.review.filter == routine {
+            if !self.review.open {
+                self.review.open = true;
+                self.open_with_keys_in_composer();
+                if self.review.selected.is_none() {
+                    self.review_action(Part::Next);
+                }
+            } else {
+                self.open_with_keys_in_composer();
+            }
             return true;
         }
         self.review.filter = routine;
@@ -1108,6 +1131,7 @@ impl ChatSurface {
         self.review.next = None;
         self.review.selected = None;
         self.review.open = true;
+        self.open_with_keys_in_composer();
         self.review.token = Uuid::new_v4();
         self.review.resume_at = Some(0);
         self.review.stamp = None;
@@ -1142,9 +1166,86 @@ impl ChatSurface {
             through_ms,
         })
     }
+    /// Whether the currently open review menu lists individual waiting items
+    /// rather than Routine filter shares + *Clear all*.
+    fn review_menu_lists_items(&self) -> bool {
+        match self.review.menu_anchor {
+            MenuAnchor::Count => self.assignment_item(),
+            MenuAnchor::Pill => self.review.routines.is_empty(),
+        }
+    }
+    /// Whether right-clicking the composer's unread decision cards pill can
+    /// open the Routine filter / *Clear all* popover.
+    fn review_pill_menu_available(&self) -> bool {
+        self.review_subject().is_some()
+            && self.review_label().is_some()
+            && !self.review.failed
+            && (!self.review.routines.is_empty() || !self.review.items.is_empty())
+            && self.review.confirm.is_none()
+    }
+    /// Open or toggle the filter popover from a right-click on the composer's
+    /// unread decision cards pill (`ComposerReview`).
+    pub(crate) fn review_pill_context_menu(&mut self) -> bool {
+        if self.review.menu && self.review.menu_anchor == MenuAnchor::Pill {
+            self.review.menu = false;
+            self.review.menu_at = None;
+            self.open_with_keys_in_composer();
+            return true;
+        }
+        if !self.review_pill_menu_available() {
+            return false;
+        }
+        self.dismiss_popovers();
+        self.review.menu = true;
+        self.review.menu_anchor = MenuAnchor::Pill;
+        self.review.cursor = Part::Show(0);
+        self.focus = Focus::RoutineReview;
+        true
+    }
+    /// Open or toggle the filter popover from a right-click on the open
+    /// decision card's header (`< 1 of N ⌄ >`).
+    pub(crate) fn review_context_menu(&mut self, x: f32, y: f32) -> bool {
+        if self.review.open
+            && self.review_count_menu()
+            && self
+                .review
+                .header
+                .is_some_and(|header| header.contains(x, y))
+        {
+            if self.review.menu && self.review.menu_anchor == MenuAnchor::Count {
+                self.review.menu = false;
+                self.review.menu_at = None;
+                self.open_with_keys_in_composer();
+            } else {
+                self.dismiss_popovers();
+                self.review.menu = true;
+                self.review.menu_anchor = MenuAnchor::Count;
+                self.review.cursor = Part::Show(0);
+                self.focus = Focus::RoutineReview;
+            }
+            return true;
+        }
+        false
+    }
+    /// Whether the Routine filter / *Clear all* popover is currently open.
+    pub(crate) fn review_menu_open(&self) -> bool {
+        self.review.menu
+    }
+    /// Close an open review filter popover, returning whether one was open.
+    pub(crate) fn dismiss_review_menu(&mut self) -> bool {
+        if !self.review.menu {
+            return false;
+        }
+        self.review.menu = false;
+        self.review.menu_at = None;
+        if !self.review.open && self.focus == Focus::RoutineReview {
+            self.focus = Focus::Composer;
+        }
+        true
+    }
     /// The count's menu as it would be drawn now.
     fn review_menu(&self, id: Uuid) -> controls::Menu {
-        if self.assignment_item() {
+        if self.review_menu_lists_items() {
             let rows = self
                 .review
                 .items
@@ -1207,7 +1308,7 @@ impl ChatSurface {
     }
     /// The menu's parts, in the keyboard's order.
     fn menu_parts(&self) -> Vec<Part> {
-        if self.assignment_item() {
+        if self.review_menu_lists_items() {
             return (0..self.review.items.len().min(MENU_ROUTINES + 1))
                 .map(|i| Part::Show(i as u8))
                 .collect();
@@ -2181,14 +2282,19 @@ impl ChatSurface {
         };
         Some(format!("{ask} · {keys}"))
     }
-    /// Whether `(x, y)` is on the open card: its header, body or footer.
+    /// Whether `(x, y)` is on the open card or its floating filter popover.
     pub(crate) fn review_covers(&self, x: f32, y: f32) -> bool {
+        if self
+            .review_menu_at()
+            .is_some_and(|rect| rect.contains(x, y))
+        {
+            return true;
+        }
         self.review.open
             && [
                 self.review.header,
                 self.review.body,
                 self.review.footer,
-                self.review_menu_at(),
                 self.review.panel,
             ]
             .into_iter()
@@ -2200,9 +2306,7 @@ impl ChatSurface {
     /// (Steven, 2026-11-24: "hovering over the entries shows the text
     /// cursor and clicking on them is not reliable").
     pub(crate) fn review_menu_at(&self) -> Option<Rect> {
-        self.review
-            .menu_at
-            .filter(|_| self.review.open && self.review.menu)
+        self.review.menu_at.filter(|_| self.review.menu)
     }
 
     /// The card's Save icon, when the name prompt was opened from it.
@@ -2281,18 +2385,23 @@ impl ChatSurface {
         // **Clearing many at once** (2026-11-24).
         match part {
             Part::Count => {
-                self.review.menu = !self.review.menu;
-                if self.review.menu {
+                if self.review.menu && self.review.menu_anchor == MenuAnchor::Count {
+                    self.review.menu = false;
+                    self.review.menu_at = None;
+                } else {
+                    self.review.menu = true;
+                    self.review.menu_anchor = MenuAnchor::Count;
                     self.review.cursor = Part::Show(0);
                 }
                 return true;
             }
-            Part::Show(i) if self.assignment_item() => {
+            Part::Show(i) if self.review_menu_lists_items() => {
                 let Some(item) = self.review.items.get(usize::from(i)) else {
                     return false;
                 };
                 let id = item.occurrence;
                 self.review.menu = false;
+                self.review.menu_at = None;
                 self.open_with_keys_in_composer();
                 return self.open_routine_result(bot, id);
             }
@@ -2310,6 +2419,8 @@ impl ChatSurface {
             }
             Part::ClearAll | Part::ClearThese => {
                 self.review.menu = false;
+                self.review.menu_at = None;
+                self.review.open = true;
                 self.review.confirm = Some(if part == Part::ClearAll {
                     None
                 } else {
@@ -2317,11 +2428,17 @@ impl ChatSurface {
                 });
                 self.review.scroll = 0.0;
                 self.review.cursor = Part::ConfirmClear;
+                self.focus = Focus::RoutineReview;
                 return true;
             }
             Part::CancelClear => {
                 self.review.confirm = None;
-                self.review.cursor = Part::Close;
+                if self.review.selected.is_none() {
+                    self.close_review();
+                    self.focus = Focus::Composer;
+                } else {
+                    self.review.cursor = Part::Close;
+                }
                 return true;
             }
             Part::ConfirmClear | Part::ConfirmPause => {
@@ -2602,6 +2719,7 @@ impl ChatSurface {
         self.review.words_at = None;
         self.review.panel = None;
         self.review.sides.clear();
+        self.review.menu_at = None;
         if !self.review.open {
             // Closed: nothing is kept to show next time.
             self.forget_review();
@@ -2609,6 +2727,9 @@ impl ChatSurface {
             self.review.shown = None;
             self.review.selection = None;
             self.review.selecting = false;
+            if self.review.menu {
+                self.draw_review_menu_popover(canvas, root);
+            }
             return;
         }
         let Some((_, thread, _)) = self.review_subject() else {
@@ -2816,70 +2937,122 @@ impl ChatSurface {
         self.review.panel = Some(panel);
         self.review.menu_at = None;
         if self.review.menu {
-            if !self.review_count_menu() {
-                self.review.menu = false;
-                return;
-            }
-            // Under the count, inside the card's width.
-            let Some(count) = self
-                .review
-                .targets
-                .iter()
-                .find(|(part, _, _)| *part == Part::Count)
-                .map(|(_, rect, _)| *rect)
-            else {
-                return;
-            };
-            let menu = self.review_menu(thread.as_uuid());
-            let w = menu.width(&mut self.engine, panel.w);
-            let h = menu.height(w);
-            let x = count.x.min(panel.x + panel.w - w).max(panel.x);
-            // Inside the window (Steven, 2026-11-24: "It can go out of the
-            // viewport"): below the count when it fits, else above it,
-            // else as low as the window lets it sit.
-            let gap = Space::S1.px(Profile::Desktop);
-            let top = self.viewport.y + gap;
-            let bottom = self.viewport.y + self.viewport.h - gap;
-            let below = count.y + count.h + gap;
-            let above = count.y - gap - h;
-            let y = if below + h <= bottom {
-                below
-            } else if above >= top {
-                above
-            } else {
-                (bottom - h).max(top)
-            };
-            let at = Rect::new(x, y, w, h);
-            menu.draw(canvas, root, &mut self.engine, at, self.pointer);
-            // The menu lies over the card: its rows answer the pointer first.
-            let mut targets = menu.targets(at);
-            targets.append(&mut self.review.targets);
-            self.review.targets = targets;
-            self.review.menu_at = Some(at);
+            self.draw_review_menu_popover(canvas, root);
         }
+    }
+    /// Draw the floating Routine filter / *Clear all* popover anchored either
+    /// to the open card's `< 1 of N ⌄ >` count or to the composer's unread
+    /// decision cards pill.
+    fn draw_review_menu_popover(&mut self, canvas: &mut Scene, root: Affine) {
+        let Some((_, thread, _)) = self.review_subject() else {
+            self.review.menu = false;
+            return;
+        };
+        let gap = Space::S1.px(Profile::Desktop);
+        let top = self.viewport.y + gap;
+        let bottom = self.viewport.y + self.viewport.h - gap;
+        let (anchor, min_x, max_x, prefer_above) = match self.review.menu_anchor {
+            MenuAnchor::Count => {
+                if !self.review.open || !self.review_count_menu() {
+                    self.review.menu = false;
+                    return;
+                }
+                let Some(panel) = self.review.panel else {
+                    self.review.menu = false;
+                    return;
+                };
+                let Some(count) = self
+                    .review
+                    .targets
+                    .iter()
+                    .find(|(part, _, _)| *part == Part::Count)
+                    .map(|(_, rect, _)| *rect)
+                else {
+                    return;
+                };
+                (count, panel.x, panel.x + panel.w, false)
+            }
+            MenuAnchor::Pill => {
+                if !self.review_pill_menu_available() {
+                    self.review.menu = false;
+                    return;
+                }
+                let Some(pill) = self.composer_shell.as_ref().and_then(|s| s.review()) else {
+                    return;
+                };
+                (
+                    pill,
+                    self.viewport.x + gap,
+                    self.viewport.x + self.viewport.w - gap,
+                    true,
+                )
+            }
+        };
+        let room = (max_x - min_x).max(1.0);
+        let menu = self.review_menu(thread.as_uuid());
+        let w = menu.width(&mut self.engine, room);
+        let h = menu.height(w);
+        let x = anchor.x.min(max_x - w).max(min_x);
+        // Inside the window (Steven, 2026-11-24: "It can go out of the
+        // viewport"): above the composer pill when it fits (or below the
+        // card's count when it fits), falling back to the opposite side.
+        let below = anchor.y + anchor.h + gap;
+        let above = anchor.y - gap - h;
+        let y = if prefer_above {
+            if above >= top {
+                above
+            } else if below + h <= bottom {
+                below
+            } else {
+                top
+            }
+        } else if below + h <= bottom {
+            below
+        } else if above >= top {
+            above
+        } else {
+            (bottom - h).max(top)
+        };
+        let at = Rect::new(x, y, w, h);
+        menu.draw(canvas, root, &mut self.engine, at, self.pointer);
+        // The menu lies over the card and composer: its rows answer first.
+        let mut targets = menu.targets(at);
+        targets.append(&mut self.review.targets);
+        self.review.targets = targets;
+        self.review.menu_at = Some(at);
+    }
+    /// Handle a left-click while the Routine filter / *Clear all* popover is
+    /// open: rows activate their choice, and any press outside closes it.
+    pub(crate) fn review_menu_press(&mut self, x: f32, y: f32) -> Option<bool> {
+        if !self.review.menu {
+            return None;
+        }
+        let (_, thread, _) = self.review_subject()?;
+        if let Some(at) = self.review_menu_at()
+            && at.contains(x, y)
+        {
+            if let Some(part) = self.review_menu(thread.as_uuid()).hit(at, x, y) {
+                self.review.cursor = part;
+                self.review_action(part);
+            }
+            if self.review.menu || self.review.confirm.is_some() {
+                self.focus = Focus::RoutineReview;
+            } else {
+                self.open_with_keys_in_composer();
+            }
+            return Some(true);
+        }
+        self.review.menu = false;
+        self.review.menu_at = None;
+        self.open_with_keys_in_composer();
+        Some(true)
     }
     pub(crate) fn review_press(&mut self, x: f32, y: f32) -> Option<bool> {
         let (_, thread, _) = self.review_subject()?;
         // The open menu lies over everything else here: its rows take the
         // press, and a press anywhere else only lets it go.
-        if self.review.open && self.review.menu {
-            if let Some(at) = self.review_menu_at()
-                && at.contains(x, y)
-            {
-                if let Some(part) = self.review_menu(thread.as_uuid()).hit(at, x, y) {
-                    self.review.cursor = part;
-                    self.review_action(part);
-                }
-                if self.review.menu || self.review.confirm.is_some() {
-                    self.focus = Focus::RoutineReview;
-                } else {
-                    self.open_with_keys_in_composer();
-                }
-                return Some(true);
-            }
-            self.review.menu = false;
-            self.open_with_keys_in_composer();
-            return Some(true);
+        if let Some(handled) = self.review_menu_press(x, y) {
+            return Some(handled);
         }
         // The card's top edge grows or shrinks it (2026-11-25).
         if !self.review_full()
@@ -2968,6 +3141,8 @@ impl ChatSurface {
                 }
             }
             if !self.review.open {
+                self.review.menu = false;
+                self.review.menu_at = None;
                 self.review.selected = None;
                 self.review.resume_at = None;
                 self.forget_review();
@@ -3034,6 +3209,16 @@ impl ChatSurface {
     ) -> Option<bool> {
         if self.review.seek && matches!(key, Key::Named(NamedKey::Escape)) && mods.is_empty() {
             return Some(self.dismiss_assignment_attention());
+        }
+        if self.review.menu
+            && !self.review.open
+            && matches!(key, Key::Named(NamedKey::Escape))
+            && mods.is_empty()
+        {
+            self.review.menu = false;
+            self.review.menu_at = None;
+            self.open_with_keys_in_composer();
+            return Some(true);
         }
         if self.review.open && self.review_subject().is_some() {
             let chord = |id| koru_keys::registry::get(id).chord.matches(key, text, mods);
@@ -3153,6 +3338,12 @@ impl ChatSurface {
                 Some(true)
             }
             Key::Named(NamedKey::Escape) => {
+                if self.review.menu {
+                    self.review.menu = false;
+                    self.review.menu_at = None;
+                    self.open_with_keys_in_composer();
+                    return Some(true);
+                }
                 Some(self.review_action(if self.review.full && !PAGE {
                     Part::Collapse
                 } else {
@@ -3160,9 +3351,12 @@ impl ChatSurface {
                 }))
             }
             Key::Named(NamedKey::Tab) => {
-                if self.review.open && !mods.shift_key() && at + 1 < parts.len() {
+                if (self.review.open || self.review.menu)
+                    && !mods.shift_key()
+                    && at + 1 < parts.len()
+                {
                     self.review.cursor = parts[at + 1];
-                } else if self.review.open && mods.shift_key() && at > 0 {
+                } else if (self.review.open || self.review.menu) && mods.shift_key() && at > 0 {
                     self.review.cursor = parts[at - 1];
                 } else if mods.shift_key()
                     && (self.focus_managed_navigation(true)
@@ -3176,7 +3370,7 @@ impl ChatSurface {
                 Some(true)
             }
             Key::Named(NamedKey::Enter | NamedKey::Space) if mods.is_empty() => {
-                if self.review.open {
+                if self.review.open || self.review.menu {
                     Some(self.review_action(self.review.cursor))
                 } else {
                     self.review.open = true;

@@ -26,12 +26,12 @@ use crate::panes::explore::NavigatorMode;
 /// What a container-level chord asks for.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Chord {
-    /// Close every tab. What is left is one welcome tab, the same as closing
-    /// the last one by hand — never an empty window.
-    CloseAllTabs,
+    /// Close every tab but the one showing: *Close Other Tabs* in a tab's
+    /// menu, which shows this chord.
+    CloseOtherTabs,
     NewTab,
-    /// Open the New… launcher, the tab strip's `+`.
-    New,
+    /// Another window, on a New Tab of its own.
+    NewWindow,
     CloseTab,
     /// Ctrl+K or Ctrl+Shift+F — global search in this window.
     Search,
@@ -95,6 +95,12 @@ pub enum Chord {
     /// would silently remove alignment, which is the `Ctrl+Shift+N` trap the
     /// comment below spells out.
     Reminders,
+    /// Ctrl+Shift+A — assign the focused paragraph, selection, document title
+    /// or task row to a Bot.
+    ///
+    /// **The shifted form, and only the shifted form.** `Ctrl+A` is the
+    /// editor's Select all and `Ctrl+Alt+A` is the shell's Keep window on top.
+    AssignToBot,
     /// Ctrl+Shift+T - bring back the tab closed last.
     ReopenClosedTab,
 }
@@ -116,6 +122,7 @@ impl Chord {
             Chord::ShowNavigator(mode) => mode.shown_in_product(),
             Chord::ToggleAi => koru_features::ai(),
             Chord::Reminders => koru_features::reminders(),
+            Chord::AssignToBot => koru_features::bots(),
             Chord::CopyCloudDetails => koru_features::cloud_sync(),
             _ => true,
         }
@@ -226,12 +233,13 @@ fn resolve_any(key: &Key, text: Option<&str>, mods: ModifiersState) -> Option<Ch
     // not "fix" a failure there by relaxing the assertion.
     if mods.shift_key() {
         return match ctrl_letter(key, text)? {
-            'w' => Some(Chord::CloseAllTabs),
+            'w' => Some(Chord::CloseOtherTabs),
             'e' => Some(Chord::ToggleSidebar),
             'o' => Some(Chord::ManageWorkspaces),
             'f' => Some(Chord::Search),
             'j' => Some(Chord::ToggleAi),
             'r' => Some(Chord::Reminders),
+            'a' => Some(Chord::AssignToBot),
             't' => Some(Chord::ReopenClosedTab),
             _ => None,
         };
@@ -242,9 +250,7 @@ fn resolve_any(key: &Key, text: Option<&str>, mods: ModifiersState) -> Option<Ch
     let c = ctrl_letter(key, text)?;
     match c {
         't' => Some(Chord::NewTab),
-        // The New… launcher. The shell gave Ctrl+N up when New window lost
-        // its chord: a second window is the tab menu's *Move to New Window*.
-        'n' => Some(Chord::New),
+        'n' => Some(Chord::NewWindow),
         'w' => Some(Chord::CloseTab),
         'j' => Some(Chord::ToggleContext),
         'k' => Some(Chord::Search),

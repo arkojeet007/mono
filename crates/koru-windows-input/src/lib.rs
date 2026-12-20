@@ -23,6 +23,8 @@ pub use automation::AutomationClient;
 #[cfg(windows)]
 pub use types::{DirectInsertion, Refusal, TargetDisplay, TargetState};
 #[cfg(windows)]
-pub use windows::{OrdinaryDesktop, WindowsInsertBackend, WindowsRestoreHint, WindowsTarget};
+pub use windows::{
+    OrdinaryDesktop, WindowsInsertBackend, WindowsRestoreHint, WindowsTarget, foreground_display,
+};
 #[cfg(windows)]
 pub mod dpi;

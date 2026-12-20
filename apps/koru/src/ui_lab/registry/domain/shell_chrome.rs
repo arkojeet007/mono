@@ -129,6 +129,7 @@ pub(super) const RECORDS: &[Entry] = &[
                     &[
                         labelled("Emoji", Key::UiLabOptionEmoji),
                         labelled("Glyph", Key::UiLabOptionGlyph),
+                        labelled("Accent", Key::UiLabOptionAccent),
                         labelled("Swatch", Key::UiLabOptionSwatch),
                         labelled("Brand", Key::UiLabOptionProductMark),
                         labelled("Face", Key::BotsNewBotAvatar),

@@ -477,6 +477,104 @@ async fn policy_change_before_handoff_discards_the_unfinished_download() {
     assert_eq!(budget.used(), 0);
 }
 
+/// A refused upload ends that upload only. Two refusals in a row, then an
+/// ordinary upload, all on one carrier: each refusal arrives as its own
+/// reason, none is acknowledged, and the upload after them completes on its
+/// Ack. The worker side of the same sequence, over a real socket, is
+/// `cloud_worker::tests::session::refusals` in the private repository.
+#[tokio::test]
+async fn refused_uploads_leave_the_carrier_free_for_the_next_upload() {
+    use koru_account_core::cloud_admission::Reason;
+    let (mut client, mut reader, mut writer, mut stream, scope, budget) = pair().await;
+    let unit = Unit::Identity {
+        profile_id: scope.profile,
+    };
+    for (round, refusal) in [
+        Some(Reason::AccountQuota),
+        Some(Reason::DocumentCount),
+        None,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let doc = loro::LoroDoc::new();
+        doc.get_text("fixture")
+            .insert(0, &format!("edit {round}"))
+            .unwrap();
+        let bytes = doc.export(loro::ExportMode::Snapshot).unwrap();
+        client.upload(unit, bytes.clone(), ()).unwrap();
+        let done = drive(&mut client, async {
+            loop {
+                let deadline = Instant::now() + Duration::from_secs(2);
+                let received = records::read(&mut reader, deadline, &budget).await.unwrap();
+                match received.into_parts().1 {
+                    Record::Control(control) => {
+                        stream.receive_control(control, 0, 0, |_| Ok(())).unwrap();
+                    }
+                    Record::Peer(frame) => {
+                        stream.receive_peer(frame, 0, |_| Ok(())).unwrap();
+                    }
+                }
+                if stream.status().incoming_complete {
+                    break stream.handoff(0, |_| Ok(()), |v| v).unwrap();
+                }
+            }
+        })
+        .await;
+        assert_eq!(done.bytes, bytes, "round {round}");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        match refusal {
+            Some(reason) => {
+                records::write(
+                    &mut writer,
+                    &Record::Peer(PeerFrame::Error {
+                        code: reason.code().into(),
+                    }),
+                    deadline,
+                    &budget,
+                )
+                .await
+                .unwrap();
+                loop {
+                    match client.next().await.unwrap() {
+                        Event::UploadRefused {
+                            start,
+                            reason: received,
+                        } => {
+                            assert_eq!(start.unit, unit);
+                            assert_eq!(received, reason);
+                            break;
+                        }
+                        Event::Uploaded { .. } => {
+                            panic!("round {round}: a refusal was acknowledged")
+                        }
+                        _ => {}
+                    }
+                }
+                assert!(client.status().transfer.closed.is_none(), "round {round}");
+                assert!(client.upload.is_none(), "round {round}");
+            }
+            None => {
+                let ack = scope.committed_ack(done.unit, done.batch_id).unwrap();
+                records::write(&mut writer, &ack, deadline, &budget)
+                    .await
+                    .unwrap();
+                loop {
+                    if let Event::Uploaded {
+                        unit: received,
+                        batch,
+                    } = client.next().await.unwrap()
+                    {
+                        assert_eq!(received, unit);
+                        assert_eq!(batch, done.batch_id);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn typed_upload_refusals_keep_the_framed_read_lane_and_never_ack() {
     use koru_account_core::cloud_admission::Reason;

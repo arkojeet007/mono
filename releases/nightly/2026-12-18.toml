@@ -1,0 +1,35 @@
+title = "Global Launcher, standalone item windows, clipboard capture, Projects view, and rebuilt tray menu"
+
+summary = [
+  "Koru now includes a unified Launcher in New Tab (Ctrl+T / +), in-page (Ctrl+K), and globally over other apps — with quick-create tiles, recent items, commands, and natural-language due dates across all eight languages.",
+  "Open tasks, chats, shells, and agent terminals in standalone windows without revealing the main window, and bring them back into your main tabs anytime with Dock in Koru.",
+  "Paste pictures, files, or multi-line text directly into the Launcher or chat composers to save or send them as attachments, and open a local folder directly as a Project in the renamed Projects view.",
+  "Koru Agent's tray menu is rebuilt and translated across all eight languages, Windows global dictation moves to Settings → Voice, and imports always write a summary Import report with a unified progress bar.",
+]
+
+body = """
+All UI changes in this nightly are on desktop (Windows, macOS, and Linux); platform-specific behavior is called out below.
+
+## Unified Launcher and global quick capture
+
+- **New Tab, in-page panel, and global Launcher**: `Ctrl+T` / `+` open a single reusable New Tab (closing the last tab now leaves a New Tab rather than Welcome, and `Ctrl+Shift+W` closes other tabs), `Ctrl+K` opens the same Launcher over the current page, and the global Launcher opens over other apps (via the global shortcut on Windows and macOS, or from the tray menu on Linux) centered on the active display. Results stay visible between keystrokes while searching, recent searches stay scoped to their workspace, and clearing Recent clears it across every window of the profile.
+- **Durable quick capture with natural-language dates**: Type a task (including multi-word due dates like "next tuesday at 9am" in all eight languages), a document title, or a chat question directly in the Launcher (`Alt+T`, `Alt+D`, `Alt+C`). Captures from the global Launcher are saved durably to disk until stored; unsent chats appear at the top of the Launcher so nothing is lost on crash or restart. On Windows, saving a task shows a non-focus-stealing confirmation toast with **Open** and **Undo**; on macOS and Linux, the Launcher confirms inline before closing.
+- **Paste pictures, files, and multi-line text**: Press `Ctrl+V` in the Launcher to turn a copied image, copied files, or multi-line text (2+ lines) into a chat attachment, a document, a task, or workspace files (`Alt+F`), with any typed words kept as a note on the file. Multi-line pastes in chat and Bot composers also attach cleanly beside the message (`Ctrl+Shift+V` still pastes inline).
+
+## Standalone windows and Dock in Koru
+
+- **Windows of their own**: Tasks, chats, shells, and agent terminals opened from the global Launcher (or with `Ctrl+Enter` from the Launcher) open in their own focused windows without raising the main window out of the tray.
+- **Dock in Koru**: Click **Dock in Koru** in a standalone window's title bar to move the item into the main window (reopening it with its previous tabs if closed) while preserving cursor position, selection, scroll offset, and unsent chat text.
+- **Stability fixes**: Fixed standalone-window crashes with screen readers attached, blank refreshes when the main window changed, documents getting stuck when reopened in the main window, and docked shells staying locked by a closed window.
+
+## Projects, tray menu, and Voice
+
+- **Projects view and direct folder open**: The **Code** view is renamed **Projects** across all eight languages with a new cube icon. Opening a folder now goes straight into the project without an extra setup form, and **New worktree** / **New session** forms use Koru's standard localized controls (**Change folder**, full Tab navigation).
+- **Rebuilt Koru Agent tray menu**: Reorganized into **Open Launcher**, **Open Koru**, **Workspaces** (including **New window**), **Voice**, **Advanced**, **Check for updates**, **Send feedback**, build info, and **Quit**, translated into all eight languages (Windows keeps **Backup** and **`koru://`** registration under **Advanced**).
+- **Voice settings unified (Windows)**: Dictating into other apps and choosing its global shortcut now live on **Settings → Voice** (**Other apps**), retiring Koru Agent's separate Koru Voice settings window. Selecting **Set up Voice…**, **Voice settings…**, or **Start dictation** (when off) from the tray opens **Settings → Voice** directly, and saving host-managed switches in Settings is fixed.
+
+## Imports and editor polish
+
+- **Always-written Import reports and monotonic progress**: Rooted archive and notebook imports now always create an **Import report** note with a summary of imported notes, stored attachments, and skipped duplicates, tracked on one monotonic 0–100% progress bar across all four stages (`Step X of 4`). Evernote imports also include missing-resource metadata (type, dimensions, alt/title, short hash) in both the Import report and in-note placeholders (`Attachment missing from Evernote export`).
+- **Interaction fixes**: Releasing a double-click over a file viewer or modal no longer leaves sidebar rows or tabs stuck dragging, pasted images in documents show their placeholders again, and starting a chat from the Launcher waits for agent readiness instead of reporting "Koru AI is busy".
+"""

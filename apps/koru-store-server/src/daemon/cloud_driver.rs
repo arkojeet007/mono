@@ -502,20 +502,6 @@ async fn run_session(
         }
         std::future::pending::<()>().await;
     };
-    let pause_gate: Option<Arc<dyn cloud_sync::PauseGate>> =
-        blob_workspace.map(|workspace| -> Arc<dyn cloud_sync::PauseGate> {
-            Arc::new(FreeNoteLimitGate {
-                owner: permit.account_id.as_uuid(),
-                account_id: permit.account_id,
-                workspace,
-                permit_id,
-                dataset,
-                host: Arc::clone(&host),
-                store: store.clone(),
-                blobs: Arc::clone(&blobs),
-                activity: Arc::clone(&activity),
-            })
-        });
     // The extracted driver, over the one stream this session bridged: it ends
     // when that stream does, with the session's result.
     let driver = cloud_sync::driver::Driver::spawn(
@@ -530,7 +516,6 @@ async fn run_session(
             permission: |_start: &transfer::Start| Decision::Accept,
             uploads: None,
             interest: None,
-            pause_gate,
             progress: move |progress| {
                 let step = match progress {
                     Progress::Removing { pending } => {
@@ -1039,108 +1024,6 @@ pub(crate) async fn seed_root_placement(
 /// the service's own answer — and stays a refusal.
 fn ended_with_its_permit(code: &str, permit_live: bool) -> bool {
     code == Refusal::ReplicaFenced.code() && !permit_live
-}
-
-/// Count active (non-trashed) document notes (`kind == "page"`) in one
-/// workspace manifest listing, propagating inherited trash from parents to
-/// descendants. Excludes folders/files/canvases/tasks/internal kinds and trash.
-pub(crate) fn count_active_notes(entries: &[koru_store_core::DocumentEntry]) -> u64 {
-    let by_id: std::collections::HashMap<DocumentId, (Option<DocumentId>, bool)> = entries
-        .iter()
-        .map(|entry| (entry.id, (entry.parent, entry.trashed_at.is_some())))
-        .collect();
-    let max_depth = entries.len().saturating_add(1);
-    let mut active = 0u64;
-    for entry in entries {
-        if entry.kind != koru_core::explore::KIND_DOCUMENT {
-            continue;
-        }
-        let mut trashed = entry.trashed_at.is_some();
-        let mut cursor = entry.parent;
-        let mut steps = 0usize;
-        while !trashed
-            && let Some(parent_id) = cursor
-            && steps < max_depth
-        {
-            steps += 1;
-            match by_id.get(&parent_id) {
-                Some(&(next_parent, parent_trashed)) => {
-                    trashed = parent_trashed;
-                    cursor = next_parent;
-                }
-                None => break,
-            }
-        }
-        if !trashed {
-            active = active.saturating_add(1);
-        }
-    }
-    active
-}
-
-/// Pauses Cloud sync for Free-tier accounts whose active non-trashed notes
-/// across all synced workspaces of the account exceed [`FREE_NOTES`] (100),
-/// resuming once the count drops back to the limit or the account upgrades.
-struct FreeNoteLimitGate {
-    owner: uuid::Uuid,
-    account_id: koru_device::cloud::CloudId,
-    workspace: WorkspaceId,
-    permit_id: uuid::Uuid,
-    dataset: uuid::Uuid,
-    host: Arc<Mutex<ControlHost>>,
-    store: StoreWorkerClient,
-    blobs: BlobEngineSlot,
-    activity: Arc<Mutex<CloudActivity>>,
-}
-
-impl cloud_sync::PauseGate for FreeNoteLimitGate {
-    fn check(
-        &self,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<&'static str>> + Send + '_>>
-    {
-        Box::pin(async move {
-            let blobs = self.blobs.get()?;
-            let tier = blobs
-                .ensure_account_tier(self.owner, self.workspace)
-                .await?;
-            let limit = koru_account_core::cloud_plan::note_limit_for_tier(tier)?;
-            let mut workspaces = lock(&self.host).cloud_workspaces_for_account(self.account_id);
-            if !workspaces.contains(&self.workspace) {
-                workspaces.push(self.workspace);
-            }
-            let total = self
-                .store
-                .with_store_async(move |store| {
-                    let mut sum = 0u64;
-                    for workspace in workspaces {
-                        if let Ok(entries) = store.document_entries(workspace) {
-                            sum = sum.saturating_add(count_active_notes(&entries));
-                        }
-                    }
-                    sum
-                })
-                .await
-                .ok()?;
-            (total > limit).then_some(koru_account_core::cloud_admission::Reason::NoteLimit.code())
-        })
-    }
-
-    fn on_paused(&self, code: &'static str) {
-        tracing::info!(
-            dataset = %self.dataset,
-            code,
-            "cloud session: paused by account note limit"
-        );
-        record(&self.activity, |a| {
-            a.pass_refused(self.dataset, code, now_millis(), &[])
-        });
-        set_stage(
-            &self.host,
-            self.permit_id,
-            CloudStage::Unavailable,
-            Some(code),
-        );
-    }
 }
 
 #[cfg(test)]

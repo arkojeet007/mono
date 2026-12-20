@@ -103,6 +103,46 @@ pub fn task_port(
 }
 
 impl TaskService for TaskPort {
+    fn lists(
+        &self,
+        workspace: WorkspaceId,
+    ) -> Result<Vec<wire::TaskListSummary>, TaskServiceError> {
+        let failed = |why: &str| TaskServiceError::Failed(why.into());
+        let state = self
+            .state
+            .upgrade()
+            .ok_or_else(|| failed("the store is stopping"))?;
+        let mut ids: Vec<DocumentId> = state
+            .store
+            .lock()
+            .map_err(|_| failed("the store lock is poisoned"))?
+            .documents(workspace)
+            .map_err(|error| TaskServiceError::Failed(error.to_string()))?
+            .into_iter()
+            .filter(|entry| entry.kind == koru_core::explore::KIND_SYSTEM)
+            .map(|entry| entry.id)
+            .collect();
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        ids.sort_unstable();
+        let system = systemdoc::open_system_document(&state, workspace, &ids)
+            .ok_or_else(|| failed("the workspace's lists could not be read"))?;
+        Ok(system
+            .list_tree()
+            .nodes()
+            .iter()
+            .enumerate()
+            .map(|(at, node)| wire::TaskListSummary {
+                id: node.entry.id.to_storage(),
+                name: node.entry.name.clone(),
+                color: node.entry.color.clone(),
+                parent_id: node.parent.map(|parent| parent.to_storage()),
+                order: u32::try_from(at).unwrap_or(u32::MAX),
+            })
+            .collect())
+    }
+
     fn query(&self, query: &wire::TaskQuery) -> Result<wire::TaskQueryResponse, TaskServiceError> {
         let started = std::time::Instant::now();
         let row_query = translate(query)?;

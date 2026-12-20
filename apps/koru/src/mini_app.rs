@@ -169,6 +169,7 @@ impl MiniApp {
         }
     }
 
+    #[cfg(test)]
     pub fn fixture(workspace: WorkspaceId, surface: u64) -> Result<Self, &'static str> {
         let declaration = declaration::Declaration::parse(declaration::FIXTURE.as_bytes())?;
         Ok(Self::with_declaration(workspace, surface, declaration))

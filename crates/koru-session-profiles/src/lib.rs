@@ -178,6 +178,62 @@ pub fn coding_agents() -> Vec<(usize, LaunchProfile)> {
         .collect()
 }
 
+/// The word a profile is stored under: a built-in's own token, or
+/// `custom:<id>`.
+pub fn profile_token(profile: &SessionProfileKey) -> String {
+    match profile {
+        SessionProfileKey::BuiltIn(key) => key.to_string(),
+        SessionProfileKey::Custom(id) => format!("custom:{id}"),
+    }
+}
+
+/// What decides which terminal starts when nobody names one.
+pub struct TerminalChoice<'a> {
+    /// The ones somebody picked, the likeliest first: an agent's key or a
+    /// profile's token.
+    pub preferred: &'a [&'a str],
+    /// The order the person put the agents in. Ones it leaves out come last.
+    pub order: &'a [String],
+    /// The agents they turned off.
+    pub disabled: &'a [String],
+}
+
+impl TerminalChoice<'_> {
+    /// The first preferred profile of `kind` that can start, else the first in
+    /// order. `launchable` answers by the place in [`built_in_profiles`], and
+    /// so does this.
+    pub fn pick(&self, kind: ProfileKind, launchable: impl Fn(usize) -> bool) -> Option<usize> {
+        let mut offered: Vec<_> = built_in_profiles()
+            .into_iter()
+            .enumerate()
+            .filter(|(index, profile)| {
+                let agent = profile.label.agent_key();
+                profile.kind == kind
+                    && profile.label != ProfileLabel::CodexEmbedded
+                    && !agent.is_some_and(|key| self.disabled.iter().any(|off| off == key))
+                    && launchable(*index)
+            })
+            .collect();
+        offered.sort_by_key(|(_, profile)| {
+            profile
+                .label
+                .agent_key()
+                .and_then(|key| self.order.iter().position(|known| known == key))
+                .unwrap_or(usize::MAX)
+        });
+        let named = |wanted: &&str| {
+            offered.iter().find(|(_, profile)| {
+                profile.label.agent_key() == Some(*wanted) || profile_token(&profile.id) == *wanted
+            })
+        };
+        self.preferred
+            .iter()
+            .find_map(named)
+            .or(offered.first())
+            .map(|(index, _)| *index)
+    }
+}
+
 /// The display name a launch surface renders for `profile` — the single
 /// projection every `+` menu calls, so two surfaces cannot disagree about
 /// what a profile is called (koru.exe's menu used to say "Codex CLI" where

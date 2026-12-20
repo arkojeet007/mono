@@ -29,7 +29,7 @@ use winit::keyboard::{Key, ModifiersState};
 use super::context_menu::{self, ContextMenu, MenuSubject};
 use super::tab::{Tab, TabView};
 use super::{MainView, ProjectFolderAsk};
-use crate::code::dialog::{AgentOption, ProjectGitSettingsAction, ProjectGitSettingsDialog};
+use crate::code::agent_option::AgentOption;
 use crate::code::files_pane::FilesPaneAction;
 use crate::code::header::HeaderAction;
 use crate::code::home::{CodeHomeAction, NewSessionContext, NewWorktreeContext, StartSurface};
@@ -50,7 +50,7 @@ use crate::panes::explore::NavigatorMode;
 impl MainView {
     /// Whether any Koru Code modal dialog is currently open.
     pub(super) fn code_modal_open(&self) -> bool {
-        self.code.remove_dialog.is_some() || self.code.settings_dialog.is_some()
+        self.code.remove_dialog.is_some()
     }
 
     /// Update Code navigator visibility and trigger a refresh when opening Code (§5).
@@ -162,19 +162,6 @@ impl MainView {
             }
             CodeEventAction::CreateFailed { message } => {
                 self.deliver_code_home_error(message);
-                true
-            }
-            CodeEventAction::OpenProjectSettings {
-                project_id,
-                project_name,
-                settings,
-            } => {
-                self.code.settings_dialog = Some(ProjectGitSettingsDialog::open(
-                    &mut self.engine,
-                    project_id,
-                    project_name,
-                    &settings,
-                ));
                 true
             }
         }
@@ -345,61 +332,9 @@ impl MainView {
             changed = true;
         }
 
-        // 2b. Poll off-thread *Create project* completion from CodeHomeView.
-        if let Some(finished) = self.code.poll_home_create() {
+        // 2b. The page of a project whose folder was just opened.
+        if self.show_opened_project() {
             changed = true;
-            if let Some(err) = finished.error {
-                self.deliver_code_home_error(err);
-            } else {
-                let folder_str = finished.folder.to_string_lossy().into_owned();
-                let is_existing_project = self
-                    .explore
-                    .agent_project_name(finished.project_id)
-                    .is_some();
-                if !is_existing_project && let Some(sender) = self.session_verbs() {
-                    let scope = self.explore.agent_creation_scope();
-                    sender.create_project(
-                        finished.project_id,
-                        finished.project_name.clone(),
-                        scope,
-                    );
-                    sender.set_project_root(finished.project_id, Some(folder_str.clone()));
-                }
-                if let Some(ref agent) = finished.agent {
-                    self.code
-                        .project_agents
-                        .insert(finished.project_id, agent.id.clone());
-                }
-                self.close_code_home_tab_if_not_last();
-                match finished.start_in {
-                    StartSurface::Chat if koru_features::ai() => {
-                        if let Some(cid_str) = finished.chat_id {
-                            self.code
-                                .project_chats
-                                .insert(cid_str.clone(), (finished.project_id, folder_str.clone()));
-                            if let Some(cid) = ChatId::parse(&cid_str) {
-                                self.open_ai_chat_tab_for(cid);
-                            }
-                        } else {
-                            self.open_seeded_worktree_chat(
-                                finished.project_id,
-                                &folder_str,
-                                &finished.project_name,
-                                finished.agent,
-                            );
-                        }
-                    }
-                    StartSurface::Chat | StartSurface::Terminal => {
-                        self.open_agent_terminal_in_worktree(
-                            finished.project_id,
-                            &folder_str,
-                            finished.agent.as_ref().map(|a| a.id.as_str()),
-                        );
-                    }
-                }
-                self.sync_code_surfaces();
-                self.trigger_code_refresh();
-            }
         }
 
         // 3. Drain actions from CodeHome, Session Headers, and Files panes.
@@ -507,24 +442,7 @@ impl MainView {
                 .unwrap_or_else(|| "HEAD".to_owned()),
             _ => "HEAD".to_owned(),
         };
-        let configured_folder = self
-            .code
-            .project_settings
-            .get(&project_id)
-            .and_then(|s| s.worktree_folder.as_deref())
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let parent_folder = match configured_folder {
-            Some(cfg) => {
-                let p = PathBuf::from(cfg);
-                if p.is_absolute() {
-                    p
-                } else {
-                    project_root.join(p)
-                }
-            }
-            None => project_root.join(".wt"),
-        };
+        let parent_folder = project_root.join(".wt");
         let ctx = NewWorktreeContext {
             project_id,
             project_name,
@@ -533,17 +451,7 @@ impl MainView {
             parent_folder,
             custom_folder: false,
         };
-        let default_agent = self
-            .code
-            .project_agents
-            .get(&project_id)
-            .cloned()
-            .or_else(|| {
-                self.code
-                    .project_settings
-                    .get(&project_id)
-                    .and_then(|s| s.agent.clone())
-            });
+        let default_agent = self.code.project_agents.get(&project_id).cloned();
 
         let existing = self
             .tabs()
@@ -606,13 +514,7 @@ impl MainView {
         };
         let default_agent = agent_override
             .map(str::to_owned)
-            .or_else(|| self.code.project_agents.get(&project_id).cloned())
-            .or_else(|| {
-                self.code
-                    .project_settings
-                    .get(&project_id)
-                    .and_then(|s| s.agent.clone())
-            });
+            .or_else(|| self.code.project_agents.get(&project_id).cloned());
 
         let existing = self
             .tabs()
@@ -677,32 +579,131 @@ impl MainView {
         true
     }
 
-    /// Deliver a folder chosen in the native OS picker to an open `CodeHomeView`.
-    pub(super) fn deliver_code_home_folder(
-        &mut self,
-        chosen: PathBuf,
-        open_existing: bool,
-    ) -> bool {
-        let mut found = false;
-        let mut label_changed = false;
-        'outer: for (_, group) in self.panes.iter_groups_mut() {
+    /// The folder chosen for a new worktree, to the form that asked.
+    pub(super) fn deliver_worktree_folder(&mut self, chosen: PathBuf) -> bool {
+        for (_, group) in self.panes.iter_groups_mut() {
             for tab in group.tabs_mut().iter_mut() {
                 if let TabView::CodeHome(home) = &mut tab.view {
-                    home.apply_picked_folder(chosen, open_existing);
-                    let title = home.tab_title();
-                    if tab.label != title {
-                        tab.label = title.to_owned();
-                        label_changed = true;
-                    }
-                    found = true;
-                    break 'outer;
+                    home.set_worktree_folder(chosen);
+                    return true;
                 }
             }
         }
-        if label_changed {
-            self.mark_tab_widths_stale();
+        false
+    }
+
+    /// **Open `folder` as a project**: what *Open a folder* ends in. A folder
+    /// that is already a project here is that project; any other becomes
+    /// one, named after the folder. There is no form in between: its page
+    /// opens as soon as Git has said what the folder holds
+    /// ([`Self::show_opened_project`]).
+    pub(super) fn open_project_folder(&mut self, folder: PathBuf) -> bool {
+        let root = folder.to_string_lossy().into_owned();
+        let ci = platform_case_insensitive();
+        let known = self
+            .explore
+            .visible_code_project_ids()
+            .into_iter()
+            .find(|id| {
+                self.explore
+                    .agent_project_root(*id)
+                    .is_some_and(|have| koru_git::paths_equal(have, &root, ci))
+            });
+        let project = match known {
+            Some(id) => id,
+            None => {
+                let Some(sender) = self.session_verbs() else {
+                    self.deliver_code_home_error(
+                        koru_i18n::code::t(
+                            crate::format::lang(),
+                            koru_i18n::code::Key::SessionsUnavailable,
+                        )
+                        .to_owned(),
+                    );
+                    return true;
+                };
+                let id = ProjectId::mint();
+                let name: String = folder
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or(&root)
+                    .chars()
+                    .take(koru_session_protocol::MAX_PROJECT_NAME_CHARS)
+                    .collect();
+                sender.create_project(id, name, self.explore.agent_creation_scope());
+                sender.set_project_root(id, Some(root));
+                id
+            }
+        };
+        self.close_code_home_tab_if_not_last();
+        if self.explore.navigator_mode() != NavigatorMode::Code {
+            self.show_navigator(NavigatorMode::Code);
         }
-        found
+        // Asked for again: what Git said about it before may be stale, and a
+        // new project has not been asked about at all.
+        self.code.worktrees.remove(&project);
+        self.code.opening_project = Some(project);
+        self.sync_code_surfaces();
+        self.trigger_code_refresh();
+        true
+    }
+
+    /// Show the project that was just opened, once it is known here and Git
+    /// has answered for its folder: the page of the worktree at its root,
+    /// or, for a folder Git does not manage, the *New session* form on it.
+    fn show_opened_project(&mut self) -> bool {
+        let Some(project) = self.code.opening_project else {
+            return false;
+        };
+        let Some(root) = self.explore.agent_project_root(project).map(str::to_owned) else {
+            // Not in the catalog yet: the session service has not answered.
+            return false;
+        };
+        let home = match self.code.worktrees.get(&project) {
+            None => {
+                // Known, and not asked about: a refresh that left before the
+                // project existed did not include it.
+                self.trigger_code_refresh();
+                return false;
+            }
+            Some(WorktreeListOutcome::Worktrees { worktrees, .. }) => worktrees
+                .iter()
+                .find(|worktree| worktree.home)
+                .or_else(|| worktrees.first())
+                .map(|worktree| worktree.path.clone()),
+            Some(_) => None,
+        };
+        self.code.opening_project = None;
+        match home {
+            Some(path) => {
+                let opened = self.open_worktree_row(project, path);
+                if opened {
+                    self.close_open_project_tab();
+                }
+                opened
+            }
+            None => {
+                let name = self
+                    .explore
+                    .agent_project_name(project)
+                    .unwrap_or(&root)
+                    .to_owned();
+                self.open_code_home_for_new_session(project, &root, &name, None)
+            }
+        }
+    }
+
+    /// Close the *Open project* invitation once what it led to is showing.
+    /// It stays when it is the only tab, and a form on that tab is not it.
+    fn close_open_project_tab(&mut self) {
+        let invitation = self.tabs().iter().position(|tab| {
+            matches!(&tab.view, TabView::CodeHome(home) if home.target_project_id().is_none())
+        });
+        if let Some(index) = invitation
+            && self.tabs().len() > 1
+        {
+            let _ = self.close(index);
+        }
     }
 
     fn deliver_code_home_error(&mut self, message: String) {
@@ -753,47 +754,27 @@ impl MainView {
         for action in home_actions {
             changed = true;
             match action {
-                CodeHomeAction::PickFolder {
-                    open_existing,
-                    start,
-                } => {
-                    self.project_folder_ask = Some(ProjectFolderAsk::CodeHome { open_existing });
+                CodeHomeAction::OpenFolder => {
+                    self.project_folder_ask = Some(ProjectFolderAsk::OpenProject);
                     self.ask_pane(koru_workspace_host::PaneRequest::ChooseProjectFolder {
-                        title: if open_existing {
-                            "Open a folder".to_owned()
-                        } else {
-                            "Choose folder".to_owned()
-                        },
-                        start,
+                        title: koru_i18n::code::t(
+                            crate::format::lang(),
+                            koru_i18n::code::Key::OpenFolder,
+                        )
+                        .to_owned(),
+                        start: None,
                     });
                 }
-                CodeHomeAction::CreateProject {
-                    name,
-                    folder,
-                    create_new_folder,
-                    task,
-                    agent,
-                    start_in,
-                } => {
-                    let project_id = ProjectId::mint();
-                    let window_profile = self
-                        .current_profile_id()
-                        .map(|p| p.as_uuid().hyphenated().to_string())
-                        .unwrap_or_default();
-                    let gateway = self.open_code_gateway_client();
-                    let wake = self.agent.wake_proxy();
-                    self.code.spawn_home_create(
-                        project_id,
-                        name,
-                        folder,
-                        create_new_folder,
-                        task,
-                        agent,
-                        start_in,
-                        window_profile,
-                        gateway,
-                        wake,
-                    );
+                CodeHomeAction::ChangeWorktreeFolder { start } => {
+                    self.project_folder_ask = Some(ProjectFolderAsk::WorktreeFolder);
+                    self.ask_pane(koru_workspace_host::PaneRequest::ChooseProjectFolder {
+                        title: koru_i18n::t(
+                            crate::format::lang(),
+                            koru_i18n::Key::TerminalChangeFolder,
+                        )
+                        .to_owned(),
+                        start,
+                    });
                 }
                 CodeHomeAction::CreateWorktree {
                     project_id,
@@ -815,7 +796,13 @@ impl MainView {
                             None,
                         );
                     } else {
-                        self.deliver_code_home_error("Session host is unavailable".to_owned());
+                        self.deliver_code_home_error(
+                            koru_i18n::code::t(
+                                crate::format::lang(),
+                                koru_i18n::code::Key::SessionsUnavailable,
+                            )
+                            .to_owned(),
+                        );
                     }
                 }
                 CodeHomeAction::StartSession {
@@ -1960,7 +1947,7 @@ impl MainView {
             return false;
         };
         self.profile_probe.refresh(self.agent.wake_proxy());
-        self.snapshot_plus_menu();
+        self.snapshot_session_menus();
         let can_rename = !wt.home
             && !wt.missing
             && matches!(wt.head, koru_session_protocol::WorktreeHead::Branch { .. });
@@ -1983,22 +1970,6 @@ impl MainView {
         menu.step(&enabled, 1);
         self.menu = Some(menu);
         true
-    }
-
-    /// Open **Project Git settings** dialog (`koru.worktreeFolder`, `koru.setup`, `koru.branchPrefix`).
-    pub(super) fn open_project_git_settings(&mut self, project_id: ProjectId) -> bool {
-        let project_name = self
-            .explore
-            .agent_project_name(project_id)
-            .unwrap_or("Project")
-            .to_owned();
-        if let Some(sender) = self.session_verbs() {
-            self.code
-                .request_project_settings(&sender, project_id, project_name);
-            true
-        } else {
-            false
-        }
     }
 
     /// Open a terminal tab for `agent_id` (e.g. `"agent-codex"` → Codex CLI,
@@ -2191,20 +2162,10 @@ impl MainView {
 
     // --------------------------------------------------------- Code modals
 
-    pub(super) fn code_modal_key(
-        &mut self,
-        key: &Key,
-        text: Option<&str>,
-        mods: ModifiersState,
-    ) -> bool {
+    pub(super) fn code_modal_key(&mut self, key: &Key, mods: ModifiersState) -> bool {
         if let Some(dialog) = self.code.remove_dialog.as_mut() {
             let action = dialog.key(key, mods);
             self.settle_remove_action(action);
-            return true;
-        }
-        if let Some(dialog) = self.code.settings_dialog.as_mut() {
-            let action = dialog.key(&mut self.engine, key, text, mods);
-            self.settle_settings_action(action);
             return true;
         }
         false
@@ -2212,9 +2173,6 @@ impl MainView {
 
     pub(super) fn code_modal_mouse_move(&mut self, x: f32, y: f32) -> Option<bool> {
         if let Some(dialog) = self.code.remove_dialog.as_mut() {
-            return Some(dialog.pointer_move(x, y));
-        }
-        if let Some(dialog) = self.code.settings_dialog.as_mut() {
             return Some(dialog.pointer_move(x, y));
         }
         None
@@ -2227,19 +2185,12 @@ impl MainView {
             self.settle_remove_action(action);
             return true;
         }
-        if let Some(dialog) = self.code.settings_dialog.as_mut() {
-            let action = dialog.pointer_press(x, y, viewport);
-            self.settle_settings_action(action);
-            return true;
-        }
         false
     }
 
     pub(super) fn draw_code_modals(&mut self, scene: &mut Scene, root: Affine) {
         let viewport = self.viewport;
         if let Some(dialog) = self.code.remove_dialog.as_mut() {
-            dialog.draw(scene, root, &mut self.engine, viewport);
-        } else if let Some(dialog) = self.code.settings_dialog.as_mut() {
             dialog.draw(scene, root, &mut self.engine, viewport);
         }
     }
@@ -2269,25 +2220,6 @@ impl MainView {
             RemoveDialogAction::ShowInFolder { path } => {
                 let _ = koru_workspace_host::reveal::reveal(std::path::Path::new(&path));
                 self.code.remove_dialog = None;
-            }
-        }
-    }
-
-    fn settle_settings_action(&mut self, action: ProjectGitSettingsAction) {
-        match action {
-            ProjectGitSettingsAction::Keep => {}
-            ProjectGitSettingsAction::Cancel => {
-                self.code.settings_dialog = None;
-            }
-            ProjectGitSettingsAction::Save {
-                project_id,
-                settings,
-            } => {
-                self.code.settings_dialog = None;
-                if let Some(sender) = self.session_verbs() {
-                    self.code
-                        .save_project_settings(&sender, project_id, settings);
-                }
             }
         }
     }

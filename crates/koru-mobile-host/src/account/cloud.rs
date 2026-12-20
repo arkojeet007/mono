@@ -821,7 +821,6 @@ impl Host for MobileCloudHost {
                     permission: |_start: &transfer::Start| transfer::Decision::Accept,
                     uploads: None,
                     interest: None,
-                    pause_gate: None,
                     progress: move |progress| match progress {
                         Progress::Removing { pending } => {
                             if let Some(workspace) = blob_workspace {

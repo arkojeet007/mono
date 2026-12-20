@@ -5,7 +5,7 @@
 
 use super::*;
 
-use crate::mainview::context_menu::{self, MenuAction, MenuSubject};
+use crate::mainview::context_menu::{MenuAction, MenuSubject};
 use crate::mainview::harness::*;
 use crate::mainview::tab_rules::KoruTabs;
 use crate::panes::Outcome;
@@ -125,14 +125,14 @@ fn enter(v: &mut MainView, ws: &mut WorkspaceDoc) {
 
 // ------------------------------------------------------------------ creating
 
-/// **New canvas asks the shell for a canvas, from both doors** — the `+`
-/// menu's Canvases flyout and the empty section's button — with an empty title,
+/// **New canvas asks the shell for a canvas, from both doors** — the
+/// Launcher's tile and the empty section's button — with an empty title,
 /// as a new page's is. What the shell makes and announces lands in a canvas
 /// tab over a document holding only its root.
 #[test]
 fn new_canvas_makes_a_canvas_and_lands_in_a_canvas_tab() {
     let (mut v, workspace) = container();
-    assert!(v.run_menu_action(MenuSubject::NewTab, MenuAction::NewCanvas));
+    assert!(v.new_canvas());
     assert_eq!(
         View::take_pane_request(&mut v),
         Some(PaneRequest::CreateCanvas(String::new()))
@@ -206,11 +206,10 @@ fn a_page_still_opens_as_a_page() {
     assert!(matches!(v.tabs().active_tab().view, TabView::Leaf(_)));
 }
 
-/// **From the recents**: the `+` menu's Canvases flyout lists the canvas and
-/// the Documents flyout does not, and choosing it after its tab has closed
-/// reopens it as a canvas.
+/// **From the recents**: a canvas chosen after its tab has closed reopens as
+/// a canvas.
 #[test]
-fn a_recent_canvas_is_under_canvases_and_reopens_as_one() {
+fn a_recent_canvas_reopens_as_one() {
     let OnACanvas {
         mut v,
         canvas_ws,
@@ -221,24 +220,18 @@ fn a_recent_canvas_is_under_canvases_and_reopens_as_one() {
     let (page_ws, _) = a_page("Brief");
     assert!(View::show_active_document(&mut v, &page_ws, Some(page)));
 
-    v.snapshot_plus_menu();
-    assert!(context_menu::canvas_plus_items().contains(&MenuAction::OpenRecentDocument(canvas)));
-    assert!(!context_menu::document_plus_items().contains(&MenuAction::OpenRecentDocument(canvas)));
-    assert!(context_menu::document_plus_items().contains(&MenuAction::OpenRecentDocument(page)));
-
     let i = v.tabs().showing_document(canvas).expect("the canvas tab");
     assert!(v.close(i));
     assert!(v.tabs().showing_document(canvas).is_none());
     let _ = requests(&mut v);
 
-    assert!(v.run_menu_action(MenuSubject::NewTab, MenuAction::OpenRecentDocument(canvas)));
+    assert!(v.open_recent_document(canvas));
     assert!(matches!(
         View::take_pane_request(&mut v),
         Some(PaneRequest::Navigate { .. })
     ));
     assert!(View::show_active_document(&mut v, &canvas_ws, Some(canvas)));
     assert_eq!(active_canvas(&v).document(), canvas);
-    context_menu::set_plus_canvases(Vec::new());
 }
 
 /// **As a background tab** — a Ctrl+click, or a document the shell loads
@@ -732,7 +725,7 @@ fn with_canvases_hidden_no_door_opens_one() {
         let _ = requests(&mut v);
         let before = v.tabs().len();
 
-        assert!(!v.run_menu_action(MenuSubject::NewTab, MenuAction::NewCanvas));
+        assert!(!v.new_canvas());
         assert!(!v.apply(&workspace.ws, Outcome::NewCanvas));
         assert!(
             !requests(&mut v)

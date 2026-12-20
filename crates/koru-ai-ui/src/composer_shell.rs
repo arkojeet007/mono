@@ -5,19 +5,38 @@
 
 use std::cell::RefCell;
 
-use koru_draw::el::{
-    Action, El, Frame, FrameCx, Key, Length, Role, TextCache, boxed, col, row, spacer,
-};
+use koru_draw::el::{Action, El, Frame, FrameCx, Key, Length, Role, TextCache, boxed, col, row};
 use koru_draw::geometry::Rect;
 use koru_draw::text::TextEngine;
 use koru_draw::theme::tokens::{Profile, Space};
 
-use crate::{BUTTON_H, COMPOSER_PAD_TOP, COMPOSER_TEXT_GAP};
+use crate::{BUTTON_H, COMPOSER_PAD_TOP, COMPOSER_STACKED_TEXT_PAD_TOP, COMPOSER_TEXT_GAP};
 
 const CONTROL_GAP: f32 = Space::S2.px(Profile::Desktop);
 
-pub(crate) fn controls_width(mic: bool) -> f32 {
-    BUTTON_H + BUTTON_H + CONTROL_GAP + BUTTON_H + if mic { BUTTON_H + CONTROL_GAP } else { 0.0 }
+/// What sits on the right side of the composer's toolbar beside Send.
+pub(crate) enum RightControls<'a> {
+    /// Idle composer: Agent chip + optional round microphone button + Send.
+    Idle { microphone: Option<&'a str> },
+    /// Active dictation or model upgrade: no Agent chip; compact inline pill + Send.
+    Pill { name: &'a str, width: f32 },
+}
+
+pub(crate) fn controls_width_for(right: &RightControls<'_>) -> f32 {
+    match right {
+        RightControls::Idle { microphone } => {
+            BUTTON_H
+                + BUTTON_H
+                + CONTROL_GAP
+                + BUTTON_H
+                + if microphone.is_some() {
+                    BUTTON_H + CONTROL_GAP
+                } else {
+                    0.0
+                }
+        }
+        RightControls::Pill { width, .. } => BUTTON_H + *width + CONTROL_GAP + BUTTON_H,
+    }
 }
 
 pub(crate) const PLUS: Key = Key::surface("KoruComposer", "add-context");
@@ -73,17 +92,27 @@ thread_local! {
     static LAYOUT: RefCell<Option<(TextEngine, TextCache)>> = const { RefCell::new(None) };
 }
 
-pub(crate) fn layout_with_review(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn layout_with_controls(
     rect: Rect,
     band_height: f32,
     text_height: f32,
     inline: bool,
     plus_name: &str,
     send_name: &str,
-    microphone_name: Option<&str>,
+    right: RightControls<'_>,
     review: Option<(&str, f32)>,
 ) -> Shell {
-    let text_region = COMPOSER_PAD_TOP + text_height + COMPOSER_TEXT_GAP;
+    let text_pad_top = if !inline && band_height == 0.0 {
+        COMPOSER_STACKED_TEXT_PAD_TOP
+    } else {
+        COMPOSER_PAD_TOP
+    };
+    let text_region = text_pad_top + text_height + COMPOSER_TEXT_GAP;
+    let model_w = match right {
+        RightControls::Idle { .. } => BUTTON_H + 8.0,
+        RightControls::Pill { .. } => 0.0,
+    };
     let mut toolbar = row("ComposerToolbar")
         .h(Length::Runtime(
             if inline {
@@ -124,28 +153,51 @@ pub(crate) fn layout_with_review(
                 .fill()
                 .h(Length::Runtime(text_region, "editor lines and insets"))
         } else {
-            spacer()
+            boxed("ComposerFooterSlot")
+                .fill()
+                .h(Length::Runtime(BUTTON_H, "footer slot height"))
         })
         .child(
             boxed("ComposerModelSlot")
-                .w(Length::Runtime(BUTTON_H + 8.0, "model icon and gap"))
+                .w(Length::Runtime(model_w, "model icon and gap"))
                 .h(Length::Runtime(BUTTON_H, "model button height")),
         );
-    if let Some(name) = microphone_name {
-        toolbar = toolbar.child(
-            boxed("ComposerMicrophone")
-                .w(Length::Runtime(BUTTON_H, "action button height"))
-                .h(Length::Runtime(BUTTON_H, "action button height"))
-                .id(MICROPHONE)
-                .hit()
-                .action(Action::Click)
-                .semantics(Role::Button)
-                .name_text(name),
-        );
-        toolbar = toolbar.child(
-            boxed("ComposerMicrophoneGap")
-                .w(Length::Runtime(Space::S2.px(Profile::Desktop), "send gap")),
-        );
+    match right {
+        RightControls::Idle {
+            microphone: Some(name),
+        } => {
+            toolbar = toolbar.child(
+                boxed("ComposerMicrophone")
+                    .w(Length::Runtime(BUTTON_H, "action button height"))
+                    .h(Length::Runtime(BUTTON_H, "action button height"))
+                    .id(MICROPHONE)
+                    .hit()
+                    .action(Action::Click)
+                    .semantics(Role::Button)
+                    .name_text(name),
+            );
+            toolbar = toolbar.child(
+                boxed("ComposerMicrophoneGap")
+                    .w(Length::Runtime(Space::S2.px(Profile::Desktop), "send gap")),
+            );
+        }
+        RightControls::Idle { microphone: None } => {}
+        RightControls::Pill { name, width } => {
+            toolbar = toolbar.child(
+                boxed("ComposerMicrophone")
+                    .w(Length::Runtime(width, "inline dictation pill"))
+                    .h(Length::Runtime(BUTTON_H, "action button height"))
+                    .id(MICROPHONE)
+                    .hit()
+                    .action(Action::Click)
+                    .semantics(Role::Button)
+                    .name_text(name),
+            );
+            toolbar = toolbar.child(
+                boxed("ComposerMicrophoneGap")
+                    .w(Length::Runtime(Space::S2.px(Profile::Desktop), "send gap")),
+            );
+        }
     }
     let send = boxed("ComposerSend")
         .w(Length::Runtime(BUTTON_H, "send action width"))
@@ -172,6 +224,32 @@ pub(crate) fn layout_with_review(
         tree.layout(engine, cache, rect, FrameCx::root())
     });
     Shell { tree, frame }
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn layout_with_review(
+    rect: Rect,
+    band_height: f32,
+    text_height: f32,
+    inline: bool,
+    plus_name: &str,
+    send_name: &str,
+    microphone_name: Option<&str>,
+    review: Option<(&str, f32)>,
+) -> Shell {
+    layout_with_controls(
+        rect,
+        band_height,
+        text_height,
+        inline,
+        plus_name,
+        send_name,
+        RightControls::Idle {
+            microphone: microphone_name,
+        },
+        review,
+    )
 }
 
 #[cfg(test)]

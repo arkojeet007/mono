@@ -219,6 +219,7 @@ try {
     $agent = Join-Path $bin "koru-agent.exe"
     $app = Join-Path $bin "koru.exe"
     $reader = Join-Path $bin "koru-read-worker.exe"
+    $voice = Join-Path $bin "koru-voice-worker.exe"
     # An optional, locally provisioned companion. Ordinary checkouts need
     # neither the operator tools nor the experimental routing features.
     $companion = Join-Path $repo ".dev-data\cloud-bot-preview"
@@ -323,26 +324,28 @@ try {
         # Windows executable locks. The exact-path helper waits for all of them
         # to exit; installed Koru and other worktrees are outside its target set.
         Write-Host "[Koru] stopping shared debug binaries across this checkout's roots before rebuilding"
-        & (Join-Path $PSScriptRoot "stop-exact-exe.ps1") -ExecutablePath @($app, $agent, $reader, $bridge)
+        & (Join-Path $PSScriptRoot "stop-exact-exe.ps1") -ExecutablePath @($app, $agent, $reader, $voice, $bridge)
 
-        # Agent hosts the gateway and session roles, but the Store's reader is a
-        # separate executable. Build it here too: a plain test build can have
-        # replaced it with one that cannot recognize pictures or scanned pages.
-        # Runtime chats also launch the sibling MCP bridge, so it must match
-        # this build even without --mcp.
+        # Agent hosts the gateway and session roles, while the Store's reader
+        # and the dictation worker are separate executables resolved beside
+        # koru-agent.exe. Build both here too: a missing koru-voice-worker.exe
+        # leaves every microphone list empty and stalls dictation, and a plain
+        # test build can have replaced koru-read-worker.exe with one that cannot
+        # recognize pictures or scanned pages. Runtime chats also launch the
+        # sibling MCP bridge, so it must match this build even without --mcp.
         # koru.bat has verified and extracted the shared ONNX Runtime archive.
         if (-not $env:ORT_LIB_PATH) {
             $env:ORT_LIB_PATH = Join-Path $repo "third-party\sherpa-onnx\1.13.6\sherpa-onnx-v1.13.6-win-x64-static-MT-Release-no-tts-lib\lib"
         }
         $features = 'koru-read-worker/recognition'
         if ($preview) { $features += ',koru-agent/cloud-bot-preview,koru/cloud-bot-preview' }
-        & cargo build --target-dir (Split-Path -Parent $buildBin) -p koru-agent -p koru -p koru-mcp -p koru-read-worker --features $features
+        & cargo build --target-dir (Split-Path -Parent $buildBin) -p koru-agent -p koru -p koru-mcp -p koru-voice-worker -p koru-read-worker --features $features
         if ($LASTEXITCODE -ne 0) {
             throw "the root stack did not build (close any Koru window using this debug binary and retry)"
         }
         if ($isolated) {
             [IO.Directory]::CreateDirectory($bin) | Out-Null
-            foreach ($name in 'koru.exe','koru-agent.exe','koru-mcp.exe','koru-read-worker.exe') {
+            foreach ($name in 'koru.exe','koru-agent.exe','koru-mcp.exe','koru-read-worker.exe','koru-voice-worker.exe') {
                 Copy-Item -LiteralPath (Join-Path $buildBin $name) -Destination $bin -Force
             }
         }

@@ -453,3 +453,16 @@ async fn window_failures_keep_existing_ui_codes_and_retryability() {
         assert_eq!(failure.retryable, retryable);
     }
 }
+
+/// A Bot in the Trash or deleted has no name to show; an engine that did not
+/// answer says nothing about the Bot.
+#[test]
+fn a_bots_name_tells_gone_from_unreachable() {
+    for gone in [Error::NotFound, Error::InTrash] {
+        assert_eq!(name_of(Err(gone)), Ok(None));
+    }
+    assert_eq!(
+        name_of(Err(Error::EngineUnavailable)),
+        Err(Error::EngineUnavailable)
+    );
+}

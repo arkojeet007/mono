@@ -3,7 +3,7 @@
 //! The approved schema, kept independent of the private planning checkout.
 //! Inline its local references so the same definitions work both in the
 //! standalone catalogue and under OpenAPI's components path.
-use super::{CloudPlanResponseV1, CloudUsageWorkspacesResponseV1};
+use super::{CloudPlanResponseV1, CloudPlanResponseV2, CloudUsageWorkspacesResponseV1};
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde_json::Value;
 use std::borrow::Cow;
@@ -50,4 +50,5 @@ macro_rules! schema {
     };
 }
 schema!(CloudPlanResponseV1, "plan");
+schema!(CloudPlanResponseV2, "plan_v2");
 schema!(CloudUsageWorkspacesResponseV1, "page");

@@ -1,0 +1,31 @@
+title = "Faster large workspaces, lower idle CPU and GPU memory, and cleaner Bots and Code setup"
+
+summary = [
+  "Hovering and browsing large workspaces and Bot rosters is much faster, and idle CPU spin loops and background sync polling are fixed.",
+  "Reopening Koru on Windows now restores a window hidden in the tray instead of opening a duplicate process, and desktop windows use far less GPU memory.",
+  "Empty Bots workspaces open directly to the New bot form, Koru Code starts on a focused Open a project screen, and the Agent & Model picker stays steadier with accurate tooltips.",
+  "Backspace on nested list items preserves child items, in-page Find centers matches in view, and Cloud sync wakes promptly and coalesces typing bursts.",
+]
+
+body = """
+All UI changes in this nightly are on desktop (Windows, macOS, and Linux); Windows-only window behavior is called out below.
+
+## Performance, CPU, and GPU memory
+
+- **Smoother large workspaces and Bot rosters**: Cached tab, sidebar, icon, Tasks-list, Bots avatar, and Bot context-panel layouts, and skipped unchanged idle checks, noticeably reducing frame times when moving the pointer across workspaces with hundreds of documents.
+- **Idle CPU fixes**: Fixed an idle spin loop after opening the **Settings** tab, fixed unfocused split panes repeatedly waking the window, stopped background workspace sync threads from polling every 5 ms while idle, and stopped background search indexing from spinning on mirrored workspaces.
+- **Lower GPU memory**: Desktop windows now request compact GPU memory allocator blocks and release retained full-window textures when minimized or hidden to the tray.
+- **Windows taskbar reopening**: Launching Koru again on Windows from the Start menu or taskbar now restores an existing window hidden in the tray instead of starting a duplicate background process.
+
+## Bots and Koru Code (nightly preview)
+
+- **Simpler first-bot setup**: Workspaces with no bots now open directly to an embedded **New bot** form in the main area instead of an extra welcome splash screen. Switching to another tab dismisses the form cleanly, selecting **Bots** brings it back, and switching workspaces while it is open no longer crashes.
+- **Focused Koru Code start screen**: Koru Code now opens to a centered **Open a project** screen explaining how AI agents and Koru Bots work with projects and using Koru's standard **Open a folder** button, with the placeholder **Runs on** section removed from setup forms.
+- **Reliable model discovery and steadier picker**: Bounded startup checks prevent coding agents from timing out under load and hiding their models, the Code model picker refreshes provider readiness on open, an Agent & Model picker opened above its input stays anchored above when switching to an agent with fewer models, and hovering agent icons on page 2 of the rail now shows the right tooltips.
+
+## Editing and Cloud sync
+
+- **Preserve nested lists on Backspace**: Pressing Backspace on an empty outermost bullet (including directly under the document title) now removes that bullet and keeps its nested items intact instead of flattening or deleting the subtree.
+- **Centered in-page Find matches**: Jumping to a Find match (`Ctrl+F` / `Cmd+F`) now centers the match in the viewport instead of leaving it pinned to the bottom edge.
+- **Steadier Cloud sync**: Rapid typing bursts are debounced before pushing live Cloud room reconciliations, and Cloud sync now waits until the local control connection is ready and wakes immediately on reconnect.
+"""

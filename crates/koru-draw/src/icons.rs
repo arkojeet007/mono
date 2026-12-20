@@ -122,6 +122,8 @@ pub const THUMBS_DOWN: char = '\u{E48C}';
 pub const THUMBS_UP: char = '\u{E48E}';
 /// branch a conversation — `ph-git-branch`.
 pub const GIT_BRANCH: char = '\u{E278}';
+/// A project, and the Projects view — `ph-cube`.
+pub const CUBE: char = '\u{E1DA}';
 /// Work details — Phosphor's anchor, retained across all compiled packs.
 pub const ANCHOR: char = '\u{E514}';
 /// store a response durably — `ph-floppy-disk`.
@@ -591,7 +593,7 @@ pub fn for_scheme(url: Option<&str>) -> char {
 pub const MEGAPHONE: char = '\u{e324}';
 
 /// Every icon, for tests and for a future picker.
-pub const ALL: [(&str, char); 163] = [
+pub const ALL: [(&str, char); 164] = [
     ("GRAPH", GRAPH),
     ("TERMINAL", TERMINAL),
     ("TABLE_COMPACT", TABLE_COMPACT),
@@ -749,6 +751,7 @@ pub const ALL: [(&str, char); 163] = [
     ("CLOUD_SLASH", CLOUD_SLASH),
     ("ARROWS_CLOCKWISE", ARROWS_CLOCKWISE),
     ("CANVAS", CANVAS),
+    ("CUBE", CUBE),
     ("X_LOGO", X_LOGO),
     ("REDDIT_LOGO", REDDIT_LOGO),
     ("INSTAGRAM_LOGO", INSTAGRAM_LOGO),

@@ -67,6 +67,19 @@ fn title_x(cap: Rect) -> f32 {
     }
 }
 
+/// Where the room beside the title ends: at the chip, or at the buttons.
+pub fn title_right(viewport_w: f32, offline: bool) -> f32 {
+    let cap = strip(viewport_w);
+    offline_chip(viewport_w, offline).map_or_else(
+        || {
+            controls::controls(cap)
+                .first()
+                .map_or(cap.x + cap.w, |control| control.rect.x)
+        },
+        |chip| chip.x,
+    )
+}
+
 /// The **Offline** chip's rect, when there is something to say.
 ///
 /// Just inside the window buttons, so it reads as belonging to the same row
@@ -164,6 +177,7 @@ pub fn draw(
     search: Option<&koru_editor::SearchHighlight>,
     bar_bg: vello::peniko::Color,
     offline: Option<(&str, bool)>,
+    reserved: f32,
 ) {
     let p = theme::p();
     let cap = strip(viewport_w);
@@ -185,14 +199,7 @@ pub fn draw(
     if !title.is_empty() {
         // The chip takes precedence over the name: a truncated title is a
         // nuisance and an unsaid "Offline" is somebody's afternoon.
-        let buttons_left = chip.map_or_else(
-            || {
-                controls::controls(cap)
-                    .first()
-                    .map_or(cap.x + cap.w, |control| control.rect.x)
-            },
-            |c| c.x,
-        );
+        let buttons_left = title_right(viewport_w, offline.is_some()) - reserved;
         let x = title_x(cap);
         let avail = (buttons_left - x - theme::CAPTION_PAD_X).max(0.0);
         if avail > 0.0 {

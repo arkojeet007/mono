@@ -93,15 +93,12 @@ fn the_panes_microphone_records_into_its_composer() {
     assert!(v.listening.is_none(), "and no floating chip");
     assert!(v.dictation_deadline().is_none(), "nor its meter's clock");
     frame(&mut v, &w);
-    let (cancel, stop) = v
+    let pill = v
         .ai_chat
-        .dictation_buttons_for_host_test()
-        .expect("✕ and ■ in the footer");
-    let (cx, cy) = centre(cancel);
-    assert!(View::dictation_cancel_hit(&v, cx, cy), "✕ cancels");
-    assert!(!View::dictation_hit(&v, cx, cy));
-    let (sx, sy) = centre(stop);
-    assert!(View::dictation_hit(&v, sx, sy), "■ stops");
+        .dictation_pill_for_host_test()
+        .expect("inline recording pill beside send");
+    let (sx, sy) = centre(pill);
+    assert!(View::dictation_hit(&v, sx, sy), "pill stops");
     assert!(!View::dictation_cancel_hit(&v, sx, sy));
 
     say(&mut controller, |session, generation| Event::Partial {

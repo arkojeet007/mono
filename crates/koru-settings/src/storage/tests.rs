@@ -289,6 +289,9 @@ fn a_written_file_carries_every_key_the_authority_owns() {
         app_text_size: crate::AppTextSizeSetting::Chosen(
             crate::AppTextSize::new(16).expect("an offered size"),
         ),
+        // And the logo tones that default to colorful.
+        logo_color_light: crate::RgbColor::new(0x191919),
+        logo_color_dark: crate::RgbColor::new(0xF5F5F5),
         // And the base colors that follow the theme.
         base_color_light: crate::RgbColor::new(0xDDE7F6),
         base_color_dark: crate::RgbColor::new(0x293750),
@@ -316,6 +319,10 @@ fn a_written_file_carries_every_key_the_authority_owns() {
         default_agent: Some("codex".into()),
         // The order is written only once moved.
         agent_order: vec!["codex".into(), "claude".into()],
+        // The launcher's choices are written only once made.
+        launcher_destination_workspace: Some("w-1".into()),
+        default_task_lists: [("w-1".to_owned(), "l-1".to_owned())].into(),
+        default_agent_terminal: Some("claude".into()),
         // Per-backend text rendering overrides are written only when non-default.
         text_rendering_backends: {
             let mut backends = crate::TextRenderingBackends::default();
@@ -671,6 +678,54 @@ fn the_default_agent_round_trips_and_auto_writes_no_key() {
         apply_desktop(odd, &mut read);
         assert_eq!(read.default_agent, None);
     }
+}
+
+/// **The launcher's three choices** write no key until made, come back as
+/// written beside keys this build does not know, and read an odd value as not
+/// chosen without losing the good ones next to it.
+#[test]
+fn the_launchers_choices_round_trip_and_read_tolerantly() {
+    let none = render_desktop(&GlobalSettings::default(), &DesktopFile::default());
+    let value: serde_json::Value = serde_json::from_slice(&none).unwrap();
+    for key in [
+        "launcher_destination_workspace",
+        "default_task_lists",
+        "default_agent_terminal",
+    ] {
+        assert!(value.get(key).is_none(), "{key}");
+    }
+
+    let mut read = GlobalSettings::default();
+    let file = apply_desktop(
+        br#"{
+            "launcher_destination_workspace": "w-1",
+            "default_task_lists": {"w-1": "l-1", "w-2": 7, "w 3": "l-3"},
+            "default_agent_terminal": "codex",
+            "from_a_later_koru": {"kept": true}
+        }"#,
+        &mut read,
+    );
+    assert_eq!(read.launcher_destination_workspace.as_deref(), Some("w-1"));
+    assert_eq!(
+        read.default_task_lists,
+        [("w-1".to_owned(), "l-1".to_owned())].into()
+    );
+    assert_eq!(read.default_agent_terminal.as_deref(), Some("codex"));
+    assert_eq!(read.default_agent, None, "the chat's agent is its own");
+
+    let written = render_desktop(&read, &file);
+    let mut again = GlobalSettings::default();
+    assert_eq!(apply_desktop(&written, &mut again).carried, file.carried);
+    assert_eq!(again, read);
+    let value: serde_json::Value = serde_json::from_slice(&written).unwrap();
+    assert_eq!(value["from_a_later_koru"]["kept"], true);
+
+    let mut odd = GlobalSettings::default();
+    apply_desktop(
+        br#"{"launcher_destination_workspace": 7, "default_task_lists": [], "default_agent_terminal": "Codex CLI"}"#,
+        &mut odd,
+    );
+    assert_eq!(odd, GlobalSettings::default());
 }
 
 #[test]
@@ -1231,6 +1286,37 @@ fn accent_colors_round_trip_and_following_the_theme_writes_no_key() {
     }
     .apply(&mut loaded);
     assert_eq!(loaded.accent_color_light, None, "the theme's own is back");
+}
+
+/// **The Koru logo tone per theme round-trips**, and Colorful writes no key.
+#[test]
+fn logo_colors_round_trip_and_colorful_writes_no_key() {
+    let none = render_preferences(&GlobalSettings::default(), &PreferencesFile::default());
+    assert!(!none.contains("logo_color"), "{none}");
+    let mut settings = GlobalSettings::default();
+    crate::GlobalPatch {
+        logo_color_light: crate::Field::Set(crate::RgbColor::new(0x191919).unwrap()),
+        logo_color_dark: crate::Field::Set(crate::RgbColor::new(0xF5F5F5).unwrap()),
+        ..Default::default()
+    }
+    .apply(&mut settings);
+    let written = render_preferences(&settings, &PreferencesFile::default());
+    let mut loaded = GlobalSettings::default();
+    apply_preferences(&written, &mut loaded);
+    assert_eq!(
+        loaded.logo_color_light.map(crate::RgbColor::rgb),
+        Some(0x191919)
+    );
+    assert_eq!(
+        loaded.logo_color_dark.map(crate::RgbColor::rgb),
+        Some(0xF5F5F5)
+    );
+    crate::GlobalPatch {
+        logo_color_light: crate::Field::Clear,
+        ..Default::default()
+    }
+    .apply(&mut loaded);
+    assert_eq!(loaded.logo_color_light, None, "colorful is back");
 }
 
 /// **The app text size is saved as the document size is**: a chosen size is

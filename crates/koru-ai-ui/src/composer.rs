@@ -263,6 +263,9 @@ pub struct ChatComposer {
     extras: ExtraSection,
     /// The box the text sits in, in host coordinates, padding included.
     text: Rect,
+    /// Active horizontal and top padding inside [`Self::text`].
+    pad_x: f32,
+    pad_top: f32,
     /// Where host coordinates put the editor's view origin.
     origin: (f32, f32),
     open_request: Option<koru_link::KoruLink>,
@@ -321,6 +324,8 @@ impl ChatComposer {
             recent_documents: Vec::new(),
             extras: ExtraSection::default(),
             text: Rect::new(0.0, 0.0, 1.0, 1.0),
+            pad_x: PAD_X,
+            pad_top: PAD_TOP,
             origin: (0.0, 0.0),
             open_request: None,
             bot_faces: std::collections::HashMap::new(),
@@ -499,6 +504,27 @@ impl ChatComposer {
         self.editor.body.composition().is_some()
     }
 
+    /// Whether the active dictation composition already carries non-blank
+    /// provisional words (distinct from an open, empty composition waiting for
+    /// speech).
+    pub(crate) fn has_composition_text(&self) -> bool {
+        self.editor
+            .body
+            .composition()
+            .is_some_and(|c| !c.text().trim().is_empty())
+    }
+
+    /// The padded text box inside [`Self::text`] where placeholders and inline
+    /// status rows align with the editor's first line.
+    pub(crate) fn inner_rect(&self) -> Rect {
+        Rect::new(
+            self.text.x + self.pad_x,
+            self.text.y + self.pad_top,
+            (self.text.w - 2.0 * self.pad_x).max(1.0),
+            (self.text.h - self.pad_top - PAD_BOTTOM).max(1.0),
+        )
+    }
+
     /// Start again with an empty message — after a send. A fresh private
     /// document, so undo does not reach back into a message already sent.
     pub(crate) fn clear(&mut self) {
@@ -513,9 +539,9 @@ impl ChatComposer {
     }
 
     /// Replace the message with `text` as plain text, line breaks becoming
-    /// paragraphs, the caret after the last character. For tests; a recalled
-    /// message is [`set_message`](Self::set_message), which keeps its chips.
-    #[cfg(test)]
+    /// paragraphs, the caret after the last character: words typed elsewhere.
+    /// A recalled message is [`set_message`](Self::set_message), which keeps
+    /// its chips.
     pub(crate) fn set_text(&mut self, text: &str) {
         self.clear();
         if !text.is_empty() {
@@ -900,6 +926,21 @@ impl ChatComposer {
         std::mem::take(&mut self.editor.view.wants_paste_attachment)
     }
 
+    /// Whether a pasted text of more than a line is handed out
+    /// ([`take_pasted_aside`](Self::take_pasted_aside)) instead of put here.
+    pub(crate) fn set_long_paste_aside(&mut self, aside: bool) {
+        self.editor.view.sets_long_paste_aside = aside;
+    }
+
+    pub(crate) fn take_pasted_aside(&mut self) -> Option<String> {
+        self.editor.view.wants_paste_aside.take()
+    }
+
+    /// Put `text` at the caret, as a paste does.
+    pub(crate) fn insert_text(&mut self, text: &str) {
+        koru_editor::clipboard::insert_lines(&mut self.editor, &mut self.ws, text);
+    }
+
     /// Arm the paste flag as a paste with no text would, for a test that
     /// must not touch the desktop clipboard.
     #[cfg(test)]
@@ -978,12 +1019,26 @@ impl ChatComposer {
 
     /// Place the editor in `text` (host coordinates, padding included), with
     /// `panels` the room its picker may float in.
+    #[cfg(test)]
     pub(crate) fn place(&mut self, text: Rect, panels: Rect) {
+        self.place_with_padding(text, panels, PAD_X, PAD_TOP);
+    }
+
+    /// Place the editor in `text` using explicit horizontal and top padding
+    /// (stacked composers use wider top/side insets than single-line inline
+    /// composers so text clears the rounded top corners).
+    pub(crate) fn place_with_padding(
+        &mut self,
+        text: Rect,
+        panels: Rect,
+        pad_x: f32,
+        pad_top: f32,
+    ) {
         let inner = Rect::new(
-            text.x + PAD_X,
-            text.y + PAD_TOP,
-            (text.w - 2.0 * PAD_X).max(1.0),
-            (text.h - PAD_TOP - PAD_BOTTOM).max(1.0),
+            text.x + pad_x,
+            text.y + pad_top,
+            (text.w - 2.0 * pad_x).max(1.0),
+            (text.h - pad_top - PAD_BOTTOM).max(1.0),
         );
         // Center the visible letters, not the font's asymmetric line box.
         // The shared origin also moves the placeholder, caret and hit targets.
@@ -1003,6 +1058,8 @@ impl ChatComposer {
             panels: Rect::new(panels.x - origin.0, panels.y - origin.1, panels.w, panels.h),
         };
         self.text = text;
+        self.pad_x = pad_x;
+        self.pad_top = pad_top;
         self.origin = origin;
         self.editor.view.embedded = Some(embedded);
         let (w, h) = self.editor.view.viewport;

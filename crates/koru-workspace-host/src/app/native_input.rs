@@ -93,7 +93,7 @@ impl<H: Host> App<H> {
         let Some(pane) = self.panes.get_mut(&id) else {
             return false;
         };
-        let target = (!self.in_tray && pane.focused)
+        let target = (!pane.stowed && pane.focused)
             .then(|| pane.view.ime_target())
             .flatten();
         let next = target.map(|target| target.id);

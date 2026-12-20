@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Agent-owned windows for Koru Voice.
+//! The Agent's one window for Koru Voice: the passive pill shown while
+//! dictating into another app.
 //!
-//! Settings has precedence over the passive HUD. The HUD receives only the
-//! coordinator's content-free snapshot and content-free monitor geometry.
+//! The pill receives only the coordinator's content-free snapshot and
+//! content-free monitor geometry. What Voice is set to is on Settings' Voice
+//! page, in a Koru window.
 
 #[cfg(test)]
 use std::cell::Cell;
@@ -32,7 +34,6 @@ struct HudPlacement {
 }
 
 pub(crate) struct VoiceWindowHost {
-    surface: Option<koru_voice_ui::VoiceSurface>,
     hud: Option<koru_voice_ui::VoiceHud>,
     terminal_until: Option<Instant>,
     placement: Option<HudPlacement>,
@@ -44,7 +45,6 @@ pub(crate) struct VoiceWindowHost {
 impl Default for VoiceWindowHost {
     fn default() -> Self {
         Self {
-            surface: None,
             hud: None,
             terminal_until: None,
             placement: None,
@@ -56,20 +56,11 @@ impl Default for VoiceWindowHost {
 }
 
 impl VoiceWindowHost {
-    pub fn surface(&self) -> Option<&koru_voice_ui::VoiceSurface> {
-        self.surface.as_ref()
-    }
-    pub fn surface_mut(&mut self) -> Option<&mut koru_voice_ui::VoiceSurface> {
-        self.surface.as_mut()
-    }
-    pub fn has_surface(&self) -> bool {
-        self.surface.is_some()
-    }
     pub fn has_hud(&self) -> bool {
-        self.hud.is_some() && self.surface.is_none()
+        self.hud.is_some()
     }
     pub fn visible(&self) -> bool {
-        self.has_surface() || self.has_hud()
+        self.has_hud()
     }
     pub fn generation(&self) -> u64 {
         self.generation
@@ -81,16 +72,6 @@ impl VoiceWindowHost {
             let mut counts = self.counts.get();
             counts.window_requests += 1;
             self.counts.set(counts);
-        }
-        if self.has_surface() {
-            return winit::window::Window::default_attributes()
-                .with_title("Koru Voice")
-                .with_inner_size(winit::dpi::LogicalSize::new(
-                    koru_voice_ui::WIDTH,
-                    koru_voice_ui::HEIGHT,
-                ))
-                .with_resizable(false)
-                .with_window_icon(icon);
         }
         let mut attributes = winit::window::Window::default_attributes()
             .with_title("Koru Voice")
@@ -135,10 +116,6 @@ impl VoiceWindowHost {
             counts.draws += 1;
             self.counts.set(counts);
         }
-        if let Some(surface) = &self.surface {
-            surface.draw(scene, engine, width, height);
-            return true;
-        }
         if let Some(hud) = &self.hud {
             hud.draw(scene, engine, width, height);
             return true;
@@ -159,33 +136,8 @@ impl VoiceWindowHost {
         self.counts.get()
     }
 
-    pub fn open_surface(&mut self, surface: koru_voice_ui::VoiceSurface) {
-        let changed_kind = !self.has_surface();
-        self.surface = Some(surface);
-        self.hud = None;
-        self.terminal_until = None;
-        if changed_kind {
-            self.bump_generation();
-        }
-    }
-
-    pub fn close_surface(&mut self) -> bool {
-        let changed = self.surface.take().is_some();
-        if changed {
-            self.bump_generation();
-        }
-        changed
-    }
-
     pub fn close_all(&mut self) -> bool {
-        let surface = self.close_surface();
-        self.hide_hud() | surface
-    }
-
-    pub fn set_surface_model(&mut self, model: koru_voice_ui::ViewModel) -> bool {
-        self.surface
-            .as_mut()
-            .is_some_and(|surface| surface.set_model(model))
+        self.hide_hud()
     }
 
     pub fn sync_hud(
@@ -194,9 +146,6 @@ impl VoiceWindowHost {
         show_terminal_failure: bool,
         now: Instant,
     ) -> bool {
-        if self.surface.is_some() {
-            return self.hide_hud();
-        }
         use crate::dictation_coordinator::Phase;
         let state = match snapshot.phase {
             Phase::Listening => {

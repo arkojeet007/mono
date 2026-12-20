@@ -17,8 +17,8 @@ use koru_draw::theme;
 use koru_i18n::{Key, Lang};
 use koru_settings::{
     CaretColorChoice, CaretHeightChoice, CaretWidthChoice, CloseBehaviorChoice, DensityChoice,
-    DictationGesture, DictationInput, DictationLanguage, DictationTier, GlobalSettings,
-    LanguageChoice, ScrollSpeedChoice, ThemeChoice, ViewModeChoice,
+    DictationGesture, DictationInput, DictationLanguage, DictationShortcut, DictationTier,
+    GlobalSettings, LanguageChoice, ScrollSpeedChoice, ThemeChoice, ViewModeChoice,
 };
 use koru_ui::DropdownOption;
 
@@ -39,6 +39,9 @@ pub(crate) struct Rows<'a> {
     pub(crate) close_behavior: CloseBehaviorChoice,
     pub(crate) renderer: &'a RendererRow,
     pub(crate) voice: &'a VoiceFacts,
+    /// Dictation into other apps; `None` draws no card.
+    pub(crate) other_apps: Option<&'a crate::OtherApps>,
+    pub(crate) shortcut_awaited: bool,
     pub(crate) voice_language: &'a DictationLanguage,
     pub(crate) voice_input: &'a DictationInput,
     pub(crate) voice_tier: DictationTier,
@@ -92,6 +95,7 @@ pub(crate) fn appearance(b: &mut Builder<'_>, rows: &Rows<'_>) {
     );
 
     b.card(None);
+    logo_row(b, lang, theme::is_dark());
     base_row(b, lang, theme::is_dark());
     accent_row(b, lang, theme::is_dark());
     text_rendering::rows(b, lang);
@@ -318,6 +322,27 @@ fn document_font_rows(b: &mut Builder<'_>, rows: &Rows<'_>) {
             })
             .collect(),
     );
+}
+
+/// The Koru logo tone for one theme: Colorful first (previewed as the rainbow
+/// mark inside the first swatch), then theme ink and the accent hues tuned for
+/// that theme. Each theme keeps its own; neither is derived from the other.
+fn logo_row(b: &mut Builder<'_>, lang: Lang, dark: bool) {
+    let tones = if dark {
+        theme::LOGO_TONES_DARK
+    } else {
+        theme::LOGO_TONES_LIGHT
+    };
+    let now = theme::logo_color(dark);
+    let mut swatches = vec![(Action::LogoColor(dark, None), None, now.is_none())];
+    swatches.extend(tones.iter().map(|&rgb| {
+        (
+            Action::LogoColor(dark, Some(rgb)),
+            Some(theme::rgb_hex(rgb)),
+            now == Some(rgb),
+        )
+    }));
+    b.row_logo_swatches(koru_i18n::t(lang, Key::SettingsLogoTone), None, swatches);
 }
 
 /// The base colour for one theme: the theme's own first, then the tints
@@ -765,6 +790,81 @@ pub(crate) fn voice(b: &mut Builder<'_>, rows: &Rows<'_>) {
             &voice.consent_action,
         );
     }
+    other_apps(b, rows);
+}
+
+/// The chords offered for dictation into other apps. A setting holds any chord
+/// the Agent's registrar accepts, so one saved from elsewhere is listed too.
+pub(crate) const OTHER_APPS_CHORDS: [&str; 8] = [
+    "Ctrl+Shift+D",
+    "Ctrl+Alt+D",
+    "Ctrl+Shift+M",
+    "Ctrl+Alt+M",
+    "Ctrl+Win+D",
+    "Shift+Win+D",
+    "Ctrl+Alt+Space",
+    "Ctrl+Shift+Space",
+];
+
+/// **Dictation into other apps**: its switch and its chord.
+///
+/// The chord is chosen from a list, not pressed. A chord pressed in a Koru
+/// window is Koru's own shortcut first, and pressing the one now registered
+/// would start a dictation.
+fn other_apps(b: &mut Builder<'_>, rows: &Rows<'_>) {
+    let Some(apps) = rows.other_apps else {
+        return;
+    };
+    let lang = rows.lang;
+    b.card(Some(koru_i18n::t(lang, Key::SettingsVoiceOtherApps)));
+    let on = rows.section.global_dictation_enabled == Some(true);
+    let first = rows.section.global_dictation_enabled.is_none();
+    b.row_toggle(
+        koru_i18n::t(lang, Key::SettingsVoiceDictateOtherApps),
+        Some(koru_i18n::t(
+            lang,
+            if first && apps.start_on_login {
+                Key::VoiceGlobalNotice
+            } else {
+                Key::VoiceGlobalNoticeNoStartup
+            },
+        )),
+        on,
+        Action::GlobalDictation(!on),
+    );
+    let wanted = rows.section.global_dictation_shortcut.as_str();
+    // Said only once the Agent has answered: the chord just chosen is not
+    // taken merely because it is not registered yet.
+    let taken = (!rows.shortcut_awaited && apps.shortcut.as_deref() != Some(wanted)).then(|| {
+        match apps.shortcut.as_deref() {
+            Some(used) => koru_i18n::fill(
+                koru_i18n::t(lang, Key::SettingsVoiceShortcutTakenUsing),
+                &[wanted, used],
+            ),
+            None => koru_i18n::fill(
+                koru_i18n::t(lang, Key::SettingsVoiceShortcutTaken),
+                &[wanted],
+            ),
+        }
+    });
+    let listed = OTHER_APPS_CHORDS.contains(&wanted);
+    let options = OTHER_APPS_CHORDS
+        .iter()
+        .copied()
+        .chain((!listed).then_some(wanted))
+        .filter_map(|chord| {
+            let shortcut = DictationShortcut::try_new(chord).ok()?;
+            Some((
+                Action::GlobalDictationShortcut(shortcut),
+                DropdownOption::new(chord, chord == wanted),
+            ))
+        })
+        .collect();
+    b.row_dropdown(
+        koru_i18n::t(lang, Key::VoiceGlobalShortcut),
+        taken.as_deref(),
+        options,
+    );
 }
 
 // ----------------------------------------------------------------- System

@@ -204,8 +204,9 @@ fn route_catalog_is_unique_and_schema_complete() {
     // app connections': consent's read and decision, and the connections
     // list, edit and revoke. Seven are the v2 Cloud catalog's: binding,
     // catalog read, unit pull and push, the v2 sync token, the v2
-    // descriptor and discovery. Three are Cloud plan and usage reads.
-    assert_eq!(ROUTES.len(), 71);
+    // descriptor and discovery. Four are Cloud plan and usage reads, the plan
+    // in both versions.
+    assert_eq!(ROUTES.len(), 72);
     let mut ids = BTreeSet::new();
     let mut method_paths = BTreeSet::new();
     for route in ROUTES {
@@ -225,6 +226,7 @@ fn route_catalog_is_unique_and_schema_complete() {
             route.path == "/v1/account"
                 || route.path.starts_with("/v1/account/")
                 || route.path.starts_with("/v1/oauth/")
+                || route.path == "/v2/account/cloud-plan"
         );
     }
 }

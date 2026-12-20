@@ -43,7 +43,7 @@ pub struct WorkspaceScope {
 pub struct ProjectSummary {
     pub id: ProjectId,
     pub name: String,
-    /// An absolute local path chosen by the user, or none until "Set folder…"
+    /// An absolute local path chosen by the user, or none until *Change folder*
     /// supplies one. A project with no root launches from today's default; a
     /// project whose root has gone missing refuses to launch instead of
     /// silently falling back.

@@ -34,6 +34,20 @@ pub fn lang() -> Lang {
     koru_i18n::current()
 }
 
+/// Which number a typed slash date puts first on this machine. Read once, like
+/// the language: it is asked for on every keystroke of a new task.
+pub fn typed_date_order() -> koru_editor::utils::when::DateOrder {
+    static ORDER: std::sync::OnceLock<koru_editor::utils::when::DateOrder> =
+        std::sync::OnceLock::new();
+    *ORDER.get_or_init(|| {
+        let system = koru_window::system_locale::system_locale();
+        koru_ui::dates::typed_date_order(&koru_i18n::time::LocaleFormat::for_system(
+            system.as_deref(),
+            None,
+        ))
+    })
+}
+
 /// An epoch instant as the reader's local wall clock. `None` for a
 /// timestamp outside chrono's range — a state a caller shows as absence.
 pub fn local_parts(ms: i64) -> Option<DateTimeParts> {

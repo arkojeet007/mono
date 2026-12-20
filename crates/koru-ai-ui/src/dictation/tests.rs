@@ -15,9 +15,54 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 
 use super::*;
 
+fn transcript() -> koru_ai_wire::ChatTranscript {
+    let now = koru_ai_core::Timestamp::from_millis(1);
+    let chat_id = koru_ai_core::ChatId::new();
+    koru_ai_wire::ChatTranscript {
+        active_attempt: None,
+        sources: Vec::new(),
+        chat: koru_ai_core::Chat {
+            id: chat_id,
+            title: "Test chat".into(),
+            private: false,
+            current_model: koru_ai_core::ModelSelection {
+                provider: koru_ai_core::AiProviderId::parse(koru_ai_core::AiProviderId::OPENAI)
+                    .unwrap(),
+                requested_model: "gpt-test".into(),
+                default_reasoning: koru_ai_core::ReasoningChoice::Default,
+            },
+            branched_from: None,
+            agent_working_folder: None,
+            agent_mode: None,
+            agent_fast: None,
+            pinned_at: None,
+            profile_id: None,
+            bot: None,
+            created_at: now,
+            updated_at: now,
+        },
+        tool_policy: koru_ai_core::ChatToolPolicy {
+            chat_id,
+            mode: koru_ai_core::ToolMode::Manual,
+            workspace_ids: Vec::new(),
+        },
+        tool_activities: Vec::new(),
+        notices: Vec::new(),
+        messages: Vec::new(),
+        blocks: Vec::new(),
+        pinned_documents: Vec::new(),
+        feedback: Vec::new(),
+        usage: Vec::new(),
+        reasoning_control: None,
+        agent_commands: None,
+        attachments: Vec::new(),
+    }
+}
+
 fn surface() -> ChatSurface {
     let mut surface = ChatSurface::new();
     surface.validated_ready = true;
+    surface.transcript = Some(transcript());
     surface.offer_dictation(true);
     surface.composer_rect();
     surface
@@ -28,6 +73,16 @@ fn listening(level: u8) -> Option<DictationShown> {
         level,
         listening: true,
         finishing: false,
+        realtime: true,
+    })
+}
+
+fn listening_compact(level: u8) -> Option<DictationShown> {
+    Some(DictationShown {
+        level,
+        listening: true,
+        finishing: false,
+        realtime: false,
     })
 }
 
@@ -68,34 +123,29 @@ fn the_microphone_is_in_the_footer_just_before_send() {
     assert_eq!(surface.focus, Focus::Composer);
 }
 
-/// **Recording, the footer is the recording row**: the waveform filling the
-/// free width, the timer, ✕ and ■ — ■ where send was — and the microphone
-/// and the toolbar's controls are gone. The text area is unchanged above.
+/// **Recording replaces the idle microphone with the compact inline pill**
+/// (`■ 0:07 ·▂█▅·`) beside Send, hiding the Agent chip while keeping `+` and
+/// Send in place. The session's end restores the idle composer.
 #[test]
-fn recording_turns_the_footer_into_waveform_timer_cancel_and_stop() {
+fn recording_shows_inline_pill_beside_send() {
     let mut surface = surface();
-    let text_before = surface.composer_text_rect();
-    let send = surface.send_button();
     let now = Instant::now();
     assert!(surface.show_dictation(listening(4), now));
     assert!(surface.dictating());
+    surface.composer_rect();
 
-    let (_, frame) = surface.dictation_frame(now).expect("the row is shown");
-    let waveform = frame.rect_of(WAVEFORM).expect("a waveform");
-    let timer = frame.rect_of(TIMER).expect("a timer");
-    let cancel = frame.node(CANCEL).expect("✕").rect;
-    let stop = frame.node(STOP).expect("■").rect;
+    let send = surface.send_button();
+    let (_, frame) = surface.dictation_frame(now).expect("the pill is shown");
+    let stop = frame.node(STOP).expect("■ pill").rect;
     assert!(
-        waveform.x < timer.x && timer.x < cancel.x && cancel.x < stop.x,
-        "in reading order"
+        stop.x + stop.w < send.x,
+        "inline pill sits directly left of send: {stop:?} {send:?}"
     );
     assert!(
-        waveform.w > timer.w + cancel.w + stop.w,
-        "the waveform fills what is left: {waveform:?}"
+        (stop.y - send.y).abs() < 0.5 && (stop.h - send.h).abs() < 0.5,
+        "inline pill aligns vertically with send: {stop:?} {send:?}"
     );
-    assert!((stop.x - send.x).abs() < 0.5 && (stop.w - send.w).abs() < 0.5);
     assert!(frame.diagnostics.is_empty(), "{:?}", frame.diagnostics);
-    assert_eq!(surface.composer_text_rect(), text_before, "the text stays");
 
     let mut scene = Scene::new();
     surface.draw(&mut scene, Affine::IDENTITY);
@@ -106,7 +156,7 @@ fn recording_turns_the_footer_into_waveform_timer_cancel_and_stop() {
     assert!(!surface.dictating());
     assert!(
         surface.dictation_frame(now).is_none(),
-        "and the row is gone"
+        "and the pill is gone"
     );
 }
 
@@ -183,23 +233,21 @@ fn cancel_removes_only_the_dictated_words() {
     assert_eq!(composer.text(), "Typed first. ");
 }
 
-/// **What a press means while recording**: ✕ cancels; ■ — and any other
-/// press on the composer — stops and keeps; a press elsewhere is ordinary.
+/// **What a press means while recording**: clicking the pill or text stops and
+/// keeps; clicking an enabled Send stops-and-sends; clicking *Switch to High
+/// accuracy* in Compact mode upgrades; a press outside the composer is ordinary.
 #[test]
-fn a_press_while_recording_is_cancel_on_the_cross_and_stop_on_the_composer() {
+fn a_press_while_recording_stops_sends_or_switches_tier() {
     let mut surface = surface();
+    surface.set_viewport(Rect::new(0.0, 0.0, 900.0, 700.0));
     assert_eq!(
         surface.dictation_press_at(10.0, 10.0),
         None,
         "nothing is recording"
     );
     surface.show_dictation(listening(3), Instant::now());
+    surface.composer_rect();
 
-    let (x, y) = centre(node(&surface, CANCEL));
-    assert_eq!(
-        surface.dictation_press_at(x, y),
-        Some(DictationPress::Cancel)
-    );
     let (x, y) = centre(node(&surface, STOP));
     assert_eq!(surface.dictation_press_at(x, y), Some(DictationPress::Stop));
     let (x, y) = centre(surface.composer_text_rect());
@@ -207,6 +255,22 @@ fn a_press_while_recording_is_cancel_on_the_cross_and_stop_on_the_composer() {
         surface.dictation_press_at(x, y),
         Some(DictationPress::Stop),
         "a press in the text is spent on the stop"
+    );
+    // While empty, Send is disabled (dimmed) and does not arm StopAndSend.
+    let (sx, sy) = centre(surface.send_button());
+    assert_eq!(
+        surface.dictation_press_at(sx, sy),
+        Some(DictationPress::Stop)
+    );
+    // Once spoken words stream in, Send becomes active and stops-and-sends.
+    {
+        let composer = surface.dictation_composer();
+        assert!(composer.begin_composition(()));
+        composer.update_composition((), "Can you hear me now?");
+    }
+    assert_eq!(
+        surface.dictation_press_at(sx, sy),
+        Some(DictationPress::StopAndSend)
     );
     let composer = surface.composer_hit_rect;
     assert_eq!(
@@ -216,6 +280,20 @@ fn a_press_while_recording_is_cancel_on_the_cross_and_stop_on_the_composer() {
     );
     // A press that did reach the surface on the composer is spent there.
     assert_eq!(surface.dictation_mouse_down(x, y), Some(true));
+
+    // Compact mode draws the clickable *Switch to High accuracy* link.
+    surface.dictation_composer().cancel_composition(());
+    surface.show_dictation(listening_compact(3), Instant::now());
+    let mut scene = Scene::new();
+    surface.draw(&mut scene, Affine::IDENTITY);
+    let link = surface
+        .dictation_switch_link_for_host_test()
+        .expect("Compact mode exposes Switch to High accuracy link");
+    let (lx, ly) = centre(link);
+    assert_eq!(
+        surface.dictation_press_at(lx, ly),
+        Some(DictationPress::SwitchToHighAccuracy)
+    );
 }
 
 /// **Escape while recording never arms the stop of a running reply** — the
@@ -304,13 +382,22 @@ fn a_stall_catches_up_a_few_bars_and_starts_again() {
     assert!(recording.phase(start + Duration::from_secs(60)) < 0.01);
 }
 
-/// **■ is spent once the recording is stopped**, and ✕ still cancels while
-/// the last words are being finished.
+/// **The inline pill is disabled while transcribing** (`◌ Transcribing…`) and
+/// Send stays disabled until the final transcript commits.
 #[test]
-fn stop_is_disabled_while_finishing_and_cancel_still_works() {
+fn stop_and_send_are_disabled_while_finishing() {
     let mut surface = surface();
     let now = Instant::now();
     surface.show_dictation(listening(5), now);
+    {
+        let composer = surface.dictation_composer();
+        assert!(composer.begin_composition(()));
+        composer.update_composition((), "Some spoken words");
+    }
+    assert!(
+        surface.dictation_send_enabled(),
+        "send enabled once words stream in"
+    );
     surface.show_dictation(
         Some(DictationShown {
             finishing: true,
@@ -318,17 +405,46 @@ fn stop_is_disabled_while_finishing_and_cancel_still_works() {
         }),
         now,
     );
+    surface.composer_rect();
     let (_, frame) = surface.dictation_frame(now).unwrap();
-    assert!(frame.node(STOP).unwrap().state.disabled, "■ is spent");
-    let (x, y) = centre(frame.node(CANCEL).unwrap().rect);
-    assert_eq!(
-        surface.dictation_press_at(x, y),
-        Some(DictationPress::Cancel)
+    assert!(frame.node(STOP).unwrap().state.disabled, "pill is spent");
+    assert!(
+        !surface.dictation_send_enabled(),
+        "send disabled while transcribing"
     );
 }
 
-/// The two buttons are named in every language the app speaks, and the
-/// microphone's tooltip teaches the shortcut documents use.
+/// **Inline High accuracy download** replaces the composer status with the
+/// progress row and a `Cancel` pill beside dimmed Send.
+#[test]
+fn inline_download_shows_cancel_pill_and_requests_cancel() {
+    let mut surface = surface();
+    surface.set_viewport(Rect::new(0.0, 0.0, 900.0, 700.0));
+    assert!(surface.set_dictation_download(Some(DictationDownload {
+        fraction: Some(0.42),
+    })));
+    assert!(surface.dictation_downloading());
+    assert!(!surface.dictation_send_enabled());
+
+    let mut scene = Scene::new();
+    surface.draw(&mut scene, Affine::IDENTITY);
+    let (_, frame) = surface
+        .dictation_frame(Instant::now())
+        .expect("cancel pill is shown");
+    let cancel = frame.node(DOWNLOAD_CANCEL).expect("Cancel pill").rect;
+    assert!(frame.diagnostics.is_empty(), "{:?}", frame.diagnostics);
+
+    let (x, y) = centre(cancel);
+    assert!(surface.mouse_down(x, y));
+    assert!(surface.take_wants_cancel_voice_download());
+    assert!(!surface.take_wants_cancel_voice_download(), "once");
+
+    assert!(surface.set_dictation_download(None));
+    assert!(!surface.dictation_downloading());
+}
+
+/// All dictation strings are translated in every language the app speaks, and
+/// the microphone's tooltip teaches the shortcut documents use.
 #[test]
 fn the_controls_say_what_they_do() {
     for lang in koru_i18n::Lang::ALL {
@@ -336,6 +452,16 @@ fn the_controls_say_what_they_do() {
             koru_i18n::Key::AiDictate,
             koru_i18n::Key::AiDictationCancel,
             koru_i18n::Key::AiDictationStop,
+            koru_i18n::Key::AiDictationListening,
+            koru_i18n::Key::AiDictationAddingWords,
+            koru_i18n::Key::AiDictationTranscribing,
+            koru_i18n::Key::AiDictationBatchBefore,
+            koru_i18n::Key::AiDictationBatchAppendBefore,
+            koru_i18n::Key::AiDictationSwitchHighAccuracy,
+            koru_i18n::Key::AiDictationBatchAfter,
+            koru_i18n::Key::AiDictationBatchAppendAfter,
+            koru_i18n::Key::AiDictationDownloadingHighAccuracy,
+            koru_i18n::Key::AiDictationCancelDownload,
         ] {
             assert!(!koru_i18n::t(lang, key).is_empty(), "{lang:?} {key:?}");
         }
@@ -356,6 +482,7 @@ fn the_controls_say_what_they_do() {
     }
 
     surface.show_dictation(listening(1), Instant::now());
+    surface.composer_rect();
     let (x, y) = centre(node(&surface, STOP));
     surface.dictation_hover((0.0, 0.0), x, y);
     assert_eq!(

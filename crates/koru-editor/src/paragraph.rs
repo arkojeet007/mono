@@ -215,6 +215,11 @@ pub struct Paragraph {
     /// [`theme::TITLE_LEVEL`] without carrying `meta.heading`, so making the
     /// title a heading is not an edit anybody's peer receives.
     pub is_title: bool,
+    /// The title's chips stand on a line of their own under it, in the gap
+    /// the title keeps below itself, rather than after its last word. They
+    /// are the page's controls there: a press edits the value, and what has
+    /// none yet is offered. See [`Body::title_chips_below`](crate::Body::title_chips_below).
+    pub chips_below: bool,
     /// The dictation splice this row is carrying, or `None`.
     ///
     /// **While it is `Some`, [`text`](Self::text) is the *composed* string** —
@@ -333,6 +338,7 @@ impl Paragraph {
             metrics: theme::DocMetrics::BASE,
             shaped: 0,
             is_title: false,
+            chips_below: false,
             composition: None,
             ime_caret_hidden: false,
             selected: false,
@@ -497,6 +503,9 @@ impl Paragraph {
         {
             chips.insert(0, crate::chips::ChipSpec::List(list));
         }
+        if self.chips_below {
+            crate::chips::offer_unset(&mut chips);
+        }
         chips
     }
 
@@ -505,12 +514,14 @@ impl Paragraph {
     /// the due chip, in the Tasks page's order: where the task is filed, then
     /// when it is due.
     pub(crate) fn wear_title_chips(&mut self) {
-        let Some(list) = self.list else {
-            return;
-        };
-        let chip = crate::chips::ChipSpec::List(list);
-        if self.is_title && !self.chips.contains(&chip) {
-            self.chips.insert(0, chip);
+        if let Some(list) = self.list {
+            let chip = crate::chips::ChipSpec::List(list);
+            if self.is_title && !self.chips.contains(&chip) {
+                self.chips.insert(0, chip);
+                self.dirty = true;
+            }
+        }
+        if self.chips_below && crate::chips::offer_unset(&mut self.chips) {
             self.dirty = true;
         }
     }

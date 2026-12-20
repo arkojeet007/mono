@@ -453,3 +453,41 @@ fn hovering_an_answer_is_a_change_and_a_press_cursor() {
         "no change, no redraw"
     );
 }
+
+/// The icon stands before the words and pushes everything after it along, and
+/// the chip is that much wider.
+#[test]
+fn a_leading_icon_makes_room_for_itself() {
+    let mut e = engine();
+    let now = Instant::now();
+    let saved = || Toast::new("Saved".into(), Some("Open"), now).with_secondary("Undo");
+    let (plain, led) = (saved(), saved().with_leading_icon(koru_draw::icons::CHECK));
+    let (a, b) = (
+        plain.rect(&mut e, OVER, 600.0),
+        led.rect(&mut e, OVER, 600.0),
+    );
+    let lead = b.w - a.w;
+    assert!(lead > 14.0, "{lead}");
+    assert_eq!(a.h, b.h);
+    let inset = |toast: &Toast, e: &mut TextEngine, chip: Rect| {
+        toast.action_rect(e, OVER, 600.0).unwrap().x - chip.x
+    };
+    assert_eq!(inset(&led, &mut e, b) - inset(&plain, &mut e, a), lead);
+    let close = led.close_rect(&mut e, OVER, 600.0).unwrap();
+    assert_eq!(close.x + close.w + PAD_X, b.x + b.w);
+}
+
+#[test]
+fn a_toast_of_words_alone_has_nothing_to_press_and_still_goes() {
+    let mut e = engine();
+    let now = Instant::now();
+    let closable = Toast::new("Saved on this computer.".into(), None, now);
+    let full = closable.rect(&mut e, OVER, 600.0).w;
+    let t = closable.without_close();
+    assert!(t.targets(&mut e, OVER, 600.0).is_empty());
+    assert_eq!(full - t.rect(&mut e, OVER, 600.0).w, GAP + CLOSE);
+    assert_eq!(t.deadline(now), Some(now + HOLD));
+    assert_eq!(t.deadline(now + HOLD), None);
+    assert!(t.animating(now + HOLD));
+    assert!(t.alpha(now + HOLD + FADE).is_none());
+}

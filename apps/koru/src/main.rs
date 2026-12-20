@@ -40,14 +40,17 @@ mod cloud_desktop;
 pub(crate) mod code;
 mod console;
 mod diff;
+mod dock_button;
 mod feedback;
 mod format;
+mod global_dictation;
 mod input_engine;
 mod leaf;
 pub(crate) mod mainview;
 mod manage;
 mod manager_view;
 mod mini_app;
+mod new_tab;
 mod ocr_view;
 pub(crate) mod panes;
 mod reminder_settings;
@@ -63,6 +66,7 @@ mod session_tab;
 mod settings_view;
 mod socials_view;
 mod support;
+mod task_pane;
 mod taskbar;
 mod tasks;
 mod tasks_view;
@@ -180,6 +184,7 @@ impl Host for Manager {
     }
 
     fn exiting(&mut self) {
+        self.agent.last_words();
         if let Some(session) = &self.support {
             session.borrow_mut().end();
         }
@@ -345,6 +350,7 @@ impl Host for Manager {
     /// ships a few builds a day the offer simply never came back for that one.
     /// A person keeping unsaved work has said nothing about the build.
     fn update_close_refused(&self) {
+        self.agent.leaving(false);
         let accepted = self
             .agent
             .update_feed()
@@ -447,6 +453,7 @@ impl Host for Manager {
                     Some(koru_workspace_host::AgentAsk::AgentDisconnected)
                 }
                 agent::FromTheAgent::CloseForUpdate => {
+                    self.agent.leaving(true);
                     Some(koru_workspace_host::AgentAsk::CloseForUpdate)
                 }
                 agent::FromTheAgent::ShowWhatsNew { version } => {
@@ -470,6 +477,14 @@ impl Host for Manager {
                             block: block.map(|block| block.to_string()),
                         },
                     )))
+                }
+                agent::FromTheAgent::Launch { id, intent } => {
+                    let arrival = self.agent.arrival(id);
+                    mainview::launcher::arrived::ask(intent, arrival)
+                }
+                agent::FromTheAgent::RecentsCleared { profile, at } => {
+                    mainview::opened::recents_cleared_elsewhere(profile, at);
+                    None
                 }
                 agent::FromTheAgent::ShowSupport => {
                     Some(koru_workspace_host::AgentAsk::ShowSupport)
@@ -648,6 +663,19 @@ impl Host for Manager {
         ManagerView::Container(Box::new(view))
     }
 
+    fn duplicate_new_tab(
+        &mut self,
+        ws: &WorkspaceDoc,
+        opens_on: Box<dyn std::any::Any>,
+    ) -> Option<ManagerView> {
+        let opens_on = opens_on.downcast().ok()?;
+        let mut view = self.duplicate(ws);
+        if let ManagerView::Container(main) = &mut view {
+            main.seat(*opens_on);
+        }
+        Some(view)
+    }
+
     /// The shell swapped the document under every view.
     ///
     /// Exactly what `initial` does to a document before a view is built over
@@ -669,6 +697,12 @@ impl Host for Manager {
             ws,
             doc,
             PopoutClose::default(),
+        ))))
+    }
+
+    fn open_task(&mut self, ws: &WorkspaceDoc, node: NodeId) -> Option<ManagerView> {
+        Some(ManagerView::Task(Box::new(task_pane::TaskPane::open(
+            ws, node,
         ))))
     }
 

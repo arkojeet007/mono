@@ -16,7 +16,7 @@
 //!
 //! ## Dead under test, and that is the point
 //!
-//! `SearchSurface::start_reader` is `None` under `cfg(test)`, so no unit test
+//! `LauncherSurface::start_reader` is `None` under `cfg(test)`, so no unit test
 //! dials the developer's own store — see the testing section of `AGENTS.md`.
 //! The consequence is that the worker and every message it *sends* have no
 //! caller in a test build. Allowed here, module-scoped, rather than annotating
@@ -48,6 +48,8 @@ pub(super) enum SearchReadKind {
         cursor: Option<String>,
         /// Only this profile's chats among the AI hits (AI schema 13).
         profile: Option<koru_store_core::ids::ProfileId>,
+        /// With what this device opened lately, for that profile.
+        recents: bool,
     },
 }
 
@@ -82,6 +84,8 @@ pub(super) enum BackgroundWork {
     /// everything here is: a download's progress is asked twice a second, and
     /// none of it may sit in front of a keystroke's query.
     Reader(super::offer::ReaderCommand),
+    /// Forget what this device opened.
+    ClearRecents(koru_store_core::ids::ProfileId),
 }
 
 pub(super) struct NavigationRecord {
@@ -137,6 +141,11 @@ pub(super) enum SearchReadResult {
     /// The reader's state, as the Store answered a [`BackgroundWork::Reader`]
     /// — every command answers with it.
     Reader(Result<koru_store_wire::reader::ReaderState>),
+    /// The mark the clearing left, or why nothing was cleared.
+    RecentsCleared {
+        profile: koru_store_core::ids::ProfileId,
+        result: Result<i64>,
+    },
 }
 
 pub(super) struct SearchReadResponse {
@@ -196,6 +205,7 @@ impl SearchReader {
                             include_ai,
                             cursor,
                             profile,
+                            recents,
                         } => {
                             let body = FederatedSearchRequest {
                                 query,
@@ -204,6 +214,7 @@ impl SearchReader {
                                 include_ai,
                                 cursor,
                                 profile,
+                                include_recents: recents && profile.is_some(),
                             };
                             SearchReadResult::FederatedPage {
                                 append,
@@ -356,6 +367,7 @@ impl SearchReader {
                                     ReaderCommand::Install(request) => {
                                         store.install_reader(request)
                                     }
+                                    ReaderCommand::TurnOff => store.turn_reader_off(),
                                     ReaderCommand::Stop => store.stop_reader_install(),
                                     ReaderCommand::Decline => store.decline_reader(),
                                 }
@@ -365,6 +377,20 @@ impl SearchReader {
                                     // Zero: the reader answers no query.
                                     seq: 0,
                                     result: SearchReadResult::Reader(result),
+                                })
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        BackgroundWork::ClearRecents(profile) => {
+                            let result = history_store
+                                .call(|client| client.clear_recents(profile))
+                                .map(|cleared| cleared.cleared_at_ms);
+                            if catalog_tx
+                                .send(SearchReadResponse {
+                                    seq: 0,
+                                    result: SearchReadResult::RecentsCleared { profile, result },
                                 })
                                 .is_err()
                             {
@@ -405,6 +431,10 @@ impl SearchReader {
 
     /// Ask for the workspace catalog, on the background channel so it cannot
     /// delay a keystroke.
+    pub(super) fn clear_recents(&self, profile: koru_store_core::ids::ProfileId) {
+        let _ = self.background.send(BackgroundWork::ClearRecents(profile));
+    }
+
     pub(super) fn request_catalog(&self) {
         let _ = self.background.send(BackgroundWork::Catalog);
     }

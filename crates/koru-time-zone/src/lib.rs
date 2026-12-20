@@ -5,7 +5,8 @@
 //! `koru-core` owns the three temporal values, canonical zone-name shape, and
 //! the [`ZoneRules`] seam. This crate is the layer above it that owns the IANA
 //! database and OS zone detection. It knows no document, reminder, Store,
-//! setting, process clock, or UI type.
+//! setting, process clock, or UI type. [`to_temporal`] is the one step from a
+//! parsed phrase to what is stored, shared by every surface that takes one.
 //!
 //! Both implementations use Koru's documented DST policy: a fold chooses the
 //! earlier instant; a gap moves the skipped wall reading forward by the size
@@ -22,6 +23,9 @@ use koru_core::time::{
 };
 
 mod canonical;
+mod stored;
+
+pub use stored::{Parsed, to_temporal, to_temporal_in};
 
 /// Why an explicit timezone could not become IANA rules.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

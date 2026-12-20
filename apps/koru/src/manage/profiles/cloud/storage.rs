@@ -3,20 +3,110 @@
 //! A whole account snapshot and one validity deadline; no policy evaluation,
 //! local byte estimates, network I/O or recurring polling.
 use super::*;
-use koru_account_wire::cloud_plan::CloudPlanResponseV1;
+use koru_account_wire::cloud_plan::{
+    AssistantCallsV2, CloudPlanResponseV1, CloudPlanResponseV2, CloudTier, Decimal, PolicyV1,
+    UsageReason, UsageState,
+};
 use koru_agent_wire::CloudPlanPayload;
 use std::time::{Duration, Instant};
 
+/// Koru Free's hosted assistant actions today, as the plan read says.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum AssistantDay {
+    /// Not Koru Free: no daily count.
+    NotCounted,
+    /// Koru Free, read from a server without the v2 read: shown as
+    /// unavailable, never as 0.
+    Unavailable,
+    Known(AssistantCallsV2),
+}
+
+/// What the storage page shows of the account's plan: from `cloud-plan-v2`,
+/// or from the frozen V1 read when the agent talks to an older server.
+#[derive(Clone)]
+pub(crate) struct PlanView {
+    pub evaluated_at_millis: Decimal,
+    pub valid_until_millis: Option<Decimal>,
+    pub policy: PolicyV1,
+    pub usage: UsageView,
+    pub assistant_calls: AssistantDay,
+}
+
+#[derive(Clone)]
+pub(crate) struct UsageView {
+    pub state: UsageState,
+    pub reason: Option<UsageReason>,
+    /// What counts against the allowance.
+    pub used_bytes: Option<Decimal>,
+    /// The allowance less what is used; uploads in flight are not taken off.
+    pub available_bytes: Option<Decimal>,
+}
+
+impl PlanView {
+    fn decode(json: &str) -> Option<Self> {
+        if let Ok(plan) = serde_json::from_str::<CloudPlanResponseV2>(json) {
+            let used = plan
+                .usage
+                .stored_bytes
+                .filter(|_| plan.usage.state == UsageState::Known);
+            let available = plan.usage.total_bytes.zip(used).and_then(|(total, used)| {
+                Decimal::new(total.get().saturating_sub(used.get()).max(0)).ok()
+            });
+            return Some(Self {
+                evaluated_at_millis: plan.evaluated_at_millis,
+                valid_until_millis: plan.valid_until_millis,
+                usage: UsageView {
+                    state: plan.usage.state,
+                    reason: plan.usage.reason,
+                    used_bytes: used,
+                    available_bytes: available,
+                },
+                assistant_calls: plan
+                    .assistant_calls
+                    .map_or(AssistantDay::NotCounted, AssistantDay::Known),
+                policy: plan.policy,
+            });
+        }
+        let plan: CloudPlanResponseV1 = serde_json::from_str(json).ok()?;
+        Some(Self {
+            evaluated_at_millis: plan.evaluated_at_millis,
+            valid_until_millis: plan.valid_until_millis,
+            usage: UsageView {
+                state: plan.usage.state,
+                reason: plan.usage.reason,
+                used_bytes: plan.usage.used_bytes,
+                available_bytes: plan.usage.available_bytes,
+            },
+            assistant_calls: if plan.policy.tier == CloudTier::Free {
+                AssistantDay::Unavailable
+            } else {
+                AssistantDay::NotCounted
+            },
+            policy: plan.policy,
+        })
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Snapshot {
-    pub plan: CloudPlanResponseV1,
+    pub plan: PlanView,
     deadline: Option<Instant>,
     pub stale: bool,
 }
 impl Snapshot {
     fn decode(payload: &CloudPlanPayload, elapsed: Duration, now: Instant) -> Option<Self> {
-        let plan: CloudPlanResponseV1 = serde_json::from_str(payload.as_str()).ok()?;
-        let deadline = match plan.valid_until_millis {
+        let plan = PlanView::decode(payload.as_str())?;
+        // The count is read again when Free's UTC day resets, as the plan is
+        // when its policy changes.
+        let resets = match &plan.assistant_calls {
+            AssistantDay::Known(calls) => Some(calls.resets_at_millis),
+            _ => None,
+        };
+        let until = match (plan.valid_until_millis, resets) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        let deadline = match until {
             None => None,
             Some(until) => {
                 let lifetime = until.get().checked_sub(plan.evaluated_at_millis.get())?;
@@ -218,7 +308,7 @@ impl ProfilesController {
             .flatten()
     }
     pub(crate) fn cloud_storage_words(&self, lang: Lang) -> String {
-        use koru_account_wire::cloud_plan::{AllowanceV1, UsageReason, UsageState};
+        use koru_account_wire::cloud_plan::AllowanceV1;
         let storage = &self.cloud.storage;
         let t = |key| koru_i18n::t(lang, key);
         let size = |value: koru_account_wire::cloud_plan::Decimal| {
@@ -266,14 +356,6 @@ impl ProfilesController {
                     &[&size(used)],
                 ));
             }
-            if let Some(limit) =
-                koru_account_wire::cloud_plan::note_limit_for_tier(plan.policy.tier)
-            {
-                lines.push(koru_i18n::fill(
-                    t(TextKey::CloudStorageFreeNoteLimit),
-                    &[&koru_i18n::number::decimal(lang, limit)],
-                ));
-            }
             match plan.usage.state {
                 UsageState::Building => lines.push(t(TextKey::CloudStorageCalculating).into()),
                 UsageState::Unknown => lines.push(
@@ -288,6 +370,13 @@ impl ProfilesController {
                 ),
                 UsageState::Known => {}
             }
+            match &plan.assistant_calls {
+                AssistantDay::Known(calls) => lines.push(assistant_day_words(lang, calls)),
+                AssistantDay::Unavailable => {
+                    lines.push(t(TextKey::CloudAssistantCallsUnavailable).into())
+                }
+                AssistantDay::NotCounted => {}
+            }
         } else {
             lines.push(
                 t(if storage.checking() {
@@ -301,6 +390,39 @@ impl ProfilesController {
         lines.push(t(TextKey::CloudStorageBasis).into());
         lines.join("\n")
     }
+}
+
+/// "Assistant actions today: 37 of 500. Resets at 01:00 (00:00 UTC)." The
+/// reset in the reader's local time first, UTC beside it.
+fn assistant_day_words(lang: Lang, calls: &AssistantCallsV2) -> String {
+    let locale = koru_i18n::time::LocaleFormat::for_system(Some(lang.tag()), None);
+    let resets = calls.resets_at_millis.get();
+    let clock = |parts: Option<koru_i18n::time::DateTimeParts>| {
+        parts
+            .map(|parts| locale.time_input(parts))
+            .unwrap_or_default()
+    };
+    let utc = chrono::DateTime::from_timestamp_millis(resets).map(|moment| {
+        use chrono::{Datelike, Timelike};
+        koru_i18n::time::DateTimeParts {
+            year: moment.year(),
+            month: moment.month() as u8,
+            day: moment.day() as u8,
+            hour: moment.hour() as u8,
+            minute: moment.minute() as u8,
+            second: moment.second() as u8,
+        }
+    });
+    let count = |value: Decimal| koru_i18n::number::decimal(lang, value.get().max(0) as u64);
+    koru_i18n::fill(
+        koru_i18n::t(lang, TextKey::CloudAssistantCalls),
+        &[
+            &count(calls.used),
+            &count(calls.limit),
+            &clock(crate::format::local_parts(resets)),
+            &clock(utc),
+        ],
+    )
 }
 
 #[cfg(test)]
@@ -387,17 +509,6 @@ mod tests {
                             )));
                         }
                     }
-                }
-                if let Some(limit) =
-                    koru_account_wire::cloud_plan::note_limit_for_tier(plan.policy.tier)
-                {
-                    assert!(
-                        words.contains(&koru_i18n::fill(
-                            t(TextKey::CloudStorageFreeNoteLimit),
-                            &[&koru_i18n::number::decimal(lang, limit)],
-                        )),
-                        "{name}"
-                    );
                 }
                 match plan.usage.state {
                     UsageState::Building => {

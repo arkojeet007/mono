@@ -4,7 +4,8 @@
 //! paginates must restart on `usage_revision_changed`, never combine epochs.
 use super::*;
 use koru_account_wire::cloud_plan::{
-    CloudPlanResponseV1, CloudUsageWorkspacesQueryV1, CloudUsageWorkspacesResponseV1, ReadUuid,
+    CloudPlanResponseV1, CloudPlanResponseV2, CloudUsageWorkspacesQueryV1,
+    CloudUsageWorkspacesResponseV1, ReadUuid,
     documents::{CloudUsageDocumentsQueryV1, CloudUsageDocumentsResponseV1},
 };
 
@@ -78,6 +79,38 @@ impl AccountClient {
         Ok(response)
     }
 
+    /// The plan with Koru Free's assistant count (`cloud-plan-v2`), or the
+    /// frozen V1 read when an older server does not serve v2 (404). The
+    /// caller then shows Free's count as unavailable, never as 0.
+    pub fn cloud_plan_read_cancelable(
+        &self,
+        authorization: &AccountAuthorization<'_>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<CloudPlanRead, ClientError> {
+        if cancelled() {
+            return Err(ClientError::Transport(TransportError::Timeout));
+        }
+        match self.execute::<CloudPlanResponseV2>(
+            RouteId::ReadCloudPlanV2,
+            vec![],
+            Some(authorization),
+            false,
+            None,
+        ) {
+            Ok(plan) if cancelled() => {
+                drop(plan);
+                Err(ClientError::Transport(TransportError::Timeout))
+            }
+            Ok(plan) => Ok(CloudPlanRead::V2(plan)),
+            Err(
+                ClientError::Api { status: 404, .. } | ClientError::ApiWithoutCode { status: 404 },
+            ) => self
+                .cloud_plan_cancelable(authorization, cancelled)
+                .map(CloudPlanRead::V1),
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn cloud_usage_workspaces(
         &self,
         authorization: &AccountAuthorization<'_>,
@@ -106,5 +139,23 @@ impl AccountClient {
             return Err(ClientError::InvalidResponse);
         }
         Ok(page)
+    }
+}
+
+/// One plan read: v2 from a current server, V1 from an older one.
+#[derive(Clone, Debug)]
+pub enum CloudPlanRead {
+    V2(CloudPlanResponseV2),
+    V1(CloudPlanResponseV1),
+}
+
+impl CloudPlanRead {
+    /// The answer exactly as the server sent it, for a reader that decodes
+    /// either version itself.
+    pub fn to_json(&self) -> Result<String, serde_json::Error> {
+        match self {
+            Self::V2(plan) => serde_json::to_string(plan),
+            Self::V1(plan) => serde_json::to_string(plan),
+        }
     }
 }

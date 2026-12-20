@@ -622,8 +622,11 @@ const THEME_RECORDS: [Entry; 15] = [
             plain("koru_draw::theme::ACCENT_CHOICES_DARK", Story::NoStoryYet),
             plain("koru_draw::theme::BASE_TINTS_LIGHT", Story::NoStoryYet),
             plain("koru_draw::theme::BASE_TINTS_DARK", Story::NoStoryYet),
+            plain("koru_draw::theme::LOGO_TONES_LIGHT", Story::NoStoryYet),
+            plain("koru_draw::theme::LOGO_TONES_DARK", Story::NoStoryYet),
             plain("koru_draw::theme::set_accent_color", Story::Nonvisual),
             plain("koru_draw::theme::set_base_color", Story::Nonvisual),
+            plain("koru_draw::theme::set_logo_color", Story::Nonvisual),
         ],
     ),
     record(
@@ -1522,7 +1525,9 @@ const DRAWING_RECORDS: [Entry; 19] = [
         DESKTOP_ANDROID_PARTIAL,
         &[
             plain("koru_draw::brand::draw_logo", Story::NoStoryYet),
+            plain("koru_draw::brand::draw_logo_colorful", Story::NoStoryYet),
             plain("koru_draw::brand::draw_logo_tinted", Story::NoStoryYet),
+            plain("koru_draw::brand::logo_icon_rgba", Story::Nonvisual),
             plain("koru_draw::brand::BrandIcon", Story::NoStoryYet),
             plain_with(
                 "koru_draw::brand::ProfileMark",

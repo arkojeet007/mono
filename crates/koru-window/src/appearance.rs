@@ -86,6 +86,8 @@ pub struct Appearance {
     pub density: Density,
     /// How many steps a wheel notch moves: 1, 2, 3, 4, 8 or 16.
     pub scroll_speed: u8,
+    /// The Koru logo tone chosen per theme, light then dark; `None` is colorful.
+    pub logo: [Option<u32>; 2],
     /// The accent chosen per theme, light then dark; `None` follows it.
     pub accent: [Option<u32>; 2],
     pub zoom: f32,
@@ -144,6 +146,10 @@ impl Appearance {
             },
             density: Density::parse(section.density.token()),
             scroll_speed: section.scroll_speed.factor(),
+            logo: [
+                section.logo_color_light.map(koru_settings::RgbColor::rgb),
+                section.logo_color_dark.map(koru_settings::RgbColor::rgb),
+            ],
             accent: [
                 section.accent_color_light.map(koru_settings::RgbColor::rgb),
                 section.accent_color_dark.map(koru_settings::RgbColor::rgb),
@@ -184,6 +190,8 @@ impl Appearance {
         }
         theme::set_density(self.density);
         theme::set_wheel_speed(self.scroll_speed);
+        theme::set_logo_color(false, self.logo[0]);
+        theme::set_logo_color(true, self.logo[1]);
         theme::set_accent_color(false, self.accent[0]);
         theme::set_accent_color(true, self.accent[1]);
         theme::set_zoom(self.zoom);

@@ -216,6 +216,19 @@ pub(crate) fn open(
         }
     }
 
+    // What this device opened lately, for the launcher. A disposable cache,
+    // so one that will not open costs the Recent list and nothing else.
+    match koru_api_gateway_core::recents::RecentsStore::open(&koru_channel::local_root_beside(
+        store_root,
+    )) {
+        Ok(recents) => {
+            state.set_recents(recents);
+        }
+        Err(error) => {
+            tracing::error!(%error, "recents.db could not open; the recent list is unavailable");
+        }
+    }
+
     // The delegate transport (D12): this device's worker over its private,
     // root-qualified endpoint. Composed whether or not the worker is up —
     // the Agent starts it after this gateway — so the routes exist from the

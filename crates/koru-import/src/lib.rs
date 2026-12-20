@@ -149,6 +149,12 @@ pub enum ImportWarningCode {
     EvernoteMergedTableCells,
     /// One note could not be imported and was left out; the rest were kept.
     EvernoteNoteOmitted,
+    /// A folder, or something else that holds no bytes. Takes the name.
+    FileIsNotRegularFile,
+    /// More than one stored file may hold. Takes the name.
+    FileExceedsSizeLimit,
+    /// Gone, locked, or not on this computer yet. Takes the name.
+    FileCouldNotBeRead,
 }
 
 impl ImportWarningCode {
@@ -167,6 +173,9 @@ impl ImportWarningCode {
             Self::EvernoteUnknownElement => "evernote_unknown_element",
             Self::EvernoteMergedTableCells => "evernote_merged_table_cells",
             Self::EvernoteNoteOmitted => "evernote_note_omitted",
+            Self::FileIsNotRegularFile => "file_is_not_regular_file",
+            Self::FileExceedsSizeLimit => "file_exceeds_size_limit",
+            Self::FileCouldNotBeRead => "file_could_not_be_read",
         }
     }
 }

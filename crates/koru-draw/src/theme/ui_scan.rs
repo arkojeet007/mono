@@ -58,6 +58,10 @@ const MIGRATED: &[&str] = &[
     // leaves; its tokens are in `onboarding/setup/tokens.rs`.
     "crates/koru-workspace-host/src/onboarding/setup.rs",
     "crates/koru-workspace-host/src/onboarding/setup/leaves.rs",
+    // The Launcher (launcher Plan 1.3b): its tree and its leaves; its sizes
+    // are named beside the tree.
+    "crates/koru-search-ui/src/elements.rs",
+    "crates/koru-search-ui/src/elements/leaves.rs",
 ];
 
 const ALLOWANCES: &str = include_str!("../../ui-allowances.txt");

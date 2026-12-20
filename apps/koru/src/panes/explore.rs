@@ -938,7 +938,7 @@ pub struct ExploreView {
     code_worktree_ended_counts: HashMap<String, usize>,
     /// Collapsed worktree summary per row: `(any_needs_you, running_provider_ids, ended_count)`.
     code_worktree_collapsed_badges: HashMap<NodeId, (bool, Vec<String>, usize)>,
-    /// Informational rows under a project (e.g. *Koru Code needs Git 2.36 or later*).
+    /// Informational rows under a project (e.g. *Projects need Git 2.36 or later*).
     code_info_rows: HashSet<NodeId>,
     rows: Vec<Row>,
     scroll: f32,
@@ -1788,7 +1788,7 @@ impl ExploreView {
     /// Every session this window has heard of, running and not. What a run
     /// view's pass reads `handover` off, so the surface is told where a
     /// takeover stands by the session's own catalog rather than by guessing —
-    /// and what the `+` menu filters into live shells and agents.
+    /// and what the session menu filters into live shells and agents.
     pub fn agent_sessions(&self) -> &[SessionSummary] {
         &self.agent_sessions
     }
@@ -1852,6 +1852,8 @@ impl ExploreView {
         // being typed in. The container drops its field on the same press.
         self.rail.end_new_list();
         self.rail.clear_queue_focus();
+        self.empty_cta = None;
+        self.empty_subscribe = None;
         self.clear_hover();
         self.rebuild_manifest_rows();
     }
@@ -2771,14 +2773,17 @@ impl ExploreView {
             .agent_projects
             .iter()
             .find(|p| NodeId::from_uuid(p.id.as_uuid()) == node)?;
-        if project.root_directory.is_none() {
-            return None;
-        }
+        (project.root_directory.is_some() && self.agent_project_has_git(project.id))
+            .then_some(project.id)
+    }
+
+    /// Whether the project's folder is in a Git repository, as far as it has
+    /// been read.
+    pub fn agent_project_has_git(&self, id: ProjectId) -> bool {
         matches!(
-            self.code_worktrees.get(&project.id),
+            self.code_worktrees.get(&id),
             Some(koru_session_protocol::WorktreeListOutcome::Worktrees { .. })
         )
-        .then_some(project.id)
     }
 
     /// Whether this row names a session (as against a project group).
@@ -4702,6 +4707,9 @@ impl ExploreView {
         viewport: (f32, f32),
         id: ProfileId,
     ) -> Option<Rect> {
+        if self.live().map(|p| p.kind) != Some(PopoverKind::Profiles) {
+            return None;
+        }
         let band = self.popover_list_band(area, viewport)?;
         let k = self
             .rows_for(PopoverKind::Profiles)
@@ -4737,10 +4745,25 @@ impl ExploreView {
         changed
     }
 
-    /// A right-click on the popover. A workspace row asks the container for
-    /// its menu and the page stays, the row lit as the menu's subject; any
-    /// other row, and the panel itself, swallow the press — a right-click
-    /// is not a gesture a Profile row or a heading has.
+    /// Keep the profile that owns an open context menu visibly hot.
+    pub fn highlight_popover_profile(&mut self, id: ProfileId) -> bool {
+        let Some(index) = self.popover_rows().iter().position(|row| {
+            matches!(row, PopoverRow::Profile(i)
+                if self.profiles.get(*i).is_some_and(|p| p.id == id))
+        }) else {
+            return false;
+        };
+        let Some(popover) = self.popover.as_mut().filter(|p| !p.closing) else {
+            return false;
+        };
+        let changed = popover.hover != Some(index);
+        popover.hover = Some(index);
+        changed
+    }
+
+    /// A right-click on the popover. A workspace or profile row asks the
+    /// container for its menu and the page stays, the row lit as the menu's
+    /// subject; any other row, and the panel itself, swallow the press.
     pub fn popover_context_menu(
         &mut self,
         area: Rect,
@@ -4751,18 +4774,32 @@ impl ExploreView {
         let Some((i, row, _)) = self.popover_part_at(area, viewport, x, y) else {
             return Outcome::Consumed;
         };
-        let PopoverRow::Workspace(index) = row else {
-            return Outcome::Consumed;
-        };
-        let Some(workspace) = self.workspaces.get(index).map(|w| w.id) else {
-            return Outcome::Consumed;
-        };
-        if let Some(p) = self.popover.as_mut() {
-            p.hover = Some(i);
-        }
-        Outcome::WorkspaceMenu {
-            workspace,
-            at: (x, y),
+        match row {
+            PopoverRow::Workspace(index) => {
+                let Some(workspace) = self.workspaces.get(index).map(|w| w.id) else {
+                    return Outcome::Consumed;
+                };
+                if let Some(p) = self.popover.as_mut() {
+                    p.hover = Some(i);
+                }
+                Outcome::WorkspaceMenu {
+                    workspace,
+                    at: (x, y),
+                }
+            }
+            PopoverRow::Profile(index) => {
+                let Some(profile) = self.profiles.get(index).map(|p| p.id) else {
+                    return Outcome::Consumed;
+                };
+                if let Some(p) = self.popover.as_mut() {
+                    p.hover = Some(i);
+                }
+                Outcome::ProfileMenu {
+                    profile,
+                    at: (x, y),
+                }
+            }
+            _ => Outcome::Consumed,
         }
     }
 
@@ -5494,7 +5531,7 @@ impl ExploreView {
             NavigatorMode::Documents => icons::FILES,
             NavigatorMode::Files => icons::FOLDER,
             NavigatorMode::Tasks => icons::CHECK_SQUARE_OFFSET,
-            NavigatorMode::Code => icons::CODE,
+            NavigatorMode::Code => icons::CUBE,
             // Named by the surface, so the mode row and the column cannot
             // disagree about which picture means *artifacts*.
             NavigatorMode::Artifacts => koru_artifacts_ui::MODE_ICON,
@@ -6172,7 +6209,7 @@ impl ExploreView {
         }
 
         // The empty-state button, which stands where the rows would be.
-        if self.empty_cta.is_some_and(|cta| cta.contains(x, y)) {
+        if self.rows.is_empty() && self.empty_cta.is_some_and(|cta| cta.contains(x, y)) {
             return self.empty_state().2;
         }
         if koru_features::cloud_sync() && self.empty_subscribe.is_some_and(|cta| cta.contains(x, y))
@@ -6556,6 +6593,25 @@ impl ExploreView {
         }
     }
 
+    /// A right-click on the apps rail: workspace tiles open their workspace
+    /// menu and the profile tile opens the current profile's menu.
+    pub fn apps_rail_context_menu(&mut self, rail: Rect, x: f32, y: f32) -> Outcome {
+        match self.rail_hit(rail, x, y) {
+            Some(apps_rail::Hit::Workspace(workspace)) => Outcome::WorkspaceMenu {
+                workspace,
+                at: (x, y),
+            },
+            Some(apps_rail::Hit::Profile) => match self.current_profile {
+                Some(profile) => Outcome::ProfileMenu {
+                    profile,
+                    at: (x, y),
+                },
+                None => Outcome::Consumed,
+            },
+            _ => Outcome::Consumed,
+        }
+    }
+
     /// What a right-click in the column means.
     ///
     /// A row wants its node menu. Empty space in the rows band offers importing;
@@ -6564,12 +6620,9 @@ impl ExploreView {
     /// Opening a menu is the container's job; this updates the pane's selection
     /// and reports the nodes the menu is about.
     pub fn context_menu(&mut self, area: Rect, x: f32, y: f32) -> Outcome {
-        if let Some(apps_rail::Hit::Workspace(workspace)) = self.rail_hit(self.rail_of(area), x, y)
-        {
-            return Outcome::WorkspaceMenu {
-                workspace,
-                at: (x, y),
-            };
+        let rail = self.rail_of(area);
+        if rail.contains(x, y) {
+            return self.apps_rail_context_menu(rail, x, y);
         }
         // The rail owns everything below the heading in tasks mode, on this
         // gesture for the reason it owns `mouse_down`: `self.rows` is the
@@ -6911,7 +6964,9 @@ impl ExploreView {
         } else {
             self.footer_at(area, x, y)
         };
-        let on_cta = popover.is_none() && self.empty_cta.is_some_and(|c| c.contains(x, y));
+        let on_cta = popover.is_none()
+            && self.rows.is_empty()
+            && self.empty_cta.is_some_and(|c| c.contains(x, y));
         let on_subscribe =
             popover.is_none() && self.empty_subscribe.is_some_and(|c| c.contains(x, y));
         let scrollbar =
@@ -8050,12 +8105,14 @@ impl ExploreView {
         if self.workspace_waiting.is_some() {
             return ("", "", Outcome::Consumed);
         }
+        if self.mode == NavigatorMode::Code {
+            return ("No projects yet", "New project", Outcome::NewAgentProject);
+        }
         if matches!(
             self.mode,
             NavigatorMode::Home
                 | NavigatorMode::Tasks
                 | NavigatorMode::Chats
-                | NavigatorMode::Code
                 | NavigatorMode::Socials
                 | NavigatorMode::Artifacts
         ) {
@@ -8329,9 +8386,9 @@ impl ExploreView {
                 return;
             }
             if self.mode == NavigatorMode::Code {
-                self.empty_cta = None;
                 self.empty_subscribe = None;
-                self.draw_code_empty_projects_card(scene, root, engine, area, top, p);
+                self.empty_cta =
+                    self.draw_code_empty_projects_card(scene, root, engine, area, top, p);
                 return;
             }
             let (hint_text, cta_label, _) = self.empty_state();
@@ -8342,7 +8399,7 @@ impl ExploreView {
             // it. A column that only explains why it is empty leaves you to
             // find the answer somewhere else. **No button for Agents**: its
             // sentence already names the way out, and a second launcher beside
-            // the `+` menu would be a second place to keep the profile list
+            // the session menu would be a second place to keep the profile list
             // correct.
             //
             // **Measured here and remembered**, because the hint's height
@@ -8514,6 +8571,7 @@ impl ExploreView {
 
     /// Dashed-border empty state shown beneath the `Projects` heading in Code
     /// mode when no projects exist yet (Frame 1 of `koru-code-experience.pen`).
+    /// Clicking anywhere inside the card opens the same New project action as `+`.
     fn draw_code_empty_projects_card(
         &self,
         scene: &mut Scene,
@@ -8522,12 +8580,12 @@ impl ExploreView {
         area: Rect,
         top: f32,
         p: &theme::Palette,
-    ) {
+    ) -> Option<Rect> {
         let inner = self.content_area(area);
         let pad_x = 12.0_f32;
         let card_w = (inner.w - pad_x * 2.0).max(0.0);
         if card_w < 80.0 {
-            return;
+            return None;
         }
         let card_x = inner.x + pad_x;
         let card_y = top + 8.0;
@@ -8554,8 +8612,16 @@ impl ExploreView {
         );
 
         let rr = scene::rrect(card_rect.x, card_rect.y, card_rect.w, card_rect.h, 8.0);
+        if self.cta_hover {
+            scene::fill(scene, root, p.hover_tint, &rr);
+        }
         let dashed = vello::kurbo::Stroke::new(1.0).with_dashes(0.0, [4.0, 4.0]);
-        scene.stroke(&dashed, root, p.panel_border, None, &rr);
+        let border = if self.cta_hover {
+            p.control_border
+        } else {
+            p.panel_border
+        };
+        scene.stroke(&dashed, root, border, None, &rr);
 
         let mut cy = card_rect.y + pad_y;
 
@@ -8586,6 +8652,7 @@ impl ExploreView {
         // Subtitle ("Projects you open or clone will appear here.")
         let sx = card_rect.x + (card_rect.w - inner_text_w) * 0.5;
         scene::draw_layout(scene, root, &subtitle, sx, cy, Some(p.text_dim));
+        Some(card_rect)
     }
 
     /// The pinned Trash row at the foot of the column.
@@ -8864,10 +8931,7 @@ impl ExploreView {
             } else if let Some(project_id) = self.agent_project_at(row.node) {
                 let glyph = if self.code_github_projects.contains(&project_id) {
                     icons::GITHUB
-                } else if matches!(
-                    self.code_worktrees.get(&project_id),
-                    Some(koru_session_protocol::WorktreeListOutcome::Worktrees { .. })
-                ) {
+                } else if self.agent_project_has_git(project_id) {
                     icons::GIT_BRANCH
                 } else {
                     icons::FOLDER

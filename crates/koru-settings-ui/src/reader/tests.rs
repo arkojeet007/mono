@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! The *Recognize text and images in PDFs* card in each of its states, what each
+//! The *OCR — Text in pictures and PDFs* card in each of its states, what each
 //! button asks the host, and every sentence in eight languages.
 
 use super::*;
@@ -296,7 +296,7 @@ fn the_card_is_on_the_editor_page_and_its_buttons_ask_the_host() {
     assert!(
         !lines(&surface)
             .iter()
-            .any(|l| l == "Recognize text and images in PDFs"),
+            .any(|l| l == "OCR — Text in pictures and PDFs"),
         "a host that says nothing draws no card"
     );
     assert!(surface.set_reader(Some(row(not_downloaded()))));
@@ -307,7 +307,7 @@ fn the_card_is_on_the_editor_page_and_its_buttons_ask_the_host() {
     assert!(
         lines(&surface)
             .iter()
-            .any(|l| l == "Recognize text and images in PDFs")
+            .any(|l| l == "OCR — Text in pictures and PDFs")
     );
     assert!(goto(&mut surface, "Turn on"));
     assert_eq!(surface.page(), crate::PageId::Editor);

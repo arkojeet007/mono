@@ -85,6 +85,28 @@ class CloudStoragePresentationTest {
         assertNull(CloudStorageSnapshot.decode(payload().replace("\"available_bytes\":\"93\"", "\"available_bytes\":\"94\"")))
     }
 
+    private fun payloadV2(stored: String = "7", total: String = "100", algorithm: String = "files-plain-v0") = """
+        {"contract":"cloud-plan-v2","revision":"2","policy_revision":"3","evaluated_at_millis":"1000",
+         "valid_until_millis":"11000",
+         "policy":{"allowance":{"state":"finite","base_bytes":"$total","effective_bytes":"$total"}},
+         "usage":{"state":"known","reason":null,"algorithm":"$algorithm","generation":"fixture",
+          "stored_bytes":"$stored","reserved_bytes":"2","total_bytes":"$total",
+          "headroom_bytes":"${(total.toLong() - stored.toLong() - 2).coerceAtLeast(0)}"},
+         "assistant_calls":{"used":"37","limit":"500","resets_at_millis":"86400000"}}
+    """.trimIndent()
+
+    @Test fun aV2PlanReadsLikeV1AndAcceptsDocumentsCounting() {
+        val value = CloudStorageSnapshot.decode(payloadV2())!!
+        assertEquals(7L, value.used)
+        assertEquals(93L, value.available)
+        assertEquals(2L, value.reserved)
+        assertEquals(400L, CloudStorageSnapshot.decode(payloadV2("600", "1000", "files-and-documents-v1"))!!.available)
+        // V1 never counted documents; a V1 answer claiming so is refused.
+        assertNull(CloudStorageSnapshot.decode(payload().replace("files-plain-v0", "files-and-documents-v1")))
+        assertNull(CloudStorageSnapshot.decode(payloadV2().replace("\"headroom_bytes\":\"91\"", "\"headroom_bytes\":\"92\"")))
+        assertNull(CloudStorageSnapshot.decode(payloadV2().replace("cloud-plan-v2", "cloud-plan-v3")))
+    }
+
     @Test fun partialKnownnessAndUnboundedAreIndependentFacts() {
         val root = JSONObject(payload())
         val usage = root.getJSONObject("usage")

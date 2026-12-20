@@ -952,6 +952,12 @@ pub struct ViewState {
     /// Never set in a document, whose pictures go through
     /// [`Self::wants_paste_image`]. Cleared by the host.
     pub wants_paste_attachment: bool,
+    /// The host can keep a pasted text of more than a line beside the message
+    /// instead of in it. Only the composer policy asks.
+    pub sets_long_paste_aside: bool,
+    /// The text that was pasted to stand beside the message. Cleared by the
+    /// host.
+    pub wants_paste_aside: Option<String>,
     /// Text pasted from **outside** that may carry images (a Word document with
     /// inline pictures). Holds the insertion anchor, selection roots, **and the
     /// text itself**: the editor defers the whole paste to the shell (so it
@@ -1256,6 +1262,8 @@ impl Default for ViewState {
             wants_copy_image: None,
             wants_paste_image: None,
             wants_paste_attachment: false,
+            sets_long_paste_aside: false,
+            wants_paste_aside: None,
             wants_paste_rich: None,
             wants_copy_html: None,
             last_image_pastes: Vec::new(),

@@ -244,12 +244,6 @@ impl CreateForm {
         self.in_flight
     }
 
-    /// Whether nothing has been sent yet: a draft the window may reuse
-    /// rather than open a second form beside it.
-    pub(crate) fn untouched(&self) -> bool {
-        !self.sent && self.in_flight.is_none() && self.live.is_none() && self.ended.is_none()
-    }
-
     /// **Whether the inputs may change**: nothing on its way, and the owner
     /// holds no creation for this draft. Once it does, Retry resumes what
     /// was recorded, so an edit could not reach it.

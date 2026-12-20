@@ -318,13 +318,19 @@ impl Registry {
         }
         let mut rows: Vec<_> = unique
             .into_values()
-            .map(|shell| OpenWorkspace {
-                connection: shell.connection,
-                label: format!(
-                    "{} — {}",
-                    display_name(&shell.workspace_name, "Untitled workspace"),
-                    display_name(&shell.profile_name, "Untitled profile")
-                ),
+            .map(|shell| {
+                let workspace = display_name(&shell.workspace_name, "Untitled workspace");
+                let profile = display_name(&shell.profile_name, "Untitled profile");
+                OpenWorkspace {
+                    connection: shell.connection,
+                    // The profile says which of two workspaces with one name
+                    // this is. Where they are called the same it says nothing.
+                    label: if workspace.to_lowercase() == profile.to_lowercase() {
+                        workspace.to_owned()
+                    } else {
+                        format!("{workspace} · {profile}")
+                    },
+                }
             })
             .collect();
         rows.sort_by(|left, right| {

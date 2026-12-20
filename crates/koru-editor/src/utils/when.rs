@@ -14,12 +14,9 @@
 //! values; resolution performs no I/O or process-global lookup ([ADR-183]
 //! rule 4, [ADR-191] as amended 2026-09-02).
 //!
-//! **[`to_temporal`] is the one place a wall clock becomes a stored deadline**,
-//! and the only thing here that reads the machine — the system zone, through
-//! [`crate::utils::zone::SystemZone`]. It exists so every surface that turns
-//! typed words into a deadline stores the same value: the editor's `/due`, the
-//! Tasks page's picker and its capture row all call it rather than each
-//! resolving a zone of its own ([ADR-206] rule 4).
+//! **[`to_temporal`] is the one place a wall clock becomes a stored deadline**
+//! ([ADR-206] rule 4). It lives in `koru-time-zone`, below this crate, so the
+//! agent's launcher can store the same value without linking an editor.
 //!
 //! [ADR-206]: ../../../../docs/decisions/ADR-201-225.md#adr-206-timemodel--koru-has-three-temporal-types-not-one-with-a-nullable-timezone
 //! [ADR-214]: ../../../../docs/decisions/ADR-201-225.md#adr-214-whenparser--natural-language-dates-are-their-own-crate-with-two-reference-points-and-a-slash-order-that-is-a-parameter
@@ -29,11 +26,12 @@ use koru_core::time::{
     DateOnly, FloatingDateTime, Temporal, TimeZoneName, ZoneRules, ZonedDateTime,
 };
 use koru_time_zone::{IanaZoneRules, ZoneError};
-use koru_when::{DateExpression, Daypart, DueExpression, TemporalExpression, TimeExpression, When};
+pub use koru_time_zone::{Parsed, to_temporal};
+use koru_when::{DateExpression, Daypart, DueExpression, TemporalExpression, TimeExpression};
 
 pub use koru_when::{
     DEFAULT_DATE_ORDER, DateOrder, DueRelation, DurationExpression, DurationOrigin, DurationSign,
-    DurationUnit, Language, Reference,
+    DurationUnit, Language, Reference, SplitDue, split_due_phrase,
 };
 
 /// A device or profile choice used only while resolving week-relative
@@ -98,60 +96,13 @@ pub enum ReminderMoment {
     Zoned(ZonedDateTime),
 }
 
-/// What a phrase resolved to, in the editor's own vocabulary.
-///
-/// Field-for-field [`koru_when::When`], with the two arms carrying the model's
-/// types instead of chrono's. The name is the one the call sites already used,
-/// which is why the swap moved no code outside this file.
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
-pub enum Parsed {
-    /// A day: `friday`, `aug 31`, `in 3d`, `10/28`.
-    Date(DateOnly),
-    /// A wall-clock reading: `tomorrow 9am`, `in 90m`, `+4h`. Floating — it
-    /// says nothing about where the person is, and the commit is what decides.
-    Floating(FloatingDateTime),
-}
-
 /// Parse `input` against `at`. `None` means the grammar does not know the
 /// phrase — the caller opens a picker rather than guessing.
 ///
 /// `order` is passed by the caller rather than defaulted here because locale
 /// decides whether numeric fields are month-first, day-first, or year-first.
 pub fn parse(input: &str, at: Reference, order: DateOrder) -> Option<Parsed> {
-    Some(match koru_when::parse(input, at, order)? {
-        When::Date(d) => Parsed::Date(DateOnly::new(d)),
-        When::Wall(t) => Parsed::Floating(FloatingDateTime::new(t)),
-    })
-}
-
-/// **What a parsed phrase stores.** A day stays a calendar date; a wall clock
-/// crosses the zone seam and becomes the shared instant collaborators can
-/// agree on ([ADR-206]).
-///
-/// One function, every caller — the editor's `/due`, the Tasks page's picker,
-/// the capture row's date word — because two surfaces that each resolved a
-/// zone of their own would store two deadlines for one phrase and both would
-/// look right. The zone is the resolution seam's answer: the workspace's
-/// declared default when it has one, this machine's otherwise.
-///
-/// [ADR-206]: ../../../../docs/decisions/ADR-201-225.md#adr-206-timemodel--koru-has-three-temporal-types-not-one-with-a-nullable-timezone
-pub fn to_temporal(parsed: Parsed) -> Temporal {
-    match parsed {
-        Parsed::Date(d) => Temporal::Date(d),
-        Parsed::Floating(wall) => {
-            Temporal::Zoned(crate::utils::zone::SystemZone::detect().resolve_for_shared(None, wall))
-        }
-    }
-}
-
-/// [`to_temporal`] with the zone in hand — what the test drives, so the
-/// assertion is about the mapping rather than about the machine it runs on.
-#[cfg(test)]
-pub(crate) fn to_temporal_in(parsed: Parsed, zone: &crate::utils::zone::SystemZone) -> Temporal {
-    match parsed {
-        Parsed::Date(d) => Temporal::Date(d),
-        Parsed::Floating(wall) => Temporal::Zoned(zone.resolve_for_shared(None, wall)),
-    }
+    koru_when::parse(input, at, order).map(Parsed::from)
 }
 
 /// Parse with the context's language and resolve for a shared due value.
@@ -758,11 +709,12 @@ mod tests {
         let at = Reference::without_selection(now());
         let day = parse("aug 31", at, DEFAULT_DATE_ORDER).unwrap();
         assert_eq!(
-            to_temporal_in(day, &SystemZone::utc()),
+            koru_time_zone::to_temporal_in(day, &SystemZone::utc()),
             Temporal::Date(DateOnly::new(NaiveDate::from_ymd_opt(2026, 8, 31).unwrap()))
         );
         let timed = parse("tomorrow 9am", at, DEFAULT_DATE_ORDER).unwrap();
-        let Temporal::Zoned(zoned) = to_temporal_in(timed, &SystemZone::utc()) else {
+        let Temporal::Zoned(zoned) = koru_time_zone::to_temporal_in(timed, &SystemZone::utc())
+        else {
             panic!("a clock crosses the zone seam and is stored as an instant");
         };
         assert_eq!(
@@ -786,7 +738,8 @@ mod tests {
     fn a_timed_phrase_on_a_selected_day_counts_from_that_day() {
         let on_far = Reference::on_day(now(), far());
         let timed = parse("+9h", on_far, DEFAULT_DATE_ORDER).unwrap();
-        let Temporal::Zoned(zoned) = to_temporal_in(timed, &SystemZone::utc()) else {
+        let Temporal::Zoned(zoned) = koru_time_zone::to_temporal_in(timed, &SystemZone::utc())
+        else {
             panic!("a clock is an instant");
         };
         assert_eq!(
@@ -806,7 +759,8 @@ mod tests {
             DEFAULT_DATE_ORDER,
         )
         .unwrap();
-        let Temporal::Zoned(from_today) = to_temporal_in(today, &SystemZone::utc()) else {
+        let Temporal::Zoned(from_today) = koru_time_zone::to_temporal_in(today, &SystemZone::utc())
+        else {
             panic!("a clock is an instant");
         };
         assert_eq!(
@@ -823,7 +777,10 @@ mod tests {
     fn the_public_door_and_the_injected_one_agree_on_a_date() {
         let at = Reference::without_selection(now());
         let day = parse("in 3d", at, DEFAULT_DATE_ORDER).unwrap();
-        assert_eq!(to_temporal(day), to_temporal_in(day, &SystemZone::utc()));
+        assert_eq!(
+            to_temporal(day),
+            koru_time_zone::to_temporal_in(day, &SystemZone::utc())
+        );
     }
 
     /// The `/due` parser edge's complete pre-Piece-1 mapping contract. A day

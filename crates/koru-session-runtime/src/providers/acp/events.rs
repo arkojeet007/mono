@@ -150,10 +150,17 @@ impl AcpControl {
                     );
                 }
                 let used = update["used"].as_u64().ok_or_else(malformed)?;
-                let size = update["size"]
+                let mut size = update["size"]
                     .as_u64()
                     .filter(|size| *size > 0)
                     .ok_or_else(malformed)?;
+                if self.config.route.is_claude() {
+                    size = super::claude::effective_context_size(
+                        self.turn_model.as_ref().map(|model| model.as_str()),
+                        used,
+                        size,
+                    );
+                }
                 if self.native_session.is_none() {
                     let native = params["sessionId"]
                         .as_str()
@@ -181,6 +188,9 @@ impl AcpControl {
                     self.fast = super::models::fast_option(update);
                     // And the level it is at (D70).
                     self.thought_level = super::models::thought_level(update);
+                    if let Some(model) = super::models::current_model(update) {
+                        self.turn_model = Some(model);
+                    }
                 }
                 let moved = self.follow_mode(super::modes::current(update));
                 return self.report_mode(moved);

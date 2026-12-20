@@ -42,6 +42,7 @@ pub use koru_api_wire::{BOTS_METRICS_CAPABILITY, GatewayStatus, WorkspaceLifecyc
 pub use koru_api_wire::{
     FederatedSearchHit, FederatedSearchPage, FederatedSearchRequest, FederatedSearchResponse,
     SearchSource, SearchSourceState, SearchSourceStatus,
+    recents::{RecentItem, RecentKind, RecordRecent},
 };
 pub mod events;
 pub mod grants;
@@ -612,9 +613,43 @@ impl Client {
                     state: SearchSourceState::Complete,
                     error_code: None,
                 }],
+                // The list is the gateway's. A bare Store has none.
+                recents: None,
+                recents_cleared_at_ms: None,
             });
         }
         self.gateway_json("/v1/search", request)
+    }
+
+    /// Put something the person just opened at the top of this device's recent
+    /// list. Read it back through [`search`](Self::search) with
+    /// `include_recents`.
+    #[cfg(feature = "ai")]
+    pub fn record_recent(
+        &self,
+        opened: &koru_api_wire::recents::RecordRecent,
+    ) -> Result<koru_api_wire::recents::RecordedRecent> {
+        self.gateway_json("/v1/recents", opened)
+    }
+
+    /// Forget everything `profile` opened on this device, in every one of its
+    /// workspaces. Answers the new clear token.
+    #[cfg(feature = "ai")]
+    pub fn clear_recents(
+        &self,
+        profile: koru_ai_core::ProfileId,
+    ) -> Result<koru_api_wire::recents::ClearedRecents> {
+        let body = serde_json::to_vec(&koru_api_wire::recents::ClearRecents {
+            profile_id: profile,
+        })
+        .map(Bytes::from)
+        .map_err(|_| {
+            Error::new(
+                Code::InvalidRequest,
+                "The gateway request could not be encoded.",
+            )
+        })?;
+        self.gateway_request_json(reqwest::Method::DELETE, "/v1/recents", Some(body))
     }
 
     fn gateway_json<T: serde::de::DeserializeOwned>(

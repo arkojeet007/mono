@@ -133,10 +133,6 @@ const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../crates/koru-ui/src/label_chip.rs"),
     ),
     (
-        "crates/koru-ui/src/launcher.rs",
-        include_str!("../../../../../../crates/koru-ui/src/launcher.rs"),
-    ),
-    (
         "crates/koru-ui/src/lib.rs",
         include_str!("../../../../../../crates/koru-ui/src/lib.rs"),
     ),
@@ -475,6 +471,10 @@ const KORU_UI_MODULES: &[(&str, Module)] = &[
     ("divider", Module::Records(&["C-DIVIDER"])),
     ("dropdown", Module::Records(&["C-DROPDOWN"])),
     (
+        "el_leaves",
+        Module::Excluded("draws the recorded field, switch, chip and calendar as element leaves"),
+    ),
+    (
         "emoji_row",
         Module::Excluded("welcome branch widget; UI Lab record pending"),
     ),
@@ -486,7 +486,6 @@ const KORU_UI_MODULES: &[(&str, Module)] = &[
     ("key_chip", Module::Records(&["C-KEY-CHIP"])),
     ("keys", Module::Records(&["H-KEYS"])),
     ("label_chip", Module::Records(&["C-LABEL-CHIP"])),
-    ("launcher", Module::Records(&["C-LAUNCHER"])),
     ("logo", Module::Records(&["C-LOGO"])),
     (
         "measurement_badge",

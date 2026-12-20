@@ -298,7 +298,22 @@ impl<T: TabElement> TabStrip<T> {
         }
     }
 
+    /// Open `tab` and show it: in the place of the tab in front when that one
+    /// [`gives_way`](TabElement::gives_way), and at the end of Main otherwise.
     pub fn push(&mut self, tab: T) -> usize {
+        if self.active_group == TabGroup::Main
+            && !self.main.is_empty()
+            && self.main.active_tab().gives_way()
+        {
+            return self.pinned.len() + self.main.replace_active(tab);
+        }
+        self.push_beside(tab)
+    }
+
+    /// Open `tab` at the end of Main and show it, whatever is in front. For a
+    /// tab that must join one that would [give way](TabElement::gives_way) —
+    /// asking for another New Tab while looking at one.
+    pub fn push_beside(&mut self, tab: T) -> usize {
         // With pins holding the strip up, a lone placeholder is only a floor —
         // pushing real content over it replaces it rather than joining it.
         // Unless the host says the placeholder is not to be replaced: a

@@ -48,6 +48,8 @@ use crate::routing_log::RoutingLog;
 use crate::{Paths, service};
 use koru_window::SearchGeometry;
 
+pub mod launcher;
+
 fn profile_account_binding(value: &str) -> Option<ProfileAccountBinding> {
     KoruIdentityId::from_str(value)
         .ok()
@@ -55,34 +57,13 @@ fn profile_account_binding(value: &str) -> Option<ProfileAccountBinding> {
 }
 
 struct DeferredOpen {
-    target: koru_search_ui::Target,
+    chosen: launcher::Chosen,
     stage: DeferredStage,
     deadline: Instant,
 }
 
-#[derive(Clone)]
-enum VoiceIntent {
-    Enable,
-    Disable,
-    Startup(bool),
-    Shortcut(String, u64),
-}
-
-struct VoiceWrite {
-    intent: VoiceIntent,
-    receipt: koru_api_client::ConfirmedWrite<koru_settings::GlobalSettings>,
-}
-
-#[derive(Clone, Copy)]
-enum VoiceStartStage {
-    Closing,
-    Prepare,
-    Starting,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum VoiceAttemptOrigin {
-    Surface,
     Tray,
     Hotkey,
 }
@@ -91,8 +72,6 @@ enum VoiceAttemptOrigin {
 enum WindowTransition {
     ClosingSearch,
     ReadySearch,
-    ClosingVoice,
-    ReadyVoice,
 }
 
 struct PendingReminderSnooze {
@@ -191,7 +170,6 @@ trait GlobalDictationSink: Send {
     fn prepare_target(&self);
     fn start_prepared(&self);
     fn discard_prepared(&self);
-    fn cancel(&self, reason: crate::global_input::CancelReason);
     fn finish(&self);
     fn press(
         &self,
@@ -219,9 +197,6 @@ impl GlobalDictationSink for crate::dictation_coordinator::Handle {
     }
     fn discard_prepared(&self) {
         crate::dictation_coordinator::Handle::discard_prepared(self);
-    }
-    fn cancel(&self, reason: crate::global_input::CancelReason) {
-        crate::dictation_coordinator::Handle::cancel(self, reason);
     }
     fn finish(&self) {
         crate::dictation_coordinator::Handle::finish(self);
@@ -483,6 +458,22 @@ fn search_window_height(geometry: &SearchGeometry) -> f32 {
         .clamp(search_min_height(), search_max_height())
 }
 
+/// Where the search window appears until somebody has dragged it somewhere: in
+/// the middle of the display they are working on, a little above its center.
+/// Left to Windows it starts in a corner, and one step further down each time.
+fn search_window_position(
+    display: crate::global_input::TargetDisplay,
+    height: f32,
+) -> winit::dpi::PhysicalPosition<i32> {
+    let (left, top, right, bottom) = display.work_area;
+    let scale = f64::from(display.dpi.max(96)) / 96.0;
+    let physical = |logical: f32| (f64::from(logical) * scale).round() as i32;
+    winit::dpi::PhysicalPosition::new(
+        left + (right - left - physical(SEARCH_WIDTH)).max(0) / 2,
+        top + (bottom - top - physical(height)).max(0) / 3,
+    )
+}
+
 /// Whether the quit's gateway stop has finished.
 ///
 /// **The winit thread still never waits for it** — the stop runs on its own
@@ -584,37 +575,23 @@ pub struct Agent {
     global_consent: Option<koru_voice_consent::Granted>,
     consent_refresh_generation: u64,
     voice_window: crate::voice_window::VoiceWindowHost,
-    voice_write: Option<VoiceWrite>,
-    voice_retry: Option<VoiceIntent>,
-    voice_forced_off: bool,
-    voice_problem: Option<koru_voice_ui::Problem>,
-    voice_start: Option<VoiceStartStage>,
-    voice_open_waiting: bool,
+    /// What confirms a captured task once the overlay is gone.
+    toast_window: crate::toast_window::ToastWindowHost,
+    /// The tray's *Start dictation* has asked the coordinator to start, and
+    /// it has not yet said whether it is listening.
+    voice_starting: bool,
     voice_attempt: Option<VoiceAttemptOrigin>,
     window_transition: Option<WindowTransition>,
     tray_voice_start: bool,
-    voice_shortcut_prepare: Option<(u64, String)>,
-    overlay: Option<koru_search_ui::SearchSurface>,
+    overlay: Option<koru_search_ui::LauncherSurface>,
     search_geometry: SearchGeometry,
     deferred_open: Option<DeferredOpen>,
-    /// An Agents-menu ask made while no Workspace window was connected —
-    /// `Some(Some(id))` is a session to show, `Some(None)` is New. Spent by
-    /// the next Workspace `Hello`, the `feedback_owed` shape: the window the
-    /// ask is addressed to is the one the launch below is producing.
-    pending_workspace_session: Option<Option<koru_session_protocol::SessionId>>,
+    launching: launcher::Launching,
     /// A chat to open as a tab — a `koru://chat/…` link or an overlay hit —
     /// asked for while no Workspace window of its profile was connected.
     /// Spent by the next Workspace `Hello` of that profile (of any profile
-    /// when the chat's is not known), as [`Self::pending_workspace_session`]
-    /// is by the next of any.
+    /// when the chat's is not known).
     pending_workspace_chat: Option<PendingChat>,
-    /// The last session-host catalog the agents-menu watcher read — what the
-    /// tray's Agents submenu is projected from. Stored whole so the wake path
-    /// only reads; every IPC read happened on the watcher's thread.
-    agents_catalog: crate::agents_menu::AgentsCatalog,
-    /// The watcher's kick: "the catalog may have moved — read it again".
-    /// `None` in direct unit construction, where no watcher runs.
-    agents_menu_kick: Option<std::sync::mpsc::SyncSender<()>>,
     /// How a Store supervisor worker wakes the window loop. Absent only in
     /// direct unit-test construction, where starting services is forbidden.
     event_waker: Option<crate::event::Waker>,
@@ -701,11 +678,11 @@ pub struct Agent {
     dictation: koru_dictation::Dictation,
     /// The physical key whose release finishes the current push-to-talk hold.
     dictation_key: Option<winit::keyboard::PhysicalKey>,
-    /// **A consent step the notification area asked for while no window
-    /// existed.** Spent by the next `Hello` — see
-    /// [`Self::push_voice_setup_to`], and `push_whats_new_to` beside it for the
-    /// same shape and the same reason.
-    voice_setup_owed: bool,
+    /// **Settings on its Voice page, asked for from the notification area
+    /// while no window existed.** Spent by the next `Hello` — see
+    /// `push_voice_settings_to`, and `push_whats_new_to` for the same shape and
+    /// the same reason.
+    voice_settings_owed: bool,
     /// Send feedback asked from the tray while no window existed.
     feedback_owed: bool,
     /// **A microphone chosen in the notification area while no window
@@ -814,18 +791,6 @@ pub struct Agent {
     exit: bool,
 }
 
-/// Which of the two control verbs a tray row asked for.
-///
-/// A type rather than a `bool`, because *release* and *stop* are not two
-/// settings of one switch: one of them leaves voice working and costs the next
-/// dictation a model load, the other ends the process. A `bool` parameter at a
-/// call site would read as `true` and say nothing about which.
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
-enum VoiceVerb {
-    Release,
-    Stop,
-}
-
 /// **Ask the worker on `root` what it is doing, and keep the three facts a menu
 /// may show.**
 ///
@@ -932,19 +897,9 @@ fn system_theme_result(
         .filter(|dark| *dark != current_dark)
 }
 
-fn voice_enable_patch(
-    first_enable: bool,
-    start_on_login_available: bool,
-) -> koru_settings::GlobalPatch {
-    koru_settings::GlobalPatch {
-        global_dictation_enabled: Some(true),
-        start_on_login: (first_enable && start_on_login_available).then_some(true),
-        ..Default::default()
-    }
-}
-
 impl Agent {
     pub fn new(paths: Paths, device_id: String, instance_id: String) -> Self {
+        let launching = launcher::Launching::new(&paths);
         // In-memory Agent fixtures must not probe the production reopen file.
         let reopen_pending = !cfg!(test) && crate::update::Reopen::has_record(&paths);
         let routing_log = if cfg!(test) {
@@ -1008,7 +963,7 @@ impl Agent {
         ));
         Self {
             paths,
-            voice_setup_owed: false,
+            voice_settings_owed: false,
             feedback_owed: false,
             voice_input_owed: None,
             registry: Registry::new(),
@@ -1033,23 +988,16 @@ impl Agent {
             global_consent,
             consent_refresh_generation: 0,
             voice_window: crate::voice_window::VoiceWindowHost::default(),
-            voice_write: None,
-            voice_retry: None,
-            voice_forced_off: false,
-            voice_problem: None,
-            voice_start: None,
-            voice_open_waiting: false,
+            toast_window: crate::toast_window::ToastWindowHost::default(),
+            voice_starting: false,
             voice_attempt: None,
             window_transition: None,
             tray_voice_start: false,
-            voice_shortcut_prepare: None,
             overlay: None,
             search_geometry,
             deferred_open: None,
-            pending_workspace_session: None,
+            launching,
             pending_workspace_chat: None,
-            agents_catalog: crate::agents_menu::AgentsCatalog::default(),
-            agents_menu_kick: None,
             event_waker: None,
             store_running: None,
             reminder_report: crate::reminders::SchedulerReport::default(),
@@ -1110,19 +1058,6 @@ impl Agent {
             quarantine: Vec::new(),
             ignore_blur_until: None,
             exit: false,
-        }
-    }
-
-    /// Install the agents-menu watcher's kick — see [`crate::agents_menu`].
-    pub fn set_agents_menu_kick(&mut self, kick: std::sync::mpsc::SyncSender<()>) {
-        self.agents_menu_kick = Some(kick);
-    }
-
-    /// Say the session catalog may have moved. `try_send`, coalesced: two
-    /// kicks owe the same single re-read, and no watcher is no menu to stale.
-    fn kick_agents_menu(&self) {
-        if let Some(kick) = &self.agents_menu_kick {
-            crate::agents_menu::nudge(kick);
         }
     }
 
@@ -2003,6 +1938,9 @@ impl Agent {
         self.settings
             .on_update(move || settings_waker.wake(AgentEvent::SettingsChanged));
         self.apply_appearance();
+        if !cfg!(test) {
+            self.start_captures(waker.clone());
+        }
         if !cfg!(test) && self.machine_input_enabled && self.global_dictation.is_none() {
             self.global_dictation = Some(Box::new(crate::dictation_coordinator::Handle::spawn(
                 self.paths.clone(),
@@ -2080,19 +2018,13 @@ impl Agent {
         let section = self.settings.authoritative();
         if let Some(coordinator) = &self.global_dictation {
             coordinator.configure(crate::dictation_coordinator::Policy {
-                enabled: section.global_dictation_enabled.unwrap_or(false)
-                    && !self.voice_forced_off,
+                enabled: section.global_dictation_enabled.unwrap_or(false),
                 preferences: koru_dictation::Preferences::from_section(section),
                 consent: self.global_consent.clone(),
             });
         }
-        let voice_owns_shortcut = self.voice_shortcut_prepare.is_some()
-            || self
-                .voice_write
-                .as_ref()
-                .is_some_and(|write| matches!(write.intent, VoiceIntent::Shortcut(_, _)))
-            || self.hotkey_settling.is_some();
-        if voice_owns_shortcut {
+        // A chord that is being taken or put back is left to finish.
+        if self.hotkey_settling.is_some() {
             return;
         }
         let wanted = section.global_dictation_shortcut.as_str();
@@ -2134,136 +2066,25 @@ impl Agent {
         true
     }
 
-    fn voice_model(&self) -> koru_voice_ui::ViewModel {
-        let section = self.settings.authoritative();
-        let saved = match section.global_dictation_enabled {
-            None => koru_voice_ui::Saved::NeverEnabled,
-            Some(false) => koru_voice_ui::Saved::Disabled,
-            Some(true) => koru_voice_ui::Saved::Enabled,
-        };
-        let pending = self
-            .voice_write
-            .as_ref()
-            .map(|write| match write.intent {
-                VoiceIntent::Enable => koru_voice_ui::Pending::Enable,
-                VoiceIntent::Disable => koru_voice_ui::Pending::Disable,
-                VoiceIntent::Startup(_) => koru_voice_ui::Pending::Startup,
-                VoiceIntent::Shortcut(_, _) => koru_voice_ui::Pending::Shortcut,
-            })
-            .or_else(|| {
-                self.hotkey_settling
-                    .as_ref()
-                    .map(|_| koru_voice_ui::Pending::Shortcut)
-            });
-        let phase = match self.global_dictation_snapshot.phase {
-            crate::dictation_coordinator::Phase::Idle if self.voice_start.is_some() => {
-                koru_voice_ui::Phase::Preparing
-            }
-            crate::dictation_coordinator::Phase::Idle => koru_voice_ui::Phase::Idle,
-            crate::dictation_coordinator::Phase::Listening => koru_voice_ui::Phase::Listening,
-            crate::dictation_coordinator::Phase::Finalising => koru_voice_ui::Phase::Finalising,
-        };
-        let shortcut = match &self.dictation_shortcut {
-            crate::tray::Shortcut::Chord(value) => Some(value.clone()),
-            crate::tray::Shortcut::Unknown | crate::tray::Shortcut::Absent => None,
-        };
-        koru_voice_ui::ViewModel {
-            saved,
-            effective_enabled: section.global_dictation_enabled.unwrap_or(false)
-                && !self.voice_forced_off,
-            start_on_login: section.start_on_login,
-            start_on_login_available: self.paths.owns_the_machine(),
-            shortcut,
-            requested_shortcut: self
-                .voice_shortcut_prepare
-                .as_ref()
-                .map(|(_, value)| value.clone())
-                .or_else(|| {
-                    self.voice_write
-                        .as_ref()
-                        .and_then(|write| match &write.intent {
-                            VoiceIntent::Shortcut(value, _) => Some(value.clone()),
-                            _ => None,
-                        })
-                })
-                .or_else(|| {
-                    self.hotkey_settling
-                        .as_ref()
-                        .map(|(_, value)| value.clone())
-                }),
-            pending,
-            phase,
-            problem: self.voice_problem,
-        }
-    }
-
-    fn refresh_voice_surface(&mut self) -> bool {
-        let model = self.voice_model();
-        self.voice_window.set_surface_model(model)
-    }
-
-    fn problem_for_global_refusal(
-        refusal: Option<crate::dictation_coordinator::Refusal>,
-    ) -> koru_voice_ui::Problem {
-        use crate::dictation_coordinator::Refusal;
-        use crate::global_input::Refusal as Target;
-        match refusal {
-            Some(Refusal::Target(Target::ProtectedTarget)) => {
-                koru_voice_ui::Problem::ProtectedTarget
-            }
-            Some(Refusal::Target(Target::TargetChanged | Target::TargetDestroyed)) => {
-                koru_voice_ui::Problem::TargetChanged
-            }
-            Some(Refusal::Target(_)) => koru_voice_ui::Problem::TargetUnavailable,
-            Some(Refusal::Voice(koru_dictation::ErrorCode::ConsentRequired)) => {
-                koru_voice_ui::Problem::ConsentRequired
-            }
-            Some(Refusal::Voice(
-                koru_dictation::ErrorCode::ModelMissing
-                | koru_dictation::ErrorCode::ModelLoadFailed,
-            )) => koru_voice_ui::Problem::ModelUnavailable,
-            Some(Refusal::Voice(koru_dictation::ErrorCode::WorkerUnavailable)) => {
-                koru_voice_ui::Problem::WorkerUnavailable
-            }
-            Some(Refusal::Voice(_)) | Some(Refusal::Disabled | Refusal::DirectPartial) | None => {
-                koru_voice_ui::Problem::Refused
-            }
-        }
-    }
-
-    fn open_voice_surface(&mut self) {
-        if self.voice_window.has_surface() {
-            self.refresh_voice_surface();
-            return;
-        }
-        if self.overlay.is_some() || self.window_transition.is_some() {
-            self.close_overlay();
-            self.voice_window.close_surface();
-            self.window_transition = Some(WindowTransition::ClosingVoice);
-            return;
-        }
-        self.prepare_voice_surface();
-    }
-
-    fn open_voice_surface_fresh(&mut self) {
-        self.voice_problem = None;
-        self.open_voice_surface();
-    }
-
+    /// The tray's *Start dictation*, once Voice is set up.
+    ///
+    /// **A dictation under way is left alone**: the pill shows it and holds
+    /// its stop. With dictation into other apps switched off there is nothing
+    /// to start, so the row shows where the switch is.
     fn handle_installed_voice_tray(&mut self) -> Option<bool> {
         if !matches!(self.voice.row, crate::tray::VoiceRow::Installed) {
             return None;
         }
+        // Consent given in a Koru window since this Agent last looked.
+        self.refresh_global_consent_off_thread();
         if self.global_dictation_snapshot.phase != crate::dictation_coordinator::Phase::Idle {
-            self.open_voice_surface_fresh();
-            return Some(true);
+            return Some(false);
         }
         if self
             .settings
             .authoritative()
             .global_dictation_enabled
             .unwrap_or(false)
-            && !self.voice_forced_off
         {
             self.voice_attempt = Some(VoiceAttemptOrigin::Tray);
             self.tray_voice_start = true;
@@ -2272,33 +2093,7 @@ impl Agent {
             }
             return Some(false);
         }
-        self.open_voice_surface_fresh();
-        Some(true)
-    }
-
-    fn prepare_voice_surface(&mut self) {
-        self.refresh_global_consent_off_thread();
-        if self.global_dictation_snapshot.phase != crate::dictation_coordinator::Phase::Idle {
-            self.voice_open_waiting = false;
-            self.open_voice_surface_now();
-            return;
-        }
-        self.voice_open_waiting = true;
-        if let Some(coordinator) = &self.global_dictation {
-            coordinator.discard_prepared();
-            coordinator.prepare_target();
-            return;
-        }
-        self.voice_open_waiting = false;
-        self.voice_problem = Some(koru_voice_ui::Problem::TargetUnavailable);
-        self.open_voice_surface_now();
-    }
-
-    fn open_voice_surface_now(&mut self) {
-        let lang =
-            koru_i18n::Lang::for_system(koru_window::system_locale::system_locale().as_deref());
-        self.voice_window
-            .open_surface(koru_voice_ui::VoiceSurface::new(lang, self.voice_model()));
+        Some(self.open_voice_settings())
     }
 
     fn refresh_global_consent_off_thread(&mut self) {
@@ -2322,197 +2117,6 @@ impl Agent {
                     consent,
                 });
             });
-    }
-
-    fn start_voice_write(&mut self, intent: VoiceIntent) {
-        if self.voice_write.is_some() {
-            return;
-        }
-        let section = self.settings.authoritative();
-        let patch = match &intent {
-            VoiceIntent::Enable => voice_enable_patch(
-                section.global_dictation_enabled.is_none(),
-                self.paths.owns_the_machine(),
-            ),
-            VoiceIntent::Disable => {
-                self.voice_forced_off = true;
-                koru_settings::GlobalPatch {
-                    global_dictation_enabled: Some(false),
-                    ..Default::default()
-                }
-            }
-            VoiceIntent::Startup(enabled) => koru_settings::GlobalPatch {
-                start_on_login: Some(*enabled),
-                ..Default::default()
-            },
-            VoiceIntent::Shortcut(value, _) => koru_settings::GlobalPatch {
-                global_dictation_shortcut: koru_settings::DictationShortcut::try_new(value.clone())
-                    .ok(),
-                ..Default::default()
-            },
-        };
-        if matches!(intent, VoiceIntent::Enable) {
-            self.voice_forced_off = false;
-        }
-        self.voice_problem = None;
-        self.voice_retry = None;
-        self.voice_write = Some(VoiceWrite {
-            intent,
-            receipt: self.settings.save_confirmed(patch),
-        });
-        self.apply_global_dictation_settings();
-        self.refresh_voice_surface();
-    }
-
-    fn poll_voice_write(&mut self) -> bool {
-        let Some(mut write) = self.voice_write.take() else {
-            return false;
-        };
-        let Some(outcome) = write.receipt.poll() else {
-            self.voice_write = Some(write);
-            return false;
-        };
-        use koru_api_client::ConfirmedOutcome;
-        match outcome {
-            ConfirmedOutcome::Accepted(authoritative) => {
-                self.settings.install_confirmed(authoritative);
-                match &write.intent {
-                    VoiceIntent::Enable => self.voice_forced_off = false,
-                    VoiceIntent::Disable => {
-                        self.voice_forced_off =
-                            self.settings.authoritative().global_dictation_enabled != Some(false);
-                    }
-                    VoiceIntent::Shortcut(value, generation) => {
-                        if let Some(control) = &self.hotkey_control {
-                            if control.commit_dictation(*generation) {
-                                self.hotkey_settling = Some((*generation, value.clone()));
-                            }
-                        }
-                    }
-                    VoiceIntent::Startup(_) => {}
-                }
-                self.voice_problem = None;
-            }
-            ConfirmedOutcome::Stale => {
-                self.rollback_voice_intent(&write.intent);
-            }
-            ConfirmedOutcome::TimedOut => {
-                self.rollback_voice_intent(&write.intent);
-                let disabling = matches!(write.intent, VoiceIntent::Disable);
-                self.voice_retry = Some(write.intent);
-                self.voice_problem = Some(if disabling {
-                    koru_voice_ui::Problem::UnsavedRuntime
-                } else {
-                    koru_voice_ui::Problem::TimedOut
-                });
-            }
-            ConfirmedOutcome::Disconnected => {
-                self.rollback_voice_intent(&write.intent);
-                let disabling = matches!(write.intent, VoiceIntent::Disable);
-                self.voice_retry = Some(write.intent);
-                self.voice_problem = Some(if disabling {
-                    koru_voice_ui::Problem::UnsavedRuntime
-                } else {
-                    koru_voice_ui::Problem::Disconnected
-                });
-            }
-            ConfirmedOutcome::Reconciled { authoritative, .. }
-            | ConfirmedOutcome::ContractMismatch { authoritative } => {
-                self.settings.install_confirmed(authoritative);
-                self.rollback_voice_intent(&write.intent);
-                let disabling = matches!(write.intent, VoiceIntent::Disable);
-                self.voice_retry = Some(write.intent);
-                self.voice_problem = Some(if disabling {
-                    koru_voice_ui::Problem::UnsavedRuntime
-                } else {
-                    koru_voice_ui::Problem::SettingRefused
-                });
-            }
-            ConfirmedOutcome::Refused { .. } => {
-                self.rollback_voice_intent(&write.intent);
-                let disabling = matches!(write.intent, VoiceIntent::Disable);
-                self.voice_retry = Some(write.intent);
-                self.voice_problem = Some(if disabling {
-                    koru_voice_ui::Problem::UnsavedRuntime
-                } else {
-                    koru_voice_ui::Problem::SettingRefused
-                });
-            }
-        }
-        self.apply_global_dictation_settings();
-        self.refresh_voice_surface()
-    }
-
-    fn rollback_voice_intent(&mut self, intent: &VoiceIntent) {
-        if let VoiceIntent::Shortcut(value, generation) = intent
-            && let Some(control) = &self.hotkey_control
-        {
-            if control.rollback_dictation(*generation) {
-                self.hotkey_settling = Some((*generation, value.clone()));
-            }
-        }
-    }
-
-    fn handle_voice_action(&mut self, action: koru_voice_ui::Action) {
-        match action {
-            koru_voice_ui::Action::Enable => self.start_voice_write(VoiceIntent::Enable),
-            koru_voice_ui::Action::Disable => self.start_voice_write(VoiceIntent::Disable),
-            koru_voice_ui::Action::SetStartOnLogin(value) => {
-                self.start_voice_write(VoiceIntent::Startup(value))
-            }
-            koru_voice_ui::Action::SetShortcut(value) => {
-                if koru_settings::DictationShortcut::try_new(value.clone()).is_err() {
-                    self.voice_problem = Some(koru_voice_ui::Problem::SettingRefused);
-                    return;
-                }
-                self.hotkey_generation = self.hotkey_generation.wrapping_add(1);
-                let generation = self.hotkey_generation;
-                if self
-                    .hotkey_control
-                    .as_ref()
-                    .is_some_and(|control| control.prepare_dictation(generation, &value))
-                {
-                    self.voice_shortcut_prepare = Some((generation, value));
-                } else {
-                    self.voice_problem = Some(koru_voice_ui::Problem::ShortcutTaken);
-                }
-            }
-            koru_voice_ui::Action::Start => {
-                self.voice_window.close_surface();
-                self.voice_open_waiting = false;
-                self.window_transition = None;
-                self.voice_attempt = Some(VoiceAttemptOrigin::Surface);
-                self.voice_start = Some(VoiceStartStage::Closing);
-            }
-            koru_voice_ui::Action::Cancel => {
-                if let Some(coordinator) = &self.global_dictation {
-                    coordinator.cancel(crate::global_input::CancelReason::Explicit);
-                }
-            }
-            koru_voice_ui::Action::Retry => {
-                self.refresh_global_consent_off_thread();
-                if let Some(intent) = self.voice_retry.clone() {
-                    self.start_voice_write(intent);
-                } else {
-                    self.voice_problem = None;
-                    self.voice_window.close_surface();
-                    self.voice_open_waiting = false;
-                    self.window_transition = Some(WindowTransition::ClosingVoice);
-                }
-            }
-            koru_voice_ui::Action::Close => {
-                self.voice_window.close_surface();
-                self.voice_open_waiting = false;
-                self.voice_start = None;
-                self.window_transition = None;
-                self.voice_attempt = None;
-                if let Some(coordinator) = &self.global_dictation {
-                    coordinator.discard_prepared();
-                }
-            }
-            koru_voice_ui::Action::PickShortcut => {}
-        }
-        self.refresh_voice_surface();
     }
 
     fn connection(&self, id: ConnectionId) -> Option<&Connection> {
@@ -2937,27 +2541,17 @@ impl Agent {
         self.push(connection, Push::ShowFeedback);
     }
 
-    fn offer_voice_setup(&mut self) {
-        let ids: Vec<ConnectionId> = self.connections.iter().map(|c| c.id()).collect();
-        if ids.is_empty() {
-            self.voice_setup_owed = true;
-            return;
-        }
-        for id in ids {
-            self.push(id, Push::Voice);
-        }
-    }
-
-    /// Hand a latched voice offer to the window that just arrived.
+    /// The tray's *Set up Voice…* and *Voice settings…*: Settings on its
+    /// Voice page, in a Koru window.
     ///
-    /// **Taken, not read**, so it reaches exactly one window and never opens a
-    /// second modal — the agent outlives many shells, and a flag left set would
-    /// greet every one of them with a question somebody answered last week.
-    fn push_voice_setup_to(&mut self, connection: ConnectionId) {
-        if !std::mem::take(&mut self.voice_setup_owed) {
-            return;
+    /// **One place for all of it.** Setting Voice up, its download, the
+    /// microphone, the quality and the shortcut are all on that page, so the
+    /// menu sends a person there and draws nothing of its own.
+    fn open_voice_settings(&mut self) -> bool {
+        if self.offer_voice_settings() {
+            return false;
         }
-        self.push(connection, Push::Voice);
+        self.restore_windows()
     }
 
     /// Hand a latched microphone choice to the window that just arrived.
@@ -3141,6 +2735,43 @@ impl Agent {
                     reminders: reminders.clone(),
                 },
             );
+        }
+    }
+
+    /// Dictation into other apps as this Agent holds it, once the hotkey
+    /// thread has said which chord it got.
+    fn global_dictation_push(&self) -> Option<Push> {
+        let shortcut = match &self.dictation_shortcut {
+            crate::tray::Shortcut::Chord(label) => Some(label.clone()),
+            crate::tray::Shortcut::Absent => None,
+            crate::tray::Shortcut::Unknown => return None,
+        };
+        Some(Push::GlobalDictation {
+            // Only the Windows registrar takes a dictation chord.
+            available: cfg!(windows) && self.machine_input_enabled,
+            start_on_login: self.paths.owns_the_machine(),
+            shortcut,
+        })
+    }
+
+    fn push_global_dictation_to(&mut self, connection: ConnectionId) {
+        if let Some(push) = self.global_dictation_push() {
+            self.push(connection, push);
+        }
+    }
+
+    /// Tell every window what Settings draws for dictation into other apps.
+    ///
+    /// **Said when a registration ends, whether or not the chord moved**: a
+    /// window that asked for a chord another program holds is waiting to hear
+    /// that it was refused.
+    fn broadcast_global_dictation(&mut self) {
+        let Some(push) = self.global_dictation_push() else {
+            return;
+        };
+        let ids: Vec<ConnectionId> = self.connections.iter().map(|c| c.id()).collect();
+        for id in ids {
+            self.push(id, push.clone());
         }
     }
 
@@ -3756,6 +3387,7 @@ impl Agent {
         self.peer_pids.remove(&id);
         self.reopen_claims.remove(&id);
         let removed = self.registry.gone(id);
+        self.launching.prompts.window_gone(id);
         for pending in &mut self.reminder_snoozes {
             if pending.assigned == Some(id) {
                 pending.assigned = None;
@@ -4199,6 +3831,7 @@ impl Agent {
                         workspace.to_storage()
                     ));
                 }
+                self.deliver_waiting_intents(connection, profile, workspace);
                 self.push_pending_reminder_snoozes(connection, profile, workspace);
                 if self.reminder_opens_owed.remove(&profile) || self.reminder_tray_open_owed {
                     self.reminder_tray_open_owed = false;
@@ -4223,6 +3856,7 @@ impl Agent {
                 // answered — a window that connected after registration still
                 // learns it, exactly as it learns the update report.
                 self.push_shortcut_to(connection);
+                self.push_global_dictation_to(connection);
                 // And which agent CLIs are behind, for the reason the update
                 // report is re-sent: the check ran once, possibly hours ago.
                 self.push_agent_clis_to(connection);
@@ -4238,14 +3872,11 @@ impl Agent {
                 // agent outlives many shells and every one of them would
                 // otherwise be greeted by an update that happened last Tuesday.
                 self.push_whats_new_to(connection);
-                // And a voice consent step the notification area asked for
-                // while there was no window to ask it in.
-                self.push_voice_setup_to(connection);
+                // And Settings on its Voice page, asked for from the
+                // notification area while there was no window to show it in.
+                self.push_voice_settings_to(connection);
                 self.push_voice_input_to(connection);
                 self.push_feedback_to(connection);
-                // An Agents-menu ask made while there was no window to send it
-                // to — the launch this Hello answers.
-                self.push_workspace_session_to(connection);
                 // And a chat link or overlay hit that came in meanwhile.
                 self.push_workspace_chat_to(connection);
                 // A hosted commit survives both processes. Reconnect the
@@ -4256,9 +3887,6 @@ impl Agent {
                 // so a window opened mid-pass does not wait for the next
                 // change to learn it (root-catalog Plan 2.2).
                 self.push_root_sync_to(connection);
-                // A window arriving is one of the moments the session catalog
-                // plausibly moved without the watcher hearing it.
-                self.kick_agents_menu();
             }
             Request::WorkspaceChanged {
                 profile,
@@ -4283,17 +3911,28 @@ impl Agent {
                         workspace.to_storage(),
                         self.registry.len()
                     ));
+                    self.deliver_waiting_intents(connection, profile, workspace);
                 }
                 self.reply(connection, id, Response::Ok);
             }
             Request::Active => {
                 self.registry.active(connection);
                 self.reply(connection, id, Response::Ok);
-                // A focus change is the cheapest observable moment at which
-                // sessions were plausibly created or ended in the window the
-                // person just left — the agents-menu gap the module note on
-                // `crate::agents_menu` names. Coalesced; nearly free.
-                self.kick_agents_menu();
+            }
+            Request::AckLauncherIntent { id: intent, state } => {
+                self.routing_log.event(format_args!(
+                    "launcher intent answered connection={} state={state:?}",
+                    connection.0
+                ));
+                match state {
+                    koru_agent_wire::AckState::Received => {
+                        self.launching.prompts.received(&intent, connection);
+                    }
+                    koru_agent_wire::AckState::Done => {
+                        self.launching.prompts.done(&intent);
+                    }
+                }
+                self.reply(connection, id, Response::Ok);
             }
             Request::DictationState { route, state } => {
                 if !workspace_state_authenticated(
@@ -4922,11 +4561,22 @@ impl Agent {
                     .join(",")
             ),
             Push::ShowFeedback => "show-feedback".to_string(),
+            // The kind: an intent can carry what somebody wrote.
+            Push::LauncherIntent { intent, .. } => format!("launcher-intent {}", intent.as_str()),
+            Push::ClearRecents { .. } => "clear-recents".to_string(),
             Push::ShowSupport => "show-support".to_string(),
             Push::Pairing { view } => format!("pairing state={:?}", view.state),
             Push::Shortcut { shortcut } => {
                 format!("shortcut {}", shortcut.as_deref().unwrap_or("none"))
             }
+            Push::GlobalDictation {
+                available,
+                shortcut,
+                ..
+            } => format!(
+                "global-dictation available={available} shortcut={}",
+                shortcut.as_deref().unwrap_or("none")
+            ),
             Push::Quitting => "quitting".to_string(),
             Push::NotificationArea { present } => format!("notification_area present={present}"),
         };
@@ -5017,6 +4667,7 @@ impl Agent {
         // looking at, which reads exactly like nothing happening. A no-op
         // everywhere else.
         koru_window::activate_app();
+        self.dismiss_toast();
         if self.overlay.is_none() {
             // **The caret this overlay draws is the one the main app draws.**
             // The agent is a separate process and cannot see the shell's
@@ -5038,9 +4689,10 @@ impl Agent {
             // `ensure_gateway_off_thread` above has just started. Under `--root`
             // this is what keeps the gate's
             // overlay off the developer's real index.
-            self.overlay = Some(koru_search_ui::SearchSurface::new_at(
+            self.overlay = Some(koru_search_ui::LauncherSurface::new_at(
                 self.paths.explicit_root().map(std::path::Path::to_path_buf),
             ));
+            self.host_overlay();
             // The observation, on its own thread: a client connect is I/O the
             // event loop must not wait on, and an overlay that opens with no
             // gateway simply goes unrecorded. Fires only when the overlay is
@@ -5476,12 +5128,6 @@ impl Agent {
         self.registry.open_workspaces()
     }
 
-    /// The session-host catalog the Agents submenu is drawn from — the
-    /// watcher's last answer, stored by [`AgentEvent::AgentsCatalog`].
-    pub(crate) fn agents_catalog(&self) -> &crate::agents_menu::AgentsCatalog {
-        &self.agents_catalog
-    }
-
     pub(crate) fn store_running(&self) -> Option<bool> {
         self.store_running
     }
@@ -5586,51 +5232,6 @@ impl Agent {
             .is_err()
         {
             koru_ipc::ipc_debug!("voice: could not start a thread to read the worker");
-        }
-    }
-
-    /// **Release the model, or stop the worker** -- on a thread, and never a
-    /// third thing.
-    ///
-    /// Both verbs end in the same place: a fresh reading pushed back through
-    /// [`AgentEvent::VoiceWorkerRead`], so the submenu says what is true rather
-    /// than what was asked for. That matters for `release` in particular: the
-    /// worker refuses one during a dictation and answers with a report that
-    /// still says the model is loaded, and the menu has to believe the report.
-    fn ask_voice_worker_off_thread(&mut self, verb: VoiceVerb) {
-        if cfg!(test) || !koru_voice::available() {
-            return;
-        }
-        let Some(waker) = self.event_waker.clone() else {
-            return;
-        };
-        let root = self.paths.store_dir();
-        if std::thread::Builder::new()
-            .name("koru-agent ask voice".into())
-            .spawn(move || {
-                let asked = match verb {
-                    VoiceVerb::Release => koru_voice_client::ask::release(&root),
-                    VoiceVerb::Stop => koru_voice_client::ask::stop(&root),
-                };
-                // **Stopping leaves nothing to read.** The worker answers with
-                // a report and then ends, so re-asking would race the process
-                // exit and usually report `NotRunning` anyway; saying so
-                // directly is both true and one fewer round trip.
-                let worker = match verb {
-                    VoiceVerb::Stop => None,
-                    VoiceVerb::Release => facts_from(asked),
-                };
-                // A stopped worker sees no devices either, and re-dialling to
-                // be told so would be the same race in a second place.
-                let devices = match verb {
-                    VoiceVerb::Stop => Vec::new(),
-                    VoiceVerb::Release => voice_devices(&root),
-                };
-                waker.wake(AgentEvent::VoiceWorkerRead { worker, devices });
-            })
-            .is_err()
-        {
-            koru_ipc::ipc_debug!("voice: could not start a thread to {verb:?} the worker");
         }
     }
 
@@ -5821,10 +5422,28 @@ impl Agent {
                     // A stable code and developer text, never something to show
                     // a person -- the rule the store's own API follows, and the
                     // one `koru_voice::ErrorCode` follows on the other side.
-                    Err(error) => Response::Failed {
-                        code: error.code().to_string(),
-                        message: error.to_string(),
-                    },
+                    // Log the stable code here too: the shell's ensure ask is
+                    // fire-and-forget, so without this a missing or broken
+                    // sibling binary leaves zero trace in koru-agent.log.
+                    Err(error) => {
+                        if matches!(error, service::VoiceServiceError::Disabled(..)) {
+                            tracing::debug!(
+                                target: "koru::voice",
+                                code = error.code(),
+                                "voice worker is disabled"
+                            );
+                        } else {
+                            tracing::warn!(
+                                target: "koru::voice",
+                                code = error.code(),
+                                "agent could not ensure the voice worker"
+                            );
+                        }
+                        Response::Failed {
+                            code: error.code().to_string(),
+                            message: error.to_string(),
+                        }
+                    }
                 };
                 if let Some((sender, id)) = reply {
                     let _ = sender.send(FromAgent::Response { id, body });
@@ -6002,6 +5621,7 @@ impl Agent {
             self.router.pending_count()
         ));
         let wire = to_wire(target);
+        let own_window = wire.new_window;
         match self
             .router
             .open(&self.registry, profile, workspace, wire, Instant::now())
@@ -6031,7 +5651,7 @@ impl Agent {
                 // Only stable ids go on the command line. The target carries
                 // `match_text`, a fragment of what somebody wrote, and remains
                 // pending in this process until the exact workspace says Hello.
-                match spawn_shell(profile, workspace, self.paths.explicit_root()) {
+                match spawn_shell(profile, workspace, self.paths.explicit_root(), own_window) {
                     Ok(pid) => {
                         let foreground = foreground(pid);
                         self.routing_log.event(format_args!(
@@ -6070,92 +5690,6 @@ impl Agent {
         }
     }
 
-    /// **Show a session — or offer starting one — in Koru Workspace** (Q-E8
-    /// P9). `Some` is one of the Agents menu's session rows; `None` is its
-    /// New.
-    ///
-    /// The most recently active Workspace window is the one asked — the
-    /// routing rule every other decision here follows. Which *tabs* a
-    /// Workspace window is showing is not presence data — the menu
-    /// stopped being window-fed — so the finer "the exact window showing the
-    /// session" step happens inside koru.exe, which checks its own panes when
-    /// the push arrives. With no Workspace connected at all, the ask is
-    /// latched and a window is launched; the next `Hello` spends it — the
-    /// `feedback_owed` shape, for the same reason.
-    fn show_workspace_session(&mut self, session: Option<koru_session_protocol::SessionId>) {
-        if self.restart_gate_pending() {
-            self.show_restart_gate_warning();
-            return;
-        }
-        let target = self
-            .registry
-            .most_recent()
-            .map(|shell| (shell.connection, shell.pid));
-        match target {
-            Some((connection, pid)) => {
-                let foreground = pid.map(foreground);
-                let foreground = foreground
-                    .as_ref()
-                    .map(ToString::to_string)
-                    .unwrap_or_else(|| "unavailable".into());
-                self.routing_log.event(format_args!(
-                    "agents decision focus connection={} pid={pid:?} foreground={foreground} new={}",
-                    connection.0,
-                    session.is_none()
-                ));
-                // Permission before the push, the rule every other foreground
-                // hand-off here keeps: receiving it is what makes the shell
-                // focus itself.
-                self.push(
-                    connection,
-                    Push::ShowSession {
-                        session: session.map(|session| session.to_string()),
-                    },
-                );
-            }
-            None => {
-                self.routing_log.event(format_args!(
-                    "agents decision launch new={}",
-                    session.is_none()
-                ));
-                self.pending_workspace_session = Some(session);
-                // Spawned directly rather than through `restore_windows`:
-                // that one pushes `Restore` at *any* connection, and a Koru
-                // Terminal window coming forward is not the Workspace window
-                // this latch is waiting to spend itself on.
-                match spawn_shell_bare(self.paths.explicit_root()) {
-                    Ok(pid) => {
-                        koru_ipc::ipc_debug!("agents: opened a Workspace window (pid {pid})");
-                    }
-                    // Nothing to draw an error in; the tray is still there to
-                    // try again, and the latch keeps the ask for a window
-                    // that does arrive.
-                    Err(error) => {
-                        koru_ipc::ipc_debug!("agents: could not open a Workspace window: {error}");
-                    }
-                }
-            }
-        }
-        // Whatever this opens will change the catalog shortly; ask for a
-        // fresh read rather than waiting for the next observable event.
-        self.kick_agents_menu();
-    }
-
-    /// Hand a latched Agents-menu ask to the window that just arrived.
-    /// Taken, not read — the agent outlives many shells, and an ask left
-    /// latched would reopen a session tab on every later window.
-    fn push_workspace_session_to(&mut self, connection: ConnectionId) {
-        let Some(session) = self.pending_workspace_session.take() else {
-            return;
-        };
-        self.push(
-            connection,
-            Push::ShowSession {
-                session: session.map(|session| session.to_string()),
-            },
-        );
-    }
-
     /// Route a missed-summary activation, retaining the open before a cold
     /// shell can race its `Hello` back onto this loop.
     fn open_reminder_profile(
@@ -6192,29 +5726,27 @@ impl Agent {
     /// did not, leaving a clicked result pending until another key event. Put
     /// the bridge in one place so click, double-click and Enter cannot drift.
     fn finish_overlay_target(&mut self, source: &'static str) -> bool {
-        let target = self
-            .overlay
-            .as_mut()
-            .and_then(|surface| surface.take_target());
-        let Some(target) = target else { return false };
+        let Some(chosen) = self.take_chosen() else {
+            return false;
+        };
         self.routing_log.event(format_args!(
-            "overlay target deferred source={source} kind={}",
-            match &target {
-                koru_search_ui::Target::Store { .. } => "store",
-                koru_search_ui::Target::List { .. } => "task_list",
-                koru_search_ui::Target::Task { .. } => "task",
-                koru_search_ui::Target::Chat { .. } => "chat",
-            }
+            "overlay choice deferred source={source} kind={}",
+            chosen.label()
         ));
+        self.leave_overlay_for(chosen);
+        true
+    }
+
+    /// Do `chosen` once the overlay is gone.
+    fn leave_overlay_for(&mut self, chosen: launcher::Chosen) {
         // Drop the always-on-top overlay before handing foreground to Koru.
         // Otherwise it can remain above the very window the choice opened.
         self.close_overlay();
         self.deferred_open = Some(DeferredOpen {
-            target,
+            chosen,
             stage: DeferredStage::ClosingOverlay,
             deadline: Instant::now(),
         });
-        true
     }
 }
 
@@ -6626,6 +6158,7 @@ fn search_target_label(target: &koru_search_ui::Target) -> String {
         koru_search_ui::Target::Chat { chat, block, .. } => {
             format!("chat:{chat}#{block}")
         }
+        koru_search_ui::Target::Place { .. } => "place".to_owned(),
     }
 }
 
@@ -6641,7 +6174,7 @@ struct RoutedParts {
 }
 
 /// `None` for a chat, which opens through its own path rather than the
-/// router.
+/// router, and for a host's own place: the Agent offers none.
 fn routed_parts(target: &koru_search_ui::Target) -> Option<RoutedParts> {
     match target {
         koru_search_ui::Target::Store {
@@ -6683,7 +6216,7 @@ fn routed_parts(target: &koru_search_ui::Target) -> Option<RoutedParts> {
             node_present: true,
             disposition: *disposition,
         }),
-        koru_search_ui::Target::Chat { .. } => None,
+        koru_search_ui::Target::Chat { .. } | koru_search_ui::Target::Place { .. } => None,
     }
 }
 
@@ -6822,12 +6355,16 @@ fn to_wire(target: koru_search_ui::Target) -> koru_agent_wire::Target {
             kind: TargetKind::Task,
             list: None,
         },
-        koru_search_ui::Target::Chat { .. } => unreachable!("chat targets launch directly"),
+        koru_search_ui::Target::Chat { .. } | koru_search_ui::Target::Place { .. } => {
+            unreachable!("only what the router opens is sent to a window")
+        }
     }
 }
 
 /// Start a shell, detached, with only stable profile/workspace ids on its
-/// command line. The private search target remains in the router.
+/// command line. The private search target remains in the router. With
+/// `background` its main window stays hidden: what was asked for opens in a
+/// window of its own.
 ///
 /// Beside this executable and never `PATH`, the rule `Launcher` already
 /// follows: the binaries of one channel are installed together, and the first
@@ -6836,6 +6373,7 @@ fn spawn_shell(
     profile: ProfileId,
     workspace: WorkspaceId,
     root: Option<&std::path::Path>,
+    background: bool,
 ) -> std::io::Result<u32> {
     // The socket lifecycle gate needs to observe the interval between the
     // launch decision and the matching window's Hello. A debug-only, rooted
@@ -6847,7 +6385,9 @@ fn spawn_shell(
     if root.is_some() && koru_env::switch(koru_env::name::KORU_AGENT_TEST_HOLD_SHELL_LAUNCH) {
         return Ok(std::process::id());
     }
-    spawn_koru(&shell_launch_arguments(profile, workspace, root, None))
+    spawn_koru(&shell_launch_arguments(
+        profile, workspace, root, None, background,
+    ))
 }
 
 /// Open a profile without choosing one of its workspaces or a product surface.
@@ -6870,6 +6410,7 @@ fn spawn_reopened_shell(
         workspace,
         root,
         Some(claim),
+        false,
     ))
 }
 
@@ -6963,6 +6504,7 @@ fn shell_launch_arguments(
     workspace: WorkspaceId,
     root: Option<&std::path::Path>,
     reopen_claim: Option<&str>,
+    background: bool,
 ) -> Vec<String> {
     let mut args = vec![
         "--store-profile".into(),
@@ -6975,6 +6517,9 @@ fn shell_launch_arguments(
     }
     if let Some(claim) = reopen_claim {
         args.extend(["--reopen-claim".into(), claim.to_string()]);
+    }
+    if background {
+        args.push("--background".into());
     }
     args
 }
@@ -7151,6 +6696,9 @@ impl WindowApp for Agent {
         if self.voice_window.visible() {
             return self.voice_window.window(window_icon());
         }
+        if self.shows_a_toast() {
+            return self.toast_window.window(window_icon());
+        }
 
         #[allow(unused_mut)]
         let height = search_window_height(&self.search_geometry);
@@ -7179,6 +6727,8 @@ impl WindowApp for Agent {
             .with_window_icon(window_icon());
         if let Some(position) = self.search_geometry.position() {
             attributes = attributes.with_position(position);
+        } else if let Some(display) = crate::toast_window::display_in_front() {
+            attributes = attributes.with_position(search_window_position(display, height));
         }
         // **Borderless everywhere except macOS, where borderless means square
         // corners.** The shell's search panel learned this first: dropping the
@@ -7214,16 +6764,21 @@ impl WindowApp for Agent {
 
     /// **Windowless until asked.** An agent lives in the notification area.
     fn wants_window(&self) -> bool {
-        self.overlay.is_some() || self.voice_window.visible()
+        self.overlay.is_some() || self.voice_window.visible() || self.shows_a_toast()
     }
 
     fn window_activation(&self) -> koru_window::WindowActivation {
+        if self.shows_a_toast() {
+            return koru_window::WindowActivation::Passive;
+        }
         self.voice_window.window_activation()
     }
 
     fn window_generation(&self) -> u64 {
         if self.voice_window.visible() {
             self.voice_window.generation()
+        } else if self.shows_a_toast() {
+            self.toast_window.generation()
         } else {
             1
         }
@@ -7237,14 +6792,12 @@ impl WindowApp for Agent {
     /// requires an answer here because a transient window and its process have
     /// independent lifetimes.
     fn close_requested(&mut self) {
-        if self.voice_window.close_all()
-            || matches!(
-                self.window_transition,
-                Some(WindowTransition::ClosingVoice | WindowTransition::ReadyVoice)
-            )
-        {
-            self.voice_start = None;
-            self.voice_open_waiting = false;
+        if self.shows_a_toast() {
+            self.dismiss_toast();
+            return;
+        }
+        if self.voice_window.close_all() {
+            self.voice_starting = false;
             self.window_transition = None;
             self.voice_attempt = None;
             if let Some(coordinator) = &self.global_dictation {
@@ -7268,7 +6821,7 @@ impl WindowApp for Agent {
             self.ignore_blur_until = None;
             return false;
         }
-        if self.voice_window.visible() {
+        if self.voice_window.visible() || self.waits_for_a_save() {
             return false;
         }
         if self
@@ -7289,15 +6842,7 @@ impl WindowApp for Agent {
     }
 
     fn cursor_icon(&self, x: f32, y: f32) -> winit::window::CursorIcon {
-        if self
-            .voice_window
-            .surface()
-            .is_some_and(koru_voice_ui::VoiceSurface::hovering_action)
-        {
-            // Koru press targets keep the desktop arrow; their drawn hover
-            // and pressed states communicate actionability (ADR-215).
-            winit::window::CursorIcon::Default
-        } else if self.is_caption(x, y) {
+        if self.is_caption(x, y) {
             winit::window::CursorIcon::Move
         } else {
             winit::window::CursorIcon::Default
@@ -7447,7 +6992,9 @@ impl WindowApp for Agent {
                 // the overlay already up did nothing visible, which reads as
                 // the shortcut having stopped working — and it was the second
                 // half of the overlay never closing at all.
-                if self.overlay.is_some() {
+                if self.waits_for_a_save() {
+                    // It closes by itself, or at `Esc`.
+                } else if self.overlay.is_some() {
                     self.close_overlay();
                 } else {
                     self.open_overlay();
@@ -7546,44 +7093,26 @@ impl WindowApp for Agent {
                         snapshot.phase, snapshot.refusal, snapshot.outcome
                     ));
                 }
-                let origin = self.voice_attempt;
                 let mut hud_changed = self.voice_window.sync_hud(snapshot, false, Instant::now());
-                if self.voice_open_waiting && snapshot.prepared {
-                    self.voice_open_waiting = false;
-                    self.open_voice_surface_now();
-                } else if self.voice_open_waiting && snapshot.refusal.is_some() {
-                    self.voice_open_waiting = false;
-                    self.voice_problem = Some(Self::problem_for_global_refusal(snapshot.refusal));
-                    self.open_voice_surface_now();
-                }
-                if matches!(self.voice_start, Some(VoiceStartStage::Starting)) {
+                if self.voice_starting {
                     if snapshot.phase == crate::dictation_coordinator::Phase::Listening {
-                        self.voice_start = None;
+                        self.voice_starting = false;
                     } else if snapshot.refusal.is_some() {
-                        self.voice_start = None;
-                        self.voice_problem =
-                            Some(Self::problem_for_global_refusal(snapshot.refusal));
-                        if origin == Some(VoiceAttemptOrigin::Surface) {
-                            self.open_voice_surface();
-                        } else {
-                            hud_changed |=
-                                self.voice_window.sync_hud(snapshot, true, Instant::now());
-                        }
+                        self.voice_starting = false;
+                        hud_changed |= self.voice_window.sync_hud(snapshot, true, Instant::now());
                         self.voice_attempt = None;
                     }
                 }
                 if self.tray_voice_start {
                     if snapshot.prepared {
                         self.tray_voice_start = false;
-                        self.voice_start = Some(VoiceStartStage::Starting);
+                        self.voice_starting = true;
                         if let Some(coordinator) = &self.global_dictation {
                             coordinator.start_prepared();
                         }
                     } else if snapshot.refusal.is_some() {
                         self.tray_voice_start = false;
                         self.voice_attempt = None;
-                        self.voice_problem =
-                            Some(Self::problem_for_global_refusal(snapshot.refusal));
                         hud_changed |= self.voice_window.sync_hud(snapshot, true, Instant::now());
                     }
                 }
@@ -7594,51 +7123,31 @@ impl WindowApp for Agent {
                         || (previous.phase == crate::dictation_coordinator::Phase::Idle
                             && snapshot.phase == crate::dictation_coordinator::Phase::Idle
                             && !snapshot.prepared
-                            && self.voice_start.is_none()
+                            && !self.voice_starting
                             && !self.tray_voice_start));
                 if explicit_attempt_ended {
+                    // Why it ended is said in the pill, briefly.
                     self.voice_attempt = None;
-                    self.voice_problem = Some(Self::problem_for_global_refusal(snapshot.refusal));
-                    if origin == Some(VoiceAttemptOrigin::Surface) {
-                        self.open_voice_surface();
-                    } else {
-                        hud_changed |= self.voice_window.sync_hud(snapshot, true, Instant::now());
-                    }
+                    hud_changed |= self.voice_window.sync_hud(snapshot, true, Instant::now());
                 } else if self.voice_attempt.is_some()
                     && previous.phase != crate::dictation_coordinator::Phase::Idle
                     && snapshot.phase == crate::dictation_coordinator::Phase::Idle
                 {
                     self.voice_attempt = None;
                 }
-                if self.voice_window.has_surface() && snapshot.refusal.is_some() {
-                    self.voice_problem = Some(Self::problem_for_global_refusal(snapshot.refusal));
-                }
-                hud_changed | self.refresh_voice_surface()
+                hud_changed
             }
+            // **Dictation into other apps is switched in Settings**, in a Koru
+            // window. This is where the Agent hears of it: the switch, the
+            // chord wanted, and a consent given since it last looked.
             AgentEvent::SettingsChanged => {
                 let settings_changed = self.settings.poll().is_some();
-                let changed = self.poll_voice_write();
-                if settings_changed || changed {
+                if settings_changed {
                     self.apply_appearance();
                 }
                 self.refresh_global_consent_off_thread();
-                if self.settings.authoritative().global_dictation_enabled == Some(false)
-                    && self.voice_forced_off
-                    && !self
-                        .voice_write
-                        .as_ref()
-                        .is_some_and(|write| matches!(write.intent, VoiceIntent::Disable))
-                {
-                    self.voice_forced_off = false;
-                    if matches!(self.voice_retry, Some(VoiceIntent::Disable)) {
-                        self.voice_retry = None;
-                        if self.voice_problem == Some(koru_voice_ui::Problem::UnsavedRuntime) {
-                            self.voice_problem = None;
-                        }
-                    }
-                }
                 self.apply_global_dictation_settings();
-                settings_changed | changed | self.refresh_voice_surface()
+                settings_changed
             }
             AgentEvent::GlobalConsentRefreshed {
                 generation,
@@ -7649,12 +7158,13 @@ impl WindowApp for Agent {
                 }
                 self.global_consent = consent;
                 self.apply_global_dictation_settings();
-                self.refresh_voice_surface()
+                false
             }
             AgentEvent::Tray(TrayAsk::Search) => {
                 self.open_overlay();
                 true
             }
+            AgentEvent::Tray(TrayAsk::NewWindow) => self.new_window(),
             AgentEvent::Tray(TrayAsk::Reminders) => {
                 if let Some(connection) = self.registry.most_recent().map(|shell| shell.connection)
                 {
@@ -7663,21 +7173,6 @@ impl WindowApp for Agent {
                     self.reminder_tray_open_owed = true;
                     self.restore_windows();
                 }
-                false
-            }
-            AgentEvent::Tray(TrayAsk::NewAgent) => {
-                self.show_workspace_session(None);
-                false
-            }
-            AgentEvent::Tray(TrayAsk::ShowAgentSession(session)) => {
-                self.show_workspace_session(Some(session));
-                false
-            }
-            // The watcher read a fresh catalog. Stored, not acted on: the
-            // loop reads it after every wake and re-projects the menu — the
-            // arrangement every other tray row keeps.
-            AgentEvent::AgentsCatalog { catalog } => {
-                self.agents_catalog = *catalog;
                 false
             }
             // Recorded, not acted on: the tray is owned by the loop, which
@@ -7704,6 +7199,7 @@ impl WindowApp for Agent {
                     Some(label) => crate::tray::Shortcut::Chord(label),
                     None => crate::tray::Shortcut::Absent,
                 };
+                self.broadcast_global_dictation();
                 false
             }
             AgentEvent::DictationHotkeyPrepared {
@@ -7712,20 +7208,7 @@ impl WindowApp for Agent {
                 active,
                 prepared,
             } => {
-                if self.voice_shortcut_prepare.as_ref() == Some(&(generation, requested.clone())) {
-                    self.voice_shortcut_prepare = None;
-                    self.dictation_shortcut = match active.clone() {
-                        Some(label) => crate::tray::Shortcut::Chord(label),
-                        None => crate::tray::Shortcut::Absent,
-                    };
-                    if prepared {
-                        self.start_voice_write(VoiceIntent::Shortcut(requested, generation));
-                    } else {
-                        self.voice_problem = Some(koru_voice_ui::Problem::ShortcutTaken);
-                        self.refresh_voice_surface();
-                    }
-                    return true;
-                } else if self
+                if self
                     .hotkey_preparing
                     .as_ref()
                     .is_some_and(|(seen, value)| *seen == generation && value == &requested)
@@ -7745,6 +7228,11 @@ impl WindowApp for Agent {
                     Some(label) => crate::tray::Shortcut::Chord(label),
                     None => crate::tray::Shortcut::Absent,
                 };
+                // A chord that was taken is still settling; one that was
+                // refused has ended here.
+                if !prepared {
+                    self.broadcast_global_dictation();
+                }
                 false
             }
             AgentEvent::DictationHotkeySettled { generation, active } => {
@@ -7757,6 +7245,7 @@ impl WindowApp for Agent {
                     None => crate::tray::Shortcut::Absent,
                 };
                 self.apply_global_dictation_settings();
+                self.broadcast_global_dictation();
                 false
             }
             AgentEvent::NotificationArea { present } => {
@@ -8092,6 +7581,9 @@ impl WindowApp for Agent {
                 }
                 false
             }
+            AgentEvent::Capture(event) => self.capture_said(event),
+            AgentEvent::LauncherSaved { id, ended } => self.launcher_saved(id, &ended),
+            AgentEvent::LauncherFacts { facts } => self.launcher_facts_read(*facts),
             AgentEvent::ChatLink { chat, block } => {
                 self.show_workspace_chat(chat, block, None);
                 false
@@ -8154,10 +7646,6 @@ impl WindowApp for Agent {
                 }
                 false
             }
-            AgentEvent::Tray(TrayAsk::RefreshStore) => {
-                self.ensure_gateway_off_thread(None);
-                false
-            }
             AgentEvent::Tray(TrayAsk::OpenGatewayDocs) => {
                 service::open_gateway_docs(self.paths.clone());
                 false
@@ -8197,22 +7685,6 @@ impl WindowApp for Agent {
             // `--root` is the one thing carried through, because a rooted agent
             // must not open the real installation's content.
             AgentEvent::Tray(TrayAsk::Restore) => self.restore_windows(),
-            // **Re-read, then act.** The row was labelled when the menu was
-            // built and a model can arrive — or be removed by another
-            // channel's process, since the cache is shared — while it sits
-            // there, so what this means is decided now rather than carried on
-            // the ask. See `TrayAsk::Voice`.
-            // **Release and stop are two asks, and the loop keeps them two.**
-            // Freeing the weights leaves voice working and makes the next
-            // dictation pay the model load again; stopping ends the process.
-            // Both dial the worker on a thread and neither starts one -- a row
-            // that could not act because nothing is running was drawn greyed
-            // and raised no event at all.
-            AgentEvent::Tray(TrayAsk::VoiceRelease) => {
-                koru_ipc::ipc_debug!("tray: releasing the voice model");
-                self.ask_voice_worker_off_thread(VoiceVerb::Release);
-                false
-            }
             // **Routed, not applied.** `preferences.conf` has one writer --
             // the shell -- so a microphone chosen in the notification area
             // travels to a window, which sets it and saves. With no window
@@ -8242,11 +7714,6 @@ impl WindowApp for Agent {
                 }
                 false
             }
-            AgentEvent::Tray(TrayAsk::VoiceStop) => {
-                koru_ipc::ipc_debug!("tray: stopping the voice worker");
-                self.ask_voice_worker_off_thread(VoiceVerb::Stop);
-                false
-            }
             // A reading came back. The disk half is re-read beside it, because
             // the two move independently and a menu that refreshed one of them
             // would be half right.
@@ -8257,6 +7724,11 @@ impl WindowApp for Agent {
                     .keeping_devices(devices);
                 false
             }
+            // **Re-read, then act.** The row was labelled when the menu was
+            // built and a model can arrive — or be removed by another
+            // channel's process, since the cache is shared — while it sits
+            // there, so what this means is decided now rather than carried on
+            // the ask. See `TrayAsk::Voice`.
             AgentEvent::Tray(TrayAsk::Voice) => {
                 self.refresh_voice_state();
                 if let Some(changed) = self.handle_installed_voice_tray() {
@@ -8279,26 +7751,17 @@ impl WindowApp for Agent {
                     // what begins it, and the worker being up already is what
                     // makes the first hold instant.
                     crate::tray::VoiceRow::Installed => unreachable!("handled above"),
-                    // **Hand the question to a window**, which is the whole of
-                    // what the agent can do towards a download: the consent
-                    // step is a modal panel and the progress toast is a toast,
-                    // and this process draws neither. The window fetches and
-                    // verifies the catalog itself — see `koru_agent_wire::Push`
-                    // for why the offer's terms do not travel on the message
-                    // (Q-V67).
+                    // **Settings on its Voice page**, which is where Voice is
+                    // set up and where a download in progress is shown.
                     crate::tray::VoiceRow::NotInstalled { .. }
                     | crate::tray::VoiceRow::Downloading { .. } => {
-                        koru_ipc::ipc_debug!("tray: asking a window to set voice input up");
-                        self.offer_voice_setup();
-                        return self.restore_windows();
+                        koru_ipc::ipc_debug!("tray: showing Settings on its Voice page");
+                        return self.open_voice_settings();
                     }
                 }
                 false
             }
-            AgentEvent::Tray(TrayAsk::VoiceSettings) => {
-                self.open_voice_surface_fresh();
-                true
-            }
+            AgentEvent::Tray(TrayAsk::VoiceSettings) => self.open_voice_settings(),
             AgentEvent::Tray(TrayAsk::OpenWorkspace(connection)) => {
                 self.open_workspace_window(connection);
                 false
@@ -8370,8 +7833,6 @@ impl WindowApp for Agent {
                 let left = self.connections.len();
                 self.handoff.shell_gone(left, Instant::now());
                 self.advance_handoff();
-                // A window leaving may have taken sessions with it.
-                self.kick_agents_menu();
                 false
             }
         }
@@ -8389,16 +7850,9 @@ impl WindowApp for Agent {
             .and_then(|surface| surface.maintenance_deadline());
         [
             overlay,
-            self.voice_write
-                .as_ref()
-                .and_then(|write| write.receipt.deadline()),
-            (self.window_transition.is_some()
-                || matches!(
-                    self.voice_start,
-                    Some(VoiceStartStage::Closing | VoiceStartStage::Prepare)
-                ))
-            .then(Instant::now),
+            self.window_transition.is_some().then(Instant::now),
             self.router.next_deadline(),
+            self.launching.prompts.next_deadline(),
             self.deferred_open.as_ref().map(|open| open.deadline),
             // A window that never answers must not leave the install
             // half-begun forever. Only the waiting state has a deadline, so
@@ -8408,6 +7862,8 @@ impl WindowApp for Agent {
             self.account_work_at,
             self.dictation.deadline(),
             self.voice_window.maintenance_deadline(),
+            self.launching.made.deadline(),
+            self.toast_window.deadline(Instant::now()),
         ]
         .into_iter()
         .flatten()
@@ -8432,42 +7888,20 @@ impl WindowApp for Agent {
         if self.account_work_at.is_some_and(|at| now >= at) {
             self.begin_account_work();
         }
-        let mut changed = self.poll_voice_write();
-        changed |= self.voice_window.maintain(now);
+        let mut changed = self.voice_window.maintain(now);
         changed |= self
             .overlay
             .as_mut()
             .is_some_and(|surface| surface.maintain(now));
+        self.launching.prompts.maintain(now);
+        changed |= self.maintain_made(now);
+        changed |= self.feed_overlay();
         if let Some(transition) = self.window_transition.take() {
             match transition {
                 WindowTransition::ClosingSearch => {
                     self.window_transition = Some(WindowTransition::ReadySearch);
                 }
                 WindowTransition::ReadySearch => self.open_overlay(),
-                WindowTransition::ClosingVoice => {
-                    self.window_transition = Some(WindowTransition::ReadyVoice);
-                }
-                WindowTransition::ReadyVoice => self.prepare_voice_surface(),
-            }
-            changed = true;
-        }
-        if let Some(stage) = self.voice_start.take() {
-            match stage {
-                VoiceStartStage::Closing => {
-                    self.voice_start = Some(VoiceStartStage::Prepare);
-                }
-                VoiceStartStage::Prepare => {
-                    if let Some(coordinator) = &self.global_dictation {
-                        coordinator.start_prepared();
-                        self.voice_start = Some(VoiceStartStage::Starting);
-                    } else {
-                        self.voice_problem = Some(koru_voice_ui::Problem::TargetUnavailable);
-                        self.open_voice_surface();
-                    }
-                }
-                VoiceStartStage::Starting => {
-                    self.voice_start = Some(VoiceStartStage::Starting);
-                }
             }
             changed = true;
         }
@@ -8495,20 +7929,27 @@ impl WindowApp for Agent {
                     open.deadline = now;
                     self.routing_log.event(format_args!(
                         "overlay teardown barrier target={}",
-                        search_target_label(&open.target)
+                        open.chosen.label()
                     ));
                     self.deferred_open = Some(open);
                 }
                 DeferredStage::Ready => {
                     self.routing_log.event(format_args!(
                         "deferred target routing target={}",
-                        search_target_label(&open.target)
+                        open.chosen.label()
                     ));
-                    self.open_target(open.target);
+                    self.open_chosen(open.chosen);
                 }
             }
         }
-        for (profile, workspace) in self.router.expire(now) {
+        let expired = self.router.expire(now);
+        for intent in &expired.intents {
+            self.routing_log.event(format_args!(
+                "launcher intent expired kind={}",
+                intent.intent.as_str()
+            ));
+        }
+        for (profile, workspace) in expired.targets {
             koru_ipc::ipc_debug!(
                 "launch: gave up waiting for profile={} workspace={}",
                 profile.to_storage(),
@@ -8525,7 +7966,9 @@ impl WindowApp for Agent {
     }
 
     fn animating(&self) -> bool {
-        self.overlay.as_ref().is_some_and(|s| s.animating()) || self.voice_window.animating()
+        self.overlay.as_ref().is_some_and(|s| s.animating())
+            || self.voice_window.animating()
+            || self.toast_window.animating(Instant::now())
     }
 
     fn scale_factor_changed(&mut self, _scale_factor: f64) -> bool {
@@ -8547,27 +7990,14 @@ impl WindowApp for Agent {
     }
 
     fn mouse_up(&mut self) -> bool {
-        if self.voice_window.has_surface() {
-            let action = self
-                .voice_window
-                .surface_mut()
-                .and_then(koru_voice_ui::VoiceSurface::mouse_up);
-            if let Some(action) = action {
-                self.handle_voice_action(action);
-            }
-            return true;
-        }
         let changed = self.overlay.as_mut().is_some_and(|s| s.mouse_up());
         let opened = self.finish_overlay_target("mouse_up");
         changed | opened
     }
 
     fn pointer_moved(&mut self, x: f32, y: f32) -> bool {
-        if self.voice_window.has_surface() {
-            return self
-                .voice_window
-                .surface_mut()
-                .is_some_and(|surface| surface.pointer_moved(x, y));
+        if self.shows_a_toast() {
+            return self.toast_window.pointer_moved(x, y);
         }
         self.overlay
             .as_mut()
@@ -8575,15 +8005,16 @@ impl WindowApp for Agent {
     }
 
     fn pointer_left(&mut self) -> bool {
-        if let Some(surface) = self.voice_window.surface_mut() {
-            return surface.pointer_left();
+        if self.shows_a_toast() {
+            return self.toast_window.pointer_moved(-1.0, -1.0);
         }
         false
     }
 
-    fn click(&mut self, _engine: &mut TextEngine, x: f32, y: f32, ctrl: bool) -> bool {
-        if let Some(surface) = self.voice_window.surface_mut() {
-            return surface.mouse_down(x, y);
+    fn click(&mut self, engine: &mut TextEngine, x: f32, y: f32, ctrl: bool) -> bool {
+        if self.shows_a_toast() {
+            let pressed = self.toast_window.click(engine, x, y);
+            return self.toast_pressed(pressed);
         }
         if self.voice_window.has_hud() {
             if self.voice_window.hud_action_at(x, y) == Some(koru_voice_ui::HudAction::Finish) {
@@ -8603,7 +8034,7 @@ impl WindowApp for Agent {
     }
 
     fn double_click(&mut self, _engine: &mut TextEngine, x: f32, y: f32) -> bool {
-        if self.voice_window.has_hud() {
+        if self.voice_window.has_hud() || self.shows_a_toast() {
             return true;
         }
         let interrupted = self.interrupt_dictation(koru_dictation::Interruption::LocalEvent);
@@ -8624,24 +8055,6 @@ impl WindowApp for Agent {
         mods: ModifiersState,
         repeat: bool,
     ) -> bool {
-        if !repeat
-            && self
-                .voice_window
-                .surface()
-                .is_some_and(koru_voice_ui::VoiceSurface::picking)
-        {
-            let outcome = self
-                .voice_window
-                .surface_mut()
-                .expect("the picker surface was present above")
-                .shortcut_key(physical, mods);
-            if let Some(action) = outcome.action {
-                self.handle_voice_action(action);
-            }
-            if outcome.changed {
-                return true;
-            }
-        }
         let chord = koru_keys::registry::get(koru_keys::ShortcutId::Dictate).chord;
         if !chord.matches(key, text, mods) {
             return false;
@@ -8663,13 +8076,6 @@ impl WindowApp for Agent {
         text: Option<&str>,
         mods: ModifiersState,
     ) -> bool {
-        if let Some(surface) = self.voice_window.surface_mut() {
-            let outcome = surface.key(key, mods);
-            if let Some(action) = outcome.action {
-                self.handle_voice_action(action);
-            }
-            return outcome.changed;
-        }
         let interrupted = if self.dictation.is_live() {
             let why = if matches!(key, Key::Named(NamedKey::Escape)) {
                 koru_dictation::Interruption::Escape
@@ -8690,6 +8096,10 @@ impl WindowApp for Agent {
 
     fn draw(&mut self, scene: &mut Scene, engine: &mut TextEngine, w: f32, h: f32) {
         if self.voice_window.draw(scene, engine, w, h) {
+            return;
+        }
+        if self.shows_a_toast() {
+            self.toast_window.draw(scene, engine, Instant::now());
             return;
         }
         let pins = self.registry.pinned_rows();
@@ -8750,25 +8160,13 @@ fn shell_warning(error: &std::io::Error) -> String {
     }
 }
 
-/// The overlay's window icon, decoded from the same `.ico` the exe embeds.
+/// The overlay's window icon, following the active theme's Appearance logo tone.
 ///
-/// Compiled in with `include_bytes!` rather than read from `assets/` at run
-/// time: a bundle with no asset folder must still show the right picture, which
-/// is the same argument `Icon::from_resource` makes for the tray. **Failure is
-/// `None` and never fatal** — a window with the default icon is a cosmetic
-/// disappointment, and one that refused to open would not be.
+/// **Failure is `None` and never fatal** — a window with the default icon is a
+/// cosmetic disappointment, and one that refused to open would not be.
 fn window_icon() -> Option<winit::window::Icon> {
-    const ICO: &[u8] = include_bytes!("../../../assets/koru.ico");
-    // The 64px entry: large enough for Alt+Tab, small enough that the badge is
-    // still the shape it was drawn as rather than a resample of a resample.
-    let decoded = image::load_from_memory_with_format(ICO, image::ImageFormat::Ico).ok()?;
-    let rgba = decoded.to_rgba8();
-    let (w, h) = rgba.dimensions();
-    // The embedded bytes are the brand teal; the channel tint is applied here
-    // rather than by swapping the asset, the same recipe the exe's own
-    // resource icon went through in `scripts/icons/set-logo.py`.
-    let mut pixels = rgba.into_raw();
-    koru_channel::tint::apply(&mut pixels, koru_channel::tint::tint());
+    let tone = theme::logo_color(theme::is_dark());
+    let (pixels, w, h) = koru_draw::brand::logo_icon_rgba(64, tone);
     winit::window::Icon::from_rgba(pixels, w, h).ok()
 }
 

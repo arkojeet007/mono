@@ -53,6 +53,9 @@ pub(super) struct Entry {
     pub(super) owner: ProfileId,
     pub(super) archived: bool,
     pub(super) deleted: bool,
+    /// How its tile looks, in the Store's own tokens.
+    pub(super) icon: Option<String>,
+    pub(super) color: Option<String>,
 }
 
 impl Catalog {
@@ -77,6 +80,8 @@ impl Catalog {
                 owner: w.owner,
                 archived: w.archived,
                 deleted: w.deleted_at.is_some(),
+                icon: w.icon,
+                color: w.color,
             })
             .collect();
         let profile_rows = store.call(|client| client.profiles()).unwrap_or_default();
@@ -135,6 +140,14 @@ impl Catalog {
     /// The open path needs it: `PaneRequest::Navigate` still carries a
     /// profile, because the shell still opens a workspace *within* one. A hit
     /// no longer says, so the workspace is asked instead.
+    pub(super) fn workspace_name(&self, workspace: WorkspaceId) -> Option<&str> {
+        Some(&self.entry(workspace)?.name)
+    }
+
+    pub(super) fn entry(&self, workspace: WorkspaceId) -> Option<&Entry> {
+        self.workspaces.iter().find(|entry| entry.id == workspace)
+    }
+
     pub(super) fn owner_of(&self, workspace: WorkspaceId) -> Option<ProfileId> {
         self.workspaces
             .iter()
@@ -204,6 +217,8 @@ impl Catalog {
                     owner,
                     archived: false,
                     deleted: false,
+                    icon: None,
+                    color: None,
                 })
                 .collect(),
             profiles: profiles.into_iter().collect(),
@@ -228,6 +243,8 @@ impl Catalog {
                     owner,
                     archived,
                     deleted,
+                    icon: None,
+                    color: None,
                 })
                 .collect(),
             profiles: profiles.into_iter().collect(),
@@ -290,6 +307,8 @@ mod tests {
                     owner: work,
                     archived: false,
                     deleted: false,
+                    icon: None,
+                    color: None,
                 },
                 Entry {
                     id: notes,
@@ -297,6 +316,8 @@ mod tests {
                     owner: personal,
                     archived: false,
                     deleted: false,
+                    icon: None,
+                    color: None,
                 },
             ],
             profiles: HashMap::from([(work, "Work".to_string()), (personal, "Zed".to_string())]),
@@ -358,6 +379,8 @@ mod tests {
                 owner: orphan,
                 archived: false,
                 deleted: false,
+                icon: None,
+                color: None,
             }],
             profiles: HashMap::new(),
             profile_details: HashMap::new(),

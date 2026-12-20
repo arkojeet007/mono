@@ -543,7 +543,6 @@ fn server_mode_names_nothing_it_must_not_start() {
         "crate::hotkey",
         "set_hotkey_control",
         "set_machine_input_enabled",
-        "crate::agents_menu",
         // Updates and links.
         "koru_update",
         "set_update_lease",

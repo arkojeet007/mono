@@ -291,5 +291,18 @@ pub fn artifacts_root_beside(store_root: &std::path::Path) -> PathBuf {
     }
 }
 
+/// Where this device's own disposable state lives, given a store root: the
+/// launcher's recents and the captures waiting to be delivered.
+///
+/// The same rule as [`artifacts_root_beside`]: a sibling of a conventional
+/// `store/`, inside a bare test root. Never synced, and not part of a Profile
+/// that could be moved to another machine.
+pub fn local_root_beside(store_root: &std::path::Path) -> PathBuf {
+    match (store_root.file_name(), store_root.parent()) {
+        (Some(name), Some(parent)) if name == "store" => parent.join("local"),
+        _ => store_root.join("local"),
+    }
+}
+
 #[cfg(test)]
 mod tests;

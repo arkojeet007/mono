@@ -79,8 +79,24 @@ fn the_container_chords_resolve() {
         Some(Chord::FocusChromeBack)
     );
     assert_eq!(resolve(&ch("t"), Some("t"), PRIMARY), Some(Chord::NewTab));
-    assert_eq!(resolve(&ch("n"), Some("n"), PRIMARY), Some(Chord::New));
-    assert_eq!(resolve(&ch("a"), Some("a"), PRIMARY_SHIFT), None);
+    assert_eq!(
+        resolve(&ch("n"), Some("n"), PRIMARY),
+        Some(Chord::NewWindow)
+    );
+    assert_eq!(
+        resolve(&ch("a"), Some("a"), PRIMARY_SHIFT),
+        Some(Chord::AssignToBot)
+    );
+    assert_eq!(
+        resolve(&ch("a"), Some("a"), PRIMARY),
+        None,
+        "plain Ctrl+A belongs to the editor's Select all and must fall through"
+    );
+    assert_eq!(
+        resolve(&ch("\u{01}"), Some("\u{01}"), PRIMARY_SHIFT),
+        Some(Chord::AssignToBot),
+        "Windows control-code form of Ctrl+Shift+A"
+    );
     assert_eq!(resolve(&ch("w"), Some("w"), PRIMARY), Some(Chord::CloseTab));
     assert_eq!(resolve(&ch("k"), Some("k"), PRIMARY), Some(Chord::Search));
     assert_eq!(
@@ -215,12 +231,12 @@ fn ctrl_shift_t_reopens_the_closed_tab() {
 }
 
 /// **The one exception**, and it is the browser's shape: `Ctrl+W` closes a tab,
-/// so `Ctrl+Shift+W` closes every tab. Nothing below the container binds it.
+/// so `Ctrl+Shift+W` closes the other tabs. Nothing below the container binds it.
 #[test]
-fn ctrl_shift_w_closes_every_tab() {
+fn ctrl_shift_w_closes_the_other_tabs() {
     assert_eq!(
         resolve(&ch("w"), Some("w"), PRIMARY_SHIFT),
-        Some(Chord::CloseAllTabs)
+        Some(Chord::CloseOtherTabs)
     );
     // **Not N.** `Ctrl+Shift+N` is the document's Narrow view mode, and this
     // function runs before the active tab sees anything — so claiming it here
@@ -321,7 +337,7 @@ fn delete_with_any_supported_modifiers_is_not_a_container_chord() {
 fn the_shifted_letters_still_resolve() {
     assert_eq!(
         resolve(&ch("w"), Some("w"), PRIMARY_SHIFT),
-        Some(Chord::CloseAllTabs)
+        Some(Chord::CloseOtherTabs)
     );
     assert_eq!(
         resolve(&ch("o"), Some("o"), PRIMARY_SHIFT),
@@ -471,6 +487,11 @@ fn hidden_surfaces_chords_fall_through() {
             "reminders"
         );
         assert_eq!(
+            resolve(&ch("a"), Some("a"), PRIMARY_SHIFT),
+            None,
+            "assign to bot"
+        );
+        assert_eq!(
             resolve(&ch("k"), Some("k"), PRIMARY_ALT),
             None,
             "Cloud details"
@@ -491,6 +512,19 @@ fn hidden_surfaces_chords_fall_through() {
             assert_eq!(
                 resolve(&ch("j"), Some("j"), PRIMARY_SHIFT),
                 Some(Chord::ToggleAi)
+            );
+            assert_eq!(resolve(&ch("a"), Some("a"), PRIMARY_SHIFT), None);
+        },
+    );
+    koru_features::testing::with(
+        koru_features::Features {
+            agents: true,
+            ..koru_features::Features::ALL_OFF
+        },
+        || {
+            assert_eq!(
+                resolve(&ch("a"), Some("a"), PRIMARY_SHIFT),
+                Some(Chord::AssignToBot)
             );
         },
     );

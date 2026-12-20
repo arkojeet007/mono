@@ -6,7 +6,7 @@
 
 use super::*;
 use crate::ChildDocumentRequest;
-use koru_core::DocumentId;
+use koru_core::{DocumentId, WorkspaceDoc};
 
 fn resident_restore_target(
     current: WorkspaceId,
@@ -24,6 +24,33 @@ fn resident_restore_target(
     Some((workspace, document))
 }
 
+/// What a window is told the document says. A window with tabs is told about
+/// the active document and knows what to do with another one. A window that
+/// *is* one document, or one task of it, is told about its own: refreshed from
+/// the active one it would look for its lines there, find none, and go blank.
+/// `None` when its document is not in memory, and then it keeps what it has.
+fn told_about<'a>(
+    active: &'a WorkspaceDoc,
+    own: Option<DocumentId>,
+    resident: impl FnOnce(DocumentId) -> Option<&'a WorkspaceDoc>,
+) -> Option<&'a WorkspaceDoc> {
+    match own {
+        Some(document) => resident(document),
+        None => Some(active),
+    }
+}
+
+/// Refresh one window from the document it is about.
+pub(super) fn adopt<V: View>(view: &mut V, workspace: &Workspace) {
+    let own = (!view.is_container())
+        .then(|| view.editing_document())
+        .flatten()
+        .map(|(_, document)| document);
+    if let Some(ws) = told_about(&workspace.ws, own, |id| workspace.document(id)) {
+        view.adopt(ws);
+    }
+}
+
 pub(super) struct Pending {
     profile: koru_core::ProfileId,
     request: ChildDocumentRequest,
@@ -31,7 +58,20 @@ pub(super) struct Pending {
 }
 
 impl<H: Host> App<H> {
+    /// Make the document `source` is typed into the active one again, and say
+    /// so to that window only.
     pub(super) fn restore_window_document(&mut self, source: WindowId) {
+        self.open_window_document(source);
+        let active = self.runtime.workspace.active();
+        if let Some(pane) = self.panes.get_mut(&source)
+            && let Some((_, document)) = pane.view.editing_document()
+            && active == Some(document)
+        {
+            pane.view.document_is_back(document);
+        }
+    }
+
+    fn open_window_document(&mut self, source: WindowId) {
         let target = self
             .panes
             .get(&source)
@@ -66,7 +106,7 @@ impl<H: Host> App<H> {
         self.collect_task_commands();
         if self.service_task_commands() {
             self.runtime.workspace.touched();
-            if !self.in_tray {
+            if !self.nothing_shown() {
                 self.adopt_everywhere();
             }
         }
@@ -84,7 +124,7 @@ impl<H: Host> App<H> {
         });
         // Native focus loss follows hide asynchronously. Speculative children
         // cannot use that stale focus bit to land while every window is hidden.
-        if self.in_tray {
+        if self.nothing_shown() {
             return;
         }
         let pending: Vec<_> = self.child_loads.keys().copied().collect();
@@ -384,6 +424,7 @@ fn command_document(command: &crate::tasks::TaskCommand) -> Option<koru_core::Do
         Complete { document, .. }
         | PinToday { document, .. }
         | Remove { document, .. }
+        | TakeBack { document, .. }
         | SetList { document, .. }
         | SetDue { document, .. }
         | SetPriority { document, .. }

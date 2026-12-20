@@ -75,14 +75,8 @@ pub fn default_shell() -> Option<String> {
         .and_then(|section| section.default_shell.clone())
 }
 
-/// The key a profile's look is filed under: a built-in's own token, or
-/// `custom:<id>`.
-pub fn agent_key(profile: &koru_session_protocol::SessionProfileKey) -> String {
-    match profile {
-        koru_session_protocol::SessionProfileKey::BuiltIn(key) => key.to_string(),
-        koru_session_protocol::SessionProfileKey::Custom(id) => format!("custom:{id}"),
-    }
-}
+/// The key a profile's look is filed under.
+pub use koru_session_profiles::profile_token as agent_key;
 
 /// The look filed for this agent: `(theme token, font token)`, each `None`
 /// where it follows Settings.

@@ -4,7 +4,7 @@
 //! page, live and in the bin — and what each one draws, says, and opens.
 
 use super::*;
-use crate::{Catalog, Disposition, SearchSurface, Target};
+use crate::{Catalog, Disposition, LauncherSurface, Stop, Target};
 use koru_draw::inspect;
 use koru_draw::scene;
 use koru_store_core::ids::{DocumentId, ProfileId, WorkspaceId};
@@ -151,7 +151,7 @@ fn a_picture_hit_is_announced_as_a_picture_in_every_language() {
 /// day rows are published (OCR QUESTIONS Q11) a picture is heard as one.
 #[test]
 fn the_surface_names_a_picture_row_as_a_picture() {
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     surface.page.hits = vec![a_picture_hit(None)];
     let name = koru_i18n::with_current(Lang::De, || surface.result_accessible_name(0)).unwrap();
     assert!(name.contains("aus einem Bild gelesene Wörter"), "{name}");
@@ -164,11 +164,9 @@ fn the_snippet_begins_after_the_picture_mark_and_keeps_its_ranges() {
     let unnamed = a_picture_hit(None);
     let named = a_picture_hit(Some("Pump room"));
     let mut surface = surface_showing(vec![unnamed.clone(), named.clone()]);
-    let mut canvas = Scene::new();
-    let root = Affine::IDENTITY;
-    let after_mark = surface.paint_snippet_line(&mut canvas, root, &unnamed, 40.0, 50.0, 500.0);
+    let after_mark = words_begin(&mut surface, &unnamed, 40.0, 500.0);
     assert!(after_mark > 40.0, "the mark leads the snippet");
-    let after_name = surface.paint_snippet_line(&mut canvas, root, &named, 40.0, 50.0, 500.0);
+    let after_name = words_begin(&mut surface, &named, 40.0, 500.0);
     let name_width = surface
         .engine
         .simple_layout("Pump room", koru_draw::theme::role::meta())
@@ -196,18 +194,18 @@ fn the_inspector_nests_the_picture_mark_inside_its_result() {
     let snapshot = capture.finish();
     let records = &snapshot.records;
     let rows: Vec<usize> = (0..records.len())
-        .filter(|&i| records[i].name == "Search result")
+        .filter(|&i| records[i].name == "Launcher row")
         .collect();
     let marks: Vec<usize> = (0..records.len())
         .filter(|&i| records[i].name == "Picture mark")
         .collect();
     assert_eq!(rows.len(), 2);
     assert_eq!(marks.len(), 1, "only the picture hit has a mark");
-    assert_eq!(records[marks[0]].parent, Some(rows[0]));
+    assert!(is_under(records, &records[marks[0]], rows[0]));
     assert!(
         !records
             .iter()
-            .any(|r| r.name == "Page prefix" && r.parent == Some(rows[0])),
+            .any(|r| r.name == "Page prefix" && is_under(records, r, rows[0])),
         "a picture has no page"
     );
 }
@@ -364,7 +362,7 @@ fn a_title_match_is_announced_as_title_and_place() {
 /// The surface answers for its own rows, in the process's language.
 #[test]
 fn the_surface_names_each_row_for_a_screen_reader() {
-    let mut surface = SearchSurface::new();
+    let mut surface = LauncherSurface::new();
     surface.page.hits = vec![a_read_hit(Some(12)), a_read_hit(None)];
     let first = koru_i18n::with_current(Lang::Fr, || surface.result_accessible_name(0)).unwrap();
     assert!(first.contains("page 12"), "{first}");
@@ -376,8 +374,8 @@ fn the_surface_names_each_row_for_a_screen_reader() {
 // ------------------------------------------------------------ drawing
 
 /// A surface showing `hits` for a typed query, as a completed read leaves it.
-fn surface_showing(hits: Vec<SearchHit>) -> SearchSurface {
-    let mut surface = SearchSurface::new();
+fn surface_showing(hits: Vec<SearchHit>) -> LauncherSurface {
+    let mut surface = LauncherSurface::new();
     surface.set_viewport(620.0, 400.0);
     surface
         .query
@@ -399,14 +397,10 @@ fn the_snippet_begins_after_the_page_and_keeps_its_ranges() {
             let with_page = a_read_hit(Some(12));
             let without = a_read_hit(None);
             let mut surface = surface_showing(vec![with_page.clone(), without.clone()]);
-            let mut canvas = Scene::new();
-            let root = Affine::IDENTITY;
-
-            let start = surface.paint_snippet_line(&mut canvas, root, &without, 40.0, 50.0, 500.0);
+            let start = words_begin(&mut surface, &without, 40.0, 500.0);
             assert_eq!(start, 40.0, "{}: no page, no lead", lang.tag());
 
-            let start =
-                surface.paint_snippet_line(&mut canvas, root, &with_page, 40.0, 50.0, 500.0);
+            let start = words_begin(&mut surface, &with_page, 40.0, 500.0);
             let label = page_label(lang, &with_page).unwrap();
             let label_width = surface
                 .engine
@@ -431,8 +425,7 @@ fn the_snippet_begins_after_the_page_and_keeps_its_ranges() {
 fn a_narrow_row_still_draws_its_page() {
     let hit = a_read_hit(Some(12));
     let mut surface = surface_showing(vec![hit.clone()]);
-    let start =
-        surface.paint_snippet_line(&mut Scene::new(), Affine::IDENTITY, &hit, 0.0, 0.0, 90.0);
+    let start = words_begin(&mut surface, &hit, 0.0, 90.0);
     assert!(start > 0.0);
     assert!(
         start <= 90.0 + 1.0,
@@ -457,7 +450,7 @@ fn the_inspector_nests_the_page_prefix_inside_its_result() {
     let records = &snapshot.records;
 
     let rows: Vec<usize> = (0..records.len())
-        .filter(|&i| records[i].name == "Search result")
+        .filter(|&i| records[i].name == "Launcher row")
         .collect();
     assert_eq!(rows.len(), 2, "one record per result");
     let prefixes: Vec<usize> = (0..records.len())
@@ -466,9 +459,8 @@ fn the_inspector_nests_the_page_prefix_inside_its_result() {
     assert_eq!(prefixes.len(), 1, "only the hit with a page has a prefix");
 
     let prefix = prefixes[0];
-    assert_eq!(
-        records[prefix].parent,
-        Some(rows[0]),
+    assert!(
+        is_under(records, &records[prefix], rows[0]),
         "the prefix is its row's"
     );
     assert!(
@@ -518,7 +510,7 @@ fn picking_a_read_hit_opens_the_file_as_picking_its_name_does() {
             vec![(profile, "Profile".into())],
         );
         surface.selected_profile = Some(profile);
-        surface.list.selected = 0;
+        surface.selected = Some(Stop::Hit(0));
         surface.request_open(Disposition::CurrentWindow);
         surface.take_target()
     };
@@ -558,4 +550,10 @@ fn picking_a_read_hit_opens_the_file_as_picking_its_name_does() {
     );
     assert!(!trashed);
     assert_eq!(*disposition, Disposition::CurrentWindow);
+}
+
+/// Where the excerpt's own words begin, for one at `x` in `width`.
+fn words_begin(surface: &mut LauncherSurface, hit: &SearchHit, x: f32, width: f32) -> f32 {
+    let (_, lead) = crate::view::excerpt_of(hit).lead(&mut surface.engine, width);
+    x + lead
 }

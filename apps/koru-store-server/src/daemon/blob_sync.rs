@@ -1106,16 +1106,6 @@ impl BlobSync {
         self.admission.register(runtime, permit, holds, live);
     }
 
-    /// Current Cloud tier for `owner`, cached until its `valid_until_millis`
-    /// boundary (at most 60s).
-    pub async fn ensure_account_tier(
-        &self,
-        owner: uuid::Uuid,
-        workspace: WorkspaceId,
-    ) -> Option<koru_account_core::cloud_plan::CloudTier> {
-        self.admission.ensure_account_tier(owner, workspace).await
-    }
-
     /// Install the account's reach into the blob control plane from inside
     /// this process — the in-process counterpart of control 7's
     /// `replace_cloud_blob_access`, for a host that holds the account itself

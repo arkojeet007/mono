@@ -257,6 +257,7 @@ const MENU_ANCHOR: OptionSet = values(
     &[
         labelled("Cursor", Key::UiLabOptionAtPointer),
         labelled("ButtonRight", Key::UiLabOptionButtonRight),
+        labelled("Button", Key::UiLabOptionBelow),
         labelled("Centre", Key::UiLabOptionCentred),
     ],
 );

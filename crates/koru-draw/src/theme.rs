@@ -205,6 +205,9 @@ pub struct Palette {
     /// the *surface*, which differs between the two themes, so the two would
     /// drift apart. This is a colour, so it is written down here like the rest.
     pub bubble_dim: Color,
+    /// The accent on a bubble-coloured surface: the icon a toast leads with.
+    /// `accent` is tuned against the page and is too dark here.
+    pub bubble_accent: Color,
     pub bubble_hover: Color,
     pub grip: Color,
     pub grip_active: Color,
@@ -420,6 +423,7 @@ const LIGHT_TABLE: Palette = Palette {
     bubble_bg: rgb(0x23, 0x23, 0x23),
     bubble_fg: rgb(0xF5, 0xF5, 0xF5),
     bubble_dim: rgb(0xA3, 0xA3, 0xA3),
+    bubble_accent: rgb(0x7A, 0xAE, 0xE6),
     bubble_hover: Color::from_rgba8(0xFF, 0xFF, 0xFF, 0x1F),
     grip: rgb(0xC0, 0xC0, 0xC0),
     grip_active: rgb(0x8A, 0x8A, 0x8A),
@@ -595,6 +599,7 @@ pub static DARK: Palette = Palette {
     // A shade lighter than the light theme's, because the chip under it is
     // lighter too — the contrast is what has to match, not the value.
     bubble_dim: rgb(0xAD, 0xAD, 0xAD),
+    bubble_accent: rgb(0x82, 0xB5, 0xEC),
     bubble_hover: Color::from_rgba8(0xFF, 0xFF, 0xFF, 0x1F),
     grip: rgb(0x4E, 0x4E, 0x4E),
     grip_active: rgb(0x8E, 0x8E, 0x8E),
@@ -764,6 +769,44 @@ pub fn terminal_dim(foreground: Color, background: Color) -> Color {
     ])
 }
 
+// ------------------------------------------------------- the logo tone
+//
+// The Koru mark's tone per theme, never derived from the other: a dark ink
+// logo reads on light and disappears on dark, and a white one does the
+// reverse. `None` draws the colorful mark; `Some(rgb)` tints the mark's alpha
+// to that color. Saved as `logo_color_light=` / `logo_color_dark=` in
+// `preferences.conf`.
+
+/// `0` draws the colorful mark; otherwise `0xFF00_0000 | rgb`. Light, then dark.
+static LOGO_COLOR: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
+
+/// The monochrome and accent tones Settings offers for the Koru logo after
+/// Colorful: theme ink first, then the accent hues (blue, teal, green, violet,
+/// rose, amber), tuned per theme.
+pub const LOGO_TONES_LIGHT: [u32; 7] = [
+    0x191919, 0x3B6BB5, 0x1F7A7A, 0x2D7A48, 0x6B4FB3, 0xB3416E, 0xA65A12,
+];
+pub const LOGO_TONES_DARK: [u32; 7] = [
+    0xF5F5F5, 0x6FA3D8, 0x5CB8B2, 0x78CC91, 0xA88BD6, 0xD683B2, 0xE0A060,
+];
+
+/// Set the Koru logo tone for the light or the dark theme, or `None` for the
+/// colorful mark.
+pub fn set_logo_color(dark: bool, rgb: Option<u32>) {
+    LOGO_COLOR[usize::from(dark)].store(
+        rgb.map_or(0, |rgb| 0xFF00_0000 | (rgb & 0xFF_FFFF)),
+        Ordering::Relaxed,
+    );
+}
+
+/// The Koru logo tone chosen for the light or the dark theme, if any.
+pub fn logo_color(dark: bool) -> Option<u32> {
+    match LOGO_COLOR[usize::from(dark)].load(Ordering::Relaxed) {
+        0 => None,
+        value => Some(value & 0xFF_FFFF),
+    }
+}
+
 // ------------------------------------------------------- the base color
 //
 // One color per theme, never derived from the other: a tint that sits well
@@ -849,9 +892,25 @@ pub(crate) fn accented(base: &'static Palette, rgb: u32) -> &'static Palette {
     }
     let mut palette = base.clone();
     palette.accent = rgb_hex(rgb);
+    palette.bubble_accent = readable_on(palette.bubble_bg, palette.accent);
     let palette: &'static Palette = Box::leak(Box::new(palette));
     made.push((key, rgb, palette));
     palette
+}
+
+/// `color`, as little lighter as it takes for small text in it to be read on
+/// `ground`. For a dark ground: the way is toward white.
+fn readable_on(ground: Color, color: Color) -> Color {
+    const AA: f32 = 4.5;
+    let [r, g, b, a] = color.components;
+    (0..=100u8)
+        .map(|step| f32::from(step) / 100.0)
+        .map(|t| [r, g, b].map(|c| c + (1.0 - c) * t))
+        // Rounded first, as it is drawn: the ratio has to hold for that color.
+        .map(|[r, g, b]| Color::new([r, g, b, a]).to_rgba8())
+        .map(|c| Color::from_rgba8(c.r, c.g, c.b, c.a))
+        .find(|lighter| crate::inspect::contrast(*lighter, ground).is_some_and(|ratio| ratio >= AA))
+        .unwrap_or(color)
 }
 
 /// An `0xRRGGBB` value as a colour.
@@ -3786,7 +3845,7 @@ mod accent_tests {
     use super::*;
 
     #[test]
-    fn an_accented_palette_changes_the_accent_alone_and_is_made_once() {
+    fn an_accented_palette_changes_the_accents_alone_and_is_made_once() {
         let made = accented(&LIGHT, 0x1F7A7A);
         assert_eq!(made.accent.to_rgba8(), rgb_hex(0x1F7A7A).to_rgba8());
         assert_eq!(made.on_accent.to_rgba8(), LIGHT.on_accent.to_rgba8());
@@ -3799,6 +3858,42 @@ mod accent_tests {
             !std::ptr::eq(made, accented(&DARK, 0x1F7A7A)),
             "per palette"
         );
+    }
+
+    /// A toast leads with an icon in it, in every theme and in whatever accent
+    /// a person chose.
+    #[test]
+    fn the_accent_on_a_bubble_can_be_read() {
+        let readable = |palette: &Palette, what: &str| {
+            let ratio = crate::inspect::contrast(palette.bubble_accent, palette.bubble_bg)
+                .expect("both are opaque");
+            assert!(ratio >= 4.5, "{what}: {ratio}");
+        };
+        let bases = [
+            ("light", &LIGHT),
+            ("dark", &DARK),
+            (
+                "sepia",
+                themes::FIXTURE_THEME.palette(themes::Contrast::Standard),
+            ),
+            (
+                "slate",
+                themes::FIXTURE_THEME.palette(themes::Contrast::High),
+            ),
+        ];
+        for (name, base) in bases {
+            readable(base, name);
+            for rgb in ACCENT_CHOICES_LIGHT
+                .into_iter()
+                .chain(ACCENT_CHOICES_DARK)
+                .chain([0xB0306A, 0x000000, 0xFFFFFF])
+            {
+                readable(accented(base, rgb), &format!("{name} with {rgb:06X}"));
+            }
+        }
+        // One that can be read already is left as it was chosen.
+        let pale = accented(&LIGHT, 0xEB7EAE);
+        assert_eq!(pale.bubble_accent.to_rgba8(), rgb_hex(0xEB7EAE).to_rgba8());
     }
 
     #[test]

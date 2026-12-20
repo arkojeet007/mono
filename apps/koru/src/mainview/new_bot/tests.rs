@@ -146,9 +146,9 @@ fn the_empty_view_appears_with_no_bots_and_not_with_one() {
     assert!(!v.bots_empty_visible(), "the panel is shut");
     assert!(v.toggle_sidebar());
     assert!(v.bots_empty_visible());
-    // A Bot tab in front — the create form — is never covered.
-    assert!(v.open_bot_create_tab());
-    assert!(!v.bots_empty_visible(), "the create form shows");
+    // A Bot tab in front — e.g. a conversation opened from a link — is never covered.
+    assert!(v.open_bot_tab(scout));
+    assert!(!v.bots_empty_visible(), "the Bot tab shows");
 }
 
 /// **The tab the embedded surface covers gets no key and no press.** Typing
@@ -503,6 +503,79 @@ fn a_finished_creation_closes_the_dialog_and_opens_the_bots_chat() {
     assert_eq!(view.bot(), Some(bot));
     assert_eq!(view.avatar(), Some(0), "wearing the face it was made with");
     assert!(!v.bots_empty_visible(), "a Bot tab is in front");
+}
+
+/// **Dismissing the New bot modal while creation is held parks the modal
+/// instead of opening a create tab**: maintenance keeps polling the parked
+/// draft, and completion opens the new Bot's chat tab.
+#[test]
+fn dismissing_a_held_creation_parks_the_modal_and_never_opens_a_create_tab() {
+    let (mut v, mut w) = on_bots();
+    let existing = RosterBot::from(a_bot(&v, "Existing"));
+    listed(&mut v, vec![existing]);
+    let home = home(&v);
+    let (link, commands, answers) = BotsLink::test_pair();
+    let mut host = BotView::creating_with_link(home, link);
+    host.create_form_mut()
+        .unwrap()
+        .edit_model(crate::bots::settings::ModelDraft {
+            model: koru_ai_core::ModelSelection {
+                provider: koru_ai_core::AiProviderId::parse("agent-codex").unwrap(),
+                requested_model: "default".into(),
+                default_reasoning: koru_ai_core::ReasoningChoice::Default,
+            },
+            mode: None,
+            fast: None,
+        });
+    v.first_bot.dialog = Some(Box::new(NewBotDialog::over(host, None, v.viewport)));
+    let tabs = v.tabs().len();
+    for letter in ["S", "c", "o", "u", "t"] {
+        assert!(press(&mut v, &mut w, ch(letter), Some(letter)));
+    }
+    assert!(press(&mut v, &mut w, named(NamedKey::Enter), None));
+    let (bot, request) = match commands.try_recv().expect("a command went") {
+        Command::Write { bot, request, .. } => (bot, request),
+        _ => panic!("a creation command"),
+    };
+    // Escape while held closes the modal and parks it — no create tab in the strip.
+    assert!(press(&mut v, &mut w, named(NamedKey::Escape), None));
+    assert!(!v.new_bot_open());
+    assert_eq!(v.tabs().len(), tabs, "no create tab was pushed");
+    assert!(v.first_bot.parked.is_some());
+    assert!(
+        v.new_bot_deadline().is_some(),
+        "parked creation still polls"
+    );
+
+    let made = crate::bots::tests::bot(bot, home, "Scout", false);
+    let main_chat = made.main_chat;
+    answers
+        .send(Answer::Wrote {
+            bot,
+            request,
+            result: Ok(BotResponse::Creation {
+                creation: BotCreation {
+                    request_id: request,
+                    bot_id: bot,
+                    home_workspace: home,
+                    name: "Scout".into(),
+                    stage: BotCreationStage::Completed,
+                    phase: BotCreationPhase::RolePending,
+                    reason: None,
+                    retryable: false,
+                    role_page: None,
+                    role_page_unconfirmed: false,
+                    folder_binding: None,
+                    left_behind: None,
+                    bot: Some(made),
+                },
+            }),
+        })
+        .unwrap();
+    assert!(v.maintain_new_bot());
+    assert!(v.first_bot.parked.is_none());
+    assert_eq!(v.tabs().len(), tabs + 1);
+    assert_eq!(v.tabs().active_tab().view.chat_id(), Some(main_chat));
 }
 
 /// **On success from the embedded surface, the new Bot's chat opens**: typing
@@ -1159,4 +1232,26 @@ fn bots_pane_snaps_to_avatar_rail_below_300_and_expands_back() {
     View::mouse_up(&mut v, &mut w.ws);
     assert_eq!(v.regions.sidebar.w, SIDEBAR_MIN_W);
     assert!(!v.explore.showing_bots_rail(v.explore_area()));
+}
+
+#[test]
+fn selecting_a_tab_dismisses_the_empty_bots_surface_until_bots_is_chosen_again() {
+    let (mut v, _w) = on_bots();
+    listed(&mut v, Vec::new());
+    v.tabs_mut().push(Tab::welcome());
+    assert!(v.bots_empty_visible());
+
+    // Switching to another tab dismisses the embedded New bot surface.
+    assert!(v.select(0));
+    assert!(!v.bots_empty_visible());
+    assert!(v.explore.showing_bots(), "Bots sidebar stays open");
+
+    // Re-selecting Bots brings the embedded New bot surface back.
+    assert!(v.show_navigator(crate::panes::explore::NavigatorMode::Bots));
+    assert!(v.bots_empty_visible());
+
+    // Clicking the already-active tab also dismisses it so the tab is reachable.
+    let active = v.tabs().active();
+    assert!(v.select(active));
+    assert!(!v.bots_empty_visible());
 }

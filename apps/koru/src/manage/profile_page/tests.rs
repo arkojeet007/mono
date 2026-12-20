@@ -135,6 +135,32 @@ fn the_header_asks_the_window_to_rename_and_to_change_icon_and_color() {
     let field = view.profile_name_rect(personal.id).expect("its page shows");
     assert_eq!((field.x, field.y), (name.x, name.y));
     assert!(view.profile_name_rect(ProfileId::new()).is_none());
+
+    // While the window's inline rename field covers the header name, the
+    // static title stands aside instead of painting behind the field.
+    view.set_renaming_profile(Some(personal.id));
+    let during_rename = capture(&mut view);
+    let title_record = during_rename
+        .records
+        .iter()
+        .find(|r| r.name == "Manage page title")
+        .expect("page title scope still captures the status line");
+    assert!(
+        title_record
+            .properties
+            .iter()
+            .any(|p| p.name == "title" && p.value.is_empty()),
+        "static title text must be suppressed while renaming inline"
+    );
+    assert_eq!(
+        named(&during_rename, "KoruTextTitle"),
+        0,
+        "KoruTextTitle must not paint behind the rename field"
+    );
+
+    view.set_renaming_profile(None);
+    let after_rename = capture(&mut view);
+    assert_eq!(named(&after_rename, "KoruTextTitle"), 1);
 }
 
 #[test]

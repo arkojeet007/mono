@@ -80,7 +80,9 @@ use koru_ai_wire::{
     UpdateOllamaSettingsRequest, UpdateOpenAiSettingsRequest,
 };
 
-const COMMAND_CAPACITY: usize = 8;
+/// Room for asking about every agent and its models at once and for what the
+/// person does meanwhile, which must never be refused because of it.
+const COMMAND_CAPACITY: usize = 64;
 const UPDATE_CAPACITY: usize = 32;
 const CLIENT_SCOPES: &[&str] = &[
     "ai.chat",

@@ -23,24 +23,12 @@ fn off<R>(body: impl FnOnce() -> R) -> R {
     testing::with(Features::ALL_OFF, body)
 }
 
-/// The New… launcher is a document, a shell and import — no task, no chat,
-/// no agent — and a hidden row is refused even when it is asked for by name
-/// rather than picked from a menu.
+/// The shells a person can start are never agents, and a row this build hides
+/// is refused even when it is asked for by name rather than picked from a menu.
 #[test]
-fn the_launcher_offers_documents_and_shells_only() {
-    use crate::mainview::launcher::NewKind;
+fn a_build_without_agents_starts_shells_only() {
     off(|| {
         let (mut v, _workspace) = on_document();
-        assert!(v.open_launcher());
-        let kinds = v
-            .launcher
-            .as_ref()
-            .expect("the launcher opened")
-            .kinds
-            .clone();
-        assert_eq!(kinds, [NewKind::Document, NewKind::Shell, NewKind::Import]);
-        v.launcher = None;
-
         let shells = context_menu::shown(context_menu::shell_plus_items());
         assert!(!shells.is_empty(), "the shells are all there");
         let profiles = built_in_profiles();
@@ -53,11 +41,9 @@ fn the_launcher_offers_documents_and_shells_only() {
 
         let before = v.tabs().len();
         for hidden in [
-            MenuAction::NewAiChat,
-            MenuAction::NewBot,
+            MenuAction::OpenInChat,
             MenuAction::AssignTask,
             MenuAction::NewAgent,
-            MenuAction::NewCanvas,
         ] {
             assert!(
                 !v.run_menu_action(MenuSubject::NewTab, hidden),
@@ -245,46 +231,12 @@ fn socials_does_not_open() {
             !context_menu::shown(context_menu::node_items(1)).contains(&MenuAction::NewSocialPost)
         );
         assert!(!MenuAction::NewSocialPost.shown_in_product());
-        assert!(!MenuAction::Canvases.shown_in_product());
-        assert!(!MenuAction::NewCanvas.shown_in_product());
     });
-}
-
-/// The control: with every surface on, the launcher offers all seven, and
-/// Socials still opens.
-#[test]
-fn with_every_surface_on_the_launcher_offers_all_seven() {
-    use crate::mainview::launcher::NewKind;
-    let (mut v, _workspace) = on_document();
-    assert!(v.open_launcher());
-    assert_eq!(
-        v.launcher.as_ref().expect("the launcher opened").kinds,
-        [
-            NewKind::Document,
-            NewKind::Task,
-            NewKind::Chat,
-            NewKind::Bot,
-            NewKind::Agent,
-            NewKind::Shell,
-            NewKind::Import,
-            NewKind::MiniApp
-        ]
-    );
-    v.launcher = None;
-    assert!(v.open_socials_tab());
-    assert!(matches!(v.tabs().active_tab().view, TabView::Socials(_)));
 }
 
 #[test]
 fn assignments_replace_delegation_even_when_agent_views_ship() {
     testing::with(Features::ALL_ON, || {
-        let items = super::context_menu::new_tab_items();
-        assert!(items.contains(&MenuAction::NewBot));
-        assert!(
-            items
-                .iter()
-                .all(|item| item.mnemonic() != Some('g') && !item.label().starts_with("Delegate"))
-        );
         assert!(MenuAction::AssignTask.shown_in_product());
         assert!(MenuAction::AssignDocument.shown_in_product());
         assert!(koru_document::context_menu::Choice::AssignToBot.shown_in_product());
@@ -311,7 +263,7 @@ fn assignments_ship_with_bots_while_reruns_require_agent_views() {
             MenuAction::OpenRunResult(0),
             MenuAction::DeleteRun,
             MenuAction::ScheduleEdit,
-            MenuAction::NewAiChat,
+            MenuAction::DeleteAiChat,
         ] {
             assert!(kept.shown_in_product(), "{kept:?} stays");
         }
@@ -375,7 +327,6 @@ fn code_is_hidden_on_stable_while_agents_chats_and_bots_stay() {
             MenuAction::SetProjectFolder,
             MenuAction::DeleteProject,
             MenuAction::CodeNewWorktree,
-            MenuAction::CodeProjectSettings,
             MenuAction::CodeRemoveWorktree,
             MenuAction::CodeNewSession,
             MenuAction::CodeOpenTerminalHere,
@@ -387,11 +338,7 @@ fn code_is_hidden_on_stable_while_agents_chats_and_bots_stay() {
         ] {
             assert!(!hidden.shown_in_product(), "{hidden:?} must be hidden");
         }
-        for kept in [
-            MenuAction::NewAgent,
-            MenuAction::NewBot,
-            MenuAction::NewAiChat,
-        ] {
+        for kept in [MenuAction::NewAgent, MenuAction::DeleteAiChat] {
             assert!(kept.shown_in_product(), "{kept:?} stays on stable");
         }
     });

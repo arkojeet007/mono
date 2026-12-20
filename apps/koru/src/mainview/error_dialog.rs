@@ -48,8 +48,6 @@ const PAD: f32 = 20.0;
 const RADIUS: f32 = 10.0;
 const BTN_H: f32 = 32.0;
 const BTN_GAP: f32 = 10.0;
-/// The exclamation in its tinted disc.
-const BADGE: f32 = 34.0;
 // The three tiers this dialog speaks in, named once. The sizes are still
 // wanted as bare numbers for the height arithmetic below, so each is read back
 // off its own style rather than written twice.
@@ -110,7 +108,7 @@ impl ErrorDialog {
     /// report with no details and one with three lines of body both fit, and
     /// neither can drift from what is drawn.
     fn height(&self, engine: &mut TextEngine, w: f32) -> f32 {
-        let text_w = w - PAD * 2.0 - BADGE - 14.0;
+        let text_w = w - PAD * 2.0;
         let body = engine.simple_layout(&self.report.body, BODY);
         let body_h = wrapped_height(engine, &self.report.body, BODY, text_w).max(body.height());
         let mut h = PAD + TITLE_SIZE * 1.4 + 6.0 + body_h + PAD;
@@ -135,9 +133,9 @@ impl ErrorDialog {
         )
     }
 
-    /// The badge, the title, the body — the fixed block at the top.
+    /// Where everything under the title starts.
     fn text_x(&self, panel: Rect) -> f32 {
-        panel.x + PAD + BADGE + 14.0
+        panel.x + PAD
     }
 
     /// Every clickable rect, in one place, so drawing and hit-testing cannot
@@ -335,36 +333,13 @@ impl ErrorDialog {
             &scene::Panel::popover(RADIUS),
         );
 
-        // The badge: an exclamation in a tinted disc, in the same red the close
-        // button uses, so "this is bad" is one colour in the app rather than two.
-        let bx = panel.x + PAD;
         let by = panel.y + PAD;
-        scene::fill(
-            scene,
-            root,
-            p.close_hover.with_alpha(0.18),
-            &vello::kurbo::Circle::new(
-                ((bx + BADGE * 0.5) as f64, (by + BADGE * 0.5) as f64),
-                (BADGE * 0.5) as f64,
-            ),
-        );
-        let bang = engine.simple_layout(
-            "!",
-            theme::TextStyle::new(theme::TextMetrics::new(17.0, 17.0), theme::FontWeight::Bold),
-        );
-        scene::draw_layout(
-            scene,
-            root,
-            &bang,
-            bx + (BADGE - bang.width()) * 0.5,
-            by + (BADGE - bang.height()) * 0.5,
-            Some(p.close_hover),
-        );
-
         let tx = self.text_x(panel);
         let text_w = panel.x + panel.w - PAD - tx;
+        koru_ui::confirm::draw_warning_mark(scene, root, engine, (tx, by), TITLE);
         let title = engine.simple_layout(&self.report.title, TITLE);
-        scene::draw_layout_first_line(scene, root, &title, tx, by, Some(p.text));
+        let title_x = tx + koru_ui::confirm::warning_inset(TITLE);
+        scene::draw_layout_first_line(scene, root, &title, title_x, by, Some(p.text));
         let body_y = by + TITLE_SIZE * 1.4 + 6.0;
         draw_wrapped(
             scene,

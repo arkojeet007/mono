@@ -174,6 +174,8 @@ impl MainView {
         true
     }
 
+    /// The sample app, which only the tests open.
+    #[cfg(test)]
     pub(super) fn open_mini_app_fixture(&mut self) -> bool {
         let Some(workspace) = self.current_workspace() else {
             return false;

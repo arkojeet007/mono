@@ -173,8 +173,8 @@ mod imp {
                 "File",
                 true,
                 &[
-                    &row(&mut rows, ShortcutId::New),
                     &row(&mut rows, ShortcutId::NewTab),
+                    &row(&mut rows, ShortcutId::NewWindow),
                     &PredefinedMenuItem::separator(),
                     &row(&mut rows, ShortcutId::RenameDocument),
                     // **No *Move to Trash* row**, and it is the `Press` model
@@ -185,7 +185,7 @@ mod imp {
                     // is the explore pane's context menu, which needs no chord.
                     &PredefinedMenuItem::separator(),
                     &row(&mut rows, ShortcutId::CloseTab),
-                    &row(&mut rows, ShortcutId::CloseAllTabs),
+                    &row(&mut rows, ShortcutId::CloseOtherTabs),
                 ],
             )
             .ok()?;

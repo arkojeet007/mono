@@ -492,7 +492,8 @@ impl ChatSurface {
     /// control under it changes its hover. `true` when either repaints.
     pub(crate) fn review_pointer(&mut self, old: (f32, f32), x: f32, y: f32) -> bool {
         if !self.review.open {
-            return false;
+            return self.review.menu
+                && self.review_target_at(old.0, old.1) != self.review_target_at(x, y);
         }
         // Dragging the top edge: up grows the card, down shrinks it.
         if let Some((from, height)) = self.review.resizing {

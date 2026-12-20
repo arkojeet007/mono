@@ -12,14 +12,22 @@
 //! The card reads the link's address — never the markdown that wrote it —
 //! as the document's does. **Copy** copies the address. The card goes when the pointer leaves both the link and the card,
 //! on Escape or any other key, and on a scroll.
+//!
+//! **A local folder's card also opens it in a terminal** (Steven,
+//! 2026-12-18): when the link is a path to a folder on this computer, a
+//! shell button sits right of *open*, and a press opens the person's usual
+//! shell in that folder as a tab — the same request a Bot's terminal link
+//! makes ([`crate::OpenTerminal`]).
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use koru_draw::geometry::Rect;
 use koru_draw::text::TextEngine;
 use koru_draw::theme;
 use koru_editor::draw::{
-    LinkCardAction, LinkCardGeom, LinkCardHit, draw_link_card, link_card_geom, link_card_label,
+    LinkCardAction, LinkCardGeom, LinkCardHit, draw_link_card, link_card_geom_with,
+    link_card_label_with,
 };
 use koru_i18n::{Key, Lang, t};
 use parley::editing::{Cursor, Selection};
@@ -85,6 +93,9 @@ struct Hovered {
     /// that shows the card is asked for exactly once.
     shown: bool,
     drawn: Option<LinkCardGeom>,
+    /// The folder the link is a path to, when it is one on this computer:
+    /// the card has the shell button. Asked once, when the pointer comes.
+    folder: Option<PathBuf>,
     /// Where the page's preview hangs from the card, once drawn
     /// (2026-11-27). Part of the card: the pointer may rest on it, and a
     /// press on it opens the link.
@@ -150,6 +161,7 @@ impl LinkCard {
             return false;
         }
         self.hovered = under.map(|link| Hovered {
+            folder: local_folder(&link.url),
             link,
             since: now,
             shown: false,
@@ -227,6 +239,14 @@ impl LinkCard {
         }
     }
 
+    /// The folder the card's shell button opens, while the card is up for
+    /// a path to a folder on this computer.
+    pub fn folder(&self, now: Instant) -> Option<&PathBuf> {
+        self.visible(now)
+            .then(|| self.hovered.as_ref()?.folder.as_ref())
+            .flatten()
+    }
+
     /// Let the card and the lit link go. Whether one was there.
     pub fn hide(&mut self) -> bool {
         self.hovered.take().is_some()
@@ -251,8 +271,8 @@ impl LinkCard {
         (hit != LinkCardHit::None).then_some((hit, &hovered.link))
     }
 
-    /// The card's two buttons and their names, for a screen reader: copy,
-    /// then open.
+    /// The card's buttons and their names, for a screen reader: copy, then
+    /// open, then — for a local folder — open in a terminal.
     pub fn buttons(&self, lang: Lang, now: Instant) -> Vec<(Rect, &'static str)> {
         let Some(card) = self
             .visible(now)
@@ -261,10 +281,14 @@ impl LinkCard {
         else {
             return Vec::new();
         };
-        vec![
+        let mut buttons = vec![
             (card.copy, t(lang, Key::AiLinkCopy)),
             (card.action, t(lang, Key::AiLinkOpen)),
-        ]
+        ];
+        if let Some(shell) = card.shell {
+            buttons.push((shell, t(lang, Key::AiLinkOpenInTerminal)));
+        }
+        buttons
     }
 
     /// Draw the card, once it is up, inside `bounds` — with its page's
@@ -286,14 +310,22 @@ impl LinkCard {
         let Some(hovered) = &mut self.hovered else {
             return;
         };
-        let label = link_card_label(
+        let shell = hovered.folder.is_some();
+        let label = link_card_label_with(
             engine,
             &crate::file_citations::address_for_card(&hovered.link.url),
             bounds.w,
+            shell,
         );
         let card = match hovered.drawn {
-            Some(card) => LinkCardGeom::in_rect(card.rect),
-            None => link_card_geom(label.width(), label.height(), hovered.link.anchor, bounds),
+            Some(card) => LinkCardGeom::in_rect_with(card.rect, shell),
+            None => link_card_geom_with(
+                label.width(),
+                label.height(),
+                hovered.link.anchor,
+                bounds,
+                shell,
+            ),
         };
         hovered.drawn = Some(card);
         draw_link_card(
@@ -318,6 +350,11 @@ impl LinkCard {
             )
         });
     }
+}
+
+/// The folder `url` is a path to, when it is a folder on this computer.
+fn local_folder(url: &str) -> Option<PathBuf> {
+    crate::file_citations::path_from_link(url).filter(|path| path.is_dir())
 }
 
 /// **The page's preview**, hung from the card at `card`: below it where

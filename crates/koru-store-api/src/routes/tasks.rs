@@ -30,10 +30,11 @@
 use std::sync::Arc;
 
 use axum::Json;
-use axum::extract::{Extension, State};
+use axum::extract::{Extension, Path, State};
 use koru_store_core::errors::Code;
+use koru_store_core::ids::WorkspaceId;
 use koru_store_core::model::Scope;
-use koru_store_wire::tasks::{MAX_LIMIT, TaskQuery, TaskQueryResponse};
+use koru_store_wire::tasks::{MAX_LIMIT, TaskListSummary, TaskQuery, TaskQueryResponse};
 
 use crate::auth::Caller;
 use crate::error::{ApiError, ApiResult};
@@ -63,6 +64,47 @@ pub enum TaskServiceError {
 /// request.
 pub trait TaskService: Send + Sync + 'static {
     fn query(&self, query: &TaskQuery) -> Result<TaskQueryResponse, TaskServiceError>;
+
+    /// One workspace's live lists in rail order, **as the Store holds them
+    /// now**. Not from the read model, which trails an edit without saying so:
+    /// a list made a moment ago must not read as one that was deleted.
+    fn lists(&self, workspace: WorkspaceId) -> Result<Vec<TaskListSummary>, TaskServiceError>;
+}
+
+/// A workspace's live task lists, in rail order.
+///
+/// An unknown workspace is a 404 from the catalog. A Store with no task
+/// service answers `projection_unavailable`, never an empty list that reads as
+/// *you have none*.
+pub async fn lists(
+    State(state): State<Arc<AppState>>,
+    Extension(caller): Extension<Caller>,
+    Path(workspace): Path<String>,
+) -> ApiResult<Json<Vec<TaskListSummary>>> {
+    caller.require(Scope::ReadDocuments)?;
+    let workspace = WorkspaceId::parse(&workspace)
+        .ok_or_else(|| ApiError::new(Code::InvalidRequest, "that is not a workspace id"))?;
+    let answer = tokio::task::spawn_blocking(move || {
+        state
+            .store
+            .lock()
+            .map_err(|_| ApiError::bare(Code::StorageFailed))?
+            .workspace(workspace)?;
+        let service = state
+            .task_service()
+            .ok_or_else(|| ApiError::bare(Code::ProjectionUnavailable))?;
+        service
+            .lists(workspace)
+            .map_err(|error| ApiError::from(error.into_error()))
+    })
+    .await
+    .map_err(|join| {
+        ApiError::new(
+            Code::Internal,
+            format!("the task lists thread did not finish: {join}"),
+        )
+    })?;
+    answer.map(Json)
 }
 
 /// The tasks matching a query, from the read model, without opening a document.

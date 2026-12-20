@@ -113,6 +113,10 @@ pub struct SyncControl {
     /// connections. Every Cloud request names it, and the gateway refuses a
     /// request naming a session it has since replaced.
     session: std::sync::Arc<std::sync::Mutex<Option<koru_sync_control::ControlSessionId>>>,
+    /// Optional callback invoked when a new control session is established,
+    /// so the Cloud coordinator wakes immediately instead of waiting out its
+    /// backoff timer.
+    on_session_ready: Arc<std::sync::Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
 }
 
 struct InspectionQueueSlot(Arc<std::sync::atomic::AtomicBool>);
@@ -201,6 +205,21 @@ impl SyncControl {
             events: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             status: std::sync::Arc::new(std::sync::Mutex::new(status)),
             session: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            on_session_ready: Arc::new(std::sync::Mutex::new(None)),
+        }
+    }
+
+    /// Register a callback invoked whenever a fresh gateway control session is
+    /// established. If a session is already open when registered, invokes it
+    /// immediately.
+    pub fn set_on_session_ready(&self, callback: impl Fn() + Send + Sync + 'static) {
+        let cb: Arc<dyn Fn() + Send + Sync> = Arc::new(callback);
+        *self
+            .on_session_ready
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(Arc::clone(&cb));
+        if self.control_session().is_some() {
+            cb();
         }
     }
 
@@ -348,6 +367,8 @@ pub fn start_sync_control(
         koru_sync_control::ControlStatus::default(),
     ));
     let session = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let on_session_ready: Arc<std::sync::Mutex<Option<Arc<dyn Fn() + Send + Sync>>>> =
+        Arc::new(std::sync::Mutex::new(None));
     let handle = SyncControl {
         inspection_requests: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         inspection_cancels: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -355,6 +376,7 @@ pub fn start_sync_control(
         events: std::sync::Arc::clone(&events),
         status: std::sync::Arc::clone(&status),
         session: std::sync::Arc::clone(&session),
+        on_session_ready: Arc::clone(&on_session_ready),
     };
     if cfg!(test) {
         return handle;
@@ -362,8 +384,9 @@ pub fn start_sync_control(
     if std::thread::Builder::new()
         .name("koru-agent sync control".into())
         .spawn(move || {
+            let mut last_error: Option<String> = None;
             loop {
-                if let Err(error) = run_sync_control(
+                match run_sync_control(
                     &paths,
                     local_device,
                     endpoint_secret,
@@ -372,9 +395,18 @@ pub fn start_sync_control(
                     &events,
                     &status,
                     &session,
+                    &on_session_ready,
+                    &mut last_error,
                     &waker,
                 ) {
-                    koru_ipc::ipc_debug!("sync control: {error}");
+                    Ok(()) => break,
+                    Err(error) => {
+                        koru_ipc::ipc_debug!("sync control: {error}");
+                        if last_error.as_deref() != Some(error.as_str()) {
+                            tracing::warn!(%error, "sync control: disconnected; retrying");
+                            last_error = Some(error);
+                        }
+                    }
                 }
                 // The session ended with the connection: a Cloud request
                 // made from here on names no session until the next Welcome.
@@ -399,6 +431,8 @@ fn run_sync_control(
     pairing_events: &std::sync::Arc<std::sync::Mutex<Vec<koru_sync_control::PairingEvent>>>,
     live_status: &std::sync::Arc<std::sync::Mutex<koru_sync_control::ControlStatus>>,
     live_session: &std::sync::Arc<std::sync::Mutex<Option<koru_sync_control::ControlSessionId>>>,
+    on_session_ready: &Arc<std::sync::Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
+    last_error: &mut Option<String>,
     waker: &crate::event::Waker,
 ) -> Result<(), String> {
     use koru_device::TrustRepository as _;
@@ -439,6 +473,16 @@ fn run_sync_control(
     *live_session
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(session_id);
+    if last_error.take().is_some() {
+        tracing::info!("sync control: session re-established");
+    }
+    if let Some(callback) = on_session_ready
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+    {
+        callback();
+    }
 
     let mut request_id = 0u64;
     let provision = ask_control(
@@ -1419,6 +1463,44 @@ pub fn place_chat(
             profile: None,
         });
     }
+}
+
+/// Read what the Launcher's tiles start in `workspace`: its task lists, the
+/// chosen shell, and which terminals this computer has. On a thread, because
+/// it asks the gateway and walks `PATH`. What cannot be read is left out, and
+/// the tiles name the Inbox and the first terminal there is.
+pub fn read_launcher_facts(
+    paths: Paths,
+    waker: crate::event::Waker,
+    workspace: Option<koru_store_core::ids::WorkspaceId>,
+) {
+    let _ = std::thread::Builder::new()
+        .name("koru-agent launcher facts".into())
+        .spawn(move || {
+            let launchable =
+                koru_session_profiles::probe(koru_session_profiles::built_in_profiles())
+                    .iter()
+                    .map(koru_session_profiles::ProfileRow::launchable)
+                    .collect();
+            let mut facts = crate::app::launcher::Facts {
+                workspace,
+                launchable,
+                ..Default::default()
+            };
+            if let Ok(client) = store_client(&paths, None) {
+                if let Ok(terminal) = client.settings().terminal() {
+                    facts.default_shell = terminal.default_shell;
+                }
+                if let Some(workspace) = workspace
+                    && let Ok(lists) = client.store().task_lists(workspace)
+                {
+                    facts.lists = lists.into_iter().map(|list| (list.id, list.name)).collect();
+                }
+            }
+            waker.wake(crate::event::AgentEvent::LauncherFacts {
+                facts: Box::new(facts),
+            });
+        });
 }
 
 pub fn open_store_stats(paths: Paths, waker: Option<crate::event::Waker>) {

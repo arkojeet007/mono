@@ -3276,3 +3276,204 @@ fn review_response_clears_waiting_so_idle_bot_stops_polling() {
         "idle Bot tab must not stay on the 16 ms ai:poll clock"
     );
 }
+
+/// **Right-clicking the composer's unread decision cards pill** opens the same
+/// Routine filter / *Clear all* popover as `< 1 of N ⌄ >` on the card, even
+/// while the card is closed, anchored above the pill. Right-clicking again,
+/// pressing Escape, or clicking outside closes it without opening the card.
+#[test]
+fn right_clicking_review_pill_opens_filter_popover_and_toggles_or_dismisses() {
+    let (mut view, _, _) = surface();
+    idle(&mut view);
+    let routine = Uuid::new_v4();
+    let mut entry = item();
+    entry.routine = routine;
+    entry.name = "South American news".into();
+    view.review.items = vec![entry];
+    view.review.count = 86;
+    view.review.routines = vec![share(routine, "South American news", 86, 0, 50)];
+    view.review.open = false;
+    view.review.pending = None;
+    view.viewport = Rect::new(0.0, 0.0, 1000.0, 700.0);
+    view.composer_rect();
+    view.draw(&mut Scene::new(), Affine::IDENTITY);
+
+    let pill = view
+        .composer_shell
+        .as_ref()
+        .and_then(|s| s.review())
+        .expect("unread decision cards pill is in the composer");
+    let (px, py) = (pill.x + pill.w * 0.5, pill.y + pill.h * 0.5);
+
+    // Right-click opens the popover without opening the card.
+    assert!(view.context_menu(px, py));
+    assert!(view.review.menu);
+    assert!(!view.review.open);
+    view.draw(&mut Scene::new(), Affine::IDENTITY);
+
+    let menu = view
+        .review_menu_at()
+        .expect("popover drawn while card is closed");
+    assert!(
+        menu.y + menu.h <= pill.y,
+        "popover sits above the composer pill: {menu:?} vs {pill:?}"
+    );
+    let first_row = view
+        .review
+        .targets
+        .iter()
+        .find(|(part, _, _)| *part == Part::Show(0))
+        .map(|(_, rect, _)| *rect)
+        .expect("All routines row is in targets");
+    let (rx, ry) = (
+        first_row.x + first_row.w * 0.5,
+        first_row.y + first_row.h * 0.5,
+    );
+    assert!(view.review_covers(rx, ry));
+    view.pointer = (rx, ry);
+    assert_eq!(view.cursor_icon(), winit::window::CursorIcon::Default);
+    assert!(
+        view.review_pointer((0.0, 0.0), rx, ry),
+        "hovering a row in the closed-card popover repaints"
+    );
+
+    // Right-clicking the pill again toggles the popover closed.
+    assert!(view.context_menu(px, py));
+    assert!(!view.review.menu);
+    assert!(!view.review.open);
+
+    // Re-open, then press Escape: closes the popover and returns focus to composer.
+    assert!(view.context_menu(px, py));
+    assert!(view.review.menu);
+    assert_eq!(
+        view.review_key(&Key::Named(NamedKey::Escape), None, ModifiersState::empty()),
+        Some(true)
+    );
+    assert!(!view.review.menu);
+    assert!(!view.review.open);
+    assert_eq!(view.focus, Focus::Composer);
+
+    // Re-open, draw, then left-click outside: closes the popover without opening the card.
+    assert!(view.context_menu(px, py));
+    view.draw(&mut Scene::new(), Affine::IDENTITY);
+    assert!(view.mouse_down(10.0, 10.0));
+    assert!(!view.review.menu);
+    assert!(!view.review.open);
+}
+
+/// Choosing a Routine, *All routines*, or *Clear all…* from the unread decision
+/// cards pill's right-click popover acts immediately and opens the card.
+#[test]
+fn choosing_routine_all_or_clear_from_pill_popover_opens_card() {
+    let (mut view, commands, _) = surface();
+    idle(&mut view);
+    let routine = Uuid::new_v4();
+    let mut entry = item();
+    entry.routine = routine;
+    entry.name = "South American news".into();
+    view.review.items = vec![entry];
+    view.review.count = 86;
+    view.review.routines = vec![share(routine, "South American news", 86, 0, 50)];
+    view.review.open = false;
+    view.review.pending = None;
+    view.viewport = Rect::new(0.0, 0.0, 1000.0, 700.0);
+    view.composer_rect();
+    view.draw(&mut Scene::new(), Affine::IDENTITY);
+    let _ = commands.try_iter().count();
+
+    let pill = view.composer_shell.as_ref().unwrap().review().unwrap();
+    let (px, py) = (pill.x + pill.w * 0.5, pill.y + pill.h * 0.5);
+
+    // 1. Clicking *Clear all 86…* from the closed pill opens confirmation directly;
+    //    clicking *Cancel* closes the card back since none was open before.
+    assert!(view.context_menu(px, py));
+    view.draw(&mut Scene::new(), Affine::IDENTITY);
+    let clear = view
+        .review
+        .targets
+        .iter()
+        .find(|(part, _, _)| *part == Part::ClearAll)
+        .map(|(_, rect, _)| *rect)
+        .expect("Clear all row");
+    assert!(view.mouse_down(clear.x + clear.w * 0.5, clear.y + clear.h * 0.5));
+    assert!(!view.review.menu);
+    assert!(view.review.open, "Clear all opens the confirmation card");
+    assert_eq!(view.review.confirm, Some(None));
+    assert!(view.review_action(Part::CancelClear));
+    assert_eq!(view.review.confirm, None);
+    assert!(
+        !view.review.open,
+        "Cancel closes back to the chat when no card was selected"
+    );
+
+    // 2. Clicking *All routines* when filter is already None still opens the card.
+    assert!(view.context_menu(px, py));
+    view.draw(&mut Scene::new(), Affine::IDENTITY);
+    let all = view
+        .review
+        .targets
+        .iter()
+        .find(|(part, _, _)| *part == Part::Show(0))
+        .map(|(_, rect, _)| *rect)
+        .expect("All routines row");
+    assert!(view.mouse_down(all.x + all.w * 0.5, all.y + all.h * 0.5));
+    assert!(!view.review.menu);
+    assert!(view.review.open, "All routines opens the card");
+    view.close_review();
+    view.review.pending = None;
+    let _ = commands.try_iter().count();
+
+    // 3. Clicking a specific Routine filters to it and opens the card.
+    assert!(view.context_menu(px, py));
+    view.draw(&mut Scene::new(), Affine::IDENTITY);
+    let one = view
+        .review
+        .targets
+        .iter()
+        .find(|(part, _, _)| *part == Part::Show(1))
+        .map(|(_, rect, _)| *rect)
+        .expect("Specific routine row");
+    assert!(view.mouse_down(one.x + one.w * 0.5, one.y + one.h * 0.5));
+    assert!(!view.review.menu);
+    assert!(view.review.open);
+    assert_eq!(view.review.filter, Some(routine));
+    assert!(matches!(
+        commands.try_recv(),
+        Ok(Command::RoutineReview {
+            command: wire::Command::Reviews {
+                routine: Some(r),
+                ..
+            },
+            ..
+        }) if r == routine
+    ));
+}
+
+/// Right-clicking an open decision card's header opens the same filter popover
+/// anchored to `< 1 of N ⌄ >`.
+#[test]
+fn right_clicking_open_review_card_header_opens_filter_popover() {
+    let (mut view, _, _) = surface();
+    idle(&mut view);
+    let routine = Uuid::new_v4();
+    let mut entry = item();
+    entry.routine = routine;
+    entry.name = "South American news".into();
+    queued(
+        &mut view,
+        &entry,
+        86,
+        vec![share(routine, "South American news", 86, 0, 50)],
+    );
+    view.viewport = Rect::new(0.0, 0.0, 1000.0, 700.0);
+    view.composer_rect();
+    view.draw(&mut Scene::new(), Affine::IDENTITY);
+
+    let header = view.review.header.expect("open card header");
+    let (hx, hy) = (header.x + header.w * 0.5, header.y + header.h * 0.5);
+    assert!(!view.review.menu);
+    assert!(view.context_menu(hx, hy));
+    assert!(view.review.menu);
+    view.draw(&mut Scene::new(), Affine::IDENTITY);
+    assert!(view.review_menu_at().is_some());
+}

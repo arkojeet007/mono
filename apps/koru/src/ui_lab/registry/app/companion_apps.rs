@@ -4,8 +4,8 @@
 //! `Host` the workspace app's `main` hands to `koru_workspace_host::run`;
 //! the standalone document app (`apps/koru-document`), whose
 //! `BuiltInDocument` is also what the workspace app's `Leaf` wraps; and the
-//! Agent (`apps/koru-agent`), whose search window, voice windows and tray
-//! are its only UI. The other crates under `apps/` draw nothing, or own
+//! Agent (`apps/koru-agent`), whose search window, voice windows, toast and
+//! tray are its only UI. The other crates under `apps/` draw nothing, or own
 //! only an operating-system surface; `registry/MANIFEST.md` says which.
 
 use super::*;
@@ -14,6 +14,7 @@ const DOCUMENT: &str = "koru-document";
 const AGENT: &str = "koru-agent";
 
 const AGENT_APP: &str = "apps/koru-agent/src/app.rs";
+const AGENT_TOAST: &str = "apps/koru-agent/src/toast_window.rs";
 const AGENT_TRAY: &str = "apps/koru-agent/src/tray.rs";
 const AGENT_VOICE: &str = "apps/koru-agent/src/voice_window.rs";
 const DOC_BUBBLE: &str = "apps/koru-document/src/bubble.rs";
@@ -166,13 +167,13 @@ pub(super) const RECORDS: &[Entry] = &[
         DESKTOP_ONLY,
         &[painter("koru_agent::app::Agent")],
     ),
-    // Construction: pure views over the dictation coordinator's phase; the
-    // windows are the Agent's
+    // Construction: a pure view over the dictation coordinator's phase; the
+    // window is the Agent's
     record(
-        "C-AGENT-VOICE-WINDOWS",
+        "C-AGENT-VOICE-WINDOW",
         "VoiceWindowHost",
-        Key::UiLabAgentVoiceWindowsName,
-        Key::UiLabAgentVoiceWindowsPurpose,
+        Key::UiLabAgentVoiceWindowName,
+        Key::UiLabAgentVoiceWindowPurpose,
         Family::Compositions,
         Kind::AppLocal,
         None,
@@ -182,6 +183,32 @@ pub(super) const RECORDS: &[Entry] = &[
         &[
             painter("koru_agent::voice_window::VoiceWindowHost"),
             painter("koru_agent::voice_window::VoiceWindowHost::draw"),
+        ],
+    ),
+    // Construction: pure: a Toast measured by its own TextEngine; the window
+    // is the Agent's
+    record(
+        "C-AGENT-TOAST-WINDOW",
+        "ToastWindowHost",
+        Key::UiLabAgentToastWindowName,
+        Key::UiLabAgentToastWindowPurpose,
+        Family::Compositions,
+        Kind::AppLocal,
+        None,
+        &[],
+        source(AGENT, "koru_agent", AGENT_TOAST),
+        // Elsewhere no window can leave the keyboard alone yet, and the
+        // Launcher says it itself.
+        [
+            (Platform::Windows, Availability::Existing),
+            (Platform::MacOs, Availability::Unavailable),
+            (Platform::Linux, Availability::Unavailable),
+            (Platform::Android, Availability::NotApplicable),
+            (Platform::Ios, Availability::NotApplicable),
+        ],
+        &[
+            painter("koru_agent::toast_window::ToastWindowHost"),
+            painter("koru_agent::toast_window::ToastWindowHost::draw"),
         ],
     ),
     // Construction: OS-owned: tray-icon on Windows and macOS, ksni on

@@ -69,7 +69,7 @@ use koru_store_wire::reminders::{
     RevisionRequest, RuleRequest, SettingsPatch,
 };
 use koru_store_wire::search::{Navigation, SearchRequest, SearchResponse};
-use koru_store_wire::tasks::{TaskQuery, TaskQueryResponse};
+use koru_store_wire::tasks::{TaskListSummary, TaskQuery, TaskQueryResponse};
 use koru_store_wire::{
     AssociateBlob, BindProfileAccount, CaptureHistory, ClearProfileAccount, Created,
     DocumentLocation, DocumentOutline, EnsuredFileNote, FileLocality, HistoryEntry, HistoryPage,
@@ -1466,6 +1466,19 @@ pub const ROUTES: &[Route] = &[
                   tags folded into the tag they were merged into and binned rows counted and \
                   flagged. `updating_workspaces` names any workspace the \
                   answer may be behind on rather than waiting for it",
+    },
+    Route {
+        method: "GET",
+        audience: Audience::Public,
+        path: "/v1/workspaces/{id}/task-lists",
+        handler: || get(routes::tasks::lists),
+        request: None,
+        response: Some(|g| g.subschema_for::<Vec<TaskListSummary>>()),
+        scope: Some(Scope::ReadDocuments),
+        summary: "A workspace's task lists, in the order its rail shows them",
+        returns: "every live list with its name, color, the live list it sits under and its \
+                  place, depth first. Read from the workspace itself, so a list made a moment \
+                  ago is in it",
     },
     Route {
         method: "POST",

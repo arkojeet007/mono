@@ -1,6 +1,6 @@
 diff --git b/src/platform_impl/ime_lifetime/tests.rs b/src/platform_impl/ime_lifetime/tests.rs
 new file mode 100644
-index 00000000..e10c6d0b
+index 0000000..e10c6d0
 --- /dev/null
 +++ b/src/platform_impl/ime_lifetime/tests.rs
 @@ -0,0 +1,69 @@
@@ -75,7 +75,7 @@ index 00000000..e10c6d0b
 +}
 diff --git b/src/platform_impl/ime_lifetime.rs b/src/platform_impl/ime_lifetime.rs
 new file mode 100644
-index 00000000..8bf7d1e2
+index 0000000..8bf7d1e
 --- /dev/null
 +++ b/src/platform_impl/ime_lifetime.rs
 @@ -0,0 +1,118 @@
@@ -198,7 +198,7 @@ index 00000000..8bf7d1e2
 +#[cfg(test)]
 +mod tests;
 diff --git a/src/platform_impl/linux/wayland/event_loop/mod.rs b/src/platform_impl/linux/wayland/event_loop/mod.rs
-index fef13f45..03670344 100644
+index fef13f4..0367034 100644
 --- a/src/platform_impl/linux/wayland/event_loop/mod.rs
 +++ b/src/platform_impl/linux/wayland/event_loop/mod.rs
 @@ -453,7 +453,10 @@ impl<T: 'static> EventLoop<T> {
@@ -227,7 +227,7 @@ index fef13f45..03670344 100644
  
 diff --git b/src/platform_impl/linux/wayland/event_loop/sink/tests.rs b/src/platform_impl/linux/wayland/event_loop/sink/tests.rs
 new file mode 100644
-index 00000000..91b33238
+index 0000000..91b3323
 --- /dev/null
 +++ b/src/platform_impl/linux/wayland/event_loop/sink/tests.rs
 @@ -0,0 +1,39 @@
@@ -271,7 +271,7 @@ index 00000000..91b33238
 +    assert_eq!(delivered, 1);
 +}
 diff --git a/src/platform_impl/linux/wayland/event_loop/sink.rs b/src/platform_impl/linux/wayland/event_loop/sink.rs
-index e506b4a8..ab3a1c0c 100644
+index e506b4a..ab3a1c0 100644
 --- a/src/platform_impl/linux/wayland/event_loop/sink.rs
 +++ b/src/platform_impl/linux/wayland/event_loop/sink.rs
 @@ -3,16 +3,31 @@
@@ -359,7 +359,7 @@ index e506b4a8..ab3a1c0c 100644
      }
  }
 diff --git a/src/platform_impl/linux/wayland/seat/mod.rs b/src/platform_impl/linux/wayland/seat/mod.rs
-index eaecd93b..5e3a63f4 100644
+index eaecd93..5e3a63f 100644
 --- a/src/platform_impl/linux/wayland/seat/mod.rs
 +++ b/src/platform_impl/linux/wayland/seat/mod.rs
 @@ -159,6 +159,10 @@ impl SeatHandler for WinitState {
@@ -391,7 +391,7 @@ index eaecd93b..5e3a63f4 100644
      }
  }
 diff --git a/src/platform_impl/linux/wayland/seat/text_input/mod.rs b/src/platform_impl/linux/wayland/seat/text_input/mod.rs
-index db724893..2f5d8707 100644
+index db72489..2f5d870 100644
 --- a/src/platform_impl/linux/wayland/seat/text_input/mod.rs
 +++ b/src/platform_impl/linux/wayland/seat/text_input/mod.rs
 @@ -11,11 +11,15 @@ use sctk::reexports::protocols::wp::text_input::zv3::client::zwp_text_input_v3::
@@ -634,7 +634,7 @@ index db724893..2f5d8707 100644
      text: String,
 diff --git b/src/platform_impl/linux/wayland/seat/text_input/tests.rs b/src/platform_impl/linux/wayland/seat/text_input/tests.rs
 new file mode 100644
-index 00000000..a18855f7
+index 0000000..a18855f
 --- /dev/null
 +++ b/src/platform_impl/linux/wayland/seat/text_input/tests.rs
 @@ -0,0 +1,55 @@
@@ -694,7 +694,7 @@ index 00000000..a18855f7
 +    assert!(data.take_pending(4).unwrap().2.is_none());
 +}
 diff --git a/src/platform_impl/linux/wayland/window/mod.rs b/src/platform_impl/linux/wayland/window/mod.rs
-index 6d29a5a5..f4627d8a 100644
+index 6d29a5a..f4627d8 100644
 --- a/src/platform_impl/linux/wayland/window/mod.rs
 +++ b/src/platform_impl/linux/wayland/window/mod.rs
 @@ -18,7 +18,7 @@ use tracing::warn;
@@ -727,7 +727,7 @@ index 6d29a5a5..f4627d8a 100644
          }
      }
 diff --git a/src/platform_impl/linux/wayland/window/state.rs b/src/platform_impl/linux/wayland/window/state.rs
-index 1ef7a065..bf95f5c7 100644
+index 1ef7a06..bf95f5c 100644
 --- a/src/platform_impl/linux/wayland/window/state.rs
 +++ b/src/platform_impl/linux/wayland/window/state.rs
 @@ -33,6 +33,7 @@ use wayland_protocols_plasma::blur::client::org_kde_kwin_blur::OrgKdeKwinBlur;
@@ -807,7 +807,7 @@ index 1ef7a065..bf95f5c7 100644
      }
  
 diff --git a/src/platform_impl/linux/x11/event_processor.rs b/src/platform_impl/linux/x11/event_processor.rs
-index 79f5c114..0eef86cb 100644
+index 79f5c11..0eef86c 100644
 --- a/src/platform_impl/linux/x11/event_processor.rs
 +++ b/src/platform_impl/linux/x11/event_processor.rs
 @@ -21,14 +21,15 @@ use xkbcommon_dl::xkb_mod_mask_t;
@@ -954,7 +954,7 @@ index 79f5c114..0eef86cb 100644
          }
      }
 diff --git a/src/platform_impl/linux/x11/ime/callbacks.rs b/src/platform_impl/linux/x11/ime/callbacks.rs
-index fa0fa5c6..ca3a2dda 100644
+index fa0fa5c..ca3a2dd 100644
 --- a/src/platform_impl/linux/x11/ime/callbacks.rs
 +++ b/src/platform_impl/linux/x11/ime/callbacks.rs
 @@ -120,8 +120,8 @@ unsafe fn replace_im(inner: *mut ImeInner) -> Result<(), ReplaceImError> {
@@ -987,7 +987,7 @@ index fa0fa5c6..ca3a2dda 100644
          if unsafe { !(*inner).is_fallback } {
              let _ = unsafe { set_instantiate_callback(xconn, client_data) };
 diff --git a/src/platform_impl/linux/x11/ime/context.rs b/src/platform_impl/linux/x11/ime/context.rs
-index 2c6c075e..0b3cb8c9 100644
+index 2c6c075..0b3cb8c 100644
 --- a/src/platform_impl/linux/x11/ime/context.rs
 +++ b/src/platform_impl/linux/x11/ime/context.rs
 @@ -1,3 +1,4 @@
@@ -1125,7 +1125,7 @@ index 2c6c075e..0b3cb8c9 100644
              ic_spot: ffi::XPoint { x: 0, y: 0 },
              allowed,
 diff --git a/src/platform_impl/linux/x11/ime/inner.rs b/src/platform_impl/linux/x11/ime/inner.rs
-index da1ccf40..02cada0e 100644
+index da1ccf4..02cada0 100644
 --- a/src/platform_impl/linux/x11/ime/inner.rs
 +++ b/src/platform_impl/linux/x11/ime/inner.rs
 @@ -23,6 +23,7 @@ pub(crate) struct ImeInner {
@@ -1156,7 +1156,7 @@ index da1ccf40..02cada0e 100644
              unsafe { self.destroy_ic_if_necessary(context.ic)? };
          }
 diff --git a/src/platform_impl/linux/x11/ime/mod.rs b/src/platform_impl/linux/x11/ime/mod.rs
-index 0a419c8d..3407cfee 100644
+index 0a419c8..3407cfe 100644
 --- a/src/platform_impl/linux/x11/ime/mod.rs
 +++ b/src/platform_impl/linux/x11/ime/mod.rs
 @@ -5,6 +5,10 @@ mod context;
@@ -1346,7 +1346,7 @@ index 0a419c8d..3407cfee 100644
          }
 diff --git b/src/platform_impl/linux/x11/ime/tests.rs b/src/platform_impl/linux/x11/ime/tests.rs
 new file mode 100644
-index 00000000..98f13b1d
+index 0000000..98f13b1
 --- /dev/null
 +++ b/src/platform_impl/linux/x11/ime/tests.rs
 @@ -0,0 +1,51 @@
@@ -1402,7 +1402,7 @@ index 00000000..98f13b1d
 +    assert!(!composing.get(&1).unwrap().is_current());
 +}
 diff --git a/src/platform_impl/linux/x11/mod.rs b/src/platform_impl/linux/x11/mod.rs
-index f29b314a..b3345821 100644
+index f29b314..b334582 100644
 --- a/src/platform_impl/linux/x11/mod.rs
 +++ b/src/platform_impl/linux/x11/mod.rs
 @@ -328,7 +328,7 @@ impl<T: 'static> EventLoop<T> {
@@ -1415,7 +1415,7 @@ index f29b314a..b3345821 100644
  
          // Register for device hotplug events
 diff --git a/src/platform_impl/linux/x11/window.rs b/src/platform_impl/linux/x11/window.rs
-index 7e15d5f2..54fddd07 100644
+index 7e15d5f..54fddd0 100644
 --- a/src/platform_impl/linux/x11/window.rs
 +++ b/src/platform_impl/linux/x11/window.rs
 @@ -121,6 +121,7 @@ pub struct UnownedWindow {
@@ -1468,7 +1468,7 @@ index 7e15d5f2..54fddd07 100644
  
      #[inline]
 diff --git a/src/platform_impl/macos/app_state.rs b/src/platform_impl/macos/app_state.rs
-index dd2ccd11..24b76c16 100644
+index dd2ccd1..24b76c1 100644
 --- a/src/platform_impl/macos/app_state.rs
 +++ b/src/platform_impl/macos/app_state.rs
 @@ -266,6 +266,28 @@ impl ApplicationDelegate {
@@ -1501,7 +1501,7 @@ index dd2ccd11..24b76c16 100644
          self.handle_event(Event::WindowEvent { window_id: RootWindowId(window_id), event });
      }
 diff --git a/src/platform_impl/macos/view.rs b/src/platform_impl/macos/view.rs
-index c7ca5bc6..b6e33aa9 100644
+index c7ca5bc..b6e33aa 100644
 --- a/src/platform_impl/macos/view.rs
 +++ b/src/platform_impl/macos/view.rs
 @@ -126,6 +126,8 @@ pub struct ViewState {
@@ -1688,7 +1688,7 @@ index c7ca5bc6..b6e33aa9 100644
      }
  
 diff --git a/src/platform_impl/mod.rs b/src/platform_impl/mod.rs
-index 3bfce688..b04d661e 100644
+index 3bfce68..b04d661 100644
 --- a/src/platform_impl/mod.rs
 +++ b/src/platform_impl/mod.rs
 @@ -1,6 +1,9 @@
@@ -1703,7 +1703,7 @@ index 3bfce688..b04d661e 100644
  #[cfg(ios_platform)]
 diff --git b/src/platform_impl/windows/event_loop/runner/tests.rs b/src/platform_impl/windows/event_loop/runner/tests.rs
 new file mode 100644
-index 00000000..174fac3b
+index 0000000..174fac3
 --- /dev/null
 +++ b/src/platform_impl/windows/event_loop/runner/tests.rs
 @@ -0,0 +1,56 @@
@@ -1764,7 +1764,7 @@ index 00000000..174fac3b
 +    assert!(runner.event_buffer.borrow().is_empty());
 +}
 diff --git a/src/platform_impl/windows/event_loop/runner.rs b/src/platform_impl/windows/event_loop/runner.rs
-index 3243ec47..899bc99c 100644
+index 3243ec4..899bc99 100644
 --- a/src/platform_impl/windows/event_loop/runner.rs
 +++ b/src/platform_impl/windows/event_loop/runner.rs
 @@ -16,6 +16,9 @@ use crate::window::WindowId;
@@ -1817,10 +1817,58 @@ index 3243ec47..899bc99c 100644
              Self::ScaleFactorChanged(window_id, scale_factor, new_inner_size) => {
                  let user_new_inner_size = Arc::new(Mutex::new(new_inner_size));
 diff --git a/src/platform_impl/windows/event_loop.rs b/src/platform_impl/windows/event_loop.rs
-index 6d60c1c5..811bb304 100644
+index 6d60c1c..fd89bfc 100644
 --- a/src/platform_impl/windows/event_loop.rs
 +++ b/src/platform_impl/windows/event_loop.rs
-@@ -125,6 +125,26 @@ pub(crate) struct WindowData {
+@@ -32,7 +32,8 @@ use windows_sys::Win32::System::Threading::{
+ use windows_sys::Win32::UI::Controls::{HOVER_DEFAULT, WM_MOUSELEAVE};
+ use windows_sys::Win32::UI::Input::Ime::{GCS_COMPSTR, GCS_RESULTSTR, ISC_SHOWUICOMPOSITIONWINDOW};
+ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+-    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
++    GetFocus, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
++    VK_SPACE,
+ };
+ use windows_sys::Win32::UI::Input::Pointer::{
+     POINTER_FLAG_DOWN, POINTER_FLAG_UP, POINTER_FLAG_UPDATE,
+@@ -44,21 +45,22 @@ use windows_sys::Win32::UI::Input::Touch::{
+ use windows_sys::Win32::UI::Input::{RAWINPUT, RIM_TYPEKEYBOARD, RIM_TYPEMOUSE};
+ use windows_sys::Win32::UI::WindowsAndMessaging::{
+     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos,
+-    GetMenu, LoadCursorW, MsgWaitForMultipleObjectsEx, PeekMessageW, PostMessageW,
+-    RegisterClassExW, RegisterWindowMessageA, SetCursor, SetWindowPos, TranslateMessage,
+-    CREATESTRUCTW, GIDC_ARRIVAL, GIDC_REMOVAL, GWL_STYLE, GWL_USERDATA, HTCAPTION, HTCLIENT,
+-    MINMAXINFO, MNC_CLOSE, MSG, MWMO_INPUTAVAILABLE, NCCALCSIZE_PARAMS, PM_REMOVE, PT_PEN,
+-    PT_TOUCH, QS_ALLINPUT, RI_MOUSE_HWHEEL, RI_MOUSE_WHEEL, SC_MINIMIZE, SC_RESTORE,
+-    SIZE_MAXIMIZED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WHEEL_DELTA, WINDOWPOS,
+-    WMSZ_BOTTOM, WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT, WMSZ_LEFT, WMSZ_RIGHT, WMSZ_TOP, WMSZ_TOPLEFT,
+-    WMSZ_TOPRIGHT, WM_CAPTURECHANGED, WM_CLOSE, WM_CREATE, WM_DESTROY, WM_DPICHANGED,
+-    WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
+-    WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_INPUT, WM_INPUT_DEVICE_CHANGE, WM_KEYDOWN,
+-    WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
+-    WM_MENUCHAR, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCACTIVATE, WM_NCCALCSIZE,
+-    WM_NCCREATE, WM_NCDESTROY, WM_NCLBUTTONDOWN, WM_PAINT, WM_POINTERDOWN, WM_POINTERUP,
+-    WM_POINTERUPDATE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE,
+-    WM_SIZE, WM_SIZING, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TOUCH, WM_WINDOWPOSCHANGED,
++    GetForegroundWindow, GetMenu, IsChild, LoadCursorW, MsgWaitForMultipleObjectsEx, PeekMessageW,
++    PostMessageW, RegisterClassExW, RegisterWindowMessageA, SetCursor, SetWindowPos,
++    TranslateMessage, CREATESTRUCTW, GIDC_ARRIVAL, GIDC_REMOVAL, GWL_EXSTYLE, GWL_STYLE,
++    GWL_USERDATA, HTCAPTION, HTCLIENT, MINMAXINFO, MNC_CLOSE, MSG, MWMO_INPUTAVAILABLE,
++    NCCALCSIZE_PARAMS, PM_REMOVE, PT_PEN, PT_TOUCH, QS_ALLINPUT, RI_MOUSE_HWHEEL, RI_MOUSE_WHEEL,
++    SC_MINIMIZE, SC_RESTORE, SIZE_MAXIMIZED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
++    WHEEL_DELTA, WINDOWPOS, WMSZ_BOTTOM, WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT, WMSZ_LEFT, WMSZ_RIGHT,
++    WMSZ_TOP, WMSZ_TOPLEFT, WMSZ_TOPRIGHT, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_CREATE,
++    WM_DEADCHAR, WM_DESTROY, WM_DPICHANGED, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_GETMINMAXINFO,
++    WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION,
++    WM_INPUT, WM_INPUT_DEVICE_CHANGE, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN,
++    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MENUCHAR, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
++    WM_MOUSEWHEEL, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCCREATE, WM_NCDESTROY, WM_NCLBUTTONDOWN,
++    WM_PAINT, WM_POINTERDOWN, WM_POINTERUP, WM_POINTERUPDATE, WM_RBUTTONDOWN, WM_RBUTTONUP,
++    WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SIZING, WM_SYSCHAR, WM_SYSCOMMAND,
++    WM_SYSDEADCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TOUCH, WM_WINDOWPOSCHANGED,
+     WM_WINDOWPOSCHANGING, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSEXW, WS_EX_LAYERED,
+     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_OVERLAPPED, WS_POPUP, WS_VISIBLE,
+ };
+@@ -125,6 +127,26 @@ pub(crate) struct WindowData {
  }
  
  impl WindowData {
@@ -1847,7 +1895,7 @@ index 6d60c1c5..811bb304 100644
      fn send_event(&self, event: Event<UserEventPlaceholder>) {
          self.event_loop_runner.send_event(event);
      }
-@@ -1179,20 +1199,8 @@ unsafe fn public_window_callback_inner(
+@@ -1179,20 +1201,8 @@ unsafe fn public_window_callback_inner(
                  if let Ok(monitor_info) = monitor::get_monitor_info(monitor) {
                      params.rgrc[0] = monitor_info.monitorInfo.rcWork;
                  }
@@ -1870,7 +1918,7 @@ index 6d60c1c5..811bb304 100644
              }
  
              result = ProcResult::Value(0);
-@@ -1511,65 +1519,50 @@ unsafe fn public_window_callback_inner(
+@@ -1511,65 +1521,50 @@ unsafe fn public_window_callback_inner(
          },
  
          WM_IME_STARTCOMPOSITION => {
@@ -1952,7 +2000,7 @@ index 6d60c1c5..811bb304 100644
                      }
                  }
              }
-@@ -1579,33 +1572,21 @@ unsafe fn public_window_callback_inner(
+@@ -1579,33 +1574,21 @@ unsafe fn public_window_callback_inner(
          },
  
          WM_IME_ENDCOMPOSITION => {
@@ -1993,9 +2041,157 @@ index 6d60c1c5..811bb304 100644
              }
  
              result = ProcResult::DefWindowProc(wparam);
+@@ -1771,10 +1754,26 @@ unsafe fn public_window_callback_inner(
+         },
+ 
+         WM_KEYUP | WM_SYSKEYUP => {
+-            if msg == WM_SYSKEYUP && unsafe { GetMenu(window) != 0 } {
+-                // let Windows handle event if the window has a native menu, a modal event loop
+-                // is started here on Alt key up.
+-                result = ProcResult::DefWindowProc(wparam);
++            if msg == WM_SYSKEYUP {
++                if (lparam & (1 << 29)) == 0 {
++                    unsafe { restore_keyboard_focus(window, false) };
++                }
++                if unsafe { GetMenu(window) != 0 } {
++                    // let Windows handle event if the window has a native menu, a modal event loop
++                    // is started here on Alt key up.
++                    result = ProcResult::DefWindowProc(wparam);
++                }
++            }
++        },
++
++        WM_CHAR | WM_DEADCHAR | WM_SYSCHAR | WM_SYSDEADCHAR => {
++            // Preserve `result` from `keyboard_callback` instead of letting `_ =>`
++            // clobber it back to `DefWindowProcW`. On a menu-less window,
++            // `DefWindowProcW(WM_SYSCHAR)` with `KF_ALTDOWN == 0` (sent when
++            // `GetFocus() == 0`) bypasses `WM_MENUCHAR` and rings `MessageBeep(0)`.
++            if msg == WM_SYSCHAR {
++                let has_native_menu = unsafe { GetMenu(window) != 0 };
++                result = syschar_proc_result(wparam, lparam, has_native_menu);
+             }
+         },
+ 
+@@ -1783,6 +1782,8 @@ unsafe fn public_window_callback_inner(
+             use crate::event::MouseButton::Left;
+             use crate::event::WindowEvent::MouseInput;
+ 
++            unsafe { restore_keyboard_focus(window, true) };
++
+             unsafe { capture_mouse(window, &mut userdata.window_state_lock()) };
+ 
+             update_modifiers(window, userdata);
+@@ -2674,3 +2675,107 @@ fn get_pointer_move_kind(
+         PointerMoveKind::None
+     }
+ }
++
++#[inline]
++fn syschar_proc_result(wparam: WPARAM, lparam: LPARAM, has_native_menu: bool) -> ProcResult {
++    const KF_ALTDOWN_MASK: LPARAM = 1 << 29;
++    let alt_down = (lparam & KF_ALTDOWN_MASK) != 0;
++    if alt_down && (wparam == VK_SPACE as usize || has_native_menu) {
++        ProcResult::DefWindowProc(wparam)
++    } else {
++        ProcResult::Value(0)
++    }
++}
++
++#[inline]
++pub(crate) fn should_restore_keyboard_focus(
++    window: HWND,
++    foreground: HWND,
++    focused: HWND,
++    focused_is_child: bool,
++    ex_style: u32,
++    is_minimized: bool,
++    reclaim_from_child: bool,
++) -> bool {
++    if window == 0 || foreground != window || is_minimized {
++        return false;
++    }
++    if (ex_style & WS_EX_NOACTIVATE) != 0 {
++        return false;
++    }
++    if focused == window {
++        return false;
++    }
++    if focused_is_child && !reclaim_from_child {
++        return false;
++    }
++    true
++}
++
++pub(crate) unsafe fn restore_keyboard_focus(window: HWND, reclaim_from_child: bool) {
++    let foreground = unsafe { GetForegroundWindow() };
++    let focused = unsafe { GetFocus() };
++    let focused_is_child =
++        focused != 0 && focused != window && unsafe { IsChild(window, focused) != 0 };
++    let ex_style = unsafe { super::get_window_long(window, GWL_EXSTYLE) as u32 };
++    let is_minimized = util::is_minimized(window);
++    if should_restore_keyboard_focus(
++        window,
++        foreground,
++        focused,
++        focused_is_child,
++        ex_style,
++        is_minimized,
++        reclaim_from_child,
++    ) {
++        unsafe { SetFocus(window) };
++    }
++}
++
++#[cfg(test)]
++mod focus_and_syschar_tests {
++    use super::*;
++
++    const ALT_DOWN: LPARAM = 1 << 29;
++
++    #[test]
++    fn syschar_without_alt_is_consumed_to_prevent_defwindowproc_beep() {
++        assert!(matches!(syschar_proc_result('a' as usize, 0, false), ProcResult::Value(0)));
++        assert!(matches!(syschar_proc_result('a' as usize, 0, true), ProcResult::Value(0)));
++        assert!(matches!(syschar_proc_result(VK_SPACE as usize, 0, false), ProcResult::Value(0)));
++    }
++
++    #[test]
++    fn syschar_with_alt_preserves_alt_space_and_native_menu_mnemonics() {
++        assert!(matches!(
++            syschar_proc_result(VK_SPACE as usize, ALT_DOWN, false),
++            ProcResult::DefWindowProc(w) if w == VK_SPACE as usize
++        ));
++        assert!(matches!(
++            syschar_proc_result('f' as usize, ALT_DOWN, true),
++            ProcResult::DefWindowProc(w) if w == 'f' as usize
++        ));
++        assert!(matches!(syschar_proc_result('f' as usize, ALT_DOWN, false), ProcResult::Value(0)));
++    }
++
++    #[test]
++    fn restore_focus_recovers_null_focus_on_foreground_window() {
++        assert!(should_restore_keyboard_focus(10, 10, 0, false, 0, false, false));
++        assert!(should_restore_keyboard_focus(10, 10, 0, false, 0, false, true));
++        assert!(!should_restore_keyboard_focus(10, 10, 10, false, 0, false, true));
++    }
++
++    #[test]
++    fn restore_focus_never_steals_background_minimized_or_noactivate_windows() {
++        assert!(!should_restore_keyboard_focus(10, 20, 0, false, 0, false, true));
++        assert!(!should_restore_keyboard_focus(10, 10, 0, false, 0, true, true));
++        assert!(!should_restore_keyboard_focus(10, 10, 0, false, WS_EX_NOACTIVATE, false, true));
++        assert!(!should_restore_keyboard_focus(0, 0, 0, false, 0, false, true));
++    }
++
++    #[test]
++    fn restore_focus_respects_child_hwnd_unless_parent_is_clicked() {
++        assert!(!should_restore_keyboard_focus(10, 10, 99, true, 0, false, false));
++        assert!(should_restore_keyboard_focus(10, 10, 99, true, 0, false, true));
++    }
++}
 diff --git b/src/platform_impl/windows/ime/tests.rs b/src/platform_impl/windows/ime/tests.rs
 new file mode 100644
-index 00000000..29a2e563
+index 0000000..29a2e56
 --- /dev/null
 +++ b/src/platform_impl/windows/ime/tests.rs
 @@ -0,0 +1,99 @@
@@ -2099,7 +2295,7 @@ index 00000000..29a2e563
 +    assert!(!state.lock().unwrap().ime_reset_failed);
 +}
 diff --git a/src/platform_impl/windows/ime.rs b/src/platform_impl/windows/ime.rs
-index eb65abf3..26adb825 100644
+index eb65abf..26adb82 100644
 --- a/src/platform_impl/windows/ime.rs
 +++ b/src/platform_impl/windows/ime.rs
 @@ -1,6 +1,7 @@
@@ -2250,7 +2446,7 @@ index eb65abf3..26adb825 100644
      }
  
 diff --git a/src/platform_impl/windows/window.rs b/src/platform_impl/windows/window.rs
-index 228c6f03..ec0d06c7 100644
+index 228c6f0..e6f9131 100644
 --- a/src/platform_impl/windows/window.rs
 +++ b/src/platform_impl/windows/window.rs
 @@ -61,7 +61,7 @@ use crate::platform_impl::platform::dpi::{
@@ -2295,8 +2491,22 @@ index 228c6f03..ec0d06c7 100644
      }
  
      #[inline]
+@@ -1020,8 +1038,11 @@ impl Window {
+         let is_minimized = util::is_minimized(self.hwnd());
+         let is_foreground = self.window == unsafe { GetForegroundWindow() };
+ 
+-        if is_visible && !is_minimized && !is_foreground {
+-            unsafe { force_window_active(self.window) };
++        if is_visible && !is_minimized {
++            if !is_foreground {
++                unsafe { force_window_active(self.window) };
++            }
++            unsafe { event_loop::restore_keyboard_focus(self.window, false) };
+         }
+     }
+ 
 diff --git a/src/platform_impl/windows/window_state.rs b/src/platform_impl/windows/window_state.rs
-index 8e24a4f2..5887f815 100644
+index 8e24a4f..5887f81 100644
 --- a/src/platform_impl/windows/window_state.rs
 +++ b/src/platform_impl/windows/window_state.rs
 @@ -45,6 +45,9 @@ pub(crate) struct WindowState {

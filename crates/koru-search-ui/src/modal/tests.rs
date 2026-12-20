@@ -8,7 +8,7 @@ fn the_modal_owns_every_draw_record_and_releases_its_scope() {
         let root = Affine::scale(scale);
         let viewport = (900.0, 650.0);
         let modal = SearchModal::new(viewport);
-        let mut search = SearchSurface::new();
+        let mut search = LauncherSurface::new();
         search.set_viewport(modal.bounds().w, modal.bounds().h);
         let capture = inspect::Frame::begin(1, root, scene::rect(0.0, 0.0, viewport.0, viewport.1));
         modal.draw(&mut search, &mut Scene::new(), root, true, (0.0, 0.0));

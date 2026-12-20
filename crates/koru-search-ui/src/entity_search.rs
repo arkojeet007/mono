@@ -309,6 +309,7 @@ impl EntitySearch {
                 SearchReadResult::ScopeTables { .. } => {}
                 // The picker asks nothing about the reader.
                 SearchReadResult::Reader(_) => {}
+                SearchReadResult::RecentsCleared { .. } => {}
                 SearchReadResult::DocumentFaces(faces) => self.pending_faces.extend(faces),
                 SearchReadResult::Catalog(catalog) => {
                     // A failed read is distinguishable from an empty store

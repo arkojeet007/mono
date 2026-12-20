@@ -323,6 +323,8 @@ fn icon_gap(item: &impl MenuItem) -> f32 {
 }
 /// The least space between a label and its chord, so the two never touch.
 const SHORTCUT_GAP: f32 = 28.0;
+/// Between a menu and the button it belongs to.
+const BUTTON_GAP: f32 = 4.0;
 /// The colour square a row may lead with — the rail's, at a row's scale.
 const SWATCH: f32 = 12.0;
 /// How far each nesting level indents a row's leading slot and label.
@@ -367,12 +369,15 @@ pub const EDGE_MARGIN: f32 = 4.0;
 /// `…` sits at the right-hand end of a row — so a menu that hung right from
 /// it would immediately hit the window edge and clamp, landing somewhere with
 /// no relationship to the thing pressed.
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[derive(Copy, Clone, PartialEq, Debug)]
 pub enum Anchor {
     /// Top-left at the point. For a right-click.
     Cursor,
     /// Top-**right** at the point. For a button at the right of a row.
     ButtonRight,
+    /// Under a button this tall whose top-left corner is the point, and over
+    /// it where there is no room under it.
+    Button { height: f32 },
     /// **Centred on the point.** For a menu a key opened, with nothing
     /// under the pointer to hang it from — the window's middle, usually.
     Centre,
@@ -769,7 +774,7 @@ impl<T: MenuItem> Menu<T> {
     pub fn panel(&self, viewport: (f32, f32)) -> Rect {
         let h = self.height();
         let mut x = match self.align {
-            Anchor::Cursor => self.anchor.0,
+            Anchor::Cursor | Anchor::Button { .. } => self.anchor.0,
             // The point is the menu's right edge, so it hangs back under the
             // button rather than out past it.
             Anchor::ButtonRight => self.anchor.0 - self.width,
@@ -777,6 +782,15 @@ impl<T: MenuItem> Menu<T> {
         };
         let mut y = match self.align {
             Anchor::Centre => self.anchor.1 - h * 0.5,
+            Anchor::Button { height } => {
+                let under = self.anchor.1 + height + BUTTON_GAP;
+                let over = self.anchor.1 - BUTTON_GAP - h;
+                if under + h > viewport.1 - EDGE_MARGIN && over >= EDGE_MARGIN {
+                    over
+                } else {
+                    under
+                }
+            }
             _ => self.anchor.1,
         };
         if x + self.width > viewport.0 - EDGE_MARGIN {

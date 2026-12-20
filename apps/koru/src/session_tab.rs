@@ -80,7 +80,7 @@ pub struct PendingLaunch {
     pub raw_fallback: bool,
     /// The project this session starts in, riding the creation request
     /// (ADR-264: placement travels inside creation, never a follow-up
-    /// assign). `None` is the Unassigned bucket — the `+` menu's case.
+    /// assign). `None` is the Unassigned bucket — the session menu's case.
     pub project: Option<ProjectId>,
     /// Where the session's process starts, when the launch names one: a
     /// recovered tab starts where the lost session was. `None` keeps the

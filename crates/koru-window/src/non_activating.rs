@@ -10,6 +10,12 @@ pub enum WindowActivation {
     Passive,
 }
 
+/// Whether a window can be shown here that never takes the keyboard from the
+/// program somebody is typing in. Where it cannot, nothing is floated over it.
+pub const fn is_supported() -> bool {
+    cfg!(windows)
+}
+
 impl WindowActivation {
     pub(crate) fn allows_focus(self) -> bool {
         self == Self::Focused

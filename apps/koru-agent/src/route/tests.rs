@@ -177,7 +177,7 @@ fn a_target_nobody_came_for_expires_rather_than_waiting_forever() {
     router.open(&registry, profile, workspace, target("one"), now);
 
     let later = now + LAUNCH_DEADLINE + Duration::from_secs(1);
-    assert_eq!(router.expire(later), vec![(profile, workspace)]);
+    assert_eq!(router.expire(later).targets, [(profile, workspace)]);
     assert_eq!(router.pending_count(), 0);
     assert!(router.claim(profile, workspace, later).is_none());
 }
@@ -271,4 +271,142 @@ fn the_loop_can_sleep_until_the_earliest_deadline() {
         now + Duration::from_secs(5),
     );
     assert_eq!(router.next_deadline(), Some(now + LAUNCH_DEADLINE));
+}
+
+// ---------------------------------------------------- started in the Launcher
+
+fn started(id: &str, profile: ProfileId, workspace: WorkspaceId) -> Intent {
+    let place = koru_agent_wire::Place {
+        profile: profile.to_storage(),
+        workspace: workspace.to_storage(),
+    };
+    Intent {
+        id: id.into(),
+        intent: if id == "chat" {
+            LauncherIntent::NewChat {
+                place,
+                prompt: Some("a private question".into()),
+                auto_send: true,
+                attached: Default::default(),
+            }
+        } else {
+            LauncherIntent::OpenSession {
+                place,
+                session: koru_agent_wire::SessionKind::Shell,
+                profile_key: None,
+                working_dir: None,
+            }
+        },
+    }
+}
+
+/// **Both, not the last one**: a shell and a chat are two things somebody
+/// wants, where two results chosen in a row are a change of mind.
+#[test]
+fn a_shell_and_a_chat_started_while_koru_starts_both_open_in_order() {
+    let (profile, workspace) = ids();
+    let registry = Registry::new();
+    let mut router = Router::new();
+    let now = Instant::now();
+    let (shell, chat) = (
+        started("shell", profile, workspace),
+        started("chat", profile, workspace),
+    );
+    assert_eq!(
+        router.start(&registry, profile, workspace, &shell, now),
+        Started::Launch
+    );
+    assert_eq!(
+        router.start(&registry, profile, workspace, &chat, now),
+        Started::AlreadyLaunching
+    );
+    assert!(
+        router
+            .claim_intents(profile, WorkspaceId::new(), now)
+            .is_empty()
+    );
+    assert_eq!(router.claim_intents(profile, workspace, now), [shell, chat]);
+    assert!(router.claim_intents(profile, workspace, now).is_empty());
+    assert_eq!(router.next_deadline(), None);
+}
+
+/// One process for a workspace, whatever asked for it first.
+#[test]
+fn a_result_and_something_started_share_one_launch() {
+    let (profile, workspace) = ids();
+    let registry = Registry::new();
+    let now = Instant::now();
+    let shell = started("shell", profile, workspace);
+
+    let mut router = Router::new();
+    router.open(&registry, profile, workspace, target("one"), now);
+    assert_eq!(
+        router.start(&registry, profile, workspace, &shell, now),
+        Started::AlreadyLaunching
+    );
+
+    let mut router = Router::new();
+    router.start(&registry, profile, workspace, &shell, now);
+    assert_eq!(
+        router.open(&registry, profile, workspace, target("one"), now),
+        Routed::AlreadyLaunching
+    );
+    // And each still arrives.
+    assert_eq!(router.claim_intents(profile, workspace, now), [shell]);
+    assert!(router.claim(profile, workspace, now).is_some());
+}
+
+/// A window of the same profile on another workspace keeps it.
+#[test]
+fn something_started_never_takes_another_workspaces_window() {
+    let (profile, workspace) = ids();
+    let mut registry = Registry::new();
+    registry.hello(ConnectionId(1), Some(7), profile, WorkspaceId::new());
+    let now = Instant::now();
+    let shell = started("shell", profile, workspace);
+    let mut router = Router::new();
+    assert_eq!(
+        router.start(&registry, profile, workspace, &shell, now),
+        Started::Launch
+    );
+
+    registry.hello(ConnectionId(2), Some(8), profile, workspace);
+    assert_eq!(
+        router.start(&registry, profile, workspace, &shell, now),
+        Started::Deliver {
+            connection: ConnectionId(2),
+            pid: Some(8),
+        }
+    );
+}
+
+#[test]
+fn what_no_window_came_for_is_handed_back_once() {
+    let (profile, workspace) = ids();
+    let registry = Registry::new();
+    let now = Instant::now();
+    let chat = started("chat", profile, workspace);
+    let mut router = Router::new();
+    router.start(&registry, profile, workspace, &chat, now);
+
+    let late = now + LAUNCH_DEADLINE;
+    assert!(router.claim_intents(profile, workspace, late).is_empty());
+    assert_eq!(router.expire(late).intents, [chat.clone()]);
+    assert_eq!(router.expire(late), Expired::default());
+
+    // Asking again starts another, and a launch that fails gives it back.
+    assert_eq!(
+        router.start(&registry, profile, workspace, &chat, late),
+        Started::Launch
+    );
+    assert_eq!(router.launch_failed(profile, workspace), [chat]);
+}
+
+/// What somebody wrote reaches no log by way of `{:?}`.
+#[test]
+fn printing_one_says_what_kind_it_is_and_nothing_it_holds() {
+    let (profile, workspace) = ids();
+    let words = format!("{:?}", started("chat", profile, workspace));
+    assert!(words.contains("new_chat"));
+    assert!(!words.contains("private"));
 }

@@ -38,10 +38,10 @@ fn target() -> Target {
 /// would leave every other test in this app passing.
 #[test]
 fn a_surface_built_under_test_dials_nothing() {
-    assert!(!SearchSurface::new().0.has_reader());
+    assert!(!SearchSurface::new().surface.has_reader());
     assert!(
         !SearchSurface::for_workspace(ProfileId::new(), WorkspaceId::new(), "Roadmap".into())
-            .0
+            .surface
             .has_reader()
     );
 }
@@ -211,28 +211,105 @@ fn the_disposition_crosses_unchanged() {
     }
 }
 
-/// **A Bot is a place search offers by its name** (2026-11-23): its id is
-/// `bot:` and the Bot's own id, which names it back — and never a task list
-/// this app would try to open instead.
+/// Each kind of place is told from the others by what its id begins with, and
+/// none of them is a request the shell could route: the window opens them.
 #[test]
-fn a_bots_place_names_the_bot_and_is_no_list() {
+fn every_place_id_names_its_kind_and_is_no_pane_request() {
     let bot = uuid::Uuid::new_v4();
-    let id = format!("{BOT_PREFIX}{bot}");
-    assert_eq!(bot_of(&id), Some(bot));
-    assert_eq!(bot_of("bot:not-an-id"), None);
-    assert_eq!(bot_of(&bot.to_string()), None, "a list id is not a Bot");
+    let id = bot_place(WorkspaceId::new(), bot, "WebDev".into(), 30).id;
+    assert_eq!(place_after(&id, BOT_PREFIX), Some(bot));
+    assert_eq!(place_after::<uuid::Uuid>("bot:not-an-id", BOT_PREFIX), None);
     assert!(queue_of(&id).is_none());
-    assert!(
-        pane_request(Target::List {
-            profile: store::ProfileId::new(),
-            workspace: store::WorkspaceId::new(),
-            list: id,
-            disposition: Disposition::CurrentWindow,
+
+    let session = koru_session_protocol::SessionId::mint();
+    let running = session_place(session, "zsh".into(), koru_draw::icons::TERMINAL).id;
+    assert_eq!(place_after(&running, SESSION_PREFIX), Some(session));
+    assert_eq!(place_after::<uuid::Uuid>(&running, BOT_PREFIX), None);
+
+    for page in koru_settings_ui::FoundPage::all(koru_settings_ui::Sections::koru(), true) {
+        let place = settings_place(page);
+        let token = place.id.strip_prefix(SETTINGS_PREFIX).expect("its prefix");
+        assert_eq!(koru_settings_ui::FoundPage::from_token(token), Some(page));
+    }
+    for id in [id, running] {
+        assert!(
+            pane_request(Target::Place {
+                id,
+                disposition: Disposition::CurrentWindow,
+            })
+            .is_none()
+        );
+    }
+}
+
+/// Something opened before is found again by where it is now, and one that
+/// names nothing this app can read opens nothing.
+#[test]
+fn each_recent_kind_opens_what_it_names() {
+    use koru_api_client::{RecentItem, RecentKind};
+    use koru_workspace_host::NavigationTarget as To;
+    let workspace = store::WorkspaceId::new();
+    let recent = |kind, target: &str, sub: Option<&str>| {
+        let item = RecentItem {
+            kind,
+            profile_id: koru_ai_core::ProfileId::new(),
+            workspace_id: Some(workspace),
+            target_id: target.to_owned(),
+            sub_id: sub.map(str::to_owned),
+            title: None,
+            opened_at_ms: 1,
+        };
+        recent_choice(item, Disposition::CurrentWindow)
+    };
+    let id = uuid::Uuid::new_v4().to_string();
+    let node = NodeId::new().to_storage();
+    let goes = |choice: Option<Choice>| match choice {
+        Some(Choice::Ask(PaneRequest::Navigate { target, .. })) => target,
+        other => panic!("not a place to go: {other:?}"),
+    };
+    for kind in [RecentKind::Document, RecentKind::Canvas] {
+        assert!(matches!(
+            goes(recent(kind, &id, None)),
+            To::Document { node: None, .. }
+        ));
+    }
+    assert!(matches!(
+        goes(recent(RecentKind::Task, &id, Some(&node))),
+        To::Task { .. }
+    ));
+    assert!(matches!(
+        goes(recent(RecentKind::TaskList, "inbox", None)),
+        To::TaskQueue { .. }
+    ));
+    let list = koru_core::ids::ListId::new().to_storage();
+    assert!(matches!(
+        goes(recent(RecentKind::TaskList, &list, None)),
+        To::TaskList { .. }
+    ));
+    assert!(matches!(
+        recent(RecentKind::Chat, &id, None),
+        Some(Choice::Ask(PaneRequest::OpenChatLink { block: None, .. }))
+    ));
+    assert!(matches!(
+        recent(RecentKind::Bot, &id, None),
+        Some(Choice::Bot {
+            workspace: Some(_),
+            ..
         })
-        .is_none(),
-        "the window opens a Bot; no pane request names one"
+    ));
+    assert_eq!(
+        recent(RecentKind::Settings, "editor", None),
+        Some(Choice::Settings("editor".into()))
     );
-    let mut surface = SearchSurface::new();
-    surface.offer_places(WorkspaceId::new(), false, [(bot, "WebDev".to_owned(), 30)]);
-    assert_eq!(surface.take_chosen_bot(), None, "nothing chosen yet");
+    for kind in [RecentKind::Shell, RecentKind::AgentTerminal] {
+        assert_eq!(
+            recent(kind, "zsh", Some("/work")),
+            Some(Choice::Terminal {
+                key: "zsh".into(),
+                folder: Some("/work".into())
+            })
+        );
+    }
+    assert_eq!(recent(RecentKind::Document, "not-an-id", None), None);
+    assert_eq!(recent(RecentKind::Task, &id, None), None);
 }

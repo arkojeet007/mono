@@ -427,10 +427,10 @@ fn the_contents_nest_under_the_floating_panel() {
     }
 }
 
-/// A question without the warning badge spends no gutter on it: its text
-/// spans the panel between the paddings.
+/// **The warning mark stands on the title's line**, and what is under the
+/// title starts at the padding, with the mark or without it.
 #[test]
-fn text_without_a_badge_uses_the_full_width() {
+fn only_the_title_makes_room_for_the_warning_mark() {
     let mut engine = engine();
     let c = Confirm::asking("Share usage data?", "Body.", "Share", "Don't");
     let panel = c.panel(&mut engine, VIEWPORT);
@@ -443,13 +443,15 @@ fn text_without_a_badge_uses_the_full_width() {
     assert_eq!(title.x0 as f32, panel.x + PAD);
     assert_eq!(title.width() as f32, panel.w - PAD * 2.0);
 
-    let badged = drawn(&confirm());
-    let title = badged
-        .iter()
-        .find(|r| r.name == "Dialog title")
-        .unwrap()
-        .rect();
-    assert_eq!(title.x0 as f32, panel.x + PAD + BADGE + 14.0);
+    let warning = drawn(&confirm());
+    let part = |name| warning.iter().find(|r| r.name == name).unwrap().rect();
+    assert_eq!(
+        part("Dialog title").x0 as f32,
+        panel.x + PAD + warning_inset(title_style())
+    );
+    let body = part("Dialog description");
+    assert_eq!(body.x0 as f32, panel.x + PAD);
+    assert_eq!(body.width() as f32, panel.w - PAD * 2.0);
 }
 
 /// **The answers a host publishes are the ones drawn**, left to right, each

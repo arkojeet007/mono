@@ -1225,6 +1225,7 @@ pub fn task_warning_rect(
     let after_text = row.text_x() + advance;
     let x = crate::chips::chip_boxes(row, engine, tags, lists)
         .last()
+        .filter(|_| !row.chips_below)
         .map(|chip| chip.rect.x + chip.rect.w)
         .unwrap_or(after_text)
         + TASK_WARNING_GAP;

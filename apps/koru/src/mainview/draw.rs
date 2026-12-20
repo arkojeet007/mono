@@ -167,6 +167,7 @@ impl MainView {
         self.task_events.set_client(workspace.store_client());
         // The Welcome ticks come off a worker thread too; no request here.
         self.welcome_progress.set_client(workspace.store_client());
+        self.opened.set_client(workspace.store_client());
         // A Welcome tab made anywhere (a closed last tab, + → Welcome, a
         // restore) learns who it greets the first time it is in front. Each
         // tab compares before it re-measures, so a frame with nothing new
@@ -180,6 +181,17 @@ impl MainView {
             Some(super::workspace_rename::Target::BotChat { tab, chat, .. }) => Some((tab, chat)),
             _ => None,
         };
+        let renaming_profile = match self.workspace_rename.as_ref().map(|field| field.target) {
+            Some(super::workspace_rename::Target::Profile(id))
+                if self
+                    .explore
+                    .popover_profile_rect(self.explore_popover_area(), self.viewport, id)
+                    .is_none() =>
+            {
+                Some(id)
+            }
+            _ => None,
+        };
         let front = self.tabs_mut().active_mut();
         let front_id = front.id;
         if let TabView::Bot(view) = &mut front.view {
@@ -188,6 +200,9 @@ impl MainView {
                     .filter(|(tab, _)| *tab == front_id)
                     .map(|(_, chat)| chat),
             );
+        }
+        if let TabView::Settings(view) = &mut front.view {
+            view.manage.set_renaming_profile(renaming_profile);
         }
         if crate::taskbar::take_new_document() {
             self.prompt_new_document();
@@ -380,6 +395,15 @@ impl MainView {
                     TabView::Settings(s) => {
                         View::draw(s, scene, workspace, images, leaf_root, caret_on, local)
                     }
+                    TabView::NewTab(n) => View::draw(
+                        n.as_mut(),
+                        scene,
+                        workspace,
+                        images,
+                        leaf_root,
+                        caret_on,
+                        local,
+                    ),
                     TabView::BotMetrics(f) => View::draw(
                         f.as_mut(),
                         scene,
@@ -817,7 +841,6 @@ impl MainView {
         // Where the menu would be: it is opened in a menu's place, and its
         // targets' names are tooltips drawn after it.
         self.draw_place_chooser(scene, root);
-        self.draw_launcher(scene, root);
         // After the menu, because a menu control's chip must not end up under
         // the panel it belongs to. See `draw_tooltip`.
         self.draw_tooltip(scene, root);
@@ -1320,6 +1343,9 @@ impl MainView {
             );
         }
         self.draw_offline_chip(scene, root);
+        if let Some(at) = self.dock_rect() {
+            self.dock.draw(scene, root, &mut self.engine, at);
+        }
 
         if WINDOW_BUTTONS {
             self.draw_window_buttons(scene, root, cap);

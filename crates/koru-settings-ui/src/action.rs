@@ -14,9 +14,9 @@
 use koru_draw::theme::FontChoice;
 use koru_settings::{
     CaretColorChoice, CaretHeightChoice, CaretWidthChoice, CloseBehaviorChoice, DensityChoice,
-    DictationGesture, DictationInput, DictationLanguage, DictationTier, FontFamily, IconPackChoice,
-    LanguageChoice, ScrollSpeedChoice, TerminalCursorBlink, TerminalCursorHeight,
-    TerminalCursorWidth, ThemeChoice, ViewModeChoice,
+    DictationGesture, DictationInput, DictationLanguage, DictationShortcut, DictationTier,
+    FontFamily, IconPackChoice, LanguageChoice, ScrollSpeedChoice, TerminalCursorBlink,
+    TerminalCursorHeight, TerminalCursorWidth, ThemeChoice, ViewModeChoice,
 };
 
 /// Which of the five font roles a chip belongs to.
@@ -120,6 +120,9 @@ pub(crate) enum Action {
     DocTextSize(u8),
     /// The app's own text size, in px, from `AppTextSize::ALL`.
     AppTextSize(u8),
+    /// The Koru logo tone for the light (`false`) or dark (`true`) theme:
+    /// `0xRRGGBB`, or `None` for the colorful mark.
+    LogoColor(bool, Option<u32>),
     /// The base colour — the window's frame — for the light (`false`) or
     /// dark (`true`) theme:
     /// `0xRRGGBB`, or `None` for the theme's own.
@@ -144,6 +147,11 @@ pub(crate) enum Action {
     VoiceInput(DictationInput),
     VoiceTier(DictationTier),
     VoiceGesture(DictationGesture),
+    /// Dictation into other apps, on or off.
+    GlobalDictation(bool),
+    /// The chord wanted for it. The Koru Agent registers it, or says that
+    /// another program holds it.
+    GlobalDictationShortcut(DictationShortcut),
     SpellcheckEnabled(bool),
     SpellcheckLanguage(LanguageChoice),
     /// *Link previews*: the value the switch moves to.
@@ -251,6 +259,12 @@ pub(crate) enum Action {
 pub enum Request {
     /// Host-owned Global link: None restores the automatic device limit.
     SetBotsCapacity(Option<u32>),
+    /// Host-owned Global link: save these fields. Raised only by a surface
+    /// that holds no Global link of its own, for the switches it draws from
+    /// that section and no other request names: *Start on login*, dictation
+    /// into other apps and its chord. The host answers with
+    /// [`adopt_host_switches`](crate::SettingsSurface::adopt_host_switches).
+    SaveGlobal(Box<koru_settings::GlobalPatch>),
     /// Change the whole-window display scale through the host's zoom path.
     ZoomIn,
     ZoomOut,

@@ -38,23 +38,21 @@ pub fn set_dock_icon() {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
-    // The channel tint has to land before AppKit sees the bytes, so a
-    // non-stable build decodes, tints and re-encodes the PNG in memory;
-    // stable hands the embedded bytes over untouched. Same recipe as the
-    // window icon and the trays — the run-time half of ADR-139.
+    // Follow the active theme's Appearance logo tone: untinted colorful PNG
+    // when `None`, or monochrome-recolored (preserving alpha) when a tone is
+    // chosen.
     const LOGO: &[u8] = include_bytes!("../../../assets/logo-dock.png");
-    let tint = koru_channel::tint::tint();
+    let tone = koru_draw::theme::logo_color(koru_draw::theme::is_dark());
     let tinted;
-    let bytes: &[u8] = if tint == koru_channel::tint::Tint::None {
-        LOGO
-    } else {
-        match tinted_png(LOGO, tint) {
+    let bytes: &[u8] = match tone {
+        None => LOGO,
+        Some(rgb) => match tinted_png(LOGO, rgb) {
             Some(png) => {
                 tinted = png;
                 &tinted
             }
             None => LOGO,
-        }
+        },
     };
     let data = NSData::with_bytes(bytes);
     let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) else {
@@ -68,13 +66,21 @@ pub fn set_dock_icon() {
     }
 }
 
-/// Decode a PNG, tint it, and encode it back — the dock takes bytes, not RGBA.
+/// Decode a PNG, recolor RGB to `rgb` while preserving alpha, and encode it
+/// back — the dock takes bytes, not RGBA.
 #[cfg(target_os = "macos")]
-fn tinted_png(png: &[u8], tint: koru_channel::tint::Tint) -> Option<Vec<u8>> {
+fn tinted_png(png: &[u8], rgb: u32) -> Option<Vec<u8>> {
     let rgba = image::load_from_memory(png).ok()?.to_rgba8();
     let (width, height) = rgba.dimensions();
     let mut pixels = rgba.into_raw();
-    koru_channel::tint::apply(&mut pixels, tint);
+    let r = (rgb >> 16) as u8;
+    let g = (rgb >> 8) as u8;
+    let b = rgb as u8;
+    for px in pixels.chunks_exact_mut(4) {
+        px[0] = r;
+        px[1] = g;
+        px[2] = b;
+    }
     let mut out = std::io::Cursor::new(Vec::new());
     image::write_buffer_with_format(
         &mut out,

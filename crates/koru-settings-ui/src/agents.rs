@@ -179,17 +179,28 @@ fn account_panel(b: &mut Builder<'_>, lang: Lang, agent: &AgentAccounts, renamin
                     .collect(),
             );
         }
-        if row.id.is_some() && row.id.as_deref() == renaming {
+        let edit_id = row
+            .id
+            .clone()
+            .unwrap_or_else(|| format!("default:{}", agent.key));
+        if Some(edit_id.as_str()) == renaming {
             b.next_row_editor();
         }
         let use_it = Action::UseAgentAccount(agent.key.clone(), row.id.clone());
         let mut buttons = Vec::new();
         match &row.id {
-            // *Default*, the CLI's own login: *Use*, and — while another
-            // account is in use — *Remove*, which takes it out of Koru only.
+            // *Default*, the CLI's own login: *Use*, *Rename* (name + color),
+            // and — while another account is in use — *Remove*.
             None => {
                 if !row.active {
                     buttons.push((t(lang, Key::AgentAccountUse).to_owned(), use_it, Secondary));
+                }
+                buttons.push((
+                    t(lang, Key::AgentAccountRename).to_owned(),
+                    Action::RenameAgentAccount(edit_id.clone()),
+                    Ghost,
+                ));
+                if !row.active {
                     buttons.push((
                         t(lang, Key::AgentAccountRemove).to_owned(),
                         Action::RemoveDefaultLogin(agent.key.clone()),
@@ -239,7 +250,7 @@ fn account_panel(b: &mut Builder<'_>, lang: Lang, agent: &AgentAccounts, renamin
         b.row_buttons(&row.label, Some(&row.detail), buttons);
         // **Its colour, while it is edited** (2026-11-30): the workspace
         // colours, the same swatches the profile and workspace pickers offer.
-        if let Some(id) = row.id.as_deref().filter(|id| Some(*id) == renaming) {
+        if Some(edit_id.as_str()) == renaming {
             b.next_row_inset();
             b.row_swatches(
                 t(lang, Key::AgentAccountColor),
@@ -248,7 +259,7 @@ fn account_panel(b: &mut Builder<'_>, lang: Lang, agent: &AgentAccounts, renamin
                     .into_iter()
                     .map(|name| {
                         (
-                            Action::AgentAccountColor(id.to_owned(), name),
+                            Action::AgentAccountColor(edit_id.clone(), name),
                             koru_draw::theme::workspace_color(name),
                             row.color.as_deref() == Some(name),
                         )

@@ -113,7 +113,11 @@ fn paint_turning_caret(
 
 pub mod agent_catalog;
 mod agents;
+mod allowance_banner;
+pub use allowance_banner::{AllowanceBannerAction, AllowanceBannerView};
 mod approval_modes;
+mod asked;
+pub use asked::{Brought, WordsKeeper};
 mod attachments;
 mod bot_presentation;
 mod bot_work;
@@ -182,7 +186,7 @@ pub use attachments::{AttachmentOpenRequest, AttachmentPreview};
 pub use composer::{ChatComposer, ComposedMessage};
 pub use composer_plus::ComputerPickerKind;
 pub use composer_plus::WorkspaceImportRequest;
-pub use dictation::{DictationPress, DictationShown};
+pub use dictation::{DictationDownload, DictationPress, DictationShown};
 /// What a host feeds the composer's `@` picker beside the pages
 /// ([`ChatSurface::set_mention_choices`]): the editor's own generic section.
 pub use koru_editor::components::entity_picker::{ExtraChoice, ExtraSection};
@@ -320,6 +324,11 @@ const COMPOSER_TOOLBAR_H: f32 = BUTTON_H;
 /// chrome field padding, 7 px, which left the words flush with the border.
 const COMPOSER_PAD_X: f32 = 12.0;
 const COMPOSER_PAD_TOP: f32 = 6.0;
+/// Stacked (two-row) composer text insets: double top breathing room and wider
+/// horizontal inset so the first line stays comfortably clear of the 18 px
+/// rounded top corners while the toolbar row below keeps `COMPOSER_PAD_X`.
+const COMPOSER_STACKED_TEXT_PAD_X: f32 = 16.0;
+const COMPOSER_STACKED_TEXT_PAD_TOP: f32 = 12.0;
 const COMPOSER_TEXT_GAP: f32 = 6.0;
 const COMPOSER_PAD_BOTTOM: f32 = 8.0;
 /// Bottom breathing room beneath the docked composer pill.
@@ -817,6 +826,13 @@ pub struct ChatSurface {
     /// current chat, and a tab that wanted a new one must not take it.
     /// Cleared when the chat it asked for arrives.
     fresh_chat_wanted: bool,
+    /// Words handed over to be sent as soon as the chat can ([`asked`]).
+    asked: Option<asked::Asked>,
+    words_keeper: Option<WordsKeeper>,
+    /// What came with them and is not attached yet.
+    brought: Vec<Brought>,
+    /// Whether the chat said that it is waiting.
+    brought_said: bool,
     /// **A new chat not made yet**: the id of the transcript on screen when
     /// it is a stand-in this surface built ([`ChatSurface::begin_unmade_chat`])
     /// rather than one the service holds. Its model, folder, privacy and
@@ -1078,6 +1094,7 @@ pub struct ChatSurface {
     pending_memory_trash_action: Option<managed_failure::MemoryTrashAction>,
     footer: footer::Footer,
     bot_move: bot_move::State,
+    allowance_banner: allowance_banner::AllowanceBannerState,
     staged_embedded_send: Option<SendTurnRequest>,
     durable_observations: u8,
     destinations: Vec<DestinationOption>,
@@ -1501,6 +1518,10 @@ impl ChatSurface {
             conversation_hit_rect: Rect::new(14.0, PAD, 432.0, 500.0),
             workspace_search,
             fresh_chat_wanted: false,
+            asked: None,
+            words_keeper: None,
+            brought: Vec::new(),
+            brought_said: false,
             unmade_chat: None,
             paste_after_create: None,
             openai_key,
@@ -1637,6 +1658,7 @@ impl ChatSurface {
             pending_memory_trash_action: None,
             footer: Default::default(),
             bot_move: Default::default(),
+            allowance_banner: Default::default(),
             staged_embedded_send: None,
             durable_observations: 0,
             destinations: Vec::new(),
@@ -2297,6 +2319,8 @@ impl ChatSurface {
         // opportunity to publish and acknowledge the edit that preceded it.
         let mut changed = self.staged_embedded_send.is_some();
         changed |= self.drain_updates();
+        changed |= self.maintain_brought();
+        changed |= self.maintain_asked(_now);
         self.maintain_managed(_now);
         changed |= self.maintain_stream_pacing(_now);
         changed |= self.maintain_observation(_now);
@@ -2624,7 +2648,11 @@ impl ChatSurface {
         }
         if !self.showing_setup()
             && self.composer_text_rect().contains(p.0, p.1)
-            && self.composer.over_inline_pill()
+            && (self.composer.over_inline_pill()
+                || self.dictation_downloading()
+                || self
+                    .dictation_switch_link_for_host_test()
+                    .is_some_and(|r| r.contains(p.0, p.1)))
         {
             return CursorIcon::Default;
         }
@@ -3044,7 +3072,12 @@ impl ChatSurface {
         if self.observing_bot_thread() {
             return false;
         }
+        self.composer.set_long_paste_aside(self.takes_text_aside());
         let handled = self.composer.key(key, text, mods);
+        if let Some(text) = self.composer.take_pasted_aside() {
+            self.bring(Brought::Text(text));
+            return self.begin_attachment_paste() || handled;
+        }
         // A `$` typed, its query grown, or the caret moved out of it (D121).
         let handled = self.sync_skill_list() || handled;
         if self.composer.take_wants_paste_attachment() {
@@ -3525,6 +3558,11 @@ impl ChatSurface {
         if let Some(handled) = self.picker_mouse_down(x, y) {
             return handled;
         }
+        // The Routine filter / Clear all popover floats over the conversation
+        // and composer: its rows take the press, and a press outside closes it.
+        if let Some(handled) = self.review_menu_press(x, y) {
+            return handled;
+        }
         if let Some(handled) = self.strip_mouse_down(x, y) {
             return handled;
         }
@@ -3575,6 +3613,9 @@ impl ChatSurface {
         }
         if let Some(action) = self.failure_link_at(x, y) {
             return self.run_failure_action(action);
+        }
+        if self.allowance_banner_mouse_down(x, y) {
+            return true;
         }
         if self
             .footer_dismiss_rect()
@@ -3890,14 +3931,18 @@ impl ChatSurface {
     }
 
     /// A press on a link's card (D95): **copy** puts the address on the
-    /// clipboard, **open** does what clicking the link does, and the rest
-    /// of the card takes the press so nothing under it does. `None` when
+    /// clipboard, **open** does what clicking the link does, a local
+    /// folder's **shell** button opens the person's usual shell there as a
+    /// tab, and the rest of the card takes the press so nothing under it
+    /// does. `None` when
     /// the press is not on the card.
     fn link_card_mouse_down(&mut self, x: f32, y: f32) -> Option<bool> {
         use koru_editor::draw::LinkCardHit;
+        let now = Instant::now();
+        let folder = self.link_card.folder(now).cloned();
         let Some((hit, url)) = self
             .link_card
-            .hit(x, y, Instant::now())
+            .hit(x, y, now)
             .map(|(hit, link)| (hit, link.url.clone()))
         else {
             // Any other press lets the card go.
@@ -3920,13 +3965,25 @@ impl ChatSurface {
                 self.link_card.hide();
                 self.follow_link(&url);
             }
+            LinkCardHit::Shell => {
+                self.link_card.hide();
+                if let Some(directory) = folder {
+                    // Empty is the person's usual shell; the host checks
+                    // the folder again before it opens anything.
+                    self.open_terminal_request = Some(OpenTerminal {
+                        directory,
+                        program: String::new(),
+                    });
+                }
+            }
             LinkCardHit::Body | LinkCardHit::None => {}
         }
         Some(true)
     }
 
     /// The buttons on a link's card while it is up, each with its name in
-    /// the person's language — copy, then open (D95) — for a host that
+    /// the person's language — copy, then open (D95), then a local
+    /// folder's open in a terminal — for a host that
     /// publishes the conversation to a screen reader.
     pub fn link_card_buttons(&self) -> Vec<(Rect, &'static str)> {
         self.link_card.buttons(self.lang, Instant::now())
@@ -3983,6 +4040,7 @@ impl ChatSurface {
             changed = true;
         }
         changed |= self.close_microphones();
+        changed |= self.dismiss_review_menu();
         if self.destination_open.take().is_some() {
             changed = true;
         }
@@ -4139,9 +4197,12 @@ impl ChatSurface {
         let queue_changed = !self.showing_setup() && self.queue_hover(x, y);
         let queue_hover_changed = !self.showing_setup()
             && self.queue_hit_at(old_pointer.0, old_pointer.1) != self.queue_hit_at(x, y);
+        let nav_hover_changed = !self.showing_setup()
+            && self.managed_navigation_hover_changed(old_pointer, (x, y), covered);
         dragged
             || queue_changed
             || queue_hover_changed
+            || nav_hover_changed
             || pill_changed
             || response_dragged
             || review_changed
@@ -4793,7 +4854,7 @@ impl ChatSurface {
         }
     }
 
-    fn send_model_prefetch(&mut self, provider: AiProviderId) {
+    pub(crate) fn send_model_prefetch(&mut self, provider: AiProviderId) {
         let Some(reader) = &self.reader else {
             return;
         };
@@ -5058,7 +5119,8 @@ impl ChatSurface {
                 if self.shown_chat_id() == Some(chat) {
                     self.unmade_chat = Some(chat);
                 }
-                if self.paste_after_create == Some(chat) {
+                // What was brought here stays for the chat the next send makes.
+                if self.paste_after_create == Some(chat) && self.brought.is_empty() {
                     self.paste_after_create = None;
                 }
                 self.waiting = false;
@@ -5471,6 +5533,7 @@ impl ChatSurface {
                 self.accept_mini_app_attempt(&accepted, host)
             }
             Update::Accepted(accepted) => {
+                self.words_keeper = None;
                 self.bot_progress =
                     Some((accepted.attempt_id, bot_presentation::Progress::Waiting));
                 self.observed_attempt = None;
@@ -6481,6 +6544,7 @@ impl ChatSurface {
         self.tool_mode_open = false;
         self.approval_mode_open = false;
         self.chat_model_open = true;
+        self.status = None;
         self.refresh_agent_status();
         self.prefetch_agent_models();
         self.reset_picker();
@@ -6726,6 +6790,9 @@ impl ChatSurface {
         // **A provisional dictation is not sent.** The words are still being
         // heard; the send waits for them to become text.
         if self.composer.composing() {
+            return true;
+        }
+        if self.send_once_attached() {
             return true;
         }
         // A reply's or a forward's bar goes into the message as its quote.
@@ -7662,28 +7729,59 @@ impl ChatSurface {
         let review_width = review_label
             .as_ref()
             .map_or(0.0, |label| self.review_control_width(label));
+        let right = if self.dictation_pill_active() {
+            let width = self.dictation_pill_width(Instant::now());
+            composer_shell::RightControls::Pill {
+                name: self.dictation_pill_name(),
+                width,
+            }
+        } else {
+            composer_shell::RightControls::Idle {
+                microphone: self
+                    .dictation
+                    .offered
+                    .then(|| koru_i18n::t(self.lang, koru_i18n::Key::AiDictate)),
+            }
+        };
         let compact_width = available
             - review_width
-            - composer_shell::controls_width(self.dictation.offered)
+            - composer_shell::controls_width_for(&right)
             - COMPOSER_PAD_X * 2.0;
         let inline = self.transcript.as_ref().is_some_and(|transcript| {
             agents::is_agent_provider(&transcript.chat.current_model.provider)
         }) && self.strip_band() == 0.0
-            && !self.dictating()
+            && !self.dictating_compact_with_draft()
             && compact_width >= 80.0
             && self.composer.fits_single_line(compact_width);
+        let band = self.strip_band();
+        let text_pad_x = if inline {
+            COMPOSER_PAD_X
+        } else {
+            COMPOSER_STACKED_TEXT_PAD_X
+        };
+        let text_pad_top = if !inline && band == 0.0 {
+            COMPOSER_STACKED_TEXT_PAD_TOP
+        } else {
+            COMPOSER_PAD_TOP
+        };
+        let stacked_available = (width - text_pad_x * 2.0).max(1.0);
         // One to eight visual lines of the composer's own text, then it
         // scrolls — measured by the editor at this width.
         let text_h = self
             .composer
             .text_height(
-                if inline { compact_width } else { available }.max(1.0),
+                if inline {
+                    compact_width
+                } else {
+                    stacked_available
+                }
+                .max(1.0),
                 COMPOSER_MIN_LINES,
                 COMPOSER_MAX_LINES,
             )
             .ceil();
-        let height = self.strip_band()
-            + COMPOSER_PAD_TOP
+        let height = band
+            + text_pad_top
             + text_h
             + COMPOSER_TEXT_GAP
             + if inline { 0.0 } else { COMPOSER_TOOLBAR_H }
@@ -7702,16 +7800,14 @@ impl ChatSurface {
         };
         let rect = Rect::new(content.x, y, width, height);
         self.composer_hit_rect = rect;
-        self.composer_shell = Some(composer_shell::layout_with_review(
+        self.composer_shell = Some(composer_shell::layout_with_controls(
             rect,
             self.strip_band(),
             text_h,
             inline,
             koru_i18n::t(self.lang, koru_i18n::Key::AiComposerAddContext),
             self.send_button_name(),
-            self.dictation
-                .offered
-                .then(|| koru_i18n::t(self.lang, koru_i18n::Key::AiDictate)),
+            right,
             review_name
                 .as_ref()
                 .map(|label| (label.as_str(), review_width)),
@@ -7736,7 +7832,8 @@ impl ChatSurface {
             self.viewport.w,
             (text.y + text.h - top).max(1.0),
         );
-        self.composer.place(text, panels);
+        self.composer
+            .place_with_padding(text, panels, text_pad_x, text_pad_top);
         rect
     }
 
@@ -7776,12 +7873,14 @@ impl ChatSurface {
                 })
                 + 5.0
         };
+        let allowance_h = if self.bot_move.locked() { 0.0 } else { self.allowance_banner_h(content.w) };
         let top = self.chat_top();
         let rect = Rect::new(
             content.x,
             top,
             content.w,
-            (composer.y - COMPOSER_GAP - self.queue_band_h() - footer_h - top).max(1.0),
+            (composer.y - COMPOSER_GAP - self.queue_band_h() - allowance_h - footer_h - top)
+                .max(1.0),
         );
         self.conversation_hit_rect = rect;
         rect
@@ -8603,6 +8702,9 @@ impl ChatSurface {
             }
             None
         } else {
+            if self.allowance_banner_contains(x, y) {
+                return Some((19, 0));
+            }
             if self
                 .footer_dismiss_rect()
                 .is_some_and(|rect| rect.contains(x, y))
@@ -8734,10 +8836,32 @@ impl ChatSurface {
         // One caret at a time: none here while the host's own content in
         // the empty transcript holds the keyboard.
         let focused = self.focus == Focus::Composer && !self.host_holds_keyboard();
-        // An attached result card asks about that result, by the Bot's name.
-        let placeholder = self
-            .review_placeholder()
-            .unwrap_or_else(|| koru_i18n::t(self.lang, self.composer_placeholder_key()).to_owned());
+        if self.dictation_downloading() {
+            self.composer.set_focused(false);
+            self.composer.draw(canvas, root, false, self.pointer, "");
+            let inner = self.composer.inner_rect();
+            self.draw_dictation_download_row(canvas, root, inner);
+            return;
+        }
+        if self.dictating_compact_empty() {
+            self.composer.set_focused(focused);
+            self.composer
+                .draw(canvas, root, focused && caret_on, self.pointer, "");
+            let inner = self.composer.inner_rect();
+            self.draw_dictation_batch_hint(canvas, root, inner, false);
+            return;
+        }
+        // An attached result card asks about that result, by the Bot's name;
+        // active realtime/finishing dictation substitutes its own calm cue.
+        let placeholder = if self.dictating_finishing() {
+            koru_i18n::t(self.lang, koru_i18n::Key::AiDictationAddingWords).to_owned()
+        } else if self.dictating_realtime() {
+            koru_i18n::t(self.lang, koru_i18n::Key::AiDictationListening).to_owned()
+        } else {
+            self.review_placeholder().unwrap_or_else(|| {
+                koru_i18n::t(self.lang, self.composer_placeholder_key()).to_owned()
+            })
+        };
         self.composer.set_focused(focused);
         self.composer.draw(
             canvas,
@@ -8774,7 +8898,7 @@ impl ChatSurface {
         model_button: Rect,
         mode_button: Option<Rect>,
     ) -> bool {
-        if self.draw_dictation_row(canvas, root) {
+        if self.dictation_pill_active() {
             self.draw_reasoning_drawer(canvas, root, composer);
             return true;
         }
@@ -8854,6 +8978,17 @@ impl ChatSurface {
                 );
             }
             ProgressRing::new(progress).draw(canvas, root, model_button);
+            if self.allowance_exhausted() {
+                let r = (model_button.w.min(model_button.h) * 0.5 - 1.0).max(4.0);
+                let circle = vello::kurbo::Circle::new(
+                    (
+                        (model_button.x + model_button.w * 0.5) as f64,
+                        (model_button.y + model_button.h * 0.5) as f64,
+                    ),
+                    r as f64,
+                );
+                scene::stroke(canvas, root, theme::p().notice_fg, 1.75, &circle);
+            }
             let mark_size = theme::IconSize::S.px(theme::Profile::Desktop);
             let mark = Rect::new(
                 model_button.x + (model_button.w - mark_size) * 0.5,
@@ -8982,13 +9117,24 @@ impl ChatSurface {
     }
 
     fn paint_composer_send(&mut self, canvas: &mut Scene, root: Affine, send: Rect) {
-        let mode = self.send_mode();
-        let enabled = match mode {
-            queue::SendMode::Stop => true,
-            queue::SendMode::Queue => self.composer_has_content(),
-            queue::SendMode::Send => !self.awaiting_model() && self.composer_has_content(),
+        let (mode, enabled) = if self.dictation_pill_active() {
+            let enabled = self.dictation_send_enabled();
+            let mode = if self.reply_busy() && enabled {
+                queue::SendMode::Queue
+            } else {
+                queue::SendMode::Send
+            };
+            (mode, enabled)
+        } else {
+            let mode = self.send_mode();
+            let enabled = match mode {
+                queue::SendMode::Stop => true,
+                queue::SendMode::Queue => self.composer_has_content(),
+                queue::SendMode::Send => !self.awaiting_model() && self.composer_has_content(),
+            };
+            (mode, enabled)
         };
-        let tone = (mode != queue::SendMode::Stop)
+        let tone = (mode != queue::SendMode::Stop && !self.dictation_pill_active())
             .then(|| self.approval_presentation().map(|(_, tone)| tone))
             .flatten();
         draw_composer_action(
@@ -9018,6 +9164,7 @@ impl ChatSurface {
         {
             self.response_menu = None;
             self.response_menu_anchor = None;
+            self.dismiss_review_menu();
             self.suppress_composer_dwell(ComposerDwellTarget::Microphone);
             self.dictation.tooltip_clear();
             return if self.microphone_panel_open() {
@@ -9032,12 +9179,22 @@ impl ChatSurface {
         {
             self.response_menu = None;
             self.response_menu_anchor = None;
+            self.dismiss_review_menu();
             self.suppress_composer_dwell(ComposerDwellTarget::ApprovalMode);
             return if self.approval_mode_open {
                 self.close_approval_modes()
             } else {
                 self.open_approval_modes()
             };
+        }
+        if !self.dictating()
+            && self
+                .composer_shell
+                .as_ref()
+                .and_then(|shell| shell.review())
+                .is_some_and(|review| review.contains(x, y))
+        {
+            return self.review_pill_context_menu();
         }
         false
     }
@@ -9058,6 +9215,7 @@ impl ChatSurface {
             || self.tool_access_open
             || self.tool_mode_open
             || self.destination_open.is_some()
+            || self.review_menu_open()
         {
             return None;
         }
@@ -9176,6 +9334,7 @@ impl ChatSurface {
             self.draw_move_progress(canvas, root, composer);
         } else {
             self.draw_queue(canvas, root);
+            self.draw_allowance_banner(canvas, root, composer);
             self.draw_footer(canvas, root, composer);
         }
         // The shell frame resolves the box, band, editor and toolbar from
@@ -9186,7 +9345,7 @@ impl ChatSurface {
         let model_button = self.chat_model_button();
         let mode_button = self.tool_mode_button();
         let shell = self.composer_shell.take().expect("composer was laid out");
-        let mut recording = false;
+        let mut pill_active = false;
         shell
             .frame
             .paint_host(&shell.tree, canvas, root, |node, canvas, root| {
@@ -9195,7 +9354,7 @@ impl ChatSurface {
                     "ComposerContextBand" => self.draw_strip(canvas, root, node.rect),
                     "ComposerText" => self.paint_composer_text(canvas, root, caret_on && !locked),
                     "ComposerToolbar" => {
-                        recording = self.paint_composer_toolbar_content(
+                        pill_active = self.paint_composer_toolbar_content(
                             canvas,
                             root,
                             composer,
@@ -9203,12 +9362,30 @@ impl ChatSurface {
                             mode_button,
                         );
                     }
-                    "ComposerMicrophone" if !recording => self.draw_mic(canvas, root, node.rect),
-                    "ComposerAddContext" if !recording => {
+                    "ComposerFooterSlot" if self.dictating_compact_with_draft() => {
+                        let pad = theme::Space::S2.px(theme::Profile::Desktop);
+                        let inner = Rect::new(
+                            node.rect.x + pad,
+                            node.rect.y,
+                            (node.rect.w - pad * 2.0).max(0.0),
+                            node.rect.h,
+                        );
+                        if inner.w > 0.0 {
+                            self.draw_dictation_batch_hint(canvas, root, inner, true);
+                        }
+                    }
+                    "ComposerMicrophone" => {
+                        if pill_active {
+                            self.draw_dictation_pill(canvas, root, node.rect);
+                        } else {
+                            self.draw_mic(canvas, root, node.rect);
+                        }
+                    }
+                    "ComposerAddContext" => {
                         self.paint_composer_plus(canvas, root, node.rect);
                     }
                     "ComposerReview" => self.draw_review_control(canvas, root, node.rect),
-                    "ComposerSend" if !recording && !locked => {
+                    "ComposerSend" if !locked => {
                         self.paint_composer_send(canvas, root, node.rect);
                     }
                     _ => {}
@@ -10028,6 +10205,17 @@ impl ChatSurface {
                 tile.measure_chip(&mut self.engine, message.wrap_width);
             }
         }
+        let prior_selection = self.response_selection.as_ref().map(|selection| {
+            let anchor_id = self
+                .message_layouts
+                .get(selection.anchor.message)
+                .and_then(|message| message.id);
+            let focus_id = self
+                .message_layouts
+                .get(selection.focus.message)
+                .and_then(|message| message.id);
+            (anchor_id, focus_id)
+        });
         self.diagrams.sync(&mut messages);
         self.message_layouts = messages;
         self.ensure_bot_activity(width);
@@ -10047,7 +10235,7 @@ impl ChatSurface {
         }
         self.message_width = width;
         self.messages_dirty = false;
-        self.response_selection = None;
+        self.reconcile_response_selection(prior_selection);
         let image_urls = self
             .message_layouts
             .iter()
@@ -11684,6 +11872,56 @@ impl ChatSurface {
             return false;
         };
         self.scroll_conversation_to(self.conversation_scroll + delta)
+    }
+
+    fn reconcile_response_selection(
+        &mut self,
+        prior: Option<(Option<MessageId>, Option<MessageId>)>,
+    ) {
+        let Some((anchor_id, focus_id)) = prior else {
+            return;
+        };
+        let Some(selection) = self.response_selection.as_ref() else {
+            return;
+        };
+        let remap =
+            |pos: ResponsePosition, old_id: Option<MessageId>| -> Option<ResponsePosition> {
+                let new_message = match old_id {
+                    Some(id) => self
+                        .message_layouts
+                        .iter()
+                        .position(|message| message.id == Some(id))?,
+                    None => {
+                        let message = self.message_layouts.get(pos.message)?;
+                        if message.id.is_some() {
+                            return None;
+                        }
+                        pos.message
+                    }
+                };
+                let text = self.response_text(new_message, pos.block)?;
+                let byte = text.floor_char_boundary(pos.byte.min(text.len()));
+                Some(ResponsePosition {
+                    message: new_message,
+                    block: pos.block,
+                    byte,
+                    affinity: pos.affinity,
+                })
+            };
+        match (
+            remap(selection.anchor, anchor_id),
+            remap(selection.focus, focus_id),
+        ) {
+            (Some(anchor), Some(focus)) => {
+                if let Some(selection) = self.response_selection.as_mut() {
+                    selection.anchor = anchor;
+                    selection.focus = focus;
+                }
+            }
+            _ => {
+                self.response_selection = None;
+            }
+        }
     }
 
     fn selected_response_text(&self) -> Option<String> {
@@ -14221,7 +14459,7 @@ fn preferred_openai_model(models: &[String]) -> Option<&str> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use koru_ai_core::ReasoningLevel;
     use std::time::Duration;
@@ -14239,7 +14477,7 @@ mod tests {
 
     use koru_ai_core::{ProfileId, ToolApproval, UsageTotals};
 
-    fn transcript() -> ChatTranscript {
+    pub(crate) fn transcript() -> ChatTranscript {
         let now = koru_ai_core::Timestamp::from_millis(1);
         let chat_id = ChatId::new();
         ChatTranscript {
@@ -15310,7 +15548,7 @@ mod tests {
 
     /// Settings where nothing was ever chosen: no provider, no OpenAI key,
     /// no Ollama model, and the agents named.
-    fn unchosen_settings(agents: &[&str]) -> ProviderSettingsResponse {
+    pub(crate) fn unchosen_settings(agents: &[&str]) -> ProviderSettingsResponse {
         ProviderSettingsResponse {
             selected_provider: None,
             openai: koru_ai_wire::OpenAiSettingsView {
@@ -15687,6 +15925,101 @@ mod tests {
             Command::Create(request) if request.chat_id == chat
         ));
         assert_eq!(surface.paste_after_create, Some(chat));
+    }
+
+    /// `Enter` right after pasting into a chat that is still being made: the
+    /// message waits for the text and never goes without it.
+    #[test]
+    fn a_message_never_leaves_before_the_text_pasted_into_it() {
+        let (mut surface, commands, _updates) = unmade_claude_chat();
+        while commands.try_recv().is_ok() {}
+        surface.composer.set_text("is this clear?");
+        surface.bring(Brought::Text("one\ntwo".into()));
+        assert!(surface.begin_attachment_paste());
+        assert!(surface.send_composer());
+        let sends = |commands: &std::sync::mpsc::Receiver<Command>| {
+            let sent = |command: &Command| matches!(command, Command::Send(_));
+            commands.try_iter().filter(sent).count()
+        };
+        assert_eq!(sends(&commands), 0);
+        assert_eq!(surface.composer.text(), "is this clear?");
+
+        let made = surface.transcript.clone().unwrap();
+        surface.apply_update(Update::Created(made));
+        assert_eq!(surface.strip().len(), 1);
+        surface.maintain_asked(Instant::now());
+        assert_eq!(sends(&commands), 0, "it is being stored");
+        assert!(surface.asked.is_some());
+    }
+
+    /// With nobody chosen to answer, the chat says that what was brought is
+    /// still coming: the message box shows only the words.
+    #[test]
+    fn a_chat_without_an_agent_says_that_what_was_brought_waits() {
+        let mut surface = ChatSurface::new();
+        let (reader, _commands, _updates) = Reader::test_pair();
+        surface.reader = Some(reader);
+        surface.hand_words("what is this?", true);
+        surface.bring(Brought::Files(vec!["plan.pdf".into()]));
+        assert!(!surface.maintain_brought(), "nobody knows yet who answers");
+        surface.settings = Some(unchosen_settings(&["agent-claude"]));
+        let now = Instant::now();
+        surface.maintain_brought();
+        surface.maintain_asked(now);
+        let waits = koru_i18n::t(surface.lang, koru_i18n::Key::LchBroughtWaits);
+        assert_eq!(surface.status.as_deref(), Some(waits));
+        assert!(surface.waits_for_brought());
+        // Dismissed, it stays away.
+        surface.status = None;
+        assert!(!surface.maintain_brought());
+        assert!(surface.status.is_none());
+    }
+
+    /// The list of agents asks about all of them at once, more than the queue
+    /// takes. That is not the person's to wait for.
+    #[test]
+    fn opening_the_list_of_agents_never_says_that_koru_is_busy() {
+        let (mut surface, _commands, _updates) = unmade_claude_chat();
+        for _ in 0..100 {
+            surface.refresh_agent_status();
+        }
+        assert!(surface.status.is_none());
+    }
+
+    /// Asking about every agent leaves room for what the person does. It was
+    /// refused in that moment, and the chat said that Koru AI is busy.
+    #[test]
+    fn asking_about_every_agent_leaves_room_for_the_person() {
+        let (mut surface, _commands, _updates) = unmade_claude_chat();
+        let agents = ["agent-claude"; 12];
+        surface.settings = Some(unchosen_settings(&agents));
+        // Twice: the answers to the first round may still be on their way.
+        surface.refresh_agent_status();
+        surface.refresh_agent_status();
+        surface.composer.set_text("hello");
+        assert!(surface.send_composer());
+        assert!(surface.status.is_none());
+    }
+
+    /// What the Launcher brings to a new chat makes it too, once, and is
+    /// attached when the service has the chat.
+    #[test]
+    fn what_is_brought_to_a_chat_not_made_yet_makes_it_first() {
+        let (mut surface, commands, _updates) = unmade_claude_chat();
+        while commands.try_recv().is_ok() {}
+        surface.bring(Brought::Files(vec!["plan.pdf".into()]));
+        assert!(surface.maintain_brought());
+        assert!(!surface.maintain_brought(), "asked for once");
+        let made = surface.transcript.clone().unwrap();
+        let creates = commands
+            .try_iter()
+            .filter(|command| matches!(command, Command::Create(_)))
+            .count();
+        assert_eq!(creates, 1);
+        assert!(surface.strip().is_empty());
+        surface.apply_update(Update::Created(made));
+        assert_eq!(surface.strip().len(), 1);
+        assert!(surface.brought.is_empty());
     }
 
     /// **A chat chosen before opens as it did, without being made**: the
@@ -16605,7 +16938,7 @@ mod tests {
             grown
                 <= line * COMPOSER_MAX_LINES as f32
                     + gaps
-                    + COMPOSER_PAD_TOP
+                    + COMPOSER_STACKED_TEXT_PAD_TOP
                     + COMPOSER_TEXT_GAP
                     + COMPOSER_TOOLBAR_H
                     + COMPOSER_PAD_BOTTOM

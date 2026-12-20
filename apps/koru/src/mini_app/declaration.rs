@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Native adaptation of the shared, reference-only proposed catalog.
 use crate::panes::explore::rail::{Bucket, RailTarget};
+#[cfg(test)]
 pub(super) const FIXTURE: &str = koru_ai_core::mini_apps::FIXTURE;
 #[cfg(test)]
 const MAX_BYTES: usize = koru_ai_core::mini_apps::MAX_BYTES;
@@ -10,6 +11,7 @@ pub(super) struct Declaration {
     pub document: Option<koru_core::DocumentId>,
 }
 impl Declaration {
+    #[cfg(test)]
     pub fn parse(bytes: &[u8]) -> Result<Self, &'static str> {
         Self::from_shared(koru_ai_core::mini_apps::Declaration::parse(bytes)?)
     }

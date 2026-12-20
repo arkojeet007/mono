@@ -297,6 +297,12 @@ pub struct Registry {
     /// The CLI itself stays signed in; only Koru stops using it.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub hidden: std::collections::BTreeSet<String>,
+    /// Custom display names for each agent's default CLI login, keyed by agent kind.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub default_names: BTreeMap<String, String>,
+    /// Custom badge colors for each agent's default CLI login, keyed by agent kind.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub default_colors: BTreeMap<String, String>,
 }
 
 impl Default for Registry {
@@ -308,11 +314,30 @@ impl Default for Registry {
             accounts: Vec::new(),
             pins: BTreeMap::new(),
             hidden: std::collections::BTreeSet::new(),
+            default_names: BTreeMap::new(),
+            default_colors: BTreeMap::new(),
         }
     }
 }
 
+/// Sentinel id prefix used by Settings when renaming or recoloring an agent's
+/// default CLI login (`default:<kind>`).
+pub const DEFAULT_ACCOUNT_ID_PREFIX: &str = "default:";
+
+pub fn default_account_kind(id: &str) -> Option<&str> {
+    id.strip_prefix(DEFAULT_ACCOUNT_ID_PREFIX)
+        .filter(|kind| !kind.is_empty())
+}
+
 impl Registry {
+    pub fn default_name(&self, kind: &str) -> Option<&str> {
+        self.default_names.get(kind).map(String::as_str)
+    }
+
+    pub fn default_color(&self, kind: &str) -> Option<&str> {
+        self.default_colors.get(kind).map(String::as_str)
+    }
+
     pub fn account(&self, id: &str) -> Option<&Account> {
         self.accounts.iter().find(|account| account.id == id)
     }
@@ -885,6 +910,15 @@ impl Accounts {
             return Ok(false);
         }
         let (_, changed) = self.update(|registry| {
+            if let Some(kind) = default_account_kind(id) {
+                if registry.default_colors.get(kind).map(String::as_str) == Some(color) {
+                    return false;
+                }
+                registry
+                    .default_colors
+                    .insert(kind.to_owned(), color.to_owned());
+                return true;
+            }
             let Some(account) = registry.account_mut(id) else {
                 return false;
             };
@@ -938,14 +972,29 @@ impl Accounts {
         Ok(changed)
     }
 
-    /// **Name an account** ("Work"). An empty name goes back to its email.
+    /// **Name an account** ("Work"). An empty name goes back to its email (or
+    /// *Default* for the CLI's own login).
     pub fn rename(&self, id: &str, name: &str) -> io::Result<bool> {
         let name = name.trim();
         let (_, changed) = self.update(|registry| {
+            let next = (!name.is_empty()).then(|| name.to_owned());
+            if let Some(kind) = default_account_kind(id) {
+                if registry.default_names.get(kind).cloned() == next {
+                    return false;
+                }
+                match next {
+                    Some(value) => {
+                        registry.default_names.insert(kind.to_owned(), value);
+                    }
+                    None => {
+                        registry.default_names.remove(kind);
+                    }
+                }
+                return true;
+            }
             let Some(account) = registry.account_mut(id) else {
                 return false;
             };
-            let next = (!name.is_empty()).then(|| name.to_owned());
             if account.name == next {
                 return false;
             }

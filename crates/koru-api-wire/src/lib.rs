@@ -10,6 +10,9 @@ use koru_ai_core::AiSearchHit;
 #[cfg(feature = "ai")]
 use koru_store_wire::search::{RecentQuery, SearchFacets, SearchHit, SearchQuery};
 
+#[cfg(feature = "ai")]
+pub mod recents;
+
 pub const API_VERSION: u32 = 1;
 pub const ASYNC_API_VERSION: &str = "1.0.0";
 pub const BOTS_METRICS_CAPABILITY: &str = "bots_metrics";
@@ -320,6 +323,11 @@ pub struct FederatedSearchRequest {
     /// `workspaces`, as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<koru_ai_core::ProfileId>,
+    /// **Answer with what this device opened lately too**, for `profile`,
+    /// which is then required. Sent only when true: a gateway that predates
+    /// it refuses a field it does not know.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_recents: bool,
 }
 
 #[cfg(feature = "ai")]
@@ -332,6 +340,7 @@ impl Default for FederatedSearchRequest {
             include_ai: true,
             cursor: None,
             profile: None,
+            include_recents: false,
         }
     }
 }
@@ -404,6 +413,15 @@ pub struct FederatedSearchResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recent_queries: Option<Vec<RecentQuery>>,
     pub sources: Vec<SearchSourceStatus>,
+    /// What this device opened lately, newest first, when the request asked.
+    /// Absent when it did not, and when the list is unavailable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recents: Option<Vec<recents::RecentItem>>,
+    /// The profile's Clear token. A window that remembers another one was
+    /// closed while the list was cleared, and clears its own. Absent when the
+    /// profile's list was never cleared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recents_cleared_at_ms: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

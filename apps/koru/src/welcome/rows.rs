@@ -29,7 +29,7 @@ pub enum RowId {
     Ai,
     /// *Copy* puts the MCP command on the clipboard.
     Mcp,
-    /// Opens the `+` menu's list of agents; a pick starts its tab.
+    /// Opens the session menu's list of agents; a pick starts its tab.
     TerminalAgent,
     /// Drawn, with nothing behind it yet.
     OwnApps,

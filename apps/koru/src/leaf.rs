@@ -239,6 +239,14 @@ impl Leaf {
         d.finish_assignment_flyout();
     }
 
+    pub fn request_keyboard_bot_assignment(
+        &mut self,
+        ws: &WorkspaceDoc,
+    ) -> Option<(NodeId, String, bool, Option<Rect>)> {
+        let Self::Document(d) = self;
+        d.request_keyboard_bot_assignment(ws)
+    }
+
     /// Draw the document's own open menu, for a host that embeds the leaf
     /// and draws its floating panels after everything else on the page.
     pub fn draw_menu(

@@ -27,7 +27,7 @@ fn terms() -> ReaderTerms {
     }
 }
 
-fn offered() -> ReaderState {
+pub(crate) fn offered() -> ReaderState {
     ReaderState {
         offer: Some(terms()),
         catalog: CatalogState {
@@ -263,7 +263,7 @@ fn reading_under_way_is_a_quiet_line_below_results_only() {
         line.sentence,
         "Still reading 1,200 of 8,300 pictures and PDFs."
     );
-    assert!(line.actions.is_empty());
+    assert_eq!(line.actions, [LineAction::TurnOff]);
     assert_eq!(view(Lang::En, Some(&reading), None, false), None);
     // Nothing left to read: no line.
     assert_eq!(
@@ -299,6 +299,10 @@ fn each_action_asks_the_store_what_the_design_says() {
         Some(ReaderCommand::Decline)
     );
     assert_eq!(offer.command(LineAction::Stop), Some(ReaderCommand::Stop));
+    assert_eq!(
+        offer.command(LineAction::TurnOff),
+        Some(ReaderCommand::TurnOff)
+    );
 }
 
 /// **Nothing polls a settled line.** A running download is asked about on a
@@ -636,9 +640,12 @@ fn a_download_started_from_the_summary_says_what_the_line_says() {
 
 mod on_the_surface {
     use super::*;
+    use crate::elements::{BODY_KEY, OFFER_KEY};
     use crate::reader::{BackgroundWork, SearchReader};
-    use crate::{SearchModal, SearchSurface};
+    use crate::view::{Elsewhere, Press};
+    use crate::{LauncherSurface, SearchModal};
     use koru_api_client::SearchHit;
+    use koru_draw::geometry::Rect;
     use koru_draw::{inspect, scene};
     use koru_store_core::ids::{DocumentId, WorkspaceId};
     use koru_store_wire::search::{Lifecycle, field};
@@ -678,9 +685,9 @@ mod on_the_surface {
 
     /// A surface whose last answer offered the reader, with the reader's
     /// state in hand and a background channel a test can read.
-    fn offering(hits: usize) -> (SearchSurface, Receiver<BackgroundWork>) {
+    fn offering(hits: usize) -> (LauncherSurface, Receiver<BackgroundWork>) {
         let (reader, _responses, _requests, background) = SearchReader::test_pair_with_background();
-        let mut surface = SearchSurface::new();
+        let mut surface = LauncherSurface::new();
         surface.reader = Some(reader);
         surface.set_viewport(720.0, 520.0);
         surface.query.set_text(&mut surface.engine, "pump");
@@ -692,7 +699,7 @@ mod on_the_surface {
         (surface, background)
     }
 
-    fn key(surface: &mut SearchSurface, key: NamedKey) -> bool {
+    fn key(surface: &mut LauncherSurface, key: NamedKey) -> bool {
         surface.key(&WinitKey::Named(key), None, ModifiersState::empty())
     }
 
@@ -744,9 +751,9 @@ mod on_the_surface {
             "Escape left the line, not the query"
         );
         // Arrows on the results still walk the results.
-        let selected = surface.list.selected;
+        let selected = surface.selected_hit();
         key(&mut surface, NamedKey::ArrowDown);
-        assert_eq!(surface.list.selected, selected + 1);
+        assert_eq!(surface.selected_hit(), selected.map(|at| at + 1));
     }
 
     /// **Enter on *Turn on*** sends the terms the line was showing, through
@@ -819,22 +826,27 @@ mod on_the_surface {
     #[test]
     fn below_results_the_band_sits_under_the_list_and_its_buttons_hit_test() {
         let (mut surface, background) = offering(30);
-        let band = surface.offer_band().expect("a band");
-        let results = surface.results_rect();
-        assert!(
-            (results.y + results.h - band.y).abs() < 0.5,
-            "{results:?} {band:?}"
+        surface.lay_out();
+        let band = surface.rect_of(OFFER_KEY);
+        let body = surface.rect_of(BODY_KEY);
+        let hairline = 1.0;
+        assert_eq!(body.y + body.h + hairline, band.y);
+        assert_eq!(
+            band.y + band.h + hairline,
+            surface.viewport.1 - crate::FOOTER_H
         );
-        assert!((band.y + band.h - (surface.viewport.1 - crate::FOOTER_H)).abs() < 0.5);
-        let (_, _, text, buttons) = surface.offer_layout().unwrap();
+        let frame = &surface.lay_out().frame;
+        let words = frame.rect_of("Offer words").unwrap();
+        let buttons: Vec<Rect> = frame.named("Offer button").map(|node| node.rect).collect();
         assert_eq!(buttons.len(), 2);
         assert!(
-            text.x + text.w <= buttons[0].x,
+            words.x + words.w <= buttons[0].x,
             "the sentence never runs under a button"
         );
         for (index, rect) in buttons.iter().enumerate() {
             let (x, y) = (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
-            assert_eq!(surface.offer_action_at(x, y), Some(index));
+            let key = surface.target_at(x, y).expect("a button");
+            assert_eq!(surface.press_of(key), Some(Press::Offer(index)));
         }
         let first = buttons[0];
         assert!(surface.mouse_down(first.x + 2.0, first.y + 2.0, false));
@@ -849,12 +861,15 @@ mod on_the_surface {
     /// links stay where they are, above it.
     #[test]
     fn with_no_results_the_line_is_still_directly_above_the_footer() {
-        let (surface, _background) = offering(0);
-        let band = surface.offer_band().expect("a band");
-        assert!((band.y + band.h - (surface.viewport.1 - crate::FOOTER_H)).abs() < 0.5);
-        let (with_results, _background) = offering(4);
-        assert_eq!(with_results.offer_band().map(|b| b.y), Some(band.y));
-        let deleted = surface.deleted_pages_rect();
+        let (mut surface, _background) = offering(0);
+        let (mut with_results, _background) = offering(4);
+        surface.lay_out();
+        with_results.lay_out();
+        let band = surface.rect_of(OFFER_KEY);
+        assert!(band.h > 0.0);
+        assert_eq!(with_results.rect_of(OFFER_KEY), band);
+        let deleted = Press::Elsewhere(Elsewhere::Deleted);
+        let deleted = surface.rect_of(surface.key_of(deleted).expect("a link"));
         assert!(deleted.y + deleted.h <= band.y, "{deleted:?} {band:?}");
     }
 
@@ -876,7 +891,10 @@ mod on_the_surface {
             .expect("the line is drawn");
         let buttons = records
             .iter()
-            .filter(|record| record.name == "KoruButton" && record.parent == Some(line))
+            .filter(|record| {
+                let holder = record.parent.and_then(|parent| records[parent].parent);
+                record.name == "KoruButton" && holder == Some(line)
+            })
             .count();
         assert_eq!(buttons, 2, "Turn on and Not now");
         let mut at = records[line].parent;
@@ -911,14 +929,9 @@ mod on_the_surface {
             None,
             "the page is the report, not a line"
         );
-        let link = surface.deleted_pages_rect();
-        let (x, y) = (link.x + 4.0, link.y + link.h * 0.5);
-        surface.mouse_down(x, y, false);
-        assert_eq!(
-            surface.lifecycle,
-            koru_store_wire::search::LifecycleFilter::Live,
-            "a link that is not drawn is not pressed"
-        );
+        let deleted = Press::Elsewhere(Elsewhere::Deleted);
+        surface.lay_out();
+        assert_eq!(surface.key_of(deleted), None, "no link to press");
 
         surface.page.reading = Some(counts(0, 0, 8_300, false));
         assert_eq!(
@@ -927,7 +940,9 @@ mod on_the_surface {
             "everything read: the verdict"
         );
         assert!(surface.empty_page_is_verdict());
-        surface.mouse_down(x, y, false);
+        surface.lay_out();
+        let link = surface.rect_of(surface.key_of(deleted).expect("a link"));
+        surface.mouse_down(link.x + 4.0, link.y + link.h * 0.5, false);
         assert_eq!(
             surface.lifecycle,
             koru_store_wire::search::LifecycleFilter::Trash
@@ -948,7 +963,7 @@ mod on_the_surface {
     #[test]
     fn an_answer_that_offers_asks_for_the_state_and_a_download_is_polled() {
         let (reader, _responses, _requests, background) = SearchReader::test_pair_with_background();
-        let mut surface = SearchSurface::new();
+        let mut surface = LauncherSurface::new();
         surface.reader = Some(reader);
         surface.page.reading = Some(counts(3, 3, 3, true));
         surface.ask_reader_state();

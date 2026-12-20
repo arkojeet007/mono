@@ -658,7 +658,7 @@ fn child_class(class: ChildClass) -> koru_events::TaskChildClass {
 /// nothing between here and the command needs to open a document to carry them.
 ///
 /// [`View::take_wants_create_list`]: crate::View::take_wants_create_list
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub enum TaskCommand {
     /// Tick or untick, through the canonical lifecycle commands.
     Complete {
@@ -687,6 +687,13 @@ pub enum TaskCommand {
     Remove {
         document: koru_core::DocumentId,
         node: koru_core::NodeId,
+    },
+    /// **Undo a create**: delete the task, unless anything about it has
+    /// changed since it was saved. A receipt that names no write is a task
+    /// that was kept.
+    TakeBack {
+        document: koru_core::DocumentId,
+        planted: Box<koru_workspace::tasks::PlantedTask>,
     },
     /// SPEC §8's native task: a row in the workspace's own tasks document.
     Create {
@@ -815,6 +822,7 @@ impl TaskCommand {
             Self::PinToday { pinned: true, .. } => "pin_today",
             Self::PinToday { pinned: false, .. } => "unpin_today",
             Self::Remove { .. } => "remove",
+            Self::TakeBack { .. } => "take_back",
             Self::Create { .. } => "create",
             Self::SetList { list: Some(_), .. } => "set_list",
             Self::SetList { list: None, .. } => "clear_list",
@@ -1143,6 +1151,16 @@ pub fn serve_with(
                 .map_err(|e| e.to_string())?;
             owed(&outcome);
             landed
+        }
+        // Nothing is owed: the row is gone, and the surfaces read that from
+        // the write itself.
+        TaskCommand::TakeBack { document, planted } => {
+            workspace
+                .run_task_command(*document, |doc| {
+                    koru_workspace::tasks::take_back(doc, planted)
+                })
+                .map_err(|e| e.to_string())?
+                .1
         }
         // Nothing is owed: the task is the same task with a home, and the
         // page's own writes happen through the document doors that already

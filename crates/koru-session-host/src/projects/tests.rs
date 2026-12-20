@@ -238,7 +238,7 @@ fn renaming_and_setting_a_root_edit_the_current_row_and_nothing_else() {
     let rooted = state.set_root(id, Some("C:\\work".into())).unwrap();
     assert_eq!(rooted.root_directory.as_deref(), Some("C:\\work"));
     assert_eq!(rooted.name, "Koru Terminal");
-    // Clearing is how "Set folder…" is undone; a missing root refuses to
+    // Clearing is how *Change folder* is undone; a missing root refuses to
     // launch rather than falling back, which is the launch path's rule.
     assert_eq!(state.set_root(id, None).unwrap().root_directory, None);
 

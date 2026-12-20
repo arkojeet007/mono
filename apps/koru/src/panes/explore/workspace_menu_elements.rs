@@ -2,11 +2,12 @@
 
 //! Workspace menu chrome, composed beside the shared workspace rows.
 
-use super::popover_elements::{self, TileLeaf, WORKSPACE_ROW_STATES};
+use super::popover_elements::{self, WORKSPACE_ROW_STATES};
 use super::{ExploreView, Outcome};
 use koru_draw::el::{Action, El, Key, Role, col, icon, leaf, row, text};
 use koru_draw::theme::{IconSize, Ink, Radius, Space, alias, metrics, roles};
 use koru_i18n::{Key as Words, t};
+use koru_ui::el_leaves::WorkspaceTileLeaf;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum MenuAction {
@@ -265,10 +266,11 @@ impl ExploreView {
                     .child(
                         leaf(
                             "Unassigned tile",
-                            TileLeaf {
+                            WorkspaceTileLeaf {
                                 name: entry.name.clone(),
                                 icon: entry.icon.clone(),
                                 color: entry.color.clone(),
+                                side: metrics::WORKSPACE_TILE.value,
                             },
                         )
                         .decorative(),
@@ -364,10 +366,11 @@ impl ExploreView {
                         .child(
                             leaf(
                                 "Trashed in account tile",
-                                TileLeaf {
+                                WorkspaceTileLeaf {
                                     name: entry.name.clone(),
                                     icon: entry.icon.clone(),
                                     color: entry.color.clone(),
+                                    side: metrics::WORKSPACE_TILE.value,
                                 },
                             )
                             .decorative(),

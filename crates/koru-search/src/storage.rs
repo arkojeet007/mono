@@ -544,6 +544,7 @@ impl SearchIndex {
             "DELETE FROM workspaces WHERE workspace_id = ?1",
             "DELETE FROM task_lists WHERE workspace_id = ?1",
             "DELETE FROM recent_targets WHERE workspace_id = ?1",
+            "DELETE FROM recent_searches WHERE workspace_id = ?1",
         ] {
             tx.execute(sql, params![workspace])?;
         }
@@ -858,8 +859,9 @@ impl SearchIndex {
         Ok(())
     }
 
-    /// Record a query only once it led somewhere.
-    pub fn record_query(&self, text: &str, used_at_ms: i64) -> SearchResult<()> {
+    /// Record a query only once it led somewhere, **and where**: it belongs to
+    /// that workspace, so it is never offered in another profile's.
+    pub fn record_query(&self, workspace: &str, text: &str, used_at_ms: i64) -> SearchResult<()> {
         let text = text.trim();
         let normalized = normalize(text).text;
         if normalized.is_empty() {
@@ -867,25 +869,40 @@ impl SearchIndex {
         }
         let tx = self.connection.unchecked_transaction()?;
         tx.execute(
-            "INSERT INTO recent_queries(normalized, text, used_at_ms) VALUES (?1,?2,?3)
-             ON CONFLICT(normalized) DO UPDATE SET
+            "INSERT INTO recent_searches(workspace_id, normalized, text, used_at_ms)
+             VALUES (?1,?2,?3,?4)
+             ON CONFLICT(workspace_id, normalized) DO UPDATE SET
                  text=excluded.text, used_at_ms=excluded.used_at_ms",
-            params![normalized, text, used_at_ms],
+            params![workspace, normalized, text, used_at_ms],
         )?;
         tx.execute(
-            "DELETE FROM recent_queries WHERE normalized NOT IN (
-                 SELECT normalized FROM recent_queries ORDER BY used_at_ms DESC LIMIT 20)",
-            [],
+            "DELETE FROM recent_searches WHERE workspace_id=?1 AND normalized NOT IN (
+                 SELECT normalized FROM recent_searches WHERE workspace_id=?1
+                 ORDER BY used_at_ms DESC LIMIT 20)",
+            params![workspace],
         )?;
         tx.commit()?;
         Ok(())
     }
 
-    pub fn recent_queries(&self, limit: usize) -> SearchResult<Vec<RecentQuery>> {
-        let mut q = self.connection.prepare(
-            "SELECT text, used_at_ms FROM recent_queries ORDER BY used_at_ms DESC LIMIT ?1",
-        )?;
-        let rows = q.query_map(params![limit.clamp(1, 20) as i64], |r| {
+    /// The last queries that led somewhere in the workspaces `query` is about,
+    /// each text once.
+    pub fn recent_queries(
+        &self,
+        query: &SearchQuery,
+        limit: usize,
+    ) -> SearchResult<Vec<RecentQuery>> {
+        let mut values = Vec::<Value>::new();
+        let scope = workspace_scope(query, "r", &mut values);
+        values.push(Value::Integer(limit.clamp(1, 20) as i64));
+        // SQLite answers the bare `text` from the row that has the MAX.
+        let sql = format!(
+            "SELECT r.text, MAX(r.used_at_ms) FROM recent_searches r WHERE 1=1 {scope}
+             GROUP BY r.normalized ORDER BY 2 DESC LIMIT ?{}",
+            values.len()
+        );
+        let mut q = self.connection.prepare(&sql)?;
+        let rows = q.query_map(params_from_iter(values), |r| {
             Ok(RecentQuery {
                 text: r.get(0)?,
                 used_at_ms: r.get(1)?,
@@ -897,22 +914,7 @@ impl SearchIndex {
     /// What an empty query answers: where this person has been.
     fn recents(&self, query: &SearchQuery, updating: &[String]) -> SearchResult<SearchPage> {
         let mut values = Vec::<Value>::new();
-        let mut scope = String::new();
-        if !query.workspaces.is_empty() {
-            scope.push_str(" AND r.workspace_id IN (");
-            for (i, workspace) in query.workspaces.iter().enumerate() {
-                if i > 0 {
-                    scope.push(',');
-                }
-                values.push(Value::Text(workspace.to_storage()));
-                scope.push_str(&format!("?{}", values.len()));
-            }
-            scope.push(')');
-        }
-        for workspace in &query.excluded_workspaces {
-            values.push(Value::Text(workspace.to_storage()));
-            scope.push_str(&format!(" AND r.workspace_id<>?{}", values.len()));
-        }
+        let scope = workspace_scope(query, "r", &mut values);
         let page_size = query.page_size.clamp(1, 200);
         values.push(Value::Integer(page_size as i64 + 1));
         let limit = values.len();
@@ -1241,12 +1243,16 @@ CREATE TABLE IF NOT EXISTS recent_targets (
 );
 CREATE INDEX IF NOT EXISTS recent_targets_opened ON recent_targets(opened_at_ms DESC);
 
-CREATE TABLE IF NOT EXISTS recent_queries (
-    normalized  TEXT PRIMARY KEY,
-    text        TEXT NOT NULL,
-    used_at_ms  INTEGER NOT NULL
+-- The list before this one did not say where a search was made, so nothing in
+-- it can be shown without showing it in another profile.
+DROP TABLE IF EXISTS recent_queries;
+CREATE TABLE IF NOT EXISTS recent_searches (
+    workspace_id TEXT NOT NULL,
+    normalized   TEXT NOT NULL,
+    text         TEXT NOT NULL,
+    used_at_ms   INTEGER NOT NULL,
+    PRIMARY KEY (workspace_id, normalized)
 );
-CREATE INDEX IF NOT EXISTS recent_queries_used ON recent_queries(used_at_ms DESC);
 
 CREATE TABLE IF NOT EXISTS state (
     key   TEXT PRIMARY KEY,
@@ -1272,6 +1278,28 @@ CREATE TRIGGER IF NOT EXISTS fragments_au AFTER UPDATE ON fragments BEGIN
     VALUES (new.id, new.text, new.normalized);
 END;
 ";
+
+/// `query`'s workspaces as conditions on the table named `alias`, its values
+/// added to `values`. None named means every one but those left out.
+fn workspace_scope(query: &SearchQuery, alias: &str, values: &mut Vec<Value>) -> String {
+    let mut scope = String::new();
+    if !query.workspaces.is_empty() {
+        scope.push_str(&format!(" AND {alias}.workspace_id IN ("));
+        for (i, workspace) in query.workspaces.iter().enumerate() {
+            if i > 0 {
+                scope.push(',');
+            }
+            values.push(Value::Text(workspace.to_storage()));
+            scope.push_str(&format!("?{}", values.len()));
+        }
+        scope.push(')');
+    }
+    for workspace in &query.excluded_workspaces {
+        values.push(Value::Text(workspace.to_storage()));
+        scope.push_str(&format!(" AND {alias}.workspace_id<>?{}", values.len()));
+    }
+    scope
+}
 
 #[cfg(test)]
 mod tests;

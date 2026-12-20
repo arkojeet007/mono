@@ -90,6 +90,31 @@ impl AcpControl {
 /// longer window as a context choice.
 const ONE_MILLION_SUFFIX: &str = "[1m]";
 const ONE_MILLION_TOKENS: u32 = 1_000_000;
+const DEFAULT_CLAUDE_CONTEXT_TOKENS: u64 = 200_000;
+
+/// Correct Claude's ACP `usage_update` window size when a `[1m]` model is
+/// active or when `used` already exceeds the default 200k window.
+///
+/// The Claude ACP wrapper sometimes emits `size: 200_000` even while running a
+/// 1M-context sibling (`opus[1m]`, `sonnet[1m]`), which would otherwise show
+/// e.g. `310k of 200k tokens`.
+pub(super) fn effective_context_size(
+    active_model: Option<&str>,
+    used: u64,
+    reported_size: u64,
+) -> u64 {
+    let is_1m = active_model.is_some_and(|id| {
+        id.len() > ONE_MILLION_SUFFIX.len()
+            && id[id.len() - ONE_MILLION_SUFFIX.len()..].eq_ignore_ascii_case(ONE_MILLION_SUFFIX)
+    });
+    if is_1m && reported_size < u64::from(ONE_MILLION_TOKENS) {
+        return u64::from(ONE_MILLION_TOKENS);
+    }
+    if reported_size == DEFAULT_CLAUDE_CONTEXT_TOKENS && used > reported_size {
+        return u64::from(ONE_MILLION_TOKENS);
+    }
+    reported_size
+}
 
 /// **One model with a context choice, not two models** (koru-ai D10). The
 /// wrapper lists a model and its 1M-context sibling side by side (`opus`,
@@ -195,4 +220,30 @@ pub(super) fn enforce_child_exclusions(meta: &mut Value) -> Result<(), ProviderF
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod context_size_tests {
+    use super::*;
+
+    #[test]
+    fn upgrades_200k_window_for_1m_models_and_over_200k_usage() {
+        assert_eq!(
+            effective_context_size(Some("opus[1m]"), 50_000, 200_000),
+            1_000_000
+        );
+        assert_eq!(
+            effective_context_size(Some("sonnet[1M]"), 310_000, 200_000),
+            1_000_000
+        );
+        assert_eq!(effective_context_size(None, 310_000, 200_000), 1_000_000);
+        assert_eq!(
+            effective_context_size(Some("opus"), 120_000, 200_000),
+            200_000
+        );
+        assert_eq!(
+            effective_context_size(Some("opus[1m]"), 310_000, 1_000_000),
+            1_000_000
+        );
+    }
 }

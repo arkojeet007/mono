@@ -173,7 +173,9 @@ impl ManageView {
                 r.property("geometry", "koru_ui::PageShell", "shared shell");
             },
         );
-        koru_ui::KoruTextTitle::new(&head.title_text).draw(canvas, root, &mut self.engine, t);
+        if !head.title_text.is_empty() {
+            koru_ui::KoruTextTitle::new(&head.title_text).draw(canvas, root, &mut self.engine, t);
+        }
         if !head.lead_text.is_empty() {
             KoruTextParagraph::new(
                 &head.lead_text,

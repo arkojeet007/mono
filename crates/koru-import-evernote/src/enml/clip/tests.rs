@@ -145,7 +145,7 @@ fn a_picture_is_placed_in_the_page_and_anything_else_is_named() {
         )
     );
     assert!(html.contains("[report.pdf]"));
-    assert!(html.contains("[Missing attachment]"));
+    assert!(html.contains("[Attachment missing from Evernote export"));
     assert!(html.contains("<input type=\"checkbox\" disabled checked>"));
     assert!(!html.contains("onerror"));
 }

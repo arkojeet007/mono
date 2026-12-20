@@ -48,6 +48,10 @@ koru-session-wire = { path = "../koru-session-wire" }
 koru-settings = { path = "../koru-settings" }
 koru-ipc = { path = "../koru-ipc" }
 koru-mcp-server = { path = "../koru-mcp-server" }
+# `recents.db`, the launcher's Recent list: a disposable cache this crate owns
+# outright, unlike the domain databases the host opens and hands down.
+koru-sqlite = { path = "../koru-sqlite" }
+rusqlite.workspace = true
 koru-store-api = { path = "../koru-store-api" }
 koru-store-core = { path = "../koru-store-core" }
 koru-store-server = { path = "../../apps/koru-store-server" }

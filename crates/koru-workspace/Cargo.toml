@@ -24,6 +24,11 @@ koru-store-core = { path = "../koru-store-core" }
 # The transport. Blocking by design, which is what suits a winit loop.
 koru-api-client = { path = "../koru-api-client" }
 koru-channel = { path = "../koru-channel" }
+# Files and Markdown on their way into a workspace, for the app and for the
+# agent's Launcher. Format crates only: none of them knows the Store's client.
+koru-import = { path = "../koru-import" }
+koru-import-files = { path = "../koru-import-files" }
+koru-import-markdown = { path = "../koru-import-markdown" }
 loro-protocol = { workspace = true }
 loro = { workspace = true }
 # A page document's pending revisions are named by a JSON record written last

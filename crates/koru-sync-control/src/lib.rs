@@ -1726,22 +1726,6 @@ impl ControlHost {
             .is_some_and(|held| held.installed_session_generation == session_generation)
     }
 
-    /// All distinct Workspaces currently holding a live Cloud permit for
-    /// `account_id`, used for per-account policy checks (such as Free-tier
-    /// active note limits across all workspaces).
-    pub fn cloud_workspaces_for_account(&self, account_id: CloudId) -> Vec<WorkspaceId> {
-        let mut workspaces = BTreeSet::new();
-        for held in self.cloud.live.values() {
-            if held.permit.account_id != account_id {
-                continue;
-            }
-            if let Some(workspace_id) = held.permit.workspace_id() {
-                workspaces.insert(WorkspaceId::from_uuid(workspace_id.as_uuid()));
-            }
-        }
-        workspaces.into_iter().collect()
-    }
-
     /// The driver's in-memory progress for one permit, read back through
     /// `cloud_status`. It is status, never a receipt: `Settled` here is not
     /// coverage. Returns false when the permit is no longer live.

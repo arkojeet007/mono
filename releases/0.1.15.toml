@@ -1,0 +1,36 @@
+title = "Bot assignments, Bot Metrics, more coding agents, and faster large workspaces"
+
+summary = [
+  "Assign documents, selected excerpts, and tasks to one or more Bots, with shared Rooms for multi-Bot collaboration.",
+  "Track workspace, Bot, Routine, account, and per-tool usage in Bot Metrics, and manage Bot settings across General, Library, and Access tabs.",
+  "Run GitHub Copilot, Qwen Code, Muse Code, and built-in Antigravity directly in desktop chats, with steadier agent-picker placement and more reliable startup model loading.",
+  "Hovering in large workspaces is much faster, idle CPU spin loops are fixed, and reopening Find selects your previous query.",
+]
+
+body = """
+## Bots
+
+- **Assignments and shared Rooms**: Assign a whole document, a selected excerpt, or a task to one or more Bots from the editor menu or `@` picker, or link an existing conversation instead of starting a new one. Keep the source document in view while answering Bot questions, follow up in the side pane or full tab, and open generated files directly from the source or thread. Multi-Bot assignments open a shared Room where Bots take turns, hand off work, and keep attributed history and outputs even if a Bot later leaves.
+- **Bot Metrics**: Open the **Metrics** tab to track workspace, Bot, Routine, and account usage across four date ranges, with live counts while history loads. Expand tool categories to inspect time spent, call counts, failures, estimated tokens per call, cache-read share, and measured request and result sizes by service and operation.
+- **Reorganized Bot settings and simpler first setup**: Bot settings are now grouped into **General**, **Library**, and **Access** tabs, keeping unsaved drafts intact across tabs with a dot marking pending edits and live avatar previews before saving. Workspaces with no bots now open directly to an embedded **New bot** form in the main area instead of an extra welcome splash screen, and switching workspaces while that page is open no longer crashes.
+- **Routines and chat links**: Routine lists stay ordered consistently across refreshes, inline page references preserve their destination links, and Bot mentions no longer swallow trailing punctuation.
+
+## Coding agents in Chat
+
+- **Built-in Antigravity support**: Antigravity now connects directly through `agy acp --stdio` (version 1.5.30 or newer) using your existing `agy login`, removing the separate Windows-only server download and working across desktop platforms.
+- **GitHub Copilot, Qwen Code, and Muse Code**: Run GitHub Copilot, Qwen Code, and Muse Code directly in desktop agent chats with approval-mode mapping alongside Claude, Codex, OpenCode, Kimi, Grok, and Devin.
+- **More reliable startup discovery and steadier picker**: Bounded startup checks prevent coding agents from timing out under load and hiding their models, common installer directories are checked when `PATH` is stale, and an Agent & Model picker opened above its input stays anchored above when switching to an agent with fewer models.
+
+## Editing, terminals, and imports
+
+- **Inline Find**: Reopening Find (`Ctrl+F` / `Cmd+F`) in a document now selects the previous query so you can press Enter to reuse it or start typing immediately to replace it.
+- **Terminal newlines**: Press `Shift+Enter` or `Alt+Enter` in terminals and pending-input composers to insert a newline without submitting.
+- **Imports and reminders**: Imports that complete with minor adjustments now create a note titled **Import report** instead of `FAILED`. Large single-file Evernote (`.enex`) exports report progress continuously and process much faster, and background reminder checks back off calmly when a profile is unavailable.
+
+## Responsiveness and CPU usage
+
+- **Smoother hovering in large workspaces**: Cached tab, sidebar, icon, and Tasks-list layouts and skipped unchanged idle checks, noticeably reducing frame times when moving the pointer across workspaces with hundreds of documents.
+- **Idle CPU spin-loop fixes**: Fixed an idle loop that could pin CPU usage a few seconds after opening the **Settings** tab, and fixed unfocused split panes repeatedly waking the window when showing a different workspace.
+- **Lower idle CPU and GPU memory**: Background workspace sync threads now sleep cleanly instead of polling, `koru-search` no longer spins on mirrored workspaces, Bots avatar and context-panel layouts are cached, DX12 GPU memory uses compact `MemoryUsage` blocks, and hidden or minimized windows release retained frame textures.
+- **Reopening from the taskbar (Windows) and steadier Cloud sync**: Launching Koru again on Windows now restores an existing window hidden in the tray instead of opening duplicate background processes, and rapid typing bursts are debounced before pushing live Cloud room updates.
+"""

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use super::*;
-use koru_core::{DocumentId, NodeId, ProfileId, WorkspaceDoc, WorkspaceId};
+use koru_core::{NodeId, ProfileId, WorkspaceId};
 
 #[test]
 fn focused_window_restores_only_its_resident_document_in_current_scope() {
@@ -147,4 +147,18 @@ fn warm_task_preparation_does_not_switch_the_active_document() {
     ready.unwrap();
     assert_eq!(workspace.active(), Some(id));
     assert_eq!(workspace.ws.doc().oplog_vv(), before);
+}
+
+/// Any change in the main window refreshes every window. One that is a single
+/// document was refreshed from the main window's, and showed nothing.
+#[test]
+fn a_window_of_its_own_is_never_refreshed_from_another_document() {
+    let active = WorkspaceDoc::create(WorkspaceId::new(), "active").unwrap();
+    let own = WorkspaceDoc::create(WorkspaceId::new(), "own").unwrap();
+    let id = DocumentId::new();
+    let told = told_about(&active, Some(id), |asked| (asked == id).then_some(&own));
+    assert!(std::ptr::eq(told.unwrap(), &own));
+    assert!(told_about(&active, Some(id), |_| None).is_none());
+    let told = told_about(&active, None, |_| panic!("a window with tabs has none"));
+    assert!(std::ptr::eq(told.unwrap(), &active));
 }

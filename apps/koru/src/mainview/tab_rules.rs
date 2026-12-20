@@ -54,8 +54,14 @@ impl TabElement for Tab {
     /// (`TabRef`). Settings, Feedback, a version comparison, Socials and a
     /// run's pages have none: they stay pinned for the session, and do not
     /// come back.
+    ///
+    /// A New Tab is the exception: it is gone once something is chosen on it.
     fn pinnable(&self) -> bool {
-        true
+        !matches!(self.view, TabView::NewTab(_))
+    }
+
+    fn gives_way(&self) -> bool {
+        matches!(self.view, TabView::NewTab(_))
     }
 
     fn show_title(&self) -> bool {
@@ -70,7 +76,7 @@ impl TabElement for Tab {
         Tab::is_reusable(self)
     }
 
-    /// The welcome tab, and only when it is genuinely empty — and never a
+    /// A New Tab, or the welcome tab, and only when it is genuinely empty — and never a
     /// pinned one.
     ///
     /// A welcome tab never names a document, so a document-bearing tab is
@@ -80,7 +86,7 @@ impl TabElement for Tab {
     /// placeholder and lets opened content replace it, and a Welcome tab
     /// somebody pinned is one they asked to keep.
     fn is_placeholder(&self) -> bool {
-        matches!(self.view, TabView::Welcome(_))
+        matches!(self.view, TabView::Welcome(_) | TabView::NewTab(_))
             && self.pinned.is_none()
             && self.draft.is_none()
             && self.document.is_none()

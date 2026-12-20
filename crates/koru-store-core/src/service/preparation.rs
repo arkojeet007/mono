@@ -159,6 +159,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 repo,
                 manifest,
                 documents: HashMap::new(),
+                last_used: HashMap::new(),
+                access_seq: 0,
                 windows: HashMap::new(),
                 manifest_id,
             };

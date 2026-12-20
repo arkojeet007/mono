@@ -239,6 +239,13 @@
     "remix_filled": "Document/file-copy-fill",
     "tabler": "copy"
   },
+  "CUBE": {
+    "filled": null,
+    "lucide": "box",
+    "remix": "Others/box-3-line",
+    "remix_filled": "Others/box-3-fill",
+    "tabler": "box"
+  },
   "CURSOR": {
     "filled": "pointer",
     "lucide": "mouse-pointer",

@@ -198,11 +198,21 @@ fn reading_vocabulary_exists_in_every_language_and_never_says_ocr() {
             if key != Key::SettingsReaderListSeparator {
                 assert!(!value.trim().is_empty(), "{key:?} in {}", lang.tag());
             }
-            assert!(
-                !value.to_ascii_lowercase().contains("ocr"),
-                "{key:?} in {} says OCR: {value}",
-                lang.tag()
-            );
+            // SettingsReaderTitle and SettingsReaderStatus intentionally name
+            // OCR so searching "OCR" in Settings finds the card and its status.
+            if matches!(key, Key::SettingsReaderTitle | Key::SettingsReaderStatus) {
+                assert!(
+                    value.to_ascii_lowercase().contains("ocr"),
+                    "{key:?} in {} should mention OCR: {value}",
+                    lang.tag()
+                );
+            } else {
+                assert!(
+                    !value.to_ascii_lowercase().contains("ocr"),
+                    "{key:?} in {} says OCR: {value}",
+                    lang.tag()
+                );
+            }
         }
     }
 }

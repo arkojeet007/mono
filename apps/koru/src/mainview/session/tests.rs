@@ -808,7 +808,7 @@ fn creating_a_project_sends_the_create_verb_with_a_minted_id() {
     assert_eq!(scope.profile.as_uuid(), profile.as_uuid());
     assert_eq!(scope.workspace.as_uuid(), workspace_id.as_uuid());
 
-    // Choosing a folder right after creation (or via Set folder…) sends
+    // Choosing a folder right after creation (or via Change folder) sends
     // `SetProjectRoot` for that project.
     assert!(koru_workspace_host::View::project_folder_chosen(
         &mut v,
@@ -844,6 +844,125 @@ fn an_empty_project_name_is_refused_rather_than_created() {
     );
     assert!(v.new_document.is_some(), "the prompt stays open");
     assert!(drain(&commands).is_empty(), "and nothing left on the wire");
+}
+
+/// **A folder chosen in *Open a folder* is a project at once**: the create
+/// verb and its folder leave together, named after the folder, and no form
+/// stands between the two. The project's page follows when Git has answered
+/// for the folder: its worktree's page, or the *New session* form for a
+/// folder Git does not manage.
+#[test]
+fn a_folder_opened_from_open_project_becomes_a_project_at_once() {
+    use crate::mainview::ProjectFolderAsk;
+    use koru_session_protocol::{WorktreeHead, WorktreeListOutcome, WorktreeSummary};
+
+    for git in [false, true] {
+        let (mut v, _workspace) = container();
+        let commands = v.install_test_session_backend();
+        v.explore.show_agents();
+        assert!(v.open_code_home_tab(true));
+        v.project_folder_ask = Some(ProjectFolderAsk::OpenProject);
+        assert!(koru_workspace_host::View::project_folder_chosen(
+            &mut v,
+            std::path::PathBuf::from("C:/repos/alpha"),
+        ));
+
+        let sent = drain(&commands);
+        let created = sent
+            .iter()
+            .find_map(|c| match c {
+                BackendCommand::CreateProject {
+                    project_id, name, ..
+                } => Some((*project_id, name.clone())),
+                _ => None,
+            })
+            .expect("the create verb left on the wire");
+        assert_eq!(created.1, "alpha", "named after the folder");
+        let root = sent
+            .iter()
+            .find_map(|c| match c {
+                BackendCommand::SetProjectRoot {
+                    project_id,
+                    root_directory,
+                } => Some((*project_id, root_directory.clone())),
+                _ => None,
+            })
+            .expect("and its folder with it");
+        assert_eq!(root, (created.0, Some("C:/repos/alpha".to_owned())));
+        assert!(
+            !v.tabs().iter().any(|tab| matches!(
+                &tab.view,
+                TabView::CodeHome(home) if home.target_project_id().is_some()
+            )),
+            "no form was opened"
+        );
+
+        // The session service lists the project, and Git answers for it.
+        let mut listed = a_project_summary("alpha");
+        listed.id = created.0;
+        listed.root_directory = Some("C:/repos/alpha".to_owned());
+        v.explore.set_agent_projects(vec![listed]);
+        let answer = if git {
+            WorktreeListOutcome::Worktrees {
+                worktrees: vec![WorktreeSummary {
+                    path: "C:/repos/alpha".to_owned(),
+                    name: "alpha".to_owned(),
+                    home: true,
+                    locked: false,
+                    missing: false,
+                    head: WorktreeHead::Branch {
+                        name: "main".to_owned(),
+                    },
+                    koru: None,
+                }],
+                branches: vec!["main".to_owned()],
+                default_base: None,
+            }
+        } else {
+            WorktreeListOutcome::NotARepository
+        };
+        v.code.worktrees.insert(created.0, answer);
+        v.maintain_code(std::time::Instant::now());
+
+        match &v.tabs().active_tab().view {
+            TabView::CodeWorktree(page) if git => {
+                assert_eq!(page.project_id(), created.0);
+            }
+            TabView::CodeHome(form) if !git => {
+                assert_eq!(form.target_project_id(), Some(created.0), "New session");
+            }
+            _ => panic!("git={git}: the project's page did not open"),
+        }
+        assert_eq!(v.code.opening_project, None, "shown once");
+    }
+}
+
+/// **A folder that is already a project here is that project**, not a second
+/// one with the same folder.
+#[test]
+fn opening_a_folder_that_is_already_a_project_makes_no_second_one() {
+    use crate::mainview::ProjectFolderAsk;
+
+    let (mut v, _workspace) = container();
+    let commands = v.install_test_session_backend();
+    let mut have = a_project_summary("Alpha");
+    have.root_directory = Some("C:/repos/alpha".to_owned());
+    let id = have.id;
+    v.explore.set_agent_projects(vec![have]);
+    v.explore.show_agents();
+
+    v.project_folder_ask = Some(ProjectFolderAsk::OpenProject);
+    assert!(koru_workspace_host::View::project_folder_chosen(
+        &mut v,
+        std::path::PathBuf::from("C:/repos/alpha"),
+    ));
+    assert!(
+        !drain(&commands)
+            .iter()
+            .any(|c| matches!(c, BackendCommand::CreateProject { .. })),
+        "nothing was created"
+    );
+    assert_eq!(v.code.opening_project, Some(id));
 }
 
 /// *New session ▸* from a project row launches **into that project**: the
@@ -975,7 +1094,7 @@ fn remove_project_with_running_sessions_asks_to_stop_them_then_removes() {
         &mut v.engine,
         MenuSubject::AgentTree { project: Some(id) },
         (100.0, 100.0),
-        crate::mainview::context_menu::agent_tree_items(true, false),
+        crate::mainview::context_menu::agent_tree_items(true, false, false),
     );
     let delete = menu
         .items()

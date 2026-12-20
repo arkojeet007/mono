@@ -922,3 +922,73 @@ fn the_title_wears_its_list_by_name_and_a_body_line_does_not() {
         "in the list's colour"
     );
 }
+
+/// In a window that is one task, the attributes it does not have yet are
+/// offered where their values would be, on a line of their own.
+#[test]
+fn a_title_with_its_chips_below_offers_what_is_not_set() {
+    let mut ws = ws();
+    let id = ws
+        .insert(Parent::Root, Node::paragraph("ship it").unwrap())
+        .unwrap();
+    assert!(
+        !offer_unset(&mut attribute_chips(&read(&ws, id))),
+        "not a task: nothing to offer"
+    );
+    mark(&mut ws, id);
+    let mut row = Paragraph::from_node(&read(&ws, id), 0, Vec::new(), StdHashMap::new(), None, 0);
+    let beside = placed(&row);
+    assert!(offer_unset(&mut row.chips));
+    assert!(!offer_unset(&mut row.chips), "offered once");
+    assert_eq!(
+        row.chips,
+        [
+            ChipSpec::Unset(Unset::List),
+            ChipSpec::Due(None),
+            ChipSpec::Unset(Unset::Priority),
+        ]
+    );
+
+    row.chips_below = true;
+    let below = placed(&row);
+    assert_eq!(below[0].rect.x, row.text_x(), "under the words");
+    assert!(
+        below
+            .iter()
+            .all(|chip| chip.rect.y == row.y + row.height + BELOW_GAP)
+    );
+    assert!(beside[0].rect.y < below[0].rect.y, "elsewhere beside them");
+    assert!(beside[0].rect.x > below[0].rect.x);
+
+    // There is a value to take off a due date, and none to take off an offer.
+    for (chip, spec) in below.iter().zip(&row.chips) {
+        let hit = chip_at(
+            &row,
+            &mut TextEngine::new(),
+            &TagLookup::default(),
+            &ListLookup::default(),
+            chip.rect.x + chip.rect.w - 4.0,
+            chip.rect.y + chip.rect.h * 0.5,
+        )
+        .expect("on the chip");
+        assert_eq!(hit.spec, *spec);
+        assert_eq!(hit.on_close, matches!(spec, ChipSpec::Due(_)));
+    }
+
+    // A value takes the place of its offer.
+    let (mut row, list) = task_in_a_list(&mut ws);
+    row.is_title = true;
+    row.wear_title_chips();
+    offer_unset(&mut row.chips);
+    assert_eq!(row.chips.first(), Some(&ChipSpec::List(list)));
+    assert!(!row.chips.contains(&ChipSpec::Unset(Unset::List)));
+}
+
+fn placed(row: &Paragraph) -> Vec<ChipBox> {
+    chip_boxes(
+        row,
+        &mut TextEngine::new(),
+        &TagLookup::default(),
+        &ListLookup::default(),
+    )
+}

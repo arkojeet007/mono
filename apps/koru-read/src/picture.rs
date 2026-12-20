@@ -110,6 +110,22 @@ pub enum DecodeError {
     TooLarge,
 }
 
+/// A picture narrower or shorter than this is almost always a tracking pixel,
+/// spacer, or email divider bar rather than readable text.
+pub const MIN_OCR_SIDE: u32 = 16;
+
+/// A picture with fewer total pixels than this (e.g. up to 63x63 favicons,
+/// bullets, or social icons) is skipped during automatic OCR unless forced.
+pub const MIN_OCR_PIXELS: u64 = 64 * 64;
+
+/// Whether a picture is too small to be worth running neural OCR on
+/// automatically (tracking pixels, spacers, email icons/buttons).
+pub fn is_too_small_for_ocr(width: u32, height: u32) -> bool {
+    width < MIN_OCR_SIDE
+        || height < MIN_OCR_SIDE
+        || u64::from(width) * u64::from(height) < MIN_OCR_PIXELS
+}
+
 /// The formats a picture is read in. Fixed here rather than taken from
 /// whatever the decoder was compiled with, so two builds agree on what is
 /// readable.

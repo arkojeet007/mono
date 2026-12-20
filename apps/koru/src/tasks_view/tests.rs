@@ -3024,6 +3024,7 @@ fn a_receipt_for(document: DocumentId, node: NodeId) -> koru_workspace_host::tas
             counter: 1,
         }),
         published: true,
+        planted: None,
     }
 }
 

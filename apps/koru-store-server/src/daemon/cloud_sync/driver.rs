@@ -117,8 +117,6 @@ pub struct Parts<J, P, F> {
     /// A hosted replica's resident document set. `None` retains the device's
     /// whole-workspace reconciliation. The manifest is always reconciled.
     pub interest: Option<Arc<RwLock<HashSet<DocumentId>>>>,
-    /// Optional pass-admission pause gate (e.g. Free-tier active note cap).
-    pub pause_gate: Option<Arc<dyn super::PauseGate>>,
 }
 
 /// A unit fetched on request.
@@ -343,7 +341,6 @@ where
         mut progress,
         uploads,
         interest,
-        pause_gate,
     } = parts;
     let mut last: Result<Outcome, Error> = Ok(Outcome::default());
     loop {
@@ -383,17 +380,7 @@ where
         };
         // Owned or borrowed mutably, so the session is `Send` without asking
         // anything shared of the permission policy.
-        let (
-            plan,
-            jobs,
-            authorize,
-            downloads,
-            deferrals,
-            permission,
-            uploads,
-            interest,
-            pause_gate,
-        ) = (
+        let (plan, jobs, authorize, downloads, deferrals, permission, uploads, interest) = (
             plan.clone(),
             jobs.clone(),
             Arc::clone(&authorize),
@@ -402,7 +389,6 @@ where
             permission.clone(),
             uploads.clone(),
             interest.clone(),
-            pause_gate.clone(),
         );
         let (observed, commands) = (&mut observed, &mut commands);
         let session = async move {
@@ -424,7 +410,6 @@ where
                     commands: Some(commands),
                     uploads,
                     interest,
-                    pause_gate,
                 },
             )
             .await

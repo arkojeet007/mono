@@ -31,6 +31,7 @@ pub(crate) struct TestTab {
     pub(crate) pinned: Option<Uuid>,
     pub(crate) home: Option<Uuid>,
     pub(crate) show_title: bool,
+    pub(crate) gives_way: bool,
 }
 
 impl TestTab {
@@ -98,6 +99,10 @@ impl TabElement for TestTab {
 
     fn is_placeholder(&self) -> bool {
         self.placeholder
+    }
+
+    fn gives_way(&self) -> bool {
+        self.gives_way
     }
 }
 

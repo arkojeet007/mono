@@ -344,13 +344,16 @@ fn the_action_labels_are_the_ones_the_menu_offers() {
     assert_eq!(MenuAction::CloseRight.label(), "Close Tabs to the Right");
     assert_eq!(MenuAction::CloseAll.label(), "Close All Tabs");
     // Six verbs and the divider that separates the one which keeps the tab.
-    assert_eq!(TAB_ITEMS.len(), 7);
+    assert_eq!(TAB_ITEMS.len(), 8);
     assert_eq!(
         TAB_ITEMS.last(),
         Some(&MenuAction::PopOut),
         "the constructive row sits below the closing ones"
     );
-    assert_eq!(TAB_ITEMS[TAB_ITEMS.len() - 2], MenuAction::Divider);
+    assert_eq!(
+        TAB_ITEMS[TAB_ITEMS.len() - 3..][..2],
+        [MenuAction::Divider, MenuAction::Move]
+    );
     // Move to New Window is the one item that carries a glyph; the rest are
     // text alone.
     assert_eq!(MenuAction::PopOut.icon(), Some(koru_draw::icons::POP_OUT));
@@ -386,6 +389,7 @@ fn a_document_tab_adds_rename_and_trash_without_changing_other_tabs() {
             MenuAction::MoveToTrash,
             MenuAction::NewSocialPost,
             MenuAction::Divider,
+            MenuAction::Move,
             MenuAction::PopOut,
         ]
     );
@@ -400,6 +404,7 @@ fn a_document_tab_adds_rename_and_trash_without_changing_other_tabs() {
             MenuAction::CloseRight,
             MenuAction::CloseAll,
             MenuAction::Divider,
+            MenuAction::Move,
             MenuAction::PopOut,
         ],
         "A pinnable non-document tab gets the pin row without document actions"
@@ -407,8 +412,8 @@ fn a_document_tab_adds_rename_and_trash_without_changing_other_tabs() {
 }
 
 #[test]
-fn the_new_tab_menu_leads_to_content_importers_through_a_submenu() {
-    set_plus_snapshots(vec![], vec![], vec![], vec![]);
+fn the_session_and_import_lists_are_projections_of_their_registries() {
+    set_running_sessions(vec![], vec![]);
     assert_eq!(
         MenuAction::NewShell.icon(),
         Some(koru_draw::icons::TERMINAL)
@@ -416,23 +421,6 @@ fn the_new_tab_menu_leads_to_content_importers_through_a_submenu() {
     assert_eq!(MenuAction::NewShell.label(), "Shell");
     assert_eq!(MenuAction::NewAgent.label(), "Agents");
     assert_eq!(MenuAction::NewAgent.icon(), Some(koru_draw::icons::SPARKLE));
-    assert_eq!(MenuAction::Chats.label(), "Chats");
-    assert_eq!(MenuAction::NewAiChat.label(), "New");
-    // Two bubbles, the review's pick for everything that leads to a chat.
-    assert_eq!(
-        MenuAction::NewAiChat.icon(),
-        Some(koru_draw::icons::CHATS_CIRCLE)
-    );
-    assert_eq!(
-        MenuAction::Chats.icon(),
-        Some(koru_draw::icons::CHATS_CIRCLE)
-    );
-    assert_eq!(MenuAction::Documents.label(), "Documents");
-    assert_eq!(MenuAction::NewDocument.label(), "New");
-    assert_eq!(
-        MenuAction::NewDocument.icon(),
-        Some(koru_draw::icons::DOCUMENT)
-    );
     let shells = shell_profile_items();
     assert!(!shells.is_empty());
     assert!(
@@ -456,14 +444,6 @@ fn the_new_tab_menu_leads_to_content_importers_through_a_submenu() {
     let mut flyout = agents;
     flyout.extend([MenuAction::Divider, MenuAction::ManageAgents]);
     assert_eq!(submenu(MenuAction::NewAgent), Some(flyout));
-    assert_eq!(
-        submenu(MenuAction::Documents),
-        Some(vec![MenuAction::NewDocument, MenuAction::MiniApp])
-    );
-    assert_eq!(
-        submenu(MenuAction::Chats),
-        Some(vec![MenuAction::NewAiChat])
-    );
     assert_eq!(MenuAction::ImportAs.label(), "Import");
     // Files first, a rule, then the formats — the one Import list.
     assert_eq!(submenu(MenuAction::ImportAs), Some(import_menu_items()));
@@ -501,45 +481,15 @@ fn the_new_tab_menu_leads_to_content_importers_through_a_submenu() {
         MenuAction::ImportFormat("onenote").label(),
         "Microsoft OneNote"
     );
-    assert_eq!(
-        MenuAction::NewDocument.shortcut(),
-        None,
-        "Ctrl+T now opens the New menu, so it is not New document's chord"
-    );
-    // Ctrl+I is Italic; New chat has no chord of its own.
-    assert_eq!(MenuAction::NewAiChat.shortcut(), None);
 }
 
-/// Recents, running sessions and chats are snapshotted as the menu opens, so
-/// a flyout names what was true then. Empty lists omit the divider.
+/// Running sessions are snapshotted as the menu opens, so a flyout names what
+/// was true then. Empty lists omit the divider.
 #[test]
-fn plus_flyouts_list_recents_and_running_sessions_under_new() {
-    let doc = koru_core::DocumentId::new();
+fn the_session_flyouts_list_what_is_running_above_what_can_be_started() {
     let shell = SessionId::mint();
     let agent = SessionId::mint();
-    let chat = koru_ai_ui::ChatId::new();
-    set_plus_snapshots(
-        vec![(doc, "Notes".into())],
-        vec![(shell, "bash".into())],
-        vec![(agent, "Claude".into())],
-        vec![(chat, "Yesterday".into())],
-    );
-
-    assert_eq!(
-        document_plus_items(),
-        vec![
-            MenuAction::NewDocument,
-            MenuAction::MiniApp,
-            MenuAction::Divider,
-            MenuAction::OpenRecentDocument(doc),
-            // Moved here from the Welcome page, and only offered when there
-            // is something to clear.
-            MenuAction::Divider,
-            MenuAction::ClearRecents,
-        ]
-    );
-    assert_eq!(MenuAction::OpenRecentDocument(doc).label(), "Notes");
-    assert_eq!(MenuAction::ClearRecents.label(), "Clear recents");
+    set_running_sessions(vec![(shell, "bash".into())], vec![(agent, "Claude".into())]);
 
     let shells = shell_plus_items();
     assert_eq!(shells[0], MenuAction::ActiveShells);
@@ -566,90 +516,12 @@ fn plus_flyouts_list_recents_and_running_sessions_under_new() {
     );
     assert_eq!(MenuAction::OpenRunningSession(agent).label(), "Claude");
 
-    assert_eq!(
-        chat_plus_items(),
-        vec![
-            MenuAction::NewAiChat,
-            MenuAction::Divider,
-            MenuAction::OpenRecentChat(chat),
-        ]
-    );
-    assert_eq!(MenuAction::OpenRecentChat(chat).label(), "Yesterday");
-
-    // Eleven recents collapse to the Jump List's ten.
-    let many: Vec<_> = (0..PLUS_RECENT_MAX + 1)
-        .map(|i| (koru_core::DocumentId::new(), format!("d{i}")))
-        .collect();
-    let eleventh = many[PLUS_RECENT_MAX].0;
-    set_plus_snapshots(many, vec![], vec![], vec![]);
-    let docs = document_plus_items();
-    assert_eq!(docs.len(), 2 + 1 + PLUS_RECENT_MAX + 2);
-    assert_eq!(docs.last(), Some(&MenuAction::ClearRecents));
-    assert!(!docs.contains(&MenuAction::OpenRecentDocument(eleventh)));
-
-    set_plus_snapshots(vec![], vec![], vec![], vec![]);
-    assert_eq!(
-        document_plus_items(),
-        vec![MenuAction::NewDocument, MenuAction::MiniApp]
-    );
-    assert_eq!(chat_plus_items(), vec![MenuAction::NewAiChat]);
+    set_running_sessions(vec![], vec![]);
     assert_eq!(shell_plus_items(), shell_profile_items());
 }
 
-/// The Tasks flyout: *New list* first, then a rule and each list, nested and
-/// wearing its colour. With no lists it is just *New list*.
-#[test]
-fn the_tasks_flyout_lists_nested_coloured_lists_under_new_list() {
-    use koru_core::ids::ListId;
-    let top = ListId::new();
-    let child = ListId::new();
-    set_task_lists(vec![
-        (top, "Top".into(), Some("red"), 0),
-        (child, "Child".into(), None, 1),
-    ]);
-    assert_eq!(
-        task_plus_items(),
-        vec![
-            MenuAction::NewList,
-            MenuAction::Divider,
-            MenuAction::TaskListRow(top, Some("red"), 0),
-            MenuAction::TaskListRow(child, None, 1),
-        ]
-    );
-
-    // A row reads its name, colour and depth.
-    let child = MenuAction::TaskListRow(child, None, 1);
-    assert_eq!(child.label(), "Child");
-    assert_eq!(koru_ui::MenuItem::indent(&child), 1);
-    let top = MenuAction::TaskListRow(top, Some("red"), 0);
-    assert_eq!(koru_ui::MenuItem::swatch(&top), Some(Some("red")));
-    assert_eq!(koru_ui::MenuItem::indent(&top), 0);
-
-    // The `+` menu carries the flyout.
-    assert!(new_tab_items().contains(&MenuAction::Tasks));
-    assert_eq!(submenu(MenuAction::Tasks), Some(task_plus_items()));
-
-    // Nothing to list: only *New list*.
-    set_task_lists(vec![]);
-    assert_eq!(task_plus_items(), vec![MenuAction::NewList]);
-}
-
-/// The `+` menu's flyouts wear the letters the launcher already uses, so a
-/// plain key opens the same door the grid's letter does.
-#[test]
-fn the_plus_menu_flyouts_carry_mnemonic_letters() {
-    assert_eq!(MenuAction::Documents.mnemonic(), Some('d'));
-    assert_eq!(MenuAction::Canvases.mnemonic(), Some('v'));
-    assert_eq!(MenuAction::Tasks.mnemonic(), Some('t'));
-    assert_eq!(MenuAction::NewShell.mnemonic(), Some('s'));
-    assert_eq!(MenuAction::NewAgent.mnemonic(), Some('a'));
-    assert_eq!(MenuAction::Chats.mnemonic(), Some('c'));
-    assert_eq!(MenuAction::ImportAs.mnemonic(), Some('i'));
-    assert_eq!(MenuAction::OpenWelcome.mnemonic(), None, "no letter");
-}
-
-/// The Move flyout offers the four edges, and the `+` menu carries it between
-/// Socials and Import.
+/// *Move to split* offers the four edges, and every tab's menu carries it just
+/// above the row that moves the tab to a window of its own.
 #[test]
 fn the_move_flyout_offers_the_four_edges() {
     use koru_editor::SplitSide;
@@ -663,19 +535,15 @@ fn the_move_flyout_offers_the_four_edges() {
         ])
     );
     assert_eq!(MenuAction::Move.mnemonic(), Some('m'));
-    let items = new_tab_items();
-    let socials = items
-        .iter()
-        .position(|a| *a == MenuAction::Socials)
-        .unwrap();
-    let import = items
-        .iter()
-        .position(|a| *a == MenuAction::ImportAs)
-        .unwrap();
-    assert!(
-        items[socials + 1..import].contains(&MenuAction::Move),
-        "Move sits below Socials and above Import"
-    );
+    for document in [false, true] {
+        for look in [false, true] {
+            let items = tab_items_for(document, true, false, false, Some(false), look, None);
+            assert_eq!(
+                items[items.len() - 3..],
+                [MenuAction::Divider, MenuAction::Move, MenuAction::PopOut]
+            );
+        }
+    }
 }
 
 // ------------------------------------------------ the + menu's profile rows
@@ -873,6 +741,22 @@ fn only_delete_is_destructive() {
         .filter(|a| a.destructive())
         .collect();
     assert_eq!(destructive, vec![MenuAction::Delete]);
+}
+
+#[test]
+fn profile_menu_offers_rename_appearance_and_settings() {
+    let items = profile_items();
+    assert_eq!(
+        items,
+        vec![
+            MenuAction::Rename,
+            MenuAction::ChangeIconAndColor,
+            MenuAction::Divider,
+            MenuAction::ProfileSettings,
+        ]
+    );
+    assert!(items.iter().all(|a| !a.destructive()));
+    assert_eq!(MenuAction::ProfileSettings.label(), "Settings");
 }
 
 /// A tall menu near the floor of a short window still fits — the workspace menu
@@ -1693,11 +1577,22 @@ fn the_row_chord_and_the_control_chip_name_the_same_registry_entry() {
         MenuAction::HeaderSettings,
         MenuAction::WindowAlwaysOnTop,
         MenuAction::Close,
+        MenuAction::CloseOthers,
         MenuAction::Rename,
+        MenuAction::AssignTask,
     ] {
         let id = action.shortcut_id().expect("a registry chord");
         assert_eq!(action.shortcut(), Some(koru_keys::label_of(id)));
     }
+    // Whole-document assignment in the title's `…` menu carries no chord hint
+    // because Ctrl+Shift+A acts on the caret's paragraph/selection when inside
+    // the body rather than always assigning the whole page.
+    assert_eq!(MenuAction::AssignDocument.shortcut_id(), None);
+    assert_eq!(MenuAction::AssignDocument.shortcut(), None);
+    // A feature-gated row hides its shortcut hint when its surface is off.
+    koru_features::testing::with(koru_features::Features::ALL_OFF, || {
+        assert_eq!(MenuAction::AssignTask.shortcut(), None);
+    });
     // A modified click and a shell chord are not registry entries, and must not
     // pretend to be ids.
     assert_eq!(MenuAction::OpenInNewWindow.shortcut_id(), None);
@@ -1730,62 +1625,6 @@ fn the_chip_spells_zoom_in_the_way_the_chord_is_actually_bound() {
     }
 }
 
-/// **Canvases sit beside Documents** on the `+` menu, as a flyout of the same
-/// shape: *New canvas* first, then the recent canvases — and the Documents
-/// flyout keeps to pages, because the container splits the recents by kind as
-/// the menu opens.
-#[test]
-fn the_canvases_flyout_offers_new_canvas_then_recent_canvases() {
-    let page = koru_core::DocumentId::new();
-    let canvas = koru_core::DocumentId::new();
-    set_plus_snapshots(vec![(page, "Notes".into())], vec![], vec![], vec![]);
-    set_plus_canvases(vec![(canvas, "Board".into())]);
-
-    assert_eq!(
-        submenu(MenuAction::Canvases),
-        Some(vec![
-            MenuAction::NewCanvas,
-            MenuAction::Divider,
-            MenuAction::OpenRecentDocument(canvas),
-        ])
-    );
-    assert_eq!(MenuAction::OpenRecentDocument(canvas).label(), "Board");
-    assert_eq!(
-        document_plus_items(),
-        vec![
-            MenuAction::NewDocument,
-            MenuAction::MiniApp,
-            MenuAction::Divider,
-            MenuAction::OpenRecentDocument(page),
-            MenuAction::Divider,
-            MenuAction::ClearRecents,
-        ],
-        "no canvas among the documents"
-    );
-    assert_eq!(MenuAction::Canvases.icon(), Some(koru_draw::icons::CANVAS));
-    assert_eq!(MenuAction::NewCanvas.icon(), Some(koru_draw::icons::CANVAS));
-    assert_eq!(MenuAction::NewCanvas.shortcut(), None);
-
-    // No recent canvases: the flyout is its one verb.
-    set_plus_canvases(Vec::new());
-    assert_eq!(canvas_plus_items(), vec![MenuAction::NewCanvas]);
-    set_plus_snapshots(vec![], vec![], vec![], vec![]);
-}
-
-/// Both rows are localized, never an English literal beside a translated one.
-#[test]
-fn the_canvases_rows_speak_every_language() {
-    let lang = crate::format::lang();
-    assert_eq!(
-        MenuAction::Canvases.label(),
-        koru_i18n::t(lang, koru_i18n::Key::CanvasesTitle)
-    );
-    assert_eq!(
-        MenuAction::NewCanvas.label(),
-        koru_i18n::t(lang, koru_i18n::Key::CanvasNew)
-    );
-}
-
 /// **A Bot to forward to keeps room for its face** (2026-12-01), the size
 /// of its row's text so the row keeps the menu's height; a chat does not.
 #[test]
@@ -1798,4 +1637,18 @@ fn a_forward_menus_bot_row_keeps_room_for_its_face() {
     assert_eq!(bot.reserved_lead(), forward_face_side());
     assert!(forward_face_side() > 0.0 && forward_face_side() <= bot.height());
     assert_eq!(chat.reserved_lead(), 0.0);
+}
+
+/// A folder that is no Git repository is offered nothing of Git.
+#[test]
+fn a_project_outside_git_is_offered_no_worktree() {
+    let plain = agent_tree_items(true, false, false);
+    assert!(!plain.contains(&MenuAction::CodeNewWorktree));
+    assert!(!plain.contains(&MenuAction::CodeViewInGitHub));
+    assert!(
+        !plain
+            .windows(2)
+            .any(|pair| pair == [MenuAction::Divider, MenuAction::Divider])
+    );
+    assert!(agent_tree_items(true, true, false).contains(&MenuAction::CodeNewWorktree));
 }

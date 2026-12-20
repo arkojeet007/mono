@@ -5315,15 +5315,19 @@ fn a_navigator_showing_documents_does_not_turn_for_a_working_run() {
     );
 }
 
-/// P7: the mode switcher's Agents button is a robot, distinct from the terminal
-/// glyph the per-row marks fall back to.
+/// The Projects view wears a cube, which no other view and no kind of terminal
+/// uses. `</>` is the agent terminal's.
 #[test]
-fn the_agents_mode_button_is_a_robot() {
+fn the_projects_view_is_a_cube_named_projects() {
+    let cube = ExploreView::navigator_mode_icon(NavigatorMode::Code);
+    assert_eq!(cube, koru_draw::icons::CUBE);
+    for other in [koru_draw::icons::CODE, koru_draw::icons::TERMINAL] {
+        assert_ne!(cube, other);
+    }
     assert_eq!(
-        ExploreView::navigator_mode_icon(NavigatorMode::Code),
-        koru_draw::icons::CODE
+        koru_i18n::code::t(koru_i18n::Lang::En, koru_i18n::code::Key::Title),
+        "Projects"
     );
-    assert_ne!(koru_draw::icons::CODE, koru_draw::icons::TERMINAL);
 }
 
 /// Dragging a session between projects: past the arm threshold the release on
@@ -6193,14 +6197,25 @@ fn schedules_are_omitted_from_the_code_sidebar() {
 fn empty_code_sidebar_and_long_arabic_project_names_stay_inside_the_column() {
     let (mut view, here) = agents_pane();
     let a = area();
-    // Empty state: no rows + dashed empty card renders.
+    // Empty state: no rows + dashed empty card renders and clicks like `+` (New project).
     view.set_agent_projects(Vec::new());
     assert_eq!(agent_labels(&view), Vec::<(&str, u16)>::new());
     draw_once(&mut view, a);
+    let card = view
+        .empty_cta
+        .expect("empty Projects card registers as clickable");
+    assert!(view.mouse_move(a, VIEW, card.centre().0, card.centre().1));
+    assert!(view.cta_hover);
+    assert_eq!(
+        view.mouse_down(a, VIEW, card.centre().0, card.centre().1, false),
+        Outcome::NewAgentProject
+    );
 
     // Long RTL project name stays inside the label lane.
     let long = "كل يوم اثنين في الساعة التاسعة صباحا حسب توقيت الجهاز الحالي ".repeat(12);
     view.set_agent_projects(vec![a_project(&long, Some(here))]);
+    draw_once(&mut view, a);
+    assert_eq!(view.empty_cta, None);
 
     let mut engine = TextEngine::new();
     for (index, rect) in view.row_rects(a) {

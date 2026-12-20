@@ -405,6 +405,33 @@ pub enum TabPresence {
     Absent,
 }
 
+/// Where somebody is in a page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PagePlace {
+    /// The row the caret is in, and the caret's byte offset there.
+    pub row: NodeId,
+    pub caret: usize,
+    pub selection: Option<(usize, usize)>,
+    pub scroll: f32,
+}
+
+/// What a window of its own hands to the main one ([`View::take_docked`]).
+pub enum Docked {
+    /// A page, by its node in the window's document, and where it was read and
+    /// written.
+    Page { page: NodeId, at: Option<PagePlace> },
+    /// One task.
+    Task {
+        document: koru_core::DocumentId,
+        node: NodeId,
+    },
+    /// A running session: the main window attaches to it again.
+    Session(koru_session_protocol::SessionId),
+    /// A tab that is moved as it stands, in the host's own terms: a chat with
+    /// what is typed into it.
+    Tab(Box<dyn std::any::Any>),
+}
+
 /// What a window shows.
 ///
 /// The mouse and key methods return whether anything changed, so the loop only
@@ -507,6 +534,11 @@ pub trait View {
     /// The current modifier keys, pushed whenever they change, so a mouse drag
     /// — which has no modifiers argument — can still tell whether Shift is held.
     fn set_mods(&mut self, _mods: ModifiersState) {}
+    /// The document this window is typed into is the one the next `ws` is.
+    ///
+    /// Told when the window gets the keyboard back: meanwhile another window
+    /// may have had its own document open, and this one been told of that.
+    fn document_is_back(&mut self, _document: koru_core::DocumentId) {}
     /// Event-driven refresh seam; never a polling timer.
     fn set_window_focused(&mut self, _focused: bool) {}
 
@@ -993,6 +1025,49 @@ pub trait View {
     /// session tabs ever returns one; this crate never dials the session host.
     fn take_wants_session_popout(&mut self) -> Option<koru_session_protocol::SessionId> {
         None
+    }
+
+    /// Whether there is a main window this one could be docked into, told on
+    /// every pass. Answers whether what it draws changed.
+    fn set_dockable(&mut self, _dockable: bool) -> bool {
+        false
+    }
+
+    /// *Dock in Koru* was pressed. Cleared by the asking.
+    fn take_wants_dock(&mut self) -> bool {
+        false
+    }
+
+    /// What docking this window hands over. The window is closed next, unless
+    /// [`keep_docked`](Self::keep_docked) gives it back.
+    fn take_docked(&mut self) -> Option<Docked> {
+        None
+    }
+
+    /// Docking was called off: take back what
+    /// [`take_docked`](Self::take_docked) handed over.
+    fn keep_docked(&mut self, _item: Docked) {}
+
+    /// Open what another window held, as the main window. `ws` is the document
+    /// that window was on.
+    ///
+    /// Gives the item back instead when this window holds unsent text it would
+    /// take the place of, unless `replace`.
+    fn dock(&mut self, _ws: &WorkspaceDoc, item: Docked, _replace: bool) -> Option<Docked> {
+        Some(item)
+    }
+
+    /// Another window, when the view asked for one: what it is to open on, in
+    /// the host's own terms ([`Host::duplicate_new_tab`]). Cleared by the
+    /// asking.
+    fn take_wants_new_window(&mut self) -> Option<Box<dyn std::any::Any>> {
+        None
+    }
+
+    /// Open what was chosen elsewhere, in the host's own terms
+    /// ([`Host::duplicate_new_tab`]), in this window.
+    fn open_on(&mut self, _opens_on: Box<dyn std::any::Any>) -> bool {
+        false
     }
 
     /// Seat an existing `session` as a tab in this container — the receiving
@@ -2563,21 +2638,45 @@ pub trait View {
         false
     }
 
-    /// **Whether this press landed on the listening surface's Cancel** — the
-    /// ✕ of a chat composer's recording row (koru-ai D103). It throws the
-    /// dictation away and is spent there, reaching no view. In window
-    /// coordinates, like [`dictation_hit`](Self::dictation_hit).
+    /// **Whether this press landed on the listening surface's Cancel** — if a
+    /// surface exposes one. Throws the dictation away and is spent there,
+    /// reaching no view. In window coordinates, like [`dictation_hit`](Self::dictation_hit).
     fn dictation_cancel_hit(&self, _x: f32, _y: f32) -> bool {
         false
     }
 
+    /// **Whether this press landed on an enabled Send (`↑`) while a chat
+    /// composer is recording.** The host arms send-on-commit via
+    /// [`arm_dictation_send`](Self::arm_dictation_send), stops the recording so
+    /// its final words commit, and sends once the transcript lands.
+    fn dictation_send_hit(&self, _x: f32, _y: f32) -> bool {
+        false
+    }
+
+    /// **Arm sending the active chat composer's message** as soon as the
+    /// stopping dictation commits its final text.
+    fn arm_dictation_send(&mut self) {}
+
+    /// **Whether this press landed on the Compact composer's *Switch to High
+    /// accuracy* link.** The host interrupts the Compact capture, switches to
+    /// High accuracy (downloading the model first if absent), and starts
+    /// realtime dictation when already installed.
+    fn dictation_switch_high_accuracy_hit(&self, _x: f32, _y: f32) -> bool {
+        false
+    }
+
+    /// **Route the next voice model download's progress inline into the active
+    /// chat composer** rather than the global progress toast.
+    fn arm_chat_voice_download(&mut self) {}
+
     /// **Whether the live dictation is a recording that stops rather than
-    /// discards** — a chat composer's (koru-ai D103), which shows its own
-    /// Stop and Cancel. Then Escape and every other key stop it and keep its
-    /// words, the key spent on the stop in the window that records, and a
-    /// press anywhere but the surface stops it too and still lands: only
-    /// Cancel throws the words away. A document's dictation answers `false`
-    /// and keeps the rule that an ordinary local event discards.
+    /// discards** — a chat composer's (koru-ai D103), which shows its inline
+    /// recording pill (`■ 0:07 ·▂█▅·`). Escape cancels and discards the
+    /// recording (spent in the window that records); any other non-modifier key
+    /// stops it and keeps its words (spent in the window that records); and a
+    /// press outside the composer stops it too and still lands. A document's
+    /// dictation answers `false` and keeps the rule that an ordinary local
+    /// event discards.
     fn dictation_records(&self) -> bool {
         false
     }
@@ -3664,6 +3763,15 @@ pub enum AgentAsk {
     /// ([`View::open_new_session_chooser`]): which agent to start is the
     /// person's choice, and the notification area has nowhere to ask it.
     NewAgentSession,
+    /// **Something started in the Launcher outside this window**, in the
+    /// host's own terms. With `own_window` it gets one, as from
+    /// [`View::take_wants_new_window`], and a main window that is not on
+    /// screen stays off it. Otherwise the main window comes forward and opens
+    /// it ([`View::open_on`]).
+    Launch {
+        opens_on: Box<dyn std::any::Any>,
+        own_window: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -4188,8 +4296,23 @@ pub trait Host {
     /// first view may have to seed an empty one, which is a real edit.
     fn initial(&mut self, workspace: &mut Workspace) -> Self::V;
 
-    /// Another window on the same thing — Ctrl+N.
+    /// Another window on the same thing, for the host to put something in.
     fn duplicate(&mut self, ws: &WorkspaceDoc) -> Self::V;
+
+    /// Another window a view asked for ([`View::take_wants_new_window`]), with
+    /// what it passed along. `None` if this host has only the one.
+    fn duplicate_new_tab(
+        &mut self,
+        _ws: &WorkspaceDoc,
+        _opens_on: Box<dyn std::any::Any>,
+    ) -> Option<Self::V> {
+        None
+    }
+
+    /// One task in a window of its own. `None` if this host has no such window.
+    fn open_task(&mut self, _ws: &WorkspaceDoc, _node: NodeId) -> Option<Self::V> {
+        None
+    }
 
     /// The process switched workspaces.
     ///

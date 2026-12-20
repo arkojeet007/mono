@@ -486,12 +486,9 @@ pub(super) const RECORDS: &[Entry] = &[
         &[
             painter("koru::mainview::MainView::draw_menu"),
             painter("koru::mainview::MainView::draw_place_chooser"),
-            painter("koru::mainview::MainView::draw_launcher"),
             support("koru::mainview::context_menu::ContextMenu"),
             support("koru::mainview::context_menu::MenuAction"),
             support("koru::mainview::context_menu::MenuSubject"),
-            support("koru::mainview::launcher::LauncherAsk"),
-            support("koru::mainview::launcher::NewKind"),
         ],
     ),
 ];

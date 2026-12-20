@@ -224,6 +224,19 @@ fn the_artifacts_root_is_a_sibling_of_a_conventional_store_and_inside_a_bare_roo
     assert_eq!(artifacts_root_beside(bare), bare.join("artifacts"));
 }
 
+/// This device's disposable state sits beside the store, not inside it, so
+/// copying or clearing `store/` does neither to it.
+#[test]
+fn the_local_root_is_a_sibling_of_a_conventional_store_and_inside_a_bare_root() {
+    let channel = std::path::Path::new("R");
+    assert_eq!(
+        local_root_beside(&channel.join("store")),
+        channel.join("local")
+    );
+    let bare = std::path::Path::new("bare-temp-root");
+    assert_eq!(local_root_beside(bare), bare.join("local"));
+}
+
 #[test]
 fn the_ai_root_sits_under_the_channel_root_beside_the_store() {
     let channel = std::path::Path::new("R");

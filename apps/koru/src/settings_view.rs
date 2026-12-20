@@ -100,6 +100,10 @@ pub struct SettingsView {
     dictionary_version: u64,
     /// `spelling::overlay_version` when the dictionary count was last read.
     overlay_version: u64,
+    /// `spelling::prefs_version` when the spelling switch/language was last read.
+    spelling_prefs_version: u64,
+    /// `global_dictation::said` when dictation into other apps was last read.
+    other_apps_said: u64,
     app_menu_read: Option<std::sync::mpsc::Receiver<crate::app_menu::Outcome>>,
     /// *Text in pictures and PDFs* (OCR Plan 2.5): the thread that asks the
     /// Store, the state it last answered, and when it was last asked — a
@@ -185,6 +189,8 @@ impl SettingsView {
             wants_voice_devices: false,
             dictionary_version: 0,
             overlay_version: 0,
+            spelling_prefs_version: 0,
+            other_apps_said: 0,
             app_menu_read: koru_autostart::app_menu::SUPPORTED.then(crate::app_menu::read),
             reader: None,
             reader_state: None,
@@ -340,6 +346,12 @@ impl SettingsView {
         self.surface.set_bots_capacity(value)
     }
 
+    /// What the window's Global link holds for the switches this page hands
+    /// it to save.
+    pub fn adopt_host_switches(&mut self, section: &koru_settings::GlobalSettings) -> bool {
+        self.surface.adopt_host_switches(section)
+    }
+
     /// *Link previews* as the window holds it. Answers whether the switch
     /// moved.
     pub fn set_link_previews(&mut self, on: bool) -> bool {
@@ -361,6 +373,11 @@ impl SettingsView {
     #[cfg(test)]
     pub fn agent_defaults(&self) -> &koru_settings_ui::AgentDefaults {
         self.surface.agent_defaults()
+    }
+
+    /// The account page it shows in place of one of its own.
+    pub(crate) fn manage_page(&self) -> Option<crate::manage::Page> {
+        self.manage_shown
     }
 
     /// The page showing.
@@ -520,6 +537,7 @@ impl SettingsView {
             .set_personal_dictionary_words(spelling::personal_word_count());
         self.dictionary_version = spelling::download::version();
         self.overlay_version = spelling::overlay_version();
+        self.spelling_prefs_version = spelling::prefs_version();
     }
 
     /// The host performed one of the voice writes; the surface's mirror follows
@@ -897,13 +915,21 @@ impl View for SettingsView {
         self.sync_navigation();
         // A dictionary download moved (progress, finished, failed): re-read
         // the spelling row. An atomic compare when nothing moved.
-        // …or the personal dictionary changed (a word taught, or cleared), so
-        // its count does.
+        // …or the personal dictionary or spell-check preference changed (e.g.
+        // a word taught, cleared, or *Disable spell check* from a document menu).
         let downloaded = koru_workspace_host::spelling::download::version()
             != self.dictionary_version
-            || koru_workspace_host::spelling::overlay_version() != self.overlay_version;
+            || koru_workspace_host::spelling::overlay_version() != self.overlay_version
+            || koru_workspace_host::spelling::prefs_version() != self.spelling_prefs_version;
         if downloaded {
             self.push_spelling_preferences();
+        }
+        // The Agent said again what it holds for dictation into other apps.
+        let said = crate::global_dictation::said();
+        let other_apps = said != self.other_apps_said;
+        if other_apps {
+            self.other_apps_said = said;
+            self.surface.set_other_apps(crate::global_dictation::get());
         }
         // The Terminal section's link, and the liveness the read-only state
         // reads off it. Never blocks: a `try_recv` and a clock comparison.
@@ -930,7 +956,7 @@ impl View for SettingsView {
         // What this page shows is what open terminals should draw — a press
         // here reaches them now, not after the authority's round trip.
         crate::terminal_prefs::adopt(self.surface.terminal());
-        polled || downloaded || app_menu_changed || reader_moved || manage_changed
+        polled || downloaded || other_apps || app_menu_changed || reader_moved || manage_changed
     }
 
     fn dictation_refused(&mut self, refusal: koru_dictation::Refusal) -> bool {
@@ -1203,7 +1229,7 @@ fn close_behavior_to(behavior: koru_window::CloseBehavior) -> CloseBehaviorChoic
 /// providers card without Koru AI and the Reminders page without reminders
 /// (`koru_features`, guide/contributing/FEATURE-FLAGS.md). The host decides; the
 /// settings crate only draws what it is given.
-fn sections() -> Sections {
+pub(crate) fn sections() -> Sections {
     Sections {
         ai: koru_features::ai(),
         reminders: koru_features::reminders(),

@@ -55,6 +55,7 @@ pub mod socials;
 pub mod store;
 pub mod strings;
 pub mod time;
+pub mod tray;
 
 pub use strings::{Key, ROWS, Row, t};
 

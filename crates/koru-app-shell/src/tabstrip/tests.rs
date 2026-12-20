@@ -255,3 +255,51 @@ fn the_explicit_drop_still_removes_a_dedicated_placeholder() {
     s.drop_lone_placeholder_if_pinned();
     assert!(!s.has_placeholder());
 }
+
+fn chooser() -> TestTab {
+    TestTab {
+        gives_way: true,
+        ..TestTab::named("chooser")
+    }
+}
+
+fn labels(s: &TabStrip<TestTab>) -> Vec<&str> {
+    s.iter().map(|t| t.label.as_str()).collect()
+}
+
+#[test]
+fn what_opens_from_a_tab_that_gives_way_takes_its_place() {
+    let mut s = strip();
+    s.push(TestTab::content("Notes"));
+    s.push(chooser());
+    s.push(TestTab::content("Plan"));
+    assert_eq!(labels(&s), ["floor", "Notes", "Plan"]);
+    assert_eq!(s.active(), 2);
+
+    // Only in front: one left behind keeps its place.
+    s.push(chooser());
+    s.select(1);
+    let i = s.push(TestTab::content("Brief"));
+    assert_eq!(labels(&s), ["floor", "Notes", "Plan", "chooser", "Brief"]);
+    assert_eq!(s.active(), i);
+}
+
+#[test]
+fn a_tab_that_gives_way_can_be_joined_on_purpose() {
+    let mut s = TabStrip::new(chooser(), chooser);
+    s.push_beside(chooser());
+    assert_eq!(s.len(), 2);
+    assert_eq!(s.active(), 1);
+}
+
+#[test]
+fn taking_the_place_of_a_tab_counts_the_pins_before_it() {
+    let mut s = strip();
+    s.push(TestTab::content("Notes"));
+    assert!(s.pin(1, Uuid::new_v4(), false));
+    s.push(chooser());
+    let i = s.push(TestTab::content("Plan"));
+    assert_eq!(s.get(i).unwrap().label, "Plan");
+    assert_eq!(s.active(), i);
+    assert!(!labels(&s).contains(&"chooser"));
+}

@@ -267,6 +267,21 @@ impl SpellCheck {
         self.purge(editor);
     }
 
+    /// "Disable spell check": turns off the same spell-check setting as
+    /// Settings' *Check spelling while typing* switch and clears standing
+    /// underlines in this view immediately. Other open views see the bumped
+    /// preference version on their next pass, and the shell persists it.
+    pub fn disable(&mut self, editor: &mut Editor) {
+        koru_workspace_host::spelling::set_enabled(false);
+        self.prefs_seen = prefs_version();
+        self.lang = None;
+        self.issues.clear();
+        self.inflight.clear();
+        self.pending.clear();
+        self.suggestions.clear();
+        self.sync(editor);
+    }
+
     /// Whether the overlays or the session set say `word` is not an issue.
     fn suppressed(&self, word_lower: &str) -> bool {
         if self.ignored.contains(word_lower) {

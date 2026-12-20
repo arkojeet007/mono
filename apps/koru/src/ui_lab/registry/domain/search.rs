@@ -10,13 +10,14 @@ use super::*;
 const OWNER: &str = "koru-search-ui";
 
 const ENTITY_SEARCH: &str = "crates/koru-search-ui/src/entity_search.rs";
-const LIB: &str = "crates/koru-search-ui/src/lib.rs";
+const HOST: &str = "crates/koru-search-ui/src/host.rs";
 const MODAL: &str = "crates/koru-search-ui/src/modal.rs";
 const OFFER: &str = "crates/koru-search-ui/src/offer.rs";
+const SURFACE: &str = "crates/koru-search-ui/src/surface.rs";
 
 /// Every record of this crate, in the order the navigator lists them.
 pub(super) const RECORDS: &[Entry] = &[
-    // Construction: pure: new(viewport) computes the panel rect (640 by 400 at
+    // Construction: pure: new(viewport) computes the panel rect (680 by 500 at
     // most, inside 16-unit margins, top at 96 when it fits) and stores it with
     // the viewport; draw borrows a host's &mut SearchSurface, resizes it to
     // the panel and paints scrim, floating panel, clipped surface and border
@@ -45,7 +46,7 @@ pub(super) const RECORDS: &[Entry] = &[
         ],
     ),
     // Construction: services and side effects: new, new_at, for_workspace and
-    // for_workspace_at all go through with_scope_at (lib.rs:575), which starts
+    // for_workspace_at all go through with_scope_at (surface.rs), which starts
     // SearchReader (two named threads dialling the store on this channel, or
     // at --root) unless cfg(test) or the no-reader feature, asks it for the
     // catalog, and seeds query, sort, profile and selection from the process
@@ -60,8 +61,8 @@ pub(super) const RECORDS: &[Entry] = &[
         Family::Compositions,
         Kind::DomainComposition,
         None,
-        &["Reading offer", "Search scope chip"],
-        source(OWNER, "koru_search_ui", LIB),
+        &[],
+        source(OWNER, "koru_search_ui", SURFACE),
         DESKTOP_NOT_ON_PHONES,
         &[
             // The one line about pictures and scans (reconciled against
@@ -76,6 +77,7 @@ pub(super) const RECORDS: &[Entry] = &[
                     Declared::Enum,
                     &[
                         literal("TurnOn"),
+                        literal("TurnOff"),
                         literal("NotNow"),
                         literal("Stop"),
                         literal("TryAgain"),
@@ -85,11 +87,11 @@ pub(super) const RECORDS: &[Entry] = &[
             support("koru_search_ui::import_summary"),
             support("koru_search_ui::install_line"),
             painter_with(
-                "koru_search_ui::SearchSurface",
+                "koru_search_ui::LauncherSurface",
                 &[values(
                     Key::UiLabControlMode,
-                    "koru_search_ui::SearchSurface",
-                    LIB,
+                    "koru_search_ui::LauncherSurface",
+                    SURFACE,
                     Declared::Functions,
                     &[
                         labelled("new", Key::UiLabOptionAllWorkspaces),
@@ -97,46 +99,54 @@ pub(super) const RECORDS: &[Entry] = &[
                     ],
                 )],
             ),
-            painter("koru_search_ui::SearchSurface::new"),
-            painter("koru_search_ui::SearchSurface::new_at"),
-            painter("koru_search_ui::SearchSurface::for_workspace"),
-            painter("koru_search_ui::SearchSurface::for_workspace_at"),
-            painter("koru_search_ui::SearchSurface::draw"),
-            support("koru_search_ui::SearchSurface::key"),
-            support("koru_search_ui::SearchSurface::mouse_down"),
-            support("koru_search_ui::SearchSurface::mouse_move"),
-            support("koru_search_ui::SearchSurface::mouse_up"),
-            support("koru_search_ui::SearchSurface::mouse_double_click"),
-            support("koru_search_ui::SearchSurface::scroll_by"),
-            support("koru_search_ui::SearchSurface::set_viewport"),
-            support("koru_search_ui::SearchSurface::cursor_icon"),
-            support("koru_search_ui::SearchSurface::maintain"),
-            support("koru_search_ui::SearchSurface::animating"),
-            support("koru_search_ui::SearchSurface::resume"),
-            support("koru_search_ui::SearchSurface::resume_in_workspace"),
-            support("koru_search_ui::SearchSurface::workspace_scope"),
-            support("koru_search_ui::SearchSurface::set_pinned"),
-            support("koru_search_ui::SearchSurface::set_footer_chips"),
-            support("koru_search_ui::SearchSurface::set_create_rows"),
-            support("koru_search_ui::SearchSurface::take_create"),
-            support("koru_search_ui::SearchSurface::set_placeholder"),
-            support("koru_search_ui::SearchSurface::set_availability_warning"),
-            support("koru_search_ui::SearchSurface::set_host_warning"),
-            support("koru_search_ui::SearchSurface::dictation_field"),
-            support("koru_search_ui::SearchSurface::take_target"),
-            support("koru_search_ui::SearchSurface::take_window_request"),
+            painter("koru_search_ui::LauncherSurface::new"),
+            painter("koru_search_ui::LauncherSurface::new_at"),
+            painter("koru_search_ui::LauncherSurface::for_workspace"),
+            painter("koru_search_ui::LauncherSurface::for_workspace_at"),
+            painter("koru_search_ui::LauncherSurface::draw"),
+            support("koru_search_ui::LauncherSurface::key"),
+            support("koru_search_ui::LauncherSurface::mouse_down"),
+            support("koru_search_ui::LauncherSurface::mouse_move"),
+            support("koru_search_ui::LauncherSurface::mouse_up"),
+            support("koru_search_ui::LauncherSurface::mouse_double_click"),
+            support("koru_search_ui::LauncherSurface::scroll_by"),
+            support("koru_search_ui::LauncherSurface::set_viewport"),
+            support("koru_search_ui::LauncherSurface::cursor_icon"),
+            support("koru_search_ui::LauncherSurface::maintain"),
+            support("koru_search_ui::LauncherSurface::animating"),
+            support("koru_search_ui::LauncherSurface::resume"),
+            support("koru_search_ui::LauncherSurface::resume_in_workspace"),
+            support("koru_search_ui::LauncherSurface::workspace_scope"),
+            support("koru_search_ui::LauncherSurface::semantics"),
+            support("koru_search_ui::LauncherSurface::set_pinned"),
+            support("koru_search_ui::LauncherSurface::host_in_app"),
+            support("koru_search_ui::LauncherSurface::set_new_defaults"),
+            support("koru_search_ui::LauncherSurface::set_host"),
+            support("koru_search_ui::LauncherSurface::set_places"),
+            support("koru_search_ui::LauncherSurface::take_action"),
+            support("koru_search_ui::LauncherSurface::recents_cleared"),
+            support("koru_search_ui::LauncherSurface::view_mode"),
+            support("koru_search_ui::LauncherSurface::popover_mode"),
+            support("koru_search_ui::LauncherSurface::field_state"),
+            support("koru_search_ui::LauncherSurface::set_placeholder"),
+            support("koru_search_ui::LauncherSurface::set_availability_warning"),
+            support("koru_search_ui::LauncherSurface::set_host_warning"),
+            support("koru_search_ui::LauncherSurface::dictation_field"),
+            support("koru_search_ui::LauncherSurface::take_target"),
+            support("koru_search_ui::LauncherSurface::take_window_request"),
             support_with(
                 "koru_search_ui::Target",
                 &[values(
                     Key::UiLabControlKind,
                     "koru_search_ui::Target",
-                    LIB,
+                    HOST,
                     Declared::Enum,
                     &[
                         literal("Store"),
                         literal("List"),
                         literal("Task"),
                         literal("Chat"),
+                        literal("Place"),
                     ],
                 )],
             ),
@@ -145,16 +155,27 @@ pub(super) const RECORDS: &[Entry] = &[
                 &[values(
                     Key::UiLabControlValues,
                     "koru_search_ui::Disposition",
-                    LIB,
+                    HOST,
                     Declared::Enum,
-                    &[literal("CurrentWindow"), literal("NewWindow")],
+                    &[
+                        literal("CurrentWindow"),
+                        literal("Split"),
+                        literal("NewWindow"),
+                    ],
                 )],
             ),
-            support("koru_search_ui::CreateRow"),
-            support("koru_search_ui::FooterChip"),
             support("koru_search_ui::Create"),
+            support("koru_search_ui::Command"),
+            support("koru_search_ui::LauncherAction"),
+            support("koru_search_ui::LauncherFrame"),
+            support("koru_search_ui::LauncherHost"),
+            support("koru_search_ui::NewDefaults"),
+            support("koru_search_ui::NewItem"),
+            support("koru_search_ui::PopoverMode"),
+            support("koru_search_ui::SearchFieldState"),
+            support("koru_search_ui::ViewMode"),
             support("koru_search_ui::SURFACE_RADIUS"),
-            support("koru_search_ui::SearchSurface::maintenance_deadline"),
+            support("koru_search_ui::LauncherSurface::maintenance_deadline"),
         ],
     ),
     // Construction: services: new_at(root) starts a SearchReader (two threads

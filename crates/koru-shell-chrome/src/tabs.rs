@@ -86,6 +86,9 @@ pub fn icon_slot_x(pill: Rect, icon_only: bool, closable: bool) -> f32 {
 pub enum TabIcon<'a> {
     Emoji(&'a str),
     Glyph(char),
+    /// A glyph in the accent, whether or not its tab is selected: the mark of
+    /// a page where something is started.
+    Accent(char),
     /// An accent **token**, drawn as the rounded square a list wears in the
     /// tasks rail and on the Tasks page's own heading.
     ///
@@ -695,13 +698,16 @@ fn draw_tab(
         Some(TabIcon::Emoji(icon)) => {
             crate::draw_page_emoji(scene, root, engine, icon, icon_x, pill, label_centre_y)
         }
-        Some(TabIcon::Glyph(glyph)) => draw_icon(
+        Some(icon @ (TabIcon::Glyph(glyph) | TabIcon::Accent(glyph))) => draw_icon(
             scene,
             root,
             engine,
             glyph,
             Rect::new(icon_x, pill.y, crate::PAGE_ICON_SLOT, pill.h),
-            colour,
+            match icon {
+                TabIcon::Accent(_) => p.accent,
+                _ => colour,
+            },
         ),
         Some(TabIcon::Swatch(token)) => {
             // Centred in the same slot a glyph gets, at the size the label's

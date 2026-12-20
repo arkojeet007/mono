@@ -1,0 +1,17 @@
+title = "Koru Free: unlimited notes and 500 hosted assistant actions a day"
+
+summary = [
+  "Koru Free no longer pauses Cloud sync at 100 notes: notes sync without a count limit.",
+  "The Cloud storage page shows today's hosted assistant actions on Koru Free (for example 37 of 500) and when the count resets.",
+]
+
+body = """
+All changes in this release apply to desktop (Windows, macOS, and Linux).
+
+## Koru Free
+
+- **No more 100-note pause**: Cloud sync on Koru Free no longer stops at 100 notes. Notes keep syncing without a count limit.
+- **Daily assistant actions on the Cloud storage page**: Koru Free shows how many of the day's 500 hosted assistant actions have been used and when the count resets (00:00 UTC, shown in your local time). If the count can't be read, the page says it's not available right now rather than showing 0. Koru Plus shows no count.
+- **Assistants on your own computer stay unlimited**: Only assistants connected through Koru's hosted MCP count toward the 500. The local MCP server on your computer is never counted.
+- **Offline pricing**: When koru.do can't be reached, the app's built-in plan list shows the new Koru Free offer.
+"""

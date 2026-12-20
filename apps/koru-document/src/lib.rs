@@ -78,6 +78,8 @@ pub struct BuiltInDocument {
     ///
     /// [`owns_the_window`]: Self::owns_the_window
     window_chrome: bool,
+    /// What [`reserve_caption`](Self::reserve_caption) was last told.
+    caption_reserved: f32,
     /// Whether the window fills the screen, pushed by the shell. The maximise
     /// button has to become a restore button, and a view has no `Window` to ask.
     maximized: bool,
@@ -473,6 +475,7 @@ impl BuiltInDocument {
                 Self {
                     editor,
                     window_chrome: false,
+                    caption_reserved: 0.0,
                     body_placeholder: None,
                     maximized: false,
                     pinned: false,
@@ -564,6 +567,7 @@ impl BuiltInDocument {
         Self {
             editor,
             window_chrome: false,
+            caption_reserved: 0.0,
             body_placeholder: None,
             maximized: false,
             pinned: false,
@@ -624,6 +628,7 @@ impl BuiltInDocument {
         Self {
             editor,
             window_chrome: false,
+            caption_reserved: 0.0,
             body_placeholder: None,
             maximized: false,
             pinned: false,
@@ -1206,6 +1211,20 @@ impl BuiltInDocument {
                 .store_trouble
                 .as_ref()
                 .map(|t| (caption::store_detail(caption::lang(), t), self.offline_open)),
+            reserved: self.caption_reserved,
+        })
+    }
+
+    /// Keep `width` free at the right of the title for a control the host
+    /// draws there, ending at [`caption_right`](Self::caption_right).
+    pub fn reserve_caption(&mut self, width: f32) {
+        self.caption_reserved = width;
+    }
+
+    /// Where the caption's free room ends, when this view draws one.
+    pub fn caption_right(&self) -> Option<f32> {
+        self.window_chrome.then(|| {
+            caption::title_right(self.editor.view.viewport.0, self.store_trouble.is_some())
         })
     }
 
@@ -2614,13 +2633,15 @@ impl BuiltInDocument {
         } else if self.context_document_pill.is_some() {
             context_menu::PillContext::Document
         } else if let Some((_, hit)) = &self.context_attribute_chip {
-            use koru_editor::chips::ChipSpec;
+            use koru_editor::chips::{ChipSpec, Unset};
             context_menu::PillContext::Attribute(match hit.spec {
                 ChipSpec::Tag(_) => context_menu::ChipMenu::Tag,
                 ChipSpec::Color(_) => context_menu::ChipMenu::Color,
                 ChipSpec::Due(_) => context_menu::ChipMenu::Due,
-                ChipSpec::Priority(_) => context_menu::ChipMenu::Priority,
-                ChipSpec::List(_) => context_menu::ChipMenu::List,
+                ChipSpec::Priority(_) | ChipSpec::Unset(Unset::Priority) => {
+                    context_menu::ChipMenu::Priority
+                }
+                ChipSpec::List(_) | ChipSpec::Unset(Unset::List) => context_menu::ChipMenu::List,
             })
         } else {
             context_menu::PillContext::None
@@ -2730,6 +2751,48 @@ impl BuiltInDocument {
             self.menu = None;
             self.bubble_hover = None;
         }
+    }
+
+    /// Capture the focused row or selection for the `AssignToBot` keyboard
+    /// shortcut (`Ctrl+Shift+A`).
+    ///
+    /// Refuses read-only views, open overlays/find bars/viewers/confirmations,
+    /// and non-context menus. Dismisses an open right-click context menu first
+    /// so pressing the chord while that menu shows its hint goes straight to
+    /// the Bot picker. Returns `(node, excerpt, is_title_document, caret_rect)`.
+    pub fn request_keyboard_bot_assignment(
+        &mut self,
+        ws: &WorkspaceDoc,
+    ) -> Option<(NodeId, String, bool, Option<Rect>)> {
+        if !koru_features::bots()
+            || !self.owns_document(ws)
+            || self.editor.view.read_only
+            || self.confirm.is_some()
+            || self.viewer.is_some()
+            || self.search.is_open()
+            || self.editor.view.overlay.is_open()
+            || !self.editor.view.active
+        {
+            return None;
+        }
+        match self.menu {
+            None => {}
+            Some(OpenMenu::Context(_)) => self.finish_assignment_flyout(),
+            Some(_) => return None,
+        }
+        let body = &self.editor.body;
+        let node = body.rows.get(body.focus).map(|row| row.id)?;
+        let caret = Editing::caret_screen_rect(&self.editor);
+        let is_title = body.focus_is_title()
+            && body.text_selection_span().is_none()
+            && body.selected_ids().len() <= 1;
+        if is_title {
+            let title = koru_editor::objective::row_words(ws, node);
+            return Some((node, title, true, caret));
+        }
+        Editing::request_bot_assignment(&mut self.editor, ws, node, None);
+        let (target, excerpt, _) = self.editor.view.wants_assignment.take()?;
+        Some((target, excerpt, false, caret))
     }
 
     fn menu_key(&mut self, ws: &mut WorkspaceDoc, key: &Key) -> bool {
@@ -2952,6 +3015,14 @@ impl BuiltInDocument {
                             } = self;
                             spelling.add_to_workspace(editor, &snap.word);
                         }
+                        None
+                    }
+                    Some(context_menu::Choice::SpellingDisable) => {
+                        self.context_spelling = None;
+                        let Self {
+                            spelling, editor, ..
+                        } = self;
+                        spelling.disable(editor);
                         None
                     }
                     Some(context_menu::Choice::Open) => {

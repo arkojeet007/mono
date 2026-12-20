@@ -522,6 +522,28 @@ pub struct TaskRef {
 /// The most tasks one [`TaskQuery::only`] may name.
 pub const MAX_ONLY: usize = 50;
 
+/// One live task list — `GET /v1/workspaces/{id}/task-lists`.
+///
+/// What a surface outside the workspace's own window needs to name a list and
+/// offer it: the launcher's default-list chip, from a process that holds no
+/// copy of the workspace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TaskListSummary {
+    /// The `ListId` in storage form.
+    pub id: String,
+    pub name: String,
+    /// An accent color token, or absent for the default swatch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// The **live** list this one is drawn under, after the tree is repaired:
+    /// never a deleted list, and never a cycle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+    /// Its place in the rail, from zero, depth first. The answer is already in
+    /// this order; the number is here so a filtered copy can be put back.
+    pub order: u32,
+}
+
 /// What the query answers with.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct TaskQueryResponse {

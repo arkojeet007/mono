@@ -155,6 +155,7 @@ fn microphone_has_no_chevron_and_opens_on_right_click_or_three_second_dwell() {
             level: 0,
             listening: true,
             finishing: false,
+            realtime: true,
         }),
         Instant::now(),
     );
@@ -366,6 +367,7 @@ fn a_press_elsewhere_or_a_recording_closes_the_panel() {
             level: 0,
             listening: false,
             finishing: false,
+            realtime: true,
         }),
         Instant::now(),
     );
@@ -526,6 +528,7 @@ fn the_meter_is_wanted_only_while_the_panel_is_open() {
             level: 0,
             listening: false,
             finishing: false,
+            realtime: true,
         }),
         Instant::now(),
     );

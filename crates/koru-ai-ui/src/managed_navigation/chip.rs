@@ -95,3 +95,45 @@ impl Leaf for BotChip {
         }
     }
 }
+
+/// Square Bot face avatar without a trailing name label, sized for a quiet
+/// timeline fold pill.
+pub(super) struct BotFaceLeaf {
+    face: u8,
+    name: String,
+    size: f32,
+}
+
+impl BotFaceLeaf {
+    pub fn new(face: u8, name: impl Into<String>, size: f32) -> Self {
+        Self {
+            face,
+            name: name.into(),
+            size,
+        }
+    }
+}
+
+impl Leaf for BotFaceLeaf {
+    fn measure(&self, _: Option<f32>) -> (f32, f32) {
+        (self.size, self.size)
+    }
+
+    fn paint(
+        &self,
+        scene: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        at: Rect,
+        cx: &FrameCx,
+        _state: ElState,
+    ) {
+        koru_draw::face::Face::new(self.face, &self.name).draw_in(
+            scene,
+            root,
+            engine,
+            at,
+            cx.palette(),
+        );
+    }
+}

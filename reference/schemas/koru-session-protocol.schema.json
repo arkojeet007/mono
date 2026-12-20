@@ -6440,7 +6440,7 @@
         "type": "string"
       },
       "root_directory": {
-        "description": "An absolute local path chosen by the user, or none until \"Set folder…\"\nsupplies one. A project with no root launches from today's default; a\nproject whose root has gone missing refuses to launch instead of\nsilently falling back.",
+        "description": "An absolute local path chosen by the user, or none until *Change folder*\nsupplies one. A project with no root launches from today's default; a\nproject whose root has gone missing refuses to launch instead of\nsilently falling back.",
         "type": [
           "string",
           "null"

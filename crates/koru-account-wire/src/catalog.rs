@@ -125,6 +125,7 @@ pub enum RouteId {
     // Browser-based email sign-in (`koru.do/login` + loopback OAuth exchange).
     // Appended: the table is indexed by position.
     EmailBrowserStart,
+    ReadCloudPlanV2,
 }
 
 impl RouteId {
@@ -201,6 +202,7 @@ impl RouteId {
             Self::ReadCloudUsageWorkspaces => "account.cloud_usage_workspaces_read",
             Self::ReadCloudUsageDocuments => "account.cloud_usage_documents_read",
             Self::EmailBrowserStart => "account.email_browser_start",
+            Self::ReadCloudPlanV2 => "account.cloud_plan_read_v2",
         }
     }
 }
@@ -1081,6 +1083,16 @@ pub const ROUTES: &[Route] = &[
         Body,
         "Start email sign-in in the system browser for a native client"
     ),
+    route!(
+        ReadCloudPlanV2,
+        Get,
+        "/v2/account/cloud-plan",
+        AccountSession,
+        empty_request,
+        cloud_plan_response_v2,
+        None,
+        "Read the account's Cloud plan, stored and reserved storage, and Koru Free's daily assistant calls"
+    ),
 ];
 
 schema_fn!(
@@ -1093,6 +1105,10 @@ schema_fn!(
 );
 
 schema_fn!(cloud_plan_response, crate::cloud_plan::CloudPlanResponseV1);
+schema_fn!(
+    cloud_plan_response_v2,
+    crate::cloud_plan::CloudPlanResponseV2
+);
 schema_fn!(
     cloud_usage_page,
     crate::cloud_plan::CloudUsageWorkspacesResponseV1

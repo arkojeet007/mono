@@ -381,9 +381,11 @@ impl MainView {
                         tab.home = home;
                     }
                 }
+                let left = self.new_tab_in_front();
                 self.tabs_mut().select(i);
                 self.size_visible_groups();
                 self.apply_tab_pending(ws);
+                self.retire_new_tab(left);
             }
             None => {
                 if self.restoring {
@@ -836,7 +838,7 @@ impl MainView {
 
     /// The pane and index of a tab already showing `chat`, anywhere in the
     /// window.
-    fn chat_tab_showing(
+    pub(super) fn chat_tab_showing(
         &self,
         chat: koru_ai_ui::ChatId,
     ) -> Option<(super::panes::PanePath, usize)> {
@@ -1100,7 +1102,9 @@ impl MainView {
 
     fn focus_tab(&mut self, i: usize) {
         if i != self.tabs().active() {
+            let left = self.new_tab_in_front();
             let _ = self.select(i);
+            self.retire_new_tab(left);
         } else {
             self.size_visible_groups();
         }
@@ -1384,7 +1388,10 @@ impl MainView {
         }
         let slot = self.drop_slot.take();
         let intent = self.split_intent.take();
-        self.drop_document_into_pane(ws, doc, x, y, slot, intent)
+        let landed = self.drop_document_into_pane(ws, doc, x, y, slot, intent);
+        // Moved here, not opened.
+        self.tabs_arrived();
+        landed
     }
 
     /// The source half of a drop that landed in another window: commit the

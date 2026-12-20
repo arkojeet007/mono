@@ -27,130 +27,353 @@
 //! location and reads current Trash state there. A workspace-level result keeps
 //! its profile/workspace because that workspace itself is the destination.
 
+use std::sync::Arc;
+
 use koru_core::{NodeId, ProfileId, WorkspaceId};
 use koru_window::WindowRequest;
 use koru_workspace_host::{PaneRequest, SearchTargetDisposition, View};
 
 /// Host adapter for the shared search surface.
-pub(crate) struct SearchSurface(
-    koru_search_ui::SearchSurface,
-    /// A Bot chosen among the results, for the window to open
-    /// ([`Self::take_chosen_bot`]): no pane request names a Bot.
-    Option<uuid::Uuid>,
-);
+pub(crate) struct SearchSurface {
+    surface: koru_search_ui::LauncherSurface,
+    /// Whose standing queues were offered, to open one as its page.
+    home: Option<(ProfileId, WorkspaceId)>,
+    /// What was last handed to the surface, so an unchanged window hands it
+    /// nothing.
+    fed: Option<Feed>,
+}
+
+/// What the surface shows that only the window knows.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub(crate) struct Feed {
+    pub places: Vec<koru_search_ui::Place>,
+    /// What each New tile starts; `None` offers no tiles and no commands.
+    pub defaults: Option<koru_search_ui::NewDefaults>,
+    /// The pins: what each is called, the document, its workspace, and
+    /// whether it shows its title.
+    pub pins: Vec<(String, koru_core::DocumentId, WorkspaceId, bool)>,
+}
+
+/// What a person chose, for the window to do. Where it opens travels beside
+/// it: see [`SearchSurface::take_chosen`].
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Choice {
+    /// Something the shell finds the place of, as a link to it would.
+    Ask(PaneRequest),
+    /// A Bot, and the workspace its tab belongs in when that was said.
+    Bot {
+        bot: uuid::Uuid,
+        workspace: Option<WorkspaceId>,
+    },
+    /// A project, to be shown in its view.
+    Project(koru_session_protocol::ProjectId),
+    /// A page of Settings, by its token.
+    Settings(String),
+    /// A shell or an agent that is running.
+    Session(koru_session_protocol::SessionId),
+    /// A shell or an agent started before, by its profile's key and the
+    /// folder it was started in.
+    Terminal {
+        key: String,
+        folder: Option<String>,
+    },
+    New {
+        item: koru_search_ui::NewItem,
+        words: Option<String>,
+    },
+    Create(koru_search_ui::Create),
+    /// Something pasted, and what it becomes.
+    Pasted {
+        pasted: Arc<koru_search_ui::Pasted>,
+        into: koru_search_ui::PastedUse,
+        note: String,
+    },
+    /// A chat that was started outside Koru, with files.
+    ChatWith {
+        words: Option<String>,
+        send: bool,
+        attached: koru_agent_wire::Attached,
+    },
+    /// Do not go on saving what was pasted.
+    StopSaving,
+    Command(koru_search_ui::Command),
+    /// The list of open tabs.
+    OpenTabs,
+}
+
+impl Choice {
+    /// Whether it can be put beside what is open. Settings is one tab, a
+    /// running terminal is where it is, a project is in the sidebar, and the
+    /// rest open no page.
+    pub(crate) fn has_a_place(&self) -> bool {
+        use koru_search_ui::Command;
+        !matches!(
+            self,
+            Self::Settings(_)
+                | Self::Session(_)
+                | Self::Project(_)
+                | Self::OpenTabs
+                | Self::New {
+                    item: koru_search_ui::NewItem::Bot,
+                    ..
+                }
+                | Self::Command(Command::NewBot | Command::Import)
+        )
+    }
+
+    /// Whether another window can open on it: all but what belongs to this
+    /// one.
+    pub(crate) fn has_a_window(&self) -> bool {
+        !matches!(self, Self::OpenTabs | Self::Session(_) | Self::Project(_))
+    }
+}
 
 impl SearchSurface {
     /// The query box and its engine — see
-    /// [`koru_search_ui::SearchSurface::dictation_field`]. Forwarded rather
+    /// [`koru_search_ui::LauncherSurface::dictation_field`]. Forwarded rather
     /// than inherited, because this newtype inherits nothing.
     #[cfg(test)]
     pub(crate) fn dictation_field(
         &mut self,
     ) -> (&mut koru_ui::TextInput, &mut koru_draw::text::TextEngine) {
-        self.0.dictation_field()
+        self.surface.dictation_field()
     }
 
     /// Route through the surface so committing a query also refreshes results.
     pub(crate) fn dictate(&mut self, action: &koru_dictation::DictationAction) -> bool {
         match action {
-            koru_dictation::DictationAction::Begin { .. } => self.0.begin_dictation(),
+            koru_dictation::DictationAction::Begin { .. } => self.surface.begin_dictation(),
             koru_dictation::DictationAction::Update { text, .. } => {
-                self.0.update_dictation(text.as_str());
+                self.surface.update_dictation(text.as_str());
                 true
             }
             koru_dictation::DictationAction::Commit { text, .. } => {
-                self.0.commit_dictation(text.as_str());
+                self.surface.commit_dictation(text.as_str());
                 true
             }
             koru_dictation::DictationAction::Cancel { .. } => {
-                self.0.cancel_dictation();
+                self.surface.cancel_dictation();
                 true
             }
         }
     }
 
     pub(crate) fn new() -> Self {
-        Self(koru_search_ui::SearchSurface::new_at(gateway_root()), None)
+        Self::over(koru_search_ui::LauncherSurface::new_at(gateway_root()))
     }
 
     pub(crate) fn for_workspace(profile: ProfileId, workspace: WorkspaceId, name: String) -> Self {
-        Self(
-            koru_search_ui::SearchSurface::for_workspace_at(
-                store_profile(profile),
-                store_workspace(workspace),
-                name,
-                gateway_root(),
-            ),
-            None,
-        )
+        Self::over(koru_search_ui::LauncherSurface::for_workspace_at(
+            store_profile(profile),
+            store_workspace(workspace),
+            name,
+            gateway_root(),
+        ))
+    }
+
+    fn over(surface: koru_search_ui::LauncherSurface) -> Self {
+        Self {
+            surface,
+            home: None,
+            fed: None,
+        }
+    }
+
+    /// This surface is part of the window: the page of a New Tab, or the
+    /// panel over it.
+    pub(crate) fn host_in_app(&mut self, frame: koru_search_ui::LauncherFrame) {
+        self.surface
+            .set_host(Box::new(crate::mainview::launcher::host::WindowHost));
+        self.surface.host_in_app(frame);
+    }
+
+    /// The page is in front again.
+    pub(crate) fn revisit(&mut self) {
+        self.surface.revisit();
     }
 
     pub(crate) fn resume(&mut self) {
-        self.0.resume();
+        self.surface.resume();
     }
 
     /// Put `text` in the query as though it had been typed, and search.
     pub(crate) fn type_query(&mut self, text: &str) {
-        self.0.commit_dictation(text);
+        self.surface.commit_dictation(text);
     }
 
-    /// **Today, Next, Upcoming and Later are lists to the person looking for
-    /// them**, and they are in no index: they are pages this app computes.
-    /// So the app names them to the surface, which offers the ones the query
-    /// spells ahead of what the index found — and **so are the Bots**
-    /// (2026-11-23): a Bot lives in the Bots engine, not the Store's index,
-    /// and a person looks for it by its name. `queues` is whether Tasks is
-    /// on; `bots` is each Bot's id, name and face.
-    pub(crate) fn offer_places(
-        &mut self,
-        workspace: WorkspaceId,
-        queues: bool,
-        bots: impl IntoIterator<Item = (uuid::Uuid, String, u8)>,
-    ) {
-        use crate::panes::explore::rail;
-        let mut places: Vec<koru_search_ui::Place> = if queues {
-            QUEUES
-                .into_iter()
-                .map(|(word, bucket, shown)| koru_search_ui::Place {
-                    id: format!("{QUEUE_PREFIX}{word}"),
-                    workspace: store_workspace(workspace),
-                    name: rail::bucket_label(shown).to_owned(),
-                    glyph: rail::bucket_glyph(bucket),
-                    face: None,
-                })
-                .collect()
-        } else {
-            Vec::new()
+    /// Hand over what the window knows, when it has changed. `home` is the
+    /// profile and workspace the window is on.
+    pub(crate) fn feed(&mut self, home: Option<(ProfileId, WorkspaceId)>, feed: &Feed) -> bool {
+        self.home = home;
+        if self.fed.as_ref() == Some(feed) {
+            return false;
+        }
+        self.surface.set_places(feed.places.clone());
+        self.surface.set_new_defaults(feed.defaults.clone());
+        let pins: Vec<_> = feed
+            .pins
+            .iter()
+            .map(|(name, document, workspace, title)| {
+                (
+                    name.clone(),
+                    koru_store_core::ids::DocumentId::from_uuid(document.as_uuid()),
+                    store_workspace(*workspace),
+                    *title,
+                )
+            })
+            .collect();
+        self.surface.set_pinned(&pins);
+        self.fed = Some(feed.clone());
+        true
+    }
+
+    /// What was chosen since the last call, once, and where it was asked for.
+    pub(crate) fn take_chosen(&mut self) -> Option<(Choice, koru_search_ui::Disposition)> {
+        use koru_search_ui::LauncherAction;
+        if let Some(action) = self.surface.take_action() {
+            return match action {
+                LauncherAction::New {
+                    item,
+                    words,
+                    disposition,
+                } => Some((Choice::New { item, words }, disposition)),
+                LauncherAction::Create {
+                    create,
+                    disposition,
+                } => Some((Choice::Create(create), disposition)),
+                LauncherAction::Pasted {
+                    pasted,
+                    into,
+                    note,
+                    disposition,
+                } => Some((Choice::Pasted { pasted, into, note }, disposition)),
+                LauncherAction::StopSaving => Some((
+                    Choice::StopSaving,
+                    koru_search_ui::Disposition::CurrentWindow,
+                )),
+                LauncherAction::Command {
+                    command,
+                    disposition,
+                } => Some((Choice::Command(command), disposition)),
+                LauncherAction::Recent { item, disposition } => {
+                    Some((recent_choice(item, disposition)?, disposition))
+                }
+                // Only asked where no window says: this one has a profile and
+                // a workspace, and waits for nothing on its way.
+                LauncherAction::Destination { .. }
+                | LauncherAction::SetUp
+                | LauncherAction::SendAgain { .. }
+                | LauncherAction::ThrowAway { .. } => None,
+                LauncherAction::OpenTabs => {
+                    Some((Choice::OpenTabs, koru_search_ui::Disposition::CurrentWindow))
+                }
+            };
+        }
+        let target = self.surface.take_target()?;
+        let disposition = disposition_of(&target);
+        let koru_search_ui::Target::Place { id, .. } = target else {
+            return Some((Choice::Ask(pane_request(target)?), disposition));
         };
-        places.extend(
-            bots.into_iter()
-                .map(|(bot, name, face)| koru_search_ui::Place {
-                    id: format!("{BOT_PREFIX}{bot}"),
-                    workspace: store_workspace(workspace),
-                    name,
-                    glyph: koru_draw::icons::ROBOT,
-                    face: Some(face),
-                }),
-        );
-        self.0.set_places(places);
+        let choice = if let Some(bot) = place_after(&id, BOT_PREFIX) {
+            Choice::Bot {
+                bot,
+                workspace: None,
+            }
+        } else if let Some(session) = place_after(&id, SESSION_PREFIX) {
+            Choice::Session(session)
+        } else if let Some(project) = place_after(&id, PROJECT_PREFIX) {
+            Choice::Project(project)
+        } else if let Some(token) = id.strip_prefix(SETTINGS_PREFIX) {
+            Choice::Settings(token.to_owned())
+        } else {
+            let (profile, workspace) = self.home?;
+            Choice::Ask(PaneRequest::Navigate {
+                target: koru_workspace_host::NavigationTarget::TaskQueue {
+                    profile,
+                    workspace,
+                    bucket: queue_of(&id)?,
+                },
+                match_text: None,
+                disposition: host_disposition(disposition),
+            })
+        };
+        Some((choice, disposition))
     }
 
-    /// The Bot chosen among the results, taken once.
-    pub(crate) fn take_chosen_bot(&mut self) -> Option<uuid::Uuid> {
-        self.1.take()
+    /// Where `command` is on this surface.
+    pub(crate) fn place_of(
+        &self,
+        command: koru_search_ui::Command,
+    ) -> Option<koru_draw::geometry::Rect> {
+        self.surface.place_of(command)
     }
 
-    /// A Bot chosen among the results, as Enter or a click on its row
-    /// leaves it. `cfg(test)`: the container's tests have no index to find
-    /// a row in, and what they check is what the container does with one.
+    /// Whether nothing is typed.
+    pub(crate) fn query_is_empty(&self) -> bool {
+        self.surface.query_is_empty()
+    }
+
+    /// What was typed has been made into something: an empty box again.
+    pub(crate) fn clear_words(&mut self) {
+        self.surface.clear_words();
+    }
+
+    /// Whether `pasted` is what stands beside the words here.
+    pub(crate) fn holds(&self, pasted: &Arc<koru_search_ui::Pasted>) -> bool {
+        self.surface.holds(pasted)
+    }
+
+    /// Hold it, as after a paste.
     #[cfg(test)]
-    pub(crate) fn choose_bot_for_test(&mut self, bot: uuid::Uuid) {
-        self.1 = Some(bot);
+    pub(crate) fn attach(&mut self, pasted: koru_search_ui::Pasted) {
+        self.surface.attach(pasted);
     }
 
-    /// In-app search offers result navigation, with its keyboard hints below.
-    pub(crate) fn configure_modal(&mut self, chips: Vec<koru_search_ui::FooterChip>) {
-        self.0.set_footer_chips(chips);
+    #[cfg(test)]
+    pub(crate) fn pasted(&self) -> Option<Arc<koru_search_ui::Pasted>> {
+        self.surface.attached().cloned()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn warning(&self) -> Option<&str> {
+        self.surface.host_warning()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_saving(&self) -> bool {
+        self.surface.is_saving()
+    }
+
+    pub(crate) fn set_progress(&mut self, progress: Option<koru_search_ui::Progress>) {
+        self.surface.set_progress(progress);
+    }
+
+    pub(crate) fn set_warning(&mut self, warning: Option<String>) {
+        self.surface.set_host_warning(warning);
+    }
+
+    /// When Recent was last cleared, and whose.
+    pub(crate) fn recents_cleared(&self) -> Option<(ProfileId, i64)> {
+        self.surface
+            .recents_cleared()
+            .map(|(profile, at)| (ProfileId::from_uuid(profile.as_uuid()), at))
+    }
+
+    /// What it says to a screen reader, and where the keyboard is in it.
+    pub(crate) fn spoken(&self) -> (Vec<koru_draw::el::SemNode>, koru_draw::el::Key) {
+        (self.surface.semantics(), self.surface.semantic_focus())
+    }
+
+    pub(crate) fn spoken_revision(&self) -> u64 {
+        self.surface.semantics_revision()
+    }
+
+    pub(crate) fn focus_semantic(&mut self, key: koru_draw::el::Key) -> bool {
+        self.surface.focus_semantic(key)
+    }
+
+    pub(crate) fn press_semantic(&mut self, key: koru_draw::el::Key) -> bool {
+        self.surface.press_semantic(key)
     }
 
     pub(crate) fn draw_modal(
@@ -162,7 +385,7 @@ impl SearchSurface {
         pointer: (f32, f32),
     ) {
         koru_search_ui::SearchModal::new(viewport).draw(
-            &mut self.0,
+            &mut self.surface,
             scene,
             root,
             caret_on,
@@ -176,7 +399,7 @@ impl SearchSurface {
         workspace: WorkspaceId,
         name: String,
     ) {
-        self.0
+        self.surface
             .resume_in_workspace(store_profile(profile), store_workspace(workspace), name);
     }
 
@@ -193,7 +416,7 @@ impl SearchSurface {
     /// which is exactly why `koru_search_ui::workspace_scope` is unconditional.
     #[cfg(test)]
     pub(crate) fn workspace_scope(&self) -> Option<(ProfileId, WorkspaceId)> {
-        self.0.workspace_scope().map(|(profile, workspace)| {
+        self.surface.workspace_scope().map(|(profile, workspace)| {
             (
                 ProfileId::from_uuid(profile.as_uuid()),
                 WorkspaceId::from_uuid(workspace.as_uuid()),
@@ -212,11 +435,6 @@ fn store_workspace(id: WorkspaceId) -> koru_store_core::ids::WorkspaceId {
     koru_store_core::ids::WorkspaceId::from_uuid(id.as_uuid())
 }
 
-/// What the app should do about a result the person chose.
-///
-/// `None` when the target names a node this app cannot parse — the same shape
-/// the surface's own refusals have: a navigation that cannot be performed is
-/// declined rather than performed somewhere arbitrary.
 const QUEUE_PREFIX: &str = "queue:";
 
 /// The standing queues search offers, and the word each is named by in a
@@ -236,15 +454,96 @@ const QUEUES: [(
     ]
 };
 
-/// The prefix of a Bot's place id; the Bot's id follows.
+/// What each kind of place's id begins with; which one follows.
 const BOT_PREFIX: &str = "bot:";
+const SESSION_PREFIX: &str = "session:";
+const PROJECT_PREFIX: &str = "project:";
+const SETTINGS_PREFIX: &str = "settings:";
 
-/// The Bot a place id names.
-fn bot_of(id: &str) -> Option<uuid::Uuid> {
-    uuid::Uuid::parse_str(id.strip_prefix(BOT_PREFIX)?).ok()
+fn place_after<T: std::str::FromStr>(id: &str, prefix: &str) -> Option<T> {
+    id.strip_prefix(prefix)?.parse().ok()
 }
 
-/// The queue a place id names. A list's id never begins with the prefix.
+/// **Today, Next, Upcoming and Later are lists to the person looking for
+/// them**, and they are in no index: they are pages this app computes.
+pub(crate) fn queue_places(workspace: WorkspaceId) -> impl Iterator<Item = koru_search_ui::Place> {
+    use crate::panes::explore::rail;
+    QUEUES
+        .into_iter()
+        .map(move |(word, bucket, shown)| koru_search_ui::Place {
+            id: format!("{QUEUE_PREFIX}{word}"),
+            workspace: Some(store_workspace(workspace)),
+            detail: String::new(),
+            name: rail::bucket_label(shown).to_owned(),
+            glyph: rail::bucket_glyph(bucket),
+            face: None,
+        })
+}
+
+/// A Bot lives in the Bots engine, not the Store's index, and a person looks
+/// for it by its name (2026-11-23).
+pub(crate) fn bot_place(
+    workspace: WorkspaceId,
+    bot: uuid::Uuid,
+    name: String,
+    face: u8,
+) -> koru_search_ui::Place {
+    koru_search_ui::Place {
+        id: format!("{BOT_PREFIX}{bot}"),
+        workspace: Some(store_workspace(workspace)),
+        detail: String::new(),
+        name,
+        glyph: koru_draw::icons::ROBOT,
+        face: Some(face),
+    }
+}
+
+/// A shell or an agent that is running. It belongs to no workspace.
+pub(crate) fn session_place(
+    session: koru_session_protocol::SessionId,
+    name: String,
+    glyph: char,
+) -> koru_search_ui::Place {
+    koru_search_ui::Place {
+        id: format!("{SESSION_PREFIX}{session}"),
+        workspace: None,
+        detail: koru_i18n::t(koru_i18n::current(), koru_i18n::Key::LchRunning).to_owned(),
+        name,
+        glyph,
+        face: None,
+    }
+}
+
+/// A project the window's workspace shows.
+pub(crate) fn project_place(
+    workspace: WorkspaceId,
+    project: koru_session_protocol::ProjectId,
+    name: String,
+) -> koru_search_ui::Place {
+    koru_search_ui::Place {
+        id: format!("{PROJECT_PREFIX}{project}"),
+        workspace: Some(store_workspace(workspace)),
+        detail: koru_i18n::t(koru_i18n::current(), koru_i18n::Key::TerminalDetailProject)
+            .to_owned(),
+        name,
+        glyph: koru_draw::icons::CUBE,
+        face: None,
+    }
+}
+
+/// A page of Settings, named *Settings · Editor*.
+pub(crate) fn settings_place(page: koru_settings_ui::FoundPage) -> koru_search_ui::Place {
+    koru_search_ui::Place {
+        id: format!("{SETTINGS_PREFIX}{}", page.token()),
+        workspace: None,
+        detail: String::new(),
+        name: page.title(koru_i18n::current()),
+        glyph: koru_draw::icons::GEAR,
+        face: None,
+    }
+}
+
+/// The queue a place id names.
 fn queue_of(id: &str) -> Option<koru_core::tasks::Bucket> {
     let word = id.strip_prefix(QUEUE_PREFIX)?;
     QUEUES
@@ -253,6 +552,11 @@ fn queue_of(id: &str) -> Option<koru_core::tasks::Bucket> {
         .map(|(_, bucket, _)| bucket)
 }
 
+/// What the app should do about a result the person chose.
+///
+/// `None` when the target names a node this app cannot parse — the same shape
+/// the surface's own refusals have: a navigation that cannot be performed is
+/// declined rather than performed somewhere arbitrary.
 pub(crate) fn pane_request(target: koru_search_ui::Target) -> Option<PaneRequest> {
     let (profile, workspace, document, node, match_text, disposition) = match target {
         koru_search_ui::Target::Store {
@@ -264,6 +568,9 @@ pub(crate) fn pane_request(target: koru_search_ui::Target) -> Option<PaneRequest
             match_text,
             disposition,
         } => (profile, workspace, document, node, match_text, disposition),
+        // This app's own places are opened before it comes to this
+        // (`take_chosen`).
+        koru_search_ui::Target::Place { .. } => return None,
         koru_search_ui::Target::Chat { chat, block, .. } => {
             return Some(PaneRequest::OpenChatLink {
                 chat: chat.to_string(),
@@ -278,14 +585,13 @@ pub(crate) fn pane_request(target: koru_search_ui::Target) -> Option<PaneRequest
             list,
             disposition,
         } => {
-            // One of the standing queues, which this app named itself
-            // (`offer_queues`).
-            if let Some(bucket) = queue_of(&list) {
+            // The Inbox is the tasks in no list, which show among the queues.
+            if list == "inbox" {
                 return Some(PaneRequest::Navigate {
                     target: koru_workspace_host::NavigationTarget::TaskQueue {
                         profile: ProfileId::from_uuid(profile.as_uuid()),
                         workspace: WorkspaceId::from_uuid(workspace.as_uuid()),
-                        bucket,
+                        bucket: koru_core::tasks::Bucket::Later,
                     },
                     match_text: None,
                     disposition: host_disposition(disposition),
@@ -364,9 +670,89 @@ pub(crate) fn pane_request(target: koru_search_ui::Target) -> Option<PaneRequest
     })
 }
 
-fn host_disposition(disposition: koru_search_ui::Disposition) -> SearchTargetDisposition {
+/// Something opened before, opened again: where it is now is found the way a
+/// link to it is. `None` for an id this app cannot read.
+fn recent_choice(
+    item: koru_api_client::RecentItem,
+    disposition: koru_search_ui::Disposition,
+) -> Option<Choice> {
+    use koru_api_client::RecentKind;
+    use koru_workspace_host::NavigationTarget;
+    let profile = ProfileId::from_uuid(item.profile_id.as_uuid());
+    let workspace = item
+        .workspace_id
+        .map(|id| WorkspaceId::from_uuid(id.as_uuid()));
+    let document = |id: &str| {
+        uuid::Uuid::parse_str(id)
+            .ok()
+            .map(koru_core::DocumentId::from_uuid)
+    };
+    let target = match item.kind {
+        RecentKind::Document | RecentKind::Canvas => NavigationTarget::Document {
+            document: document(&item.target_id)?,
+            node: None,
+        },
+        RecentKind::Task => NavigationTarget::Task {
+            document: document(&item.target_id)?,
+            node: NodeId::parse(item.sub_id.as_deref()?)?,
+        },
+        // The Inbox is the tasks in no list, which show among the queues.
+        RecentKind::TaskList if item.target_id == "inbox" => NavigationTarget::TaskQueue {
+            profile,
+            workspace: workspace?,
+            bucket: koru_core::tasks::Bucket::Later,
+        },
+        RecentKind::TaskList => NavigationTarget::TaskList {
+            profile,
+            workspace: workspace?,
+            list: koru_core::ids::ListId::parse(&item.target_id)?,
+        },
+        RecentKind::Chat => {
+            return Some(Choice::Ask(PaneRequest::OpenChatLink {
+                chat: item.target_id,
+                block: None,
+            }));
+        }
+        RecentKind::Bot => {
+            return Some(Choice::Bot {
+                bot: uuid::Uuid::parse_str(&item.target_id).ok()?,
+                workspace,
+            });
+        }
+        RecentKind::Settings => return Some(Choice::Settings(item.target_id)),
+        RecentKind::Shell | RecentKind::AgentTerminal => {
+            return Some(Choice::Terminal {
+                key: item.target_id,
+                folder: item.sub_id,
+            });
+        }
+    };
+    Some(Choice::Ask(PaneRequest::Navigate {
+        target,
+        match_text: None,
+        disposition: host_disposition(disposition),
+    }))
+}
+
+fn disposition_of(target: &koru_search_ui::Target) -> koru_search_ui::Disposition {
+    match target {
+        koru_search_ui::Target::Store { disposition, .. }
+        | koru_search_ui::Target::List { disposition, .. }
+        | koru_search_ui::Target::Task { disposition, .. }
+        | koru_search_ui::Target::Chat { disposition, .. }
+        | koru_search_ui::Target::Place { disposition, .. } => *disposition,
+    }
+}
+
+pub(crate) fn host_disposition(
+    disposition: koru_search_ui::Disposition,
+) -> SearchTargetDisposition {
     match disposition {
-        koru_search_ui::Disposition::CurrentWindow => SearchTargetDisposition::CurrentWindow,
+        // Only a surface hosted in the app asks for a split, and the window
+        // answers that one itself.
+        koru_search_ui::Disposition::CurrentWindow | koru_search_ui::Disposition::Split => {
+            SearchTargetDisposition::CurrentWindow
+        }
         koru_search_ui::Disposition::NewWindow => SearchTargetDisposition::NewWindow,
     }
 }
@@ -381,7 +767,7 @@ impl View for SearchSurface {
         text: Option<&str>,
         mods: winit::keyboard::ModifiersState,
     ) -> bool {
-        self.0.key(key, text, mods)
+        self.surface.key(key, text, mods)
     }
 
     fn mouse_down(
@@ -391,15 +777,15 @@ impl View for SearchSurface {
         y: f32,
         ctrl: bool,
     ) -> bool {
-        self.0.mouse_down(x, y, ctrl)
+        self.surface.mouse_down(x, y, ctrl)
     }
 
     fn mouse_move(&mut self, x: f32, y: f32) -> bool {
-        self.0.mouse_move(x, y)
+        self.surface.mouse_move(x, y)
     }
 
     fn mouse_up(&mut self, _ws: &mut koru_core::schema::WorkspaceDoc) -> bool {
-        self.0.mouse_up()
+        self.surface.mouse_up()
     }
 
     fn mouse_double_click(
@@ -408,19 +794,19 @@ impl View for SearchSurface {
         x: f32,
         y: f32,
     ) -> bool {
-        self.0.mouse_double_click(x, y)
+        self.surface.mouse_double_click(x, y)
     }
 
     fn scroll_by(&mut self, delta: winit::event::MouseScrollDelta) {
-        self.0.scroll_by(delta);
+        self.surface.scroll_by(delta);
     }
 
     fn set_viewport(&mut self, w: f32, h: f32) {
-        self.0.set_viewport(w, h);
+        self.surface.set_viewport(w, h);
     }
 
     fn cursor_icon(&self) -> winit::window::CursorIcon {
-        self.0.cursor_icon()
+        self.surface.cursor_icon()
     }
 
     /// **Both no-ops, and that is the point.** A document changing underneath
@@ -431,11 +817,11 @@ impl View for SearchSurface {
     fn reseat(&mut self, _ws: &koru_core::schema::WorkspaceDoc) {}
 
     fn invalidate(&mut self) {
-        self.0.invalidate();
+        self.surface.invalidate();
     }
 
     fn maintenance_deadline(&self) -> Option<std::time::Instant> {
-        self.0.maintenance_deadline()
+        self.surface.maintenance_deadline()
     }
 
     fn maintain(
@@ -443,11 +829,11 @@ impl View for SearchSurface {
         _ws: &mut koru_core::schema::WorkspaceDoc,
         now: std::time::Instant,
     ) -> bool {
-        self.0.maintain(now)
+        self.surface.maintain(now)
     }
 
     fn animating(&self) -> bool {
-        self.0.animating()
+        self.surface.animating()
     }
 
     fn draw(
@@ -459,27 +845,15 @@ impl View for SearchSurface {
         caret_on: bool,
         pointer: (f32, f32),
     ) {
-        self.0.draw(scene, root, caret_on, pointer);
+        self.surface.draw(scene, root, caret_on, pointer);
     }
 
     fn is_global_search(&self) -> bool {
-        self.0.is_global_search()
-    }
-
-    fn take_pane_request(&mut self) -> Option<PaneRequest> {
-        let target = self.0.take_target()?;
-        // A Bot is the window's to open, not a pane request's.
-        if let koru_search_ui::Target::List { list, .. } = &target
-            && let Some(bot) = bot_of(list)
-        {
-            self.1 = Some(bot);
-            return None;
-        }
-        pane_request(target)
+        self.surface.is_global_search()
     }
 
     fn take_window_request(&mut self) -> Option<WindowRequest> {
-        self.0.take_window_request()
+        self.surface.take_window_request()
     }
 }
 

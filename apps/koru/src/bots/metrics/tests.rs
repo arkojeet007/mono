@@ -248,6 +248,7 @@ fn a_range_hit_never_bypasses_expiry_or_refresh() {
 
 #[test]
 fn scope_filter_sits_under_the_heading_and_clears_to_all_bots() {
+    let _theme = crate::tests::lock_theme();
     let mut v = fixture();
     v.state.scope = MetricsScope::Bot(BotId::mint());
     Arc::get_mut(v.state.data.as_mut().unwrap())
@@ -414,6 +415,10 @@ fn hidden_and_workspace_switches_retire_results_and_deadlines() {
 }
 #[test]
 fn zero_buckets_and_final_bot_have_reachable_measured_bounds() {
+    // Hold THEME_LOCK so concurrent tests that switch the process-global UI
+    // font (e.g. Segoe UI <-> Inter) cannot change wrapped text heights
+    // between `build(0.)` (`reveal`) and `build(offset)`.
+    let _theme = crate::tests::lock_theme();
     let mut v = fixture();
     for lang in Lang::ALL {
         for width in [355., 1220.] {

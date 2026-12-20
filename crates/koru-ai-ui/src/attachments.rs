@@ -26,7 +26,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
-use koru_ai_core::attachments::{AttachmentFamily, allowed_type, extension_of};
+use koru_ai_core::attachments::{AttachmentFamily, allowed_type, extension_of, screenshot_name};
 use koru_ai_core::{
     AttachmentKind, AttachmentSource, ChatAttachment, ChatAttachmentId, ChatId, WorkspaceFileOrigin,
 };
@@ -47,7 +47,7 @@ use winit::event::MouseScrollDelta;
 use winit::keyboard::{Key as KeyPress, ModifiersState};
 use winit::window::CursorIcon;
 
-use super::{COMPOSER_PAD_TOP, COMPOSER_PAD_X, ChatSurface, LoadedImage, agents};
+use super::{Brought, COMPOSER_PAD_TOP, COMPOSER_PAD_X, ChatSurface, LoadedImage, agents};
 
 /// Sent pills use the same row gap and maximum width as composer chips.
 pub(crate) const TILE_GAP: f32 = crate::composer_band::GAP;
@@ -179,6 +179,23 @@ impl Draft {
             byte_count: png.bytes.len() as u64,
             state: DraftState::Storing,
             bytes: Some(png.bytes.into()),
+            path: None,
+            reference_path: None,
+            origin: None,
+        }
+    }
+
+    /// A pasted text of more than a line. The agent reads it as a file.
+    pub(crate) fn pasted_text(text: String, file_name: String) -> Self {
+        Self {
+            id: ChatAttachmentId::new(),
+            file_name,
+            source: AttachmentSource::Clipboard,
+            kind: AttachmentKind::File,
+            size: None,
+            byte_count: text.len() as u64,
+            state: DraftState::Storing,
+            bytes: Some(text.into()),
             path: None,
             reference_path: None,
             origin: None,
@@ -613,33 +630,6 @@ fn chip_label(name: &str, kind: AttachmentKind) -> std::borrow::Cow<'_, str> {
     let start: String = stem.chars().take(6).collect();
     let end: String = stem.chars().skip(length - 6).collect();
     std::borrow::Cow::Owned(format!("{start}…{end}{extension}"))
-}
-
-/// `screenshot-YYYY-MM-DD-HHMMSS.png`, in UTC: ASCII, untranslated, a real
-/// file name (chat-attachments §6).
-pub(crate) fn screenshot_name(now: std::time::SystemTime) -> String {
-    let seconds = now
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs())
-        .unwrap_or_default();
-    let days = (seconds / 86_400) as i64;
-    let of_day = seconds % 86_400;
-    // Howard Hinnant's days-to-civil.
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    format!(
-        "screenshot-{year:04}-{month:02}-{day:02}-{:02}{:02}{:02}.png",
-        of_day / 3_600,
-        of_day % 3_600 / 60,
-        of_day % 60
-    )
 }
 
 /// A copied file the upload thread could not read: gone, locked, or a
@@ -1530,7 +1520,7 @@ impl ChatSurface {
             return false;
         }
         if !self.chat_takes_attachments() {
-            self.status = Some(koru_i18n::t(self.lang, Key::AiAttachmentsAgentsOnly).to_owned());
+            self.refuse_brought();
             return true;
         }
         if self.clipboard_reading {
@@ -1546,8 +1536,55 @@ impl ChatSurface {
             }
             return true;
         }
+        if !self.brought.is_empty() {
+            for brought in std::mem::take(&mut self.brought) {
+                self.attach_brought(brought);
+            }
+            return true;
+        }
         self.clipboard_reading = self.attachment_work.read_clipboard();
         self.clipboard_reading
+    }
+
+    fn attach_brought(&mut self, brought: Brought) {
+        use koru_clipboard::AttachmentPayload::{Bitmap, Files};
+        match brought {
+            Brought::Picture(png) => self.on_clipboard(Ok(Bitmap(png))),
+            Brought::Files(paths) => self.on_clipboard(Ok(Files(paths))),
+            Brought::Text(text) => {
+                if let Some(chat) = self.current_chat_id() {
+                    let name = self.pasted_text_name();
+                    self.add_draft(chat, Draft::pasted_text(text, name));
+                }
+            }
+            Brought::PictureFile(path) => {
+                if let Some(chat) = self.current_chat_id() {
+                    let mut draft = Draft::from_path(path, AttachmentSource::Clipboard);
+                    draft.file_name = screenshot_name(std::time::SystemTime::now());
+                    self.add_draft(chat, draft);
+                }
+            }
+        }
+    }
+
+    /// *Pasted text*, with a number from the second in the same message on:
+    /// the agent tells them apart by name.
+    fn pasted_text_name(&self) -> String {
+        let name = koru_i18n::t(self.lang, Key::LchPastedText);
+        let taken = |file: &str| self.strip().iter().any(|draft| draft.file_name == file);
+        (1..)
+            .map(|n| match n {
+                1 => format!("{name}.txt"),
+                n => format!("{name} {n}.txt"),
+            })
+            .find(|file| !taken(file))
+            .expect("a message holds only so many")
+    }
+
+    /// Whether a long text pasted now would stand beside the message.
+    pub(super) fn takes_text_aside(&self) -> bool {
+        self.chat_takes_attachments()
+            && self.strip().len() < koru_ai_core::attachments::MAX_ATTACHMENTS_PER_MESSAGE
     }
 
     /// Answers from the clipboard, upload and thumbnail threads.
@@ -1650,7 +1687,9 @@ impl ChatSurface {
             self.status = Some(koru_i18n::t(self.lang, Key::AiAttachmentLimit).to_owned());
             return;
         }
-        if let Some(bytes) = &draft.bytes {
+        if let Some(bytes) = &draft.bytes
+            && draft.kind == AttachmentKind::Image
+        {
             // Shared, not copied: the bytes are counted, never duplicated.
             self.thumbnails.pending(draft.id);
             self.attachment_work.decode(draft.id, bytes.clone());

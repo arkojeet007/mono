@@ -90,10 +90,19 @@ fn worker_failures_retain_cloud_request_identity_before_admission() {
     }
 }
 
-struct StoragePlan(bool);
+/// What the account server answers for the plan.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Server {
+    /// Serves the v2 plan.
+    Current,
+    /// Older: v2 is unknown (404), V1 answers.
+    Older,
+    /// Down: every read fails.
+    Down,
+}
+struct StoragePlan(Server);
 impl Transport for StoragePlan {
     fn send(&self, request: HttpRequest) -> Result<HttpResponse, TransportError> {
-        assert_eq!(request.path_and_query, "/v1/account/cloud-plan");
         assert!(
             request
                 .headers
@@ -105,23 +114,55 @@ impl Transport for StoragePlan {
             "/../koru-account-wire/src/cloud_plan.fixtures.json"
         )))
         .unwrap();
+        let v1 = fixtures["fixtures"][0]["response"].clone();
+        let (status, body) = match (self.0, request.path_and_query.as_str()) {
+            (Server::Down, "/v2/account/cloud-plan") => (503, Vec::new()),
+            (Server::Older, "/v2/account/cloud-plan") => (
+                404,
+                br#"{"code":"not_found","message":"not found"}"#.to_vec(),
+            ),
+            (Server::Older, "/v1/account/cloud-plan") => (200, serde_json::to_vec(&v1).unwrap()),
+            (Server::Current, "/v2/account/cloud-plan") => {
+                // The V1 fixture's Plus plan, read as v2: stored and reserved
+                // bytes apart, and no daily count for Plus.
+                let usage = &v1["usage"];
+                let v2 = serde_json::json!({
+                    "contract": "cloud-plan-v2",
+                    "revision": v1["revision"],
+                    "policy_revision": v1["policy_revision"],
+                    "evaluated_at_millis": v1["evaluated_at_millis"],
+                    "valid_until_millis": v1["valid_until_millis"],
+                    "policy": v1["policy"],
+                    "usage": {
+                        "state": usage["state"],
+                        "reason": usage["reason"],
+                        "algorithm": usage["algorithm"],
+                        "generation": usage["generation"],
+                        "stored_bytes": usage["used_bytes"],
+                        "reserved_bytes": usage["reserved_bytes"],
+                        "total_bytes": usage["total_bytes"],
+                        "headroom_bytes": usage["upload_headroom_bytes"],
+                    },
+                    "assistant_calls": null,
+                });
+                (200, serde_json::to_vec(&v2).unwrap())
+            }
+            (server, path) => panic!("{server:?} was asked for {path}"),
+        };
         Ok(HttpResponse {
             document_removal: false,
-            status: if self.0 { 200 } else { 503 },
-            body: if self.0 {
-                serde_json::to_vec(&fixtures["fixtures"][0]["response"]).unwrap()
-            } else {
-                Vec::new()
-            },
+            status,
+            body,
         })
     }
 }
 
 #[test]
 fn storage_read_is_targeted_typed_and_preserves_sign_in_on_failure() {
-    for available in [true, false] {
+    for server in [Server::Current, Server::Older, Server::Down] {
+        let available = server != Server::Down;
         let mut service = ProductionAccountService::with_client(
-            AccountClient::with_transport(Arc::new(StoragePlan(available))),
+            AccountClient::with_transport(Arc::new(StoragePlan(server))),
             signed_descriptor(),
             "test".into(),
         );
@@ -154,8 +195,14 @@ fn storage_read_is_targeted_typed_and_preserves_sign_in_on_failure() {
         assert_eq!(request_id, 42);
         assert_eq!(payload.is_some(), available);
         if let Some(payload) = payload {
-            let _: koru_account_wire::cloud_plan::CloudPlanResponseV1 =
-                serde_json::from_str(payload.as_str()).unwrap();
+            // The app is handed whichever version the server spoke.
+            if server == Server::Current {
+                let _: koru_account_wire::cloud_plan::CloudPlanResponseV2 =
+                    serde_json::from_str(payload.as_str()).unwrap();
+            } else {
+                let _: koru_account_wire::cloud_plan::CloudPlanResponseV1 =
+                    serde_json::from_str(payload.as_str()).unwrap();
+            }
         }
     }
     assert_eq!(

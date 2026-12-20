@@ -845,49 +845,6 @@ impl MainView {
         false
     }
 
-    /// **Create a bot** (S8) — the roster's heading or its empty state:
-    /// a Bot tab in create mode for the window's workspace, or the create
-    /// tab with nothing sent yet that is already open for it, brought
-    /// forward rather than a second one beside it. `false` with no
-    /// workspace to create in.
-    ///
-    /// The heading's `+` and the roster's *Create a bot* now open the *New
-    /// bot* dialog (QUESTIONS O155, `mainview/new_bot.rs`); this form is in
-    /// the strip only when that dialog is closed during a creation. This
-    /// door is kept for a caller that wants the form with no dialog.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(super) fn open_bot_create_tab(&mut self) -> bool {
-        if !crate::bots::shown() {
-            return false;
-        }
-        let Some(home) = self
-            .current_workspace()
-            .map(|id| koru_store_core::ids::WorkspaceId::from_uuid(id.as_uuid()))
-        else {
-            return false;
-        };
-        let open = self.panes.iter_groups().find_map(|(path, group)| {
-            group
-                .tabs()
-                .iter()
-                .position(|tab| {
-                    matches!(&tab.view, TabView::Bot(view)
-                        if view.create_untouched() && view.home() == Some(home))
-                })
-                .map(|index| (path, index))
-        });
-        self.record_jump();
-        if let Some((path, index)) = open {
-            self.panes.set_focus(path);
-            let _ = self.select(index);
-            return true;
-        }
-        let view = BotView::creating(home, self.workspace_name(home));
-        self.tabs_mut().push(Tab::bot(view));
-        self.mark_tab_widths_stale();
-        true
-    }
-
     /// Leave the Bot tab and its unsaved drafts in place while managing providers.
     pub(super) fn open_pending_bot_providers(&mut self) -> bool {
         let TabView::Bot(view) = self.active_view() else {

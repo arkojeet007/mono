@@ -285,11 +285,22 @@ pub trait Backend {
 /// listing and the thing it listed could disagree with nothing to detect it.
 /// Every operation that can name a document therefore asks
 /// [`Open::is_manifest`] first, and there is exactly one copy of the answer.
+/// Maximum clean, idle `LoroDoc`s held in memory per open workspace.
+///
+/// Bulk imports and projection sweeps touch tens of thousands of documents;
+/// keeping every opened `LoroDoc` resident forever balloons the Store process
+/// to multiple gigabytes. Clean documents with no active [`CommitWindow`] are
+/// evicted LRU and transparently reopened from SQLite on next access.
+const MAX_OPEN_DOCUMENTS: usize = 256;
+
 struct Open<W> {
     repo: W,
     manifest: Manifest,
     /// Only the documents somebody has asked for — and never the manifest.
     documents: HashMap<DocumentId, LiveDocument>,
+    /// Monotonic recency stamp for LRU eviction of clean idle `documents`.
+    last_used: HashMap<DocumentId, u64>,
+    access_seq: u64,
     windows: HashMap<DocumentId, CommitWindow>,
     /// The manifest's own document id, so it is addressable like any other.
     manifest_id: DocumentId,
@@ -481,6 +492,38 @@ impl<W> Open<W> {
         }
         let live = self.documents.get(&document)?;
         Some((live.encoded_version(), live.encoded_frontiers()))
+    }
+
+    fn touch(&mut self, document: DocumentId) {
+        self.access_seq = self.access_seq.wrapping_add(1);
+        self.last_used.insert(document, self.access_seq);
+    }
+
+    fn insert_document(&mut self, document: DocumentId, live: LiveDocument) {
+        self.documents.insert(document, live);
+        self.touch(document);
+        self.evict_idle_documents(document);
+    }
+
+    fn remove_document(&mut self, document: &DocumentId) {
+        self.documents.remove(document);
+        self.last_used.remove(document);
+    }
+
+    fn evict_idle_documents(&mut self, keep: DocumentId) {
+        while self.documents.len() > MAX_OPEN_DOCUMENTS {
+            let victim = self
+                .documents
+                .keys()
+                .copied()
+                .filter(|id| *id != keep && !self.windows.contains_key(id))
+                .min_by_key(|id| self.last_used.get(id).copied().unwrap_or(0));
+            let Some(victim) = victim else {
+                break;
+            };
+            self.documents.remove(&victim);
+            self.last_used.remove(&victim);
+        }
     }
 }
 
@@ -2009,7 +2052,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         {
             return Ok(false);
         }
-        open.documents.remove(&document);
+        open.remove_document(&document);
         open.windows.remove(&document);
         open.repo.drop_document(document)?;
         if self.catalog.locate(document)? == Some(workspace) {
@@ -2046,7 +2089,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         if !cloud_confirmed.includes_vv(&local) {
             return Ok(false);
         }
-        open.documents.remove(&document);
+        open.remove_document(&document);
         open.windows.remove(&document);
         open.repo.drop_document(document)?;
         if self.catalog.locate(document)? == Some(workspace) {
@@ -3302,12 +3345,10 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         {
             for id in &ids {
                 self.ensure_document(source, *id)?;
-            }
-            let src = &self.open[&source];
-            for id in &ids {
-                let bytes = src.documents[id].export_snapshot()?;
+                let bytes = self.open[&source].documents[id].export_snapshot()?;
                 snapshots.push((*id, bytes));
             }
+            let src = &self.open[&source];
             // Every blob the source workspace is associated with. The target
             // gains the same associations below; extras are harmless and a
             // miss would break images after the move.
@@ -3512,7 +3553,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             // source still held the id under the covers. Target already has
             // the snapshots; drop source rows now.
             for id in &ids {
-                open.documents.remove(id);
+                open.remove_document(id);
                 open.repo.drop_document(*id)?;
             }
             delta
@@ -3706,7 +3747,9 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             if !open.documents.contains_key(&document) {
                 let live = open_document(&open.repo, document)?.into_value();
                 live.set_peer_id(self.peer_id)?;
-                open.documents.insert(document, live);
+                open.insert_document(document, live);
+            } else {
+                open.touch(document);
             }
 
             if !durable.replayed {
@@ -5804,6 +5847,8 @@ impl<C: Catalog, B: Backend> Store<C, B> {
                 repo,
                 manifest,
                 documents: HashMap::new(),
+                last_used: HashMap::new(),
+                access_seq: 0,
                 windows: HashMap::new(),
                 manifest_id,
             },
@@ -6062,11 +6107,14 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             return Err(Error::bare(Code::DocumentNotFound));
         }
         self.ensure_open(workspace)?;
-        let open = &self.open[&workspace];
-        if open.is_manifest(document) || open.documents.contains_key(&document) {
+        let open = self.open.get_mut(&workspace).expect("just opened");
+        if open.is_manifest(document) {
             return Ok(());
         }
-        let open = self.open.get_mut(&workspace).expect("just opened");
+        if open.documents.contains_key(&document) {
+            open.touch(document);
+            return Ok(());
+        }
         if open.repo.document(document)?.is_none() {
             return Err(Error::bare(Code::DocumentNotFound));
         }
@@ -6094,7 +6142,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             tracing::debug!(%workspace, %document, "repaired absent durable document position after replay");
         }
         live.set_peer_id(self.peer_id)?;
-        open.documents.insert(document, live);
+        open.insert_document(document, live);
         // Same repair as the manifest's at workspace open: the journal was
         // just replayed to load this document, so an overdue checkpoint is
         // taken here rather than waiting for an edit that may never come.

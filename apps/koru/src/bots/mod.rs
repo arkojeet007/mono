@@ -33,6 +33,7 @@
 //! - **A hidden roster does no work.** It asks nothing and lays nothing out
 //!   while another view is showing; being shown again asks once.
 
+pub(crate) mod allowance;
 pub(crate) mod artifacts;
 pub(crate) mod catalog;
 pub(crate) mod creation;

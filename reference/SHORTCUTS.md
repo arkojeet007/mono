@@ -37,9 +37,9 @@ Chords are shown as this platform writes them.
 | | |
 | --- | --- |
 | `Ctrl+T` | New tab |
-| `Ctrl+N` | New… |
+| `Ctrl+N` | New window |
 | `Ctrl+W` | Close tab |
-| `Ctrl+Shift+W` | Close all tabs |
+| `Ctrl+Shift+W` | Close other tabs |
 | `Ctrl+K` | Search |
 | `Ctrl+Shift+E` | Explore |
 | `Alt+H` | Home |
@@ -73,6 +73,7 @@ Chords are shown as this platform writes them.
 | `F6` | Focus window controls |
 | `Shift+F6` | Focus window controls, backwards |
 | `Ctrl+Shift+R` | Reminders |
+| `Ctrl+Shift+A` | Assign to Bot |
 | `Ctrl+S` | Save or rename a snapshot |
 | `Ctrl+M` | Move to… |
 | `Ctrl+Enter` | Delegate the work |
@@ -144,3 +145,15 @@ Chords are shown as this platform writes them.
 | `←` | Previous result |
 | `→` | Next result |
 | `Alt+N` | Skip to the next result |
+
+## Launcher
+
+| | |
+| --- | --- |
+| `Alt+D` | New document |
+| `Alt+C` | New chat |
+| `Alt+T` | New task |
+| `Alt+B` | New bot |
+| `Alt+S` | New shell |
+| `Alt+A` | New agent terminal |
+| `Alt+F` | Save what was pasted to workspace files |

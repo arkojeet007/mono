@@ -222,7 +222,7 @@ pub const SPANISH: Vocabulary = Vocabulary {
     tomorrow: &["mañana", "manana"],
     yesterday: &["ayer"],
     in_word: &["en", "dentro"],
-    at_word: &["a", "alas"],
+    at_word: &["a", "ala", "alas"],
     am: &["am"],
     pm: &["pm"],
     units: &[

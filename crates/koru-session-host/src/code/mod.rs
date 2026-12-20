@@ -1372,8 +1372,8 @@ impl<R: GitRunner, F: CodeFs> CodeService<R, F> {
             Err(ProbeFailure::GitUnavailable { found_version }) => Err(SessionFailure {
                 code: ErrorCode::InvalidRequest,
                 message: match found_version {
-                    Some(v) => format!("Koru Code needs Git 2.36 or later (found {v})"),
-                    None => "Koru Code needs Git 2.36 or later".to_owned(),
+                    Some(v) => format!("Projects need Git 2.36 or later (found {v})"),
+                    None => "Projects need Git 2.36 or later".to_owned(),
                 },
             }),
             Err(ProbeFailure::Error(message)) => Err(internal_error(message)),

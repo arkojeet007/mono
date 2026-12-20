@@ -441,6 +441,9 @@ pub enum RateLimitScope {
     EmailChallengeVerify,
     EmailPasswordSourceAttempt,
     EmailPasswordAddressAttempt,
+    /// Koru Free's hosted assistant calls: one bucket per account per UTC
+    /// day, shared by every connection of the account.
+    McpToolCallAccount,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

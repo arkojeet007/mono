@@ -82,46 +82,6 @@ impl koru_export::BlobSource for StoreBlobSource {
     }
 }
 
-/// Blob destination for document import, backed by the current Store
-/// workspace. Format crates see only `BlobSink`, never the HTTP client.
-pub(crate) struct StoreBlobSink {
-    pub(crate) client: koru_api_client::Client,
-    pub(crate) workspace: koru_store_core::ids::WorkspaceId,
-}
-
-impl koru_import::BlobSink for StoreBlobSink {
-    fn put(
-        &self,
-        bytes: Vec<u8>,
-        mime: &str,
-        filename: Option<&str>,
-    ) -> Result<koru_import::StoredBlob, koru_import::ImportError> {
-        let blob = self
-            .client
-            .put_blob(self.workspace, bytes, mime, filename)
-            .map_err(|error| koru_import::ImportError::new(error.to_string()))?;
-        Ok(koru_import::StoredBlob {
-            hash: blob.hash.as_str().to_owned(),
-            mime: blob.mime,
-        })
-    }
-    fn put_from(
-        &self,
-        factory: &(dyn Fn() -> Box<dyn std::io::Read + Send> + Send + Sync),
-        mime: &str,
-        filename: Option<&str>,
-    ) -> Result<koru_import::StoredBlob, koru_import::ImportError> {
-        let blob = self
-            .client
-            .put_blob_from(self.workspace, factory, mime, filename)
-            .map_err(|error| koru_import::ImportError::new(error.to_string()))?;
-        Ok(koru_import::StoredBlob {
-            hash: blob.hash.as_str().to_owned(),
-            mime: blob.mime,
-        })
-    }
-}
-
 /// Everything whose meaning is scoped to the open Profile and Workspace.
 pub(crate) struct ProfileRuntime {
     /// Temporary legacy folder owner. Removed with the scaffold in Plan 3.3.

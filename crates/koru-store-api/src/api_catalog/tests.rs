@@ -363,9 +363,10 @@ fn every_row_builds_and_the_paths_are_grouped() {
     // many documents in one call (`…/documents/import`) is one more public
     // row over one more path. Which files this device holds
     // (`…/file-locality`) is one more public row over one more path.
-    // Incremental document reads add one public path.
-    assert_eq!(ROUTES.len(), 139, "a row was added or removed");
-    assert_eq!(paths.len(), 115, "a path was added or removed");
+    // Incremental document reads add one public path. A workspace's task lists
+    // (`…/task-lists`, the launcher) are one more public row over one more path.
+    assert_eq!(ROUTES.len(), 140, "a row was added or removed");
+    assert_eq!(paths.len(), 116, "a path was added or removed");
 }
 
 #[test]

@@ -147,12 +147,30 @@ fn a_document_that_owns_its_window_draws_one() {
             title: "spec.md".to_string(),
             search: None,
             offline: None,
+            reserved: 0.0,
         })
     );
     assert_eq!(
         view.caption_hit(theme::MARGIN_X, 4.0),
         Some(CaptionHit::Caption)
     );
+}
+
+/// A host's own control in the caption has its room to itself: the buttons
+/// stay where they are, and the title gives way.
+#[test]
+fn a_host_gets_the_room_it_asked_for_in_the_caption() {
+    let (ws, view) = document();
+    assert_eq!(view.caption_right(), None, "a tab has no caption");
+    let mut view = view.owns_the_window(&ws);
+    Editing::set_viewport(&mut view, 900.0, 560.0);
+    let right = view.caption_right().expect("a caption of its own");
+    let buttons = koru_ui::caption::controls(Rect::new(0.0, 0.0, 900.0, theme::CAPTION_H));
+    assert!(right <= buttons[0].rect.x);
+    assert_eq!(view.window_chrome().unwrap().reserved, 0.0);
+    view.reserve_caption(140.0);
+    assert_eq!(view.window_chrome().unwrap().reserved, 140.0);
+    assert_eq!(view.caption_right(), Some(right));
 }
 
 /// **The window somebody put a document into is not the window that gets to

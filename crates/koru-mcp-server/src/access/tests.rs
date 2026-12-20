@@ -315,3 +315,21 @@ fn no_tool_input_names_a_profile_personal_unit_or_user_scope() {
         );
     }
 }
+
+/// **Local MCP has no daily count** (Koru Free fair use, D4): the daily
+/// allowance is the hosted host's, charged by the API, and nothing on the
+/// local path counts. Well past Koru Free's 500, every local call still
+/// reaches the backend and none is refused.
+#[test]
+fn local_calls_are_never_counted_against_a_daily_allowance() {
+    let backend = Arc::new(Recording::default());
+    let executor = WorkspaceToolExecutor::new(backend.clone());
+    let local = RequestContext::local();
+    for _ in 0..600 {
+        let answer = executor
+            .invoke(&local, "list_workspaces", json!({}))
+            .unwrap();
+        assert_eq!(answer["workspaces"].as_array().unwrap().len(), 2);
+    }
+    assert_eq!(backend.0.lock().unwrap().len(), 600);
+}

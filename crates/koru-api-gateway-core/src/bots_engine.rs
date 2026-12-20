@@ -159,6 +159,14 @@ impl GatewayState {
             .is_ok()
     }
 }
+fn name_of(read: Result<Value, Error>) -> Result<Option<String>, Error> {
+    let bot: person::Bot = match read {
+        Ok(value) => serde_json::from_value(value).map_err(|_| Error::StorageUnavailable)?,
+        Err(Error::NotFound | Error::InTrash) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    Ok((bot.lifecycle != person::Lifecycle::Trashed).then_some(bot.definition.name))
+}
 fn authority_error(error: BotError) -> Error {
     match error {
         BotError::Forbidden | BotError::NotFound => Error::NotAllowed,
@@ -209,6 +217,18 @@ impl Gateway {
         self.execute_owner(owner, command)
     }
     /// Only called after first-party authentication and current owner lookup.
+    /// What this person's Bot is called, or `None` when it is in the Trash or
+    /// no longer exists. An error says nothing about the Bot.
+    pub(crate) fn bot_name(&self, bot: uuid::Uuid) -> Result<Option<String>, Error> {
+        let owner = self.authority.owner().map_err(authority_error)?;
+        let read = self.execute_owner(
+            owner,
+            Command::Read {
+                query: Query::Bot { bot },
+            },
+        );
+        name_of(read)
+    }
     fn execute_owner(
         &self,
         owner: koru_ai_core::bots::BotOwner,

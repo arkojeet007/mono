@@ -218,6 +218,22 @@ fn activity_on_a_connection_that_has_gone_changes_nothing() {
     assert!(registry.is_empty());
 }
 
+/// The profile says which of two workspaces with one name this is. Where the
+/// two are called the same it says nothing, so it is left out.
+#[test]
+fn a_workspace_named_like_its_profile_is_named_once() {
+    let mut registry = Registry::new();
+    registry.hello_named(
+        ConnectionId(1),
+        Some(10),
+        ProfileId::new(),
+        WorkspaceId::new(),
+        "Personal",
+        "personal",
+    );
+    assert_eq!(registry.open_workspaces()[0].label, "personal");
+}
+
 #[test]
 fn open_workspaces_are_named_sorted_and_deduplicated() {
     let profile = ProfileId::new();
@@ -248,11 +264,11 @@ fn open_workspaces_are_named_sorted_and_deduplicated() {
         vec![
             OpenWorkspace {
                 connection: ConnectionId(2),
-                label: "Alpha — Personal".into(),
+                label: "Alpha · Personal".into(),
             },
             OpenWorkspace {
                 connection: ConnectionId(1),
-                label: "Beta — Personal".into(),
+                label: "Beta · Personal".into(),
             },
         ]
     );

@@ -489,6 +489,14 @@ impl AiChatView {
         self.surface.send_to_bot(text)
     }
 
+    /// What is typed or attached here and has not been sent: the text, which
+    /// is empty when there are only attachments. `None` when nothing is.
+    pub fn unsent(&mut self) -> Option<String> {
+        self.surface
+            .has_unsent_draft()
+            .then(|| self.surface.dictation_composer().text())
+    }
+
     /// The message in the composer, chips in their `[[koru://doc/…]]`
     /// spelling.
     #[cfg(test)]
@@ -903,6 +911,17 @@ impl AiChatView {
     /// An account chosen or *Add account…* pressed in the picker.
     pub fn take_account_request(&mut self) -> Option<koru_ai_ui::AccountRequest> {
         self.surface.take_account_request()
+    }
+
+    pub fn set_allowance_banner(
+        &mut self,
+        banner: Option<koru_ai_ui::AllowanceBannerView>,
+    ) -> bool {
+        self.surface.set_allowance_banner(banner)
+    }
+
+    pub fn take_allowance_banner_action(&mut self) -> Option<koru_ai_ui::AllowanceBannerAction> {
+        self.surface.take_allowance_banner_action()
     }
 
     /// The `(agent_kind, account_id)` currently displayed in the open picker.

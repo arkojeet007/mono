@@ -293,6 +293,22 @@ fn each_theme_keeps_its_own_base_colour() {
     }
 }
 
+/// Each theme keeps its own Koru logo tone; neither is derived from the other,
+/// and `None` restores the colorful mark.
+#[test]
+fn each_theme_keeps_its_own_logo_color() {
+    set_logo_color(true, Some(0xF5F5F5));
+    assert_eq!(logo_color(true), Some(0xF5F5F5));
+    assert_eq!(logo_color(false), None, "the light logo tone is untouched");
+    set_logo_color(false, Some(0x191919));
+    assert_eq!(logo_color(false), Some(0x191919));
+    assert_eq!(logo_color(true), Some(0xF5F5F5));
+    set_logo_color(true, None);
+    set_logo_color(false, None);
+    assert_eq!(logo_color(false), None);
+    assert_eq!(logo_color(true), None);
+}
+
 /// **The app's text steps stay on whole pixels** (Steven, 2026-12-01: "so
 /// 110% doesn't get fractionalized"): at the default every chrome step is
 /// what it was; at 16 each grows by 16/14 and lands on a whole size, its

@@ -108,6 +108,22 @@ impl PageId {
         }
     }
 
+    /// What the page is filed under when it is remembered as opened.
+    pub(crate) fn token(self) -> &'static str {
+        match self {
+            Self::Host(_) => "",
+            Self::Appearance => "appearance",
+            Self::Editor => "editor",
+            Self::Voice => "voice",
+            Self::Reminders => "reminders",
+            Self::Terminal => "terminal",
+            Self::System => "system",
+            Self::Bots => "bots",
+            Self::Shortcuts => "shortcuts",
+            Self::AgentProviders => "agent_providers",
+        }
+    }
+
     pub(crate) fn description(self, lang: Lang) -> &'static str {
         match self {
             Self::Bots => koru_i18n::t(lang, Key::BotsEngineCapacityDescription),
@@ -130,13 +146,13 @@ impl PageId {
             Self::Bots => "bots capacity limit simultaneous concurrent sessions automatic memory",
             Self::Host(_) => "",
             Self::Appearance => {
-                "theme dark light system font fonts typeface density pinned tabs caret color cursor typography icon icons phosphor tabler lucide remix sample preview rendering hinting antialiasing msaa gamma cutoff offset pixels"
+                "theme dark light system logo tone colorful font fonts typeface density pinned tabs caret color cursor typography icon icons phosphor tabler lucide remix sample preview rendering hinting antialiasing msaa gamma cutoff offset pixels"
             }
             Self::Editor => {
                 "font fonts body headings code size weight sample preview page width layout background canvas spelling spell check language dictionary link links preview previews web url chat reply replies ip privacy"
             }
             Self::Voice => {
-                "voice dictation microphone mic audio usb input speech model quality shortcut consent language"
+                "voice dictation microphone mic audio usb input speech model quality shortcut consent language other apps global anywhere"
             }
             Self::Reminders => {
                 "reminder notification notifications sound tone week day end of day deliver test"
@@ -162,6 +178,7 @@ impl PageId {
             Self::Shortcuts => &[Key::SettingsShortcuts, Key::SettingsShortcutsDescription],
             Self::Appearance => &[
                 Key::SettingsTheme,
+                Key::SettingsLogoTone,
                 Key::SettingsIconStyle,
                 Key::SettingsScrollSpeed,
                 Key::SettingsScrollSpeedHint,
@@ -205,6 +222,8 @@ impl PageId {
                 Key::SettingsQuality,
                 Key::VoiceGlobalShortcut,
                 Key::SettingsConsent,
+                Key::SettingsVoiceOtherApps,
+                Key::SettingsVoiceDictateOtherApps,
             ],
             Self::Reminders => &[
                 Key::ReminderTitle,
@@ -245,8 +264,8 @@ impl PageId {
             .join(" ")
     }
 
-    /// Whether a sidebar search for `query` keeps this page.
-    pub(crate) fn matches(self, lang: Lang, query: &str) -> bool {
+    /// Whether a search for `query`, here or in the Launcher, keeps this page.
+    pub fn matches(self, lang: Lang, query: &str) -> bool {
         let query = query.trim().to_lowercase();
         if query.is_empty() {
             return true;
@@ -355,6 +374,7 @@ pub(crate) enum Widget {
         colors: Vec<Option<Color>>,
         selected: Option<usize>,
         first: usize,
+        colorful_first: bool,
     },
     Button {
         rect: Rect,
@@ -603,7 +623,10 @@ enum Spec {
     Segmented(Vec<(Action, String, bool)>),
     Dropdown(Vec<(Action, DropdownOption)>),
     Toggle(bool, Action),
-    Swatches(Vec<(Action, Option<Color>, bool)>),
+    Swatches {
+        items: Vec<(Action, Option<Color>, bool)>,
+        colorful_first: bool,
+    },
     Button(Action, String, koru_ui::ActionStyle),
     /// A button with a glyph after its words.
     IconButton(Action, String, koru_ui::ActionStyle, char),
@@ -1025,7 +1048,30 @@ impl<'a> Builder<'a> {
         hint: Option<&str>,
         items: Vec<(Action, Option<Color>, bool)>,
     ) {
-        self.row(label, hint, Spec::Swatches(items));
+        self.row(
+            label,
+            hint,
+            Spec::Swatches {
+                items,
+                colorful_first: false,
+            },
+        );
+    }
+
+    pub(crate) fn row_logo_swatches(
+        &mut self,
+        label: &str,
+        hint: Option<&str>,
+        items: Vec<(Action, Option<Color>, bool)>,
+    ) {
+        self.row(
+            label,
+            hint,
+            Spec::Swatches {
+                items,
+                colorful_first: true,
+            },
+        );
     }
 
     pub(crate) fn row_button(
@@ -1395,7 +1441,7 @@ impl<'a> Builder<'a> {
                 (Dropdown::width_for(self.engine, &options), Dropdown::H)
             }
             Spec::Toggle(..) => (Toggle::new(false).width(), Toggle::H),
-            Spec::Swatches(items) => {
+            Spec::Swatches { items, .. } => {
                 let colors: Vec<_> = items.iter().map(|(_, color, _)| *color).collect();
                 let row = koru_ui::ColorPickerRow::new(&colors);
                 (row.width(), row.height())
@@ -1485,7 +1531,10 @@ impl<'a> Builder<'a> {
                     hit,
                 }
             }
-            Spec::Swatches(items) => {
+            Spec::Swatches {
+                items,
+                colorful_first,
+            } => {
                 let selected = items.iter().position(|(_, _, on)| *on);
                 let first = self.laid.hits.len();
                 let colors: Vec<_> = items.iter().map(|(_, color, _)| *color).collect();
@@ -1500,6 +1549,7 @@ impl<'a> Builder<'a> {
                     colors,
                     selected,
                     first,
+                    colorful_first,
                 }
             }
             Spec::Link(action, label) => {

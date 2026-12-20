@@ -46,6 +46,10 @@ impl Failed {
         }
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.general.is_empty() && self.items.is_empty()
+    }
+
     /// Every reason as one line, an item's prefixed with its title. For the
     /// message of an import that brought in nothing, which has no note to
     /// lay them out in.
@@ -83,12 +87,31 @@ fn counted(reasons: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// High-level counts shown at the top of an `Import report` note.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct ImportReportSummary {
+    pub notes_imported: usize,
+    pub attachments_stored: usize,
+    pub already_known: usize,
+}
+
 pub(crate) fn document(
     workspace: koru_store_core::ids::WorkspaceId,
     parent: koru_store_core::ids::DocumentId,
     source: &Path,
     intro: &str,
     failed: &Failed,
+) -> Result<koru_import::ImportedDocument, String> {
+    document_with_summary(workspace, parent, source, intro, failed, None)
+}
+
+pub(crate) fn document_with_summary(
+    workspace: koru_store_core::ids::WorkspaceId,
+    parent: koru_store_core::ids::DocumentId,
+    source: &Path,
+    intro: &str,
+    failed: &Failed,
+    summary: Option<&ImportReportSummary>,
 ) -> Result<koru_import::ImportedDocument, String> {
     let text = |error: koru_core::node::ShapeError| error.to_string();
     let mut doc = koru_core::WorkspaceDoc::create(
@@ -99,8 +122,50 @@ pub(crate) fn document(
     let root = doc
         .insert(Parent::Root, Node::document("Import report").map_err(text)?)
         .map_err(|error| error.to_string())?;
-    doc.insert(Parent::Node(root), Node::paragraph(intro).map_err(text)?)
+    if let Some(summary) = summary {
+        let list = doc
+            .insert(Parent::Node(root), Node::list_block().map_err(text)?)
+            .map_err(|error| error.to_string())?;
+        doc.set_list_style(list, Some(ListStyle::Bullet))
+            .map_err(|error| error.to_string())?;
+        doc.insert(
+            Parent::Node(list),
+            Node::paragraph(format!("Notes imported: {}", summary.notes_imported)).map_err(text)?,
+        )
         .map_err(|error| error.to_string())?;
+        if summary.attachments_stored > 0 {
+            doc.insert(
+                Parent::Node(list),
+                Node::paragraph(format!(
+                    "Attachments stored: {}",
+                    summary.attachments_stored
+                ))
+                .map_err(text)?,
+            )
+            .map_err(|error| error.to_string())?;
+        }
+        if summary.already_known > 0 {
+            doc.insert(
+                Parent::Node(list),
+                Node::paragraph(format!(
+                    "Already in this workspace (skipped): {}",
+                    summary.already_known
+                ))
+                .map_err(text)?,
+            )
+            .map_err(|error| error.to_string())?;
+        }
+    }
+    if failed.is_empty() {
+        doc.insert(
+            Parent::Node(root),
+            Node::paragraph("All items from this import were brought in cleanly.").map_err(text)?,
+        )
+        .map_err(|error| error.to_string())?;
+    } else {
+        doc.insert(Parent::Node(root), Node::paragraph(intro).map_err(text)?)
+            .map_err(|error| error.to_string())?;
+    }
     for line in counted(&failed.general) {
         doc.insert(Parent::Node(root), Node::paragraph(line).map_err(text)?)
             .map_err(|error| error.to_string())?;
@@ -137,6 +202,7 @@ pub(crate) fn document(
 }
 
 /// One `Import report` note per source, each under the container that source made.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn documents(
     workspace: koru_store_core::ids::WorkspaceId,
     fallback_parent: koru_store_core::ids::DocumentId,
@@ -144,7 +210,35 @@ pub(crate) fn documents(
     failed: BTreeMap<PathBuf, Failed>,
     lang: koru_i18n::Lang,
 ) -> Vec<Result<koru_import::ImportedDocument, String>> {
+    documents_with_summary(
+        workspace,
+        fallback_parent,
+        source_roots,
+        failed,
+        &BTreeMap::new(),
+        false,
+        lang,
+    )
+}
+
+/// One `Import report` note per source. When `include_clean_sources` is true,
+/// every source in `source_roots` gets a report summarizing what was imported
+/// even when there were no warnings or failures.
+pub(crate) fn documents_with_summary(
+    workspace: koru_store_core::ids::WorkspaceId,
+    fallback_parent: koru_store_core::ids::DocumentId,
+    source_roots: &BTreeMap<PathBuf, koru_core::DocumentId>,
+    mut failed: BTreeMap<PathBuf, Failed>,
+    summaries: &BTreeMap<PathBuf, ImportReportSummary>,
+    include_clean_sources: bool,
+    lang: koru_i18n::Lang,
+) -> Vec<Result<koru_import::ImportedDocument, String>> {
     let intro = koru_i18n::t(lang, koru_i18n::Key::ImportFailedIntro);
+    if include_clean_sources {
+        for source in source_roots.keys() {
+            failed.entry(source.clone()).or_default();
+        }
+    }
     failed
         .into_iter()
         .map(|(source, failed)| {
@@ -153,7 +247,14 @@ pub(crate) fn documents(
                 .copied()
                 .map(|id| koru_store_core::ids::DocumentId::from_uuid(id.as_uuid()))
                 .unwrap_or(fallback_parent);
-            document(workspace, parent, &source, intro, &failed)
+            document_with_summary(
+                workspace,
+                parent,
+                &source,
+                intro,
+                &failed,
+                summaries.get(&source),
+            )
         })
         .collect()
 }

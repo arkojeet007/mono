@@ -94,8 +94,10 @@ mod tests;
 pub use action::{FontRole, Request};
 pub use links::SettingsLinks;
 pub use page::{PageGroup, PageId};
+mod find;
 mod host_pages;
 mod shortcuts;
+pub use find::{AccountPage, FoundPage, find_pages};
 pub use host_pages::HostPage;
 pub use reader::{
     READER_ITEMS_SHOWN, ReaderBlocked, ReaderDownloadEnd, ReaderDownloadStage, ReaderItemRow,
@@ -104,7 +106,7 @@ pub use reader::{
 pub use state::{
     AgentAccountLimit, AgentAccountRow, AgentAccounts, AgentAttention, AgentDefaults,
     AgentProviderRow, AgentProviderStatus, AgentUpdate, AiSlot, Availability, DictionaryRow,
-    NeededVersion, Notice, RendererRow, VoiceFacts,
+    NeededVersion, Notice, OtherApps, RendererRow, VoiceFacts,
 };
 
 use action::Action;
@@ -392,6 +394,11 @@ pub struct SettingsSurface {
     app_menu: Option<bool>,
 
     voice: VoiceFacts,
+    /// Dictation into other apps, as the host last read it from the Agent.
+    other_apps: Option<OtherApps>,
+    /// A chord was chosen here and the Agent has not yet said whether the
+    /// system gave it. Until it does, the row does not call the chord taken.
+    shortcut_awaited: bool,
     renderer: RendererRow,
     /// The coding agents on *Agent runtimes*, as the host last read them.
     agent_providers: Vec<AgentProviderRow>,
@@ -478,6 +485,8 @@ impl SettingsSurface {
             profiling: None,
             app_menu: None,
             voice: VoiceFacts::default(),
+            other_apps: None,
+            shortcut_awaited: false,
             renderer: RendererRow::none(),
             agent_providers: Vec::new(),
             agent_accounts: Vec::new(),
@@ -568,6 +577,21 @@ impl SettingsSurface {
     /// A fresh reading of what this machine offers dictation.
     pub fn set_voice_facts(&mut self, facts: VoiceFacts) {
         self.voice = facts;
+    }
+
+    /// What the Agent holds for dictation into other apps, each time it says.
+    ///
+    /// **Every reading ends the wait**, changed or not: the Agent says again
+    /// when a registration ends, and one that was refused leaves the chord as
+    /// it was.
+    pub fn set_other_apps(&mut self, facts: Option<OtherApps>) -> bool {
+        let changed = self.other_apps != facts || self.shortcut_awaited;
+        self.other_apps = facts;
+        self.shortcut_awaited = false;
+        if changed {
+            self.invalidate();
+        }
+        changed
     }
 
     /// The spelling preferences and their choices, as the host's globals hold
@@ -712,6 +736,23 @@ impl SettingsSurface {
         changed
     }
 
+    /// The switches this surface draws from the Global section and a host
+    /// with its own Global link saves ([`Request::SaveGlobal`]): *Start on
+    /// login*, dictation into other apps and its chord, as the host's link
+    /// holds them. Only those three: the rest of the section reaches such a
+    /// host's page by other setters, and taking the whole of it here would put
+    /// a value the page has just moved back for a moment. Answers whether
+    /// anything moved.
+    pub fn adopt_host_switches(&mut self, section: &GlobalSettings) -> bool {
+        let moved = self.global.start_on_login != section.start_on_login
+            || self.global.global_dictation_enabled != section.global_dictation_enabled
+            || self.global.global_dictation_shortcut != section.global_dictation_shortcut;
+        self.global.start_on_login = section.start_on_login;
+        self.global.global_dictation_enabled = section.global_dictation_enabled;
+        self.global.global_dictation_shortcut = section.global_dictation_shortcut.clone();
+        moved
+    }
+
     /// Take an authoritative Global section the **host's** link produced, for a
     /// host that already holds one. Answers whether anything this surface shows
     /// moved.
@@ -854,6 +895,10 @@ impl SettingsSurface {
                     .iter()
                     .find(|p| p.id == *id)
                     .is_some_and(|p| {
+                        let account = AccountPage::ALL.into_iter().find(|a| a.id() == p.id);
+                        if account.is_some_and(|page| page.matches(self.lang, &query)) {
+                            return true;
+                        }
                         format!("{} {}", p.group, p.label)
                             .to_lowercase()
                             .contains(&query.to_lowercase())
@@ -1131,6 +1176,8 @@ impl SettingsSurface {
             terminal,
             pinned_show_title,
             close_behavior,
+            other_apps,
+            shortcut_awaited,
             voice_language,
             voice_input,
             voice_tier,
@@ -1182,6 +1229,8 @@ impl SettingsSurface {
             close_behavior: *close_behavior,
             renderer,
             voice,
+            other_apps: other_apps.as_ref(),
+            shortcut_awaited: *shortcut_awaited,
             voice_language,
             voice_input,
             voice_tier: *voice_tier,
@@ -2591,6 +2640,7 @@ impl SettingsSurface {
                 colors,
                 selected,
                 first,
+                colorful_first,
             } => {
                 if let Some(at) = rects.first() {
                     let row = koru_ui::ColorPickerRow::new(colors)
@@ -2603,6 +2653,23 @@ impl SettingsSurface {
                         .alpha(alpha);
                     let rect = Rect::new(at.x, at.y, row.width(), row.height());
                     row.draw(scene_out, root, &mut self.engine, rect);
+                    if *colorful_first {
+                        const MARK: f32 = 16.0;
+                        let x = at.x + (at.w - MARK) * 0.5;
+                        let y = at.y + (at.h - MARK) * 0.5;
+                        if alpha < 1.0 {
+                            let clip = scene::rrect(at.x, at.y, at.w, at.h, 6.0);
+                            scene::fade_layer(scene_out, root, alpha, &clip);
+                            koru_ui::logo::KoruLogo::new(MARK)
+                                .colorful()
+                                .draw(scene_out, root, x, y);
+                            scene_out.pop_layer();
+                        } else {
+                            koru_ui::logo::KoruLogo::new(MARK)
+                                .colorful()
+                                .draw(scene_out, root, x, y);
+                        }
+                    }
                 }
             }
             Widget::Link { rect, label, hit } => {
@@ -2897,6 +2964,7 @@ impl SettingsSurface {
             Action::Font(role, family) => role.set(family),
             Action::DocTextSize(px) => theme::set_doc_text_size(Some(px)),
             Action::AppTextSize(px) => theme::set_app_text_size(Some(px)),
+            Action::LogoColor(dark, rgb) => theme::set_logo_color(dark, rgb),
             Action::BaseColor(dark, rgb) => theme::set_base_color(dark, rgb),
             Action::AccentColor(dark, rgb) => theme::set_accent_color(dark, rgb),
             Action::FontSetting(role, setting) => theme::set_font_setting(role.slot(), setting),
@@ -2983,6 +3051,36 @@ impl SettingsSurface {
                 start_on_login: Some(value),
                 ..GlobalPatch::default()
             }),
+            // **The first time, the Agent is also started at sign-in**, where
+            // it may be: a chord that stops answering after a restart is a
+            // switch that looks on and is not. Afterwards that is the System
+            // page's switch alone.
+            Action::GlobalDictation(on) => {
+                let first = self.global.global_dictation_enabled.is_none();
+                let starts = self
+                    .other_apps
+                    .as_ref()
+                    .is_some_and(|apps| apps.start_on_login);
+                self.patch_global(GlobalPatch {
+                    global_dictation_enabled: Some(on),
+                    start_on_login: (on && first && starts).then_some(true),
+                    ..GlobalPatch::default()
+                });
+            }
+            Action::GlobalDictationShortcut(chord) => {
+                if chord != self.global.global_dictation_shortcut {
+                    // The Agent says nothing about a chord it already holds.
+                    self.shortcut_awaited = self
+                        .other_apps
+                        .as_ref()
+                        .and_then(|apps| apps.shortcut.as_deref())
+                        != Some(chord.as_str());
+                    self.patch_global(GlobalPatch {
+                        global_dictation_shortcut: Some(chord),
+                        ..GlobalPatch::default()
+                    });
+                }
+            }
             // The switch moves at once and the host performs the write off
             // the event loop; the host's next reading of the record puts it
             // back if the write did not land.
@@ -3087,9 +3185,12 @@ impl SettingsSurface {
                 let current = self
                     .agent_accounts
                     .iter()
-                    .flat_map(|agent| &agent.rows)
-                    .find(|row| row.id.as_deref() == Some(id.as_str()))
-                    .map(|row| row.label.clone())
+                    .flat_map(|agent| agent.rows.iter().map(move |row| (agent.key.as_str(), row)))
+                    .find(|(key, row)| {
+                        row.id.as_deref() == Some(id.as_str())
+                            || (row.id.is_none() && id.strip_prefix("default:") == Some(*key))
+                    })
+                    .map(|(_, row)| row.label.clone())
                     .unwrap_or_default();
                 let mut field = TextInput::new(&mut self.engine, theme::role::row());
                 field.set_text(&mut self.engine, &current);
@@ -3147,9 +3248,18 @@ impl SettingsSurface {
     /// out so the control answers the press immediately; the authority's reply
     /// then replaces it, which is what makes a refusal reconcile rather than
     /// compound.
+    ///
+    /// **A host that holds the Global link saves it.** Two writers of one
+    /// section in one process would race, so a surface without the link hands
+    /// the patch over; without this a press would move the control and save
+    /// nothing.
     fn patch_global(&mut self, patch: GlobalPatch) {
         patch.clone().apply(&mut self.global);
-        self.links.save_global(patch);
+        if self.links.holds_global() {
+            self.links.save_global(patch);
+        } else {
+            self.requests.push(Request::SaveGlobal(Box::new(patch)));
+        }
         self.notice = None;
     }
 
@@ -3171,6 +3281,10 @@ impl SettingsSurface {
         };
         if (outstanding.start_on_login.is_some()
             && arriving.start_on_login != self.global.start_on_login)
+            || (outstanding.global_dictation_enabled.is_some()
+                && arriving.global_dictation_enabled != self.global.global_dictation_enabled)
+            || (outstanding.global_dictation_shortcut.is_some()
+                && arriving.global_dictation_shortcut != self.global.global_dictation_shortcut)
             || (!outstanding.bots_session_capacity.is_unchanged()
                 && arriving.bots_session_capacity != self.global.bots_session_capacity)
         {
@@ -3269,6 +3383,7 @@ fn clone_action(action: &Action) -> Action {
         Action::Font(role, family) => Action::Font(*role, *family),
         Action::DocTextSize(px) => Action::DocTextSize(*px),
         Action::AppTextSize(px) => Action::AppTextSize(*px),
+        Action::LogoColor(dark, rgb) => Action::LogoColor(*dark, *rgb),
         Action::BaseColor(dark, rgb) => Action::BaseColor(*dark, *rgb),
         Action::AccentColor(dark, rgb) => Action::AccentColor(*dark, *rgb),
         Action::FontSetting(role, setting) => Action::FontSetting(*role, setting.clone()),
@@ -3285,6 +3400,8 @@ fn clone_action(action: &Action) -> Action {
         Action::VoiceInput(v) => Action::VoiceInput(v.clone()),
         Action::VoiceTier(v) => Action::VoiceTier(*v),
         Action::VoiceGesture(v) => Action::VoiceGesture(*v),
+        Action::GlobalDictation(v) => Action::GlobalDictation(*v),
+        Action::GlobalDictationShortcut(v) => Action::GlobalDictationShortcut(v.clone()),
         Action::SpellcheckEnabled(v) => Action::SpellcheckEnabled(*v),
         Action::SpellcheckLanguage(v) => Action::SpellcheckLanguage(v.clone()),
         Action::LinkPreviews(v) => Action::LinkPreviews(*v),

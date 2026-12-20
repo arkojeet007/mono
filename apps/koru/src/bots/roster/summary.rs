@@ -27,12 +27,14 @@ pub(super) fn caption(bot: &RosterBot, lang: koru_i18n::Lang) -> String {
         .unwrap_or_default()
 }
 
-/// A semibold Bot name above its last message, both at the UI's 14 px.
+/// A semibold Bot name above its last message (or amber allowance-paused status),
+/// both at the UI's 14 px.
 pub(super) fn labels(
     bot: &RosterBot,
     selected: bool,
     lang: koru_i18n::Lang,
     movement: Option<koru_ai_ui::bot_move::Badge>,
+    allowance_subline: Option<String>,
 ) -> El {
     let mut labels = col("Bot labels").fill().gap(Space::S1).child(
         text(&bot.name)
@@ -46,6 +48,16 @@ pub(super) fn labels(
             .weight(koru_draw::theme::FontWeight::SemiBold)
             .truncate(),
     );
+    if let Some(subline) = allowance_subline {
+        labels = labels.child(
+            text(subline)
+                .named("Bot allowance paused")
+                .role(roles::META)
+                .ink(Ink::Notice)
+                .truncate(),
+        );
+        return labels;
+    }
     use koru_ai_ui::bot_move::Badge;
     let preview = match movement {
         Some(Badge::Cloud) => "Moving to cloud…".into(),

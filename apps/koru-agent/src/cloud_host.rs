@@ -271,6 +271,10 @@ impl Host for DesktopCloudHost {
         }
     }
 
+    fn is_ready(&self) -> bool {
+        self.control.control_session().is_some()
+    }
+
     fn local_workspace(
         &self,
         account: KoruIdentityId,
@@ -876,7 +880,7 @@ pub fn compose(
         .with_regional_credentials(policy.clone())
         .ok()?;
     let host = DesktopCloudHost::new(
-        control,
+        control.clone(),
         network.runtime().clone(),
         network.tokio().clone(),
         policy.region,
@@ -899,6 +903,12 @@ pub fn compose(
         host,
         move |_snapshot| waker.wake(crate::event::AgentEvent::AccountChanged),
     ));
+    let on_ready = Arc::downgrade(&coordinator);
+    control.set_on_session_ready(move || {
+        if let Some(coordinator) = on_ready.upgrade() {
+            coordinator.wake();
+        }
+    });
     let heartbeat = Arc::downgrade(&coordinator);
     if std::thread::Builder::new()
         .name("koru-agent cloud heartbeat".into())

@@ -668,3 +668,63 @@ fn a_multi_operation_command_answers_with_one_receipt_at_the_end() {
         "and it really did write more than one operation"
     );
 }
+
+/// Undoing a create deletes the task while it is exactly what was saved, and
+/// leaves nothing behind.
+#[test]
+fn an_unchanged_task_is_taken_back_whole() {
+    let mut doc = task_list(WorkspaceId::new());
+    let rows = doc.walk().unwrap().len();
+    let (node, ..) =
+        plant_native_task(&mut doc, "call the vet", Some(on("2026-09-04")), None, None).unwrap();
+    let planted = PlantedTask::read(&doc, node).unwrap();
+    assert!(take_back(&mut doc, &planted).unwrap());
+    assert!(task_titles(&doc).is_empty());
+    assert_eq!(doc.walk().unwrap().len(), rows);
+    assert!(
+        !take_back(&mut doc, &planted).unwrap(),
+        "a task that has gone is nothing to take back"
+    );
+}
+
+/// Anything added since the save keeps the task: its words, a level, a tick,
+/// a note under it.
+#[test]
+fn a_task_changed_since_it_was_saved_is_kept() {
+    type Change = fn(&mut WorkspaceDoc, NodeId);
+    let changes: [(&str, Change); 5] = [
+        ("its words", |doc, node| {
+            doc.set_text(node, "call the vet today").unwrap();
+        }),
+        ("a level", |doc, node| {
+            doc.set_attribute_on_all(&[node], KEY_PRIORITY, AttrValue::Text("high".into()))
+                .unwrap();
+        }),
+        ("a tick", |doc, node| {
+            koru_core::tasks::complete_task(
+                doc,
+                node,
+                koru_core::tasks::LifecycleReason::ExplicitComplete,
+                koru_core::time::DateOnly::parse("2026-09-01").unwrap(),
+            )
+            .unwrap();
+        }),
+        ("another day", |doc, node| {
+            tasks::set_due(doc, node, on("2026-09-05")).unwrap();
+        }),
+        ("a note under it", |doc, node| {
+            doc.insert(Parent::Node(node), Node::paragraph("ask for Rex").unwrap())
+                .unwrap();
+        }),
+    ];
+    for (what, change) in changes {
+        let mut doc = task_list(WorkspaceId::new());
+        let (node, ..) =
+            plant_native_task(&mut doc, "call the vet", Some(on("2026-09-04")), None, None)
+                .unwrap();
+        let planted = PlantedTask::read(&doc, node).unwrap();
+        change(&mut doc, node);
+        assert!(!take_back(&mut doc, &planted).unwrap(), "{what}");
+        assert_eq!(task_titles(&doc).len(), 1, "{what}");
+    }
+}

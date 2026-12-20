@@ -28,8 +28,8 @@ use winit::event::MouseScrollDelta;
 use winit::keyboard::{Key, ModifiersState};
 use winit::window::CursorIcon;
 
+use crate::code::agent_option::AgentOption;
 use crate::code::agent_picker::draw_agent_mark;
-use crate::code::dialog::AgentOption;
 use crate::code::sessions::{
     WorktreeSessionItem, WorktreeSessionTarget, format_relative_time, now_epoch_ms,
 };

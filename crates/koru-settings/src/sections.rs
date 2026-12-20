@@ -10,6 +10,8 @@
 //! different fields never clobber and the same field is simply
 //! last-committed-wins.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::values::{
@@ -191,6 +193,13 @@ pub struct GlobalSettings {
     /// The app's own text size. Follows the build's default until chosen.
     #[serde(default)]
     pub app_text_size: AppTextSizeSetting,
+    /// The Koru logo tone for the light theme, as `#rrggbb`; `null` shows the
+    /// colorful mark and is persisted as no key.
+    #[serde(default)]
+    pub logo_color_light: Option<RgbColor>,
+    /// The same for the dark theme, kept apart from the light one.
+    #[serde(default)]
+    pub logo_color_dark: Option<RgbColor>,
     /// The window's base color — the frame around the panes — for the light
     /// theme, as `#rrggbb`. `null` follows the theme, now and later, and is
     /// persisted as no key, like a font role that follows the app.
@@ -316,6 +325,19 @@ pub struct GlobalSettings {
     /// the named ones in the built-in order. Each key once.
     #[serde(default)]
     pub agent_order: Vec<String>,
+    /// **Where the launcher puts something new**, by workspace id, or `None`
+    /// for the workspace last used. One that is gone reads as `None`.
+    #[serde(default)]
+    pub launcher_destination_workspace: Option<String>,
+    /// **The list a new task goes to**, by workspace id. A workspace that is
+    /// not here, or whose list is gone, uses its Inbox.
+    #[serde(default)]
+    pub default_task_lists: BTreeMap<String, String>,
+    /// **The agent a new agent terminal starts**, by agent key, or `None` for
+    /// the last one used. Its own choice, apart from the chat's
+    /// `default_agent`.
+    #[serde(default)]
+    pub default_agent_terminal: Option<String>,
     /// Per-GPU-backend text rendering overrides (`dx12`, `vulkan`, `gl`, `metal`),
     /// stored device-locally because DX12 and Vulkan rasterize coverage differently.
     #[serde(default)]
@@ -350,6 +372,8 @@ impl Default for GlobalSettings {
             text_cutoff_dark: crate::TextRendering::DARK_DEFAULT.cutoff,
             document_text_size: DocTextSizeSetting::FollowDefault,
             app_text_size: AppTextSizeSetting::FollowDefault,
+            logo_color_light: None,
+            logo_color_dark: None,
             base_color_light: None,
             base_color_dark: None,
             accent_color_light: None,
@@ -402,6 +426,9 @@ impl Default for GlobalSettings {
             default_agent: None,
             // The built-in order.
             agent_order: Vec::new(),
+            launcher_destination_workspace: None,
+            default_task_lists: BTreeMap::new(),
+            default_agent_terminal: None,
             text_rendering_backends: crate::TextRenderingBackends::default(),
         }
     }
@@ -460,6 +487,13 @@ pub struct GlobalPatch {
     pub document_text_size: Option<DocTextSizeSetting>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app_text_size: Option<AppTextSizeSetting>,
+    /// `#rrggbb` sets the light theme's Koru logo tone; `null` restores the
+    /// colorful logo, which Settings offers as the row's first swatch.
+    #[serde(skip_serializing_if = "Field::is_unchanged")]
+    pub logo_color_light: Field<RgbColor>,
+    /// The same for the dark theme.
+    #[serde(skip_serializing_if = "Field::is_unchanged")]
+    pub logo_color_dark: Field<RgbColor>,
     /// `#rrggbb` sets the light theme's base color; `null` puts the theme's
     /// own back. Settings offers that as its first swatch, so unlike the text
     /// size this choice can be taken back — which is why this is a [`Field`]
@@ -556,6 +590,16 @@ pub struct GlobalPatch {
     /// built-in order. Absent leaves the stored order alone.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_order: Option<Vec<String>>,
+    /// The workspace the launcher puts new things in; `null` is the last used.
+    #[serde(skip_serializing_if = "Field::is_unchanged")]
+    pub launcher_destination_workspace: Field<String>,
+    /// Workspaces whose default task list changes: a list id sets it, `null`
+    /// puts the Inbox back, and a workspace not named keeps what it has.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub default_task_lists: BTreeMap<String, Option<String>>,
+    /// The agent a new agent terminal starts; `null` is the last used.
+    #[serde(skip_serializing_if = "Field::is_unchanged")]
+    pub default_agent_terminal: Field<String>,
     /// Per-GPU-backend text rendering overrides, written whole when changed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text_rendering_backends: Option<crate::TextRenderingBackends>,
@@ -592,6 +636,8 @@ impl GlobalPatch {
             || self.text_cutoff_dark.is_some()
             || self.document_text_size.is_some()
             || self.app_text_size.is_some()
+            || !self.logo_color_light.is_unchanged()
+            || !self.logo_color_dark.is_unchanged()
             || !self.base_color_light.is_unchanged()
             || !self.base_color_dark.is_unchanged()
             || !self.accent_color_light.is_unchanged()
@@ -632,6 +678,9 @@ impl GlobalPatch {
             || self.default_permission_other.is_some()
             || !self.default_agent.is_unchanged()
             || self.agent_order.is_some()
+            || !self.launcher_destination_workspace.is_unchanged()
+            || !self.default_task_lists.is_empty()
+            || !self.default_agent_terminal.is_unchanged()
             || self.text_rendering_backends.is_some()
     }
 
@@ -707,6 +756,33 @@ impl GlobalPatch {
             return Err(Invalid::new(
                 "favorite_models",
                 "a favorite is an agent's lowercase key and a model name, and at most 256 are kept",
+            ));
+        }
+        if let Field::Set(key) = &self.default_agent_terminal
+            && !is_agent_key(key)
+        {
+            return Err(Invalid::new(
+                "default_agent_terminal",
+                "an agent is named by its lowercase key, or null for the last used",
+            ));
+        }
+        if let Field::Set(id) = &self.launcher_destination_workspace
+            && !is_id(id)
+        {
+            return Err(Invalid::new(
+                "launcher_destination_workspace",
+                "a workspace is named by its id, or null for the last used",
+            ));
+        }
+        if self.default_task_lists.len() > MAX_DEFAULT_TASK_LISTS
+            || !self
+                .default_task_lists
+                .iter()
+                .all(|(workspace, list)| is_id(workspace) && list.as_deref().is_none_or(is_id))
+        {
+            return Err(Invalid::new(
+                "default_task_lists",
+                "each entry is a workspace id and a list id, or null for its Inbox, and at most 256 are taken",
             ));
         }
         if let Field::Set(key) = &self.default_agent
@@ -855,6 +931,8 @@ impl GlobalPatch {
             default_permission,
             default_permission_other,
         );
+        self.logo_color_light.apply(&mut current.logo_color_light);
+        self.logo_color_dark.apply(&mut current.logo_color_dark);
         self.base_color_light.apply(&mut current.base_color_light);
         self.bots_session_capacity
             .apply(&mut current.bots_session_capacity);
@@ -898,6 +976,16 @@ impl GlobalPatch {
         if let Some(order) = self.agent_order {
             current.agent_order = ordered_agents(order);
         }
+        self.launcher_destination_workspace
+            .apply(&mut current.launcher_destination_workspace);
+        for (workspace, list) in self.default_task_lists {
+            match list {
+                Some(list) => current.default_task_lists.insert(workspace, list),
+                None => current.default_task_lists.remove(&workspace),
+            };
+        }
+        self.default_agent_terminal
+            .apply(&mut current.default_agent_terminal);
         if let Some(backends) = self.text_rendering_backends {
             current.text_rendering_backends = backends.normalized();
         }
@@ -947,6 +1035,20 @@ pub(crate) fn is_agent_key(key: &str) -> bool {
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
+
+/// Whether `id` has the shape of an id this device wrote. Whether it still
+/// names anything is the reader's question.
+pub(crate) fn is_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_ID
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+}
+
+const MAX_ID: usize = 64;
+/// The most workspaces one patch may name.
+const MAX_DEFAULT_TASK_LISTS: usize = 256;
 
 /// The most agents the off list holds, and the longest key it takes.
 const MAX_DISABLED_AGENTS: usize = 64;

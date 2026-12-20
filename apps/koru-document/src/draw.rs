@@ -54,6 +54,9 @@ pub struct WindowChrome {
     /// to say. Worded by `koru_workspace::Unconfirmed`, so this window and the
     /// container cannot describe the same state two ways.
     pub offline: Option<(String, bool)>,
+    /// Room the host keeps for a control of its own at the right of the
+    /// title, before the chip and the window's buttons.
+    pub reserved: f32,
 }
 
 /// Everything this view draws over its rows: its title bar, if it has one, and
@@ -99,6 +102,7 @@ pub fn draw_chrome(
             state.search.as_ref(),
             bar_bg,
             state.offline.as_ref().map(|(d, open)| (d.as_str(), *open)),
+            state.reserved,
         );
     }
 

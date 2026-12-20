@@ -33,6 +33,13 @@
 //! mind, not that they want two windows. A queue would open both, seconds
 //! apart, in an order nobody asked for.
 //!
+//! ## Except what was started
+//!
+//! A shell and then a chat started in the Launcher are two things the person
+//! wants, so those wait in a line and all of them open, in the order they were
+//! started ([`Router::start`]). Both kinds share one launch: whichever comes
+//! first starts the process, and the rest wait for its `Hello`.
+//!
 //! ## Why there is a deadline
 //!
 //! Without one a pending target waits forever, and the next time that workspace
@@ -44,7 +51,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use koru_agent_wire::Target;
+use koru_agent_wire::{LauncherIntent, Target};
 use koru_store_core::ids::{ProfileId, WorkspaceId};
 
 use crate::registry::{ConnectionId, Registry};
@@ -83,9 +90,46 @@ struct Pending {
     deadline: Instant,
 }
 
+/// What the caller should do about something started in the Launcher.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Started {
+    /// This window is on that workspace.
+    Deliver {
+        connection: ConnectionId,
+        pid: Option<u32>,
+    },
+    /// No window is. Start one; the intent waits for its `Hello`.
+    Launch,
+    /// One is on its way already, and the intent waits its turn.
+    AlreadyLaunching,
+}
+
+/// Something started in the Launcher, until a window takes it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Intent {
+    /// The Agent's name for it, which the window answers by.
+    pub id: String,
+    pub intent: LauncherIntent,
+}
+
+struct Waiting {
+    place: (ProfileId, WorkspaceId),
+    intent: Intent,
+    deadline: Instant,
+}
+
+/// What nobody came for.
+#[derive(Default, Debug, PartialEq, Eq)]
+pub struct Expired {
+    pub targets: Vec<(ProfileId, WorkspaceId)>,
+    pub intents: Vec<Intent>,
+}
+
 #[derive(Default)]
 pub struct Router {
     pending: HashMap<(ProfileId, WorkspaceId), Pending>,
+    /// In the order they were started.
+    waiting: Vec<Waiting>,
 }
 
 impl Router {
@@ -126,12 +170,7 @@ impl Router {
                 target: Box::new(target),
             };
         }
-        // An expired entry is not a launch in flight; it is a launch that never
-        // arrived, and the person is asking again.
-        let live = self
-            .pending
-            .get(&(profile, workspace))
-            .is_some_and(|pending| now < pending.deadline);
+        let live = self.launching((profile, workspace), now);
         self.pending.insert(
             (profile, workspace),
             Pending {
@@ -144,6 +183,69 @@ impl Router {
         } else {
             Routed::Launch { profile, workspace }
         }
+    }
+
+    /// Whether a window for `place` is on its way. An expired entry is not a
+    /// launch in flight; it is a launch that never arrived, and the person is
+    /// asking again.
+    fn launching(&self, place: (ProfileId, WorkspaceId), now: Instant) -> bool {
+        let target = self.pending.get(&place).map(|pending| pending.deadline);
+        let intents = self
+            .waiting
+            .iter()
+            .filter(|waiting| waiting.place == place)
+            .map(|waiting| waiting.deadline);
+        target.into_iter().chain(intents).any(|until| now < until)
+    }
+
+    /// Decide what to do with something started in the Launcher.
+    ///
+    /// **Only a window on exactly that workspace takes it.** It opens in a
+    /// window of its own, which nobody should pay for with the workspace
+    /// another window is on.
+    pub fn start(
+        &mut self,
+        registry: &Registry,
+        profile: ProfileId,
+        workspace: WorkspaceId,
+        intent: &Intent,
+        now: Instant,
+    ) -> Started {
+        if let Some(shell) = registry.route(profile, workspace) {
+            return Started::Deliver {
+                connection: shell.connection,
+                pid: shell.pid,
+            };
+        }
+        let place = (profile, workspace);
+        let launching = self.launching(place, now);
+        self.waiting.push(Waiting {
+            place,
+            intent: intent.clone(),
+            deadline: now + LAUNCH_DEADLINE,
+        });
+        if launching {
+            Started::AlreadyLaunching
+        } else {
+            Started::Launch
+        }
+    }
+
+    /// A window is on this workspace now: everything started for it, in order.
+    /// What waited too long is left for [`expire`](Self::expire) to report.
+    pub fn claim_intents(
+        &mut self,
+        profile: ProfileId,
+        workspace: WorkspaceId,
+        now: Instant,
+    ) -> Vec<Intent> {
+        let place = (profile, workspace);
+        self.waiting
+            .extract_if(.., |waiting| {
+                waiting.place == place && now < waiting.deadline
+            })
+            .map(|waiting| waiting.intent)
+            .collect()
     }
 
     /// A shell has introduced itself. Hand over whatever was waiting for it.
@@ -162,7 +264,7 @@ impl Router {
 
     /// Drop everything nobody came for. The caller says so, because a dropped
     /// target is news: somebody chose a result and it did not open.
-    pub fn expire(&mut self, now: Instant) -> Vec<(ProfileId, WorkspaceId)> {
+    pub fn expire(&mut self, now: Instant) -> Expired {
         let dead: Vec<_> = self
             .pending
             .iter()
@@ -172,23 +274,37 @@ impl Router {
         for key in &dead {
             self.pending.remove(key);
         }
-        dead
+        Expired {
+            targets: dead,
+            intents: self
+                .waiting
+                .extract_if(.., |waiting| now >= waiting.deadline)
+                .map(|waiting| waiting.intent)
+                .collect(),
+        }
     }
 
-    /// A spawn that failed. The target goes rather than waiting for a `Hello`
-    /// that cannot come.
-    pub fn launch_failed(&mut self, profile: ProfileId, workspace: WorkspaceId) {
-        self.pending.remove(&(profile, workspace));
+    /// A spawn that failed. What waited for it goes rather than waiting for a
+    /// `Hello` that cannot come; what had been started is handed back.
+    pub fn launch_failed(&mut self, profile: ProfileId, workspace: WorkspaceId) -> Vec<Intent> {
+        let place = (profile, workspace);
+        self.pending.remove(&place);
+        self.waiting
+            .extract_if(.., |waiting| waiting.place == place)
+            .map(|waiting| waiting.intent)
+            .collect()
     }
 
-    /// When the earliest pending target gives up, so the loop can sleep until
+    /// When the earliest of them gives up, so the loop can sleep until
     /// exactly then rather than on a clock of its own.
     pub fn next_deadline(&self) -> Option<Instant> {
-        self.pending.values().map(|pending| pending.deadline).min()
+        let targets = self.pending.values().map(|pending| pending.deadline);
+        let intents = self.waiting.iter().map(|waiting| waiting.deadline);
+        targets.chain(intents).min()
     }
 
     pub fn pending_count(&self) -> usize {
-        self.pending.len()
+        self.pending.len() + self.waiting.len()
     }
 
     pub fn has_pending(&self, profile: ProfileId, workspace: WorkspaceId) -> bool {

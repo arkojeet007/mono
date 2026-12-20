@@ -159,6 +159,9 @@ pub fn import_warning_key(code: ImportWarningCode) -> Option<Key> {
         ImportWarningCode::EvernoteUnknownElement => Key::ImportWarningEvernoteUnknownElement,
         ImportWarningCode::EvernoteMergedTableCells => Key::ImportWarningEvernoteMergedTableCells,
         ImportWarningCode::EvernoteNoteOmitted => Key::ImportWarningEvernoteNoteOmitted,
+        ImportWarningCode::FileIsNotRegularFile => Key::ImportWarningFileNotRegular,
+        ImportWarningCode::FileExceedsSizeLimit => Key::ImportWarningFileTooLarge,
+        ImportWarningCode::FileCouldNotBeRead => Key::ImportWarningFileUnreadable,
     })
 }
 
@@ -410,6 +413,9 @@ mod tests {
             EvernoteUnknownElement,
             EvernoteMergedTableCells,
             EvernoteNoteOmitted,
+            FileIsNotRegularFile,
+            FileExceedsSizeLimit,
+            FileCouldNotBeRead,
         ] {
             assert!(import_warning_key(code).is_some(), "{}", code.as_str());
         }

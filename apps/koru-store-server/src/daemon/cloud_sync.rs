@@ -434,17 +434,6 @@ where
     .map(Ended::into_outcome)
 }
 
-/// Optional pass-admission gate checked before every reconciliation pass.
-///
-/// Returning `Some(code)` pauses Cloud sync (without uploading or downloading)
-/// until a local store change or a periodic re-check clears the condition.
-pub trait PauseGate: Send + Sync {
-    fn check(
-        &self,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<&'static str>> + Send + '_>>;
-    fn on_paused(&self, code: &'static str);
-}
-
 /// What the driver adds to a session: the stage it was admitted at, and the
 /// channel its caller asks through. A device's session has neither — it is
 /// `Full` and nobody asks it anything.
@@ -454,7 +443,6 @@ pub(super) struct Hooks<'h> {
     /// Which units may be uploaded at the full stage; `None` is every unit.
     pub uploads: Option<Uploads>,
     pub interest: Option<std::sync::Arc<std::sync::RwLock<std::collections::HashSet<DocumentId>>>>,
-    pub pause_gate: Option<Arc<dyn PauseGate>>,
 }
 
 impl Hooks<'_> {
@@ -464,7 +452,6 @@ impl Hooks<'_> {
             commands: None,
             uploads: None,
             interest: None,
-            pause_gate: None,
         }
     }
 }
@@ -673,40 +660,7 @@ where
         _ => None,
     };
     loop {
-        if let Some(pause_gate) = &hooks.pause_gate {
-            let gate_unit = match scope.principal {
-                koru_device::cloud::CloudReplicaPrincipalV1::Workspace { .. } => Unit::Document {
-                    workspace_id: cloud(scope.eligibility_workspace.as_uuid()),
-                    document_id: cloud(scope.manifest.as_uuid()),
-                },
-                _ => Unit::Identity {
-                    profile_id: scope.profile,
-                },
-            };
-            loop {
-                if let Some(watch) = &mut live {
-                    watch.begin_pass();
-                }
-                let Some(code) = pause_gate.check().await else {
-                    break;
-                };
-                pause_gate.on_paused(code);
-                let Some(watch) = &mut live else {
-                    return Err(Error::from_admission_code(code).unwrap_or(Error::Unavailable));
-                };
-                let mut fence = tokio::time::interval(std::time::Duration::from_millis(100));
-                let recheck = tokio::time::sleep(std::time::Duration::from_secs(60));
-                tokio::pin!(recheck);
-                loop {
-                    authorize(gate_unit).map_err(Error::Authority)?;
-                    tokio::select! {
-                        _ = watch.changed() => break,
-                        () = &mut recheck => break,
-                        _ = fence.tick() => {}
-                    }
-                }
-            }
-        } else if let Some(watch) = &mut live {
+        if let Some(watch) = &mut live {
             watch.begin_pass();
         }
         versions.lock().unwrap_or_else(|e| e.into_inner()).clear();

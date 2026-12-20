@@ -231,6 +231,22 @@ fn saving_a_snapshot_is_the_unshifted_s_and_leaves_strikethrough_alone() {
     assert!(save.shares_chord_with.is_none());
 }
 
+/// **Assign to Bot is `PRIMARY_SHIFT`+`A`, leaving `SelectAll` (`PRIMARY`+`A`)
+/// and `PinWindow` (`PRIMARY_ALT`+`A`) untouched.**
+#[test]
+fn assign_to_bot_is_shifted_a_and_leaves_select_all_and_pin_window_alone() {
+    let assign = get(ShortcutId::AssignToBot);
+    let select_all = get(ShortcutId::SelectAll);
+    let pin = get(ShortcutId::PinWindow);
+
+    assert_eq!(assign.layer, Layer::Container);
+    assert_eq!(assign.chord, Chord::new(On::Letter('a'), PRIMARY_SHIFT));
+    assert!(assign.shares_chord_with.is_none());
+
+    assert_ne!(assign.chord, select_all.chord);
+    assert_ne!(assign.chord, pin.chord);
+}
+
 /// **Ticking a box is Enter's shifted primary form, and it leaves the
 /// unshifted one alone.**
 ///

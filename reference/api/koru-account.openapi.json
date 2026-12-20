@@ -1722,6 +1722,806 @@
         ],
         "type": "object"
       },
+      "CloudPlanResponseV2": {
+        "additionalProperties": false,
+        "properties": {
+          "assistant_calls": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "limit": {
+                    "maxLength": 19,
+                    "pattern": "^(0|[1-9][0-9]*)$",
+                    "type": "string"
+                  },
+                  "resets_at_millis": {
+                    "maxLength": 19,
+                    "pattern": "^(0|[1-9][0-9]*)$",
+                    "type": "string"
+                  },
+                  "used": {
+                    "maxLength": 19,
+                    "pattern": "^(0|[1-9][0-9]*)$",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "used",
+                  "limit",
+                  "resets_at_millis"
+                ],
+                "type": "object"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "contract": {
+            "enum": [
+              "cloud-plan-v2"
+            ]
+          },
+          "evaluated_at_millis": {
+            "maxLength": 19,
+            "pattern": "^(0|[1-9][0-9]*)$",
+            "type": "string"
+          },
+          "policy": {
+            "additionalProperties": false,
+            "allOf": [
+              {
+                "else": {
+                  "properties": {
+                    "access": {
+                      "properties": {
+                        "state": {
+                          "enum": [
+                            "read_write",
+                            "read_only",
+                            "none"
+                          ]
+                        }
+                      }
+                    },
+                    "allowance": {
+                      "properties": {
+                        "state": {
+                          "enum": [
+                            "finite",
+                            "unbounded"
+                          ]
+                        }
+                      }
+                    },
+                    "mcp_allowed": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                "if": {
+                  "properties": {
+                    "tier": {
+                      "enum": [
+                        "unknown"
+                      ]
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "access": {
+                      "properties": {
+                        "reason": {
+                          "enum": [
+                            "policy_unavailable"
+                          ]
+                        },
+                        "state": {
+                          "enum": [
+                            "unavailable"
+                          ]
+                        }
+                      }
+                    },
+                    "allowance": {
+                      "properties": {
+                        "state": {
+                          "enum": [
+                            "unavailable"
+                          ]
+                        }
+                      }
+                    },
+                    "mcp_allowed": {
+                      "enum": [
+                        null
+                      ]
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "tier": {
+                      "enum": [
+                        "unbilled"
+                      ]
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "allowance": {
+                      "properties": {
+                        "state": {
+                          "enum": [
+                            "unbounded"
+                          ]
+                        }
+                      }
+                    },
+                    "mcp_allowed": {
+                      "enum": [
+                        true
+                      ]
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "tier": {
+                      "enum": [
+                        "local"
+                      ]
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "access": {
+                      "properties": {
+                        "state": {
+                          "enum": [
+                            "none"
+                          ]
+                        }
+                      }
+                    },
+                    "allowance": {
+                      "properties": {
+                        "base_bytes": {
+                          "enum": [
+                            "0"
+                          ]
+                        },
+                        "effective_bytes": {
+                          "enum": [
+                            "0"
+                          ]
+                        },
+                        "state": {
+                          "enum": [
+                            "finite"
+                          ]
+                        }
+                      }
+                    },
+                    "mcp_allowed": {
+                      "enum": [
+                        false
+                      ]
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "tier": {
+                      "enum": [
+                        "free"
+                      ]
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "allowance": {
+                      "properties": {
+                        "state": {
+                          "enum": [
+                            "finite"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "tier": {
+                      "enum": [
+                        "plus"
+                      ]
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "allowance": {
+                      "properties": {
+                        "state": {
+                          "enum": [
+                            "finite"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            ],
+            "properties": {
+              "access": {
+                "additionalProperties": false,
+                "properties": {
+                  "download_until_millis": {
+                    "anyOf": [
+                      {
+                        "maxLength": 19,
+                        "pattern": "^(0|[1-9][0-9]*)$",
+                        "type": "string"
+                      },
+                      {
+                        "enum": [
+                          null
+                        ],
+                        "nullable": true
+                      }
+                    ]
+                  },
+                  "reason": {
+                    "enum": [
+                      "plus_active",
+                      "trial_active",
+                      "complimentary_active",
+                      "free_active",
+                      "unbilled",
+                      "cloud_not_enabled",
+                      "entitlement_inactive",
+                      "policy_unavailable"
+                    ]
+                  },
+                  "removal_at_millis": {
+                    "anyOf": [
+                      {
+                        "maxLength": 19,
+                        "pattern": "^(0|[1-9][0-9]*)$",
+                        "type": "string"
+                      },
+                      {
+                        "enum": [
+                          null
+                        ],
+                        "nullable": true
+                      }
+                    ]
+                  },
+                  "state": {
+                    "enum": [
+                      "read_write",
+                      "read_only",
+                      "none",
+                      "unavailable"
+                    ]
+                  }
+                },
+                "required": [
+                  "state",
+                  "reason",
+                  "download_until_millis",
+                  "removal_at_millis"
+                ],
+                "type": "object"
+              },
+              "allowance": {
+                "oneOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "base_bytes": {
+                        "maxLength": 19,
+                        "pattern": "^(0|[1-9][0-9]*)$",
+                        "type": "string"
+                      },
+                      "effective_bytes": {
+                        "maxLength": 19,
+                        "pattern": "^(0|[1-9][0-9]*)$",
+                        "type": "string"
+                      },
+                      "state": {
+                        "enum": [
+                          "finite"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "state",
+                      "base_bytes",
+                      "effective_bytes"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "state": {
+                        "enum": [
+                          "unbounded"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "state"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "reason": {
+                        "enum": [
+                          "policy_unavailable"
+                        ]
+                      },
+                      "state": {
+                        "enum": [
+                          "unavailable"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "state",
+                      "reason"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              "mcp_allowed": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              },
+              "purchase": {
+                "oneOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "available_intervals": {
+                        "items": {
+                          "enum": [
+                            "month",
+                            "year"
+                          ]
+                        },
+                        "maxItems": 2,
+                        "type": "array",
+                        "uniqueItems": true
+                      },
+                      "interval": {
+                        "anyOf": [
+                          {
+                            "enum": [
+                              "month",
+                              "year"
+                            ]
+                          },
+                          {
+                            "enum": [
+                              null
+                            ],
+                            "nullable": true
+                          }
+                        ]
+                      },
+                      "manageable": {
+                        "type": "boolean"
+                      },
+                      "reason": {
+                        "enum": [
+                          null
+                        ]
+                      },
+                      "state": {
+                        "enum": [
+                          "known"
+                        ]
+                      },
+                      "status": {
+                        "anyOf": [
+                          {
+                            "enum": [
+                              "incomplete",
+                              "incomplete_expired",
+                              "trialing",
+                              "active",
+                              "past_due",
+                              "canceled",
+                              "unpaid",
+                              "paused"
+                            ]
+                          },
+                          {
+                            "enum": [
+                              null
+                            ],
+                            "nullable": true
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "state",
+                      "reason",
+                      "manageable",
+                      "status",
+                      "interval",
+                      "available_intervals"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "available_intervals": {
+                        "enum": [
+                          null
+                        ]
+                      },
+                      "interval": {
+                        "enum": [
+                          null
+                        ]
+                      },
+                      "manageable": {
+                        "enum": [
+                          null
+                        ]
+                      },
+                      "reason": {
+                        "enum": [
+                          "purchase_unavailable"
+                        ]
+                      },
+                      "state": {
+                        "enum": [
+                          "unavailable"
+                        ]
+                      },
+                      "status": {
+                        "enum": [
+                          null
+                        ]
+                      }
+                    },
+                    "required": [
+                      "state",
+                      "reason",
+                      "manageable",
+                      "status",
+                      "interval",
+                      "available_intervals"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              "tier": {
+                "enum": [
+                  "local",
+                  "free",
+                  "plus",
+                  "unbilled",
+                  "unknown"
+                ]
+              }
+            },
+            "required": [
+              "tier",
+              "allowance",
+              "access",
+              "mcp_allowed",
+              "purchase"
+            ],
+            "type": "object"
+          },
+          "policy_revision": {
+            "maxLength": 19,
+            "pattern": "^(0|[1-9][0-9]*)$",
+            "type": "string"
+          },
+          "revision": {
+            "maxLength": 19,
+            "pattern": "^(0|[1-9][0-9]*)$",
+            "type": "string"
+          },
+          "usage": {
+            "additionalProperties": false,
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "state": {
+                      "enum": [
+                        "known"
+                      ]
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "generation": {
+                      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                      "type": "string"
+                    },
+                    "reason": {
+                      "enum": [
+                        null
+                      ]
+                    },
+                    "reserved_bytes": {
+                      "maxLength": 19,
+                      "pattern": "^(0|[1-9][0-9]*)$",
+                      "type": "string"
+                    },
+                    "stored_bytes": {
+                      "maxLength": 19,
+                      "pattern": "^(0|[1-9][0-9]*)$",
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "state": {
+                      "enum": [
+                        "building"
+                      ]
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "generation": {
+                      "enum": [
+                        null
+                      ]
+                    },
+                    "headroom_bytes": {
+                      "enum": [
+                        null
+                      ]
+                    },
+                    "reason": {
+                      "enum": [
+                        null
+                      ]
+                    },
+                    "stored_bytes": {
+                      "enum": [
+                        null
+                      ]
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "state": {
+                      "enum": [
+                        "unknown"
+                      ]
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "generation": {
+                      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                      "type": "string"
+                    },
+                    "headroom_bytes": {
+                      "enum": [
+                        null
+                      ]
+                    },
+                    "reason": {
+                      "enum": [
+                        "usage_unknown",
+                        "cloud_schema_update_required"
+                      ]
+                    },
+                    "reserved_bytes": {
+                      "maxLength": 19,
+                      "pattern": "^(0|[1-9][0-9]*)$",
+                      "type": "string"
+                    },
+                    "stored_bytes": {
+                      "enum": [
+                        null
+                      ]
+                    }
+                  }
+                }
+              }
+            ],
+            "properties": {
+              "algorithm": {
+                "enum": [
+                  "files-plain-v0",
+                  "files-and-documents-v1"
+                ]
+              },
+              "generation": {
+                "anyOf": [
+                  {
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                    "type": "string"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              },
+              "headroom_bytes": {
+                "anyOf": [
+                  {
+                    "maxLength": 19,
+                    "pattern": "^(0|[1-9][0-9]*)$",
+                    "type": "string"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              },
+              "reason": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "usage_unknown",
+                      "cloud_schema_update_required"
+                    ]
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              },
+              "reserved_bytes": {
+                "anyOf": [
+                  {
+                    "maxLength": 19,
+                    "pattern": "^(0|[1-9][0-9]*)$",
+                    "type": "string"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              },
+              "state": {
+                "enum": [
+                  "known",
+                  "unknown",
+                  "building"
+                ]
+              },
+              "stored_bytes": {
+                "anyOf": [
+                  {
+                    "maxLength": 19,
+                    "pattern": "^(0|[1-9][0-9]*)$",
+                    "type": "string"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              },
+              "total_bytes": {
+                "anyOf": [
+                  {
+                    "maxLength": 19,
+                    "pattern": "^(0|[1-9][0-9]*)$",
+                    "type": "string"
+                  },
+                  {
+                    "enum": [
+                      null
+                    ],
+                    "nullable": true
+                  }
+                ]
+              }
+            },
+            "required": [
+              "state",
+              "reason",
+              "algorithm",
+              "generation",
+              "stored_bytes",
+              "reserved_bytes",
+              "total_bytes",
+              "headroom_bytes"
+            ],
+            "type": "object"
+          },
+          "valid_until_millis": {
+            "anyOf": [
+              {
+                "maxLength": 19,
+                "pattern": "^(0|[1-9][0-9]*)$",
+                "type": "string"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          }
+        },
+        "required": [
+          "contract",
+          "revision",
+          "policy_revision",
+          "evaluated_at_millis",
+          "valid_until_millis",
+          "policy",
+          "usage",
+          "assistant_calls"
+        ],
+        "type": "object"
+      },
       "CloudProfileResultV2": {
         "additionalProperties": false,
         "description": "One Profile in a discovery receipt: lifecycle from its catalog unit,\nwhether its Identity/Private units are currently eligible (§4.4), and\nthe watermark the answer was read at.",
@@ -11282,6 +12082,52 @@
         },
         "security": [],
         "summary": "Exchange a one-use website grant"
+      }
+    },
+    "/v2/account/cloud-plan": {
+      "get": {
+        "operationId": "account.cloud_plan_read_v2",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudPlanResponseV2"
+                }
+              }
+            },
+            "description": "Read the account's Cloud plan, stored and reserved storage, and Koru Free's daily assistant calls"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeveloperErrorV1"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeveloperErrorV1"
+                }
+              }
+            },
+            "description": "Account capability unavailable"
+          }
+        },
+        "security": [
+          {
+            "accountBearer": []
+          },
+          {
+            "accountWebSession": []
+          }
+        ],
+        "summary": "Read the account's Cloud plan, stored and reserved storage, and Koru Free's daily assistant calls"
       }
     }
   }

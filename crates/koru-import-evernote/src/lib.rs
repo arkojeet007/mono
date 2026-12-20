@@ -284,11 +284,6 @@ impl PreparedImport for PreparedEvernote {
                 &mut warnings,
             )?;
         }
-        progress.update(
-            ImportStage::BuildingBundle,
-            self.sources.len(),
-            Some(self.sources.len()),
-        );
         Ok(ImportProduct::Documents(ImportedContent {
             documents,
             warnings,
