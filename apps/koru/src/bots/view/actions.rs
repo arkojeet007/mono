@@ -307,10 +307,25 @@ impl BotView {
         chat: ChatId,
         work: WorkNow,
     ) -> Option<(String, String, String)> {
+        self.named_trash_words(chat, work, None)
+    }
+
+    /// The separate Chats window already listed the row. Its receiving
+    /// tab may still be waiting for page one, or have a different filter.
+    pub(crate) fn named_trash_words(
+        &self,
+        chat: ChatId,
+        work: WorkNow,
+        listed_title: Option<&str>,
+    ) -> Option<(String, String, String)> {
         if !self.can_trash_conversation(chat) {
             return None;
         }
-        let title = self.conversation_title(chat);
+        let title = self
+            .conversations
+            .title_of(chat)
+            .or_else(|| listed_title.map(str::to_owned))
+            .unwrap_or_else(|| self.conversation_title(chat));
         let body = match work {
             WorkNow::Running | WorkNow::NeedsYou => Words::BotsTrashConversationBody,
             WorkNow::Idle => Words::BotsTrashConversationBodyIdle,
@@ -425,6 +440,10 @@ impl BotView {
             let present = self.with_frame(|_, frame| frame.contains(key));
             self.focus = if present {
                 Some(key)
+            } else if key == ACTIONS_BUTTON {
+                // A removed lifecycle menu returns to the conversation.
+                // Its replacement name chip opens an unrelated side pane.
+                None
             } else {
                 self.focus_order().first().copied()
             };

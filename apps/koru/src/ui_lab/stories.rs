@@ -211,11 +211,17 @@ pub(crate) trait Widget: Sync {
 }
 
 mod actions;
+pub(crate) use actions::ChatCache;
 mod choices;
 mod pickers;
 
 /// Every widget story the Lab can run.
 pub(crate) const ALL: &[&dyn Widget] = &[
+    &actions::ImportanceStory,
+    &actions::DateStory,
+    &actions::SmallChatStory,
+    &actions::ThreadRowStory,
+    &actions::BubbleStory,
     &actions::IconButtonStory,
     &actions::ButtonGroupStory,
     &actions::SplitButtonStory,

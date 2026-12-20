@@ -42,6 +42,8 @@ impl From<BotRoutineLifecycleAction> for BotRoutineControlAction {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct BotRoutineControl {
+    #[serde(default, skip_serializing_if = "crate::bots::queue::Level::is_normal")]
+    pub importance: crate::bots::queue::Level,
     pub schedule_id: ScheduleId,
     pub action: BotRoutineControlAction,
     pub outcome: RoutineControlOutcome,

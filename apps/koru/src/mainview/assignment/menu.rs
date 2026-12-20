@@ -311,7 +311,8 @@ impl MainView {
         action: MenuAction,
     ) -> bool {
         if action == MenuAction::ViewMetrics {
-            return self.current_workspace() == Some(target.workspace);
+            return self.current_workspace() == Some(target.workspace)
+                || self.assignment_home() == Some(target.workspace);
         }
         let MenuAction::Assignment(verb) = action else {
             return false;
@@ -354,14 +355,16 @@ impl MainView {
         }
         let thread = ChatId::from_uuid(target.thread);
         if action == MenuAction::ViewMetrics {
-            return self.open_metrics(koru_ai_core::bots::MetricsScope::Thread(thread));
+            let home =
+                (Some(target.workspace) != self.current_workspace()).then_some(target.workspace);
+            return self.open_metrics_at(home, koru_ai_core::bots::MetricsScope::Thread(thread));
         }
         let MenuAction::Assignment(verb) = action else {
             return false;
         };
         match verb {
-            Verb::Open => self.open_assignment_pane(thread),
-            // Retained Rooms have no Bot tab to promote. The pane resolves
+            Verb::Open => self.open_assignment_chat(thread),
+            // Retained Rooms have no Bot tab to promote. The page resolves
             // the authorized Room history without inventing a Bot identity.
             Verb::Tab
                 if self.assignment_summary(target.thread).is_some_and(|s| {
@@ -369,59 +372,18 @@ impl MainView {
                         && !s.participants.iter().any(|b| b.active && !b.deleted)
                 }) =>
             {
-                self.open_assignment_pane(thread)
+                self.open_assignment_chat(thread)
             }
             Verb::Tab
                 if self.assignment_slot.mounted()
                     && self.assignment_slot.thread() == Some(target.thread) =>
             {
-                self.finish_assignment_pane(true)
+                self.finish_assignment_chat(true)
             }
             Verb::Tab => self.open_assignment_thread(target.thread, OpenWhere::NewTab),
             Verb::Artifact => self.open_assignment_artifact(target.thread),
-            Verb::FollowUp => self.assignment_pane_follow_up(thread),
-            Verb::Stop => {
-                let job = background(move |client| {
-                    let call = |command| {
-                        client
-                            .ai()
-                            .bot_thread(&command)
-                            .map_err(|e| work::failure(&e.code))
-                    };
-                    let Response::Read { snapshot } = call(Command::Read { thread })? else {
-                        return Err(Key::AssignUnavailable);
-                    };
-                    if snapshot.conversation.chat.id != thread {
-                        return Err(Key::AssignUnavailable);
-                    }
-                    let id = Uuid::new_v4();
-                    let command = if let Some(room) = &snapshot.room {
-                        room_stop(
-                            id,
-                            thread,
-                            room,
-                            &snapshot.turns,
-                            target.opened_at_ms,
-                            snapshot.conversation.chat.updated_at.millis(),
-                        )?
-                    } else {
-                        Command::Stop {
-                            id,
-                            turn: stop_target(
-                                &snapshot.turns,
-                                snapshot.waiting_messages,
-                                target.opened_at_ms,
-                            )?,
-                        }
-                    };
-                    match call(command)? {
-                        Response::Stopped { request, .. } if request == id => Ok(()),
-                        _ => Err(Key::AssignUnavailable),
-                    }
-                });
-                self.assignment_actions.stopping = job;
-                true
-            }
+            Verb::FollowUp => self.page_thread_follow_up(thread),
+            Verb::Stop => self.stop_page_thread(thread, target.opened_at_ms),
             Verb::Copy => {
                 koru_editor::clipboard::put_system_text(&koru_link::chat_link(target.thread, None))
             }
@@ -441,6 +403,48 @@ impl MainView {
                 true
             }
         }
+    }
+
+    pub(super) fn stop_page_thread(&mut self, thread: ChatId, opened_at_ms: i64) -> bool {
+        if self.assignment_actions.stopping.is_some() {
+            return false;
+        }
+        let job = background(move |client| {
+            let call = |command| {
+                client
+                    .ai()
+                    .bot_thread(&command)
+                    .map_err(|e| work::failure(&e.code))
+            };
+            let Response::Read { snapshot } = call(Command::Read { thread })? else {
+                return Err(Key::AssignUnavailable);
+            };
+            if snapshot.conversation.chat.id != thread {
+                return Err(Key::AssignUnavailable);
+            }
+            let id = Uuid::new_v4();
+            let command = if let Some(room) = &snapshot.room {
+                room_stop(
+                    id,
+                    thread,
+                    room,
+                    &snapshot.turns,
+                    opened_at_ms,
+                    snapshot.conversation.chat.updated_at.millis(),
+                )?
+            } else {
+                Command::Stop {
+                    id,
+                    turn: stop_target(&snapshot.turns, snapshot.waiting_messages, opened_at_ms)?,
+                }
+            };
+            match call(command)? {
+                Response::Stopped { request, .. } if request == id => Ok(()),
+                _ => Err(Key::AssignUnavailable),
+            }
+        });
+        self.assignment_actions.stopping = job;
+        true
     }
 
     pub(in crate::mainview) fn maintain_assignment_actions(

@@ -28,6 +28,68 @@ const TOOL_OUTPUT: &str = "crates/koru-ai-ui/src/tool_output.rs";
 
 /// Every record of this crate, in the order the navigator lists them.
 pub(super) const RECORDS: &[Entry] = &[
+    storied(
+        record(
+            "C-AI-IMPORTANCE",
+            "KoruImportanceOption",
+            Key::ImportanceName,
+            Key::ImportancePrompt,
+            Family::Compositions,
+            Kind::DomainComposition,
+            None,
+            &[],
+            source(
+                OWNER,
+                "koru_ai_ui::importance",
+                "crates/koru-ai-ui/src/importance.rs",
+            ),
+            DESKTOP_NOT_ON_PHONES,
+            &[
+                support("koru_ai_ui::importance::label"),
+                support("koru_ai_ui::importance::LEVELS"),
+            ],
+        ),
+        &[staged(
+            "koru_ai_ui::importance::option",
+            &[Control::Size],
+            &[],
+            IMPORTANCE_STORY,
+        )],
+    ),
+    storied(
+        record(
+            "C-AI-SMALL-CHAT",
+            "KoruSmallChat",
+            Key::SmallChatName,
+            Key::SmallChatPurpose,
+            Family::Compositions,
+            Kind::DomainComposition,
+            None,
+            &[],
+            source(
+                OWNER,
+                "koru_ai_ui::small_chat",
+                "crates/koru-ai-ui/src/small_chat.rs",
+            ),
+            DESKTOP_NOT_ON_PHONES,
+            &[
+                support("koru_ai_ui::small_chat::KoruSmallChat"),
+                support("koru_ai_ui::small_chat::KoruSmallChat::layout"),
+                painter("koru_ai_ui::small_chat::KoruSmallChat::draw"),
+            ],
+        ),
+        &[staged(
+            "koru_ai_ui::small_chat::KoruSmallChat::paint",
+            &[
+                Control::Style,
+                Control::Size,
+                Control::Pending,
+                Control::Label,
+            ],
+            &[],
+            SMALL_CHAT_STORY,
+        )],
+    ),
     // Construction: new()/new_at(root) build a TextEngine, the composer's
     // private in-memory workspace and editor, the attachment event channel and
     // all panel state, and read the system locale; no thread and no service
@@ -54,6 +116,7 @@ pub(super) const RECORDS: &[Entry] = &[
             support("koru_ai_ui::ChatSurface::activate"),
             support("koru_ai_ui::ChatSurface::set_viewport"),
             support("koru_ai_ui::ChatSurface::key"),
+            support("koru_ai_ui::ChatSurface::open_find"),
             support("koru_ai_ui::ChatSurface::mouse_down"),
             support("koru_ai_ui::ChatSurface::mouse_move"),
             support("koru_ai_ui::ChatSurface::mouse_up"),
@@ -71,6 +134,7 @@ pub(super) const RECORDS: &[Entry] = &[
             support("koru_ai_ui::ChatSurface::open_link"),
             support("koru_ai_ui::ChatSurface::set_context_document"),
             support("koru_ai_ui::ChatSurface::set_context_workspace"),
+            support("koru_ai_ui::ChatSurface::set_bot_workspace_names"),
             support("koru_ai_ui::ChatSurface::take_open_document_request"),
             support("koru_ai_ui::ChatSurface::take_place_document_request"),
             support("koru_ai_ui::WorkingFolderRequest"),
@@ -155,9 +219,30 @@ pub(super) const RECORDS: &[Entry] = &[
         DESKTOP_NOT_ON_PHONES,
         &[
             painter("koru_ai_ui::ChatSurface::attach_document"),
+            support("koru_ai_ui::ChatSurface::set_queue_pill"),
+            support("koru_ai_ui::ChatSurface::take_queue_request"),
             support("koru_ai_ui::ChatSurface::dictation_anchor"),
             support("koru_ai_ui::ChatSurface::submit_embedded_when_durable"),
         ],
+    ),
+    // The queue passes a decorative avatar and localized text. An
+    // aggregated row and an unsent draft each own exactly one button.
+    record(
+        "C-AI-WAITING-ROW",
+        "KoruWaitingRow",
+        Key::AssignmentNeedsYou,
+        Key::QueueGo,
+        Family::Compositions,
+        Kind::DomainComposition,
+        None,
+        &[],
+        source(
+            OWNER,
+            "koru_ai_ui",
+            "crates/koru-ai-ui/src/managed_review/waiting.rs",
+        ),
+        DESKTOP_NOT_ON_PHONES,
+        &[painter("koru_ai_ui::waiting_row")],
     ),
     // Construction: ChatComposer::new is pub(crate): it creates a private
     // in-memory Koru workspace with one document and a koru-editor Editor over

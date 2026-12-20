@@ -396,15 +396,21 @@ fn f6_reaches_a_bot_tabs_settings_and_gives_the_keyboard_back() {
             TabView::Bot(view) => view.settings_shown(),
             _ => panic!("the Bot tab is in front"),
         };
-        // The pane is shut and the conversation has no header controls.
+        // A settled conversation offers one real header stop, its name.
         assert!(press(&mut v, &mut workspace.ws, NamedKey::F6));
         assert_eq!(v.chrome_focus, Some(ChromeStop::Lane(LaneControl::Toggle)));
         assert_eq!(bot_focus(&v), None);
         assert!(press(&mut v, &mut workspace.ws, NamedKey::F6));
+        assert_eq!(v.current_stop(), Some(Stop::Tab));
+        assert_eq!(
+            bot_focus(&v),
+            Some(crate::bots::view::list::CONVERSATIONS_BUTTON)
+        );
+        assert!(press(&mut v, &mut workspace.ws, NamedKey::F6));
         assert_eq!(v.current_stop(), Some(Stop::Lane));
         assert_eq!(bot_focus(&v), None);
 
-        // The navigator menu opens Settings; those real controls join F6.
+        // Opening Settings replaces the chip with the region's controls.
         assert!(v.choose_bot_roster_action(
             Some(bot.id),
             crate::mainview::context_menu::MenuAction::BotSettings,
@@ -502,9 +508,10 @@ fn shift_f6_walks_the_same_stops_backwards_in_every_mode() {
                 );
             }
             if mode == NavigatorMode::Bots {
-                assert!(
-                    !forward.contains(&Some(Stop::Tab)),
-                    "no removed header stop"
+                assert_eq!(
+                    forward.iter().filter(|s| **s == Some(Stop::Tab)).count(),
+                    1,
+                    "one stop for the conversation name"
                 );
                 assert!(
                     forward.contains(&Some(Stop::Column)),
@@ -584,9 +591,10 @@ fn shift_f6_as_a_keyboard_sends_it_walks_a_bot_tab_backwards_in_every_mode() {
                 forward.push(stop);
             }
             assert!(forward.iter().all(Option::is_some), "{mode:?}: {forward:?}");
-            assert!(
-                !forward.contains(&Some(Stop::Tab)),
-                "{mode:?}: closed settings have no header stop"
+            assert_eq!(
+                forward.iter().filter(|s| **s == Some(Stop::Tab)).count(),
+                1,
+                "{mode:?}: closed settings leave the name chip"
             );
             to_composer(&mut v);
             let mut backward = Vec::new();

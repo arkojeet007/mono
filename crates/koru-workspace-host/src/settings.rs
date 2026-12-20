@@ -20,6 +20,9 @@
 //! none of the new keys still opens. The worst case is one clean first run,
 //! never a failure to start.
 
+mod floating;
+pub use floating::FloatingWindow;
+
 use koru_settings::FontSetting;
 use std::fs;
 use std::ops::{Deref, DerefMut};
@@ -941,6 +944,21 @@ pub struct Settings {
     pub pos: Option<(i32, i32)>,
     /// Where the floating support icon was last left, physical pixels.
     pub floating_pos: Option<(i32, i32)>,
+    /// Logical sizes of named peer windows. No primary window geometry.
+    pub peer_sizes: std::collections::BTreeMap<String, (f32, f32)>,
+    /// Profile-local bubble positions, in physical pixels.
+    pub floating_places: std::collections::BTreeMap<FloatingWindow, (i32, i32)>,
+    /// Preferred chat size in logical pixels, independent of the icon position.
+    pub floating_sizes: std::collections::BTreeMap<FloatingWindow, (f32, f32)>,
+    /// Explicit workspace choices override the last choice for new workspaces.
+    pub floating_enabled: std::collections::BTreeMap<WorkspaceId, bool>,
+    /// Optional representative Bot for each workspace bubble on this device.
+    pub floating_avatars: std::collections::BTreeMap<WorkspaceId, uuid::Uuid>,
+    pub floating_default: bool,
+    /// Membership is independent of position. Docking retains the last place.
+    pub floating_items: std::collections::BTreeSet<FloatingWindow>,
+    /// The home of each profile-wide item. A saved place never grants access.
+    pub floating_homes: std::collections::BTreeMap<uuid::Uuid, WorkspaceId>,
     /// Inner (client) size in logical pixels.
     pub size: (f32, f32),
     /// Whether the window was maximised. Kept separately from `pos`/`size`,
@@ -1240,6 +1258,9 @@ pub struct Settings {
     /// it on its next save — every chat then reads as seen, which is the safe
     /// way to be wrong. Empty writes no line.
     pub chat_seen: String,
+    /// Device-local Bot reply positions. Only koru_chats_ui::ReplyBook
+    /// interprets these. Absent on older devices and while empty.
+    pub chat_replies: String,
     /// **The Bots whose quick setup the person ended, on this device**
     /// (Bots, QUESTIONS O155): the `bot_setup=` line, a comma list of Bot
     /// ids, opaque here: `apps/koru`'s `bots::onboard::SetupBook` reads and
@@ -1589,6 +1610,14 @@ impl Default for Settings {
         Self {
             pos: None,
             floating_pos: None,
+            peer_sizes: Default::default(),
+            floating_places: Default::default(),
+            floating_sizes: Default::default(),
+            floating_enabled: Default::default(),
+            floating_avatars: Default::default(),
+            floating_default: false,
+            floating_items: Default::default(),
+            floating_homes: Default::default(),
             workspace: None,
             size: DEFAULT_WINDOW_SIZE,
             maximized: false,
@@ -1672,6 +1701,7 @@ impl Default for Settings {
             close_behavior: koru_window::CloseBehavior::default(),
             last_export_dir: None,
             chat_seen: String::new(),
+            chat_replies: String::new(),
             bot_setup: String::new(),
             rail_order: String::new(),
         }
@@ -2080,6 +2110,27 @@ impl Settings {
         if self.workspace.is_some_and(|id| !remaining.contains(&id)) {
             self.workspace = None;
         }
+        self.floating_places
+            .retain(|key, _| key.workspace().is_none_or(|id| remaining.contains(&id)));
+        self.floating_sizes
+            .retain(|key, _| key.workspace().is_none_or(|id| remaining.contains(&id)));
+        self.floating_enabled.retain(|id, _| remaining.contains(id));
+        self.floating_avatars.retain(|id, _| remaining.contains(id));
+        self.floating_homes.retain(|&id, home| {
+            if remaining.contains(home) {
+                return true;
+            }
+            let key = FloatingWindow::Item {
+                workspace: None,
+                id,
+            };
+            self.floating_items.remove(&key);
+            self.floating_places.remove(&key);
+            self.floating_sizes.remove(&key);
+            false
+        });
+        self.floating_items
+            .retain(|item| item.workspace().is_none_or(|id| remaining.contains(&id)));
         self.sessions.retain(|(id, _, _)| remaining.contains(id));
         self.collapsed.retain(|(id, _)| remaining.contains(id));
         self.collapsed_lists
@@ -2464,6 +2515,46 @@ impl Settings {
             };
             let value = value.trim();
             match key.trim() {
+                "floating_default" => s.floating_default = value == "1",
+                "floating_item" | "floating_profile_item" => {
+                    if let Some((scope, id)) = value.split_once(',')
+                        && let Some(workspace) = WorkspaceId::parse(scope)
+                        && let Ok(id) = uuid::Uuid::parse_str(id)
+                        && !id.is_nil()
+                    {
+                        s.pin_item(id, workspace, key.trim() == "floating_profile_item");
+                    }
+                }
+                "floating_avatar" => {
+                    if let Some((workspace, bot)) = value.split_once(',')
+                        && let Some(workspace) = WorkspaceId::parse(workspace)
+                        && let Ok(bot) = uuid::Uuid::parse_str(bot)
+                        && !bot.is_nil()
+                    {
+                        s.floating_avatars.insert(workspace, bot);
+                    }
+                }
+                "floating_enabled" => {
+                    if let Some((workspace, on @ ("0" | "1"))) = value.split_once(',')
+                        && let Ok(id) = uuid::Uuid::parse_str(workspace)
+                    {
+                        s.floating_enabled
+                            .insert(WorkspaceId::from_uuid(id), on == "1");
+                    }
+                }
+                "peer_size" => {
+                    let mut fields = value.split(',');
+                    if let (Some(name), Some(w), Some(h), None) =
+                        (fields.next(), fields.next(), fields.next(), fields.next())
+                        && !name.is_empty()
+                        && name.len() <= 40
+                        && name.bytes().all(|c| c.is_ascii_lowercase() || c == b'-')
+                        && let (Ok(w), Ok(h)) = (w.parse(), h.parse())
+                        && usable_window_size(w, h, (240., 180.))
+                    {
+                        s.peer_sizes.insert(name.into(), (w, h));
+                    }
+                }
                 "x" => x = value.parse::<i32>().ok(),
                 "y" => y = value.parse::<i32>().ok(),
                 // Guard against a zero or absurd size from a bad write.
@@ -2491,6 +2582,9 @@ impl Settings {
                         .collect();
                 }
                 "terminal_looks" => s.terminal_looks = read_looks(value),
+                k if k.starts_with("floating.") || k.starts_with("floating_size.") => {
+                    s.read_floating_place(k, value)
+                }
                 "hide_completed" => s.hide_completed = value == "1" || value == "true",
                 "pinned" => s.pinned = value == "1" || value == "true",
                 "maximized" => s.maximized = value == "1" || value == "true",
@@ -2654,6 +2748,7 @@ impl Settings {
                 }
                 // Read whole and untouched: its reader is the Chats list's.
                 "chat_seen" => s.chat_seen = value.to_owned(),
+                "chat_replies" => s.chat_replies = value.to_owned(),
                 // Read whole and untouched: its reader is the Bots' setup.
                 "bot_setup" => s.bot_setup = value.to_owned(),
                 // Read whole and untouched too: its reader is the rail's.
@@ -2807,6 +2902,9 @@ impl Settings {
             self.ai_w,
             self.context_w,
         ));
+        for (name, (w, h)) in &self.peer_sizes {
+            out.push_str(&format!("peer_size={name},{w:.0},{h:.0}\n"));
+        }
         if let Some(height) = self.routine_card_h {
             out.push_str(&format!("routine_card_h={height}\n"));
         }
@@ -2880,6 +2978,9 @@ impl Settings {
         if let Some(directory) = &self.last_export_dir {
             out.push_str(&format!("last_export_dir={}\n", directory.display()));
         }
+        if !self.chat_replies.is_empty() {
+            out.push_str(&format!("chat_replies={}\n", self.chat_replies));
+        }
         if !self.chat_seen.is_empty() {
             out.push_str(&format!("chat_seen={}\n", self.chat_seen));
         }
@@ -2921,6 +3022,45 @@ impl Settings {
 ",
             );
         }
+        if self.floating_default {
+            out.push_str("floating_default=1\n");
+        }
+        for (id, bot) in &self.floating_avatars {
+            out.push_str(&format!("floating_avatar={},{}\n", id.as_uuid(), bot));
+        }
+        for (id, on) in &self.floating_enabled {
+            out.push_str(&format!(
+                "floating_enabled={},{}\n",
+                id.as_uuid(),
+                u8::from(*on)
+            ));
+        }
+        for item in &self.floating_items {
+            if let FloatingWindow::Item {
+                workspace: None,
+                id,
+            } = item
+                && let Some(home) = self.floating_homes.get(id)
+            {
+                out.push_str(&format!(
+                    "floating_profile_item={},{}\n",
+                    home.to_storage(),
+                    id
+                ));
+            }
+            if let FloatingWindow::Item {
+                workspace: Some(workspace),
+                id,
+            } = item
+            {
+                out.push_str(&format!(
+                    "floating_item={},{}\n",
+                    workspace.to_storage(),
+                    id
+                ));
+            }
+        }
+        self.write_floating_places(&mut out);
         // When each workspace was last opened here.
         for (workspace, at) in &self.opened {
             out.push_str(&format!(
@@ -3081,6 +3221,34 @@ mod tests {
         assert_eq!(bound.pos, Some((120, 80)));
         assert_eq!(bound.size, (1000.0, 700.0));
         assert!(bound.maximized);
+    }
+
+    #[test]
+    fn floating_follows_new_workspaces_and_remembers_explicit_docking_but_never_a_hide() {
+        use crate::FloatCommand;
+        let (a, b, c) = (WorkspaceId::new(), WorkspaceId::new(), WorkspaceId::new());
+        let mut s = Settings::default();
+        assert!(!s.choose_workspace_float(a, None));
+        assert!(s.choose_workspace_float(a, Some(FloatCommand::Show)));
+        assert!(s.choose_workspace_float(b, None));
+        assert!(!s.choose_workspace_float(b, Some(FloatCommand::Dock)));
+        assert!(s.choose_workspace_float(a, Some(FloatCommand::Focus)));
+        let mut restarted = Settings::from_text(&s.profile_body());
+        assert!(restarted.choose_workspace_float(a, None));
+        assert!(!restarted.choose_workspace_float(b, None));
+        assert!(restarted.choose_workspace_float(c, None));
+        assert!(!s.profile_body().contains("floating_hidden="));
+    }
+
+    #[test]
+    fn named_peer_size_round_trips_independently_and_rejects_collapsed_windows() {
+        let settings = Settings::from_text(
+            "peer_size=chat,1140,608\npeer_size=chat,160,28\npeer_size=peer,NaN,420\npeer_size=bad,1100,500,0\n",
+        );
+        let restored = Settings::from_text(&settings.profile_body());
+        assert_eq!(restored.peer_sizes.len(), 1);
+        assert_eq!(restored.peer_sizes["chat"], (1140., 608.));
+        assert_eq!(restored.size, Settings::default().size);
     }
 
     #[test]
@@ -4467,6 +4635,22 @@ mod tests {
         assert_eq!(back.chat_seen, line);
         assert_eq!(back.ai_w, 420.0);
         assert!(!Settings::default().profile_body().contains("chat_seen="));
+    }
+
+    #[test]
+    fn the_reply_positions_round_trip_independently_of_chat_seen() {
+        let chat = "8b0c4d1e-0000-4000-8000-000000000001";
+        let seen = format!("{chat}:12:-:u");
+        let mut old = Settings::from_text(&format!("chat_seen={seen}\n"));
+        assert_eq!(old.chat_seen, seen);
+        assert!(old.chat_replies.is_empty());
+        assert!(!old.profile_body().contains("chat_replies="));
+        old.chat_replies = format!("{chat}:0,8b0c4d1e-0000-4000-8000-000000000002:42");
+        let body = old.profile_body();
+        assert!(body.contains(&format!("chat_replies={}\n", old.chat_replies)));
+        let back = Settings::from_text(&body);
+        assert_eq!(back.chat_replies, old.chat_replies);
+        assert_eq!(back.chat_seen, seen);
     }
 
     /// **The Bots whose quick setup was ended** (QUESTIONS O155) ride the

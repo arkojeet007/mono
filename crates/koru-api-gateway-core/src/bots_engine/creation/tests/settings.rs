@@ -63,6 +63,7 @@ fn runtime_validation_and_chat_lists_use_the_conversations_own_selection() {
     let BotResponse::Chats { page } = f
         .gateway
         .window_command(BotCommand::ListBotChats {
+            view: None,
             bot_id: bot.id,
             cursor: None,
             limit: 100,

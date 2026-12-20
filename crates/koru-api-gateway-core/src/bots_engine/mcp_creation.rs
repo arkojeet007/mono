@@ -237,6 +237,22 @@ impl Gateway {
         defaults: &dyn CreationDefaults,
         params: McpCreateBotParams,
     ) -> ServiceReply {
+        self.mcp_create_bot_from(defaults, params, None)
+    }
+
+    /// The maker supplies live session and Store checks, never a caller
+    /// label from tool arguments. Person creation keeps its original bytes.
+    pub(crate) fn mcp_create_bot_from(
+        &self,
+        defaults: &dyn CreationDefaults,
+        params: McpCreateBotParams,
+        maker: Option<
+            &dyn Fn(
+                BotOwner,
+                ProfileId,
+            ) -> Result<koru_bots_engine::operations::control::Caller, Error>,
+        >,
+    ) -> ServiceReply {
         let trimmed_name = params.name.trim();
         if trimmed_name.is_empty() || trimmed_name.len() > 256 {
             return ServiceReply::err(
@@ -260,6 +276,10 @@ impl Gateway {
             Err(error) => return map_engine_error(error),
         };
 
+        let authorize = || maker.map(|f| f(owner, profile)).transpose();
+        if let Err(error) = authorize() {
+            return map_engine_error(error);
+        }
         let source_hash = match mcp_create_source_hash(
             owner,
             params.workspace,
@@ -353,6 +373,10 @@ impl Gateway {
             match self.creation_call(
                 owner,
                 c::Command::Begin {
+                    maker: match authorize() {
+                        Ok(value) => value,
+                        Err(error) => return map_engine_error(error),
+                    },
                     request: params.idempotency_key,
                     source_hash: source_hash.clone(),
                     bot,
@@ -390,6 +414,9 @@ impl Gateway {
             }
         };
 
+        if let Err(error) = authorize() {
+            return map_engine_error(error);
+        }
         let record = match self.creation_progress(owner, record) {
             Ok(record) => record,
             Err(error) => return map_engine_error(error),
@@ -404,6 +431,18 @@ impl Gateway {
                 params.idempotency_key,
                 role_markdown,
             );
+        }
+        if maker.is_some() {
+            if let Err(error) = authorize() {
+                return map_engine_error(error);
+            }
+            // A terminal creation remains a fact even after deletion.
+            // Return only the public identity, never a folder or Role seed.
+            return ServiceReply::Ok {
+                value: serde_json::json!({
+                "bot_id":record.bot,"name":record.definition.name,
+                "workspace_id":record.definition.access.workspace,"stage":record.phase,"failure":record.failure}),
+            };
         }
         let projection: BotCreation = match self.creation_view(owner, record) {
             Ok(view) => view,
@@ -445,9 +484,14 @@ impl Gateway {
             reply_to: koru_bots_engine::messages::ReplyTo::Thread,
         };
         if let Err(error) = (self.call)(person::Request {
+            profile: None,
             owner: scope.clone(),
             sender: format!("person:{scope}"),
-            command: person::Command::Send { envelope },
+            command: person::Command::Send {
+                envelope,
+                workspace: None,
+                from_card: None,
+            },
         }) {
             tracing::warn!(
                 target: "koru::bots",
@@ -461,4 +505,4 @@ impl Gateway {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

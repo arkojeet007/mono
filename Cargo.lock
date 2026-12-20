@@ -5235,6 +5235,7 @@ dependencies = [
  "koru-workspace",
  "koru-workspace-host",
  "koru-workspaces-ui",
+ "kurbo",
  "loro",
  "parley",
  "qrcode",

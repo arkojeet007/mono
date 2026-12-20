@@ -66,6 +66,7 @@ fn assignment_menu_has_ordered_actions_per_state_and_copy_scope() {
         opened_at_ms: 3,
     };
     let mut summary = ReferenceSummary {
+        newest_reply: None,
         target: ReferenceTarget::Conversation {
             thread: ChatId::from_uuid(thread),
         },
@@ -156,7 +157,7 @@ fn assignment_menu_has_ordered_actions_per_state_and_copy_scope() {
             v.assignment_slot.open(),
             "retained Room resolves in the history pane"
         );
-        v.close_assignment_pane();
+        v.close_assignment_chat();
     }
     target.projected = true;
     // Wrong-surface or stale actions must not reach either writer.

@@ -65,19 +65,54 @@ impl Gateway {
                 })
             };
         Ok(match command {
+            wire::Command::CreateRoom {
+                id,
+                workspace,
+                title,
+                bots,
+                lead,
+            } => {
+                let lead = lead
+                    .or_else(|| bots.first().copied())
+                    .ok_or(Error::InvalidRequest)?;
+                let receipt: Receipt<person::Thread> = convert(execute(Command::Change {
+                    id,
+                    action: Change::CreateRoom {
+                        workspace,
+                        title,
+                        bots: bots.into_iter().map(|bot| bot.as_uuid()).collect(),
+                        lead: lead.as_uuid(),
+                    },
+                })?)?;
+                wire::Response::RoomChanged {
+                    request: id,
+                    room: Self::room_view(receipt.answer)?,
+                    replayed: receipt.replayed,
+                }
+            }
             wire::Command::WorkspaceRooms {
                 workspace,
+                include_global,
+                membership,
                 after,
                 limit,
             } => {
-                self.window_workspace(owner, WorkspaceId::from_uuid(workspace))?;
-                let page = read(Query::WorkspaceRooms {
-                    workspace,
-                    after,
-                    limit,
-                })?;
+                let (_, proof) =
+                    self.window_scope(owner, WorkspaceId::from_uuid(workspace), include_global)?;
+                let membership =
+                    Self::membership(owner, proof.as_ref(), after.map(|_| membership))?;
+                let page: serde_json::Value = self.scoped_read(
+                    owner,
+                    Query::WorkspaceRooms {
+                        workspace,
+                        after,
+                        limit,
+                    },
+                    proof,
+                )?;
                 let items: Vec<person::Thread> = convert(&page["items"])?;
                 wire::Response::WorkspaceRooms {
+                    membership,
                     items: items
                         .into_iter()
                         .map(Self::room_view)
@@ -141,7 +176,38 @@ impl Gateway {
                     next: convert(&page["next"])?,
                 }
             }
-            wire::Command::ReferenceSummaries { targets } => wire::Response::ReferenceSummaries {
+            wire::Command::Threads(request) => wire::Response::Threads {
+                page: self.workspace_threads(owner, request)?,
+            },
+            wire::Command::ReferenceSummaries {
+                targets,
+                workspace: Some(workspace),
+                include_global,
+            } => {
+                let (_, proof) = self.window_scope(owner, workspace, include_global)?;
+                #[derive(serde::Deserialize)]
+                struct Summaries {
+                    stamp: koru_ai_core::bots::queue::Stamp,
+                    items: Vec<koru_ai_core::bots::references::ReferenceSummary>,
+                }
+                let reply: Summaries =
+                    self.scoped_read(owner, Query::ThreadSummaries { workspace, targets }, proof)?;
+                wire::Response::ReferenceSummaries {
+                    stamp: Some(reply.stamp),
+                    items: reply.items,
+                }
+            }
+            wire::Command::ReferenceSummaries {
+                workspace: None,
+                include_global: true,
+                ..
+            } => return Err(Error::InvalidRequest.into()),
+            wire::Command::ReferenceSummaries {
+                targets,
+                workspace: None,
+                include_global: false,
+            } => wire::Response::ReferenceSummaries {
+                stamp: None,
                 items: convert(read(Query::ReferenceSummaries { targets })?)?,
             },
             wire::Command::ThreadArtifacts {
@@ -386,6 +452,7 @@ impl Gateway {
                 let team: person::Team = convert(read(Query::Team)?)?;
                 wire::Response::Read {
                     snapshot: wire::Snapshot {
+                        send_workspace: view.send_workspace,
                         conversation: Self::conversation_view(&bot, &view.thread, profile)?,
                         revision: view.thread.revision,
                         settings_revision: view
@@ -436,6 +503,8 @@ impl Gateway {
                 }
             }
             wire::Command::Send {
+                workspace,
+                from_card,
                 id,
                 bot,
                 mentions,
@@ -446,6 +515,8 @@ impl Gateway {
                 references,
             } => {
                 let result: Receipt<messages::Accepted> = convert(execute(Command::Send {
+                    workspace: workspace.map(|w| w.as_uuid()),
+                    from_card,
                     envelope: messages::Envelope {
                         id,
                         mentions: mentions.into_iter().map(|bot| bot.as_uuid()).collect(),
@@ -616,6 +687,7 @@ impl Gateway {
                 id,
                 thread,
                 turn,
+                expected_generation,
                 fresh,
             } => {
                 let result: Receipt<Value> = convert(execute(Command::Change {
@@ -623,6 +695,7 @@ impl Gateway {
                     action: Change::RetrySetup {
                         thread: thread.as_uuid(),
                         turn,
+                        expected_generation,
                         fresh,
                     },
                 })?)?;

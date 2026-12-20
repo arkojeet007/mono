@@ -68,8 +68,42 @@ pub(crate) fn create(
     conversation(c, who, bot, "main", "", now)?;
     value(read::bot(c, who, bot)?)
 }
-pub(super) fn authorize(c: &Connection, who: &Person, action: &Change) -> Result<(), Error> {
+pub(super) fn authorize(
+    c: &Connection,
+    who: &Person,
+    action: &Change,
+    profile: Option<&ProfileWorkspaces>,
+) -> Result<(), Error> {
     match action {
+        Change::SetScope {
+            bot,
+            workspace,
+            profile: expected,
+            ..
+        } => {
+            owner(c, who, *bot)?;
+            let proof = profile.ok_or(Error::NotAllowed)?;
+            if who.sender != format!("person:{}", who.owner)
+                || proof.workspace != *workspace
+                || proof.profile != *expected
+            {
+                return Err(Error::NotAllowed);
+            }
+            proof.selection(&who.owner)?;
+            let eligible:bool=c.query_row(
+                "SELECT lifecycle='active' AND json_extract(CAST(access AS TEXT),'$.workspace')=?2 FROM bots WHERE id=?1",
+                params![bot.to_string(), workspace.to_string()],|row|row.get(0))?;
+            if !eligible {
+                return Err(Error::NotAllowed);
+            }
+            Ok(())
+        }
+        Change::CreateRoom {
+            workspace,
+            bots,
+            lead,
+            ..
+        } => messages::room::authorize_creation(c, who, *workspace, bots, *lead, profile),
         Change::ConversationSettings { bot, thread, .. } => {
             owner(c, who, *bot)?;
             messages::authorize_thread(c, who, *thread)
@@ -174,6 +208,7 @@ pub(super) fn retire(c: &Connection, bot: Option<Uuid>, thread: Option<Uuid>) ->
     c.execute("UPDATE questions SET state='cancelled',delivery_state='sent' WHERE (state='open' OR delivery_state='pending') AND turn IN (SELECT id FROM turns WHERE stopped=1 AND (?1 IS NULL OR bot=?1) AND (?2 IS NULL OR thread=?2))",params![bot,thread])?;
     Ok(())
 }
+#[cfg(test)]
 pub(super) fn apply(
     db: &mut Database,
     who: &Person,
@@ -181,13 +216,23 @@ pub(super) fn apply(
     action: &Change,
     now: i64,
 ) -> Result<Receipt<Value>, Error> {
+    apply_scoped(db, who, command, action, now, None)
+}
+pub(super) fn apply_scoped(
+    db: &mut Database,
+    who: &Person,
+    command: Uuid,
+    action: &Change,
+    now: i64,
+    profile: Option<&ProfileWorkspaces>,
+) -> Result<Receipt<Value>, Error> {
     if command.is_nil() {
         return Err(Error::InvalidRequest);
     }
     let digest = messages::receipts::digest("person-change", action)?;
     let subject = who.receipt_subject();
     let tx = db.connection.transaction()?;
-    authorize(&tx, who, action)?;
+    authorize(&tx, who, action, profile)?;
     if let Some(answer) = messages::receipts::find(&tx, &subject, command, &digest)? {
         return Ok(Receipt {
             answer,
@@ -195,6 +240,26 @@ pub(super) fn apply(
         });
     }
     let answer = match action {
+        Change::SetScope {
+            bot,
+            revision: expected,
+            scope,
+            ..
+        } => {
+            let next = match scope {
+                koru_ai_core::bots::BotScope::Workspace => "workspace",
+                koru_ai_core::bots::BotScope::Profile => "profile",
+            };
+            // The existing change trigger publishes the new roster revision.
+            // Captured policies, pending requests and home are left intact.
+            let affected = tx.execute(
+                "UPDATE bots SET scope=?2,revision=revision+1,updated_at_ms=?3 WHERE id=?1 AND revision=?4",
+                params![bot.to_string(), next, now, expected])?;
+            if affected != 1 {
+                return Err(Error::RevisionConflict);
+            }
+            serde_json::json!({"bot":bot,"scope":scope})
+        }
         Change::Create { bot, definition: d } => {
             let reserved: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM creations WHERE bot=?1)",
@@ -539,6 +604,17 @@ pub(super) fn apply(
             )?;
             value(crate::configuration::conversation(&tx, *bot, *thread)?)?
         }
+        Change::CreateRoom {
+            workspace,
+            title,
+            bots,
+            lead,
+        } => {
+            name(title)?;
+            let thread = conversation(&tx, who, *lead, "conversation", title, now)?;
+            messages::room::complete_creation(&tx, who, thread, *workspace, bots, *lead, now)?;
+            value(read::thread(&tx, who, thread)?)?
+        }
         Change::Conversation { bot, title } => {
             messages::authorize_bot(&tx, who, *bot)?;
             if title.chars().count() > 256 {
@@ -624,9 +700,13 @@ pub(super) fn apply(
         Change::RetrySetup {
             thread,
             turn,
+            expected_generation,
             fresh,
         } => {
             use rusqlite::OptionalExtension;
+            if expected_generation.is_some_and(|n| n == 0 || n > i64::MAX as u64) {
+                return Err(Error::InvalidRequest);
+            }
             let active: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM threads WHERE id=?1 AND lifecycle='active')",
                 [thread.to_string()],
@@ -646,8 +726,20 @@ pub(super) fn apply(
                 .optional()?
                 .ok_or(Error::StaleTurn)?)?;
             messages::authorize_bot(&tx, who, bot)?;
-            let changed=tx.execute("UPDATE turns SET state='interrupted' WHERE id=?1 AND thread=?2 AND state='needs_you' AND stopped=0 AND json_extract(CAST(details AS TEXT),'$.setup_failure') IS NOT NULL AND NOT EXISTS(SELECT 1 FROM turns newer WHERE newer.thread=turns.thread AND newer.bot=turns.bot AND newer.generation>turns.generation)",params![turn.to_string(),thread.to_string()])?;
+            let changed = tx.execute(
+                "UPDATE turns SET state='interrupted'
+                WHERE id=?1 AND thread=?2 AND state='needs_you' AND stopped=0
+                  AND (?3 IS NULL OR generation=?3)
+                  AND json_extract(CAST(details AS TEXT),'$.setup_failure') IS NOT NULL
+                  AND NOT EXISTS(SELECT 1 FROM turns newer WHERE newer.thread=turns.thread
+                    AND newer.bot=turns.bot AND newer.generation>turns.generation)",
+                params![turn.to_string(), thread.to_string(), expected_generation],
+            )?;
             if changed != 1 {
+                // Only an explicit assignment retry may resurrect stopped work.
+                if expected_generation.is_some() {
+                    return Err(Error::StaleTurn);
+                }
                 messages::assignment::retry(&tx, who, *thread, bot, *turn, now)?;
             }
             crate::routines::review::invalidate(&tx, bot, now)?;
@@ -682,6 +774,21 @@ pub(super) fn apply(
         )?;
     }
     tx.commit()?;
+    if let Change::SetScope {
+        bot,
+        workspace,
+        scope,
+        ..
+    } = action
+    {
+        tracing::info!(target:"koru_bots::scope", %command,%bot,%workspace,?scope,"Bot availability changed");
+    }
+    if let Change::CreateRoom {
+        workspace, bots, ..
+    } = action
+    {
+        tracing::info!(target: "koru_bots::queue", %command, %workspace, members = bots.len(), "room created");
+    }
     Ok(Receipt {
         answer,
         replayed: false,

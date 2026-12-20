@@ -181,6 +181,8 @@ define_catalogue!(
     WorktreeStatus,
     WorktreeStartSpec,
     WorktreeCreated,
+    WorktreeCreateStep,
+    WorktreeCreateProgress,
     PendingTaskResult,
     UnpublishedCommit,
     RemovalCheck,

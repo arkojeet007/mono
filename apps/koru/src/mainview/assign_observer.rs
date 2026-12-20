@@ -214,7 +214,10 @@ pub(super) struct Observer {
     active: Option<(u64, Option<Key>, bool)>,
     stamp: Stamp,
     visible_threads: Vec<Uuid>,
+    page_active: bool,
     revision: Option<Revision>,
+    clock: Option<crate::bots_hub::Listener>,
+    observed: Option<Result<Revision, Failure>>,
     status_failure: Option<Failure>,
     poll: Option<Instant>,
     deadline: Option<Instant>,
@@ -240,6 +243,42 @@ impl Observer {
 
     pub fn deadline(&self) -> Option<Instant> {
         self.deadline
+    }
+
+    fn listen(&mut self, scope: Option<crate::bots_hub::Scope>) {
+        use crate::bots_hub::{Interest, Listener, Problem};
+        if self.clock.as_ref().map(|listener| listener.scope) != scope {
+            self.refresh();
+            self.observed = None;
+            self.clock = scope.and_then(|scope| Listener::listen(scope, Interest::Clock));
+        }
+        if let Some(update) = self.clock.as_ref().and_then(Listener::take) {
+            let revision = match update.problem {
+                Some(Problem::Denied) => Err(Failure::Denied),
+                Some(Problem::Offline) => Err(Failure::Offline),
+                Some(Problem::Update) => Err(Failure::Unavailable),
+                _ => update
+                    .revision
+                    .map(|s| (s.engine_boot.to_string(), s.assign_summary_rev))
+                    .ok_or(Failure::Offline),
+            };
+            self.observe_revision(revision);
+        }
+    }
+
+    fn observe_revision(&mut self, revision: Result<Revision, Failure>) {
+        if self.observed.as_ref() != Some(&revision) {
+            // Invalidate a pending summary, never an in-flight document read.
+            self.stamp.0 += 1;
+            self.observed = Some(revision);
+            self.paused = false;
+            self.poll = None;
+        }
+    }
+
+    fn revision_due(&self, due: bool) -> Option<Revision> {
+        let revision = self.observed.as_ref()?.as_ref().ok()?;
+        (due && Some(revision) != self.revision.as_ref()).then(|| revision.clone())
     }
 
     fn refresh(&mut self) {
@@ -319,6 +358,13 @@ impl Observer {
             self.refresh()
         }
         summaries = self.receive(workspace, now).or(summaries);
+        if let Some(Err(failure)) = self.observed
+            && self.status_failure != Some(failure)
+        {
+            // The shared probe already failed. Clear the previous pill data
+            // immediately without opening another session to repeat it.
+            summaries = self.apply_status(self.stamp, Err(failure), Some(Vec::new()), now);
+        }
         if active.is_some() {
             self.schedule(workspace, key.or_else(|| self.header_key()), now)
         }
@@ -492,7 +538,17 @@ impl Observer {
             return;
         }
         let (status_due, read_key) = self.due(key, now);
-        if !status_due && read_key.is_none() {
+        let revision = self.revision_due(status_due);
+        if self.clock.is_some() {
+            // Check the local inbox only. There is one network clock for all windows.
+            let next = now + Duration::from_secs(1);
+            self.deadline = Some(
+                self.deadline
+                    .filter(|at| *at > now)
+                    .map_or(next, |at| at.min(next)),
+            );
+        }
+        if revision.is_none() && read_key.is_none() {
             return;
         }
         let Some(client) = workspace.store_client() else {
@@ -508,7 +564,7 @@ impl Observer {
             let (flight, replica) = self.documents.get_mut(&k)?.launch(now)?;
             Some((k, flight, replica))
         });
-        let status = status_due.then(|| self.status_job());
+        let status = revision.map(|revision| (self.status_job(), revision));
         if self
             .worker
             .as_ref()
@@ -543,15 +599,13 @@ impl MainView {
         }
         let tab = self.tabs().active_tab();
         let tasks = tab.view.tasks();
-        let key = tab
-            .edits()
-            .or_else(|| tasks?.page_document())
-            .and_then(|d| {
-                let w = workspace.document_sync(d).map(|s| s.0).or_else(|| {
-                    tasks.and_then(|_| tab.home_workspace().or_else(|| self.current_workspace()))
-                })?;
-                Some((w, d))
-            });
+        let document = tab.edits().or_else(|| tasks?.page_document());
+        let key = document.and_then(|d| {
+            let w = workspace.document_sync(d).map(|s| s.0).or_else(|| {
+                tasks.and_then(|_| tab.home_workspace().or_else(|| self.current_workspace()))
+            })?;
+            Some((w, d))
+        });
         let mut sources: HashMap<Key, HashSet<Uuid>> = HashMap::new();
         if visible && let Some(tasks) = tasks {
             for (w, d, id) in tasks.assignment_sources() {
@@ -568,7 +622,35 @@ impl MainView {
         } else {
             Vec::new()
         };
+        let scope = if threads.is_empty() && header_thread.is_none() {
+            None
+        } else {
+            key.map(|(workspace, _)| workspace)
+                .or_else(|| tab.home_workspace())
+                .or_else(|| {
+                    sources
+                        .keys()
+                        .map(|(workspace, _)| *workspace)
+                        .min_by_key(|id| id.as_uuid())
+                })
+                .or_else(|| self.current_workspace())
+                .and_then(|workspace| self.bots_scope(workspace))
+        };
+        let page_scope = scope.filter(|_| {
+            matches!(
+                &tab.view,
+                super::TabView::Leaf(_) | super::TabView::Tasks(_)
+            )
+        });
         let observer = &mut self.assignment_observer;
+        if observer.page_active != page_scope.is_some() {
+            // Newly active pages must receive an authorized summary.
+            observer.page_active = page_scope.is_some();
+            if observer.page_active {
+                observer.refresh();
+            }
+        }
+        observer.listen(scope);
         if observer.header_thread != header_thread || observer.active != active {
             observer.header = None;
             observer.write_failure = None;
@@ -577,13 +659,26 @@ impl MainView {
         threads.extend(header_thread);
         threads.sort_unstable();
         threads.dedup();
+        let recheck = page_scope.is_some()
+            && (observer.visible_threads != threads || observer.task_sources != sources);
         let items = observer.maintain(workspace, active, threads, sources, now);
         if !visible {
-            return false;
+            // A direct Room can have no document scope even while visible.
+            // End the actual visit explicitly when its host is hidden.
+            return self.finish_page_chat(false, false) | self.sync_page_chat(None, None, None);
         }
         if matches!(self.tabs().active_tab().view, super::TabView::Bot(_)) {
-            return self.update_assignment_header();
+            let changed = items
+                .as_ref()
+                .is_some_and(|items| self.refresh_assignment_chat(items));
+            return changed
+                | self.sync_page_chat(None, None, None)
+                | self.update_assignment_header();
         }
-        items.is_some_and(|items| self.set_assignment_summaries(&items))
+        let summaries_changed = items
+            .as_ref()
+            .is_some_and(|items| self.set_assignment_summaries(items));
+        let retired = recheck && items.is_none() && self.recheck_page_sources();
+        self.sync_page_chat(page_scope, document, items.as_deref()) | summaries_changed | retired
     }
 }

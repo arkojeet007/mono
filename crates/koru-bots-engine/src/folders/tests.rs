@@ -165,3 +165,27 @@ fn windows_display_binding_must_resolve_back_to_exact_directory() {
     fs.aliases.insert(shown.clone(), unc.clone());
     assert_eq!(binding(&fs, &unc), Ok(shown));
 }
+
+#[test]
+fn three_folders_stay_separate_and_retain_prior_files() {
+    let (fs, root, bot) = fixture();
+    let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+    let usual = managed(&fs, &root, bot, Purpose::Create).unwrap();
+    let first = limited(&fs, &root, bot, a).unwrap();
+    fs.add(&first, false);
+    let second = limited(&fs, &root, bot, b).unwrap();
+    assert_ne!(first, usual);
+    assert_ne!(second, usual);
+    assert_ne!(first, second);
+    assert_eq!(limited(&fs, &root, bot, a), Ok(first.clone()));
+    assert!(!fs.empty(&first).unwrap());
+    assert!(fs.empty(&second).unwrap());
+    assert_eq!(
+        selected(&fs, &first, &[root.clone()]),
+        Err(Failure::Reserved)
+    );
+    let mut fs = fs;
+    fs.aliases
+        .insert(second.parent().unwrap().to_path_buf(), usual);
+    assert_eq!(limited(&fs, &root, bot, b), Err(Failure::Mismatch));
+}

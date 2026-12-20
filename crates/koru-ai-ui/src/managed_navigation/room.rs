@@ -6,6 +6,78 @@ use super::*;
 use koru_ai_core::bots::BotId;
 use koru_draw::el::Key as Control;
 
+#[derive(Default)]
+struct WorkspaceNames {
+    profile: Option<Uuid>,
+    names: HashMap<Uuid, String>,
+    revision: u64,
+}
+
+thread_local! {
+    // Launcher supplies the same active profile to every pane. Replace the
+    // map on a profile change so no previous account's titles survive.
+    static WORKSPACES:std::cell::RefCell<WorkspaceNames>=Default::default();
+}
+
+pub(super) fn origin_revision() -> u64 {
+    WORKSPACES.with(|map| map.borrow().revision)
+}
+
+impl ChatSurface {
+    pub(crate) fn install_bot_workspace_names<'a>(
+        profile: Uuid,
+        names: impl Iterator<Item = (Uuid, &'a str)> + Clone,
+    ) -> u64 {
+        WORKSPACES.with(|map| {
+            let mut old = map.borrow_mut();
+            if old.profile != Some(profile)
+                || old.names.len() != names.clone().count()
+                || names
+                    .clone()
+                    .any(|(id, name)| old.names.get(&id).map(String::as_str) != Some(name))
+            {
+                old.profile = Some(profile);
+                old.names = names.map(|(id, name)| (id, name.to_string())).collect();
+                old.revision = old.revision.wrapping_add(1);
+            }
+            old.revision
+        })
+    }
+
+    pub(crate) fn workspace_labels_changed(&self) -> bool {
+        self.managed
+            .as_ref()
+            .is_some_and(|state| state.navigation.origin_revision != origin_revision())
+    }
+}
+
+pub(super) fn origin_label(
+    snapshot: &wire::Snapshot,
+    m: &wire::Message,
+    lang: koru_i18n::Lang,
+) -> Option<String> {
+    let space = m.workspace?;
+    let by = if m.sender.starts_with("person:") {
+        t(lang, Words::SetupYouLabel).to_string()
+    } else {
+        speaker(snapshot, m, lang)?.0
+    };
+    let name = WORKSPACES
+        .with(|map| {
+            let names = map.borrow();
+            if names.profile? != snapshot.conversation.chat.profile_id?.as_uuid() {
+                return None;
+            }
+            names
+                .names
+                .get(&space.as_uuid())
+                .filter(|s| !s.trim().is_empty())
+                .cloned()
+        })
+        .unwrap_or_else(|| t(lang, Words::BotOriginUnavailable).to_owned());
+    Some(format!("{by} · {name}"))
+}
+
 pub(super) fn speaker(
     snapshot: &wire::Snapshot,
     message: &wire::Message,

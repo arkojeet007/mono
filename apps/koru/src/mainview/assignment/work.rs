@@ -29,28 +29,48 @@ pub(super) fn failure(code: &str) -> Key {
 }
 
 pub(super) fn bots(client: Client, workspace: Uuid) -> Result<Vec<Bot>, Key> {
+    let include_global = client.assignment_gateway_status().is_ok_and(|status| {
+        status
+            .capabilities
+            .iter()
+            .any(|c| c == koru_api_client::SCOPE_CAPABILITY)
+    });
     let result = client
         .ai()
         .bots(&BotCommand::List {
+            include_global,
             workspace: koru_ai_core::WorkspaceId::from_uuid(workspace),
         })
         .map_err(|e| failure(&e.code))?;
     let BotResponse::List { bots } = result else {
         return Err(Key::AssignUnavailable);
     };
-    Ok(bots
-        .into_iter()
+    Ok(choices(bots, workspace, include_global))
+}
+
+/// Assign to and Add to Room share this candidate list. The gateway has
+/// already checked the profile. An older service lists only local Bots.
+pub(super) fn choices(
+    bots: Vec<koru_ai_core::bots::Bot>,
+    workspace: Uuid,
+    include_global: bool,
+) -> Vec<Bot> {
+    bots.into_iter()
         .filter(|b| {
             !b.paused
                 && b.lifecycle == BotLifecycle::Active
-                && b.home_workspace.as_uuid() == workspace
+                && (b.home_workspace.as_uuid() == workspace
+                    || (include_global
+                        && b.summary
+                            .as_ref()
+                            .is_some_and(|s| s.scope == koru_ai_core::bots::BotScope::Profile)))
         })
         .map(|b| Bot {
             id: b.id,
             avatar: b.avatar(),
             name: b.config.name,
         })
-        .collect())
+        .collect()
 }
 
 #[derive(Clone)]
@@ -67,6 +87,7 @@ pub(super) fn threads(client: Client, bot_id: BotId) -> Result<Vec<ExtraChoice>,
         let result = client
             .ai()
             .bots(&BotCommand::ListBotChats {
+                view: None,
                 bot_id,
                 cursor,
                 limit: 100,
@@ -276,6 +297,18 @@ impl Draft {
         Ok(())
     }
 
+    pub(super) fn accepted(&self, result: Response) -> Result<Option<Uuid>, Key> {
+        if let Response::Accepted {
+            thread, request, ..
+        } = result
+            && request == self.id
+            && self.thread.is_none_or(|held| held.as_uuid() == thread)
+        {
+            return Ok(Some(thread));
+        }
+        Err(Key::AssignUnavailable)
+    }
+
     pub fn run(&mut self, client: &Client, job: Job) -> Result<Option<Uuid>, Key> {
         match job {
             Job::Attach(title) => {
@@ -326,15 +359,7 @@ impl Draft {
                     .ai()
                     .bot_thread(&self.submit(instructions)?)
                     .map_err(|e| failure(&e.code))?;
-                if let Response::Accepted {
-                    thread, request, ..
-                } = result
-                    && request == self.id
-                    && self.thread.is_none_or(|held| held.as_uuid() == thread)
-                {
-                    return Ok(Some(thread));
-                }
-                return Err(Key::AssignUnavailable);
+                return self.accepted(result);
             }
         }
         Ok(None)

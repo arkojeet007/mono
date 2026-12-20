@@ -5,6 +5,7 @@ use koru_delegate_schedule::SchedulePauseReason;
 
 fn detail() -> BotRoutineDetail {
     BotRoutineDetail {
+        importance: Default::default(),
         run: Default::default(),
         objective: None,
         bot_id: BotId::mint(),

@@ -41,6 +41,7 @@ use koru_ai_core::bots::{
     BOT_CHAT_PAGE_LIMIT, BotChatCursor, BotChatPage, BotChatPurpose, BotCommand, BotId,
     BotRequestId, BotResponse,
 };
+use koru_ai_core::bots::{queue::Stamp, threads};
 use koru_chats_ui::{ChatStatus, ChatsSurface, Listing, RowActions};
 use koru_i18n::Key as Words;
 
@@ -71,6 +72,11 @@ struct Asking {
 }
 
 pub(crate) struct Conversations {
+    selection: Option<(Stamp, threads::View)>,
+    page: Option<threads::RankedPage>,
+    pub(crate) activity: HashMap<ChatId, threads::Row>,
+    refill: usize,
+    pub(crate) version: u64,
     pub(crate) surface: ChatsSurface,
     bot: Option<BotId>,
     load: Load,
@@ -148,6 +154,11 @@ impl Default for Conversations {
         surface.set_row_actions(RowActions::OPEN_ONLY);
         Self {
             surface,
+            selection: None,
+            page: None,
+            activity: Default::default(),
+            refill: 0,
+            version: 0,
             bot: None,
             load: Load::Cold,
             seq: 0,
@@ -169,6 +180,42 @@ impl Default for Conversations {
 }
 
 impl Conversations {
+    /// The Bot's existing list reader changes its selection. Keep one
+    /// command in flight even through fast typing. Its answer can release
+    /// that slot but cannot populate a later selection.
+    pub(crate) fn select(&mut self, next: Option<(Stamp, threads::View)>) -> bool {
+        if self.selection == next {
+            return false;
+        }
+        let same = self
+            .selection
+            .as_ref()
+            .zip(next.as_ref())
+            .is_some_and(|((_, a), (_, b))| a == b);
+        self.refill = if same {
+            self.listed.len().max(self.refill)
+        } else {
+            0
+        };
+        self.seq = self.seq.wrapping_add(1);
+        self.version = self.version.wrapping_add(1);
+        self.selection = next;
+        self.page = None;
+        self.main = None;
+        self.next = None;
+        self.listed.clear();
+        self.activity.clear();
+        self.load = Load::Cold;
+        self.feed();
+        true
+    }
+    pub(crate) fn ranked(&self) -> bool {
+        self.selection.is_some()
+    }
+    pub(crate) fn total(&self) -> Option<u64> {
+        self.page.as_ref().map(|p| p.total)
+    }
+
     pub(crate) fn load(&self) -> Load {
         self.load
     }
@@ -179,7 +226,6 @@ impl Conversations {
     }
 
     /// The Bot's main conversation, as the list says.
-    #[cfg(test)]
     pub(crate) fn main(&self) -> Option<ChatId> {
         self.main
     }
@@ -246,7 +292,12 @@ impl Conversations {
     /// list says it: listed from the start and no row of it is the main one.
     /// The owner lists the main conversation first unless it is in Trash.
     pub(crate) fn main_missing(&self) -> bool {
-        self.load == Load::Ready && self.main.is_none()
+        self.load == Load::Ready
+            && self.main.is_none()
+            && self
+                .selection
+                .as_ref()
+                .is_none_or(|(_, v)| v.filter == threads::Filter::All && v.search.trim().is_empty())
     }
 
     /// **Offer one conversation's Trash on the rows, or not** (S14): the ⋯
@@ -268,6 +319,8 @@ impl Conversations {
     /// **The owner put `chat` in Trash**: its row leaves the list now — the
     /// owner said so — and the list reads again behind it.
     pub(crate) fn remove(&mut self, chat: ChatId) {
+        self.version = self.version.wrapping_add(1);
+        self.activity.remove(&chat);
         self.listed.retain(|held| held.id != chat);
         if self.main == Some(chat) {
             self.main = None;
@@ -281,7 +334,7 @@ impl Conversations {
 
     /// Whether *Show more* has a page to ask for.
     pub(crate) fn has_more(&self) -> bool {
-        self.next.is_some()
+        self.next.is_some() || self.page.as_ref().is_some_and(|p| p.next.is_some())
     }
 
     pub(crate) fn creating(&self) -> bool {
@@ -306,6 +359,7 @@ impl Conversations {
         }
         *self = Self {
             bot: Some(bot),
+            version: self.version.wrapping_add(1),
             seq: self.seq.wrapping_add(1),
             lang: self.lang,
             bot_name: std::mem::take(&mut self.bot_name),
@@ -325,6 +379,13 @@ impl Conversations {
     /// the start once one is owed. Nothing while a page is on its way.
     pub(crate) fn read(&mut self) -> Option<Command> {
         let bot = self.bot?;
+        if !self.dirty
+            && self.load == Load::Ready
+            && self.refill > self.listed.len()
+            && self.has_more()
+        {
+            return self.more();
+        }
         if self.asking.is_some() || !(self.load == Load::Cold || self.dirty) {
             return None;
         }
@@ -341,8 +402,10 @@ impl Conversations {
         if self.asking.is_some() {
             return None;
         }
-        let cursor = self.next.clone()?;
-        Some(self.ask(bot, Some(cursor), PAGE, true))
+        if !self.has_more() {
+            return None;
+        }
+        Some(self.ask(bot, self.next.clone(), PAGE, true))
     }
 
     fn ask(
@@ -362,6 +425,14 @@ impl Conversations {
             self.load = Load::Loading;
         }
         Command::ListChats {
+            view: self.selection.as_ref().map(|(_, v)| threads::View {
+                cursor: if more {
+                    self.page.as_ref().and_then(|p| p.next)
+                } else {
+                    None
+                },
+                ..v.clone()
+            }),
             seq: self.seq,
             bot,
             cursor,
@@ -395,15 +466,55 @@ impl Conversations {
             return false;
         }
         self.asking = None;
+        if seq != self.seq {
+            return true;
+        }
+        self.version = self.version.wrapping_add(1);
         match result {
             Ok(page) => {
+                let valid = match (self.selection.as_ref(), page.view.as_ref()) {
+                    (None, None) => true,
+                    (Some((stamp, _)), Some(meta)) => {
+                        *stamp == meta.stamp
+                            && page.next_cursor.is_none()
+                            && (!asking.more
+                                || self.page.as_ref().is_some_and(|p| {
+                                    p.stamp == meta.stamp
+                                        && p.selection == meta.selection
+                                        && p.total == meta.total
+                                }))
+                            && meta.next.is_none_or(|cursor| {
+                                cursor.stamp == meta.stamp
+                                    && cursor.selection == meta.selection
+                                    && page
+                                        .chats
+                                        .last()
+                                        .and_then(|c| c.activity.as_ref())
+                                        .is_some_and(|r| r.rank() == cursor.after)
+                            })
+                            && page.chats.iter().all(|c| {
+                                c.label.bot_id == bot
+                                    && c.activity.as_ref().is_some_and(|r| {
+                                        r.thread == c.chat.id.as_uuid()
+                                            && r.bot == Some(bot.as_uuid())
+                                    })
+                            })
+                    }
+                    _ => false,
+                };
+                if !valid {
+                    self.load = Load::Unavailable;
+                    return true;
+                }
                 if !asking.more {
+                    self.activity.clear();
                     self.listed.clear();
                     // The main conversation is listed first, or not at all:
                     // a read from the start that does not list it says it is
                     // in Trash (O7).
                     self.main = None;
                 }
+                self.page = page.view;
                 for conversation in page.chats {
                     if conversation.label.bot_id != bot {
                         continue;
@@ -412,12 +523,19 @@ impl Conversations {
                         self.main = Some(conversation.chat.id);
                     }
                     let id = conversation.chat.id;
+                    if let Some(r) = conversation.activity {
+                        crate::mainview::thread_unread(&r, true);
+                        self.activity.insert(id, r);
+                    }
                     match self.listed.iter_mut().find(|held| held.id == id) {
                         Some(held) => *held = conversation.chat,
                         None => self.listed.push(conversation.chat),
                     }
                 }
                 self.next = page.next_cursor;
+                if self.refill <= self.listed.len() || !self.has_more() {
+                    self.refill = 0;
+                }
                 self.load = Load::Ready;
                 self.feed();
             }
@@ -521,4 +639,4 @@ impl Conversations {
 }
 
 #[cfg(test)]
-mod tests;
+pub(in crate::bots) mod tests;

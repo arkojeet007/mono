@@ -3,6 +3,43 @@
 use super::*;
 
 #[test]
+fn a_legacy_status_advertises_no_new_bot_commands() {
+    let boot = Uuid::new_v4();
+    let reply: Reply = serde_json::from_value(serde_json::json!({
+        "AssignmentStatus": {
+            "engine_boot": boot,
+            "assign_summary_rev": 12,
+            "metrics_rev": 5,
+            "metrics_live_rev": 9
+        }
+    }))
+    .unwrap();
+    assert!(matches!(
+        reply,
+        Reply::AssignmentStatus { engine_boot, assign_summary_rev: 12, capabilities, .. }
+            if engine_boot == boot && capabilities.is_empty()
+    ));
+}
+
+#[test]
+fn an_older_engine_status_cannot_advertise_the_queue() {
+    let status = serde_json::json!({"AssignmentStatus":{
+        "engine_boot":Uuid::new_v4(),
+        "assign_summary_rev":12
+    }});
+    let Reply::AssignmentStatus {
+        capabilities,
+        assign_summary_rev,
+        ..
+    } = serde_json::from_value(status).unwrap()
+    else {
+        panic!()
+    };
+    assert!(capabilities.is_empty());
+    assert_eq!(assign_summary_rev, 12);
+}
+
+#[test]
 fn authority_requires_the_whole_secret() {
     assert!(matches_authority("abcd", "abcd"));
     assert!(!matches_authority("abcd", "abce"));
@@ -94,4 +131,29 @@ fn failed_worker_report_can_be_retried_without_losing_its_incarnation() {
         .unwrap();
     record_worker_event(&mut db, &ended).unwrap();
     assert_eq!(db.status().unwrap().awake_bots, 0);
+}
+
+#[test]
+fn old_memory_and_catalog_messages_never_grant_a_profile() {
+    let call =
+        crate::authority::Call::parse(Uuid::new_v4(), "read_bot_memory".into(), b"{}").unwrap();
+    let normal = serde_json::json!({"resolve_bot_memory":{"secret":"ab".repeat(32),"binding":Uuid::new_v4(),"descriptor":call.descriptor()}});
+    let command: Command = serde_json::from_value(normal.clone()).unwrap();
+    assert!(matches!(
+        &command,
+        Command::ResolveBotMemory {
+            selection: None,
+            ..
+        }
+    ));
+    assert_eq!(serde_json::to_value(&command).unwrap(), normal);
+    for key in ["Catalog", "GlobalCatalog"] {
+        let encoded = serde_json::json!({(key):{"example":true}});
+        let reply: Reply = serde_json::from_value(encoded.clone()).unwrap();
+        assert_eq!(
+            matches!(&reply, Reply::GlobalCatalog(_)),
+            key == "GlobalCatalog"
+        );
+        assert_eq!(serde_json::to_value(reply).unwrap(), encoded);
+    }
 }

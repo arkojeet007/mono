@@ -32,6 +32,639 @@ use super::{Canvas, Part, PartRole, Pointed, Widget, presses_line, text};
 use crate::ui_lab::registry::{self, Control};
 use crate::ui_lab::story::WidgetStory;
 
+// One real header and one inert, retained body. The Lab never activates
+// a ChatSurface, subscribes to a hub or dispatches an answer.
+use crate::bots::queue::small::CardSample;
+use crate::ui_lab::story::{OptionLabel, StoryOption, Value};
+use koru_ai_ui::small_chat::{Control as Nav, Header, Host, KoruSmallChat, Specimen};
+use koru_i18n::Lang;
+
+// Both samples call the production element builders and derive hits from
+// their measured frames. They never start the Bot service.
+pub(super) struct ThreadRowStory;
+impl ThreadRowStory {
+    const PARTS: [&'static str; 6] = [
+        "Main", "Waiting", "Working", "Assigned", "Unread", "Results",
+    ];
+    fn layout(
+        story: &WidgetStory,
+        engine: &mut TextEngine,
+        area: Rect,
+        pointed: Pointed,
+    ) -> (El, Frame) {
+        use koru_ai_core::bots::{
+            references::ReferenceOrigin,
+            threads::{Row, State as Activity},
+        };
+        let l = koru_i18n::current();
+        let wide = story.choice(Control::Size) != 0;
+        let mut list = el::col("Thread states").gap(theme::Space::S1);
+        for i in 0..Self::PARTS.len() {
+            let data = Row {
+                thread: uuid::Uuid::from_u128(i as u128 + 1),
+                bot: None,
+                room: false,
+                kind: match i {
+                    0 => "main",
+                    5 => "routine",
+                    _ => "chat",
+                }
+                .into(),
+                title: match i {
+                    0 => text(Key::ThreadMain),
+                    3 => story.text(Control::Label),
+                    5 => text(Key::BotsRoutine),
+                    _ => text(Key::BotsConversations),
+                }
+                .to_owned(),
+                state: match i {
+                    1 => Activity::NeedsYou,
+                    2 => Activity::Working,
+                    _ => Activity::Quiet,
+                },
+                origin: (i == 3 || i == 4).then(|| ReferenceOrigin {
+                    workspace_id: uuid::Uuid::nil(),
+                    entity_kind: if i == 3 { "document" } else { "task" }.into(),
+                    document_id: None,
+                    node_id: None,
+                    title_snapshot: text(Key::AssignTimeline).to_owned(),
+                }),
+                page_name: None,
+                result_count: if i == 5 { 2 } else { 0 },
+                activity_ms: 1,
+                newest_reply: None,
+            };
+            list = list.child(
+                koru_chats_ui::inbox::ThreadRow {
+                    key: sample_id(i),
+                    lang: l,
+                    title: &data.title,
+                    source: wide.then(|| text(Key::BotsTitle)),
+                    activity: Some(&data),
+                    time: text(Key::TimeNow),
+                    selected: story.held.chosen.unwrap_or(3) == i,
+                    unread: i == 4,
+                }
+                .element(None, None),
+            );
+        }
+        let frame = list.layout(
+            engine,
+            &mut Default::default(),
+            area,
+            FrameCx::root().with_interaction(el::Interaction {
+                hot: pointed.hovered.map(sample_id),
+                focused: pointed.focused.map(sample_id),
+                pressed: None,
+            }),
+        );
+        (list, frame)
+    }
+}
+impl Widget for ThreadRowStory {
+    fn id(&self) -> &'static str {
+        registry::THREAD_ROW_STORY
+    }
+    fn options(&self, c: Control) -> Option<Vec<StoryOption>> {
+        if c != Control::Size {
+            return None;
+        }
+        SmallChatStory.options(c)
+    }
+    fn sample(&self, c: Control) -> Option<Key> {
+        (c == Control::Label).then_some(Key::BotsNewConversation)
+    }
+    fn size(&self, story: &WidgetStory, _: &mut TextEngine, room: f32) -> (f32, f32) {
+        (
+            room.min(if story.choice(Control::Size) == 0 {
+                248.
+            } else {
+                480.
+            }),
+            344.,
+        )
+    }
+    fn parts(&self, story: &WidgetStory, engine: &mut TextEngine, rect: Rect) -> Vec<Part> {
+        let (_, f) = Self::layout(story, engine, rect, Pointed::default());
+        Self::PARTS
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, part)| {
+                let n = f.node(sample_id(i))?;
+                let el::Name::Text(name) = n.label.as_ref()? else {
+                    return None;
+                };
+                Some(
+                    Part::button(part, n.rect, name)
+                        .role(PartRole::Radio(story.held.chosen.unwrap_or(3) == i)),
+                )
+            })
+            .collect()
+    }
+    fn paint(&self, story: &WidgetStory, canvas: &mut Canvas<'_>, rect: Rect, pointed: Pointed) {
+        let (tree, frame) = Self::layout(story, canvas.engine, rect, pointed);
+        frame.paint(&tree, canvas.scene, canvas.root, canvas.engine);
+    }
+    fn press(&self, story: &mut WidgetStory, part: usize) -> bool {
+        if part >= Self::PARTS.len() {
+            return false;
+        }
+        story.held.chosen = Some(part);
+        true
+    }
+    fn result(&self, story: &WidgetStory) -> Option<String> {
+        Some(
+            text(
+                [
+                    Key::ThreadMain,
+                    Key::AssignmentNeedsYou,
+                    Key::AssignmentWorking,
+                    Key::AssignTimeline,
+                    Key::ChatsStatusUnread,
+                    Key::BotsRoutine,
+                ][story.held.chosen.unwrap_or(3)],
+            )
+            .into(),
+        )
+    }
+}
+pub(super) struct ImportanceStory;
+pub(super) struct DateStory;
+
+use koru_draw::el::{self, El, Frame, FrameCx};
+use koru_ui::date_grid::{Control as DateControl, DateGrid, Options};
+
+fn sample_id(index: usize) -> el::Key {
+    el::Key::model(index as u128, "sample-control")
+}
+
+impl ImportanceStory {
+    fn layout(
+        story: &WidgetStory,
+        engine: &mut TextEngine,
+        rect: Rect,
+        pointed: Pointed,
+    ) -> (El, Frame, Vec<String>) {
+        let compact = story.choice(Control::Size) == 0;
+        let mut tree = el::col("Routine importance").gap(theme::Space::S2);
+        let mut names = vec![];
+        for (i, level) in koru_ai_ui::importance::LEVELS.into_iter().enumerate() {
+            let (option, name) = koru_ai_ui::importance::option(
+                koru_i18n::current(),
+                level,
+                story.held.chosen.unwrap_or(1) == i,
+                pointed.focused == Some(i),
+                pointed.hovered == Some(i),
+                compact,
+            );
+            tree = tree.child(option.id(sample_id(i)).hit());
+            names.push(name);
+        }
+        let frame = tree.layout(engine, &mut Default::default(), rect, FrameCx::root());
+        (tree, frame, names)
+    }
+}
+
+impl Widget for ImportanceStory {
+    fn id(&self) -> &'static str {
+        registry::IMPORTANCE_STORY
+    }
+    fn options(&self, c: Control) -> Option<Vec<StoryOption>> {
+        SmallChatStory.options(c)
+    }
+    fn opens_at(&self, _: Control) -> usize {
+        1
+    }
+    fn size(&self, story: &WidgetStory, _: &mut TextEngine, room: f32) -> (f32, f32) {
+        if story.choice(Control::Size) == 0 {
+            (room.min(240.), 180.)
+        } else {
+            (room.min(460.), 300.)
+        }
+    }
+    fn parts(&self, story: &WidgetStory, engine: &mut TextEngine, rect: Rect) -> Vec<Part> {
+        let (_, frame, names) = Self::layout(story, engine, rect, Pointed::default());
+        names
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, name)| {
+                Some(
+                    Part::button(
+                        ["High", "Normal", "Low"][i],
+                        frame.node(sample_id(i))?.rect,
+                        name,
+                    )
+                    .role(PartRole::Radio(story.held.chosen.unwrap_or(1) == i)),
+                )
+            })
+            .collect()
+    }
+    fn paint(&self, story: &WidgetStory, canvas: &mut Canvas<'_>, rect: Rect, pointed: Pointed) {
+        let (tree, frame, _) = Self::layout(story, canvas.engine, rect, pointed);
+        frame.paint(&tree, canvas.scene, canvas.root, canvas.engine);
+    }
+    fn press(&self, story: &mut WidgetStory, part: usize) -> bool {
+        if part >= 3 {
+            return false;
+        }
+        story.held.chosen = Some(part);
+        true
+    }
+    fn result(&self, story: &WidgetStory) -> Option<String> {
+        Some(koru_ai_ui::importance::label(
+            koru_i18n::current(),
+            koru_ai_ui::importance::LEVELS[story.held.chosen.unwrap_or(1)],
+        ))
+    }
+}
+
+impl DateStory {
+    fn days() -> [chrono::NaiveDate; 4] {
+        [(10, 13), (10, 14), (12, 15), (12, 16)]
+            .map(|(m, d)| chrono::NaiveDate::from_ymd_opt(2026, m, d).unwrap())
+    }
+    fn tree(story: &WidgetStory, pointed: Pointed) -> (El, Vec<(DateControl, usize)>) {
+        let days = Self::days();
+        let grid = DateGrid::bare(days[story.held.chosen.unwrap_or(3)]).with_options(Options {
+            earliest: Some(days[0]),
+            latest: Some(days[3]),
+            arrows: true,
+            days: Some(days.into_iter().collect()),
+        });
+        let mut controls = vec![];
+        let mut tree = |focus, hot| {
+            controls.clear();
+            let el = grid.elements(koru_i18n::current(), focus, hot, |control| {
+                let k = sample_id(controls.len());
+                let target = grid.target(control).unwrap();
+                controls.push((control, days.iter().position(|d| *d == target).unwrap()));
+                k
+            });
+            (el, controls.clone())
+        };
+        let (el, parts) = tree(None, None);
+        let control = |i: Option<usize>| i.and_then(|i| parts.get(i).map(|p| p.0));
+        if pointed.focused.is_some() || pointed.hovered.is_some() {
+            tree(control(pointed.focused), control(pointed.hovered))
+        } else {
+            (el, parts)
+        }
+    }
+}
+impl Widget for DateStory {
+    fn id(&self) -> &'static str {
+        registry::CALENDAR_STORY
+    }
+    fn options(&self, c: Control) -> Option<Vec<StoryOption>> {
+        SmallChatStory.options(c)
+    }
+    fn size(&self, story: &WidgetStory, _: &mut TextEngine, room: f32) -> (f32, f32) {
+        (
+            room.min(if story.choice(Control::Size) == 0 {
+                235.
+            } else {
+                295.
+            }),
+            265.,
+        )
+    }
+    fn parts(&self, story: &WidgetStory, engine: &mut TextEngine, rect: Rect) -> Vec<Part> {
+        let (el, parts) = Self::tree(story, Pointed::default());
+        let frame = el.layout(engine, &mut Default::default(), rect, FrameCx::root());
+        parts
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, (control, d))| {
+                let node = frame.node(sample_id(i))?;
+                let el::Name::Text(label) = node.label.as_ref()? else {
+                    return None;
+                };
+                let name = match control {
+                    DateControl::Previous => "Previous",
+                    DateControl::Next => "Next",
+                    DateControl::Day(_) => {
+                        ["EarlierTuesday", "EarlierWednesday", "Tuesday", "Today"][d]
+                    }
+                };
+                Some(Part::button(name, node.rect, label.clone()))
+            })
+            .collect()
+    }
+    fn paint(&self, story: &WidgetStory, canvas: &mut Canvas<'_>, rect: Rect, pointed: Pointed) {
+        let (tree, _) = Self::tree(story, pointed);
+        let frame = tree.layout(
+            canvas.engine,
+            &mut Default::default(),
+            rect,
+            FrameCx::root(),
+        );
+        frame.paint(&tree, canvas.scene, canvas.root, canvas.engine);
+    }
+    fn press(&self, story: &mut WidgetStory, part: usize) -> bool {
+        let (_, parts) = Self::tree(story, Pointed::default());
+        let Some((control, d)) = parts.get(part) else {
+            return false;
+        };
+        story.held.chosen = Some(*d);
+        if let DateControl::Day(date) = control {
+            story.held.note = Some(date.to_string());
+        } else {
+            story.set_cursor(0);
+        }
+        true
+    }
+    fn result(&self, story: &WidgetStory) -> Option<String> {
+        story.held.note.clone()
+    }
+}
+
+/// Paint the shared icon in place. A click changes its open state without
+/// creating a window, installing a native region or starting a listener.
+pub(super) struct BubbleStory;
+impl Widget for BubbleStory {
+    fn id(&self) -> &'static str {
+        registry::FLOATING_STORY
+    }
+    fn options(&self, c: Control) -> Option<Vec<StoryOption>> {
+        (c == Control::Style).then(|| {
+            [
+                ("Quiet", Key::BotsTitle),
+                ("Unread", Key::ChatsStatusUnread),
+                ("Waiting", Key::ChatsStatusNeedsYou),
+                ("Working", Key::ChatsStatusWorking),
+                ("Offline", Key::SyncOffline),
+                ("Read", Key::QueueRead),
+                ("Answer", Key::QueueAnswer),
+            ]
+            .into_iter()
+            .map(|(part, key)| StoryOption {
+                part,
+                label: if matches!(key, Key::QueueRead | Key::QueueAnswer) {
+                    OptionLabel::Literal(koru_i18n::fill(text(key), &["3"]))
+                } else {
+                    OptionLabel::Key(key)
+                },
+                selected: false,
+            })
+            .collect()
+        })
+    }
+    fn size(&self, _: &WidgetStory, _: &mut TextEngine, room: f32) -> (f32, f32) {
+        let side = room.min(koru_chats_ui::bubble::SIZE);
+        (side, side)
+    }
+    fn parts(&self, _: &WidgetStory, _: &mut TextEngine, r: Rect) -> Vec<Part> {
+        vec![Part::button("Bubble", r, text(Key::FloatChatBots))]
+    }
+    fn paint(&self, story: &WidgetStory, canvas: &mut Canvas<'_>, rect: Rect, pointed: Pointed) {
+        let state = story.choice(Control::Style);
+        let tree = koru_chats_ui::bubble::Bubble {
+            rtl: koru_i18n::current().is_rtl(),
+            count: match state {
+                2 => Some("17".into()),
+                5 | 6 => Some("3".into()),
+                _ => None,
+            },
+            faces: if matches!(state, 3 | 5 | 6) {
+                [(3, text(Key::BotsTitle).to_string())].into()
+            } else {
+                Default::default()
+            },
+            room: None,
+            read_only_badge: state == 5,
+            pose: if state == 3 {
+                koru_draw::face::FacePose::at(480, 3)
+            } else {
+                Default::default()
+            },
+            unread: state == 1,
+            stale: state == 4,
+            hover: pointed.hovered == Some(0) || pointed.focused == Some(0),
+            open: story.flag(Control::Selected),
+        }
+        .element(text(Key::FloatChatBots).into());
+        let frame = tree.layout(
+            canvas.engine,
+            &mut Default::default(),
+            rect,
+            FrameCx::root(),
+        );
+        frame.paint(&tree, canvas.scene, canvas.root, canvas.engine);
+    }
+    fn press(&self, story: &mut WidgetStory, part: usize) -> bool {
+        if part != 0 {
+            return false;
+        }
+        story.set(
+            Control::Selected,
+            Value::Flag(!story.flag(Control::Selected)),
+        );
+        true
+    }
+    fn result(&self, story: &WidgetStory) -> Option<String> {
+        Some(
+            text(if story.flag(Control::Selected) {
+                Key::ViewerClose
+            } else {
+                Key::FloatChatBots
+            })
+            .into(),
+        )
+    }
+}
+
+pub(super) struct SmallChatStory;
+
+pub(crate) struct ChatCache {
+    lang: Lang,
+    appearance: (&'static str, theme::themes::Contrast),
+    chat: Specimen,
+    approval: CardSample,
+    shell: KoruSmallChat,
+}
+
+impl SmallChatStory {
+    fn with<R>(story: &WidgetStory, f: impl FnOnce(&mut ChatCache) -> R) -> R {
+        let lang = koru_i18n::current();
+        let header = Header {
+            host: if story.choice(Control::Style) == 0 {
+                Host::Desktop { can_float: true }
+            } else {
+                Host::Page {
+                    output: Some(text(Key::ArtifactsTitle).to_owned()),
+                }
+            },
+            title: story.text(Control::Label).to_owned(),
+            bot: text(Key::BotsTitle).into(),
+            avatar: 1,
+            room_avatar: None,
+            status: text(Key::AssignmentNeedsYou).into(),
+            ink: theme::Ink::Secondary,
+        };
+        let mut cache = story.small_chat.borrow_mut();
+        let appearance = (theme::themes::active().key, theme::themes::contrast());
+        if cache
+            .as_ref()
+            .is_some_and(|c| c.lang != lang || c.appearance != appearance)
+        {
+            *cache = None;
+        }
+        let c = cache.get_or_insert_with(|| {
+            Box::new(ChatCache {
+                lang,
+                appearance,
+                chat: Specimen::new(lang),
+                approval: CardSample::new(lang),
+                shell: KoruSmallChat::new(header.clone()),
+            })
+        });
+        c.shell.update(header);
+        if c.shell.showing_card() != story.flag(Control::Pending) {
+            c.shell.enter(story.flag(Control::Pending));
+        }
+        f(c)
+    }
+    fn decision(i: usize) -> (&'static str, &'static str) {
+        if i == 0 {
+            ("approve", text(Key::AiToolApprove))
+        } else {
+            ("reject", text(Key::AiAgentReject))
+        }
+    }
+}
+
+impl Widget for SmallChatStory {
+    fn id(&self) -> &'static str {
+        registry::SMALL_CHAT_STORY
+    }
+    fn sample(&self, c: Control) -> Option<Key> {
+        (c == Control::Label).then_some(Key::BotsTitle)
+    }
+    fn options(&self, c: Control) -> Option<Vec<StoryOption>> {
+        let options = match c {
+            Control::Style => [
+                ("Desktop", Key::SmallChatDesktop),
+                ("Page", Key::SmallChatPage),
+            ],
+            Control::Size => [
+                ("Narrow", Key::SettingsNarrow),
+                ("Wide", Key::SmallChatWide),
+            ],
+            _ => return None,
+        };
+        Some(
+            options
+                .into_iter()
+                .map(|(part, key)| StoryOption {
+                    part,
+                    label: OptionLabel::Key(key),
+                    selected: false,
+                })
+                .collect(),
+        )
+    }
+    fn size(&self, story: &WidgetStory, _: &mut TextEngine, room: f32) -> (f32, f32) {
+        let width: f32 = if story.choice(Control::Size) == 0 {
+            320.
+        } else {
+            460.
+        };
+        (width.min(room), 360.)
+    }
+    fn parts(&self, story: &WidgetStory, engine: &mut TextEngine, rect: Rect) -> Vec<Part> {
+        Self::with(story, |c| {
+            c.shell.layout(engine, rect, c.lang);
+            let mut parts = c
+                .shell
+                .controls()
+                .iter()
+                .map(|b| Part::button(b.control.part(), b.rect, &b.name))
+                .collect::<Vec<_>>();
+            if c.shell.showing_card()
+                && let Some(body) = c.shell.body()
+            {
+                for (index, r) in c.approval.parts(c.lang, body) {
+                    let (name, word) = Self::decision(index);
+                    parts.push(Part::button(name, r, word));
+                }
+            }
+            parts
+        })
+    }
+    fn paint(&self, story: &WidgetStory, canvas: &mut Canvas<'_>, rect: Rect, pointed: Pointed) {
+        Self::with(story, |c| {
+            let shell = &mut c.shell;
+            shell.layout(canvas.engine, rect, c.lang);
+            shell.release_keyboard();
+            if let Some(b) = pointed.focused.and_then(|i| shell.controls().get(i)) {
+                shell.activate(b.key, false);
+            }
+            let pos = pointed
+                .hovered
+                .and_then(|i| shell.controls().get(i))
+                .map(|b| (b.rect.x + 1., b.rect.y + 1.))
+                .unwrap_or((-1., -1.));
+            shell.hover(pos.0, pos.1);
+            let n = shell.controls().len();
+            shell.paint(
+                canvas.scene,
+                canvas.root,
+                canvas.engine,
+                c.lang,
+                |scene, root, r| {
+                    if shell.showing_card() {
+                        c.approval.paint(
+                            scene,
+                            root,
+                            c.lang,
+                            r,
+                            pointed.hovered.and_then(|i| i.checked_sub(n)),
+                            pointed.focused.and_then(|i| i.checked_sub(n)),
+                        );
+                    } else {
+                        c.chat.paint(scene, root, r);
+                    }
+                },
+            );
+        });
+    }
+    fn press(&self, story: &mut WidgetStory, part: usize) -> bool {
+        let action = Self::with(story, |c| {
+            let shell = &mut c.shell;
+            if let Some(b) = shell.controls().get(part) {
+                let (key, name) = (b.key, b.name.clone());
+                shell.activate(key, true);
+                let action = shell.take_request()?;
+                Some((name, action == Nav::Back))
+            } else if shell.showing_card() {
+                let i = part - shell.controls().len();
+                (i < 2 && c.approval.answer(i)).then(|| (Self::decision(i).1.to_owned(), true))
+            } else {
+                None
+            }
+        });
+        let Some((name, back)) = action else {
+            return false;
+        };
+        if back {
+            story.set(Control::Pending, Value::Flag(false));
+            story.set_cursor(0);
+        }
+        story.held.note = Some(name);
+        story.held.presses[0] = story.held.presses[0].saturating_add(1);
+        true
+    }
+    fn result(&self, story: &WidgetStory) -> Option<String> {
+        Some(
+            story
+                .held
+                .note
+                .clone()
+                .unwrap_or_else(|| text(Key::SmallChatName).into()),
+        )
+    }
+}
+
 // ------------------------------------------------------------ icon button
 
 /// `koru_ui::icon_button::draw_focused`: the entry point that takes every

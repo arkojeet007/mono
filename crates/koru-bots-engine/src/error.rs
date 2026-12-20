@@ -14,6 +14,7 @@ pub enum Error {
     InvalidSchedule,
     /// A Routine result's card is outside its bounds (2026-11-24).
     InvalidCard,
+    AlreadySettled,
     Unauthenticated,
     EngineUnavailable,
     Conflict,
@@ -49,6 +50,7 @@ impl std::fmt::Display for Error {
             Self::InvalidRequest => "invalid_request",
             Self::InvalidSchedule => "invalid_schedule",
             Self::InvalidCard => "invalid_card",
+            Self::AlreadySettled => "already_settled",
             Self::Unauthenticated => "unauthenticated",
             Self::EngineUnavailable => "engine_unavailable",
             Self::Conflict => "conflict",

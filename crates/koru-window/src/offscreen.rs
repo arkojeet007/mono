@@ -110,6 +110,19 @@ pub fn raster_with(
     height: u32,
     background: Color,
 ) -> Result<Rgba, OffscreenError> {
+    submit_with(renderer, handle, scene, width, height, background)?.read()
+}
+
+/// Submit using the window's compiled pipelines. The result can be read on
+/// a worker without retaining the renderer or blocking the next frame.
+pub fn submit_with(
+    renderer: &mut Renderer,
+    handle: &DeviceHandle,
+    scene: &Scene,
+    width: u32,
+    height: u32,
+    background: Color,
+) -> Result<PendingRaster, OffscreenError> {
     if width == 0 || height == 0 {
         return Err(OffscreenError::Empty);
     }
@@ -176,37 +189,67 @@ pub fn raster_with(
         },
         size,
     );
-    queue.submit([encoder.finish()]);
-    let slice = buffer.slice(..);
-    let (sender, receiver) = std::sync::mpsc::channel();
-    slice.map_async(wgpu::MapMode::Read, move |result| {
-        let _ = sender.send(result);
-    });
-    device
-        .poll(wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: None,
-        })
-        .map_err(|error| OffscreenError::Readback(error.to_string()))?;
-    match receiver.try_recv() {
-        Ok(Ok(())) => {}
-        Ok(Err(error)) => return Err(OffscreenError::Readback(error.to_string())),
-        Err(_) => {
-            return Err(OffscreenError::Readback(
-                "the buffer was not mapped after the device was polled".to_owned(),
-            ));
-        }
-    }
-    let bytes = {
-        let data = slice.get_mapped_range();
-        tightly_packed(&data, stride, width, height)
-    };
-    buffer.unmap();
-    Ok(Rgba {
+    let submission = queue.submit([encoder.finish()]);
+    Ok(PendingRaster {
+        device: device.clone(),
+        buffer,
+        submission,
         width,
         height,
-        bytes,
+        stride,
     })
+}
+
+pub struct PendingRaster {
+    device: wgpu::Device,
+    buffer: wgpu::Buffer,
+    submission: wgpu::SubmissionIndex,
+    width: u32,
+    height: u32,
+    stride: u32,
+}
+
+impl PendingRaster {
+    pub fn read(self) -> Result<Rgba, OffscreenError> {
+        let Self {
+            device,
+            buffer,
+            submission,
+            width,
+            height,
+            stride,
+        } = self;
+        let slice = buffer.slice(..);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            let _ = sender.send(result);
+        });
+        device
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(submission),
+                timeout: None,
+            })
+            .map_err(|error| OffscreenError::Readback(error.to_string()))?;
+        match receiver.try_recv() {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => return Err(OffscreenError::Readback(error.to_string())),
+            Err(_) => {
+                return Err(OffscreenError::Readback(
+                    "the buffer was not mapped after the device was polled".to_owned(),
+                ));
+            }
+        }
+        let bytes = {
+            let data = slice.get_mapped_range();
+            tightly_packed(&data, stride, width, height)
+        };
+        buffer.unmap();
+        Ok(Rgba {
+            width,
+            height,
+            bytes,
+        })
+    }
 }
 
 /// The row stride wgpu requires of a texture-to-buffer copy: `width × 4`

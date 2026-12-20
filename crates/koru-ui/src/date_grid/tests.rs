@@ -6,6 +6,77 @@
 
 use super::*;
 
+#[test]
+fn sparse_grid_crosses_december_to_february_and_stops_on_leap_day() {
+    let first = NaiveDate::from_ymd_opt(2023, 12, 31).unwrap();
+    let leap = NaiveDate::from_ymd_opt(2024, 2, 29).unwrap();
+    let options = Options {
+        earliest: Some(first),
+        latest: Some(leap),
+        days: Some([first, leap].into_iter().collect()),
+        arrows: true,
+    };
+    let earlier = DateGrid::bare(first).with_options(options.clone());
+    let later = DateGrid::bare(leap).with_options(options);
+    assert_eq!(earlier.target(Control::Next), Some(leap));
+    assert_eq!(later.navigation(NamedKey::PageUp, false), Some(first));
+    assert_eq!(later.target(Control::Day(leap)), Some(leap));
+    assert_eq!(later.target(Control::Next), None);
+}
+
+#[test]
+fn restricted_months_share_pointer_keyboard_and_accessibility_targets() {
+    let day = |m, d| NaiveDate::from_ymd_opt(2026, m, d).unwrap();
+    let first = day(2, 6);
+    let today = day(5, 20);
+    let entries = [day(1, 29), first, day(2, 16), today, day(5, 21)];
+    let month = |d| {
+        DateGrid::bare(d).with_options(Options {
+            earliest: Some(first),
+            latest: Some(today),
+            days: Some(entries.into_iter().collect()),
+            arrows: true,
+        })
+    };
+    let grid = month(first);
+    assert_eq!(grid.target(Control::Previous), None);
+    assert_eq!(grid.navigation(NamedKey::ArrowLeft, false), None);
+    assert_eq!(grid.navigation(NamedKey::ArrowLeft, true), Some(day(2, 16)));
+    assert_eq!(grid.target(Control::Next), Some(today));
+    assert_eq!(grid.navigation(NamedKey::PageDown, false), Some(today));
+    assert_eq!(
+        month(today).navigation(NamedKey::PageUp, false),
+        Some(day(2, 16))
+    );
+    assert_eq!(month(today).target(Control::Next), None);
+    assert_eq!(month(today).navigation(NamedKey::ArrowRight, false), None);
+    assert_eq!(grid.target(Control::Day(day(2, 15))), None);
+    for language in [koru_i18n::Lang::En, koru_i18n::Lang::Ar] {
+        let mut controls = Vec::new();
+        let _ = grid.elements(language, None, None, |c| {
+            controls.push(c);
+            koru_draw::el::Key::model(controls.len() as u128, "test")
+        });
+        assert_eq!(
+            controls,
+            vec![Control::Next, Control::Day(first), Control::Day(day(2, 16))]
+        );
+    }
+    assert!(
+        DateGrid::bare(today)
+            .with_options(Options::default())
+            .enabled(today)
+    );
+    assert!(
+        !DateGrid::bare(today)
+            .with_options(Options {
+                days: Some(Default::default()),
+                ..Default::default()
+            })
+            .enabled(today)
+    );
+}
+
 /// Centre of the cell the renderer draws `day` in, measured from the top of
 /// the grid. Both come from [`cell_rect`], which is the point: the round-trip
 /// below cannot pass by two copies of the arithmetic agreeing with each other.

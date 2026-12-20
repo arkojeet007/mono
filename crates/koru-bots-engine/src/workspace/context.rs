@@ -12,6 +12,10 @@ use uuid::Uuid;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Context {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<crate::reach::Launch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<String>,
     pub role: Option<Page>,
     pub knowledge: Vec<Page>,
     pub memory: Option<Page>,
@@ -27,6 +31,10 @@ pub struct Page {
 pub struct Sources {
     pub scope: String,
     pub grant: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<crate::reach::Launch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<String>,
     pub role: Option<Uuid>,
     pub knowledge: Vec<Uuid>,
     pub memory: Option<Uuid>,
@@ -49,6 +57,34 @@ impl Sources {
     }
 }
 impl Database {
+    /// Bind the exact pre-launch decision to the page set. Never ask the
+    /// gateway for out-of-reach Memory, even on a cold session.
+    pub(crate) fn launch_sources(
+        &mut self,
+        who: Worker,
+        thread: Uuid,
+        now: i64,
+        proof: Option<&crate::membership::ProfileWorkspaces>,
+    ) -> Result<Sources, Error> {
+        let mut sources = self.context_sources(who, thread)?;
+        sources.launch = self.preview(who.bot, thread, now, proof)?;
+        if let Some(crate::reach::Launch::Start {
+            task: Some(task), ..
+        }) = sources.launch
+        {
+            let home = crate::reach::Bot::read(&self.connection, who.bot)?.home()?;
+            if !task.wide() {
+                // The sending Bot's current display name is for an agent
+                // explanation only. Never infer identity from a message's prose.
+                sources.limit = self.preview_origin(who.bot, thread, now)?;
+            }
+            if !task.wide() && task.workspace != home {
+                sources.memory = None;
+            }
+        }
+        Ok(sources)
+    }
+
     pub(crate) fn context_sources(&self, who: Worker, thread: Uuid) -> Result<Sources, Error> {
         let scope = authority::membership(&self.connection, who, thread)?;
         let (role, knowledge, memory): (Option<String>, Vec<u8>, Option<String>) =
@@ -60,6 +96,8 @@ impl Database {
         let grant = crate::routines::grant(&self.connection, who.bot, thread)?;
         let parse = |value: String| Uuid::parse_str(&value).map_err(|_| Error::StorageUnavailable);
         let sources = Sources {
+            launch: None,
+            limit: None,
             scope,
             grant: serde_json::from_slice(&grant).map_err(|_| Error::StorageUnavailable)?,
             role: role.map(parse).transpose()?,

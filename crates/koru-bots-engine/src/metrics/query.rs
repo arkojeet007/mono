@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
+use crate::membership::bot_workspace;
 use crate::person::Query;
 use koru_time_zone::{SystemZone, ZoneRules};
 use serde::Serialize;
@@ -34,20 +35,31 @@ pub(super) fn authorize(
         MetricsScope::Bot(id) => {
             f.bot = Some(id.to_storage());
             (
-                "SELECT b.name,NULL,NULL FROM bots b WHERE b.owner=?1 AND json_extract(CAST(b.access AS TEXT),'$.workspace')=?2 AND b.id=?3",
+                concat!(
+                    "SELECT b.name,NULL,NULL FROM bots b WHERE b.owner=?1 AND ",
+                    bot_workspace!(available "b.access", "?2"),
+                    " AND b.id=?3"
+                ),
                 id.to_storage(),
             )
         }
         MetricsScope::Routine(id) => {
             f.routine = Some(id.to_storage());
-            ("SELECT r.name,r.thread,r.bot FROM routines r JOIN bots b ON b.id=r.bot
-             WHERE b.owner=?1 AND json_extract(CAST(b.access AS TEXT),'$.workspace')=?2 AND r.id=?3 AND r.deleted_at_ms IS NULL",id.to_storage())
+            (
+                concat!(
+                    "SELECT r.name,r.thread,r.bot FROM routines r JOIN bots b ON b.id=r.bot
+             WHERE b.owner=?1 AND ",
+                    bot_workspace!(available "b.access", "?2"),
+                    " AND r.id=?3 AND r.deleted_at_ms IS NULL"
+                ),
+                id.to_storage(),
+            )
         }
         MetricsScope::Thread(id) => {
             crate::messages::authorize_thread(c, who, id.as_uuid())?;
-            ("SELECT COALESCE(NULLIF(t.title,''),b.name),t.id,NULL FROM threads t LEFT JOIN bots b ON b.id=t.bot
+            (concat!("SELECT COALESCE(NULLIF(t.title,''),b.name),t.id,NULL FROM threads t LEFT JOIN bots b ON b.id=t.bot
              LEFT JOIN room_floor rf ON rf.thread=t.id WHERE COALESCE(b.owner,rf.owner)=?1
-             AND COALESCE(json_extract(CAST(b.access AS TEXT),'$.workspace'),rf.workspace_id)=?2 AND t.id=?3",id.to_storage())
+             AND ", bot_workspace!(available_or_room "?2"), " AND t.id=?3"),id.to_storage())
         }
     };
     let (title, thread, bot) = c
@@ -196,9 +208,9 @@ pub(crate) fn history(
     let args = params![who.owner, ws, start, end, filter.bot, filter.thread];
     let mut work = Vec::new();
     let mut tool_details: [BTreeMap<String, MetricsTools>; 7] = Default::default();
-    let sql = "SELECT t.id FROM turns t JOIN bots b ON b.id=t.bot
-        WHERE b.owner=?1 AND json_extract(CAST(b.access AS TEXT),'$.workspace')=?2
-        AND t.created_at_ms>=?3 AND t.created_at_ms<?4 AND (?5 IS NULL OR t.bot=?5) AND (?6 IS NULL OR t.thread=?6)";
+    let sql = concat!("SELECT t.id FROM turns t JOIN bots b ON b.id=t.bot
+        WHERE b.owner=?1 AND ", bot_workspace!(available "b.access", "?2"), "
+        AND t.created_at_ms>=?3 AND t.created_at_ms<?4 AND (?5 IS NULL OR t.bot=?5) AND (?6 IS NULL OR t.thread=?6)");
     facts(c, sql, args, |mut f| {
         if filter.routine.is_none() || filter.routine == f.routine {
             record_tools(&mut f, &mut tool_details);
@@ -213,13 +225,13 @@ pub(crate) fn history(
             Ok(())
         })?;
     }
-    let runs=c.prepare("SELECT r.id,o.occurrence_ms,o.manual,o.state FROM routine_occurrences o
+    let runs=c.prepare(concat!("SELECT r.id,o.occurrence_ms,o.manual,o.state FROM routine_occurrences o
         JOIN routines r ON r.id=o.routine JOIN bots b ON b.id=r.bot
-        WHERE b.owner=?1 AND json_extract(CAST(b.access AS TEXT),'$.workspace')=?2 AND o.occurrence_ms>=?3 AND o.occurrence_ms<?4
+        WHERE b.owner=?1 AND ", bot_workspace!(available "b.access", "?2"), " AND o.occurrence_ms>=?3 AND o.occurrence_ms<?4
         AND (?5 IS NULL OR r.bot=?5) AND (?6 IS NULL OR r.thread=?6)
         AND o.state IN ('answered','failed','missed','skipped','cancelled')
         UNION ALL SELECT NULL,occurrence_ms,manual,state FROM metrics_retained_routine_runs
-        WHERE owner=?1 AND workspace=?2 AND occurrence_ms>=?3 AND occurrence_ms<?4 AND (?5 IS NULL OR surviving_bot=?5) AND ?6 IS NULL")?
+        WHERE owner=?1 AND workspace=?2 AND occurrence_ms>=?3 AND occurrence_ms<?4 AND (?5 IS NULL OR surviving_bot=?5) AND ?6 IS NULL"))?
         .query_map(args,|r|Ok(Run{routine:r.get(0)?,at:r.get(1)?,manual:r.get(2)?,state:r.get(3)?}))?.collect::<Result<Vec<_>,_>>()?;
     let first = work
         .iter()
@@ -230,10 +242,10 @@ pub(crate) fn history(
         win = window::resolve(zone, req.range, req.window, first.unwrap_or(req.window))?;
     }
     let mut bots = BTreeMap::new();
-    let mut stmt=c.prepare("SELECT b.id,b.name,b.avatar,json_extract(CAST(b.settings AS TEXT),'$.provider'),
+    let mut stmt=c.prepare(concat!("SELECT b.id,b.name,b.avatar,json_extract(CAST(b.settings AS TEXT),'$.provider'),
         json_extract(CAST(b.settings AS TEXT),'$.selection.model') FROM bots b WHERE b.owner=?1
-        AND json_extract(CAST(b.access AS TEXT),'$.workspace')=?2 AND b.lifecycle='active' AND (?3 IS NULL OR b.id=?3)
-        AND (?4 IS NULL OR EXISTS(SELECT 1 FROM participants p WHERE p.thread=?4 AND p.participant=b.id AND p.kind='bot'))")?;
+        AND ", bot_workspace!(available "b.access", "?2"), " AND b.lifecycle='active' AND (?3 IS NULL OR b.id=?3)
+        AND (?4 IS NULL OR EXISTS(SELECT 1 FROM participants p WHERE p.thread=?4 AND p.participant=b.id AND p.kind='bot'))"))?;
     let mut rows = stmt.query(params![who.owner, ws, filter.bot, filter.thread])?;
     while let Some(r) = rows.next()? {
         let key: String = r.get(0)?;
@@ -255,9 +267,9 @@ pub(crate) fn history(
         );
     }
     let mut routines = BTreeMap::new();
-    let mut stmt=c.prepare("SELECT r.id,r.bot,r.thread,r.name,b.name,b.avatar,r.recurrence,r.enabled,r.next_due_ms,r.deleted_at_ms
-        FROM routines r JOIN bots b ON b.id=r.bot WHERE b.owner=?1 AND json_extract(CAST(b.access AS TEXT),'$.workspace')=?2
-        AND (?3 IS NULL OR r.bot=?3) AND (?4 IS NULL OR r.thread=?4)")?;
+    let mut stmt=c.prepare(concat!("SELECT r.id,r.bot,r.thread,r.name,b.name,b.avatar,r.recurrence,r.enabled,r.next_due_ms,r.deleted_at_ms
+        FROM routines r JOIN bots b ON b.id=r.bot WHERE b.owner=?1 AND ", bot_workspace!(available "b.access", "?2"), "
+        AND (?3 IS NULL OR r.bot=?3) AND (?4 IS NULL OR r.thread=?4)"))?;
     let mut rows = stmt.query(params![who.owner, ws, filter.bot, filter.thread])?;
     let mut show_routines = filter.thread.is_none();
     while let Some(r) = rows.next()? {

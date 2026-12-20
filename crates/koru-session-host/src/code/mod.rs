@@ -26,7 +26,7 @@ use std::time::Duration;
 use koru_git::{
     GitError, GitRunner, GitWorktreeEntry, GitWorktreeHead, KoruGitConfig, ProjectGitConfig,
     WorktreeGitRecord, cmd_absolute_git_dir, cmd_branch_unpublished, cmd_check_ref_format_branch,
-    cmd_config_get_koru, cmd_config_set, cmd_config_unset, cmd_delete_branch,
+    cmd_config_get_koru, cmd_config_set, cmd_config_unset, cmd_count_tree_files, cmd_delete_branch,
     cmd_detached_unpublished, cmd_diff_numstat, cmd_fetch_remote_branch, cmd_list_branches,
     cmd_ls_files_stage, cmd_merge_base, cmd_probe_repo, cmd_remote_heads,
     cmd_rev_parse_head_in_git_dir, cmd_rev_parse_verify, cmd_status_porcelain,
@@ -39,8 +39,9 @@ use koru_git::{
 use koru_session_protocol::{
     ErrorCode, PendingTaskResult, ProjectGitSettings, ProjectId, RemovalCheck,
     RemoveWorktreeOutcome, SessionFailure, SessionSummary, UnpublishedCommit, WorktreeBaseInfo,
-    WorktreeBaseSource, WorktreeChanges, WorktreeCreated, WorktreeHead, WorktreeKoruMeta,
-    WorktreeListOutcome, WorktreeStartSpec, WorktreeStatus, WorktreeSummary, WorktreeTaskState,
+    WorktreeBaseSource, WorktreeChanges, WorktreeCreateProgress, WorktreeCreateStep,
+    WorktreeCreated, WorktreeHead, WorktreeKoruMeta, WorktreeListOutcome, WorktreeStartSpec,
+    WorktreeStatus, WorktreeSummary, WorktreeTaskState,
 };
 
 /// File name inside each worktree's private Git folder holding the pending task (§6).
@@ -64,6 +65,9 @@ pub trait CodeFs: Send + Sync {
     fn ensure_line_in_file(&self, path: &Path, line: &str) -> Result<(), String>;
     fn find_git_dirs_under_modules(&self, modules_dir: &Path) -> Result<Vec<String>, String>;
     fn has_dot_git(&self, dir: &Path) -> bool;
+    /// How many files are under `dir`, not counting anything named `.git`,
+    /// stopping at `limit`. A folder that is not there yet holds none.
+    fn count_files(&self, dir: &Path, limit: u32) -> u32;
 }
 
 /// Host session seam for stopping worktree sessions and launching the Setup terminal.
@@ -128,11 +132,61 @@ impl RepoQueues {
     }
 }
 
+/// One creation that has not answered yet, and where its files are landing.
+struct RunningCreate {
+    project: ProjectId,
+    name: String,
+    progress: WorktreeCreateProgress,
+    /// The folder `git worktree add` is filling, once it has started.
+    folder: Option<String>,
+}
+
+/// The creations in flight, for `CreateWorktreeProgress` to read.
+///
+/// **Its own lock, never the repository's.** A creation holds its
+/// repository's queue for as long as Git runs; a reader that waited for that
+/// would learn the step only once there were no more steps.
+#[derive(Default)]
+struct RunningCreates {
+    entries: Mutex<Vec<RunningCreate>>,
+}
+
+impl RunningCreates {
+    fn update(&self, project: ProjectId, name: &str, change: impl FnOnce(&mut RunningCreate)) {
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = entries
+            .iter_mut()
+            .find(|e| e.project == project && e.name == name)
+        {
+            change(entry);
+        }
+    }
+}
+
+/// Takes a creation off the list however it ends, an early `?` included.
+struct RunningCreateGuard<'a> {
+    running: &'a RunningCreates,
+    project: ProjectId,
+    name: String,
+}
+
+impl Drop for RunningCreateGuard<'_> {
+    fn drop(&mut self) {
+        let mut entries = self
+            .running
+            .entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        entries.retain(|e| !(e.project == self.project && e.name == self.name));
+    }
+}
+
 /// Stateful Koru Code operations coordinator inside `koru-session-host`.
 pub struct CodeService<R: GitRunner, F: CodeFs> {
     git: R,
     fs: F,
     queues: RepoQueues,
+    running_creates: RunningCreates,
     case_insensitive: bool,
 }
 
@@ -142,6 +196,7 @@ impl<R: GitRunner, F: CodeFs> CodeService<R, F> {
             git,
             fs,
             queues: RepoQueues::default(),
+            running_creates: RunningCreates::default(),
             case_insensitive: platform_case_insensitive(),
         }
     }
@@ -152,6 +207,7 @@ impl<R: GitRunner, F: CodeFs> CodeService<R, F> {
             git,
             fs,
             queues: RepoQueues::default(),
+            running_creates: RunningCreates::default(),
             case_insensitive,
         }
     }
@@ -472,6 +528,84 @@ impl<R: GitRunner, F: CodeFs> CodeService<R, F> {
         if oid.is_empty() { None } else { Some(oid) }
     }
 
+    /// `CreateWorktreeProgress`: how far the creation of `name` has got, or
+    /// `None` when none is running.
+    ///
+    /// The files are counted here, on the asker's thread: the creation's own
+    /// thread is inside `git worktree add` and cannot say.
+    pub fn create_progress(
+        &self,
+        project: ProjectId,
+        name: &str,
+    ) -> Option<WorktreeCreateProgress> {
+        let (mut progress, folder) = {
+            let entries = self
+                .running_creates
+                .entries
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let entry = entries
+                .iter()
+                .find(|e| e.project == project && e.name == name)?;
+            (entry.progress.clone(), entry.folder.clone())
+        };
+        if progress.step == WorktreeCreateStep::Checkout
+            && let Some(folder) = folder
+        {
+            let limit = progress.files_total.unwrap_or(u32::MAX);
+            progress.files_done = Some(self.fs.count_files(Path::new(&folder), limit));
+        }
+        Some(progress)
+    }
+
+    fn begin_create(
+        &self,
+        project: ProjectId,
+        name: &str,
+        setup: Option<&str>,
+    ) -> RunningCreateGuard<'_> {
+        let mut entries = self
+            .running_creates
+            .entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        entries.retain(|e| !(e.project == project && e.name == name));
+        entries.push(RunningCreate {
+            project,
+            name: name.to_owned(),
+            progress: WorktreeCreateProgress {
+                step: WorktreeCreateStep::CheckName,
+                fetch_ref: None,
+                fetch_failed: false,
+                setup: setup.map(str::to_owned),
+                files_done: None,
+                files_total: None,
+            },
+            folder: None,
+        });
+        RunningCreateGuard {
+            running: &self.running_creates,
+            project,
+            name: name.to_owned(),
+        }
+    }
+
+    /// How many files `rev` holds, for the checkout's total. `None` when Git
+    /// will not say: the count is a courtesy, never a reason to fail.
+    fn count_tree_files(&self, cwd: &str, rev: &str) -> Option<u32> {
+        let cmd = cmd_count_tree_files(cwd, rev).ok()?;
+        let out = self.git.run(&cmd).ok()?;
+        if !out.success() {
+            return None;
+        }
+        let files = out
+            .stdout
+            .split(|b| *b == b'\n')
+            .filter(|line| !line.is_empty())
+            .count();
+        u32::try_from(files).ok().filter(|n| *n > 0)
+    }
+
     /// `CreateWorktree` (§7, C5, C6, C7, C10, C11, C16)
     #[allow(clippy::too_many_arguments)]
     pub fn create_worktree(
@@ -557,6 +691,13 @@ impl<R: GitRunner, F: CodeFs> CodeService<R, F> {
             }
         }
 
+        // From here the creation is on the list `CreateWorktreeProgress` reads.
+        let _running = self.begin_create(project_id, name, config.project.setup.as_deref());
+        let step = |change: &dyn Fn(&mut RunningCreate)| {
+            self.running_creates
+                .update(project_id, name, |entry| change(entry));
+        };
+
         // 1. Check the name (C6, C16): must pass `check-ref-format --branch` and not be taken
         // by a branch, a folder, or any `koruWorktree` section (including removed ones).
         let check_ref_cmd = cmd_check_ref_format_branch(&probe.toplevel, &branch)
@@ -588,7 +729,20 @@ impl<R: GitRunner, F: CodeFs> CodeService<R, F> {
         }
 
         // 2. Fetch the base if it is a remote ref (C11).
-        let (create_from_ref, fetch_failed) = self.prepare_base_ref(&probe.toplevel, base)?;
+        let (create_from_ref, fetch_failed) =
+            self.prepare_base_ref(&probe.toplevel, base, &|remote_ref| {
+                step(&|entry| {
+                    entry.progress.step = WorktreeCreateStep::Fetch;
+                    entry.progress.fetch_ref = Some(remote_ref.to_owned());
+                });
+            })?;
+        let files_total = self.count_tree_files(&probe.toplevel, &create_from_ref);
+        step(&|entry| {
+            entry.progress.step = WorktreeCreateStep::Checkout;
+            entry.progress.fetch_failed = fetch_failed;
+            entry.progress.files_total = files_total;
+            entry.folder = Some(wt_path.clone());
+        });
 
         // Add `/.wt/` to `.git/info/exclude` when using the default `.wt` folder (C5).
         let default_wt_parent = resolve_worktree_parent(&probe.toplevel, DEFAULT_WORKTREE_FOLDER);
@@ -605,11 +759,25 @@ impl<R: GitRunner, F: CodeFs> CodeService<R, F> {
             .run(&add_cmd)
             .map_err(|e| internal_error(e.to_string()))?;
         if !add_out.success() {
+            // Git removes the half-made folder itself but leaves the branch
+            // it made first, and a branch of that name is what refuses the
+            // retry. It did not exist a moment ago (checked above, under this
+            // repository's lock), so it holds nothing but the base.
+            if self.resolve_oid(&probe.toplevel, &branch_ref).is_some()
+                && let Ok(delete_cmd) = cmd_delete_branch(&probe.toplevel, &branch)
+            {
+                let _ = self.git.run(&delete_cmd);
+            }
             return Err(SessionFailure {
                 code: ErrorCode::InvalidRequest,
                 message: non_empty_err(&add_out.stderr_text(), "git worktree add failed"),
             });
         }
+        step(&|entry| {
+            entry.progress.step = WorktreeCreateStep::Save;
+            entry.progress.files_done = entry.progress.files_total;
+            entry.folder = None;
+        });
 
         // Read back the actual commit OID and private Git directory from the new worktree.
         let base_oid = self.resolve_oid(&wt_path, "HEAD").ok_or_else(|| {
@@ -658,6 +826,7 @@ impl<R: GitRunner, F: CodeFs> CodeService<R, F> {
 
         // 5. Start Setup terminal if `koru.setup` is configured (C7).
         let setup_session = if let Some(setup_cmd) = config.project.setup.as_deref() {
+            step(&|entry| entry.progress.step = WorktreeCreateStep::Setup);
             let argv = setup_command_argv(setup_cmd);
             match sessions.start_setup_terminal(project_id, &wt_path, argv) {
                 Ok(session) => Some(session),
@@ -710,10 +879,12 @@ impl<R: GitRunner, F: CodeFs> CodeService<R, F> {
         })
     }
 
+    /// `on_fetch` is told the remote branch just before it is fetched.
     fn prepare_base_ref(
         &self,
         toplevel: &str,
         base: &str,
+        on_fetch: &dyn Fn(&str),
     ) -> Result<(String, bool), SessionFailure> {
         // Check whether `base` is a remote ref `<remote>/<branch>`:
         // Either `refs/remotes/<base>` already exists, or `<remote>/<branch>` has a
@@ -729,6 +900,7 @@ impl<R: GitRunner, F: CodeFs> CodeService<R, F> {
             && !branch.is_empty()
         {
             let target_ref = format!("refs/remotes/{remote}/{branch}");
+            on_fetch(&format!("{remote}/{branch}"));
             let fetch_cmd = cmd_fetch_remote_branch(toplevel, remote, branch)
                 .map_err(|m| invalid_request(&m))?;
             let fetched = match self.git.run(&fetch_cmd) {

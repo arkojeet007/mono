@@ -13,6 +13,7 @@ mod lists;
 mod management;
 pub(super) mod readiness;
 mod routines;
+mod thread_lists;
 mod threads;
 
 fn model_view(configuration: &Configuration) -> Result<ModelSelection, Error> {
@@ -111,6 +112,46 @@ impl Gateway {
         }
         snapshot.workspace(workspace).map_err(authority_error)
     }
+    pub(super) fn window_scope(
+        &self,
+        owner: BotOwner,
+        workspace: WorkspaceId,
+        include_global: bool,
+    ) -> Result<(koru_ai_core::ProfileId, Option<person::ProfileWorkspaces>), Error> {
+        if !include_global {
+            return Ok((self.window_profile(owner, workspace)?, None));
+        }
+        let (profile, ids) = self
+            .authority
+            .profile_workspaces(owner, workspace)
+            .map_err(authority_error)?;
+        let mut homes: Vec<_> = ids.into_iter().map(|id| id.as_uuid()).collect();
+        homes.sort_unstable();
+        homes.dedup();
+        let proof = person::ProfileWorkspaces {
+            workspace: workspace.as_uuid(),
+            profile: profile.as_uuid(),
+            homes,
+        };
+        proof.selection(&owner.user_scope.to_storage())?;
+        Ok((profile, Some(proof)))
+    }
+
+    /// Opaque continuation tags bind the page to the same owner, workspace,
+    /// opt-in and live placement. A change requires starting at the top.
+    fn membership(
+        owner: BotOwner,
+        profile: Option<&person::ProfileWorkspaces>,
+        after: Option<Option<Uuid>>,
+    ) -> Result<Option<Uuid>, Error> {
+        let selection = profile
+            .map(|p| p.selection(&owner.user_scope.to_storage()))
+            .transpose()?;
+        if after.is_some_and(|previous| previous != selection) {
+            return Err(Error::InvalidRequest);
+        }
+        Ok(selection)
+    }
     /// Keep both HTTP routes subject to the same workspace inspection and
     /// IPC input bounds. Thirty chart buckets have at most 31 boundaries.
     pub(super) fn check_metrics(&self, owner: BotOwner, query: &Query) -> Result<(), Error> {
@@ -136,14 +177,29 @@ impl Gateway {
         Ok(())
     }
 
-    fn person_read<T: serde::de::DeserializeOwned>(
+    pub(super) fn person_read<T: serde::de::DeserializeOwned>(
         &self,
         owner: BotOwner,
         query: Query,
     ) -> Result<T, Error> {
+        let profile = query
+            .global_workspace()
+            .map(|workspace| self.window_scope(owner, workspace, true))
+            .transpose()?
+            .and_then(|(_, proof)| proof);
+        self.scoped_read(owner, query, profile)
+    }
+
+    fn scoped_read<T: serde::de::DeserializeOwned>(
+        &self,
+        owner: BotOwner,
+        query: Query,
+        profile: Option<person::ProfileWorkspaces>,
+    ) -> Result<T, Error> {
         self.check_metrics(owner, &query)?;
         let scope = owner.user_scope.to_storage();
         let reply = (self.call)(person::Request {
+            profile,
             owner: scope.clone(),
             sender: format!("person:{scope}"),
             command: Command::Read { query },
@@ -462,6 +518,7 @@ impl Gateway {
                     match self.creation_call(
                         owner,
                         c::Command::Begin {
+                            maker: None,
                             request: request_id.as_uuid(),
                             source_hash,
                             bot: bot_id.as_uuid(),
@@ -542,8 +599,16 @@ impl Gateway {
                     )?,
                 )?,
             }),
-            BotCommand::List { workspace } | BotCommand::ListLifecycle { workspace, .. } => {
-                self.window_workspace(owner, workspace)?;
+            BotCommand::List {
+                workspace,
+                include_global,
+            }
+            | BotCommand::ListLifecycle {
+                workspace,
+                include_global,
+                ..
+            } => {
+                let (_, profile) = self.window_scope(owner, workspace, include_global)?;
                 let lifecycle = match command {
                     BotCommand::ListLifecycle {
                         lifecycle: BotLifecycle::Archived,
@@ -564,13 +629,24 @@ impl Gateway {
                 let mut bots = vec![];
                 let mut bytes = 0;
                 for _ in 0..16 {
-                    let page: Page = self.person_read(
+                    if after.is_some()
+                        && let Some(previous) = profile.as_ref()
+                    {
+                        let (_, current) = self.window_scope(owner, workspace, true)?;
+                        Self::membership(
+                            owner,
+                            current.as_ref(),
+                            Some(Some(previous.selection(&owner.user_scope.to_storage())?)),
+                        )?;
+                    }
+                    let page: Page = self.scoped_read(
                         owner,
                         Query::Bots {
                             workspace: workspace.as_uuid(),
                             after,
                             lifecycle,
                         },
+                        profile.clone(),
                     )?;
                     for bot in page.items {
                         let bot = self.bot_view(owner, bot)?;

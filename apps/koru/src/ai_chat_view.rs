@@ -291,6 +291,10 @@ impl AiChatView {
         self.surface.take_activity()
     }
 
+    pub fn visible_reply_position(&self, thread: ChatId) -> Option<u64> {
+        self.surface.visible_reply_position(thread)
+    }
+
     /// The newest finished message on screen — what a look has seen.
     pub fn newest_seen_message(&self) -> Option<koru_ai_ui::MessageId> {
         self.surface.newest_seen_message()
@@ -748,20 +752,12 @@ impl AiChatView {
         self.surface.working_folder_chosen(chat, folder)
     }
 
-    pub fn take_computer_picker_request(&mut self) -> Option<koru_ai_ui::ComputerPickerKind> {
-        self.surface.take_computer_picker_request()
-    }
-
     pub fn computer_path_chosen(
         &mut self,
         kind: koru_ai_ui::ComputerPickerKind,
         path: std::path::PathBuf,
     ) -> bool {
         self.surface.computer_path_chosen(kind, path)
-    }
-
-    pub fn take_workspace_import_request(&mut self) -> Option<koru_ai_ui::WorkspaceImportRequest> {
-        self.surface.take_workspace_import_request()
     }
 
     pub fn workspace_file_imported(
@@ -772,14 +768,9 @@ impl AiChatView {
         self.surface.workspace_file_imported(op, result)
     }
 
-    /// A document chip in this chat was clicked; the container opens it.
     /// Whether the Bot changed its Routines in this conversation, taken once.
     pub fn take_routines_changed(&mut self) -> bool {
         self.surface.take_routines_changed()
-    }
-
-    pub fn take_open_document_request(&mut self) -> Option<koru_link::KoruLink> {
-        self.surface.take_open_document_request()
     }
 
     /// The documents whose previews this chat wants, taken once.
@@ -798,28 +789,11 @@ impl AiChatView {
             .set_document_preview(document, revision, preview)
     }
 
-    /// A message the person asked to forward, taken once.
-    pub fn take_forward_request(&mut self) -> Option<String> {
-        self.surface.take_forward_request()
-    }
-
     /// Hand a forwarded message to this chat's bar.
     pub fn forward_here(&mut self, chat: Option<koru_ai_ui::ChatId>, markdown: String) {
         self.surface.forward_here(chat, markdown);
     }
 
-    /// A terminal the Bot opened, or a terminal link clicked, taken once.
-    pub fn take_open_terminal_request(&mut self) -> Option<koru_ai_ui::OpenTerminal> {
-        self.surface.take_open_terminal_request()
-    }
-    /// The Routine whose *Edit* was pressed on a result card: its Bot, its
-    /// id and its name.
-    pub fn take_routine_metrics_request(&mut self) -> Option<uuid::Uuid> {
-        self.surface.take_routine_metrics_request()
-    }
-    pub fn take_routine_edit_request(&mut self) -> Option<(uuid::Uuid, uuid::Uuid, String)> {
-        self.surface.take_routine_edit_request()
-    }
     /// The Bot a row of this conversation asked to open as itself.
     pub(crate) fn take_open_bot(&mut self) -> Option<(koru_ai_core::bots::BotId, String)> {
         self.surface.take_open_bot()
@@ -864,14 +838,6 @@ impl AiChatView {
         self.surface.set_working_bot(face, name, pose)
     }
 
-    pub fn take_place_document_request(&mut self) -> Option<koru_link::KoruLink> {
-        self.surface.take_place_document_request()
-    }
-
-    pub fn take_attachment_open_request(&mut self) -> Option<koru_ai_ui::AttachmentOpenRequest> {
-        self.surface.take_attachment_open_request()
-    }
-
     /// The coding agents turned off on this machine (Agent providers).
     pub fn set_hidden_agents(&mut self, keys: Vec<String>) -> bool {
         self.surface.set_hidden_agents(keys)
@@ -887,8 +853,6 @@ impl AiChatView {
         self.surface.set_agent_order(keys)
     }
 
-    /// The picker's **+** was pressed: the container opens Settings on
-    /// Agent providers.
     /// Each agent's accounts, for the picker (agent-accounts).
     pub fn set_agent_accounts(&mut self, accounts: Vec<koru_ai_ui::AgentAccountsView>) -> bool {
         self.surface.set_agent_accounts(accounts)
@@ -927,23 +891,6 @@ impl AiChatView {
     /// The `(agent_kind, account_id)` currently displayed in the open picker.
     pub fn model_picker_shown_account(&self) -> Option<(String, Option<String>)> {
         self.surface.model_picker_shown_account()
-    }
-
-    pub fn take_agent_settings_request(&mut self) -> bool {
-        self.surface.take_agent_settings_request()
-    }
-
-    /// A changed file's path was pressed for a file not opened directly
-    /// (D62): the container shows it in the file manager.
-    pub fn take_reveal_path_request(&mut self) -> Option<std::path::PathBuf> {
-        self.surface.take_reveal_path_request()
-    }
-
-    /// The viewer's picture the person asked to save: its name and bytes.
-    pub fn take_picture_save(&mut self) -> Option<(String, std::sync::Arc<[u8]>)> {
-        self.surface
-            .take_picture_save()
-            .map(|(name, bytes)| (name, std::sync::Arc::from(&bytes[..])))
     }
 
     /// A right-click while this chat's picture viewer is up. `false` when
@@ -1007,7 +954,7 @@ pub(crate) fn set_hidden_agents(keys: Vec<String>) {
         .unwrap_or_else(|error| error.into_inner()) = keys;
 }
 
-fn hidden_agents() -> Vec<String> {
+pub(crate) fn hidden_agents() -> Vec<String> {
     HIDDEN_AGENTS
         .lock()
         .unwrap_or_else(|error| error.into_inner())
@@ -1025,7 +972,7 @@ pub(crate) fn set_agent_defaults(defaults: koru_ai_ui::AgentDefaults) {
         .unwrap_or_else(|error| error.into_inner()) = Some(defaults);
 }
 
-fn agent_defaults() -> koru_ai_ui::AgentDefaults {
+pub(crate) fn agent_defaults() -> koru_ai_ui::AgentDefaults {
     AGENT_DEFAULTS
         .lock()
         .unwrap_or_else(|error| error.into_inner())
@@ -1043,7 +990,7 @@ pub(crate) fn set_agent_order(keys: Vec<String>) {
         .unwrap_or_else(|error| error.into_inner()) = keys;
 }
 
-fn agent_order() -> Vec<String> {
+pub(crate) fn agent_order() -> Vec<String> {
     AGENT_ORDER
         .lock()
         .unwrap_or_else(|error| error.into_inner())

@@ -56,7 +56,7 @@ impl MainView {
         if let TabView::Tasks(tasks) = self.active_view() {
             changed |= tasks.set_assignment_captions(&captions);
         }
-        changed | self.refresh_assignment_pane(summaries)
+        changed | self.refresh_assignment_chat(summaries)
     }
 
     pub(crate) fn take_wants_assignment_open(&mut self) -> Option<(Uuid, OpenWhere)> {

@@ -27,12 +27,18 @@ fn chat(id: ChatId, title: &str, at: i64) -> Chat {
     }
 }
 
-fn page(bot: BotId, rows: &[(ChatId, BotChatPurpose)], more: bool) -> BotChatPage {
+pub(in crate::bots) fn page(
+    bot: BotId,
+    rows: &[(ChatId, BotChatPurpose)],
+    more: bool,
+) -> BotChatPage {
     BotChatPage {
+        view: None,
         chats: rows
             .iter()
             .enumerate()
             .map(|(i, (id, purpose))| BotConversation {
+                activity: None,
                 chat: chat(*id, &format!("Conversation {i}"), 1_000 - i as i64),
                 label: BotChatLabel {
                     bot_id: bot,

@@ -20,8 +20,12 @@ pub struct RoomConfirmation {
     pub revision: u64,
     pub source: Uuid,
 }
+pub(crate) mod queue;
 mod read;
 mod summary;
+mod threads;
+pub use crate::membership::ProfileWorkspaces;
+pub use threads::RankedConversations;
 
 use crate::{
     Database, Error,
@@ -37,6 +41,9 @@ pub const MAX_COMMAND_BYTES: usize = crate::limits::MAX_PAYLOAD_BYTES / 2;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Request {
+    /// Supplied only by the authenticated gateway on opted-in reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<ProfileWorkspaces>,
     pub owner: String,
     pub sender: String,
     pub command: Command,
@@ -103,14 +110,17 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         done: bool,
     },
-    /// Clear the waiting results of a Bot, or of one of its Routines,
-    /// that reached the queue by `through_ms` (2026-11-24).
+    /// Only legacy calls use a timestamp. A sequence names the latest
+    /// main-chat reference counted when the menu opened.
     ClearRoutineReviews {
         id: Uuid,
         bot: Uuid,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         routine: Option<Uuid>,
-        through_ms: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        through_ms: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        through_sequence: Option<u64>,
     },
     /// **Delete a Bot in Trash forever** (2026-11-24): see `purge`.
     PurgeBot {
@@ -152,6 +162,10 @@ pub enum Command {
         action: Change,
     },
     Send {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace: Option<Uuid>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_card: Option<koru_ai_core::bots::queue::CardSource>,
         envelope: messages::Envelope,
     },
     Answer {
@@ -201,6 +215,11 @@ impl Command {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Query {
+    Waiting(koru_ai_core::bots::queue::Waiting),
+    WaitingCards(koru_ai_core::bots::queue::WaitingCards),
+    Marks(koru_ai_core::bots::queue::Marks),
+    Handled(koru_ai_core::bots::queue::Handled),
+    HistoryDays(koru_ai_core::bots::queue::HistoryDays),
     MetricsOverview(koru_ai_core::bots::MetricsRequest),
     MetricsBotsPage(koru_ai_core::bots::MetricsPageRequest),
     MetricsRoutinesPage(koru_ai_core::bots::MetricsPageRequest),
@@ -212,6 +231,16 @@ pub enum Query {
     },
     AssignmentReceipt {
         request: messages::assignment::Assignment,
+    },
+    WorkspaceThreads(koru_ai_core::bots::threads::Threads),
+    RankedConversations {
+        bot: Uuid,
+        limit: u16,
+        view: koru_ai_core::bots::threads::View,
+    },
+    ThreadSummaries {
+        workspace: koru_ai_core::WorkspaceId,
+        targets: Vec<crate::references::ReferenceTarget>,
     },
     ReferenceSummaries {
         targets: Vec<crate::references::ReferenceTarget>,
@@ -260,6 +289,8 @@ pub enum Query {
         bot: Uuid,
         occurrence: Uuid,
         offset: usize,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        from_card: bool,
     },
     RoutineCreation {
         bot: Uuid,
@@ -374,6 +405,21 @@ pub enum Query {
 }
 impl Query {
     /// The gateway and the worker must recognize the same off-actor reads.
+    /// Only the public selection travels with these typed reads. Proof of
+    /// placement comes separately from the authenticated gateway.
+    pub fn global_workspace(&self) -> Option<koru_ai_core::WorkspaceId> {
+        match self {
+            Self::Waiting(r) if r.include_global => Some(r.workspace),
+            Self::WaitingCards(r) if r.include_global => Some(r.workspace),
+            Self::Marks(r) if r.include_global => Some(r.workspace),
+            Self::Handled(r) if r.include_global => Some(r.workspace),
+            Self::HistoryDays(r) if r.include_global => Some(r.workspace),
+            Self::WorkspaceThreads(r) if r.include_global => Some(r.workspace),
+            Self::RankedConversations { view, .. } if view.include_global => Some(view.workspace),
+            _ => None,
+        }
+    }
+
     pub fn metrics_workspace(&self) -> Option<koru_ai_core::WorkspaceId> {
         match self {
             Self::MetricsOverview(r) => Some(r.workspace),
@@ -417,6 +463,13 @@ pub struct Definition {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Change {
+    SetScope {
+        bot: Uuid,
+        workspace: Uuid,
+        profile: Uuid,
+        revision: u64,
+        scope: koru_ai_core::bots::BotScope,
+    },
     Join {
         thread: Uuid,
     },
@@ -540,6 +593,12 @@ pub enum Change {
         bot: Uuid,
         title: String,
     },
+    CreateRoom {
+        workspace: Uuid,
+        title: String,
+        bots: Vec<Uuid>,
+        lead: Uuid,
+    },
     ThreadLifecycle {
         thread: Uuid,
         revision: u64,
@@ -563,6 +622,8 @@ pub enum Change {
     RetrySetup {
         thread: Uuid,
         turn: Uuid,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_generation: Option<u64>,
         /// Start new: the attempt ignores the saved agent session.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         fresh: bool,
@@ -620,6 +681,8 @@ pub struct ActiveTurn {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ThreadView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send_workspace: Option<koru_ai_core::bots::SendWorkspace>,
     pub thread: Thread,
     pub turns: Vec<ActiveTurn>,
     pub waiting_messages: u64,
@@ -842,6 +905,24 @@ impl Request {
     }
 
     pub(crate) fn validate(&self) -> Result<(), Error> {
+        if let Some(proof) = &self.profile {
+            proof.selection(&self.owner)?;
+            if !matches!(
+                self.command,
+                Command::Read { .. }
+                    | Command::Send { .. }
+                    | Command::PrepareAssignment { .. }
+                    | Command::Assign { .. }
+                    | Command::AddParticipant { .. }
+                    | Command::SetRoomLead { .. }
+                    | Command::Change {
+                        action: Change::CreateRoom { .. } | Change::SetScope { .. },
+                        ..
+                    }
+            ) {
+                return Err(Error::NotAllowed);
+            }
+        }
         if self.owner.is_empty()
             || self.sender.is_empty()
             || self.owner.len() > 256
@@ -877,6 +958,7 @@ pub fn handle(
         owner: request.owner,
         sender: request.sender,
     };
+    let profile = request.profile.as_ref();
     let result = match request.command {
         Command::AddParticipant { id, thread, bot } => value(messages::room::change(
             db,
@@ -885,6 +967,7 @@ pub fn handle(
             thread,
             messages::room::Change::AddParticipant(bot),
             now,
+            profile,
         )?),
         Command::SetRoomLead { id, thread, bot } => value(messages::room::change(
             db,
@@ -893,6 +976,7 @@ pub fn handle(
             thread,
             messages::room::Change::SetRoomLead(bot),
             now,
+            profile,
         )?),
         Command::ContinueRoom { id, thread, target } => {
             value(db.continue_room(&who, id, thread, target, now)?)
@@ -904,15 +988,15 @@ pub fn handle(
             id,
             assignees,
             entity,
-        } => value(messages::assignment::prepare(
-            db, &who, id, &assignees, &entity, now,
+        } => value(messages::assignment::prepare_scoped(
+            db, &who, id, &assignees, &entity, now, profile,
         )?),
         Command::CancelPreparedAssignment { thread } => {
             value(messages::assignment::cancel(db, &who, thread)?)
         }
-        Command::Assign { request } => {
-            value(messages::assignment::assign(db, &who, &request, now)?)
-        }
+        Command::Assign { request } => value(messages::assignment::assign_scoped(
+            db, &who, &request, now, profile,
+        )?),
         Command::ReconcileOriginLink {
             thread,
             observed_present,
@@ -936,7 +1020,16 @@ pub fn handle(
             bot,
             routine,
             through_ms,
-        } => value(db.clear_routine_reviews(&who, id, bot, routine, through_ms, now)?),
+            through_sequence,
+        } => match (through_sequence, through_ms) {
+            (Some(sequence), None) => {
+                value(queue::clear(db, &who, id, bot, routine, sequence, now)?)
+            }
+            (None, Some(time)) => {
+                value(db.clear_routine_reviews(&who, id, bot, routine, time, now)?)
+            }
+            _ => Err(Error::InvalidRequest),
+        },
         Command::ClaimRoutineStartup { id, bot } => {
             value(crate::routines::claim_startup(db, &who, id, bot, now)?)
         }
@@ -957,10 +1050,18 @@ pub fn handle(
         Command::Routine { id, action } => {
             value(crate::routines::change(db, &who, id, &action, now)?)
         }
-        Command::Read { query } => read::query(db, &who, query),
-        Command::Change { id, action } => value(change::apply(db, &who, id, &action, now)?),
-        Command::Send { envelope } => {
-            let receipt = db.accept_message(&who, &envelope, now)?;
+        Command::Read { query } => {
+            read::query_at(db, &who, query, events.boot(), request.profile.as_ref())
+        }
+        Command::Change { id, action } => {
+            value(change::apply_scoped(db, &who, id, &action, now, profile)?)
+        }
+        Command::Send {
+            workspace,
+            envelope,
+            from_card,
+        } => {
+            let receipt = db.accept_at(&who, &envelope, from_card, now, workspace, profile)?;
             #[cfg(all(windows, feature = "cloud-bot-preview", not(test)))]
             if !receipt.replayed
                 && envelope.thread.is_some()
@@ -1003,4 +1104,4 @@ pub fn handle(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

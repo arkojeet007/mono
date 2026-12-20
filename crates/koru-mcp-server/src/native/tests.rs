@@ -450,7 +450,7 @@ fn native_catalog_excludes_unavailable_fields_and_secondary_operations() {
         NATIVE_READ_TOOLS.len()
             + NATIVE_WRITE_TOOLS.len()
             + NATIVE_TASK_WRITE_TOOLS.len()
-            + crate::bot_tools::ENGINE_TOOLS.len()
+            + crate::bot_tools::engine_tools_for(crate::registry::CallerKind::Bot).count()
             + 2 // read_bot_memory and publish_artifact (gateway)
     );
     let names: std::collections::BTreeSet<_> =
@@ -460,12 +460,15 @@ fn native_catalog_excludes_unavailable_fields_and_secondary_operations() {
         .iter()
         .chain(NATIVE_WRITE_TOOLS.iter())
         .chain(NATIVE_TASK_WRITE_TOOLS.iter())
-        .chain(crate::bot_tools::ENGINE_TOOLS.iter())
+        .chain(crate::bot_tools::engine_tools_for(
+            crate::registry::CallerKind::Bot,
+        ))
         .chain([&"read_bot_memory", &"publish_artifact"])
     {
         assert!(names.contains(expected), "missing Bot tool {expected}");
     }
     for excluded in [
+        "list_waiting_cards",
         "create_bot",
         "ensure_file_note",
         "save_document_version",

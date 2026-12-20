@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
+use crate::membership::bot_workspace;
 use crate::messages::RunStats;
 use serde::Deserialize;
 
@@ -226,7 +227,7 @@ pub(super) fn facts(
         WHERE n.peers=1 AND ro.state='failed' AND ro.reason='setup' AND n.id IN selected
         AND n.id NOT IN (SELECT turn FROM deliveries) GROUP BY n.id)
     SELECT t.bot,t.thread,t.created_at_ms,t.generation,t.state,CAST(t.details AS TEXT) details,
-        COALESCE(b.owner,rf.owner) owner,COALESCE(json_extract(CAST(b.access AS TEXT),'$.workspace'),rf.workspace_id) workspace,
+        COALESCE(b.owner,rf.owner) owner,{} workspace,
         rf.thread IS NOT NULL room,a.thread IS NOT NULL assigned,h.kind='main' main_chat,
         r.id rid,CASE WHEN t.state='answered' THEN COALESCE(MIN(rep.manual,d.manual),rep.manual,d.manual)
              WHEN t.reply_message IS NULL THEN COALESCE(f.manual,d.manual) ELSE d.manual END manual,
@@ -238,7 +239,7 @@ pub(super) fn facts(
     LEFT JOIN routines r ON r.thread=t.thread AND r.bot=t.bot
     LEFT JOIN delivered d ON d.turn=t.id AND d.routine=r.id LEFT JOIN replies rep ON rep.reply=t.reply_message AND rep.routine=r.id
     LEFT JOIN fallback f ON f.id=t.id LEFT JOIN pages p ON p.turn_id=t.id
-    LEFT JOIN qs q ON q.turn=t.id LEFT JOIN ops o ON o.turn_id=t.id WHERE COALESCE(a.draft,0)=0");
+    LEFT JOIN qs q ON q.turn=t.id LEFT JOIN ops o ON o.turn_id=t.id WHERE COALESCE(a.draft,0)=0", bot_workspace!(home_or_room));
     let mut stmt = c.prepare(&sql)?;
     let mut rows = stmt.query(args)?;
     while let Some(row) = rows.next()? {

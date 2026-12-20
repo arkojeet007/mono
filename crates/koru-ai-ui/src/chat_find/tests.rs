@@ -141,6 +141,19 @@ fn find_all_matches_case_aside_and_maps_back_to_the_words() {
     assert_eq!(&turkish[found[0].clone()], "stanbul");
 }
 
+#[test]
+fn find_buttons_use_a_pointer_even_over_transcript_text() {
+    let mut surface = long_reply_surface(4);
+    surface.key(&Key::Character("f".into()), Some("f"), primary());
+    let bar = surface.find_layout().unwrap();
+    for r in [bar.close, bar.previous, bar.next] {
+        surface.mouse_move(r.x + r.w / 2., r.y + r.h / 2.);
+        assert_eq!(surface.cursor_icon(), CursorIcon::Pointer);
+    }
+    surface.mouse_move(bar.query.x + 1., bar.query.y + 1.);
+    assert_eq!(surface.cursor_icon(), CursorIcon::Text);
+}
+
 /// **Ctrl+F finds in the chat, as in a document** (Steven, 2026-11-26):
 /// every match counted, Enter and Shift+Enter step and wrap, the current
 /// match is brought into view, and Esc closes the bar.

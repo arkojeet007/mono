@@ -4,6 +4,42 @@ use super::*;
 use koru_ai_core::{ChatId, bots::BotId};
 use koru_api_client::bot_threads::Command;
 
+#[test]
+fn assign_and_add_to_room_include_only_eligible_profile_choices_on_opt_in() {
+    use crate::bots::tests::bot;
+    use koru_ai_core::{
+        WorkspaceId,
+        bots::{BotLifecycle, BotScope, BotSummary},
+    };
+    let here = WorkspaceId::new();
+    let other = WorkspaceId::new();
+    let local = bot(BotId::mint(), here, "Local", false);
+    let mut global = bot(BotId::mint(), other, "Global", false);
+    global.summary = Some(BotSummary {
+        scope: BotScope::Profile,
+        ..Default::default()
+    });
+    let mut archived = global.clone();
+    archived.lifecycle = BotLifecycle::Archived;
+    let mut paused = global.clone();
+    paused.paused = true;
+    let rows = vec![
+        local.clone(),
+        global.clone(),
+        archived,
+        paused,
+        bot(BotId::mint(), other, "Elsewhere", false),
+    ];
+    let ids = |include| {
+        work::choices(rows.clone(), here.as_uuid(), include)
+            .into_iter()
+            .map(|b| b.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(false), [local.id]);
+    assert_eq!(ids(true), [local.id, global.id]);
+}
+
 fn draft() -> Draft {
     let workspace_id = Uuid::new_v4();
     let document_id = Uuid::new_v4();

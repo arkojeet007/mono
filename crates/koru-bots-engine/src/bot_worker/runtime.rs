@@ -28,7 +28,8 @@ use std::{
 };
 
 struct Factory {
-    registry: ManagedProviderRegistry,
+    registry: Arc<ManagedProviderRegistry>,
+    port: Arc<ports::Port>,
     root: std::path::PathBuf,
     bot: Uuid,
 }
@@ -47,27 +48,32 @@ impl ManagedProviderFactory for Factory {
         // This creation edge runs inside the pool's session thread. Verify
         // every managed parent before creating a child; never follow a
         // junction out of the Bot's tree while recursively creating cwd.
-        request.working_directory =
-            if request.working_directory == crate::folders::managed_path(&self.root, self.bot) {
-                crate::folders::managed(
-                    &crate::folders::Native,
-                    &self.root,
-                    self.bot,
-                    crate::folders::Purpose::Run,
-                )
-            } else {
-                let bound = crate::folders::selected(
-                    &crate::folders::Native,
-                    &request.working_directory,
-                    std::slice::from_ref(&self.root),
-                )
-                .map_err(|_| failed())?;
-                if bound != request.working_directory {
-                    return Err(failed());
-                }
-                Ok(bound)
-            }
+        request.working_directory = if let Some(workspace) =
+            self.port.limited_workspace().map_err(|_| failed())?
+        {
+            // Derive the managed path only from this reservation's live
+            // context. A selected path must still pass the root guard.
+            crate::folders::limited(&crate::folders::Native, &self.root, self.bot, workspace)
+        } else if request.working_directory == crate::folders::managed_path(&self.root, self.bot) {
+            crate::folders::managed(
+                &crate::folders::Native,
+                &self.root,
+                self.bot,
+                crate::folders::Purpose::Run,
+            )
+        } else {
+            let bound = crate::folders::selected(
+                &crate::folders::Native,
+                &request.working_directory,
+                std::slice::from_ref(&self.root),
+            )
             .map_err(|_| failed())?;
+            if bound != request.working_directory {
+                return Err(failed());
+            }
+            Ok(bound)
+        }
+        .map_err(|_| failed())?;
         let registration = self
             .registry
             .registration(&request.provider)
@@ -181,7 +187,20 @@ fn failure(failure: &sessions::Failure) -> SetupFailure {
         {
             SetupFailure::AuthenticationRequired
         }
-        sessions::Failure::Provider(_) => SetupFailure::Provider,
+        sessions::Failure::Provider(failure) => match failure.diagnostic {
+            ProviderDiagnostic::ReasoningRejected => SetupFailure::ReasoningRejected,
+            _ if failure.code == koru_session_protocol::ErrorCode::ProviderModelUnavailable => {
+                SetupFailure::ModelUnavailable
+            }
+            ProviderDiagnostic::MissingExecutable => SetupFailure::MissingExecutable,
+            ProviderDiagnostic::VersionRejected | ProviderDiagnostic::InvalidVersion => {
+                SetupFailure::ProviderVersion
+            }
+            ProviderDiagnostic::Timeout => SetupFailure::ProviderTimeout,
+            ProviderDiagnostic::HandshakeRejected => SetupFailure::ProviderHandshake,
+            ProviderDiagnostic::UnexpectedExit => SetupFailure::ProviderExited,
+            _ => SetupFailure::Provider,
+        },
         sessions::Failure::ProviderEnded => SetupFailure::RunEnded,
         sessions::Failure::RetirementUnconfirmed => SetupFailure::Retirement,
         sessions::Failure::Engine(Error::InputTooSmall) => SetupFailure::Input,
@@ -223,14 +242,10 @@ pub(super) fn run(
             ))
         })
         .unwrap_or_default();
-    let factory: Arc<dyn ManagedProviderFactory> = Arc::new(Factory {
-        registry: builtin_providers_with_accounts(
-            paths.clone(),
-            koru_agent_accounts::Accounts::in_root(&bootstrap.root),
-        ),
-        root: bootstrap.root.clone(),
-        bot: bootstrap.bot,
-    });
+    let providers = Arc::new(builtin_providers_with_accounts(
+        paths.clone(),
+        koru_agent_accounts::Accounts::in_root(&bootstrap.root),
+    ));
     let mut pool = sessions::Pool::new(bootstrap.incarnation, database)?;
     let (sender, receiver) = mpsc::sync_channel::<client::Request>(64);
     let client = client::Client(sender);
@@ -404,6 +419,7 @@ pub(super) fn run(
                             pool.journal_database(),
                             paths.clone(),
                         )
+                        .with_root(bootstrap.root.clone())
                         .with_instructions(instructions.clone(), assigned)
                         .with_provenance(provenance.clone()),
                     );
@@ -435,7 +451,12 @@ pub(super) fn run(
                         provider = %request.provider.as_str(),
                         fresh,
                     );
-                    let session_factory = Arc::clone(&factory);
+                    let session_factory: Arc<dyn ManagedProviderFactory> = Arc::new(Factory {
+                        registry: providers.clone(),
+                        root: bootstrap.root.clone(),
+                        bot: bootstrap.bot,
+                        port: port.clone(),
+                    });
                     #[cfg(all(windows, feature = "cloud-bot-preview"))]
                     let session_factory = {
                         let port = port.clone();

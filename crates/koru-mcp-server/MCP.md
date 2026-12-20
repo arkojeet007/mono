@@ -437,7 +437,8 @@ group (maintainers, 2026-11-02).
 | `bots` | `list_bots`, `create_bot`, `message_bot`, `list_conversations`, `read_conversation` | 3,201 | 801 | 3,520 |
 | the view tools — listed with `docs`, in no toolset | `show_document`, `read_image`, `watch_document` | 1,583 | 396 | 1,650 |
 | every external toolset on (39 tools) | the whole `tools/list` reply, envelope included | 42,401 | 10,601 | 45,565 |
-| native Bot default catalog (43 tools, including Room handoffs) | `core` (548), `docs` (6,470), `files` (1,377), `tasks` (6,899), `chat` (1,219), `routines` (6,991), `memory` (1,860), `bots` (4,567) | 29,931 | 7,483 | 32,000 |
+| native Bot default catalog (43 tools, including Room handoffs) | `core` (548), `docs` (6,453), `files` (1,377), `tasks` (6,899), `chat` (1,219), `routines` (6,991), `memory` (1,860), `bots` (4,567) | 29,914 | 7,479 | 32,000 |
+| native global Bot catalog (53 tools) | `core` (548), `docs` (10,755), `files` (1,877), `tasks` (6,899), `chat` (1,219), `routines` (6,924), `memory` (1,890), `bots` (5,210), `versions` (1,893) | 37,215 | 9,304 | 38,000 |
 
 A toolset's bytes are its tools as published, one separator each; the reply
 adds about 45 bytes of envelope. Tokens are bytes over four. Measured
@@ -446,17 +447,20 @@ adds about 45 bytes of envelope. Tokens are bytes over four. Measured
 registry; existing external group budgets are retained, new group ceilings are
 set at measured +10% (held by `each_toolset_is_within_its_budget` and
 `the_published_tool_list_is_compact_and_within_its_budget`), and the native Bot
-default total is held by `bot_default_catalog_is_within_its_budget`. Raising
-one is a decision recorded here. The native row was remeasured on
-2026-12-11 with file publishing, Room handoffs and participant suggestions,
-within its existing limit.
+catalogs are measured separately by `bot_default_catalog_is_within_its_budget`
+and `bot_global_catalog_is_measured_separately`. Raising
+one is a decision recorded here. Both native rows were measured on
+2026-12-17 with the actual required operation ids, two in the default
+catalog and four in the global one. Both remain within the existing limit.
 
 The legacy external Bot task tools and their `bots.read`, `bots.run` and
 `bots.configure` scopes remain retired (since 2026-11-20). The unified registry
 serves both surfaces from one specification:
-- **Native Bots** receive their 33 active tools (`core`, `docs`, `files`,
-  `tasks`, `chat`, `routines`, `memory`, `bots`, excluding `versions` and
-  `mini-apps`) over the private `bots_workspace` IPC boundary.
+- **Native Bots** receive 43 tools (`core`, `docs`, `files`, `tasks`, `chat`,
+  `routines`, `memory`, `bots`) over the private `bots_workspace` IPC boundary.
+  A global Bot receives 53, including all four `versions` tools. The current
+  task limits what it can run. Mini-apps and `extract_to_document` remain
+  unavailable to both.
 - **External MCP** runs inside the supervised `koru-agent --worker mcp` process
   (with `koru-mcp` acting as a thin stdio relay) and routes the 8 external
   Person Bot tools (`list_bots`, `create_bot`, `read_bot_memory`,
@@ -2229,6 +2233,66 @@ registry in [`registry.rs`](src/registry.rs) and are delivered to Bots in one
 complete catalog over workspace IPC (`bots_workspace.rs`). Arguments are closed;
 unknown fields are refused.
 
+### Global Bot reads
+
+The agent receives a tool list at launch. A call also needs current
+permission for the task. An ordinary Bot sees its own workspace. A global
+Bot on a limited task can only use that workspace. On a profile-wide task
+it may read the person's active Bots across workspaces in the same profile.
+
+- `list_waiting_cards` is exclusive to native global Bots on profile-wide
+  tasks. Start with `{}`. The result contains `cards` in queue order and
+  `next`. Each card has its `address` and `item`. A shared room or a Bot
+  available in several workspaces does not repeat a card. Pass the string
+  in `next` as `cursor` in the same task, stopping at null. Start over if
+  the queue or membership changes. This read cannot answer or clear cards.
+- For `read_bot_memory`, `list_seen`, `list_routines`, `list_conversations`
+  and `read_conversation`, omit `bot_id` to select yourself. Selecting
+  another Bot requires profile reach. `read_bot_memory` returns the selected
+  `bot_id`, its `memory_page` (null when unbound) and `seen_lists`. Loss of
+  access returns an error. These selectors never apply to writes.
+- Removing global access refuses the next call even if the agent still
+  displays the old catalog. The next task starts with the ordinary catalog.
+
+### Global Bot writes
+
+A native Bot needs a task with profile reach for these additional tools
+and for the full page editor. Each call checks current access and the target
+workspace's placement. Ordinary and limited tasks retain the narrower
+page editor.
+
+- Native `create_document`, `edit_document`, `add_image`, `replace_image`,
+  `restore_document_version`, `save_document_version` and `ensure_file_note`
+  require a UUID v4 `operation_id`. Include the current `base_revision` for
+  edits, image changes and restores. Saving a manual version and ensuring
+  a file note use current state and take no revision.
+- A wide `create_document` may specify `parent_document_id`. Its
+  `initial_operations` may also use `add_tag` and `remove_tag` on a seeded
+  node. These two initial operations are specific to this Bot editor.
+  Both page tools resolve all tags in the target workspace before recording
+  a request. A missing tag returns `tag_not_found` with `details.tag` and
+  leaves the operation id free. Make the tag separately before retrying.
+  Ordinary and limited tasks cannot use tag operations.
+- `create_image_upload` issues a temporary grant for this Bot, conversation
+  and workspace. Follow the upload's PUT instructions before passing its
+  `upload_id` to a page operation. An insertion returns a derived `node_id`.
+  Replacing an image needs an existing block and returns `already_so: true`
+  for an exact match.
+- Use `list_document_versions` and `compare_document_versions` to inspect
+  history. A manual save appends a unique mark to the label and returns
+  `entry_id`. A restore takes an entry from that same page.
+- `ensure_file_note` returns `note_id` and `created`. An existing note or
+  a matching image produces no new page output.
+- A retry in the same conversation must use exactly the original arguments
+  and id. A pending attempt is never repeated. A confirmed result is retained.
+  `present: false` means the page or image is gone. `presence: "could_not_check"`
+  means current access or state could not be verified. An unresolved request
+  waits for a person and stays closed even after Continue. Read the page again
+  before asking for a new change under a fresh id.
+- `create_bot` uses `idempotency_key`. A repeat returns the first Bot id
+  even if that Bot has since been deleted. The created Bot has Default
+  access in its own workspace. This call cannot make a Bot global.
+
 ### Publish a generated file or image
 
 Use `publish_artifact` from a Bot turn to keep a small file with the
@@ -2272,7 +2336,7 @@ facts in Memory, not in seen lists.
 | Tool | Arguments | Result and behavior |
 | --- | --- | --- |
 | `mark_seen` | `{ id, list, items }` | Atomically records items in `list` and returns `{ list, already_seen, new }`, reporting only items not already present. Up to 100 items of up to 200 characters per call; each list keeps the newest 2,000 items, at most 32 lists per Bot, list names up to 64 characters. |
-| `list_seen` | `{ bot_id?, list?, prefix?, after? }` | Without `list`: seen-list summaries. With `list`: items in lexicographic order, optionally filtered by literal `prefix`; pass `next` as `after` for another page. For Bots, `bot_id` is optional and must equal self. |
+| `list_seen` | `{ bot_id?, list?, prefix?, after? }` | Without `list`: seen-list summaries. With `list`: items in lexicographic order, optionally filtered by literal `prefix`; pass `next` as `after` for another page. See [Global Bot reads](#global-bot-reads) for `bot_id`. |
 | `forget_seen` | `{ id, list, items }` | Removes items from `list` so they count as new again. Reuse `id` and identical arguments after uncertainty. |
 
 ### Conversation history, collaboration and terminals
@@ -2282,7 +2346,7 @@ facts in Memory, not in seen lists.
 | `read_older_messages` | `{ after? }`, a nonnegative sequence, default `0` | `{ messages }`, an ordered page from the bound conversation. Use the last sequence as `after` to continue. |
 | `handoff_in_room` | `{ request_id, to, body }` | Bot only. Queue a nonempty message for a different current Room participant. |
 | `suggest_participant` | `{ request_id, to }` | Bot only. Ask the person to add a workspace Bot to this conversation. The suggestion grants no access. |
-| `list_bots` | `{ workspace_id?, after? }`, UUIDs or `null` | `{ team_paused, items: [{ id, name, ... }], next }` (`team_paused` reports whether Pause all Bots is active for the owner; external Person items include `paused`, `lifecycle`, and `main_thread`; Bots omit themselves and `workspace_id` is optional for Bots and must equal their home workspace), at most 64 active Bots with the same owner and workspace. Listing is discovery, not permission to send. |
+| `list_bots` | `{ workspace_id?, after? }`, UUIDs or `null` | Up to 64 other active Bots and `next`. With profile reach each includes its home `workspace_id`, and an optional workspace selects that home. Otherwise only the task's workspace is available. Discovery grants no permission to send. External Person calls require `workspace_id`, return `team_paused` and include `paused`, `lifecycle` and `main_thread` for each Bot. |
 | `message_bot` | `{ id, to, source_message, body, thread?, deadline_ms? }` (Bot) / `{ id, to, body, thread?, deadline_ms? }` (Person) | `{ status: "accepted", message, thread, sequence }`, a durable message receipt. Required identities are UUIDs; `body` is nonempty. Omit `thread` to open a side conversation (Bot) or target `main_thread` (Person); if supplied it must be the caller's own active conversation. Messages sent from an outside MCP client carry an `external_sender` attribution derived from the client's MCP `clientInfo.name` and any `--client-name` flag. |
 | `list_conversations` | `{ bot_id?, before? }` | Active conversations, newest activity first for Bots (omitting the current thread, cursor `{ at_ms, id }`) or main-first for Persons (cursor `{ main, updated_at_ms, thread }`). Each entry carries id, kind, title, other Bots, Routine name, message count, and last activity time. Pass `next` as `before` for an older page. |
 | `read_conversation` | `{ bot_id?, conversation, after? }` | Ordered page of messages in a conversation the Bot participates in, each labelled with who sent it. Pass `next` as `after` for another page. Reading changes nothing there; answer the person in the current conversation. |

@@ -318,6 +318,11 @@ pub const VARS: &[EnvVar] = &[
         "koru.exe (internal session recording)",
     ),
     switch_var(
+        name::KORU_BOTS_DEBUG,
+        "Logs desktop Bots listeners, workspace ids, revisions, read timings, page counts and discarded answers. No names or conversation content.",
+        "koru.exe",
+    ),
+    switch_var(
         name::KORU_SEARCH_DEBUG,
         "Search routing and result-open diagnostics, to stderr and a capped per-process file in %TEMP%.",
         "koru.exe",
@@ -1050,6 +1055,7 @@ pub mod name {
     pub const KORU_INPUT_DEBUG: &str = "KORU_INPUT_DEBUG";
     pub const KORU_RECORDING_DEBUG: &str = "KORU_RECORDING_DEBUG";
     pub const KORU_WORKER_OWNS_GROUP: &str = "KORU_WORKER_OWNS_GROUP";
+    pub const KORU_BOTS_DEBUG: &str = "KORU_BOTS_DEBUG";
     pub const KORU_SEARCH_DEBUG: &str = "KORU_SEARCH_DEBUG";
     pub const KORU_CODE_DEBUG: &str = "KORU_CODE_DEBUG";
     pub const KORU_READ_DEBUG: &str = "KORU_READ_DEBUG";

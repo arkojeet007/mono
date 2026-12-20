@@ -234,7 +234,7 @@ pub(super) fn read(
                  JOIN obligations o ON o.message=a.message AND o.bot=a.recipient \
                  LEFT JOIN turns origin ON origin.id=a.origin_turn AND origin.thread=a.origin_thread \
                  LEFT JOIN messages r ON r.id=o.answered_by AND r.thread=m.thread AND r.sender=a.recipient AND r.kind='words' AND r.state='published' AND o.state='answered' \
-                 WHERE a.origin_thread=? AND m.thread IN ({ph_targets}) \
+                 WHERE a.origin_thread=? AND m.thread IN ({ph_targets}) AND json_extract(CAST(m.payload AS TEXT),'$.references[0].kind') IS NOT 'room_handoff' \
                  ORDER BY m.thread,m.sequence,a.recipient"
             );
             let mut stmt = c.prepare(&sql)?;

@@ -154,6 +154,28 @@ impl OriginColumns {
     }
 }
 
+/// Sequence is the only monotonic ordering inside a conversation. Accepted
+/// handovers, stopped output, setup notes and a person's words are not replies.
+pub(crate) fn newest_reply(
+    c: &Connection,
+    thread: &str,
+) -> Result<Option<koru_ai_core::bots::threads::ReplyPosition>, Error> {
+    let row = c
+        .prepare_cached(
+            "SELECT id,sequence FROM messages WHERE thread=?1 AND state='published'
+         AND kind='words' AND sender NOT LIKE 'person:%' ORDER BY sequence DESC LIMIT 1",
+        )?
+        .query_row([thread], |r| Ok((r.get::<_, String>(0)?, r.get(1)?)))
+        .optional()?;
+    row.map(|(id, position)| {
+        Ok(koru_ai_core::bots::threads::ReplyPosition {
+            id: uuid(id)?,
+            position,
+        })
+    })
+    .transpose()
+}
+
 fn summary(c: &Connection, target: ReferenceTarget) -> Result<Option<ReferenceSummary>, Error> {
     let thread = target.thread().to_string();
     let Some((title,updated_at_ms,origin,link)) = c.prepare_cached(
@@ -215,6 +237,7 @@ fn summary(c: &Connection, target: ReferenceTarget) -> Result<Option<ReferenceSu
         status: ReferenceStatus::Idle,
         duration_ms: None,
         reply: None,
+        newest_reply: newest_reply(c, &thread)?,
         artifact_count: 0,
         primary_artifact: None,
         title: bounded(title, 160),

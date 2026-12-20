@@ -18,6 +18,8 @@ pub fn validate_routine_detail_bytes<T: Serialize>(value: &T) -> Result<(), BotE
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct BotRoutineDetail {
+    #[serde(default, skip_serializing_if = "crate::bots::queue::Level::is_normal")]
+    pub importance: crate::bots::queue::Level,
     pub bot_id: BotId,
     pub schedule_id: ScheduleId,
     #[serde(deserialize_with = "positive_revision")]

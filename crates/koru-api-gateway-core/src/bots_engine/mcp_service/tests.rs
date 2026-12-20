@@ -68,6 +68,7 @@ impl InMemoryPort {
             &self.events,
             &mut answers,
             person::Request {
+                profile: None,
                 owner: owner.to_owned(),
                 sender: sender.to_owned(),
                 command,
@@ -154,6 +155,7 @@ impl McpBotPort for InMemoryPort {
         let backend = koru_ai_server::native_store_backend(
             self.store.client(),
             koru_ai_server::NativeStoreAuthority {
+                directed: None,
                 owner_scope,
                 expected_profile,
                 workspace,
@@ -362,6 +364,7 @@ fn person_reads_cover_bots_memory_routines_seen_and_conversations_with_strict_is
     port.execute_person(Command::Routine {
         id: Uuid::new_v4(),
         action: RoutineChange::Create {
+            importance: Default::default(),
             bot: bot_a.id,
             expected_bot_revision: bot_a.revision,
             name: "Daily Brief".into(),

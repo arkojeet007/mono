@@ -95,17 +95,89 @@ pub struct Placement {
 pub struct SurfaceHost {
     window: Arc<Window>,
     proxy: EventLoopProxy<Wake>,
+    #[cfg(windows)]
+    pub(crate) icon: Option<IconSlot>,
+    pub(crate) bubble_menu: Option<crate::app::workspace_float::BubbleMenu>,
+}
+
+#[cfg(windows)]
+#[derive(Clone, Default)]
+pub(crate) struct IconSlot(Arc<std::sync::Mutex<Option<IconJob>>>);
+
+#[cfg(windows)]
+struct IconJob {
+    scene: vello::Scene,
+    size: u32,
+    complete: Box<dyn FnOnce(Option<koru_window::offscreen::Rgba>) + Send>,
+}
+
+#[cfg(windows)]
+impl IconSlot {
+    pub(crate) fn submit(
+        &self,
+        renderer: &mut vello::Renderer,
+        device: &vello::util::DeviceHandle,
+    ) {
+        let Some(job) = self.0.lock().unwrap().take() else {
+            return;
+        };
+        let raster = koru_window::offscreen::submit_with(
+            renderer,
+            device,
+            &job.scene,
+            job.size,
+            job.size,
+            vello::peniko::Color::from_rgba8(0, 0, 0, 0),
+        );
+        let _ = std::thread::Builder::new()
+            .name("window-icon".into())
+            .spawn(move || {
+                let pixels = raster
+                    .and_then(|r| r.read())
+                    .inspect_err(|e| tracing::warn!(%e, "window icon raster failed"))
+                    .ok();
+                (job.complete)(pixels);
+            });
+    }
 }
 
 impl SurfaceHost {
     pub(crate) fn new(window: Arc<Window>, proxy: EventLoopProxy<Wake>) -> Self {
-        Self { window, proxy }
+        Self {
+            window,
+            proxy,
+            #[cfg(windows)]
+            icon: None,
+            bubble_menu: None,
+        }
     }
 
     /// The parent window. A surface created as its child must be dropped
     /// before it.
     pub fn window(&self) -> &Arc<Window> {
         &self.window
+    }
+
+    /// Queue the latest icon during draw. Share the window's GPU after
+    /// presentation and wake the view when the worker finishes readback.
+    #[cfg(windows)]
+    pub fn render_icon(
+        &self,
+        scene: vello::Scene,
+        size: u32,
+        complete: impl FnOnce(Option<koru_window::offscreen::Rgba>) + Send + 'static,
+    ) {
+        if let Some(slot) = &self.icon {
+            let wake = self.waker();
+            *slot.0.lock().unwrap() = Some(IconJob {
+                scene,
+                size,
+                complete: Box::new(move |pixels| {
+                    complete(pixels);
+                    wake();
+                }),
+            });
+        }
     }
 
     /// A cheap, `Send` ping for the loop: the engine's callbacks call it after

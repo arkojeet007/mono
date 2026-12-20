@@ -3,6 +3,7 @@
 use super::*;
 
 mod assignments;
+mod protection;
 mod rooms;
 
 #[test]

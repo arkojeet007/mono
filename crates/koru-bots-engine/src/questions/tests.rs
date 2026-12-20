@@ -160,6 +160,14 @@ fn secret_answer_exists_only_in_transient_delivery_and_never_in_database_blobs()
     let q = f.ask(true);
     let command = Uuid::new_v4();
     f.answer(q, command, "private-fixture-secret").unwrap();
+    let history = answered(&f.db.connection, q).unwrap();
+    assert!(!history.provider_available);
+    assert!(
+        !serde_json::to_string(&history)
+            .unwrap()
+            .contains("private-fixture-secret")
+    );
+    assert_eq!(history.delivery_state, "pending");
     let delivered = f.db.pending_question_answers(f.turn, &f.transient).unwrap();
     assert!(
         String::from_utf8(bytes(&delivered[0].answer).unwrap())
@@ -370,6 +378,7 @@ fn reask_after_completed_next_message_form_enqueues_real_work_once() {
     assert_eq!(f.count("inbox"), 0);
     f.db.recover_interrupted_turns().unwrap();
     let request = crate::person::Request {
+        profile: None,
         owner: f.who.owner.clone(),
         sender: f.who.sender.clone(),
         command: crate::person::Command::Change {
@@ -425,6 +434,7 @@ fn reask_failure_rolls_back_question_history_and_receipt() {
     let receipts = f.count("receipts");
     f.db.connection.execute_batch("CREATE TRIGGER refuse_reask BEFORE INSERT ON inbox BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
     let request = crate::person::Request {
+        profile: None,
         owner: f.who.owner.clone(),
         sender: f.who.sender.clone(),
         command: crate::person::Command::Change {

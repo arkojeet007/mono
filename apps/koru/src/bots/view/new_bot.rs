@@ -381,7 +381,8 @@ pub(crate) enum Outcome {
 }
 
 /// What the dialog publishes to an assistive technology: its controls as
-/// the frame holds them, where the panel is and the name typed so far.
+/// the frame holds them, where the panel is and the name typed so far. The
+/// control the keyboard is on is [`NewBotDialog::focus`].
 pub(crate) struct Published {
     pub(crate) panel: Rect,
     pub(crate) nodes: Vec<SemNode>,

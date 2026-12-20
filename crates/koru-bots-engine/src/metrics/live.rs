@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
+use crate::membership::bot_workspace;
 use std::collections::BTreeMap;
 
 fn add(counts: &mut MetricsLiveCounts, state: &str, n: u32) {
@@ -31,15 +32,15 @@ pub(crate) fn live(
         .collect();
     let mut workspace = MetricsLiveCounts::default();
     let mut scoped = MetricsLiveCounts::default();
-    let mut stmt=c.prepare("WITH owned AS (SELECT id FROM bots WHERE owner=?1
-        AND json_extract(CAST(access AS TEXT),'$.workspace')=?2 AND lifecycle='active'),
+    let mut stmt=c.prepare(concat!("WITH owned AS (SELECT id FROM bots WHERE owner=?1
+        AND ", bot_workspace!(available "access", "?2"), " AND lifecycle='active'),
         work AS (SELECT t.bot,t.thread,CASE WHEN t.state='needs_you' AND json_extract(CAST(t.details AS TEXT),'$.setup_failure') IS NOT NULL
             THEN 'failed' ELSE t.state END state FROM turns t WHERE t.bot IN owned AND t.state IN ('needs_you','running','parked','queued')
         UNION ALL SELECT i.bot,i.thread,'queued' FROM inbox i JOIN obligations o ON o.id=i.id
             LEFT JOIN routine_occurrences ro ON ro.message=i.message
             WHERE i.bot IN owned AND o.state='owed' AND (ro.deadline_ms IS NULL OR ro.deadline_ms>?3))
         SELECT bot,state,(?4 IS NULL OR bot=?4) AND (?5 IS NULL OR thread=?5) selected,count(*)
-        FROM work GROUP BY bot,state,selected")?;
+        FROM work GROUP BY bot,state,selected"))?;
     let mut rows = stmt.query(params![who.owner, ws, now, f.bot, f.thread])?;
     while let Some(row) = rows.next()? {
         let bot: String = row.get(0)?;
@@ -53,12 +54,12 @@ pub(crate) fn live(
             }
         }
     }
-    let (awake_workers,next_due_ms,deadline):(u32,Option<i64>,Option<i64>)=c.query_row("WITH owned AS
-        (SELECT id FROM bots WHERE owner=?1 AND json_extract(CAST(access AS TEXT),'$.workspace')=?2 AND lifecycle='active')
+    let (awake_workers,next_due_ms,deadline):(u32,Option<i64>,Option<i64>)=c.query_row(concat!("WITH owned AS
+        (SELECT id FROM bots WHERE owner=?1 AND ", bot_workspace!(available "access", "?2"), " AND lifecycle='active')
         SELECT (SELECT count(*) FROM workers WHERE bot IN owned),
         (SELECT MIN(next_due_ms) FROM routines WHERE enabled=1 AND deleted_at_ms IS NULL AND bot IN owned AND next_due_ms>?3),
         (SELECT MIN(o.deadline_ms) FROM routine_occurrences o JOIN routines r ON r.id=o.routine
-            WHERE o.state='queued' AND r.bot IN owned AND o.deadline_ms>?3)",params![who.owner,ws,now],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+            WHERE o.state='queued' AND r.bot IN owned AND o.deadline_ms>?3)"),params![who.owner,ws,now],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
     let next_expiry_ms = next_due_ms.into_iter().chain(deadline).min();
     Ok(MetricsLiveSnapshot {
         engine_boot: boot,

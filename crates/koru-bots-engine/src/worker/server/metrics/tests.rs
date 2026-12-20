@@ -29,6 +29,7 @@ fn job(q: Query) -> Job {
 }
 fn person(q: Query) -> person::Request {
     person::Request {
+        profile: None,
         owner: "owner".into(),
         sender: "person".into(),
         command: person::Command::Read { query: q },

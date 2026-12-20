@@ -153,6 +153,8 @@ mod managed_failure;
 mod managed_navigation;
 mod managed_questions;
 mod managed_review;
+pub use managed_review::{QueuePill, QueueRequest, ReviewBody, waiting::waiting_row};
+pub mod importance;
 mod managed_save;
 mod managed_surface;
 mod managed_tools;
@@ -171,6 +173,7 @@ mod reader;
 mod reconciliation;
 mod restored_scroll;
 mod skills;
+pub mod small_chat;
 mod sources;
 mod stream_pacer;
 mod thinking_status;
@@ -640,6 +643,7 @@ struct ResponseTextHit {
 /// A message sent and not yet accepted: everything the composer held —
 /// its text with its chips, quotes and undo, and its attachments.
 struct SentMessage {
+    bot_workspace: Option<WorkspaceId>,
     mini_app_target: mini_apps::QueuedTarget,
     chat: ChatId,
     routine_context: Option<managed_review::Attachment>,
@@ -784,6 +788,7 @@ pub struct ChatSurface {
     /// the answers are read on the set's card.
     answering: bool,
     pulse: Option<PulsingDots>,
+    loading_dots: PulsingDots,
     draft: String,
     status: Option<String>,
     validation: Option<ProviderValidationResponse>,
@@ -937,9 +942,12 @@ pub struct ChatSurface {
     /// a new chat and does not want the active tab's document pre-attached.
     suppress_next_document_context: bool,
     context_workspace: Option<WorkspaceId>,
+    /// The window at Send, kept apart from the Bot's home and tool policy.
+    bot_request_workspace: Option<WorkspaceId>,
     recent_documents: Vec<(DocumentId, String)>,
     plus_menu: Option<Menu<composer_plus::PlusItem>>,
     add_routine_requested: bool,
+    thread_creation: Option<bool>,
     computer_picker_request: Option<ComputerPickerKind>,
     computer_file_choice: Option<(std::path::PathBuf, Choice)>,
     workspace_import_request: Option<WorkspaceImportRequest>,
@@ -1494,6 +1502,7 @@ impl ChatSurface {
             pending_user: None,
             answering: false,
             pulse: None,
+            loading_dots: PulsingDots::new(Instant::now()),
             draft: String::new(),
             status: None,
             validation: None,
@@ -1575,9 +1584,11 @@ impl ChatSurface {
             dismissed_context_document: None,
             suppress_next_document_context: false,
             context_workspace: None,
+            bot_request_workspace: None,
             recent_documents: Vec::new(),
             plus_menu: None,
             add_routine_requested: false,
+            thread_creation: None,
             computer_picker_request: None,
             computer_file_choice: None,
             workspace_import_request: None,
@@ -1999,10 +2010,21 @@ impl ChatSurface {
         self.dismissed_context_document = None;
     }
 
+    /// Supply the active profile’s display names for Bot request labels.
+    /// Returns the generation for each window to track, so the second
+    /// pane is redrawn even if the first one installed the same rename.
+    pub fn set_bot_workspace_names<'a>(
+        profile: uuid::Uuid,
+        names: impl Iterator<Item = (uuid::Uuid, &'a str)> + Clone,
+    ) -> u64 {
+        Self::install_bot_workspace_names(profile, names)
+    }
+
     /// Tell an embedded surface which workspace its host is currently showing.
     /// The workspace is presented first and becomes the initial grant for each
     /// chat; users may still remove it afterwards.
     pub fn set_context_workspace(&mut self, workspace: Option<WorkspaceId>) -> bool {
+        self.bot_request_workspace = workspace;
         // An owned surface's workspace is its owner's destination, whatever
         // the window shows ([`Self::bind_owned`]).
         if self.owned.is_some() || self.context_workspace == workspace {
@@ -2534,11 +2556,19 @@ impl ChatSurface {
     }
 
     pub fn cursor_icon(&self) -> CursorIcon {
-        if self.bot_work_open() {
+        if self.bot_work_open() || self.loading_conversation() {
             return CursorIcon::Default;
         }
         if let Some(cursor) = self.viewer_cursor() {
             return cursor;
+        }
+        if self.find.open
+            && let Some(hit) = self.find.hover
+        {
+            return match hit {
+                chat_find::FindHit::Query => CursorIcon::Text,
+                _ => CursorIcon::Pointer,
+            };
         }
         if let Some((_, choice)) = &self.computer_file_choice {
             return choice.cursor();
@@ -2705,8 +2735,8 @@ impl ChatSurface {
         if self.bot_work_open() {
             return self.bot_work_key(key, mods);
         }
-        // An unavailable owned conversation has nothing to type into.
-        if self.unavailable.is_some() {
+        // A loading or unavailable conversation has nothing to type into.
+        if self.unavailable.is_some() || self.loading_conversation() {
             return false;
         }
         // `Ctrl+F`, and the find bar's own keys while it holds them.
@@ -3490,7 +3520,7 @@ impl ChatSurface {
             let (x, y) = self.bot_work_point(x, y);
             return self.bot_work_pointer(x, y, true);
         }
-        if self.unavailable.is_some() {
+        if self.unavailable.is_some() || self.loading_conversation() {
             return false;
         }
         self.pointer = (x, y);
@@ -4064,6 +4094,9 @@ impl ChatSurface {
     }
 
     pub fn mouse_move(&mut self, x: f32, y: f32) -> bool {
+        if self.loading_conversation() {
+            return false;
+        }
         if self.bot_work_open() {
             self.composer_dwell = None;
             let (x, y) = self.bot_work_point(x, y);
@@ -4269,7 +4302,7 @@ impl ChatSurface {
         if self.bot_work_open() {
             return true;
         }
-        if self.unavailable.is_some() {
+        if self.unavailable.is_some() || self.loading_conversation() {
             return false;
         }
         if let Some(handled) = self.viewer_double_click(x, y) {
@@ -4674,6 +4707,26 @@ impl ChatSurface {
         if self.unavailable.is_some() {
             // One sentence and nothing to act on ([`owned`]).
             self.draw_unavailable(canvas, root);
+            return;
+        }
+        if self.loading_conversation() {
+            self.composer_shell = None;
+            self.composer_hit_rect = Rect::new(0., 0., 0., 0.);
+            let (x, y) = self.viewport.centre();
+            let now = Instant::now();
+            let still = PulsingDots::new(now);
+            let dots = if self.reduced_motion {
+                &still
+            } else {
+                &self.loading_dots
+            };
+            dots.draw(
+                canvas,
+                root,
+                Rect::new(x - 12.5, y - 4., 25., 8.),
+                now,
+                p.accent,
+            );
             return;
         }
         if self.showing_setup() {
@@ -6694,10 +6747,8 @@ impl ChatSurface {
     /// to the fixed composer.
     fn navigate_questions(&mut self, down: bool) -> bool {
         self.follow_tail = false;
+        self.ensure_message_layout();
         let area = self.conversation_rect();
-        if self.messages_dirty || (self.message_width - area.w).abs() > 0.5 {
-            self.rebuild_messages(area.w);
-        }
         let questions = self
             .message_layouts
             .iter()
@@ -6966,6 +7017,7 @@ impl ChatSurface {
             .as_ref()
             .and_then(|_| self.history_attachment_draft.take());
         self.sent_message = Some(SentMessage {
+            bot_workspace: self.managed_send_workspace(),
             chat: chat_id,
             routine_context: self.attached_review(),
             composer: self.composer.stash(),
@@ -7625,10 +7677,11 @@ impl ChatSurface {
             || self.attempt.is_some()
             || self.staged_embedded_send.is_some()
             || self.usage_report.is_some()
-            || self
-                .managed
-                .as_ref()
-                .is_some_and(|state| state.before.is_some() || state.navigation.has_cards())
+            || self.managed.as_ref().is_some_and(|state| {
+                state.has_timeline_content
+                    || state.navigation.has_cards()
+                    || (state.before.is_some() && !state.navigation.opening)
+            })
         {
             return false;
         }
@@ -7873,7 +7926,11 @@ impl ChatSurface {
                 })
                 + 5.0
         };
-        let allowance_h = if self.bot_move.locked() { 0.0 } else { self.allowance_banner_h(content.w) };
+        let allowance_h = if self.bot_move.locked() {
+            0.0
+        } else {
+            self.allowance_banner_h(content.w)
+        };
         let top = self.chat_top();
         let rect = Rect::new(
             content.x,
@@ -9154,7 +9211,11 @@ impl ChatSurface {
         if self.bot_move.locked() {
             return false;
         }
-        if self.showing_setup() || self.observing_bot_thread() || self.unavailable.is_some() {
+        if self.showing_setup()
+            || self.observing_bot_thread()
+            || self.unavailable.is_some()
+            || self.loading_conversation()
+        {
             return false;
         }
         self.composer_rect();
@@ -9203,6 +9264,7 @@ impl ChatSurface {
         if self.showing_setup()
             || self.observing_bot_thread()
             || self.unavailable.is_some()
+            || self.loading_conversation()
             || self.dictating()
         {
             return None;
@@ -10373,6 +10435,9 @@ impl ChatSurface {
                 if !self.bot_chat_flow() {
                     top = self.place_turn(message_id, top, &mut placed_work, &mut placed_cards);
                 }
+                // Bot work follows the reply, but its questions and the user's
+                // answers belong before the text they made possible.
+                top = self.place_managed_cards(Some(message_id), top);
             }
             self.message_layouts[message_index].top = top;
             let height = self.shown_message_height(&self.message_layouts[message_index]);
@@ -10408,8 +10473,11 @@ impl ChatSurface {
             }
         }
         let top = self.place_managed_cards(None, top);
-        let top = self.place_managed_attention(top);
-        self.bot_move.place(None, top)
+        let end = self.place_managed_attention(top);
+        if let Some(state) = &mut self.managed {
+            state.has_timeline_content = end > 0.0;
+        }
+        self.bot_move.place(None, end)
     }
 
     /// A reply's work view, then its cards, from `top`; where they end.
@@ -10444,7 +10512,7 @@ impl ChatSurface {
                 top += card.expanded_height + 6.0;
             }
         }
-        self.place_managed_cards(Some(message), top)
+        top
     }
 
     fn conversation_content_extent(&self) -> f32 {
@@ -10485,10 +10553,24 @@ impl ChatSurface {
             .fold(0.0, f32::max)
     }
 
+    // Width is independent of the composer. Resolve the timeline first so
+    // even the first frame clips and scrolls against the correct composer.
+    fn ensure_message_layout(&mut self) -> bool {
+        let width = self.content_rect().w;
+        if self.messages_dirty
+            || self.workspace_labels_changed()
+            || (self.message_width - width).abs() > 0.5
+        {
+            self.rebuild_messages(width);
+            return true;
+        }
+        false
+    }
+
     fn draw_messages(&mut self, canvas: &mut Scene, root: Affine) {
+        let rebuilt = self.ensure_message_layout();
         let area = self.conversation_rect();
-        if self.messages_dirty || (self.message_width - area.w).abs() > 0.5 {
-            self.rebuild_messages(area.w);
+        if rebuilt {
             let content_extent = self.conversation_content_extent();
             let mut anchored_question = false;
             if self.scroll_to_pending_question
@@ -11446,6 +11528,9 @@ impl ChatSurface {
     }
 
     fn work_tick_active(&self) -> bool {
+        if self.loading_conversation() {
+            return !self.reduced_motion;
+        }
         let live_work = self
             .work_layouts
             .iter()

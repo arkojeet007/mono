@@ -193,7 +193,7 @@ fn main_chat_keeps_two_published_occurrences_when_a_third_is_running() {
     let shared_document = Uuid::new_v4();
     let stamp = (Uuid::new_v4(), 7);
     let cards = vec![second.clone(), first.clone()];
-    let references = timeline::read(&cards, None, stamp, |targets| {
+    let references = timeline::read(&cards, None, Some(stamp), |targets| {
         assert_eq!(targets.len(), 2);
         let mut items = Vec::new();
         for (i, card) in [first.clone(), second.clone()].iter().enumerate() {
@@ -204,6 +204,7 @@ fn main_chat_keeps_two_published_occurrences_when_a_third_is_running() {
             };
             assert!(targets.contains(&target));
             items.push(ReferenceSummary {
+                newest_reply: None,
                 target,
                 status: Status::Replied,
                 duration_ms: Some((i + 1) as u64 * 60_000),
@@ -227,6 +228,7 @@ fn main_chat_keeps_two_published_occurrences_when_a_third_is_running() {
         // A running third occurrence must never override a published one,
         // even if the reader also has its live status.
         items.push(ReferenceSummary {
+            newest_reply: None,
             target: ReferenceTarget::RoutineOccurrence {
                 thread: chat,
                 occurrence: Uuid::new_v4(),
@@ -245,15 +247,18 @@ fn main_chat_keeps_two_published_occurrences_when_a_third_is_running() {
         references,
         ..Default::default()
     });
-    let unchanged = timeline::read(&cards, state.navigation.reference_stamp(), stamp, |_| {
-        panic!("unchanged revision")
-    });
+    let unchanged = timeline::read(
+        &cards,
+        state.navigation.reference_stamp(),
+        Some(stamp),
+        |_| panic!("unchanged revision"),
+    );
     assert!(!state.navigation.ingest(Page {
         items: cards.clone(),
         references: unchanged,
         ..Default::default()
     }));
-    let restarted = timeline::read(&cards, Some(stamp), (Uuid::new_v4(), 7), |_| {
+    let restarted = timeline::read(&cards, Some(stamp), Some((Uuid::new_v4(), 7)), |_| {
         Some(Vec::new())
     });
     assert!(!restarted.unchanged);
@@ -263,19 +268,19 @@ fn main_chat_keeps_two_published_occurrences_when_a_third_is_running() {
         .navigation()
         .rows
         .iter()
-        .filter(|r| matches!(r.action, Some(Action::RoutineGroup)))
+        .filter(|r| matches!(r.action, Some(Action::TimelineGroup)))
         .collect();
     assert_eq!(
         groups.len(),
         1,
         "two consecutive completed runs fold into one group"
     );
-    let group = groups[0].routine_group.as_ref().unwrap();
-    assert_eq!(group.runs.len(), 2);
-    assert_eq!(group.runs[0].card_id, first.id);
-    assert_eq!(group.runs[1].card_id, second.id);
-    assert!(group.runs[0].detail.contains("Brief 1"));
-    assert!(group.runs[1].detail.contains("Brief 2"));
+    let group = groups[0].timeline_group.as_ref().unwrap();
+    assert_eq!(group.entries.len(), 2);
+    assert_eq!(group.entries[0].card_id, first.id);
+    assert_eq!(group.entries[1].card_id, second.id);
+    assert!(group.entries[0].detail.contains("Brief 1"));
+    assert!(group.entries[1].detail.contains("Brief 2"));
     assert!(groups[0].height > 0.);
     let index = view
         .navigation()
@@ -289,7 +294,7 @@ fn main_chat_keeps_two_published_occurrences_when_a_third_is_running() {
     assert!(view.activate_managed_navigation(index));
     assert!(
         view.navigation().rows[index]
-            .routine_group
+            .timeline_group
             .as_ref()
             .unwrap()
             .expanded

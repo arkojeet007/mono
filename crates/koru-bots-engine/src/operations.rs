@@ -3,6 +3,9 @@
 //! Engine-owned native intent and one execution lease. Document semantics and
 //! permanent fences remain with the existing native MCP and Store owners.
 pub mod control;
+#[cfg(feature = "memory-fixture")]
+#[doc(hidden)]
+pub mod fixture;
 mod ledger;
 mod outcomes;
 pub(crate) mod outputs;
@@ -26,11 +29,64 @@ pub struct Key {
     pub operation: Uuid,
 }
 
+/// A proof left by a single-page edit. Older workers reject the added
+/// intent field before recovery, even if the Bot has since lost profile scope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PageEdit {
+    Restore,
+    AddImage,
+    ReplaceImage,
+    SaveVersion,
+    FileNote(DocumentId),
+    FullPage,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DirectedEdit {
+    pub edit: PageEdit,
+    pub profile: koru_store_core::ProfileId,
+    pub home: WorkspaceId,
+    pub request: WorkspaceId,
+}
+
+impl Key {
+    /// Keep marker and block namespaces separate, including across rooms.
+    pub fn mark(&self, edit: PageEdit) -> Uuid {
+        let mut h = blake3::Hasher::new_derive_key("Koru Bots page proof v1");
+        h.update(self.scope.as_bytes());
+        h.update(&[0]);
+        h.update(self.bot.as_bytes());
+        h.update(self.thread.as_bytes());
+        h.update(self.operation.as_bytes());
+        h.update(match edit {
+            PageEdit::Restore => b"restore",
+            PageEdit::AddImage => b"image",
+            PageEdit::ReplaceImage => b"replace",
+            PageEdit::SaveVersion => b"manual",
+            PageEdit::FileNote(_) => b"file-note",
+            PageEdit::FullPage => b"full-page",
+        });
+        let mut id = [0u8; 16];
+        id.copy_from_slice(&h.finalize().as_bytes()[..16]);
+        id[6] = (id[6] & 15) | 0x40;
+        id[8] = (id[8] & 63) | 0x80;
+        Uuid::from_bytes(id)
+    }
+}
+
 /// Supplied by the gateway's existing semantic builder, before dispatch.
 /// fingerprint is that builder's semantic fingerprint, not a transport hash.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Prepared {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directed: Option<DirectedEdit>,
+    /// Resolved in operation order. Identity remains the original argument
+    /// fingerprint, so a rename can never reinterpret a retained request.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<Uuid>,
     pub kind: NativeEffectKind,
     pub workspace: WorkspaceId,
     pub document: Option<DocumentId>,
@@ -43,15 +99,38 @@ impl Prepared {
         if self.workspace.as_uuid().is_nil() || self.title.len() > 256 {
             return Err(Error::InvalidRequest);
         }
+        if !self.tags.is_empty()
+            && (!matches!(self.directed.map(|d| d.edit), Some(PageEdit::FullPage))
+                || self.tags.iter().any(Uuid::is_nil))
+        {
+            return Err(Error::InvalidRequest);
+        }
         match self.kind {
             NativeEffectKind::CreateDocument
-                if self.document.is_none() && self.expected_revision.is_none() =>
+                if self.directed.is_none_or(|d| {
+                    d.edit == PageEdit::FullPage
+                        || matches!(d.edit,PageEdit::FileNote(file) if !file.as_uuid().is_nil())
+                }) && self.document.is_none()
+                    && self.expected_revision.is_none() =>
             {
                 Ok(())
             }
             NativeEffectKind::EditDocument
                 if self.document.is_some_and(|id| !id.as_uuid().is_nil()) =>
             {
+                if let Some(d) = self.directed {
+                    match d.edit {
+                        PageEdit::SaveVersion => {
+                            return if self.expected_revision.is_none() {
+                                Ok(())
+                            } else {
+                                Err(Error::InvalidRequest)
+                            };
+                        }
+                        PageEdit::FileNote(_) => return Err(Error::InvalidRequest),
+                        _ => {}
+                    }
+                }
                 let revision = self
                     .expected_revision
                     .as_ref()
@@ -184,6 +263,17 @@ struct Immutable {
     store: NativeEffectBinding,
     output: Uuid,
     recorded_call: Binding,
+}
+
+pub(crate) fn understands_intent(bytes: &[u8]) -> bool {
+    decode::<Immutable>(bytes).is_ok_and(|intent| {
+        intent.prepared.validate().is_ok()
+            && intent.prepared.kind == intent.store.kind
+            && matches!(
+                intent.prepared.kind,
+                NativeEffectKind::CreateDocument | NativeEffectKind::EditDocument
+            )
+    })
 }
 
 fn v4(id: Uuid) -> bool {

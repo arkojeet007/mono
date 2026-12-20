@@ -58,7 +58,7 @@ pub const TERMINAL_PROGRAMS: &[&str] = &[
 ];
 
 /// The Bot-domain tools executed directly by `koru-bots-engine::own_tools`.
-/// Excludes `create_bot` (Person-only) and `read_bot_memory` (composite
+/// Excludes `create_bot` (gateway) and `read_bot_memory` (composite
 /// engine + Store read routed through `bots_workspace` for Bots and the
 /// gateway adapter for Persons), and gateway-backed `publish_artifact`.
 pub const ENGINE_TOOLS: &[&str] = &[
@@ -74,6 +74,7 @@ pub const ENGINE_TOOLS: &[&str] = &[
     "list_seen",
     "mark_seen",
     "forget_seen",
+    "list_waiting_cards",
     "list_bots",
     "message_bot",
     "handoff_in_room",
@@ -83,6 +84,14 @@ pub const ENGINE_TOOLS: &[&str] = &[
     "read_older_messages",
     "open_terminal",
 ];
+
+/// The engine routes the union. The pre-turn catalog only advertises
+/// handlers available to this caller.
+pub fn engine_tools_for(caller: CallerKind) -> impl Iterator<Item = &'static &'static str> {
+    ENGINE_TOOLS
+        .iter()
+        .filter(move |name| registry::spec(name).is_some_and(|spec| spec.callers.allows(caller)))
+}
 
 /// The 8 Bot-domain tools exposed to an authenticated Person through the M3
 /// supervised MCP worker.
@@ -114,7 +123,7 @@ pub trait BotTools: Send + Sync {
 /// required fields and compacted input schemas, without filtering by host
 /// capability or toolset — callers filter through [`registry::is_eligible`]).
 pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
-    let mut tools = Vec::with_capacity(23);
+    let mut tools = Vec::with_capacity(24);
 
     let push = |tools: &mut Vec<WorkspaceTool>,
                 name: &str,
@@ -193,6 +202,9 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
         match caller {
             CallerKind::Person => {
                 "List an owned Bot's Routines with revisions, timing, on/off state, objective and model/effort. Pass next as after for another page."
+            }
+            CallerKind::GlobalBot => {
+                "List your Routines or pass bot_id for a Bot in this profile when the task allows it. Pass next as after."
             }
             CallerKind::Bot => {
                 "List your Routines with exact revisions, timing, state, and model/effort (absent: agent default). Optional bot_id must equal yourself. Pass next as after for another page."
@@ -405,6 +417,9 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
             CallerKind::Person => {
                 "Read an owned Bot's bound Memory page (null if unbound) and seen-list summaries. Missing or trashed bound pages refuse explicitly."
             }
+            CallerKind::GlobalBot => {
+                "Read your Memory page and seen-list summaries. For another Bot in this profile pass bot_id. Requires profile reach."
+            }
             CallerKind::Bot => {
                 "Read your bound Memory page (null if unbound) and seen-list summaries. Optional bot_id must equal yourself."
             }
@@ -419,6 +434,9 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
         match caller {
             CallerKind::Person => {
                 "Without list: an owned Bot's seen-list summaries. With list: items in lexicographic order (optional prefix); pass next as after."
+            }
+            CallerKind::GlobalBot => {
+                "Without list, read seen-list summaries. With list, read items by prefix. Pass next as after. Optional bot_id in this profile requires profile reach for other Bots."
             }
             CallerKind::Bot => {
                 "Without list: your seen-list summaries. With list: items in order (optional prefix); pass next as after. Optional bot_id must equal yourself."
@@ -477,11 +495,25 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
     // ── bots ────────────────────────────────────────────────────────────────
     push(
         &mut tools,
+        "list_waiting_cards",
+        "List waiting cards",
+        "Read what needs the person's attention across this profile. One entry per pending card in queue order. Pass next as cursor. Cannot answer or clear a card. Requires a profile-wide task.",
+        json!({
+            "type":"object",
+            "properties":{"cursor":{"type":"string","maxLength":2048}},
+            "additionalProperties":false
+        }),
+    );
+    push(
+        &mut tools,
         "list_bots",
         "List bots",
         match caller {
             CallerKind::Person => {
                 "List active Bots in a workspace (including paused ones), paged by Bot ID. Pass next as after for another page."
+            }
+            CallerKind::GlobalBot => {
+                "List other active Bots in reach, optionally filtered by home workspace_id. Pass next as after. Only room_member=true can receive a handoff."
             }
             CallerKind::Bot => {
                 "List other active Bots in your home workspace. Only room_member=true IDs can receive handoff_in_room in this Room. Pass next as after for another page."
@@ -497,7 +529,7 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
                 "required": ["workspace_id"],
                 "additionalProperties": false
             }),
-            CallerKind::Bot => json!({
+            CallerKind::Bot | CallerKind::GlobalBot => json!({
                 "type": "object",
                 "properties": {
                     "workspace_id": {"type": ["string", "null"], "format": "uuid"},
@@ -534,7 +566,7 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
             CallerKind::Person => {
                 "Send a durable message to an owned Bot without waiting. Omit thread for its main conversation. Read replies with read_conversation. Reuse id and identical arguments after uncertainty."
             }
-            CallerKind::Bot => {
+            CallerKind::Bot | CallerKind::GlobalBot => {
                 "Outside assignments and Rooms, send another Bot a message. Omit thread to open a side thread whose answer continues your conversation. source_message must name work offered to this turn. Never claim a reply from acceptance alone. Reuse id and identical arguments after uncertainty."
             }
         },
@@ -551,7 +583,7 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
                 "required": ["id", "to", "body"],
                 "additionalProperties": false
             }),
-            CallerKind::Bot => json!({
+            CallerKind::Bot | CallerKind::GlobalBot => json!({
                 "type": "object",
                 "properties": {
                     "id": {"type": "string", "format": "uuid"},
@@ -628,6 +660,9 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
             CallerKind::Person => {
                 "List an owned Bot's conversations, main first then newest activity. Pass next as before ({main, updated_at_ms, thread}) for an older page."
             }
+            CallerKind::GlobalBot => {
+                "List active conversations by latest activity. Pass next as before. Optional bot_id in this profile requires profile reach for other Bots."
+            }
             CallerKind::Bot => {
                 "List your other active conversations, newest activity first, with kind, title, participants, Routine, and message count. Optional bot_id must equal yourself. Pass next as before ({at_ms, id}) for an older page."
             }
@@ -642,6 +677,9 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
         match caller {
             CallerKind::Person => {
                 "Read an ordered page of messages in a conversation an owned Bot participates in. Pass next as after for the next page."
+            }
+            CallerKind::GlobalBot => {
+                "Read messages in a conversation of yours or, with profile reach, of another Bot named by bot_id. Pass next as after."
             }
             CallerKind::Bot => {
                 "Read an ordered page of messages in a conversation you take part in. Optional bot_id must equal yourself. Pass next as after for the next page."
@@ -741,7 +779,7 @@ fn bot_scoped_schema(
             properties.insert("bot_id".into(), json!({"type": "string", "format": "uuid"}));
             required.push(Value::String("bot_id".into()));
         }
-        CallerKind::Bot => {
+        CallerKind::Bot | CallerKind::GlobalBot => {
             properties.insert(
                 "bot_id".into(),
                 json!({"type": ["string", "null"], "format": "uuid"}),

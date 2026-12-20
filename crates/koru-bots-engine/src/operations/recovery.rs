@@ -139,6 +139,7 @@ impl Database {
         if record.recovery.drain.is_none() {
             return Err(Error::RecoveryPending);
         }
+        let unproved = verified.is_none() && record.state == State::Leased;
         if let Some(outcome) = verified {
             if !matches!(outcome, Outcome::Applied { .. }) {
                 return Err(Error::InvalidRequest);
@@ -155,6 +156,10 @@ impl Database {
             )?;
         }
         tx.commit()?;
+        if unproved {
+            tracing::warn!(target:"koru_bots::scope",bot=%key.bot,operation=%key.operation,
+                workspace=%record.store.workspace,target=%record.store.document,"write outcome unknown after drain");
+        }
         Ok(record)
     }
 

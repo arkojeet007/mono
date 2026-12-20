@@ -168,6 +168,10 @@ pub struct ReferenceSummary {
     pub status: ReferenceStatus,
     pub duration_ms: Option<u64>,
     pub reply: Option<Uuid>,
+    /// The newest published Bot reply in the whole conversation. The task
+    /// being summarized has its own separate reply above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub newest_reply: Option<super::threads::ReplyPosition>,
     pub artifact_count: u64,
     pub primary_artifact: Option<ReferenceArtifact>,
     pub title: String,

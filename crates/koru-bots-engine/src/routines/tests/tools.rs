@@ -168,6 +168,7 @@ fn bound_bot_creation_is_enabled_atomic_and_replayable_and_edit_keeps_human_cont
     let request = create();
     let created = call(&mut f, worker, &secret, "create_routine", request.clone()).unwrap();
     let routine: Routine = serde_json::from_value(created["routine"].clone()).unwrap();
+    assert_eq!(routine.importance, Level::Normal);
     assert!(routine.enabled);
     assert_eq!(routine.access.access, BotAccess::Default);
     assert!(routine.access.selected_pages.is_empty());
@@ -182,9 +183,18 @@ fn bound_bot_creation_is_enabled_atomic_and_replayable_and_edit_keeps_human_cont
         Some(Error::Conflict)
     );
     let enabled = f.enable(&routine);
+    f.change(
+        Change::SetImportance {
+            bot: f.bot,
+            routine: routine.id,
+            level: Level::High,
+        },
+        4,
+    );
     let edit = json!({"id":Uuid::new_v4(),"routine":routine.id,"revision":enabled.revision,"name":"Evening briefing","objective":"Review the day","recurrence":{"type":"zoned","cron":"0 18 * * *","zone":"UTC"}});
     let edited = call(&mut f, worker, &secret, "edit_routine", edit.clone()).unwrap();
     let updated: Routine = serde_json::from_value(edited["routine"].clone()).unwrap();
+    assert_eq!(updated.importance, Level::High);
     assert!(updated.enabled);
     assert_eq!(updated.access, enabled.access);
     assert_eq!(updated.grant_revision, enabled.grant_revision);
@@ -206,6 +216,7 @@ fn bot_tools_reject_nominated_identity_access_enable_and_foreign_routine() {
     for (field, value) in [
         ("bot", json!(Uuid::new_v4())),
         ("enabled", json!(true)),
+        ("importance", json!("high")),
         ("documents", json!([Uuid::new_v4()])),
         ("access", json!({})),
     ] {
@@ -706,6 +717,7 @@ fn a_routine_output_in_main_is_placed_by_when_it_was_saved() {
         &Default::default(),
         &mut Default::default(),
         person::Request {
+            profile: None,
             owner: f.who.owner.clone(),
             sender: f.who.sender.clone(),
             command: person::Command::Read {
@@ -817,6 +829,7 @@ fn artifacts_list_newest_first_and_a_result_carries_its_reply() {
             &Default::default(),
             &mut Default::default(),
             person::Request {
+                profile: None,
                 owner: f.who.owner.clone(),
                 sender: f.who.sender.clone(),
                 command: person::Command::Read {
@@ -850,6 +863,7 @@ fn artifacts_list_newest_first_and_a_result_carries_its_reply() {
         &Default::default(),
         &mut Default::default(),
         person::Request {
+            profile: None,
             owner: f.who.owner.clone(),
             sender: f.who.sender.clone(),
             command: person::Command::Read {
@@ -883,6 +897,7 @@ fn artifacts_list_newest_first_and_a_result_carries_its_reply() {
         &Default::default(),
         &mut Default::default(),
         person::Request {
+            profile: None,
             owner: f.who.owner.clone(),
             sender: f.who.sender.clone(),
             command: person::Command::Read {

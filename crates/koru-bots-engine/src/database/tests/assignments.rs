@@ -25,6 +25,7 @@ fn command(db: &mut Database, command: Command) -> serde_json::Value {
         &Default::default(),
         &mut Default::default(),
         person::Request {
+            profile: None,
             owner: person.owner,
             sender: person.sender,
             command,

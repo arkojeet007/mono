@@ -89,6 +89,7 @@ pub mod request;
 pub mod resize;
 mod reveal;
 mod rounded_region;
+pub use rounded_region::FloatingShape;
 /// The `global-search` row's value schema, shared by the Agent's overlay and
 /// the shell's ephemeral search window — two processes, one row.
 pub mod search_geometry;

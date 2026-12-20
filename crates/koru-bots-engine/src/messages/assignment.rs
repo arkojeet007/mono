@@ -85,6 +85,7 @@ fn lead(
     request: Uuid,
     assignees: &[Uuid],
     entity: &EntityOrigin,
+    profile: Option<&crate::membership::ProfileWorkspaces>,
 ) -> Result<Uuid, Error> {
     room::distinct(assignees)?;
     if request.is_nil()
@@ -100,7 +101,7 @@ fn lead(
         return Err(Error::InvalidRequest);
     }
     for bot in assignees {
-        room::authorize_member(c, who, *bot, entity.workspace_id)?;
+        room::authorize_member(c, who, *bot, entity.workspace_id, profile)?;
     }
     Ok(assignees[0])
 }
@@ -149,6 +150,7 @@ fn reserve(
     Ok(thread)
 }
 
+#[cfg(test)]
 pub(crate) fn prepare(
     db: &mut Database,
     who: &Person,
@@ -157,8 +159,19 @@ pub(crate) fn prepare(
     entity: &EntityOrigin,
     now: i64,
 ) -> Result<Uuid, Error> {
+    prepare_scoped(db, who, request, assignees, entity, now, None)
+}
+pub(crate) fn prepare_scoped(
+    db: &mut Database,
+    who: &Person,
+    request: Uuid,
+    assignees: &[Uuid],
+    entity: &EntityOrigin,
+    now: i64,
+    profile: Option<&crate::membership::ProfileWorkspaces>,
+) -> Result<Uuid, Error> {
     let tx = db.connection.transaction()?;
-    let bot = lead(&tx, who, request, assignees, entity)?;
+    let bot = lead(&tx, who, request, assignees, entity, profile)?;
     // Preparation and submission may use the same client-generated id.
     let subject = format!("prepare-assignment:{}", who.owner);
     let digest = receipts::digest("prepare-assignment", &(assignees, entity))?;
@@ -185,28 +198,47 @@ pub(crate) fn receipt(
     c: &Connection,
     who: &Person,
     request: &Assignment,
+    profile: Option<&crate::membership::ProfileWorkspaces>,
 ) -> Result<Option<Receipt<Accepted>>, Error> {
-    lead(c, who, request.id, &request.assignees, &request.entity)?;
+    lead(
+        c,
+        who,
+        request.id,
+        &request.assignees,
+        &request.entity,
+        profile,
+    )?;
     let digest = receipts::digest("assign", request)?;
     let Some(answer) = receipts::find::<Accepted>(c, &who.receipt_subject(), request.id, &digest)?
     else {
         return Ok(None);
     };
     authorize_thread(c, who, answer.thread)?;
+    crate::database::compatibility::check_message(c, &answer.message.to_string())?;
     Ok(Some(Receipt {
         answer,
         replayed: true,
     }))
 }
 
+#[cfg(test)]
 pub(crate) fn assign(
     db: &mut Database,
     who: &Person,
     request: &Assignment,
     now: i64,
 ) -> Result<Receipt<Accepted>, Error> {
+    assign_scoped(db, who, request, now, None)
+}
+pub(crate) fn assign_scoped(
+    db: &mut Database,
+    who: &Person,
+    request: &Assignment,
+    now: i64,
+    profile: Option<&crate::membership::ProfileWorkspaces>,
+) -> Result<Receipt<Accepted>, Error> {
     let tx = db.connection.transaction()?;
-    if let Some(result) = receipt(&tx, who, request)? {
+    if let Some(result) = receipt(&tx, who, request, profile)? {
         return Ok(result);
     }
     let bot = request.assignees[0];
@@ -271,7 +303,7 @@ pub(crate) fn assign(
         deadline_ms: None,
         reply_to: ReplyTo::Thread,
     };
-    let answer = accept::enqueue(&tx, who, &envelope, now)?;
+    let answer = accept::enqueue(&tx, who, &envelope, now, Some(entity.workspace_id), profile)?;
     let main: String = tx.query_row(
         "SELECT id FROM threads WHERE bot=?1 AND kind='main'",
         [bot.to_string()],
@@ -455,6 +487,17 @@ pub(crate) fn retry(
         turn.to_string(),
         who.owner
     ];
+    if let Some(details) = c
+        .query_row(
+            "SELECT t.details FROM turns t JOIN thread_assignments a ON a.thread=t.thread
+         WHERE t.thread=?1 AND t.bot=?2 AND t.id=?3 AND a.owner=?4",
+            params,
+            |r| r.get::<_, Vec<u8>>(0),
+        )
+        .optional()?
+    {
+        crate::reach::Task::details(&details)?;
+    }
     let changed = c.execute(
         "UPDATE turns AS t SET details=CAST(json_set(CAST(details AS TEXT),
              '$.assignment_retried',json('true'),'$.fresh_session',json('true')) AS BLOB)
@@ -490,6 +533,13 @@ pub(crate) fn retry(
     )?;
     if queued == 0 {
         return Err(Error::StaleTurn);
+    }
+    // Reject a retry before the transaction can make old work runnable.
+    let mut messages = c.prepare("SELECT message FROM inbox WHERE thread=?1 AND bot=?2")?;
+    for message in messages.query_map(params![thread.to_string(), bot.to_string()], |r| {
+        r.get::<_, String>(0)
+    })? {
+        crate::database::compatibility::check_message(c, &message?)?;
     }
     c.execute(
         "UPDATE obligations SET state='owed' WHERE id IN

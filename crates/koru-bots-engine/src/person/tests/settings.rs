@@ -12,6 +12,7 @@ fn placed_model_is_scoped_to_the_signed_in_owner_provider_and_main_chat() {
     let mut selection = current.selection;
     selection.model = Some("new-model".parse().unwrap());
     let mut req = Request {
+        profile: None,
         owner: owner.to_string(),
         sender: format!("person:{owner}"),
         command: Command::Change {
@@ -53,6 +54,7 @@ fn placed_rename_preserves_runtime_and_rejects_unrelated_changes() {
     let bot = f.bot.id;
     let owner = Uuid::parse_str(&f.who.owner).unwrap();
     let mut req = Request {
+        profile: None,
         owner: f.who.owner.clone(),
         sender: format!("person:{owner}"),
         command: Command::Change {

@@ -173,13 +173,47 @@ fn each_toolset_is_within_its_budget() {
 /// native writes), measured per group and held under `BOT_DEFAULT_BUDGET`.
 #[test]
 fn bot_default_catalog_is_within_its_budget() {
-    let mut tools = crate::native::native_tool_catalog();
-    assert_eq!(tools.len(), 43);
+    measure_bot_catalog(crate::native::native_tool_catalog(), 43, BOT_DEFAULT_BUDGET);
+}
+
+#[test]
+fn bot_global_catalog_is_measured_separately() {
+    measure_bot_catalog(
+        crate::native::global_bot_tool_catalog(),
+        53,
+        BOT_GLOBAL_BUDGET,
+    );
+}
+
+fn measure_bot_catalog(mut tools: Vec<crate::WorkspaceTool>, count: usize, budget: usize) {
+    assert_eq!(tools.len(), count);
     let mut by_group: std::collections::BTreeMap<&'static str, (usize, usize)> =
         std::collections::BTreeMap::new();
     let mut total_bytes = 0usize;
+    let mut operations = tools
+        .iter()
+        .filter(|tool| crate::native::requires_operation_id(&tool.name))
+        .map(|tool| tool.name.as_str())
+        .collect::<Vec<_>>();
+    operations.sort_unstable();
+    assert_eq!(
+        operations,
+        if count == 43 {
+            vec!["create_document", "edit_document"]
+        } else {
+            vec![
+                "add_image",
+                "create_document",
+                "edit_document",
+                "ensure_file_note",
+                "replace_image",
+                "restore_document_version",
+                "save_document_version",
+            ]
+        }
+    );
     for tool in &mut tools {
-        if matches!(tool.name.as_str(), "create_document" | "edit_document") {
+        if crate::native::requires_operation_id(&tool.name) {
             tool.input_schema["properties"]["operation_id"] = json!({
                 "type": "string",
                 "format": "uuid",
@@ -214,7 +248,7 @@ fn bot_default_catalog_is_within_its_budget() {
         total_bytes.div_ceil(4)
     );
     assert!(
-        total_bytes <= BOT_DEFAULT_BUDGET,
-        "Bot-default M2 catalog is {total_bytes} bytes, over its {BOT_DEFAULT_BUDGET}-byte budget"
+        total_bytes <= budget,
+        "The {count}-tool Bot catalog is {total_bytes} bytes, over its {budget}-byte budget"
     );
 }

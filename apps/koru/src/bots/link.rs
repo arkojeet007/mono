@@ -38,6 +38,11 @@ const ANSWER_CAPACITY: usize = 8;
 pub(crate) const SCOPES: &[&str] = &["ai.chat", "bots.manage"];
 
 pub(crate) enum Command {
+    /// The requesting roster owns the receiver. Closing a workspace retires it.
+    Room {
+        command: Box<koru_api_client::bot_threads::Command>,
+        reply: SyncSender<Result<ChatId, Failure>>,
+    },
     /// **A seen-list call** (2026-11-25): the Bot's lists, one list's items,
     /// or the person's edit of one. Answered by `seq` with the owner's reply.
     Seen {
@@ -122,6 +127,7 @@ pub(crate) enum Command {
     /// **One page of a Bot's conversations** (S8): `ListBotChats`, main
     /// first then newest, Trash left out; `cursor` is the previous page's.
     ListChats {
+        view: Option<koru_ai_core::bots::threads::View>,
         seq: u64,
         bot: BotId,
         cursor: Option<BotChatCursor>,
@@ -392,6 +398,10 @@ const UNVOUCHED: &str = "forbidden";
 pub(crate) const UNVOUCHED_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 impl Failure {
+    pub(crate) fn update_required(&self) -> bool {
+        matches!(self, Self::Refused(code) if code == "schema_too_new")
+    }
+
     /// **The one classification** of what the client said: an answer that
     /// leaves the outcome unknown is [`Failure::Unanswered`]; a named
     /// refusal keeps its code.
@@ -567,12 +577,93 @@ impl BotsLink {
     }
 }
 
+fn room_receipt(
+    command: &koru_api_client::bot_threads::Command,
+    response: koru_api_client::bot_threads::Response,
+) -> Result<ChatId, Failure> {
+    use koru_api_client::bot_threads::{Command, Response};
+    if let Response::RoomChanged { request, room, .. } = &response {
+        let expected = match command {
+            Command::ArchiveRoom { id, thread, .. } => Some((id, thread, "archived")),
+            Command::RestoreRoom { id, thread, .. } => Some((id, thread, "active")),
+            Command::TrashRoom { id, thread, .. } => Some((id, thread, "trashed")),
+            _ => None,
+        };
+        if let Some((id, thread, lifecycle)) = expected {
+            return (id == request
+                && thread.as_uuid() == room.thread
+                && room.lifecycle == lifecycle)
+                .then_some(*thread)
+                .ok_or(Failure::Unanswered);
+        }
+    }
+    match (command, response) {
+        (
+            Command::CreateRoom {
+                id,
+                workspace,
+                bots,
+                lead,
+                ..
+            },
+            Response::RoomChanged { request, room, .. },
+        ) if *id == request
+            && room.room.workspace_id == *workspace
+            && room.lifecycle == "active"
+            && !room.thread.is_nil()
+            && room.room.lead_bot
+                == lead.or_else(|| bots.first().copied()).map(|b| b.as_uuid())
+            && room.room.participants.len() == bots.len()
+            && bots.iter().all(|b| {
+                room.room
+                    .participants
+                    .iter()
+                    .any(|p| p.bot_id == b.as_uuid())
+            }) =>
+        {
+            Ok(ChatId::from_uuid(room.thread))
+        }
+        _ => Err(Failure::Unanswered),
+    }
+}
+
 /// The thread: connect when first asked, answer each command, drop the
 /// client after a failure so the next command connects again.
 fn run(root: Option<PathBuf>, commands: Receiver<Command>, answers: SyncSender<Answer>) {
     let mut client: Option<koru_api_client::Client> = None;
     while let Ok(command) = commands.recv() {
         match command {
+            Command::Room { command, reply } => {
+                if client.is_none() {
+                    match connect_checked(root.as_deref()) {
+                        Ok(connected) => client = Some(connected),
+                        Err(error) => {
+                            use koru_store_core::Code;
+                            let reason = match error.code {
+                                Code::Forbidden | Code::Unauthenticated => {
+                                    Failure::Refused("forbidden".into())
+                                }
+                                Code::SchemaTooNew => Failure::Refused("schema_too_new".into()),
+                                _ => Failure::Unanswered,
+                            };
+                            let _ = reply.try_send(Err(reason));
+                            continue;
+                        }
+                    }
+                }
+                let result = match &client {
+                    Some(connected) => connected
+                        .ai()
+                        .bot_thread(&command)
+                        .map_err(|failure| Failure::of(said(failure.code, failure.retryable)))
+                        .and_then(|response| room_receipt(&command, response)),
+                    None => Err(Failure::Unanswered),
+                };
+                if result == Err(Failure::Unanswered) {
+                    client = None;
+                }
+                let _ = reply.try_send(result);
+            }
             Command::Seen { seq, bot, command } => {
                 if client.is_none() {
                     client = connect(root.as_deref());
@@ -917,12 +1008,7 @@ fn run(root: Option<PathBuf>, commands: Receiver<Command>, answers: SyncSender<A
                 }
                 let result = match &client {
                     // The refusal's stable code is all that is kept of it.
-                    Some(connected) => listed(
-                        connected
-                            .ai()
-                            .bots(&BotCommand::List { workspace })
-                            .map_err(|failure| said(failure.code, failure.retryable)),
-                    ),
+                    Some(connected) => roster(connected, workspace, supports_scope(connected)),
                     None => Err(Failure::Unanswered),
                 };
                 if let Err(failure) = &result {
@@ -950,16 +1036,7 @@ fn run(root: Option<PathBuf>, commands: Receiver<Command>, answers: SyncSender<A
                     client = connect(root.as_deref());
                 }
                 let result = match &client {
-                    Some(connected) => unfinished(|cursor| {
-                        connected
-                            .ai()
-                            .bots(&BotCommand::ListBotCreations {
-                                workspace,
-                                cursor,
-                                limit: BOT_CREATION_PAGE_LIMIT,
-                            })
-                            .map_err(|failure| said(failure.code, failure.retryable))
-                    }),
+                    Some(connected) => creations(connected, workspace),
                     None => Err(Failure::Unanswered),
                 };
                 if let Err(failure) = &result {
@@ -1109,6 +1186,7 @@ fn run(root: Option<PathBuf>, commands: Receiver<Command>, answers: SyncSender<A
                 }
             }
             Command::ListChats {
+                view,
                 seq,
                 bot,
                 cursor,
@@ -1122,6 +1200,7 @@ fn run(root: Option<PathBuf>, commands: Receiver<Command>, answers: SyncSender<A
                         connected
                             .ai()
                             .bots(&BotCommand::ListBotChats {
+                                view,
                                 bot_id: bot,
                                 cursor,
                                 limit,
@@ -1173,14 +1252,7 @@ fn run(root: Option<PathBuf>, commands: Receiver<Command>, answers: SyncSender<A
                     client = connect(root.as_deref());
                 }
                 let result = match &client {
-                    Some(connected) => activity_pages(|cursor| {
-                        activity(
-                            connected
-                                .ai()
-                                .bots(&BotCommand::ListActivity { workspace, cursor })
-                                .map_err(|failure| said(failure.code, failure.retryable)),
-                        )
-                    }),
+                    Some(connected) => activities(connected, workspace, supports_scope(connected)),
                     None => Err(Failure::Unanswered),
                 };
                 if let Err(failure) = &result {
@@ -1289,6 +1361,7 @@ fn run(root: Option<PathBuf>, commands: Receiver<Command>, answers: SyncSender<A
                         connected
                             .ai()
                             .bots(&BotCommand::ListLifecycle {
+                                include_global: supports_scope(connected),
                                 workspace,
                                 lifecycle,
                             })
@@ -1321,16 +1394,20 @@ fn run(root: Option<PathBuf>, commands: Receiver<Command>, answers: SyncSender<A
                     client = connect(root.as_deref());
                 }
                 let result = match &client {
-                    Some(connected) => trashed_chats(|cursor| {
-                        connected
-                            .ai()
-                            .bots(&BotCommand::ListTrashedBotChats {
-                                workspace,
-                                cursor,
-                                limit: BOT_CHAT_PAGE_LIMIT,
-                            })
-                            .map_err(|failure| said(failure.code, failure.retryable))
-                    }),
+                    Some(connected) => {
+                        let include_global = supports_scope(connected);
+                        trashed_chats(|cursor| {
+                            connected
+                                .ai()
+                                .bots(&BotCommand::ListTrashedBotChats {
+                                    include_global,
+                                    workspace,
+                                    cursor,
+                                    limit: BOT_CHAT_PAGE_LIMIT,
+                                })
+                                .map_err(|failure| said(failure.code, failure.retryable))
+                        })
+                    }
                     None => Err(Failure::Unanswered),
                 };
                 if let Err(failure) = &result {
@@ -1512,6 +1589,65 @@ pub(crate) fn read(reply: Result<BotResponse, Said>) -> Result<Bot, Failure> {
         Ok(_) => Err(Failure::Unanswered),
         Err(said) => Err(Failure::of(said)),
     }
+}
+
+pub(crate) fn supports_scope(connected: &koru_api_client::Client) -> bool {
+    connected.assignment_gateway_status().is_ok_and(|s| {
+        s.capabilities
+            .iter()
+            .any(|c| c == koru_api_client::SCOPE_CAPABILITY)
+    })
+}
+
+pub(crate) fn roster(
+    connected: &koru_api_client::Client,
+    workspace: WorkspaceId,
+    include_global: bool,
+) -> Result<Vec<Bot>, Failure> {
+    listed(
+        connected
+            .ai()
+            .bots(&BotCommand::List {
+                include_global,
+                workspace,
+            })
+            .map_err(|failure| said(failure.code, failure.retryable)),
+    )
+}
+
+pub(crate) fn creations(
+    connected: &koru_api_client::Client,
+    workspace: WorkspaceId,
+) -> Result<Listing<BotCreation>, Failure> {
+    unfinished(|cursor| {
+        connected
+            .ai()
+            .bots(&BotCommand::ListBotCreations {
+                workspace,
+                cursor,
+                limit: BOT_CREATION_PAGE_LIMIT,
+            })
+            .map_err(|failure| said(failure.code, failure.retryable))
+    })
+}
+
+pub(crate) fn activities(
+    connected: &koru_api_client::Client,
+    workspace: WorkspaceId,
+    include_global: bool,
+) -> Result<BotActivityPage, Failure> {
+    activity_pages(|cursor| {
+        activity(
+            connected
+                .ai()
+                .bots(&BotCommand::ListActivity {
+                    include_global,
+                    workspace,
+                    cursor,
+                })
+                .map_err(|failure| said(failure.code, failure.retryable)),
+        )
+    })
 }
 
 pub(crate) fn connect(root: Option<&std::path::Path>) -> Option<koru_api_client::Client> {

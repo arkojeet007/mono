@@ -10,6 +10,7 @@ fn assignment_caption_distinguishes_origin_from_thread_link_and_resolves_artifac
     let node = koru_core::NodeId::new();
     let workspace = Uuid::new_v4();
     let mut summary = ReferenceSummary {
+        newest_reply: None,
         target: ReferenceTarget::Conversation {
             thread: koru_ai_core::ChatId::new(),
         },

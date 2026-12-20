@@ -98,6 +98,7 @@ pub(crate) enum TimingAnswer {
 /// What the timing dialog is opened with: the selected Routine as last read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TimingSeed {
+    pub importance: koru_ai_core::bots::queue::Level,
     pub schedule: ScheduleId,
     pub name: ScheduleName,
     pub recurrence: RecurrenceRule,
@@ -459,6 +460,7 @@ impl Routines {
             ) =>
             {
                 Some(TimingSeed {
+                    importance: held.importance,
                     schedule: held.schedule_id,
                     name: name.clone(),
                     recurrence: recurrence.clone(),

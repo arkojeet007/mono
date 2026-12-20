@@ -13,9 +13,9 @@ pub(super) fn read(
 ) -> Result<Vec<Message>, Error> {
     // SQL is chosen from two static statements, never interpolated content.
     let sql = if descending {
-        "SELECT id,sequence,sender,kind,payload,accepted_at_ms FROM messages m WHERE thread=?1 AND sequence>?2 AND sequence<=?3 AND (?5 IS NULL OR NOT EXISTS(SELECT 1 FROM obligations o WHERE o.message=m.id AND o.bot=?5 AND o.state IN ('owed','delivered'))) ORDER BY sequence DESC LIMIT ?4"
+        "SELECT id,sequence,sender,kind,payload,accepted_at_ms, state='published' AND kind='words' AND sender NOT LIKE 'person:%' FROM messages m WHERE thread=?1 AND sequence>?2 AND sequence<=?3 AND (?5 IS NULL OR NOT EXISTS(SELECT 1 FROM obligations o WHERE o.message=m.id AND o.bot=?5 AND o.state IN ('owed','delivered'))) ORDER BY sequence DESC LIMIT ?4"
     } else {
-        "SELECT id,sequence,sender,kind,payload,accepted_at_ms FROM messages m WHERE thread=?1 AND sequence>?2 AND sequence<=?3 AND (?5 IS NULL OR NOT EXISTS(SELECT 1 FROM obligations o WHERE o.message=m.id AND o.bot=?5 AND o.state IN ('owed','delivered'))) ORDER BY sequence LIMIT ?4"
+        "SELECT id,sequence,sender,kind,payload,accepted_at_ms, state='published' AND kind='words' AND sender NOT LIKE 'person:%' FROM messages m WHERE thread=?1 AND sequence>?2 AND sequence<=?3 AND (?5 IS NULL OR NOT EXISTS(SELECT 1 FROM obligations o WHERE o.message=m.id AND o.bot=?5 AND o.state IN ('owed','delivered'))) ORDER BY sequence LIMIT ?4"
     };
     let mut statement = connection.prepare(sql)?;
     let rows = statement.query_map(
@@ -34,18 +34,20 @@ pub(super) fn read(
                 row.get::<_, String>(3)?,
                 row.get::<_, Vec<u8>>(4)?,
                 row.get::<_, i64>(5)?,
+                row.get::<_, bool>(6)?,
             ))
         },
     )?;
     let mut result = vec![];
     let mut bytes = 0usize;
     for row in rows {
-        let (key, sequence, sender, kind, payload, created_at_ms) = row?;
+        let (key, sequence, sender, kind, payload, created_at_ms, published_reply) = row?;
         if !result.is_empty() && bytes.saturating_add(payload.len()) > byte_budget {
             break;
         }
         bytes = bytes.saturating_add(payload.len());
         result.push(Message {
+            published_reply,
             id: id(key)?,
             sequence,
             sender,

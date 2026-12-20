@@ -96,6 +96,7 @@ fn check_room(failure: Option<super::super::purge::FailurePoint>) {
     let BotResponse::Activity { activity } = f
         .gateway
         .window_command(BotCommand::ListActivity {
+            include_global: false,
             workspace,
             cursor: None,
         })
@@ -107,12 +108,16 @@ fn check_room(failure: Option<super::super::purge::FailurePoint>) {
     assert!(activity.entries.is_empty());
     let list = || {
         call(C::WorkspaceRooms {
+            include_global: false,
+            membership: None,
             workspace: workspace.as_uuid(),
             after: None,
             limit: 1,
         })
     };
-    assert!(matches!(list(),R::WorkspaceRooms{items,next:None} if items==[room.clone()]));
+    assert!(
+        matches!(list(),R::WorkspaceRooms{items,next:None,membership:None} if items==[room.clone()])
+    );
     let trash = Uuid::new_v4();
     let R::RoomChanged { room: held, .. } = call(C::TrashRoom {
         id: trash,
@@ -125,6 +130,7 @@ fn check_room(failure: Option<super::super::purge::FailurePoint>) {
     let BotResponse::TrashedChats { page } = f
         .gateway
         .window_command(BotCommand::ListTrashedBotChats {
+            include_global: false,
             workspace,
             cursor: None,
             limit: 10,
@@ -206,5 +212,7 @@ fn check_room(failure: Option<super::super::purge::FailurePoint>) {
     }
     assert!(f.gateway.files.canonical(&attachments).is_err());
     assert!(matches!(call(purge), R::RoomPurged { replayed: true, .. }));
-    assert!(matches!(list(),R::WorkspaceRooms{items,next:None} if items.is_empty()));
+    assert!(
+        matches!(list(),R::WorkspaceRooms{items,next:None,membership:None} if items.is_empty())
+    );
 }

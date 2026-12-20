@@ -132,6 +132,33 @@ fn provider_auth_required_maps_to_authentication_required_setup_failure() {
 }
 
 #[test]
+fn provider_start_failures_preserve_actionable_codes() {
+    use ProviderDiagnostic::{HandshakeRejected, ReasoningRejected, Timeout};
+    use koru_session_protocol::ErrorCode::{ProviderModelUnavailable, ProviderUnavailable};
+    for (code, diagnostic, expected) in [
+        (ProviderUnavailable, Timeout, "provider_timeout"),
+        (ProviderUnavailable, HandshakeRejected, "provider_handshake"),
+        (
+            ProviderModelUnavailable,
+            HandshakeRejected,
+            "model_unavailable",
+        ),
+        (
+            ProviderModelUnavailable,
+            ReasoningRejected,
+            "reasoning_rejected",
+        ),
+    ] {
+        let error = sessions::Failure::Provider(ProviderFailure::new(
+            code,
+            ProviderStage::Initialize,
+            diagnostic,
+        ));
+        assert_eq!(serde_json::json!(failure(&error)), expected);
+    }
+}
+
+#[test]
 fn provider_ended_mid_turn_maps_to_run_ended_not_provider_start_failure() {
     assert!(matches!(
         failure(&sessions::Failure::ProviderEnded),

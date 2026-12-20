@@ -201,6 +201,7 @@ fn lifecycle_commands_are_strict_and_name_their_kind() {
         ),
         (
             BotCommand::ListLifecycle {
+                include_global: false,
                 workspace: WorkspaceId::new(),
                 lifecycle: BotLifecycle::Archived,
             },

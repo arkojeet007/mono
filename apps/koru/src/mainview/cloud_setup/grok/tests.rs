@@ -350,6 +350,7 @@ fn fixture() -> (Bot, Uuid, thread::Snapshot) {
     let mut current_model = bot.config.model.clone();
     current_model.requested_model = "default".into();
     let conversation = BotConversation {
+        activity: None,
         label: BotChatLabel {
             bot_id: bot.id,
             bot_name: bot.config.name.clone(),
@@ -375,6 +376,7 @@ fn fixture() -> (Bot, Uuid, thread::Snapshot) {
         bot,
         profile.as_uuid(),
         thread::Snapshot {
+            send_workspace: None,
             room: None,
             conversation,
             revision: 1,

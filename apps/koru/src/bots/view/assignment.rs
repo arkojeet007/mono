@@ -37,6 +37,39 @@ pub(crate) enum Request {
 }
 
 impl Header {
+    /// The detached host is read-only with respect to the source.
+    /// Reuse the authorized directory row, leaving repair to the editor.
+    pub(crate) fn from_thread(
+        row: &koru_ai_core::bots::threads::Row,
+        workspace: uuid::Uuid,
+    ) -> Option<Self> {
+        let origin = row
+            .origin
+            .as_ref()
+            .filter(|o| o.workspace_id == workspace)?;
+        let source = origin
+            .document_id
+            .zip(origin.node_id)
+            .and_then(|(document, node)| {
+                row.page_name.as_ref().map(|_| AssignmentPill {
+                    thread: row.thread,
+                    workspace: koru_core::WorkspaceId::from_uuid(workspace),
+                    document: koru_core::DocumentId::from_uuid(document),
+                    node: koru_core::NodeId::from_uuid(node),
+                    label: String::new(),
+                    remove: None,
+                })
+            });
+        Some(Self {
+            thread: ChatId::from_uuid(row.thread),
+            title: Arc::from(row.page_name.as_deref().unwrap_or(&origin.title_snapshot)),
+            notice: None,
+            source,
+            repair: false,
+            retry: None,
+        })
+    }
+
     pub(super) fn display_key(&self) -> (&str, Option<usize>, bool, bool, bool) {
         (
             &self.title,
@@ -136,8 +169,39 @@ impl BotView {
             .pad_x(alias::NAV_PAD)
             .pad_top(Space::S2)
             .gap(Space::S1);
+        let mut pieces = vec![self.name_chip()];
+        let source = header.button(OPEN).is_some();
+        if source {
+            let title = self
+                .conversations
+                .activity
+                .get(&self.chat)
+                .and_then(|r| r.page_name.as_deref())
+                .unwrap_or(&header.title);
+            let from = koru_i18n::fill(t(self.lang, Words::ThreadSource), &[title]);
+            pieces.push(
+                self.button(
+                    engine,
+                    "Assignment origin link",
+                    OPEN,
+                    from,
+                    koru_ui::button::ActionStyle::Ghost,
+                    false,
+                )
+                .max_w(koru_draw::theme::Metric::new("THREAD_FROM_WIDTH", 240.)),
+            );
+        }
+        if self.lang.is_rtl() {
+            pieces.reverse();
+        }
+        bar = bar.child(
+            row("Assigned thread")
+                .items_center()
+                .gap(Space::S1)
+                .children(pieces),
+        );
         let words = header.words(self.lang);
-        if !words.is_empty() {
+        if !source && !words.is_empty() {
             bar = bar.child(
                 text(words)
                     .named("Assignment source")
@@ -150,6 +214,9 @@ impl BotView {
         let mut actions = row("Assignment actions").items_center().gap(Space::S2);
         let mut any = false;
         for key in BUTTONS {
+            if key == OPEN {
+                continue;
+            }
             if let Some(label) = header.button(key) {
                 any = true;
                 actions = actions.child(self.button(

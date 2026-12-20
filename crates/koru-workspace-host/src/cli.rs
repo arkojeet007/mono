@@ -228,6 +228,27 @@ const FLAGS: &[Flag] = &[
         ],
     },
     Flag {
+        name: "--bots",
+        short: None,
+        value: Value::None,
+        args: "--bots",
+        help: &["Open or focus the standalone Koru Bots window."],
+    },
+    Flag {
+        name: "--floating-chat",
+        short: None,
+        value: Value::None,
+        args: "--floating-chat",
+        help: &["Show the workspace's floating chat."],
+    },
+    Flag {
+        name: "--show-workspace",
+        short: None,
+        value: Value::None,
+        args: "--show-workspace",
+        help: &["Open or focus the main workspace window."],
+    },
+    Flag {
         name: "--search",
         short: None,
         value: Value::None,

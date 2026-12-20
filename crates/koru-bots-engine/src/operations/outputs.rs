@@ -3,35 +3,67 @@ use super::*;
 use crate::messages::{Output, OutputKind, Turn};
 use rusqlite::{Connection, params};
 
-fn output(record: &Record) -> Result<Output, Error> {
-    let Some(Outcome::Applied { evidence, .. }) = &record.outcome else {
+// Legacy results predate disposition and only represent changed pages.
+// Use this same decision both at confirmation and at reply publication.
+fn output(record: &Record) -> Result<Option<Output>, Error> {
+    let Some(Outcome::Applied { evidence, result }) = &record.outcome else {
         return Err(Error::StorageUnavailable);
     };
     outcomes::validate(record, record.outcome.as_ref().unwrap())?;
-    Ok(Output {
+    if let Some(disposition) = result.get("disposition")
+        && (disposition["changed"] != true
+            || !matches!(disposition["document_kind"].as_str(), Some("page" | "note")))
+    {
+        return Ok(None);
+    }
+    Ok(Some(Output {
         id: record.output,
         operation: record.key.operation,
         kind: OutputKind::Page,
         reference: serde_json::to_value(evidence).map_err(|_| Error::StorageUnavailable)?,
-    })
+    }))
 }
 
 /// The executing lease's turn owns the output, even when an earlier turn
 /// recorded the intent. Provider prose and caller-chosen references are unused.
 pub(crate) fn collect(connection: &Connection, turn: Turn) -> Result<Vec<Output>, Error> {
-    let keys:Vec<Key>=connection.prepare("SELECT scope,bot,thread,id FROM operations WHERE state='applied' AND json_extract(CAST(lease AS TEXT),'$.binding.turn.id')=?1 ORDER BY id")?
-        .query_map([turn.id.to_string()], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?,row.get::<_,String>(3)?)))?
-        .map(|row| { let (scope,bot,thread,operation)=row?; let id=|s:&str|Uuid::parse_str(s).map_err(|_|Error::StorageUnavailable);
-            Ok(Key{scope,bot:id(&bot)?,thread:id(&thread)?,operation:id(&operation)?}) }).collect::<Result<_,Error>>()?;
+    // A crash admits a replacement turn. Only carry forward the exact
+    // obligations accepted again by the same Bot in the same task scope.
+    let keys:Vec<(Key,String)>=connection.prepare(
+        "WITH attempts(id) AS (
+            SELECT ?1 UNION
+            SELECT old.id FROM turns current
+            JOIN deliveries d ON d.turn=current.id AND d.state='accepted'
+            JOIN delivery_obligations x ON x.delivery=d.id
+            JOIN delivery_obligations prior ON prior.obligation=x.obligation
+            JOIN deliveries original ON original.id=prior.delivery
+            JOIN turns old ON old.id=original.turn AND old.bot=current.bot AND old.thread=current.thread
+            WHERE current.id=?1 AND old.state='interrupted'
+              AND json_extract(CAST(old.details AS TEXT),'$.workspace') IS json_extract(CAST(current.details AS TEXT),'$.workspace')
+              AND json_extract(CAST(old.details AS TEXT),'$.reach') IS json_extract(CAST(current.details AS TEXT),'$.reach')
+        )
+        SELECT o.scope,o.bot,o.thread,o.id,a.id FROM operations o JOIN attempts a
+          ON json_extract(CAST(o.lease AS TEXT),'$.binding.turn.id')=a.id
+        WHERE o.state='applied' ORDER BY o.id")?
+        .query_map([turn.id.to_string()], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?,row.get::<_,String>(3)?,row.get::<_,String>(4)?)))?
+        .map(|row| { let (scope,bot,thread,operation,attempt)=row?; let id=|s:&str|Uuid::parse_str(s).map_err(|_|Error::StorageUnavailable);
+            Ok((Key{scope,bot:id(&bot)?,thread:id(&thread)?,operation:id(&operation)?},attempt)) }).collect::<Result<_,Error>>()?;
     keys.iter()
-        .map(|key| {
+        .map(|(key, attempt)| {
             let record = ledger::load(connection, key)?.ok_or(Error::StorageUnavailable)?;
-            if record.lease.as_ref().map(|l| l.binding.turn) != Some(turn) {
+            let owner = record
+                .lease
+                .as_ref()
+                .ok_or(Error::StorageUnavailable)?
+                .binding
+                .turn;
+            if owner.id.to_string() != *attempt || (owner.id == turn.id && owner != turn) {
                 return Err(Error::StorageUnavailable);
             }
             output(&record)
         })
-        .collect()
+        .collect::<Result<Vec<_>, _>>()
+        .map(|outputs| outputs.into_iter().flatten().collect())
 }
 
 pub(crate) fn attach(connection: &Connection, message: Uuid, output: &Output) -> Result<(), Error> {
@@ -68,23 +100,57 @@ pub(super) fn record_output(connection: &Connection, record: &Record) -> Result<
         .transpose()?;
     let output = output(record)?;
     let notice = Uuid::new_v4();
-    let Some(Outcome::Applied { evidence, .. }) = &record.outcome else {
+    let Some(Outcome::Applied { evidence, result }) = &record.outcome else {
         return Err(Error::StorageUnavailable);
     };
+    let maker: String = connection.query_row(
+        "SELECT name FROM bots WHERE id=?1 AND owner=?2",
+        params![record.key.bot.to_string(), record.key.scope],
+        |r| r.get(0),
+    )?;
     let content = crate::messages::Content {
         body: String::new(),
         attachments: vec![],
-        references: vec![
-            serde_json::json!({"notice":"operation_applied","turn":turn.id,"output":output.id,"operation":output.operation,"reference":output.reference}),
-        ],
+        references: vec![match output.as_ref() {
+            Some(output) => {
+                serde_json::json!({"notice":"operation_applied","turn":turn.id,"maker_name":maker,"output":output.id,"operation":output.operation,"reference":output.reference})
+            }
+            None => {
+                serde_json::json!({"notice":"operation_no_page","turn":turn.id,"maker_name":maker,"operation":record.key.operation,"changed":result["disposition"]["changed"]})
+            }
+        }],
         in_reply_to: None,
         deadline_ms: None,
         reply_to: crate::messages::ReplyTo::Thread,
     };
     connection.execute("INSERT INTO messages(id,thread,sequence,sender,kind,payload,state,accepted_at_ms) VALUES (?1,?2,?3,?4,'setup_note',?5,'published',?6)",
         params![notice.to_string(),record.key.thread.to_string(),crate::messages::next_sequence(connection,record.key.thread)?,record.key.bot.to_string(),encode(&content)?,evidence.confirmed_at_ms])?;
+    let Some(output) = output else {
+        return Ok(());
+    };
     connection.execute("INSERT INTO outputs(id,message,operation,scope,bot,thread,kind,reference) VALUES (?1,?2,?3,?4,?5,?6,'page',?7)",
         params![output.id.to_string(),published.unwrap_or(notice).to_string(),record.key.operation.to_string(),record.key.scope,record.key.bot.to_string(),record.key.thread.to_string(),encode(&output.reference)?])?;
+    // The turns table is append-only. Across Bots, generation and wall
+    // time are not a conversation order. Compare the executing turns' row
+    // positions, including when recovery has just proved an earlier write.
+    if connection.query_row(
+        "SELECT EXISTS(
+        SELECT 1 FROM thread_artifacts a
+        JOIN operations o ON o.thread=a.thread AND o.bot=a.bot AND o.id=a.operation_id
+        JOIN turns later ON later.id=json_extract(CAST(o.lease AS TEXT),'$.binding.turn.id')
+        JOIN turns current ON current.id=?1
+        WHERE a.thread=?2 AND a.stable_key='doc:'||?3||':'||?4
+          AND later.rowid>current.rowid)",
+        params![
+            turn.id.to_string(),
+            record.key.thread.to_string(),
+            evidence.workspace.to_string(),
+            evidence.document.to_string()
+        ],
+        |row| row.get::<_, bool>(0),
+    )? {
+        return Ok(());
+    }
     let changed = connection.execute(
         "INSERT INTO thread_artifacts(id,thread,owner,bot,bot_name_snapshot,kind,stable_key,
             workspace_id,document_id,operation_id,title_snapshot,created_at_ms,updated_at_ms)

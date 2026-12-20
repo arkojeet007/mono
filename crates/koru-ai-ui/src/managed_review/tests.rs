@@ -4,6 +4,126 @@ use crate::managed_surface::tests::surface;
 
 mod assignment;
 
+#[test]
+fn main_pill_freezes_clear_boundary_and_opens_the_named_routine_in_chat() {
+    let (mut v, commands, _) = surface();
+    let id = Uuid::new_v4();
+    let mut pill = QueuePill {
+        count: 6,
+        results: 2,
+        through: Some(9),
+        more: false,
+        routines: vec![wire::RoutineShare {
+            routine: id,
+            name: "Growth".into(),
+            revision: 1,
+            enabled: true,
+            results: 2,
+            questions: 0,
+            newest_ms: 16,
+            next_due_ms: None,
+        }],
+    };
+    v.review.pending = None;
+    assert!(v.set_queue_pill(Some(pill.clone())));
+    v.refresh_reviews();
+    assert!(v.review.pending.is_none());
+    assert_eq!(v.review_label().as_deref(), Some("6"));
+    assert!(v.review_pill_context_menu());
+    pill.through = Some(10);
+    pill.results += 1;
+    pill.count += 1;
+    v.set_queue_pill(Some(pill.clone()));
+    assert!(v.review_action(Part::ClearAll));
+    assert!(matches!(
+        v.take_queue_request(),
+        Some(QueueRequest::Clear {
+            count: 2,
+            through: 9
+        })
+    ));
+    assert!(v.review_pill_context_menu());
+    assert!(v.review_action(Part::Show(1)));
+    assert!(v.take_queue_request().is_none());
+    assert!(v.review.open && !v.review.menu);
+    assert!(matches!(
+        commands.try_recv().unwrap(),
+        Command::RoutineReview { command: wire::Command::Reviews {routine:Some(r), ..}, ..} if r==id
+    ));
+    v.set_queue_pill(Some(QueuePill::default()));
+    assert!(v.review_label().is_none());
+    assert!(!v.review_pill_context_menu());
+}
+
+#[test]
+fn main_pill_opens_the_original_card_on_the_composer_for_one_or_many_results() {
+    for count in [1, 6] {
+        let (mut v, commands, _) = surface();
+        let (bot, thread, _) = v.review_subject().unwrap();
+        v.review.pending = None;
+        v.set_queue_pill(Some(QueuePill {
+            count,
+            results: count,
+            ..Default::default()
+        }));
+        assert!(v.pill_request());
+        assert!(v.take_queue_request().is_none());
+        assert!(v.review.open && v.focus == Focus::Composer);
+        let Command::RoutineReview {
+            request,
+            command: wire::Command::Reviews { routine: None, .. },
+            ..
+        } = commands.try_recv().unwrap()
+        else {
+            panic!()
+        };
+        let result = item();
+        assert!(v.review_response(
+            thread,
+            request,
+            Ok(wire::Response::Reviews {
+                page: wire::ReviewPage {
+                    bot: bot.as_uuid(),
+                    count,
+                    items: vec![result.clone()],
+                    next: None,
+                    routines: vec![]
+                }
+            })
+        ));
+        let Command::RoutineReview {
+            request,
+            command: wire::Command::Review { occurrence, .. },
+            ..
+        } = commands.try_recv().unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(occurrence, result.occurrence);
+        assert!(v.review_response(
+            thread,
+            request,
+            Ok(wire::Response::Review {
+                detail: wire::ReviewDetail {
+                    bot: bot.as_uuid(),
+                    item: result,
+                    text: "Result".into(),
+                    offset: 0,
+                    next: None,
+                    run: None,
+                    replied: None
+                }
+            })
+        ));
+        assert_eq!(
+            v.attached_review().unwrap().detail.item.occurrence,
+            occurrence
+        );
+        assert!(v.pill_request());
+        assert!(!v.review.open);
+    }
+}
+
 fn item() -> wire::ReviewItem {
     wire::ReviewItem {
         occurrence: Uuid::new_v4(),
@@ -1950,7 +2070,7 @@ fn the_count_shows_one_routine_and_clears_it_after_a_confirmation() {
             wire::Command::ClearReviews {
                 id,
                 routine: Some(cleared),
-                through_ms: 50,
+                through_ms: Some(50),
                 ..
             },
         ..
@@ -2022,7 +2142,7 @@ fn clear_all_leaves_the_questions_and_says_so() {
         command:
             wire::Command::ClearReviews {
                 routine: None,
-                through_ms: 70,
+                through_ms: Some(70),
                 ..
             },
         ..

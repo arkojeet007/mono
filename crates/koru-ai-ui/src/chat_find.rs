@@ -50,7 +50,7 @@ pub(crate) struct ChatFind {
     pub(crate) query: TextInput,
     pub(crate) matches: Vec<FindMatch>,
     pub(crate) current: Option<usize>,
-    hover: Option<FindHit>,
+    pub(super) hover: Option<FindHit>,
 }
 
 impl ChatFind {
@@ -156,7 +156,7 @@ impl ChatSurface {
     }
 
     /// Open the find bar, or select its words again when it is open.
-    pub(crate) fn open_find(&mut self) -> bool {
+    pub fn open_find(&mut self) -> bool {
         self.find.open = true;
         self.find.focused = true;
         self.find.query.select_all(&mut self.engine);

@@ -169,6 +169,7 @@ fn seed_slots(operation: &mut InitialOperation) -> Slots<'_> {
         | Op::SetLanguage { node_id, .. }
         | Op::SetAlign { node_id, .. }
         | Op::SetMark { node_id, .. }
+        | Op::BotTag { node_id, .. }
         | Op::SetCalloutLook { node_id, .. } => Slots::names(node_id),
     }
 }

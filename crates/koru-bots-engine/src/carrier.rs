@@ -93,6 +93,8 @@ pub enum Command {
         request: Mint,
     },
     Claim {
+        #[serde(default)]
+        task: Option<crate::reach::Task>,
         reservation: Reservation,
         session: Uuid,
         resume: Resume,
@@ -179,6 +181,7 @@ pub struct Request {
     pub reply: mpsc::SyncSender<Reply>,
 }
 
+#[cfg(test)]
 pub(crate) fn handle(
     db: &mut Database,
     admission: &mut Admission,
@@ -187,7 +190,19 @@ pub(crate) fn handle(
     command: Command,
     now: i64,
 ) -> Reply {
-    execute(db, admission, answers, who, command, now).unwrap_or_else(Reply::Refused)
+    handle_scoped(db, admission, answers, who, command, now, None)
+}
+
+pub(crate) fn handle_scoped(
+    db: &mut Database,
+    admission: &mut Admission,
+    answers: &mut crate::questions::Transient,
+    who: Worker,
+    command: Command,
+    now: i64,
+    profile: Option<&crate::membership::ProfileWorkspaces>,
+) -> Reply {
+    execute(db, admission, answers, who, command, now, profile).unwrap_or_else(Reply::Refused)
 }
 
 fn execute(
@@ -197,6 +212,7 @@ fn execute(
     who: Worker,
     command: Command,
     now: i64,
+    profile: Option<&crate::membership::ProfileWorkspaces>,
 ) -> Result<Reply, Error> {
     authority::worker(&db.connection, who)?;
     if matches!(command, Command::Poll) {
@@ -254,9 +270,17 @@ fn execute(
         }
         Command::Started { .. } => admission.started(reservation, who.incarnation)?,
         Command::Context { .. } => {
-            return db
-                .context_sources(who, reservation.key.thread)
-                .map(Reply::LoadContext);
+            let sources = db.launch_sources(who, reservation.key.thread, now, profile)?;
+            if let Some(crate::reach::Launch::Skip) = sources.launch {
+                return Ok(Reply::Context(crate::workspace::Context {
+                    launch: sources.launch,
+                    limit: None,
+                    role: None,
+                    knowledge: Vec::new(),
+                    memory: None,
+                }));
+            }
+            return Ok(Reply::LoadContext(sources));
         }
         Command::Configuration { .. } => {
             let thread = reservation.key.thread;
@@ -372,7 +396,8 @@ fn execute(
         } => {
             check_session(db, admission, who, reservation, session, &secret)?;
             let call = authority::Call::parse(door_call, tool, &arguments)?;
-            return crate::own_tools::execute(db, &secret, binding, &call, now).map(Reply::Tool);
+            return crate::own_tools::execute_scoped(db, &secret, binding, &call, now, profile)
+                .map(Reply::Tool);
         }
         Command::Mint { request, .. } => {
             if request.thread != reservation.key.thread {
@@ -388,6 +413,7 @@ fn execute(
             return Ok(Reply::Issued(issued));
         }
         Command::Claim {
+            task,
             session,
             resume,
             budget,
@@ -407,6 +433,10 @@ fn execute(
                 budget,
                 now,
                 provenance.as_ref(),
+                crate::reach::Access {
+                    proof: profile,
+                    expected: task,
+                },
             )?));
         }
         Command::Accepted { turn, delivery, .. } => {
@@ -415,7 +445,9 @@ fn execute(
         }
         Command::OfferSteer { turn, budget, .. } => {
             check_turn(db, who, reservation, turn)?;
-            return db.offer_steer(turn, budget, now).map(Reply::Delivery);
+            return db
+                .offer_steer_scoped(turn, budget, now, profile)
+                .map(Reply::Delivery);
         }
         Command::RejectSteer { turn, delivery, .. } => {
             check_turn(db, who, reservation, turn)?;

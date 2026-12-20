@@ -94,6 +94,7 @@ fn paused_candidate_does_not_offer_and_old_creation_receipt_never_enables_it() {
     );
     let command = Uuid::new_v4();
     let action = Change::Create {
+        importance: Default::default(),
         bot: f.bot,
         expected_bot_revision: 1,
         name: row.name.clone(),

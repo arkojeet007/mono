@@ -83,6 +83,7 @@ fn configuration_is_current_and_a_registered_worker_cannot_publish_another_assig
     ));
     let issued = f.mint(None);
     let Reply::Delivery(Some(delivery)) = f.request(Command::Claim {
+        task: None,
         provenance: None,
         reservation: f.reservation,
         session: issued.session,
@@ -269,6 +270,7 @@ fn door_requires_current_assignment_and_bound_history_cannot_choose_another_thre
         Reply::Refused(Error::NoTurn)
     ));
     let Reply::Delivery(Some(delivery)) = f.request(Command::Claim {
+        task: None,
         provenance: None,
         reservation: f.reservation,
         session,
@@ -443,6 +445,7 @@ fn failed_start_replacement_keeps_one_slot_and_claim_requires_the_current_creden
     assert_ne!(first.session, second.session);
     assert!(matches!(
         f.request(Command::Claim {
+            task: None,
             provenance: None,
             reservation: f.reservation,
             session: first.session,
@@ -452,6 +455,7 @@ fn failed_start_replacement_keeps_one_slot_and_claim_requires_the_current_creden
         Reply::Refused(Error::StaleTurn)
     ));
     let Reply::Delivery(Some(delivery)) = f.request(Command::Claim {
+        task: None,
         provenance: None,
         reservation: f.reservation,
         session: second.session,
@@ -547,6 +551,7 @@ fn lost_claim_reply_does_not_strand_a_running_turn_after_confirmed_retirement() 
     let mut f = Fixture::new();
     let issued = f.mint(None);
     let _lost = f.request(Command::Claim {
+        task: None,
         provenance: None,
         reservation: f.reservation,
         session: issued.session,

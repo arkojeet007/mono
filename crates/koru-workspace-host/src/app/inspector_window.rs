@@ -157,9 +157,14 @@ impl<H: Host> App<H> {
                 .insert(surface.dev_id, koru_window::build_renderer(device)?);
         }
         let pane = self.panes.get_mut(&source).ok_or("Source window closed")?;
+        let config = &pane
+            .surface
+            .as_ref()
+            .ok_or("Graphics recovery in progress")?
+            .config;
         let mut inspector = Inspector::new(
-            pane.surface.config.width as f32 / pane.scale() as f32 / self.zoom,
-            pane.surface.config.height as f32 / pane.scale() as f32 / self.zoom,
+            config.width as f32 / pane.scale() as f32 / self.zoom,
+            config.height as f32 / pane.scale() as f32 / self.zoom,
         );
         inspector.pinned = geometry.pinned;
         inspector.panel_viewport(

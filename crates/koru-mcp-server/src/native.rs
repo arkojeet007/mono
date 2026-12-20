@@ -5,7 +5,10 @@
 use super::*;
 use koru_store_core::{CreationOrigin, CreationOriginLookup};
 
+mod full;
 pub mod memory;
+mod profile;
+pub use profile::PreparedPageEdit;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NativeWriteKind {
@@ -78,6 +81,11 @@ impl PreparedNativeWrite {
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct NativeWriteEvidence {
+    pub marker: Option<HistoryEntryId>,
+    /// Resource disposition from the actual effect owner, never an inference
+    /// from the operation name or provider arguments.
+    pub changed: bool,
+    pub document_kind: String,
     pub kind: NativeWriteKind,
     pub workspace: StoreWorkspaceId,
     pub document: StoreDocumentId,
@@ -245,20 +253,33 @@ impl LocalBackend {
         tool: &str,
         arguments: Value,
     ) -> Result<PreparedNativeWrite, ToolError> {
+        PreparedNativeWrite::parse(tool, arguments)
+    }
+}
+
+impl PreparedNativeWrite {
+    /// Compare a repeat against retained semantic intent without opening a resource.
+    pub fn parse(tool: &str, arguments: Value) -> Result<Self, ToolError> {
+        Self::parse_for_bot(tool, arguments, false)
+    }
+
+    pub fn parse_for_bot(tool: &str, arguments: Value, wide: bool) -> Result<Self, ToolError> {
         serde_json::to_writer(ArgumentCounter(0), &arguments)
             .map_err(|_| ToolError::invalid("native arguments exceed bound"))?;
         match tool {
             "create_document" => {
-                let mut a: CreateDocumentRequest = serde_json::from_value(arguments)
-                    .map_err(|_| ToolError::invalid("invalid create arguments"))?;
+                let mut a = full::create(arguments, wide)?;
+                if let Some(parent) = &a.parent_document_id {
+                    document(parent)?;
+                }
                 let ws = workspace(&a.workspace_id)?;
                 if a.kind.as_deref().unwrap_or("page") != "page"
-                    || a.parent_document_id.is_some()
+                    || (!wide && a.parent_document_id.is_some())
                     || a.idempotency_key.is_some()
                     || a.title.trim().is_empty()
                     || a.title.len() > 256
                     || a.initial_operations.as_ref().is_some_and(|ops| {
-                        ops.is_empty() || ops.iter().any(|op| !initial_allowed(op))
+                        ops.is_empty() || (!wide && ops.iter().any(|op| !initial_allowed(op)))
                     })
                 {
                     return Err(ToolError::invalid(
@@ -286,7 +307,7 @@ impl LocalBackend {
                 let ws = workspace(&a.workspace_id)?;
                 let target = document(&a.document_id)?;
                 if a.operations.is_empty()
-                    || a.operations.iter().any(|op| !edit_allowed(op))
+                    || (!wide && a.operations.iter().any(|op| !edit_allowed(op)))
                     || !a.base_revision.is_ascii()
                     || a.base_revision.len() > 131_072
                 {
@@ -328,7 +349,9 @@ impl LocalBackend {
             _ => Err(ToolError::invalid("unsupported native write")),
         }
     }
+}
 
+impl LocalBackend {
     fn native_store(&self) -> Result<&dyn EmbeddedStore, ToolError> {
         self.embedded.as_deref().ok_or_else(unavailable)
     }
@@ -377,7 +400,7 @@ impl LocalBackend {
                     .map(node)
                     .transpose()?
                     .unwrap_or_default();
-                let context = self.native_context(ws)?;
+                let context = prepared.inline(self, ws)?;
                 let mut doc = WorkspaceDoc::create_on(
                     loro::LoroDoc::new(),
                     CoreWorkspaceId::from_uuid(ws.as_uuid()),
@@ -396,7 +419,7 @@ impl LocalBackend {
                         workspace: ws,
                         title: a.title.clone(),
                         kind: "page".into(),
-                        parent: None,
+                        parent: a.parent_document_id.as_deref().map(document).transpose()?,
                         index: None,
                         idempotency_key: identity.request_key.clone(),
                         request_hash: prepared.description.fingerprint.clone(),
@@ -410,7 +433,8 @@ impl LocalBackend {
                 {
                     return Err(NativeWriteError::Unconfirmed(conflict()));
                 }
-                self.native_page(ws, identity.candidate)
+                let entry = self
+                    .native_page(ws, identity.candidate)
                     .map_err(NativeWriteError::Unconfirmed)?;
                 let retained = store
                     .retain_creation_version(
@@ -424,6 +448,7 @@ impl LocalBackend {
                     identity.candidate,
                     retained,
                     &result.origin.initial_update,
+                    entry.kind,
                 )
                 .map_err(NativeWriteError::Unconfirmed)
             }
@@ -455,7 +480,7 @@ impl LocalBackend {
                     Request::Edit(request) => {
                         let mut ops = request.operations.clone();
                         local_ids::resolve_edit(&mut ops)?;
-                        let context = self.native_context(ws)?;
+                        let context = prepared.inline(self, ws)?;
                         let _ = apply_ops(&mut doc, &ops, &context)?;
                     }
                     Request::Memory(request) => request.apply(self, ws, &mut doc)?,
@@ -484,6 +509,9 @@ impl LocalBackend {
                     return Err(NativeWriteError::Unconfirmed(conflict()));
                 }
                 Ok(NativeWriteEvidence {
+                    marker: None,
+                    changed: true,
+                    document_kind: page.kind,
                     kind: NativeWriteKind::Edited,
                     workspace: ws,
                     document: id,
@@ -527,12 +555,12 @@ impl LocalBackend {
         if !origin_matches(&origin, &identity, &description.fingerprint) {
             return Err(conflict());
         }
-        if !store
+        let Some(entry) = store
             .document_entry(ws, identity.candidate)?
-            .is_some_and(|entry| entry.kind == "page" && entry.trashed_at.is_none())
-        {
+            .filter(|entry| entry.kind == "page" && entry.trashed_at.is_none())
+        else {
             return Ok(NativeReconciliation::Unconfirmed);
-        }
+        };
         let retained =
             store.retain_creation_version(ws, identity.clone(), description.fingerprint.clone())?;
         Ok(NativeReconciliation::Verified(evidence(
@@ -540,6 +568,7 @@ impl LocalBackend {
             identity.candidate,
             retained,
             &origin.initial_update,
+            entry.kind,
         )?))
     }
 }
@@ -548,12 +577,16 @@ fn evidence(
     id: StoreDocumentId,
     version: koru_store_core::ports::DocumentVersion,
     original: &[u8],
+    document_kind: String,
 ) -> Result<NativeWriteEvidence, ToolError> {
     let doc = WorkspaceDoc::from_snapshot(original)?;
     if version.document != id || strict_version(&version.version_vector)? != doc.version() {
         return Err(conflict());
     }
     Ok(NativeWriteEvidence {
+        marker: None,
+        changed: true,
+        document_kind,
         kind: NativeWriteKind::Created,
         workspace: description.workspace,
         document: id,
@@ -633,18 +666,58 @@ pub const NATIVE_TASK_WRITE_TOOLS: &[&str] = &[
 /// native semantic owner refuses. Transport owners may add their operation
 /// correlation field; they do not own this list.
 pub fn native_tool_catalog() -> Vec<WorkspaceTool> {
-    let selection = crate::registry::CatalogSelection::bot_native();
+    native_catalog(crate::registry::CatalogSelection::bot_native())
+}
+
+/// Native page writes whose Bot-facing schema requires an explicit id.
+pub fn requires_operation_id(name: &str) -> bool {
+    matches!(
+        name,
+        "create_document"
+            | "edit_document"
+            | "restore_document_version"
+            | "add_image"
+            | "replace_image"
+            | "ensure_file_note"
+            | "save_document_version"
+    )
+}
+
+/// Pre-turn discovery only. Each call still needs a live authorization.
+pub fn global_bot_tool_catalog() -> Vec<WorkspaceTool> {
+    native_catalog(crate::registry::CatalogSelection::global_bot_native())
+}
+
+fn native_catalog(selection: crate::registry::CatalogSelection) -> Vec<WorkspaceTool> {
     let mut tools = workspace_tool_catalog()
         .into_iter()
-        .chain(crate::bot_tools::definitions(
-            crate::registry::CallerKind::Bot,
-        ))
+        .chain(crate::bot_tools::definitions(selection.caller))
         .filter(|tool| {
             crate::registry::spec(&tool.name)
                 .is_some_and(|entry| crate::registry::is_eligible(entry, &selection))
         })
         .collect::<Vec<_>>();
     for tool in &mut tools {
+        if tool.name == "restore_document_version" {
+            tool.description = "Restore entry_id on one page at its exact base_revision.".into();
+        }
+        if tool.name == "create_bot" {
+            tool.description="Create a local Bot with default access. Reuse idempotency_key for an identical retry.".into();
+        }
+        if tool.name == "add_image" {
+            tool.input_schema["properties"]
+                .as_object_mut()
+                .expect("image fields")
+                .remove("node_id");
+            tool.description="Insert one completed upload at the exact page revision. The operation determines the new node_id.".into();
+        }
+        match tool.name.as_str(){
+            "replace_image"=>tool.description="Replace one block at the exact revision with a completed upload. Matching bytes and caption give already_so.".into(),
+            "create_image_upload"=>tool.description="PUT raw PNG, JPEG, GIF or WebP (up to 8 MiB) to upload.url using upload.headers.authorization before expires_at. Use upload_id to add or replace.".into(),
+            "save_document_version"=>tool.description="Save a manual version of the current page and return entry_id. The operation key is appended to the label.".into(),
+            "ensure_file_note"=>tool.description="Return note_id and created. An existing note on this file is left as it is.".into(),
+            _=>{}
+        }
         let create = tool.name == "create_document";
         if create || tool.name == "edit_document" {
             let mut schema = if create {
@@ -652,17 +725,31 @@ pub fn native_tool_catalog() -> Vec<WorkspaceTool> {
             } else {
                 serde_json::to_value(schemars::schema_for!(EditDocumentRequest)).expect("schema")
             };
-            narrow_schema(&mut schema, create);
+            let wide = selection.caller == crate::CallerKind::GlobalBot;
+            if !wide {
+                narrow_schema(&mut schema, create);
+            } else if create {
+                full::add_seed_tags(&mut schema);
+            }
             if create {
                 let fields = schema["properties"]
                     .as_object_mut()
                     .expect("create properties");
-                fields.remove("parent_document_id");
+                if !wide {
+                    fields.remove("parent_document_id");
+                }
                 fields.remove("idempotency_key");
                 fields.insert("kind".into(), json!({"type":"string","const":"page"}));
-                tool.description="Create a new root page with text, structure and formatting. The owner supplies retry identity. Unsupported secondary effects are refused.".into();
+                tool.description="Create a root page with text, structure and formatting. No tags or other secondary effects. The owner supplies retry identity.".into();
             } else {
-                tool.description="Edit one current page at its exact read revision using text, structure and formatting operations. Concurrent revision changes and secondary effects are refused.".into();
+                tool.description="Edit one current page at its exact read revision using text, structure and formatting. No tags or other secondary effects. Concurrent changes are refused.".into();
+            }
+            if wide {
+                tool.description=if create{
+                    "Create a page, optionally under parent_document_id. Seed tags must already exist in this workspace. No tag is created."
+                }else{
+                    "Edit one page at its exact base_revision. Use only existing workspace tags by name or id. A missing tag refuses the whole batch."
+                }.into();
             }
             tool.input_schema = Value::Object(published_schema::compact_input_schema(
                 schema.as_object().expect("schema object"),

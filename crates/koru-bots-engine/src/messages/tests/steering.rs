@@ -50,6 +50,33 @@ fn running() -> (Fixture, Delivery) {
     (f, first)
 }
 #[test]
+fn a_foreign_message_cannot_be_replayed_or_steered_into_a_local_turn() {
+    let (mut f, first) = running();
+    let envelope = f.envelope("later");
+    let mut foreign = serde_json::to_value(&envelope).unwrap();
+    foreign["workspace"] = serde_json::json!(Uuid::new_v4());
+    assert!(serde_json::from_value::<Envelope>(foreign).is_err());
+    let accepted = f.db.accept_message(&f.person, &envelope, 2).unwrap().answer;
+    f.db.connection.execute("UPDATE messages SET payload=CAST(json_set(CAST(payload AS TEXT),'$.workspace','b') AS BLOB) WHERE id=?1",
+        [accepted.message.to_string()]).unwrap();
+    let changes = f.db.connection.total_changes();
+    assert_eq!(
+        f.db.message_receipt(&f.person, &envelope, None).err(),
+        Some(Error::SchemaTooNew)
+    );
+    assert_eq!(
+        f.db.accept_message(&f.person, &envelope, 3).err(),
+        Some(Error::SchemaTooNew)
+    );
+    assert_eq!(
+        f.db.offer_steer(first.turn, 64 * 1024, 3).err(),
+        Some(Error::SchemaTooNew)
+    );
+    assert_eq!(f.db.connection.total_changes(), changes);
+    assert_eq!(f.state(accepted.message), "owed");
+}
+
+#[test]
 fn a_steer_that_never_reaches_the_agent_is_not_consumed_by_publish() {
     let (mut f, first) = running();
     let message = f.send("later");

@@ -116,6 +116,8 @@ pub enum Command {
         after: Option<Uuid>,
     },
     Begin {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        maker: Option<crate::operations::control::Caller>,
         request: Uuid,
         source_hash: String,
         bot: Uuid,
@@ -253,6 +255,7 @@ pub fn handle(db: &mut Database, request: Request, now: i64) -> Result<Reply, Er
             Ok(Reply::Pending(out))
         }
         Command::Begin {
+            maker,
             request,
             source_hash,
             bot,
@@ -275,6 +278,20 @@ pub fn handle(db: &mut Database, request: Request, now: i64) -> Result<Reply, Er
                 &(bot, &definition, &authored, &source_hash),
             )?;
             let tx = db.connection.transaction()?;
+            if let Some(caller) = maker.as_ref() {
+                let id = crate::authority::calls::resolve_on(
+                    &tx,
+                    &caller.secret,
+                    caller.binding,
+                    &caller.descriptor,
+                )?;
+                if caller.descriptor.tool() != "create_bot"
+                    || id.scope != who.owner
+                    || !id.task.is_some_and(crate::reach::Task::wide)
+                {
+                    return Err(Error::NotAllowed);
+                }
+            }
             let prior: Option<Vec<u8>> = tx
                 .query_row(
                     "SELECT digest FROM creations WHERE owner=?1 AND request=?2",
@@ -356,6 +373,12 @@ pub fn handle(db: &mut Database, request: Request, now: i64) -> Result<Reply, Er
                     encode(&record)?
                 ],
             )?;
+            // The winning binding is durable even if a later session drives
+            // completion. Never transfer attribution to a Check or retry.
+            if let Some(maker)=maker && tx.execute("UPDATE tool_calls SET result=?2 WHERE binding=?1 AND tool='create_bot' AND result IS NULL",
+                params![maker.binding.to_string(),request.as_bytes().as_slice()])?!=1 {
+                return Err(Error::Conflict);
+            }
             tx.commit()?;
             Ok(Reply::Record(Some(record)))
         }
@@ -413,6 +436,7 @@ pub fn handle(db: &mut Database, request: Request, now: i64) -> Result<Reply, Er
                     record.result = Some(
                         serde_json::from_value(result).map_err(|_| Error::StorageUnavailable)?,
                     );
+                    maker_note(&tx, &who.owner, &record, now)?;
                     record.phase = Phase::Completed;
                 }
                 Step::Failed { reason } => record.failure = Some(reason),
@@ -438,6 +462,53 @@ pub fn handle(db: &mut Database, request: Request, now: i64) -> Result<Reply, Er
             Ok(Reply::Record(Some(record)))
         }
     }
+}
+
+fn maker_note(c: &Connection, owner: &str, record: &Record, now: i64) -> Result<(), Error> {
+    let maker: Option<(String, String, String, String)> = c
+        .query_row(
+            "SELECT t.id,t.thread,t.bot,b.name FROM tool_calls call
+         JOIN turns t ON t.id=call.turn JOIN bots b ON b.id=t.bot
+         WHERE call.tool='create_bot' AND call.result=?1 AND b.owner=?2",
+            params![record.request.as_bytes().as_slice(), owner],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    let Some((turn, thread, bot, name)) = maker else {
+        return Ok(());
+    };
+    let thread = Uuid::parse_str(&thread).map_err(|_| Error::StorageUnavailable)?;
+    let note = crate::messages::Content {
+        body: String::new(),
+        attachments: vec![],
+        in_reply_to: None,
+        deadline_ms: None,
+        reply_to: crate::messages::ReplyTo::Thread,
+        references: vec![
+            serde_json::json!({"notice":"bot_created","maker":bot,"maker_name":name,
+            "turn":turn,"bot":record.bot,"name":record.definition.name}),
+        ],
+    };
+    let mut hash = blake3::Hasher::new_derive_key("Koru Bot maker notice v1");
+    hash.update(record.bot.as_bytes());
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(&hash.finalize().as_bytes()[..16]);
+    bytes[6] = (bytes[6] & 15) | 0x40;
+    bytes[8] = (bytes[8] & 63) | 0x80;
+    let id = Uuid::from_bytes(bytes);
+    c.execute(
+        "INSERT INTO messages(id,thread,sequence,sender,kind,payload,state,accepted_at_ms)
+        VALUES (?1,?2,?3,?4,'setup_note',?5,'published',?6)",
+        params![
+            id.to_string(),
+            thread.to_string(),
+            crate::messages::next_sequence(c, thread)?,
+            bot,
+            encode(&note)?,
+            now
+        ],
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]

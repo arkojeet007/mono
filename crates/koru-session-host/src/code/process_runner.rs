@@ -437,6 +437,33 @@ impl CodeFs for OsCodeFs {
     fn has_dot_git(&self, dir: &Path) -> bool {
         dir.join(".git").exists()
     }
+
+    fn count_files(&self, dir: &Path, limit: u32) -> u32 {
+        let mut count = 0u32;
+        let mut pending = vec![dir.to_path_buf()];
+        while let Some(folder) = pending.pop() {
+            let Ok(entries) = std::fs::read_dir(&folder) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                if entry.file_name() == ".git" {
+                    continue;
+                }
+                // The entry's own type: a link is one file, never followed.
+                match entry.file_type() {
+                    Ok(kind) if kind.is_dir() => pending.push(entry.path()),
+                    Ok(_) => {
+                        count += 1;
+                        if count >= limit {
+                            return limit;
+                        }
+                    }
+                    Err(_) => {}
+                }
+            }
+        }
+        count
+    }
 }
 
 fn temp_sibling(path: &Path) -> PathBuf {

@@ -80,6 +80,15 @@ fn known_operations_are_live_localized_actions_for_direct_and_native_rows() {
         ("read_document", "Reading a page…"),
         ("create_document", "Creating a page…"),
         ("edit_document", "Editing a page…"),
+        ("add_image", "Editing a page…"),
+        ("replace_image", "Editing a page…"),
+        ("create_image_upload", "Using Koru…"),
+        ("ensure_file_note", "Using Koru…"),
+        ("save_document_version", "Editing…"),
+        ("list_document_versions", "Reading…"),
+        ("compare_document_versions", "Reading…"),
+        ("restore_document_version", "Editing a page…"),
+        ("create_bot", "Creating…"),
         ("update_document", "Editing a page…"),
         ("list_routines", "Listing routines…"),
         ("create_routine", "Creating a routine…"),
@@ -87,6 +96,8 @@ fn known_operations_are_live_localized_actions_for_direct_and_native_rows() {
         ("run_routine", "Requesting a routine run…"),
         ("clear_routine_reviews", "Clearing routine reviews…"),
         ("list_bots", "Finding available Bots…"),
+        ("list_waiting_cards", "Reading…"),
+        ("read_bot_memory", "Reading memory…"),
         ("message_bot", "Asking a Bot…"),
     ] {
         let direct = call(tool, None, None);
@@ -107,6 +118,8 @@ fn known_operations_are_live_localized_actions_for_direct_and_native_rows() {
 fn bot_server_aliases_match_the_actual_codex_and_claude_envelopes() {
     for (tool, key) in [
         ("list_bots", Key::AiActivityListBots),
+        ("list_waiting_cards", Key::AiStepReading),
+        ("read_bot_memory", Key::AiActivityReadMemory),
         ("read_document", Key::AiActivityReadPage),
         ("create_routine", Key::AiActivityCreateRoutine),
         ("list_routines", Key::AiActivityListRoutines),

@@ -209,7 +209,7 @@ impl TabGroup {
                 let label = if t.is_pinned() && !t.show_title {
                     ""
                 } else {
-                    &t.label
+                    t.strip_label()
                 };
                 let w = tabs::preferred_width(engine, label, has_icon, !t.is_pinned());
                 if pin_count > 0 && i + 1 == pin_count {
@@ -292,7 +292,7 @@ impl TabGroup {
         let label = if t.is_pinned() && !t.show_title {
             ""
         } else {
-            &t.label
+            t.strip_label()
         };
         // The pin group's gap rides in the last pin's width (`ensure_widths`);
         // the chip stops short of it so the pin is its neighbours' size and

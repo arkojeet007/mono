@@ -31,6 +31,23 @@ impl Descriptor {
             Ok(())
         }
     }
+    pub(crate) fn memory_target(
+        &self,
+        arguments: serde_json::Value,
+    ) -> Result<Option<Uuid>, Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Arguments {
+            bot_id: Option<Uuid>,
+        }
+        let call = Call::from_value(self.door_call, "read_bot_memory".into(), arguments)?;
+        if call.descriptor() != self {
+            return Err(Error::NotAllowed);
+        }
+        let args: Arguments =
+            serde_json::from_value(call.arguments).map_err(|_| Error::InvalidRequest)?;
+        Ok(args.bot_id)
+    }
     pub fn tool(&self) -> &str {
         &self.tool
     }
@@ -111,6 +128,8 @@ pub struct Binding {
 /// does not authorize a resource without that check. No content in Debug.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Resolution {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<crate::reach::Task>,
     pub scope: String,
     pub bot: Uuid,
     pub thread: Uuid,
@@ -135,6 +154,7 @@ pub(super) fn open(
     let (turn, generation, captured) = row.ok_or(Error::NoTurn)?;
     let current = crate::routines::grant(connection, identity.bot, identity.thread)?;
     Ok(Resolution {
+        task: crate::reach::running(connection, identity.bot, id(turn.clone())?)?,
         scope: identity.scope.clone(),
         bot: identity.bot,
         thread: identity.thread,

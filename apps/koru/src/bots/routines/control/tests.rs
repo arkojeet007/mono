@@ -19,6 +19,7 @@ fn state(on: bool) -> ScheduleState {
 }
 fn item(on: bool) -> BotRoutineListItem {
     BotRoutineListItem {
+        importance: Default::default(),
         run: Default::default(),
         schedule_id: ScheduleId::mint(),
         creation: BotRoutineCreationObservation {
@@ -93,6 +94,7 @@ fn detail_of(
         panic!("a live row")
     };
     BotRoutineDetail {
+        importance: Default::default(),
         run: Default::default(),
         objective: None,
         bot_id: bot,
@@ -162,6 +164,7 @@ fn confirmed(
 ) -> BotResponse {
     BotResponse::RoutineControl {
         control: BotRoutineControl {
+            importance: Default::default(),
             schedule_id: schedule,
             action,
             outcome: RoutineControlOutcome::Applied,

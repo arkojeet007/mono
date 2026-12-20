@@ -61,19 +61,18 @@ impl LiveFacePose {
 /// A face in a row of controls: the setup's greeting, Settings' face
 /// choices.
 pub(crate) const ROW_FACE: Metric = Metric::new("BOT_FACE_ROW", 28.0);
-/// A Bot's row in the Bots panel: its face (2026-11-23: larger, with room
-/// around it, as the list Steven pointed at).
-pub(crate) const LIST_FACE: Metric = Metric::new("BOT_FACE_LIST", 40.0);
+/// A Bot in the Chats list uses the same tile size as Rooms and Inbox.
+pub(crate) const LIST_FACE: Metric = Metric::new("BOT_FACE_LIST", 36.0);
+/// Larger standalone faces in the avatar rail and identity picker.
+pub(crate) const RAIL_FACE: Metric = Metric::new("BOT_FACE_RAIL", 40.0);
 /// A Bot's row in the Bots panel: the least it is high, the face and its
 /// breathing room.
-pub(crate) const ROW_MIN: Metric = Metric::new("BOT_ROW_MIN", 56.0);
+pub(crate) const ROW_MIN: Metric = Metric::new("BOT_ROW_MIN", 52.0);
 /// A Bot's square tile in compact Bots avatar-rail mode (`40px` face + `6px`
 /// inset on each side).
 pub(crate) const RAIL_TILE: Metric = Metric::new("BOT_RAIL_TILE", 52.0);
 /// A Bot tab's header: the face beside the name.
 pub(crate) const HEADER_FACE: Metric = Metric::new("BOT_FACE_HEADER", 28.0);
-/// The Bot's avatar above the context section tabs.
-pub(crate) const CONTEXT_FACE: Metric = Metric::new("BOT_FACE_CONTEXT", 56.0);
 /// A face in the *New bot* dialog's grid.
 pub(crate) const TILE_FACE: Metric = Metric::new("BOT_FACE_TILE", 46.0);
 /// A grid tile: the face and the room its selection ring is drawn in.

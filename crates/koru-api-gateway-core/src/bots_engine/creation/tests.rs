@@ -52,6 +52,32 @@ impl BotAuthority for Store {
             Err(BotError::Forbidden)
         }
     }
+    fn profile_workspaces(
+        &self,
+        owner: BotOwner,
+        workspace: WorkspaceId,
+    ) -> Result<(ProfileId, Vec<WorkspaceId>), BotError> {
+        if owner != self.owner()? {
+            return Err(BotError::Forbidden);
+        }
+        Ok((self.workspace(workspace)?, vec![workspace]))
+    }
+    fn page_names(
+        &self,
+        owner: BotOwner,
+        workspace: WorkspaceId,
+        documents: &[DocumentId],
+    ) -> Result<BTreeMap<DocumentId, String>, BotError> {
+        assert_eq!(owner, self.owner);
+        assert_eq!(workspace, self.home);
+        if self.deleted.load(Ordering::Relaxed) {
+            return Ok(BTreeMap::new());
+        }
+        Ok(documents
+            .iter()
+            .map(|doc| (*doc, "Current title".to_string()))
+            .collect())
+    }
     fn page(&self, page: &BotPage) -> Result<(), BotError> {
         if page.workspace != self.home
             || (self.deleted.load(Ordering::Relaxed)
@@ -191,7 +217,7 @@ impl Fixture {
         let abandon = Arc::new(AtomicBool::new(false));
         let flag = abandon.clone();
         let gateway = Gateway {
-            engine_status: Arc::new(|| None),
+            engine_status: Arc::new(|| Err(Error::EngineUnavailable)),
             metrics_permits: Arc::new(tokio::sync::Semaphore::new(4)),
             attachments: Arc::new(move |request| {
                 koru_bots_engine::attachments::handle(
@@ -244,6 +270,7 @@ impl Fixture {
             .creation_call(
                 store.owner,
                 c::Command::Begin {
+                    maker: None,
                     request: Uuid::new_v4(),
                     bot: Uuid::new_v4(),
                     source_hash: blake3::hash(b"synthetic request").to_hex().to_string(),
@@ -671,6 +698,7 @@ fn existing_form_creates_role_and_bot_without_legacy_database_and_retry_survives
     let BotResponse::List { bots } = f
         .gateway
         .window_command(BotCommand::List {
+            include_global: false,
             workspace: f.store.home,
         })
         .unwrap()
@@ -792,9 +820,12 @@ fn window_reads_the_actual_first_input_freeze_time() {
     assert!(bot.folder_frozen_at_ms.is_none());
     let scope = f.store.owner.user_scope.to_storage();
     (f.gateway.call)(person::Request {
+        profile: None,
         owner: scope.clone(),
         sender: format!("person:{scope}"),
         command: Command::Send {
+            workspace: None,
+            from_card: None,
             envelope: koru_bots_engine::messages::Envelope {
                 mentions: Vec::new(),
                 id: Uuid::new_v4(),
@@ -843,6 +874,7 @@ fn pending_window_listing_follows_byte_limited_pages_without_hiding_creations() 
             .creation_call(
                 f.store.owner,
                 c::Command::Begin {
+                    maker: None,
                     request: Uuid::new_v4(),
                     bot: Uuid::new_v4(),
                     source_hash: blake3::hash(b"synthetic large selection")

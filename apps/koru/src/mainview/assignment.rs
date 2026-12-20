@@ -4,8 +4,8 @@
 //! Listing, draft attachment work and activation are separate operations.
 //! Only a matching Accepted response authorizes writing the origin pill.
 
+pub(super) mod chat;
 pub(super) mod menu;
-pub(super) mod pane;
 mod panel;
 mod work;
 
@@ -321,6 +321,7 @@ impl MainView {
         if !koru_features::bots()
             || self.profile_wait_visible()
             || self.bots_empty_visible()
+            || self.page_has_focus()
             || (self.ai_visible() && self.ai_focused)
             || ((self.sidebar.is_open() || self.explore_preview) && self.explore.has_focus())
             || self.assignments.open()
@@ -529,6 +530,13 @@ impl MainView {
                     result
                 });
                 if let Ok(Some(thread)) = result {
+                    // Remember zero even if the first reply lands after shutdown.
+                    // Replaying an assignment never lowers an existing mark.
+                    super::chat_status::reply_unread(
+                        koru_ai_core::ChatId::from_uuid(thread),
+                        0,
+                        true,
+                    );
                     let open_room = modal.draft.bots.len() > 1;
                     self.pending_assignment_pills.push(AssignmentPill {
                         remove: None,
@@ -544,7 +552,7 @@ impl MainView {
                     });
                     self.assignments.modal = None;
                     if open_room {
-                        self.open_assignment_pane(koru_ai_core::ChatId::from_uuid(thread));
+                        self.open_assignment_chat(koru_ai_core::ChatId::from_uuid(thread));
                     }
                 } else {
                     modal.error = result.err();

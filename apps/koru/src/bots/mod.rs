@@ -46,6 +46,7 @@ pub(crate) mod link;
 pub(crate) mod mentions;
 pub(crate) mod metrics;
 pub(crate) mod onboard;
+pub(crate) mod queue;
 pub(crate) mod roster;
 pub(crate) mod routine_note;
 pub(crate) mod routines;

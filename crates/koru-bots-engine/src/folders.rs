@@ -16,6 +16,40 @@ pub fn valid_binding(path: &str) -> bool {
     path.len() <= PATH_LIMIT && !path.contains('\0') && Path::new(path).is_absolute()
 }
 
+#[cfg(any(test, feature = "provider-runtime"))]
+pub(crate) fn limited_path(root: &Path, bot: Uuid, workspace: Uuid) -> PathBuf {
+    root.join("bots")
+        .join(bot.to_string())
+        .join("limited")
+        .join(workspace.to_string())
+}
+
+/// A limited launch never adopts the Bot's usual directory or a selected
+/// folder. Keep each workspace's files on subsequent visits. The provider
+/// can still open other paths with the person's OS permissions.
+#[cfg(any(test, feature = "provider-runtime"))]
+pub(crate) fn limited(
+    fs: &dyn Folders,
+    root: &Path,
+    bot: Uuid,
+    workspace: Uuid,
+) -> Result<PathBuf, Failure> {
+    if bot.is_nil() || workspace.is_nil() {
+        return Err(Failure::Invalid);
+    }
+    let path = fs.canonical(root).map_err(|_| Failure::Unavailable)?;
+    if !fs.directory(&path).map_err(|_| Failure::Unavailable)? {
+        return Err(Failure::Invalid);
+    }
+    let target = limited_path(&path, bot, workspace);
+    let mut current = path.clone();
+    for part in target.strip_prefix(&path).map_err(|_| Failure::Invalid)? {
+        current.push(part);
+        level(fs, &current)?;
+    }
+    binding(fs, &target)
+}
+
 pub trait Folders {
     fn canonical(&self, path: &Path) -> io::Result<PathBuf>;
     fn occupied(&self, path: &Path) -> io::Result<bool>;

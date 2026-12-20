@@ -34,10 +34,11 @@ mod window;
 struct EngineStatus {
     boot: String,
     assignment: u64,
+    capabilities: Vec<String>,
     metrics: Option<(u64, u64)>,
 }
 pub(crate) struct Gateway {
-    engine_status: Arc<dyn Fn() -> Option<EngineStatus> + Send + Sync>,
+    engine_status: Arc<dyn Fn() -> Result<EngineStatus, Error> + Send + Sync>,
     attachments: attachments::Call,
     files: Arc<dyn attachments::files::Files>,
     capacity: Arc<capacity::Refresh>,
@@ -82,27 +83,35 @@ impl GatewayState {
         let attachment_engine = engine.clone();
         let capacity_engine = engine.clone();
         let status_engine = engine.clone();
+        let diagnostic = Arc::new(probe::Compatibility::default());
+        let status_diagnostic = diagnostic.clone();
+        let diagnostic_root = root.clone();
+        let status_root = root.clone();
         self.bots_engine
             .set(Arc::new(Gateway {
                 engine_status: Arc::new(move || {
-                    match worker::request(
+                    let response = worker::request(
                         &status_engine.endpoint,
                         status_engine.authority.expose(),
                         worker::Command::AssignmentStatus,
-                    )
-                    .ok()?
+                    );
+                    match status_diagnostic
+                        .check(response, || koru_bots_engine::inspect(&status_root))?
                     {
                         worker::Reply::AssignmentStatus {
                             engine_boot,
                             assign_summary_rev,
+                            capabilities,
                             metrics_rev,
                             metrics_live_rev,
-                        } => Some(EngineStatus {
+                        } => Ok(EngineStatus {
                             boot: engine_boot.to_string(),
                             assignment: assign_summary_rev,
+                            capabilities,
                             metrics: metrics_rev.zip(metrics_live_rev),
                         }),
-                        _ => None,
+                        worker::Reply::Refused(error) => Err(error),
+                        _ => Err(Error::EngineUnavailable),
                     }
                 }),
                 files: Arc::new(attachments::files::Native),
@@ -143,11 +152,18 @@ impl GatewayState {
                     }
                 }),
                 call: Arc::new(move |request| {
-                    match worker::request(
+                    let read = matches!(request.command, Command::Read { .. });
+                    let response = worker::request(
                         &engine.endpoint,
                         engine.authority.expose(),
                         worker::Command::Person(request),
-                    )? {
+                    );
+                    let response = if read {
+                        diagnostic.check(response, || koru_bots_engine::inspect(&diagnostic_root))
+                    } else {
+                        response
+                    };
+                    match response? {
                         worker::Reply::Person(reply) => Ok(reply),
                         worker::Reply::Refused(error) => Err(error),
                         _ => Err(Error::EngineUnavailable),
@@ -234,29 +250,49 @@ impl Gateway {
         owner: koru_ai_core::bots::BotOwner,
         command: Command,
     ) -> Result<Value, Error> {
+        if let Command::Read { query } = &command
+            && query.global_workspace().is_some()
+        {
+            return self.person_read(owner, query.clone());
+        }
         let scope = owner.user_scope.to_storage();
-        let send = |command| {
+        let scoped = |command, profile| {
             (self.call)(person::Request {
+                profile,
                 owner: scope.clone(),
                 sender: format!("person:{scope}"),
                 command,
             })
             .map(|reply| reply.0)
         };
+        let send = |command| scoped(command, None);
+        let membership = |workspace| {
+            self.window_scope(owner, workspace, true)
+                .map(|(_, proof)| proof)
+        };
+        let mut profile = None;
+        // A Room receipt includes its members. Profile scope also requires
+        // current placement and the original profile. Recheck even
+        // on replay, before returning that snapshot to the caller.
+        if let Command::Change {
+            action: Change::CreateRoom { workspace, .. } | Change::SetScope { workspace, .. },
+            ..
+        }
+        | Command::Read {
+            query:
+                Query::ChangeReceipt {
+                    action:
+                        Change::CreateRoom { workspace, .. } | Change::SetScope { workspace, .. },
+                    ..
+                },
+        } = &command
+        {
+            let proof = membership(koru_ai_core::WorkspaceId::from_uuid(*workspace))?;
+            return scoped(command, proof);
+        }
         if let Command::Change { id, action } = &command {
             let receipt = send(Command::Read {
                 query: Query::ChangeReceipt {
-                    id: *id,
-                    action: action.clone(),
-                },
-            })?;
-            if !receipt.is_null() {
-                return Ok(receipt);
-            }
-        }
-        if let Command::Routine { id, action } = &command {
-            let receipt = send(Command::Read {
-                query: Query::RoutineReceipt {
                     id: *id,
                     action: action.clone(),
                 },
@@ -271,6 +307,25 @@ impl Gateway {
             })?)
             .map_err(|_| Error::EngineUnavailable)
         };
+        if let Command::Read {
+            query: Query::RoutineReceipt { action, .. },
+        } = &command
+        {
+            self.window_workspace(owner, read_bot(action.bot())?.definition.access.workspace)?;
+            return send(command);
+        }
+        if let Command::Routine { id, action } = &command {
+            let receipt = send(Command::Read {
+                query: Query::RoutineReceipt {
+                    id: *id,
+                    action: action.clone(),
+                },
+            })?;
+            if !receipt.is_null() {
+                self.window_workspace(owner, read_bot(action.bot())?.definition.access.workspace)?;
+                return Ok(receipt);
+            }
+        }
         let mut workspaces = vec![];
         let mut pages = vec![];
         let mut accepted_send = None;
@@ -297,15 +352,8 @@ impl Gateway {
                 if !(1..=8).contains(&assignees.len()) {
                     return Err(Error::InvalidRequest);
                 }
-                let home = read_bot(assignees[0])?.definition.access.workspace;
-                for &member in &assignees[1..] {
-                    if read_bot(member)?.definition.access.workspace != home {
-                        return Err(Error::NotAllowed);
-                    }
-                }
-                if entity.workspace_id != home.as_uuid() {
-                    return Err(Error::NotAllowed);
-                }
+                let home = koru_ai_core::WorkspaceId::from_uuid(entity.workspace_id);
+                profile = membership(home)?;
                 workspaces.push(home);
                 pages.push(BotPage {
                     workspace: home,
@@ -314,11 +362,14 @@ impl Gateway {
                 if let Command::Assign { request } = &command {
                     // Check before file validation. A committed retry already
                     // owns its files and must not try to stage them again.
-                    let receipt = send(Command::Read {
-                        query: Query::AssignmentReceipt {
-                            request: request.clone(),
+                    let receipt = scoped(
+                        Command::Read {
+                            query: Query::AssignmentReceipt {
+                                request: request.clone(),
+                            },
                         },
-                    })?;
+                        profile.clone(),
+                    )?;
                     if !receipt.is_null() {
                         return Ok(receipt);
                     }
@@ -369,9 +420,16 @@ impl Gateway {
                     _ => {}
                 }
             }
-            Command::Read {
+            Command::ClearRoutineReviews { bot, .. }
+            | Command::SkipRoutineReview { bot, .. }
+            | Command::Read {
                 query:
                     Query::Routines { bot, .. }
+                    | Query::RoutineReview {
+                        bot,
+                        from_card: true,
+                        ..
+                    }
                     | Query::Routine { bot, .. }
                     | Query::RoutineCreation { bot, .. },
             } => {
@@ -516,6 +574,7 @@ impl Gateway {
             Command::Read {
                 query:
                     Query::Bots { workspace, .. }
+                    | Query::WorkspaceRooms { workspace, .. }
                     | Query::Activity { workspace, .. }
                     | Query::TrashedConversations { workspace, .. },
             } => workspaces.push(koru_ai_core::WorkspaceId::from_uuid(*workspace)),
@@ -524,16 +583,61 @@ impl Gateway {
             } => {
                 workspaces.push(read_bot(*bot)?.definition.access.workspace);
             }
+            Command::Read {
+                query: Query::WorkspaceThreads(r),
+            } => workspaces.push(r.workspace),
+            Command::Read {
+                query: Query::ThreadSummaries { workspace, .. },
+            } => workspaces.push(*workspace),
+            Command::Read {
+                query: Query::RankedConversations { view, .. },
+            } => workspaces.push(view.workspace),
+            Command::Read {
+                query: Query::Waiting(r),
+            } => workspaces.push(r.workspace),
+            Command::Read {
+                query: Query::WaitingCards(r),
+            } => workspaces.push(r.workspace),
+            Command::Read {
+                query: Query::Marks(r),
+            } => workspaces.push(r.workspace),
+            Command::Read {
+                query: Query::Handled(r),
+            } => workspaces.push(r.workspace),
+            Command::Read {
+                query: Query::HistoryDays(r),
+            } => workspaces.push(r.workspace),
             Command::Read { query } => self.check_metrics(owner, query)?,
-            Command::Send { envelope } => {
-                let home = read_bot(envelope.to)?.definition.access.workspace;
+            Command::Send {
+                envelope,
+                from_card,
+                workspace,
+            } => {
+                let bot_home = read_bot(envelope.to)?.definition.access.workspace;
+                let home = workspace
+                    .map(koru_ai_core::WorkspaceId::from_uuid)
+                    .or_else(|| from_card.map(|s| s.workspace))
+                    .unwrap_or(bot_home);
+                if workspace.is_some() || home != bot_home || !envelope.mentions.is_empty() {
+                    profile = membership(home)?;
+                    if !profile
+                        .as_ref()
+                        .is_some_and(|p| p.homes.contains(&bot_home.as_uuid()))
+                    {
+                        return Err(Error::NotAllowed);
+                    }
+                }
                 if !envelope.attachments.is_empty() {
-                    accepted_send = self.send_attachments(&scope, envelope, home, &mut pages)?;
+                    accepted_send = self.send_attachments(
+                        &scope, envelope, *from_card, *workspace, home, &mut pages,
+                    )?;
                 }
                 workspaces.push(home);
             }
             Command::AddParticipant { bot, .. } | Command::SetRoomLead { bot, .. } => {
-                workspaces.push(read_bot(*bot)?.definition.access.workspace);
+                let home = read_bot(*bot)?.definition.access.workspace;
+                profile = membership(home)?;
+                workspaces.push(home);
             }
             Command::ContinueRoom { thread, .. } | Command::StopRoom { thread, .. } => {
                 let view: person::ThreadView = serde_json::from_value(send(Command::Read {
@@ -580,7 +684,7 @@ impl Gateway {
         // request and confirmation once, on a read-only route. A missing
         // receipt cannot initiate deletion or authorize external cleanup.
         let purge = command.purge();
-        match (send(command), purge) {
+        match (scoped(command, profile), purge) {
             (Err(Error::EngineUnavailable), Some(purge)) => {
                 let receipt = send(Command::Read {
                     query: Query::PurgeReceipt { purge },
@@ -747,6 +851,7 @@ fn window_failed(error: Error) -> Response {
         Error::FolderFrozen => (StatusCode::CONFLICT, BotError::FolderLocked.code()),
         Error::TurnRunning => (StatusCode::CONFLICT, BotError::Working.code()),
         Error::StorageUnavailable => (StatusCode::INTERNAL_SERVER_ERROR, BotError::Storage.code()),
+        Error::SchemaTooNew => (StatusCode::CONFLICT, "schema_too_new"),
         _ => (StatusCode::SERVICE_UNAVAILABLE, "bot_unavailable"),
     };
     crate::failure(status, code, "The Bot request could not be completed.")

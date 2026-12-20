@@ -22,6 +22,16 @@ impl MainView {
             koru_i18n::t(cx.lang, koru_i18n::Key::BotsRoutineCreateTitle),
             &[&host.name],
         );
+        if host.editing {
+            title = koru_i18n::fill(
+                koru_i18n::t(cx.lang, koru_i18n::Key::BotsRoutineEditTitle),
+                &[&modal.schedule_name.value()],
+            );
+        }
+        if let Some(error) = host.save.error {
+            title.push_str(". ");
+            title.push_str(koru_i18n::t(cx.lang, error));
+        }
         let notice = match modal.phase {
             Phase::Editing { problem } => problem,
             Phase::Scheduling => Some(koru_i18n::Key::BotsRoutineSaving),
@@ -187,6 +197,11 @@ impl MainView {
                 .instance
                 .to_string(),
         );
+        let host = modal.routine_creation.as_ref().unwrap();
+        rev.str(&format!(
+            "{}:{:?}:{:?}",
+            host.supported, host.importance, host.save.error
+        ));
         rev.str(&modal.schedule_name.value())
             .str(&modal.objective.value())
             .str(&modal.repeat.time.value())

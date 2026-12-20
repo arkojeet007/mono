@@ -257,6 +257,7 @@ pub(crate) enum Load {
     /// **Koru AI refused this window access to bots** past the while a
     /// starting Koru takes to vouch for it ([`super::link::Vouching`]).
     Denied,
+    UpdateRequired,
 }
 
 /// What the tab has done, so a test can assert a count rather than a clock.
@@ -306,6 +307,10 @@ pub(crate) struct BotView {
     facts: Option<BotFacts>,
     /// The home workspace's name, as the window last said.
     home_name: Option<String>,
+    // The host moves tabs by value. Only a visible Bot tab needs the listener.
+    scope_listener: Option<Box<crate::bots_hub::Listener>>,
+    scope_collect: Option<std::time::Instant>,
+    scope_ready: Option<(uuid::Uuid, u64)>,
     load: Load,
     /// The conversation, once the tab knows enough to bind it: the Bot's
     /// home and agent come from the Bot service.
@@ -342,7 +347,8 @@ pub(crate) struct BotView {
     cloud_permission: agent::CloudPermission,
     library: Box<super::library::Library>,
     pub(crate) routines: Box<super::routines::Routines>,
-    /// The Routine whose timing dialog was asked for: the window opens it.
+    /// Only Edit Timing needs the full schedule. Keep it off the window
+    /// thread's stack when moving tabs, like the other Routine requests.
     routine_timing_request: Option<Box<super::routines::control::TimingSeed>>,
     /// A Routine's *Delete* or *Instructions* pressed, with its name: the
     /// window asks, or opens the note. One field, boxed: a tab is moved by
@@ -367,6 +373,11 @@ pub(crate) struct BotView {
     /// compact**: it takes the conversation's place until a row is chosen
     /// or it is closed.
     list_open: bool,
+    chat_menu: Option<(ChatId, (f32, f32))>,
+    chat_context_request: Option<ChatId>,
+    chat_context_visible: bool,
+    /// In the standalone window this header shares its row with caption controls.
+    pub(crate) caption_buttons: bool,
     conversation_roster_dirty: bool,
     /// The control the keyboard is on: the header's *Settings*, or one of
     /// the region's. `None` gives the keyboard to the conversation.
@@ -555,6 +566,9 @@ impl BotView {
             chat,
             facts: None,
             home_name: None,
+            scope_listener: None,
+            scope_collect: None,
+            scope_ready: None,
             load: Load::Cold,
             conversation: None,
             started_chat: false,
@@ -591,6 +605,10 @@ impl BotView {
             context_library_visible: false,
             context_instance: context_library::mint_instance(),
             list_open: false,
+            chat_menu: None,
+            chat_context_request: None,
+            chat_context_visible: false,
+            caption_buttons: false,
             conversation_roster_dirty: false,
             focus: None,
             hot: None,
@@ -1029,6 +1047,67 @@ impl BotView {
     }
 
     /// The Bot's full display name, or its placeholder before the service answers.
+    fn marked_name(&self, name: &str) -> String {
+        if self.settings.global() {
+            format!("{name} · {}", t(self.lang, Words::BotGlobal))
+        } else {
+            name.to_string()
+        }
+    }
+
+    /// The regular roster may be closed in this window. An active tab shares
+    /// the hub's roster so an edit elsewhere also invalidates this switch.
+    pub(crate) fn sync_scope(&mut self, scope: Option<crate::bots_hub::Scope>) -> bool {
+        use crate::bots_hub::{Interest, Listener};
+        let scope = scope.filter(|_| self.bot.is_some() && self.create.is_none());
+        let mut changed = false;
+        if self.scope_listener.as_ref().map(|l| l.scope) != scope {
+            changed = self.scope_ready.take().is_some();
+            self.scope_listener = scope
+                .and_then(|s| Listener::listen(s, Interest::List))
+                .map(Box::new);
+            self.scope_collect = None;
+        }
+        if let Some(listener) = self.scope_listener.as_ref() {
+            let now = std::time::Instant::now();
+            if self.scope_collect.is_none_or(|at| at <= now) {
+                self.scope_collect = Some(now + std::time::Duration::from_millis(400));
+            }
+            if let Some(update) = listener.take() {
+                changed |= self.scope_update(listener.scope, update);
+            }
+        }
+        if changed && self.focus.is_some_and(|key| key.part == "bot-scope") {
+            self.focus = self.scope_key().or(Some(region::ACCESS));
+        }
+        changed
+    }
+    fn scope_update(
+        &mut self,
+        scope: crate::bots_hub::Scope,
+        update: crate::bots_hub::Update,
+    ) -> bool {
+        let old = self.scope_ready.take();
+        if update.problem.is_none()
+            && update.features.scope
+            && let Some(snapshot) = update.snapshot
+            && let Some(bot) = snapshot
+                .bots
+                .iter()
+                .find(|b| Some(b.id) == self.bot && b.lifecycle.is_active())
+        {
+            self.scope_ready = Some((scope.profile, bot.revision));
+            if self
+                .settings
+                .bot()
+                .is_some_and(|current| current.revision < bot.revision)
+            {
+                self.take(Ok(bot.clone()));
+                return true;
+            }
+        }
+        self.scope_ready != old
+    }
     fn bot_display_name(&self) -> String {
         match (&self.facts, &self.label_name) {
             (Some(facts), _) if !facts.name.trim().is_empty() => facts.name.trim().to_owned(),
@@ -1227,7 +1306,9 @@ impl BotView {
     /// draft and staged attachments, which live only in memory — is kept,
     /// whoever did the Trash: a Restore's read binds it again and starts
     /// its client ([`Self::know`]).
-    pub(super) fn release_conversation(&mut self) {
+    /// The peer window also parks a conversation when leaving it. Its next
+    /// shown pass must activate the reader again, even if the Bot never moved.
+    pub(crate) fn release_conversation(&mut self) {
         if let Some(conversation) = &mut self.conversation {
             conversation.deactivate();
         }
@@ -1304,18 +1385,7 @@ impl BotView {
             .is_some_and(AiChatView::take_routines_changed)
             && self.routines.bot_changed();
         let routines = self.routines_pass() || bot_changed;
-        // The Artifacts list reads while the panel shows it.
-        let artifacts = self.context_library_visible
-            && match self.artifacts.read() {
-                Some(command) => {
-                    let sent = self.send_list(command);
-                    if !sent {
-                        self.artifacts.unsent();
-                    }
-                    sent
-                }
-                None => false,
-            };
+        let artifacts = self.artifacts_pass();
 
         // Whether the tab draws the conversation's empty transcript (O155).
         let setup = self.setup_pass();
@@ -1330,6 +1400,20 @@ impl BotView {
             || library
             || routines
             || artifacts
+    }
+
+    fn artifacts_pass(&mut self) -> bool {
+        if !self.context_library_visible {
+            return false;
+        }
+        let Some(command) = self.artifacts.read() else {
+            return false;
+        };
+        let sent = self.send_list(command);
+        if !sent {
+            self.artifacts.unsent();
+        }
+        sent
     }
 
     // ------------------------------------ mentioning another Bot
@@ -1807,7 +1891,11 @@ impl BotView {
                         self.settings.read_refused();
                     }
                     Reread::Final => {
-                        self.load = Load::Unavailable;
+                        self.load = if failure.update_required() {
+                            Load::UpdateRequired
+                        } else {
+                            Load::Unavailable
+                        };
                         self.settings.read_refused();
                     }
                 }
@@ -1859,6 +1947,7 @@ impl BotView {
             (Load::Cold | Load::Loading, false) => Some(Words::BotsBotLoading),
             (Load::Unavailable, _) => Some(Words::BotsBotUnavailable),
             (Load::Denied, _) => Some(Words::BotsBotNoAccess),
+            (Load::UpdateRequired, _) => Some(Words::BotsUpdateRequired),
             _ => None,
         }
     }
@@ -1883,6 +1972,24 @@ impl BotView {
     /// The assignment origin and transient recovery or operation notices.
     /// A settled ordinary conversation uses the full tab.
     fn header(&self, engine: &mut koru_draw::text::TextEngine) -> El {
+        let header = self.header_contents(engine);
+        if !self.caption_buttons {
+            return header;
+        }
+        let buttons = 3. * koru_draw::theme::CAPTION_BTN + koru_draw::theme::CAPTION_CONTROL_W;
+        // Keep the chip centered in wide windows. Yield its leading margin
+        // first when a long name would run into the window controls.
+        let leading = (self.area().w - buttons - 260.).clamp(0., buttons);
+        header
+            .min_h(koru_draw::theme::Metric::new(
+                "Caption",
+                koru_draw::theme::CAPTION_H,
+            ))
+            .pad_start(Space::Px(leading))
+            .pad_end(Space::Px(buttons))
+    }
+
+    fn header_contents(&self, engine: &mut koru_draw::text::TextEngine) -> El {
         if self.facts.is_some()
             && self.lifecycle_block(engine).is_none()
             && self.notice().is_none()
@@ -1891,7 +1998,8 @@ impl BotView {
         {
             return match self.assignment_header() {
                 Some(header) => self.origin_bar(engine, header),
-                None => col("Bot notices").id(HEADER),
+                None if self.settings_open || self.setup_shown() => col("Bot notices").id(HEADER),
+                None => self.chat_name_header(),
             };
         }
         let mut header = col("Bot header")
@@ -2050,6 +2158,8 @@ impl BotView {
         (self.opening as u8).hash(&mut h);
         self.chat.as_uuid().hash(&mut h);
         self.home_name.hash(&mut h);
+        self.scope_ready.hash(&mut h);
+        self.settings.global().hash(&mut h);
         if let Some(facts) = &self.facts {
             facts.id.as_uuid().hash(&mut h);
             facts.name.hash(&mut h);
@@ -2078,6 +2188,9 @@ impl BotView {
             key.part.hash(&mut h);
             (words as usize).hash(&mut h);
         }
+        self.setup_shown().hash(&mut h);
+        self.chat_context_visible.hash(&mut h);
+        self.caption_buttons.hash(&mut h);
         self.list_covers().hash(&mut h);
         (self.conversations.load() as u8).hash(&mut h);
         self.conversations.has_more().hash(&mut h);
@@ -2292,6 +2405,8 @@ impl BotView {
                 rev.byte(0);
             }
         }
+        rev.bool(self.scope_ready.is_some())
+            .bool(self.settings.global());
         rev.str(self.home_name.as_deref().unwrap_or(""))
             .f32(self.size.0)
             .f32(self.size.1);
@@ -2324,7 +2439,7 @@ impl BotView {
         // The controls and the keyboard's place among them: opening the
         // settings, an edit, a pending change or a focus move each change
         // what is published. Asked only while a client is attached.
-        rev.bool(self.settings_open);
+        rev.bool(self.settings_open).bool(self.chat_context_visible);
         match self.focus {
             Some(key) => {
                 rev.byte(1).str(key.part);
@@ -2977,6 +3092,7 @@ impl View for BotView {
         // window asks this. The list's page on its way too (S8).
         let read = in_flight.or_else(|| {
             (self.conversations.awaiting()
+                || self.routine_creation.busy || self.routine_creation.level_pending.is_some()
                 || self.trash_awaiting()
                 || (!self.stale
                     && (self.settings_open || self.context_library_visible)
@@ -3024,6 +3140,7 @@ impl View for BotView {
                 .map(|at| (at, "bot:routines")),
             // A request read on its way, owed, or come due (M6), shown only.
             self.settings.deadline(now).map(|at| (at, "bot:settings")),
+            self.scope_collect.map(|at| (at, "bot:scope")),
             self.lifecycle_deadline(now).map(|at| (at, "bot:lifecycle")),
             creating,
             reread,
@@ -3082,11 +3199,20 @@ impl View for BotView {
             || library
             || routines
             || setup;
-        let chat = self
-            .conversation_mut()
-            .is_some_and(|conversation| View::maintain(conversation, ws, now));
+        let can_create = !self.stale
+            && self.identity_loaded()
+            && self.rename_refusal(self.chat_id()).is_none()
+            && !self.conversations.creating();
+        let mut create = false;
+        let chat = self.conversation_mut().is_some_and(|conversation| {
+            let surface = conversation.dictation_surface_mut();
+            surface.offer_new_thread(can_create);
+            create = surface.take_new_thread_request();
+            View::maintain(conversation, ws, now)
+        });
+        let created = create && self.new_conversation();
         let recovery = !self.stale && self.memory_recovery_pass();
-        folded || chat || recovery
+        folded || chat || recovery || created
     }
 }
 

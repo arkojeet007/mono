@@ -469,6 +469,28 @@ pub fn cmd_branch_unpublished(cwd: &str, branch: &str) -> Result<GitInvocation, 
     ))
 }
 
+/// `git ls-tree -r --format=%(objecttype) <rev>`
+///
+/// One short line per file `rev` holds, so the lines can be counted without
+/// reading a name: the total a checkout's progress is measured against.
+/// `--format` is Git 2.36, the oldest Git Koru Code runs on.
+pub fn cmd_count_tree_files(cwd: &str, rev: &str) -> Result<GitInvocation, String> {
+    if rev.is_empty() || rev.starts_with('-') || rev.chars().any(char::is_control) {
+        return Err("invalid revision".to_owned());
+    }
+    Ok(GitInvocation::new(
+        Some(cwd.to_owned()),
+        vec![
+            "ls-tree".to_owned(),
+            "-r".to_owned(),
+            "--format=%(objecttype)".to_owned(),
+            rev.to_owned(),
+        ],
+        GitCallKind::Read,
+        "git ls-tree -r --format=%(objecttype) <rev>",
+    ))
+}
+
 /// `git ls-files --stage -z`
 ///
 /// Used during removal checks to find every registered submodule entry (mode

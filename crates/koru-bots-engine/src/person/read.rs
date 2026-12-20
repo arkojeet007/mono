@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
+use crate::membership::bot_workspace;
 use rusqlite::{Connection, OptionalExtension, params};
 
 pub(super) fn bot(c: &Connection, who: &Person, key: Uuid) -> Result<Bot, Error> {
@@ -83,18 +84,42 @@ fn room(c: &Connection, key: Uuid) -> Result<Option<crate::references::RoomInfo>
 }
 
 fn history(c: &Connection, thread: Uuid, rows: Vec<messages::Message>) -> Result<Value, Error> {
-    let Some(room) = room(c, thread)? else {
+    // Only the person's history projection needs the recorded workspace.
+    // Do not add it to the content given to an agent or to copied text.
+    let keys = rows.iter().map(|r| r.id).collect::<Vec<_>>();
+    let origins = c
+        .prepare_cached(
+            "SELECT id,json_extract(CAST(payload AS TEXT),'$.workspace') FROM messages
+         WHERE thread=?1 AND id IN (SELECT value FROM json_each(?2))
+         AND json_type(CAST(payload AS TEXT),'$.workspace')='text'",
+        )?
+        .query_map(
+            params![
+                thread.to_string(),
+                serde_json::to_string(&keys).map_err(|_| Error::InvalidRequest)?
+            ],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        )?
+        .collect::<Result<std::collections::HashMap<_, _>, _>>()?;
+    let room = room(c, thread)?;
+    if room.is_none() && origins.is_empty() {
         return value(rows);
-    };
+    }
     let by_id = room
-        .participants
         .into_iter()
+        .flat_map(|r| r.participants)
         .map(|p| (p.bot_id.to_string(), p))
         .collect::<std::collections::HashMap<_, _>>();
     let mut items = Vec::with_capacity(rows.len());
     for row in rows {
         let sender = by_id.get(&row.sender);
+        let workspace = origins
+            .get(&row.id.to_string())
+            .and_then(|v| Uuid::parse_str(v).ok());
         let mut item = value(row)?;
+        if let Some(id) = workspace {
+            item["workspace"] = value(id)?;
+        }
         if let Some(sender) = sender {
             item["sender_info"] = value(sender)?;
         }
@@ -130,7 +155,12 @@ pub(super) fn thread(c: &Connection, who: &Person, key: Uuid) -> Result<Thread, 
 /// and new ones the same display title without renaming anything on disk.
 pub(super) fn display_thread(c: &Connection, who: &Person, key: Uuid) -> Result<Thread, Error> {
     let mut item = thread(c, who, key)?;
-    let title = item.title.trim();
+    item.title = display_title(c, key, item.title)?;
+    Ok(item)
+}
+
+pub(super) fn display_title(c: &Connection, key: Uuid, stored: String) -> Result<String, Error> {
+    let title = stored.trim();
     if title.is_empty() || title == koru_ai_core::NEW_CHAT_TITLE {
         // One indexed lookup after authorization. Never search the transcript
         // or fall through to a later reply, attachment or internal setup note.
@@ -144,10 +174,10 @@ pub(super) fn display_thread(c: &Connection, who: &Person, key: Uuid) -> Result<
             .optional()?
             .flatten();
         if let Some(title) = first.as_deref().and_then(koru_ai_core::title_from_message) {
-            item.title = title;
+            return Ok(title);
         }
     }
-    Ok(item)
+    Ok(stored)
 }
 
 pub(super) fn team(c: &Connection, who: &Person) -> Result<Team, Error> {
@@ -196,9 +226,52 @@ fn page<T: Serialize>(
     }
     value(serde_json::json!({"items":items,"next":if more {last}else{None}}))
 }
+#[cfg(test)]
 pub(super) fn query(db: &Database, who: &Person, query: Query) -> Result<Value, Error> {
+    query_at(db, who, query, Uuid::nil(), None)
+}
+
+pub(super) fn query_at(
+    db: &Database,
+    who: &Person,
+    query: Query,
+    boot: Uuid,
+    profile: Option<&ProfileWorkspaces>,
+) -> Result<Value, Error> {
+    if let Some(proof) = profile {
+        proof.selection(&who.owner)?;
+    }
+    match &query {
+        Query::AssignmentReceipt { .. }
+        | Query::ChangeReceipt {
+            action: Change::CreateRoom { .. } | Change::SetScope { .. },
+            ..
+        }
+        | Query::Bots { .. }
+        | Query::Activity { .. }
+        | Query::TrashedConversations { .. }
+        | Query::WorkspaceRooms { .. }
+        | Query::ThreadSummaries { .. } => {}
+        _ if query.global_workspace().map(|id| id.as_uuid()) != profile.map(|p| p.workspace) => {
+            return Err(Error::NotAllowed);
+        }
+        _ => {}
+    }
+    let boot = crate::membership::ReadAccess { boot, profile };
     let c = &db.connection;
     match query {
+        Query::WorkspaceThreads(r) => value(threads::workspace(db, who, boot, r)?),
+        Query::RankedConversations { bot, limit, view } => {
+            value(threads::ranked(db, who, boot, bot, limit, view)?)
+        }
+        Query::ThreadSummaries { workspace, targets } => {
+            threads::references(db, who, boot, workspace, &targets)
+        }
+        Query::Waiting(r) => value(queue::waiting(db, who, boot, r)?),
+        Query::WaitingCards(r) => value(queue::cards(db, who, boot, r)?),
+        Query::Marks(r) => value(queue::marks(db, who, boot, r)?),
+        Query::Handled(r) => value(queue::history::handled(db, who, boot, r)?),
+        Query::HistoryDays(r) => value(queue::history::days(db, who, boot, r)?),
         // Only the worker's independent WAL reader serves these. Never fall
         // back to scanning history on the writer if that reader is absent.
         Query::MetricsOverview(_)
@@ -211,7 +284,7 @@ pub(super) fn query(db: &Database, who: &Person, query: Query) -> Result<Value, 
             after,
         } => messages::assignment::origins(c, who, workspace_id, document_id, after),
         Query::AssignmentReceipt { request } => {
-            value(messages::assignment::receipt(c, who, &request)?)
+            value(messages::assignment::receipt(c, who, &request, profile)?)
         }
         Query::ReferenceSummaries { targets } => value(db.reference_summaries(who, &targets)?),
         Query::ThreadArtifacts {
@@ -241,7 +314,22 @@ pub(super) fn query(db: &Database, who: &Person, query: Query) -> Result<Value, 
             bot,
             occurrence,
             offset,
-        } => value(db.routine_review(who, bot, occurrence, offset)?),
+            from_card,
+        } => {
+            let detail = db.routine_review(who, bot, occurrence, offset)?;
+            if from_card {
+                messages::authorize_bot(&db.connection, who, bot)?;
+                let workspace = self::bot(&db.connection, who, bot)?
+                    .definition
+                    .access
+                    .workspace;
+                queue::authorize_result(db, who, workspace, occurrence)?;
+                if detail.item.review.as_deref() != Some("pending") {
+                    return Err(Error::AlreadySettled);
+                }
+            }
+            value(detail)
+        }
         Query::RoutineCreation { bot, request } => value(db.routine_creation(who, bot, request)?),
         Query::RoutineReceipt { id, action } => value(db.routine_receipt(who, id, &action)?),
         Query::Routines { bot, after, limit } => value(db.routines(who, bot, after, limit)?),
@@ -280,7 +368,7 @@ pub(super) fn query(db: &Database, who: &Person, query: Query) -> Result<Value, 
         }
         Query::PurgeReceipt { purge } => value(purge.receipt(c, who)?),
         Query::ChangeReceipt { id, action } => {
-            change::authorize(c, who, &action)?;
+            change::authorize(c, who, &action, profile)?;
             let digest = messages::receipts::digest("person-change", &action)?;
             let found = messages::receipts::find::<Value>(c, &who.receipt_subject(), id, &digest)?;
             value(found.map(|answer| Receipt {
@@ -288,14 +376,35 @@ pub(super) fn query(db: &Database, who: &Person, query: Query) -> Result<Value, 
                 replayed: true,
             }))
         }
-        Query::Bot { bot: key } => value(bot(c, who, key)?),
+        Query::Bot { bot: key } => {
+            let mut result = bot(c, who, key)?;
+            let workspace = boot.bind(result.definition.access.workspace.as_uuid())?;
+            result.summary = summary::page(c, who, &workspace, &[key.to_string()])?.remove(&key);
+            value(result)
+        }
         Query::Bots {
             workspace,
             after,
             lifecycle,
         } => {
-            let keys=c.prepare("SELECT id FROM bots WHERE owner=?1 AND json_extract(CAST(access AS TEXT),'$.workspace')=?2 AND lifecycle=?3 AND (?4 IS NULL OR id>?4) ORDER BY id LIMIT 65")?.query_map(params![who.owner,workspace.to_string(),lifecycle.token(),after.map(|x|x.to_string())],|r|r.get(0))?.collect::<Result<Vec<String>,_>>()?;
-            let mut summaries = summary::page(c, who, workspace, &keys)?;
+            let workspace = boot.bind(workspace)?;
+            let keys = c
+                .prepare(concat!(
+                    "SELECT id FROM bots WHERE owner=?1 AND ",
+                    bot_workspace!(listed "access", "scope"),
+                    " AND lifecycle=?3 AND (?4 IS NULL OR id>?4) ORDER BY id LIMIT 65"
+                ))?
+                .query_map(
+                    params![
+                        who.owner,
+                        workspace,
+                        lifecycle.token(),
+                        after.map(|x| x.to_string())
+                    ],
+                    |r| r.get(0),
+                )?
+                .collect::<Result<Vec<String>, _>>()?;
+            let mut summaries = summary::page(c, who, &workspace, &keys)?;
             page(keys, |key| {
                 let mut item = bot(c, who, key)?;
                 item.summary = summaries.remove(&key);
@@ -349,7 +458,23 @@ pub(super) fn query(db: &Database, who: &Person, query: Query) -> Result<Value, 
                 .flatten()
                 .and_then(|json| serde_json::from_str::<(u64, u64)>(&json).ok())
                 .filter(|&(_, size)| size > 0);
+            // A room with a global participant can route to that Bot even
+            // when its starter is ordinary. Other threads route to the owner.
+            let routing:Option<Option<String>>=c.query_row(
+                "SELECT COALESCE(rf.workspace_id,a.workspace_id) FROM threads t
+                 LEFT JOIN room_floor rf ON rf.thread=t.id
+                 LEFT JOIN thread_assignments a ON a.thread=t.id AND a.draft=0
+                 WHERE t.id=?1 AND EXISTS(SELECT 1 FROM participants p JOIN bots b ON b.id=p.participant
+                    WHERE p.thread=t.id AND p.kind='bot' AND b.scope='profile' AND b.lifecycle='active'
+                    AND (b.id=t.bot OR rf.thread IS NOT NULL))",
+                [key.to_string()],|r|r.get(0)).optional()?;
+            use koru_ai_core::bots::SendWorkspace;
             value(ThreadView {
+                send_workspace:match routing{
+                    Some(Some(ws))=>Some(SendWorkspace::Fixed(koru_ai_core::WorkspaceId::from_uuid(id(ws)?))),
+                    Some(None)=>Some(SendWorkspace::Window),
+                    None=>None,
+                },
                 origin: thread.origin_thread.map(|origin| {
                     let origin= self::thread(c,who,origin)?;
                     let Some(bot)=origin.bot else {return Ok(None)};
@@ -419,13 +544,15 @@ pub(super) fn query(db: &Database, who: &Person, query: Query) -> Result<Value, 
             workspace,
             after,
             limit,
-        } => lists::rooms(c, who, workspace, after, limit),
+        } => lists::rooms(c, who, &boot.bind(workspace)?, after, limit),
         Query::TrashedConversations {
             workspace,
             after,
             limit,
-        } => lists::trashed(c, who, workspace, after, limit),
-        Query::Activity { workspace, after } => lists::activity_page(c, who, workspace, after),
+        } => lists::trashed(c, who, &boot.bind(workspace)?, after, limit),
+        Query::Activity { workspace, after } => {
+            lists::activity_page(c, who, &boot.bind(workspace)?, after)
+        }
         Query::LifecycleOperation { bot, request } => {
             value(lifecycle_ops::read(c, who, bot, request)?)
         }

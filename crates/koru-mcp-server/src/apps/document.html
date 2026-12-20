@@ -156,6 +156,7 @@
       <button type="button" class="mu" data-mark="u" title="Underline (Ctrl+U)" aria-label="Underline">U</button>
       <button type="button" class="ms" data-mark="s" title="Strikethrough (Ctrl+Shift+S)" aria-label="Strikethrough">S</button>
     </span>
+    <button id="desktop" type="button" title="Open this document in the Koru app" disabled>Open in Koru</button>
     <button id="reload" type="button" disabled>Reload</button>
     <button id="save" type="button" class="primary" disabled>Save</button>
     <button id="expand" type="button" hidden>Expand</button>
@@ -169,6 +170,8 @@
 
   const VIEW = { name: 'koru-document-view', version: '0.1.0' };
   const PROTOCOL = '2026-01-26';
+  // koru.do's page for one document, which opens it in the Koru app.
+  const DESKTOP_LINK = 'https://www.koru.do/open/doc/';
   const $ = (id) => document.getElementById(id);
   const el = (tag, cls, text) => {
     const node = document.createElement(tag);
@@ -659,6 +662,7 @@
     status.dataset.kind = kind;
     $('save').disabled = !state.loaded || state.readOnly || state.saving || !isDirty() || waiting > 0;
     $('reload').disabled = !state.loaded || state.saving;
+    $('desktop').disabled = !state.loaded;
     $('back').hidden = state.history.length === 0;
   }
 
@@ -1376,6 +1380,17 @@
   });
   $('save').addEventListener('click', () => save());
   $('reload').addEventListener('click', () => { quiet(); reconcile(false); });
+  // A host opens only web links, so the desktop app is reached through
+  // koru.do, whose page hands the browser `koru://doc/<id>`. An edit not
+  // saved yet is saved first, so the app opens what the person sees.
+  $('desktop').addEventListener('click', async () => {
+    if (!state.docId) return;
+    if (isDirty() && !state.readOnly) {
+      try { await save(); } catch { /* the app opens the last saved version */ }
+    }
+    const url = DESKTOP_LINK + encodeURIComponent(state.docId);
+    bridge.request('ui/open-link', { url }).catch(() => {});
+  });
   $('notice-close').addEventListener('click', quiet);
   $('expand').addEventListener('click', async () => {
     const wanted = $('app').dataset.mode === 'fullscreen' ? 'inline' : 'fullscreen';

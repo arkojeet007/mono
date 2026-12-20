@@ -100,6 +100,7 @@ pub(super) fn prefix(
     bot: Uuid,
     now: i64,
     limit: usize,
+    take: bool,
 ) -> Result<Vec<(String, String)>, Error> {
     let thread = thread.to_string();
     let bot = bot.to_string();
@@ -123,7 +124,7 @@ pub(super) fn prefix(
         }
     }
     drop(ordered);
-    if charge {
+    if charge && take {
         // The enclosing transaction also marks the single obligation
         // delivered. A retry recovers that row without a second charge.
         tx.execute(

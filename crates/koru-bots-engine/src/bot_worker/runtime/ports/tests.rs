@@ -84,6 +84,21 @@ fn lost_publish_reply_retries_the_exact_receipt_identity_and_content() {
         .unwrap();
     engine.join().unwrap();
 }
+#[test]
+fn a_limited_refusal_returns_the_origin_and_workspace_without_changing_other_failures() {
+    let reason = "This came from Scout and stays in Acme.";
+    let value = limited_result(Err(Error::NotAllowed), Some(reason)).unwrap();
+    assert_eq!(value["workspace_limit"], reason);
+    assert_eq!(value["status"], "refused");
+    assert_eq!(
+        limited_result(Err(Error::StaleTurn), Some(reason)).err(),
+        Some(Error::StaleTurn)
+    );
+    assert_eq!(
+        limited_result(Err(Error::NotAllowed), None).err(),
+        Some(Error::NotAllowed)
+    );
+}
 
 #[test]
 fn retirement_retries_keep_the_final_stats_and_the_original_launch_account() {
@@ -98,6 +113,7 @@ fn retirement_retries_keep_the_final_stats_and_the_original_launch_account() {
     let engine = std::thread::spawn(move || {
         let request = receiver.recv().unwrap();
         assert!(matches!(request.command, Command::Claim {
+            task:None,
             provenance: Some(p), ..
         } if p == expected));
         request.reply.send(Ok(Reply::Delivery(None))).unwrap();
@@ -189,6 +205,8 @@ fn pending_context_retries_and_another_thread_is_rejected_locally() {
         for reply in [
             Reply::ContextPending,
             Reply::Context(sessions::Context {
+                launch: None,
+                limit: None,
                 role: None,
                 knowledge: vec![],
                 memory: None,

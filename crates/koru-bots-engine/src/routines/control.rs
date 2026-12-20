@@ -87,6 +87,9 @@ pub fn change(
     let answer = apply(&tx, &who.owner, &who.sender, command, action, now)?;
     messages::receipts::save(&tx, &subject, command, &digest, &answer, now)?;
     tx.commit()?;
+    if let Change::SetImportance { bot, routine, .. } = action {
+        tracing::info!(target: "koru_bots::queue", %bot, %routine, %command, "importance changed");
+    }
     Ok(Receipt {
         answer,
         replayed: false,
@@ -107,7 +110,31 @@ pub(super) fn apply(
     let mut first_enabled = false;
     let mut deleted = false;
     let key = match action {
+        Change::SetImportance {
+            bot,
+            routine,
+            level,
+        } => {
+            active(tx, *bot, false)?;
+            let row = read(tx, *bot, *routine)?;
+            if !tx.query_row(
+                "SELECT lifecycle='active' FROM threads WHERE id=?1",
+                [row.thread.to_string()],
+                |r| r.get::<_, bool>(0),
+            )? {
+                return Err(Error::NotAllowed);
+            }
+            if row.importance != *level {
+                tx.execute(
+                    "UPDATE routines SET importance=?2 WHERE id=?1",
+                    params![routine.to_string(), level.as_str()],
+                )?;
+                review::invalidate(tx, *bot, now)?;
+            }
+            *routine
+        }
         Change::Create {
+            importance,
             bot,
             expected_bot_revision,
             name,
@@ -159,7 +186,7 @@ pub(super) fn apply(
             if let Some(selection) = selection {
                 crate::configuration::set_run_selection(&tx, *bot, thread, selection)?;
             }
-            tx.execute("INSERT INTO routines(id,bot,thread,created_by,revision,grant_revision,source_policy_revision,name,objective,recurrence,access,initial_access,enabled,effective_at_ms,created_at_ms,updated_at_ms,next_due_ms,first_enabled_at_ms) VALUES (?1,?2,?3,?4,1,1,?5,?6,?7,?8,?9,?9,1,?10,?10,?10,?11,?10)",params![key.to_string(),bot.to_string(),thread.to_string(),command.to_string(),policy_rev,name,objective,encode(recurrence)?,encode(&access)?,now,deadline])?;
+            tx.execute("INSERT INTO routines(id,bot,thread,created_by,revision,grant_revision,source_policy_revision,name,objective,recurrence,access,initial_access,enabled,effective_at_ms,created_at_ms,updated_at_ms,next_due_ms,first_enabled_at_ms,importance) VALUES (?1,?2,?3,?4,1,1,?5,?6,?7,?8,?9,?9,1,?10,?10,?10,?11,?10,?12)",params![key.to_string(),bot.to_string(),thread.to_string(),command.to_string(),policy_rev,name,objective,encode(recurrence)?,encode(&access)?,now,deadline,importance.as_str()])?;
             if first {
                 startup::created(tx, owner, key, now)?;
             }

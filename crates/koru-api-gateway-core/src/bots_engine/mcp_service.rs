@@ -88,6 +88,7 @@ impl McpBotPort for LivePort<'_> {
         let backend = koru_ai_server::native_store_backend(
             self.store.clone(),
             koru_ai_server::NativeStoreAuthority {
+                directed: None,
                 owner_scope: owner.user_scope,
                 expected_profile,
                 workspace,
@@ -575,7 +576,11 @@ fn handle_message_bot(
         deadline_ms,
         reply_to: ReplyTo::Thread,
     };
-    match port.execute_person(Command::Send { envelope }) {
+    match port.execute_person(Command::Send {
+        envelope,
+        workspace: None,
+        from_card: None,
+    }) {
         Ok(value) => ServiceReply::Ok { value },
         Err(error) => map_engine_error(error),
     }

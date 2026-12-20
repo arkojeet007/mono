@@ -21,8 +21,8 @@ use koru_session_protocol::{
     ProjectSummary, ProtocolOffer, RemovalCheck, RemoveWorktreeOutcome, RenderSnapshot, RowRange,
     ScrollbackPage, SendPendingInputResult, SessionCommand, SessionFailure, SessionId, SessionMode,
     SessionObservation, SessionProfileKey, SessionSummary, TerminalGeneration, ViewportGeneration,
-    ViewportRequest, WorkspaceScope, WorktreeCreated, WorktreeListOutcome, WorktreeStartSpec,
-    WorktreeStatus,
+    ViewportRequest, WorkspaceScope, WorktreeCreateProgress, WorktreeCreated, WorktreeListOutcome,
+    WorktreeStartSpec, WorktreeStatus,
 };
 use koru_session_wire::{
     AttachmentUpload, ClientHello, CreateProfileSession, CreateProject, CreateSession,
@@ -1803,6 +1803,32 @@ impl SessionClient {
             Duration::from_secs(150),
         )? {
             Response::WorktreeCreated { created } => Ok(created),
+            _ => Err(ClientError::UnexpectedResponse),
+        }
+    }
+
+    /// Whether this host answers `create_worktree_progress` (v28).
+    pub fn supports_create_progress(&self) -> bool {
+        self.supports_code()
+            && self.host.agreement.version
+                >= koru_session_protocol::CODE_CREATE_PROGRESS_PROTOCOL_VERSION
+    }
+
+    /// How far the running creation of `name` has got. `None` when none is
+    /// running, and from a host older than v28, which is never asked.
+    pub fn create_worktree_progress(
+        &self,
+        project: ProjectId,
+        name: String,
+    ) -> Result<Option<WorktreeCreateProgress>, ClientError> {
+        if !self.supports_create_progress() {
+            return Ok(None);
+        }
+        match self.request_with_timeout(
+            Request::CreateWorktreeProgress { project, name },
+            Duration::from_secs(10),
+        )? {
+            Response::WorktreeCreateProgress { progress } => Ok(progress),
             _ => Err(ClientError::UnexpectedResponse),
         }
     }

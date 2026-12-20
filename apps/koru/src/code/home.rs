@@ -10,11 +10,18 @@
 //!   and asks which agent starts in it, in *Chat* or *Terminal*.
 //! - **New session** asks only for the agent and where it starts.
 //!
+//! Once *Create worktree* is pressed the form gives way to **the list of
+//! what Koru is doing**: the name checked, the base fetched, the files
+//! checked out, the worktree saved. The steps are the host's own
+//! ([`WorktreeCreateProgress`]); a failure stops on its step with Git's words
+//! under it, and offers the form back or the same request again.
+//!
 //! **Every control is the library's**: `TextInput` as a form's field,
 //! `Dropdown`, `Segmented` and the standard buttons, in one column on one set
 //! of gaps. The two forms are the same rows, so they cannot drift apart.
 
 use std::path::PathBuf;
+use std::time::Instant;
 
 use koru_core::schema::WorkspaceDoc;
 use koru_draw::geometry::Rect;
@@ -22,9 +29,10 @@ use koru_draw::text::TextEngine;
 use koru_draw::{icons, inspect, scene, theme};
 use koru_git::is_valid_worktree_name;
 use koru_i18n::code::{Key as Word, t as code_t};
-use koru_session_protocol::ProjectId;
+use koru_session_protocol::{ProjectId, WorktreeCreateProgress, WorktreeCreateStep};
 use koru_ui::button::{self, ButtonRole, draw_button_enabled};
 use koru_ui::dropdown::Dropdown;
+use koru_ui::progress_bar::{ProgressBar, ProgressMode};
 use koru_ui::segmented::Segmented;
 use koru_ui::text_input::{InputStyle, TextInput};
 use koru_workspace::Workspace;
@@ -66,6 +74,15 @@ const ICON_GAP: f32 = 8.0;
 const FIELD_H: f32 = button::H;
 const TITLE_ICON: f32 = 20.0;
 const ROW_ICON: f32 = 14.0;
+/// A step's mark, and the ring a step not reached yet shows in its place.
+const STEP_ICON: f32 = 16.0;
+const STEP_RING_R: f32 = 5.5;
+/// A step's line: a button's height, so the list reads on the form's grid.
+const STEP_H: f32 = button::H;
+/// The bar under the step that is running.
+const STEP_BAR_H: f32 = 4.0;
+/// How long a creation runs before the page says for how long.
+const ELAPSED_AFTER_SECS: u64 = 3;
 
 fn word(key: Word) -> &'static str {
     code_t(crate::format::lang(), key)
@@ -163,6 +180,140 @@ enum Focus {
     StartIn,
     Submit,
     Cancel,
+    /// *Back to form*, under a creation that failed.
+    Back,
+    /// *Retry*, under a creation that failed.
+    Retry,
+}
+
+/// How far along one line of the creation's list is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepState {
+    Waiting,
+    Running,
+    Done,
+    Failed,
+}
+
+/// One line of the creation's list, ready to draw.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StepRow {
+    pub state: StepState,
+    pub label: String,
+    /// Quiet words at the line's right end: the setup command.
+    pub aside: Option<String>,
+    /// The bar under a running step, when the step has one.
+    pub bar: Option<ProgressMode>,
+    /// Quiet words under the line: the file count, a fetch that fell back.
+    pub note: Option<String>,
+    /// Why the step failed, in Git's own words.
+    pub error: Option<String>,
+}
+
+/// A creation under way or just failed, shown in place of the form.
+struct Creating {
+    /// What was asked for, kept so *Retry* asks for exactly it again.
+    request: CodeHomeAction,
+    name: String,
+    folder: String,
+    /// The agent that starts afterwards, as the form named it.
+    agent: Option<String>,
+    started: Instant,
+    /// When it failed: the clock stops there.
+    ended: Option<Instant>,
+    /// The host's last word. `None` until it has said anything, and for a
+    /// host too old to say.
+    progress: Option<WorktreeCreateProgress>,
+    failed: Option<String>,
+    bar: ProgressBar,
+}
+
+impl Creating {
+    fn rows(&self) -> Vec<StepRow> {
+        let progress = self.progress.as_ref();
+        let mut steps: Vec<(Option<WorktreeCreateStep>, String)> = vec![(
+            Some(WorktreeCreateStep::CheckName),
+            word(Word::StepCheckName).to_owned(),
+        )];
+        if let Some(remote_ref) = progress.and_then(|p| p.fetch_ref.as_deref()) {
+            steps.push((
+                Some(WorktreeCreateStep::Fetch),
+                word(Word::StepFetch).replace("{ref}", remote_ref),
+            ));
+        }
+        steps.push((
+            Some(WorktreeCreateStep::Checkout),
+            word(Word::StepCheckout).to_owned(),
+        ));
+        steps.push((
+            Some(WorktreeCreateStep::Save),
+            word(Word::StepSave).to_owned(),
+        ));
+        let setup = progress.and_then(|p| p.setup.clone());
+        if setup.is_some() {
+            steps.push((
+                Some(WorktreeCreateStep::Setup),
+                word(Word::StepSetup).to_owned(),
+            ));
+        }
+        if let Some(agent) = &self.agent {
+            steps.push((None, word(Word::StepStartAgent).replace("{agent}", agent)));
+        }
+
+        let at = progress.and_then(|p| steps.iter().position(|(step, _)| *step == Some(p.step)));
+        steps
+            .into_iter()
+            .enumerate()
+            .map(|(index, (step, label))| {
+                let state = match at {
+                    Some(at) if index < at => StepState::Done,
+                    Some(at) if index == at && self.failed.is_some() => StepState::Failed,
+                    Some(at) if index == at => StepState::Running,
+                    _ => StepState::Waiting,
+                };
+                let mut row = StepRow {
+                    state,
+                    label,
+                    aside: None,
+                    bar: None,
+                    note: None,
+                    error: None,
+                };
+                match step {
+                    Some(WorktreeCreateStep::Fetch) => {
+                        if state == StepState::Running {
+                            row.bar = Some(ProgressMode::Indeterminate);
+                        }
+                        if state == StepState::Done && progress.is_some_and(|p| p.fetch_failed) {
+                            row.note = Some(word(Word::FetchUsedLocalCopy).to_owned());
+                        }
+                    }
+                    Some(WorktreeCreateStep::Checkout) if state == StepState::Running => {
+                        let counts = progress.and_then(|p| p.files_done.zip(p.files_total));
+                        row.bar = Some(match counts {
+                            Some((done, total)) if total > 0 => {
+                                ProgressMode::Determinate(done.min(total) as f32 / total as f32)
+                            }
+                            _ => ProgressMode::Indeterminate,
+                        });
+                        row.note = counts.map(|(done, total)| {
+                            word(Word::FilesProgress)
+                                .replace("{done}", &done.min(total).to_string())
+                                .replace("{total}", &total.to_string())
+                        });
+                    }
+                    Some(WorktreeCreateStep::Setup) => row.aside = setup.clone(),
+                    _ => {}
+                }
+                if state == StepState::Failed {
+                    row.bar = None;
+                    row.note = None;
+                    row.error = self.failed.clone();
+                }
+                row
+            })
+            .collect()
+    }
 }
 
 /// What the pointer is over.
@@ -175,6 +326,8 @@ enum Hover {
     StartIn(usize),
     Cancel,
     Submit,
+    Back,
+    Retry,
 }
 
 /// Where the last frame put what can be pressed.
@@ -187,6 +340,8 @@ struct Hits {
     start_in: Option<Segmented>,
     cancel: Option<Rect>,
     submit: Option<Rect>,
+    back: Option<Rect>,
+    retry: Option<Rect>,
 }
 
 fn over(rect: Option<Rect>, x: f32, y: f32) -> bool {
@@ -215,6 +370,8 @@ pub struct CodeHomeView {
     hits: Hits,
     error: Option<String>,
     busy: bool,
+    /// The creation that has taken the form's place, while there is one.
+    creating: Option<Creating>,
     pending_action: Option<CodeHomeAction>,
 }
 
@@ -242,6 +399,7 @@ impl CodeHomeView {
             hits: Hits::default(),
             error: None,
             busy: false,
+            creating: None,
             pending_action: None,
         }
     }
@@ -276,12 +434,47 @@ impl CodeHomeView {
         }
     }
 
-    pub fn tab_title(&self) -> &'static str {
+    /// What the tab is called. A creation names its worktree for as long as
+    /// it runs, so the tab already says where the agent is about to appear.
+    pub fn tab_title(&self) -> String {
+        if let Some(creating) = &self.creating {
+            let state = word(if creating.failed.is_some() {
+                Word::CreateFailedShort
+            } else {
+                Word::Creating
+            });
+            return format!("{} · {state}", creating.name);
+        }
         word(match self.step {
             CodeHomeStep::Start => Word::OpenProjectTab,
             CodeHomeStep::NewWorktree => Word::NewWorktree,
             CodeHomeStep::NewSession => Word::NewSession,
         })
+        .to_owned()
+    }
+
+    /// The host's word on how far the creation has got. `None` changes
+    /// nothing: a host that has not answered yet, or cannot, says nothing.
+    pub fn set_create_progress(&mut self, progress: Option<WorktreeCreateProgress>) -> bool {
+        let Some(creating) = self.creating.as_mut() else {
+            return false;
+        };
+        if creating.failed.is_some() || progress.is_none() || creating.progress == progress {
+            return false;
+        }
+        creating.progress = progress;
+        true
+    }
+
+    /// The creation's list as the last frame would draw it.
+    #[cfg(test)]
+    pub fn create_rows(&self) -> Option<Vec<StepRow>> {
+        self.creating.as_ref().map(Creating::rows)
+    }
+
+    #[cfg(test)]
+    pub fn failed_rects(&self) -> Option<(Rect, Rect)> {
+        self.hits.back.zip(self.hits.retry)
     }
 
     /// Project targeted when this tab is in `NewWorktree` or `NewSession` mode.
@@ -315,6 +508,7 @@ impl CodeHomeView {
     fn enter_form(&mut self, default_agent: Option<&str>) {
         self.error = None;
         self.busy = false;
+        self.creating = None;
         self.scroll = 0.0;
         self.agent_picker.close();
         if let Some(agent_id) = default_agent
@@ -376,6 +570,7 @@ impl CodeHomeView {
         self.scroll = 0.0;
         self.error = None;
         self.busy = false;
+        self.creating = None;
         self.agent_picker.close();
         self.focus = Focus::OpenFolder;
     }
@@ -389,9 +584,43 @@ impl CodeHomeView {
         }
     }
 
+    /// What went wrong. A creation keeps its list and fails on the step it
+    /// had reached; anything else is a line on the form.
     pub fn set_error(&mut self, message: String) {
         self.busy = false;
+        if let Some(creating) = self.creating.as_mut() {
+            creating.failed = Some(message);
+            creating.ended = Some(Instant::now());
+            self.focus = Focus::Retry;
+            return;
+        }
         self.error = Some(message);
+    }
+
+    /// The form again, as it was filled in.
+    fn back_to_form(&mut self) -> bool {
+        self.creating = None;
+        self.busy = false;
+        self.error = None;
+        self.scroll = 0.0;
+        self.focus = Focus::Name;
+        true
+    }
+
+    /// The same request again, from the first step.
+    fn retry_create(&mut self) -> bool {
+        let Some(creating) = self.creating.as_mut() else {
+            return false;
+        };
+        let now = Instant::now();
+        creating.failed = None;
+        creating.ended = None;
+        creating.progress = None;
+        creating.started = now;
+        creating.bar = ProgressBar::new(ProgressMode::Indeterminate, now);
+        self.pending_action = Some(creating.request.clone());
+        self.busy = true;
+        true
     }
 
     pub fn take_action(&mut self) -> Option<CodeHomeAction> {
@@ -459,14 +688,31 @@ impl CodeHomeView {
                 };
                 self.error = None;
                 self.busy = true;
-                self.pending_action = Some(CodeHomeAction::CreateWorktree {
+                self.agent_picker.close();
+                let folder = display_path(&ctx.parent_folder.join(&name));
+                let agent_label = agent.as_ref().map(|a| a.label.clone());
+                let request = CodeHomeAction::CreateWorktree {
                     project_id: ctx.project_id,
-                    name,
+                    name: name.clone(),
                     base: ctx.base,
                     folder: ctx.custom_folder.then_some(ctx.parent_folder),
                     agent,
                     start_in: self.start_in,
+                };
+                let now = Instant::now();
+                self.creating = Some(Creating {
+                    request: request.clone(),
+                    name,
+                    folder,
+                    agent: agent_label,
+                    started: now,
+                    ended: None,
+                    progress: None,
+                    failed: None,
+                    bar: ProgressBar::new(ProgressMode::Indeterminate, now),
                 });
+                self.scroll = 0.0;
+                self.pending_action = Some(request);
                 true
             }
         }
@@ -532,6 +778,10 @@ impl CodeHomeView {
             Some(Hover::Cancel)
         } else if over(self.hits.submit, x, y) {
             Some(Hover::Submit)
+        } else if over(self.hits.back, x, y) {
+            Some(Hover::Back)
+        } else if over(self.hits.retry, x, y) {
+            Some(Hover::Retry)
         } else {
             None
         }
@@ -965,6 +1215,278 @@ impl CodeHomeView {
         self.content_height = y + self.scroll + SIDE_MARGIN;
     }
 
+    /// The creation's page: what is being made, then one line per step.
+    fn draw_creating(&mut self, scene_out: &mut Scene, root: Affine) {
+        // Taken out for the frame: its rows are drawn with the engine, which
+        // is this view's too.
+        let Some(mut creating) = self.creating.take() else {
+            return;
+        };
+        let p = theme::p();
+        let now = Instant::now();
+        let (vw, vh) = self.viewport;
+        let col_w = (vw - SIDE_MARGIN * 2.0).clamp(280.0, COL_W);
+        let col_x = ((vw - col_w) * 0.5).max(SIDE_MARGIN);
+        let top = (vh * 0.12).clamp(SIDE_MARGIN, 96.0);
+        let mut y = top - self.scroll;
+        let failed = creating.failed.is_some();
+
+        let _col = inspect::scope(
+            "CodeHomeCreating",
+            "column",
+            root,
+            scene::rect(col_x, y, col_w, self.content_height),
+            |r| {
+                r.property("state", if failed { "failed" } else { "running" }, "page");
+            },
+        );
+
+        // Which project, as the form said it.
+        if let Some(project) = self.new_worktree.as_ref().map(|c| c.project_name.clone()) {
+            let line = theme::role::meta().metrics.line_height;
+            self.draw_icon_line(
+                scene_out,
+                root,
+                Rect::new(col_x, y, col_w, line),
+                icons::FOLDER,
+                ROW_ICON,
+                &project,
+                theme::role::meta(),
+                p.text_dim,
+                p.text_dim,
+            );
+            y += line + LABEL_GAP;
+        }
+
+        // What is being made, and where.
+        let title_style = theme::role::subtitle().with_weight(theme::FontWeight::SemiBold);
+        let title_h = title_style.metrics.line_height;
+        let title = word(if failed {
+            Word::CouldNotCreateNamed
+        } else {
+            Word::CreatingNamed
+        })
+        .replace("{name}", &creating.name);
+        self.draw_icon_line(
+            scene_out,
+            root,
+            Rect::new(col_x, y, col_w, title_h),
+            icons::GIT_BRANCH,
+            TITLE_ICON,
+            &title,
+            title_style,
+            p.text,
+            if failed { p.notice_fg } else { p.text_dim },
+        );
+        y += title_h + LABEL_GAP;
+        let text_x = col_x + TITLE_ICON + ICON_GAP;
+        let text_w = (col_x + col_w - text_x).max(0.0);
+        let folder = self
+            .engine
+            .elided_middle(&creating.folder, theme::role::meta(), text_w);
+        let folder = self.engine.simple_layout(&folder, theme::role::meta());
+        scene::draw_layout(scene_out, root, &folder, text_x, y, Some(p.text_dim));
+        y += folder.height() + GROUP_GAP;
+
+        let rows = creating.rows();
+        // A host that has not said where it is: the work is still moving.
+        let unplaced = !failed && rows.iter().all(|row| row.state == StepState::Waiting);
+        if unplaced {
+            creating.bar.set_mode(ProgressMode::Indeterminate, now);
+            creating.bar.draw(
+                scene_out,
+                root,
+                Rect::new(col_x, y, col_w, STEP_BAR_H),
+                now,
+                1.0,
+            );
+            y += STEP_BAR_H + LABEL_GAP;
+        }
+
+        let label_x = col_x + STEP_ICON + ICON_GAP;
+        let label_w = (col_x + col_w - label_x).max(0.0);
+        for row in &rows {
+            let line = Rect::new(col_x, y, col_w, STEP_H);
+            let _step = inspect::scope(
+                "CodeHomeStep",
+                "row",
+                root,
+                scene::rect(line.x, line.y, line.w, line.h),
+                |r| {
+                    r.property(
+                        "state",
+                        match row.state {
+                            StepState::Waiting => "waiting",
+                            StepState::Running => "running",
+                            StepState::Done => "done",
+                            StepState::Failed => "failed",
+                        },
+                        "step",
+                    );
+                },
+            );
+            // The mark: a ring until the step is reached.
+            let mark = match row.state {
+                StepState::Waiting => None,
+                StepState::Running => Some((icons::CIRCLE_NOTCH, p.accent)),
+                StepState::Done => Some((icons::CHECK, p.success)),
+                StepState::Failed => Some((icons::WARNING, p.notice_fg)),
+            };
+            match mark {
+                Some((glyph, ink)) => {
+                    let icon = self.engine.icon_layout(glyph, STEP_ICON);
+                    scene::draw_layout(
+                        scene_out,
+                        root,
+                        &icon,
+                        col_x,
+                        scene::centre_y_in(&icon, line),
+                        Some(ink),
+                    );
+                }
+                None => scene::stroke(
+                    scene_out,
+                    root,
+                    p.text_dim,
+                    1.25,
+                    &scene::circle(col_x + STEP_ICON * 0.5, line.y + line.h * 0.5, STEP_RING_R),
+                ),
+            }
+            // The quiet words at the right end, then the label in what is left.
+            let mut label_room = label_w;
+            if let Some(aside) = &row.aside {
+                let shown = self
+                    .engine
+                    .elided_middle(aside, theme::role::meta(), label_w * 0.5);
+                let aside = self.engine.simple_layout(&shown, theme::role::meta());
+                scene::draw_layout(
+                    scene_out,
+                    root,
+                    &aside,
+                    col_x + col_w - aside.width(),
+                    scene::centre_y_in(&aside, line),
+                    Some(p.text_dim),
+                );
+                label_room = (label_w - aside.width() - PAIR_GAP).max(0.0);
+            }
+            let style = if matches!(row.state, StepState::Running | StepState::Failed) {
+                theme::role::row().with_weight(theme::FontWeight::Medium)
+            } else {
+                theme::role::row()
+            };
+            let shown = self.engine.elided_middle(&row.label, style, label_room);
+            let label = self.engine.simple_layout(&shown, style);
+            scene::draw_layout(
+                scene_out,
+                root,
+                &label,
+                label_x,
+                scene::centre_y_in(&label, line),
+                Some(if row.state == StepState::Waiting {
+                    p.text_dim
+                } else {
+                    p.text
+                }),
+            );
+            y += STEP_H;
+
+            if let Some(mode) = row.bar {
+                creating.bar.set_mode(mode, now);
+                creating.bar.draw(
+                    scene_out,
+                    root,
+                    Rect::new(label_x, y, label_w, STEP_BAR_H),
+                    now,
+                    1.0,
+                );
+                y += STEP_BAR_H;
+            }
+            if let Some(note) = &row.note {
+                y = self.draw_hint(scene_out, root, label_x, y, label_w, note, p.text_dim);
+            }
+            if let Some(error) = &row.error {
+                y = self.draw_hint(
+                    scene_out,
+                    root,
+                    label_x,
+                    y - HINT_GAP,
+                    label_w,
+                    error,
+                    p.notice_fg,
+                );
+            }
+            if row.bar.is_some() || row.note.is_some() || row.error.is_some() {
+                y += LABEL_GAP;
+            }
+        }
+
+        // A failure the host never placed on a step still has to be read.
+        if failed
+            && rows.iter().all(|row| row.error.is_none())
+            && let Some(error) = creating.failed.clone()
+        {
+            y = self.draw_hint(scene_out, root, col_x, y, col_w, &error, p.notice_fg);
+        }
+
+        // How long it has been, and what a failure can be answered with.
+        y += ACTIONS_GAP;
+        let elapsed = creating
+            .ended
+            .unwrap_or(now)
+            .saturating_duration_since(creating.started)
+            .as_secs();
+        if elapsed >= ELAPSED_AFTER_SECS {
+            let clock = self
+                .engine
+                .simple_layout(&format!("{elapsed} s"), theme::role::meta());
+            scene::draw_layout(
+                scene_out,
+                root,
+                &clock,
+                col_x,
+                scene::centre_y_in(&clock, Rect::new(col_x, y, col_w, button::H)),
+                Some(p.text_dim),
+            );
+        }
+        if failed {
+            let back_label = word(Word::BackToForm);
+            let retry_label = word(Word::Retry);
+            let widths = [
+                button::button_width(&mut self.engine, back_label),
+                button::button_width(&mut self.engine, retry_label),
+            ];
+            let rects = button::row_from_right(col_x + col_w, y, &widths);
+            let (back_rect, retry_rect) = (rects[0], rects[1]);
+            self.hits.back = Some(back_rect);
+            self.hits.retry = Some(retry_rect);
+            draw_button_enabled(
+                scene_out,
+                root,
+                &mut self.engine,
+                back_rect,
+                back_label,
+                ButtonRole::Secondary,
+                self.hover == Some(Hover::Back),
+                self.focus == Focus::Back,
+                true,
+            );
+            draw_button_enabled(
+                scene_out,
+                root,
+                &mut self.engine,
+                retry_rect,
+                retry_label,
+                ButtonRole::Primary,
+                self.hover == Some(Hover::Retry),
+                self.focus == Focus::Retry,
+                true,
+            );
+        }
+        y += button::H;
+        self.content_height = y + self.scroll + SIDE_MARGIN;
+        self.creating = Some(creating);
+    }
+
     /// The form's stops, in reading order.
     fn stops(&self) -> &'static [Focus] {
         match self.step {
@@ -1023,6 +1545,28 @@ impl View for CodeHomeView {
     ) -> bool {
         if self.busy {
             return true;
+        }
+        if self.creating.is_some() {
+            // Only a creation that failed is still here with the keyboard.
+            return match key {
+                Key::Named(NamedKey::Escape) => self.back_to_form(),
+                Key::Named(NamedKey::Tab | NamedKey::ArrowLeft | NamedKey::ArrowRight) => {
+                    self.focus = if self.focus == Focus::Retry {
+                        Focus::Back
+                    } else {
+                        Focus::Retry
+                    };
+                    true
+                }
+                Key::Named(NamedKey::Enter | NamedKey::Space) => {
+                    if self.focus == Focus::Back {
+                        self.back_to_form()
+                    } else {
+                        self.retry_create()
+                    }
+                }
+                _ => true,
+            };
         }
         if self.step == CodeHomeStep::Start {
             return match key {
@@ -1098,13 +1642,20 @@ impl View for CodeHomeView {
                 }
                 pressed
             }
-            Focus::OpenFolder => false,
+            Focus::OpenFolder | Focus::Back | Focus::Retry => false,
         }
     }
 
     fn mouse_down(&mut self, _ws: &mut WorkspaceDoc, x: f32, y: f32, _ctrl: bool) -> bool {
         if self.busy {
             return true;
+        }
+        if self.creating.is_some() {
+            return match self.hit_at(x, y) {
+                Some(Hover::Back) => self.back_to_form(),
+                Some(Hover::Retry) => self.retry_create(),
+                _ => true,
+            };
         }
         if self.agent_picker.is_open() {
             // Pressing the field again closes its list.
@@ -1161,7 +1712,7 @@ impl View for CodeHomeView {
                 true
             }
             Some(Hover::Submit) => self.try_submit(),
-            None => false,
+            Some(Hover::Back | Hover::Retry) | None => false,
         }
     }
 
@@ -1260,6 +1811,10 @@ impl View for CodeHomeView {
 
         if self.step == CodeHomeStep::Start {
             self.draw_start(scene_out, root);
+            return;
+        }
+        if self.creating.is_some() {
+            self.draw_creating(scene_out, root);
             return;
         }
         self.draw_form(scene_out, root, caret_on);

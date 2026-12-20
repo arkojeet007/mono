@@ -47,7 +47,97 @@ fn active(connection: &rusqlite::Connection, turn: Turn) -> Result<(Uuid, Uuid),
     Ok((id(row.0)?, id(row.1)?))
 }
 
+use crate::reach::{Access, Decision, Launch, Refusal};
+
+fn prefix(
+    tx: &rusqlite::Connection,
+    bot: Uuid,
+    thread: Uuid,
+    room: bool,
+    now: i64,
+    limit: usize,
+    take: bool,
+) -> Result<Vec<(String, String)>, Error> {
+    let batch = if room {
+        floor::prefix(&tx, thread, bot, now, limit, take)?
+    } else {
+        tx.prepare("SELECT o.id,o.message FROM obligations o JOIN inbox i ON i.id=o.id JOIN messages m ON m.id=o.message WHERE o.bot=?1 AND o.thread=?2 AND o.state IN ('owed','delivered') AND (o.state='delivered' OR json_extract(CAST(m.payload AS TEXT),'$.deadline_ms') IS NULL OR json_extract(CAST(m.payload AS TEXT),'$.deadline_ms')>=?3) AND NOT EXISTS(SELECT 1 FROM routine_occurrences ro WHERE ro.message=m.id AND ro.state='queued' AND ro.deadline_ms<=?3) ORDER BY m.sequence,o.id LIMIT ?4")?.query_map(params![bot.to_string(),thread.to_string(),now,limit as u64],|r|Ok((r.get(0)?,r.get(1)?)))?.collect::<Result<_,_>>()?
+    };
+
+    Ok(batch)
+}
+
 impl Database {
+    /// Preview exactly the ordered queue used below, without charging a
+    /// Room handoff. A declined head is settled alone. No provider starts.
+    pub(crate) fn preview(
+        &mut self,
+        bot: Uuid,
+        thread: Uuid,
+        now: i64,
+        proof: Option<&crate::membership::ProfileWorkspaces>,
+    ) -> Result<Option<Launch>, Error> {
+        let c = &self.connection;
+        let needed:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM bots WHERE id=?1 AND scope='profile')
+            OR EXISTS(SELECT 1 FROM turns WHERE bot=?1 AND thread=?2 AND json_type(CAST(details AS TEXT),'$.workspace') IS NOT NULL)
+            OR EXISTS(SELECT 1 FROM inbox i JOIN messages m ON m.id=i.message WHERE i.bot=?1 AND i.thread=?2
+                AND json_type(CAST(m.payload AS TEXT),'$.workspace') IS NOT NULL)",
+            params![bot.to_string(),thread.to_string()], |r|r.get(0))?;
+        if !needed {
+            return Ok(None);
+        }
+        let head = prefix(c, bot, thread, floor::is_room(c, thread)?, now, 1, false)?;
+        let Some((obligation, message)) = head.first() else {
+            return Ok(Some(Launch::Skip));
+        };
+        crate::database::compatibility::check_message(c, message)?;
+        let task = match crate::reach::decision(c, bot, obligation, proof)? {
+            Decision::Run(task) => task,
+            Decision::Refuse(reason) => {
+                let (code, workspace) = match reason {
+                    Refusal::Untraced => ("workspace_untraced", None),
+                    Refusal::Unavailable(id) => ("workspace_unavailable", Some(id)),
+                };
+                tracing::info!(target:"koru_bots::scope",%bot,%thread,?workspace,question=2,"request refused");
+                self.refuse_work(bot, thread, obligation, code, workspace, now)?;
+                return Ok(Some(Launch::Skip));
+            }
+        };
+        // The saved provider row is keyed by session id. Only the most
+        // recent task with an identical recorded boundary can be its source.
+        let prior:Option<(String,Vec<u8>)>=c.query_row(
+            "SELECT session,details FROM turns WHERE bot=?1 AND thread=?2 AND session IS NOT NULL
+            ORDER BY generation DESC LIMIT 1",params![bot.to_string(),thread.to_string()],
+            |r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+        let resume = match prior {
+            Some((session, bytes)) if crate::reach::Task::details(&bytes)? == task => {
+                Some(id(session)?)
+            }
+            _ => None,
+        };
+        Ok(Some(Launch::Start { task, resume }))
+    }
+
+    pub(crate) fn preview_origin(
+        &self,
+        bot: Uuid,
+        thread: Uuid,
+        now: i64,
+    ) -> Result<Option<String>, Error> {
+        let c = &self.connection;
+        let head = prefix(c, bot, thread, floor::is_room(c, thread)?, now, 1, false)?;
+        let Some((_, message)) = head.first() else {
+            return Ok(None);
+        };
+        Ok(c.query_row(
+            "SELECT sender.name FROM bot_dispatches d JOIN bots sender ON sender.id=d.sender
+                JOIN bots target ON target.id=d.recipient AND target.owner=sender.owner
+                WHERE d.message=?1 AND d.recipient=?2",
+            params![message, bot.to_string()],
+            |r| r.get(0),
+        )
+        .optional()?)
+    }
     /// The worker carrier supplies a registered incarnation and session. The
     /// actor admits only one running turn for this pair; other threads can run.
     pub fn claim_messages(
@@ -60,7 +150,17 @@ impl Database {
         budget: usize,
         now: i64,
     ) -> Result<Option<Delivery>, Error> {
-        self.claim_with_provenance(bot, thread, worker, session, resume, budget, now, None)
+        self.claim_with_provenance(
+            bot,
+            thread,
+            worker,
+            session,
+            resume,
+            budget,
+            now,
+            None,
+            Access::default(),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -74,6 +174,7 @@ impl Database {
         budget: usize,
         now: i64,
         provenance: Option<&crate::carrier::LaunchProvenance>,
+        access: Access<'_>,
     ) -> Result<Option<Delivery>, Error> {
         // A caller that left no room for ordinary framing has a context/config
         // error. It must not turn valid user work into a terminal refusal.
@@ -97,7 +198,7 @@ impl Database {
         }
         loop {
             match self.claim_bounded(
-                bot, thread, worker, session, &resume, budget, now, limit, provenance,
+                bot, thread, worker, session, &resume, budget, now, limit, provenance, access,
             ) {
                 Err(Error::InputTooSmall) if limit > 1 => limit /= 2,
                 result => return result,
@@ -116,6 +217,7 @@ impl Database {
         now: i64,
         limit: usize,
         provenance: Option<&crate::carrier::LaunchProvenance>,
+        access: Access<'_>,
     ) -> Result<Option<Delivery>, Error> {
         if worker.is_nil() || session.is_nil() {
             return Err(Error::InvalidRequest);
@@ -135,11 +237,30 @@ impl Database {
             return Ok(None);
         }
         expire(&tx, now)?;
-        let owed = if room {
-            floor::prefix(&tx, thread, bot, now, limit)?
-        } else {
-            tx.prepare("SELECT o.id,o.message FROM obligations o JOIN inbox i ON i.id=o.id JOIN messages m ON m.id=o.message WHERE o.bot=?1 AND o.thread=?2 AND o.state IN ('owed','delivered') AND (o.state='delivered' OR json_extract(CAST(m.payload AS TEXT),'$.deadline_ms') IS NULL OR json_extract(CAST(m.payload AS TEXT),'$.deadline_ms')>=?3) AND NOT EXISTS(SELECT 1 FROM routine_occurrences ro WHERE ro.message=m.id AND ro.state='queued' AND ro.deadline_ms<=?3) ORDER BY m.sequence,o.id LIMIT ?4")?.query_map(params![bot.to_string(),thread.to_string(),now,limit as u64],|r|Ok((r.get(0)?,r.get(1)?)))?.collect::<Result<_,_>>()?
-        };
+        let mut owed = prefix(&tx, bot, thread, room, now, limit, true)?;
+        let mut count = 0;
+        let mut origin = None;
+        for (obligation, message) in &owed {
+            crate::database::compatibility::check_message(&tx, message)?;
+            if crate::reach::decision(&tx, bot, obligation, access.proof)?
+                != Decision::Run(access.expected)
+            {
+                tracing::info!(target:"koru_bots::scope", %bot,%thread,count, "new task boundary");
+                if count == 0 {
+                    return Ok(None);
+                }
+                break;
+            }
+            if owed.len() > 1 && !room {
+                let next = crate::reach::origin(&tx, message)?;
+                if count > 0 && origin != next {
+                    break;
+                }
+                origin = next;
+            }
+            count += 1;
+        }
+        owed.truncate(count);
         if owed.is_empty() {
             let paused = room && floor::pause_if_exhausted(&tx, &thread.to_string(), now)?;
             tx.commit()?;
@@ -161,7 +282,10 @@ impl Database {
         };
         tx.execute("UPDATE questions SET state='cancelled',delivery_state='sent' WHERE state='open' AND turn IN (SELECT id FROM turns WHERE bot=?1 AND thread=?2)",params![bot.to_string(),thread.to_string()])?;
         let grant = crate::routines::grant(&tx, bot, thread)?;
-        let details = crate::carrier::turn_details(provenance, None)?;
+        let mut details = crate::carrier::turn_details(provenance, None)?;
+        if let Some(task) = access.expected {
+            details = task.stamp(details)?;
+        }
         tx.execute("INSERT INTO turns(id,thread,bot,session,grant,state,generation,worker_incarnation,details,created_at_ms,reply_message) VALUES (?1,?2,?3,?4,?5,'running',?6,?7,?8,?9,?10)",params![turn.id.to_string(),thread.to_string(),bot.to_string(),session.to_string(),grant,generation,worker.to_string(),details,now,Uuid::new_v4().to_string()])?;
         let boundary: u64 = tx.query_row(
             "SELECT COALESCE(MAX(sequence),0) FROM messages WHERE thread=?1",
@@ -238,6 +362,7 @@ impl Database {
                     .map_err(Error::from)
                     .and_then(|(sequence, sender, kind, payload, created_at_ms)| {
                         Ok(Message {
+                            published_reply: false,
                             id: id(message.clone())?,
                             sequence,
                             sender,
@@ -373,6 +498,22 @@ impl Database {
     /// have established that every previous worker incarnation is gone.
     pub fn recover_interrupted_turns(&mut self) -> Result<usize, Error> {
         let tx = self.connection.transaction()?;
+        // No dispatch was granted. Interrupted work may still ask again,
+        // but a completed task must not leave a runnable intent behind.
+        let refusal = crate::operations::Outcome::Refused {
+            stable_code: "task_ended".into(),
+        };
+        tx.execute(
+            "UPDATE operations SET state='refused',outcome=?1
+            WHERE state='recorded' AND lease IS NULL AND EXISTS(
+                SELECT 1 FROM tool_calls c JOIN turns t ON t.id=c.turn
+                WHERE c.binding=operations.recorded_call AND (t.state IN ('answered','stopped')
+                  OR (t.state='interrupted' AND NOT EXISTS(
+                    SELECT 1 FROM deliveries d JOIN delivery_obligations x ON x.delivery=d.id
+                    JOIN obligations o ON o.id=x.obligation
+                    WHERE d.turn=t.id AND o.state IN ('owed','delivered')))))",
+            [encode(&refusal)?],
+        )?;
         tx.execute("UPDATE credentials SET revoked=1 WHERE revoked=0", [])?;
         tx.execute("UPDATE deliveries SET state='unknown' WHERE state='offered' AND turn IN (SELECT id FROM turns WHERE state='running')",[])?;
         let count = tx.execute(

@@ -35,11 +35,11 @@ fn card(token: u128) -> BotWorkSemantics {
 }
 
 #[test]
-fn both_hosts_publish_the_card_and_route_only_its_painted_actions() {
+fn main_chat_routes_only_painted_actions_at_either_offset() {
     let cx = shell();
-    for (host, offset) in [(MAIN, (130.0, 60.0)), (PANE, (0.0, 0.0))] {
+    for offset in [(130.0, 60.0), (0.0, 0.0)] {
         let mut shown = card(1);
-        let root = card_node(&cx, host, shown.clone(), offset);
+        let root = card_node(&cx, MAIN, shown.clone(), offset);
         assert_eq!(root.role, Role::Group);
         assert_eq!(root.label.as_deref(), Some("Needs you"));
         assert_eq!(

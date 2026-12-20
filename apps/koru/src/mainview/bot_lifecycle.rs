@@ -134,6 +134,25 @@ impl MainView {
         let Some(bot) = view.bot() else {
             return false;
         };
+        if view.take_chat_context() {
+            let chat = view.chat_id();
+            let at = to_window(view.thread_anchor());
+            let picks = self.explore.bots_mut().thread_picker(bot, chat);
+            if !picks.is_empty() {
+                let mut items: Vec<_> = picks.into_iter().map(MenuAction::ThreadPick).collect();
+                items.push(MenuAction::ThreadDetails);
+                return self.open_subject_menu_hung(
+                    MenuSubject::BotChat { bot, tab, chat },
+                    items,
+                    at,
+                    super::MenuAnchor::Cursor,
+                );
+            }
+            return self.toggle_chat_context();
+        }
+        if let Some((chat, at)) = view.take_chat_menu() {
+            return self.open_inbox_menu(MenuSubject::BotChat { bot, tab, chat }, to_window(at));
+        }
         let actions = view.take_actions_request();
         let rows = view.lifecycle_rows();
         let row_menu = view
@@ -237,6 +256,16 @@ impl MainView {
         tab: u64,
         chat: koru_ai_ui::ChatId,
     ) -> bool {
+        self.ask_named_trash(bot, tab, chat, None)
+    }
+
+    pub(super) fn ask_named_trash(
+        &mut self,
+        bot: BotId,
+        tab: u64,
+        chat: koru_ai_ui::ChatId,
+        listed_title: Option<&str>,
+    ) -> bool {
         let Some(view) = self.asking_bot_tab(tab, bot) else {
             return self.say_asking_tab_gone();
         };
@@ -249,7 +278,11 @@ impl MainView {
         let Some(view) = self.asking_bot_tab(tab, bot) else {
             return self.say_asking_tab_gone();
         };
-        let Some((title, body, verb)) = view.conversation_trash_words(chat, work) else {
+        let words = match listed_title {
+            Some(title) => view.named_trash_words(chat, work, Some(title)),
+            None => view.conversation_trash_words(chat, work),
+        };
+        let Some((title, body, verb)) = words else {
             return false;
         };
         let lead = view.stops_words(work, true);

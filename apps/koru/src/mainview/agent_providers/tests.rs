@@ -4,6 +4,14 @@ use super::*;
 use crate::mainview::tab::TabView;
 use koru_session_protocol::{CapabilitySet, ErrorCode, ProviderKind};
 
+// Saving any provider preference publishes the entire snapshot to the
+// process-wide defaults for later tabs. Hold this across both the write
+// and the checks on a freshly opened tab, including Restore defaults.
+fn lock_agent_settings() -> std::sync::MutexGuard<'static, ()> {
+    static SETTINGS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    SETTINGS.lock().unwrap_or_else(|error| error.into_inner())
+}
+
 #[test]
 fn bots_capacity_uses_the_existing_global_owner_and_preserves_other_settings() {
     let mut view = MainView::new();
@@ -239,6 +247,7 @@ fn agents_menu() -> Vec<&'static str> {
 /// defaults brings every one back. The switch is stored on this machine.
 #[test]
 fn turning_an_agent_off_hides_it_everywhere_and_restore_brings_it_back() {
+    let _settings = lock_agent_settings();
     let mut view = MainView::new();
     assert!(view.open_settings_tab());
     assert!(agents_menu().contains(&"grok"));
@@ -303,6 +312,7 @@ fn settings_defaults(view: &MainView) -> AgentDefaults {
 /// Manual.
 #[test]
 fn the_default_permission_is_stored_and_reaches_every_chat_surface() {
+    let _settings = lock_agent_settings();
     let mut view = MainView::new();
     assert!(view.open_settings_tab());
     assert_eq!(settings_defaults(&view), AgentDefaults::default());
@@ -350,6 +360,7 @@ fn the_default_permission_is_stored_and_reaches_every_chat_surface() {
 /// last agent used, and Restore defaults goes back to Auto.
 #[test]
 fn the_default_agent_is_stored_and_falls_back_when_turned_off() {
+    let _settings = lock_agent_settings();
     let mut view = MainView::new();
     assert!(view.open_settings_tab());
     view.perform_settings_request(koru_settings_ui::Request::SetDefaultAgent(Some(
@@ -455,6 +466,7 @@ fn the_agent_order_fills_in_the_built_in_order() {
 /// defaults puts the built-in order back.
 #[test]
 fn the_agent_order_reaches_the_menu_the_chats_and_the_page() {
+    let _settings = lock_agent_settings();
     let mut view = MainView::new();
     assert!(view.open_settings_tab());
     let mut order = agent_order(&[]);
@@ -502,6 +514,7 @@ fn the_agent_order_reaches_the_menu_the_chats_and_the_page() {
 /// **Agents › ends in Manage…, after a rule**, wherever the flyout opens.
 #[test]
 fn the_agents_menu_ends_in_manage_after_a_rule() {
+    let _settings = lock_agent_settings();
     let items = context_menu::agent_plus_items();
     assert_eq!(items.last(), Some(&context_menu::MenuAction::ManageAgents));
     assert_eq!(
@@ -574,6 +587,7 @@ fn split_mode_footer_reaches_agent_providers_from_pane_and_chat_tab() {
 /// as they are not that page's.
 #[test]
 fn the_favorite_models_are_stored_roaming_and_reach_the_chats() {
+    let _settings = lock_agent_settings();
     let mut view = MainView::new();
     assert!(
         !view.save_favorite_models_from_chat(),

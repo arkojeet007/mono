@@ -2,7 +2,11 @@
 
 //! The active tab supplies Library data. No document/history target is used
 //! as Bot authority, and no second reader or editor lives in this host.
-use super::{MainView, tab::TabView};
+use super::{
+    MainView,
+    chat_requests::{ChatHost, ChatRequest},
+    tab::TabView,
+};
 
 #[cfg(test)]
 mod tests;
@@ -77,7 +81,11 @@ impl MainView {
         matches!(&tab.view, TabView::Bot(view) if view.context_subject(tab.id).is_some())
     }
     pub(super) fn context_sections(&self) -> Vec<Section> {
-        if self.has_bot_context() {
+        if self.has_bot_context()
+            && matches!(&self.tabs().active_tab().view,TabView::Bot(view) if view.ranked_threads())
+        {
+            SECTIONS_ORDER[1..].to_vec()
+        } else if self.has_bot_context() {
             SECTIONS_ORDER.to_vec()
         } else if self.snapshot_target_agrees() {
             Section::visible()
@@ -117,7 +125,23 @@ impl MainView {
                 )
             })
     }
+    pub(super) fn toggle_chat_context(&mut self) -> bool {
+        self.sync_bot_context();
+        if !self.has_bot_context() {
+            return false;
+        }
+        if !self.context.is_open() {
+            let first = self.context_sections()[0];
+            self.context_view.select(first);
+        }
+        self.toggle_context()
+    }
     pub(super) fn sync_bot_context(&mut self) -> bool {
+        if self.context_view.section() == Section::Threads
+            && matches!(&self.tabs().active_tab().view, TabView::Bot(view) if view.ranked_threads())
+        {
+            self.context_view.select(Section::Routines);
+        }
         let data = self.active_context_library();
         if data.is_some() {
             if !SECTIONS_ORDER.contains(&self.context_view.section()) {
@@ -158,6 +182,7 @@ impl MainView {
                 TabView::Bot(view) => {
                     let visible = active.is_some()
                         && view.context_subject(tab.id).map(|d| (d.tab, d.instance)) == active;
+                    view.set_chat_context_visible(visible);
                     if visible && section == Section::Threads {
                         view.conversation_list_moved();
                     }
@@ -333,7 +358,7 @@ impl MainView {
             }
         }
     }
-    fn dismiss_bot_context(&mut self) {
+    pub(super) fn dismiss_bot_context(&mut self) {
         self.return_bot_context_focus();
         if self.bot_context.floating {
             self.context.set_immediately(false);
@@ -397,6 +422,31 @@ impl MainView {
                 && self.cloud_watch.routes.can_view(bot.as_uuid())
                 && self.choose_bot_roster_action(Some(bot), super::MenuAction::ControlCloud);
         }
+        if action == Action::ChatMenu {
+            use crate::bots::view::context_library::CHAT_MENU;
+            let Some(rect) = self
+                .bot_context
+                .with_frame(|f| f.node(CHAT_MENU).map(|n| n.rect))
+                .flatten()
+            else {
+                return false;
+            };
+            let tab = self.tabs().active_tab();
+            let TabView::Bot(view) = &tab.view else {
+                return false;
+            };
+            let Some(bot) = view.bot() else {
+                return false;
+            };
+            return self.open_inbox_menu(
+                super::MenuSubject::BotChat {
+                    bot,
+                    tab: tab.id,
+                    chat: view.chat_id(),
+                },
+                (rect.x, rect.y + rect.h),
+            );
+        }
         if let Action::Section(section) = &action {
             let changed = self.context_view.select(*section);
             self.sync_bot_context();
@@ -408,7 +458,7 @@ impl MainView {
             return true;
         }
         if let Action::Routine(crate::bots::view::context_routines::Action::Metrics(id)) = &action {
-            return self.open_metrics(koru_ai_core::bots::MetricsScope::Routine(*id));
+            return self.handle_chat_request(ChatRequest::Metrics(*id));
         }
         let dismiss = matches!(action, Action::Open(_) | Action::Thread(_));
         let changed = match self.active_view() {
@@ -429,30 +479,7 @@ impl MainView {
         if let Some((seed, bot)) = timing {
             self.begin_routine_timing(bot, tab, seed);
         }
-        // *Instructions* open as a note, in a tab of their own.
-        let note = match self.active_view() {
-            TabView::Bot(view) => view.take_routine_note_request().zip(view.bot()),
-            _ => None,
-        };
-        if let Some(((schedule, name), bot)) = note {
-            self.open_routine_note(
-                bot,
-                crate::bots::routine_note::NoteSource::Instructions(schedule),
-                &name,
-            );
-        }
-        // A seen list opens the same way (2026-11-25).
-        let seen = match self.active_view() {
-            TabView::Bot(view) => view.take_seen_list_request().zip(view.bot()),
-            _ => None,
-        };
-        if let Some((list, bot)) = seen {
-            self.open_routine_note(
-                bot,
-                crate::bots::routine_note::NoteSource::Seen(list.clone()),
-                &list,
-            );
-        }
+        self.open_routine_notes();
         // *Delete* asks first, in the window's one confirm.
         let delete = match self.active_view() {
             TabView::Bot(view) => view.take_routine_delete_request().zip(view.bot()),
@@ -631,114 +658,10 @@ impl MainView {
         &self,
         cx: &super::accessibility::Shell,
     ) -> Option<koru_workspace_host::accessibility::SemanticNode> {
-        use crate::bots::view::context_library::BODY;
-        use accesskit::{Action as A, Role};
-        use koru_workspace_host::accessibility::SemanticNode;
         if !self.bot_context_current() || !self.bot_context_unobstructed() {
             return None;
         }
-        let data = self.bot_context.data.as_ref()?;
-        let children = self
-            .bot_context
-            .with_frame(|frame| {
-                let mut nodes: Vec<_> = frame.nodes.iter().filter(|node| node.focusable).collect();
-                nodes.sort_by_key(|node| match node.key {
-                    Some(crate::bots::view::context_library::THREADS_SECTION) => 0,
-                    Some(crate::bots::view::context_library::ROUTINES_SECTION) => 1,
-                    Some(crate::bots::view::context_library::ARTIFACTS_SECTION) => 2,
-                    Some(crate::bots::view::context_library::PROFILE_SECTION) => 3,
-                    _ => 4,
-                });
-                nodes
-                    .into_iter()
-                    .filter_map(|node| {
-                        let key = node.key?;
-                        let label = match node.label.as_ref()? {
-                            koru_draw::el::Name::Text(words) => words.clone(),
-                            koru_draw::el::Name::Key(words) => {
-                                koru_i18n::t(data.lang, *words).into()
-                            }
-                        };
-                        // A Routine's switch is a switch: on or off as the
-                        // owner last confirmed, never by color alone.
-                        let switch = data
-                            .routines
-                            .as_ref()
-                            .and_then(|routines| routines.switch_state(key));
-                        let mut control = SemanticNode::new(
-                            self.context_occurrence(cx, key)?,
-                            if switch.is_some() {
-                                Role::Switch
-                            } else {
-                                Role::Button
-                            },
-                        )
-                        .with_label(label)
-                        .disabled(node.disabled);
-                        if let Some(on) = switch {
-                            control = control.with_toggled(on);
-                        } else if let Some(selected) = node.selected {
-                            control = control.with_selected(selected);
-                        }
-                        if let Some(bounds) = node
-                            .hit_region()
-                            .filter(|bounds| bounds.w > 0.0 && bounds.h > 0.0)
-                        {
-                            control = control.with_bounds(bounds);
-                        }
-                        if !node.disabled {
-                            control = control.with_actions([A::Click, A::Focus]);
-                        }
-                        Some(control)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let mut label = koru_i18n::t(
-            data.lang,
-            if data.section == Section::BotProfile {
-                koru_i18n::Key::SetupProfileLabel
-            } else if data.section == Section::Threads {
-                koru_i18n::Key::BotThreads
-            } else if data.section == Section::Routines {
-                koru_i18n::Key::BotsRoutines
-            } else {
-                koru_i18n::Key::BotsLibrary
-            },
-        )
-        .to_owned();
-        if matches!(data.section, Section::Routines | Section::BotProfile) {
-            // Read-only observations are semantic text too, not just paint
-            // between actionable controls. Use the same allocated frame.
-            if let Some(lines) = self.bot_context.with_frame(|frame| {
-                frame
-                    .nodes
-                    .iter()
-                    .filter(|node| !node.focusable)
-                    .filter_map(|node| match node.label.as_ref()? {
-                        koru_draw::el::Name::Text(value) => Some(value.clone()),
-                        koru_draw::el::Name::Key(words) => {
-                            Some(koru_i18n::t(data.lang, *words).to_owned())
-                        }
-                    })
-                    .collect::<Vec<_>>()
-            }) {
-                for line in lines {
-                    label.push_str(". ");
-                    label.push_str(&line);
-                }
-            }
-        }
-        for notice in &data.notices {
-            label.push_str(". ");
-            label.push_str(notice);
-        }
-        Some(
-            SemanticNode::new(self.context_occurrence(cx, BODY)?, Role::Group)
-                .with_label(label)
-                .with_bounds(self.bot_context.area)
-                .with_children(children),
-        )
+        panel_semantics(&self.bot_context, cx)
     }
     pub(super) fn bot_context_accessible_focus(
         &self,
@@ -818,4 +741,119 @@ impl MainView {
                 .unwrap_or(0),
         );
     }
+}
+
+pub(super) fn panel_semantics(
+    panel: &crate::bots::view::context_library::Surface,
+    cx: &super::accessibility::Shell,
+) -> Option<koru_workspace_host::accessibility::SemanticNode> {
+    let occurrence = |key| {
+        Some(cx.instance(
+            crate::bots::view::context_library::SURFACE,
+            panel.occurrence(key)?,
+            koru_workspace_host::accessibility::ControlPart::ROOT,
+        ))
+    };
+    use crate::bots::view::context_library::BODY;
+    use accesskit::{Action as A, Role};
+    use koru_workspace_host::accessibility::SemanticNode;
+    let data = panel.data.as_ref()?;
+    let children = panel
+        .with_frame(|frame| {
+            let mut nodes: Vec<_> = frame.nodes.iter().filter(|node| node.focusable).collect();
+            nodes.sort_by_key(|node| match node.key {
+                Some(crate::bots::view::context_library::THREADS_SECTION) => 0,
+                Some(crate::bots::view::context_library::ROUTINES_SECTION) => 1,
+                Some(crate::bots::view::context_library::ARTIFACTS_SECTION) => 2,
+                Some(crate::bots::view::context_library::PROFILE_SECTION) => 3,
+                _ => 4,
+            });
+            nodes
+                .into_iter()
+                .filter_map(|node| {
+                    let key = node.key?;
+                    let label = match node.label.as_ref()? {
+                        koru_draw::el::Name::Text(words) => words.clone(),
+                        koru_draw::el::Name::Key(words) => koru_i18n::t(data.lang, *words).into(),
+                    };
+                    // A Routine's switch is a switch: on or off as the
+                    // owner last confirmed, never by color alone.
+                    let switch = data
+                        .routines
+                        .as_ref()
+                        .and_then(|routines| routines.switch_state(key));
+                    let mut control = SemanticNode::new(
+                        occurrence(key)?,
+                        if switch.is_some() {
+                            Role::Switch
+                        } else {
+                            Role::Button
+                        },
+                    )
+                    .with_label(label)
+                    .disabled(node.disabled);
+                    if let Some(on) = switch {
+                        control = control.with_toggled(on);
+                    } else if let Some(selected) = node.selected {
+                        control = control.with_selected(selected);
+                    }
+                    if let Some(bounds) = node
+                        .hit_region()
+                        .filter(|bounds| bounds.w > 0.0 && bounds.h > 0.0)
+                    {
+                        control = control.with_bounds(bounds);
+                    }
+                    if !node.disabled {
+                        control = control.with_actions([A::Click, A::Focus]);
+                    }
+                    Some(control)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut label = koru_i18n::t(
+        data.lang,
+        if data.section == Section::BotProfile {
+            koru_i18n::Key::SetupProfileLabel
+        } else if data.section == Section::Threads {
+            koru_i18n::Key::BotThreads
+        } else if data.section == Section::Routines {
+            koru_i18n::Key::BotsRoutines
+        } else {
+            koru_i18n::Key::BotsLibrary
+        },
+    )
+    .to_owned();
+    if matches!(data.section, Section::Routines | Section::BotProfile) {
+        // Read-only observations are semantic text too, not just paint
+        // between actionable controls. Use the same allocated frame.
+        if let Some(lines) = panel.with_frame(|frame| {
+            frame
+                .nodes
+                .iter()
+                .filter(|node| !node.focusable)
+                .filter_map(|node| match node.label.as_ref()? {
+                    koru_draw::el::Name::Text(value) => Some(value.clone()),
+                    koru_draw::el::Name::Key(words) => {
+                        Some(koru_i18n::t(data.lang, *words).to_owned())
+                    }
+                })
+                .collect::<Vec<_>>()
+        }) {
+            for line in lines {
+                label.push_str(". ");
+                label.push_str(&line);
+            }
+        }
+    }
+    for notice in &data.notices {
+        label.push_str(". ");
+        label.push_str(notice);
+    }
+    Some(
+        SemanticNode::new(occurrence(BODY)?, Role::Group)
+            .with_label(label)
+            .with_bounds(panel.area)
+            .with_children(children),
+    )
 }

@@ -166,6 +166,39 @@ impl CreationDefaults for FakeDefaults {
     }
 }
 
+/// Use the real engine session with the same in-memory folder and Role
+/// adapters as the Person creation fixtures.
+pub(crate) fn directed_gateway(
+    session: Arc<Mutex<koru_bots_engine::operations::fixture::Session>>,
+    owner: UserScopeId,
+    workspace: WorkspaceId,
+    profile: ProfileId,
+) -> Gateway {
+    let mut fixture = CreationHarness::new();
+    let mut authority = FakeAuthority::new(workspace);
+    authority.profile = profile;
+    authority.owner.user_scope = owner;
+    fixture.authority = Arc::new(authority);
+    let mut gateway = fixture.gateway();
+    let engine = session.clone();
+    gateway.creation =
+        Arc::new(move |request| c::handle(&mut engine.lock().unwrap().db, request, 6));
+    gateway.call = Arc::new(move |request| {
+        person::handle(
+            &mut session.lock().unwrap().db,
+            &Default::default(),
+            &mut Default::default(),
+            request,
+            7,
+        )
+    });
+    gateway
+}
+
+pub(crate) fn directed_defaults() -> impl CreationDefaults {
+    FakeDefaults::with(Some("agent-claude"), koru_i18n::Lang::En)
+}
+
 struct CreationHarness {
     db: Arc<Mutex<Database>>,
     authority: Arc<FakeAuthority>,
@@ -202,7 +235,7 @@ impl CreationHarness {
         let events = LiveEvents::default();
         let answers = Arc::new(Mutex::new(Transient::default()));
         Gateway {
-            engine_status: Arc::new(|| None),
+            engine_status: Arc::new(|| Err(Error::EngineUnavailable)),
             metrics_permits: Arc::new(tokio::sync::Semaphore::new(4)),
             attachments: Arc::new(|_| Err(Error::EngineUnavailable)),
             files: Arc::new(attachments::files::Native),
@@ -459,6 +492,7 @@ fn concurrent_first_attempts_converge_atomically_on_winning_frozen_defaults() {
                     owner: owner.user_scope.to_storage(),
                     sender: format!("person:{}", owner.user_scope.to_storage()),
                     command: c::Command::Begin {
+                        maker: None,
                         request: key,
                         source_hash,
                         bot: winner_bot,
@@ -577,6 +611,7 @@ fn pending_interrupted_creation_resumes_and_completes_on_replay() {
                 owner: owner.user_scope.to_storage(),
                 sender: format!("person:{}", owner.user_scope.to_storage()),
                 command: c::Command::Begin {
+                    maker: None,
                     request: key,
                     source_hash,
                     bot: bot_id,
@@ -638,6 +673,7 @@ fn create_with_role_seeds_opening_message_idempotently_and_empty_role_does_not()
     let read_words = |thread: Uuid| -> Vec<(Uuid, String)> {
         let scope = h.authority.owner.user_scope.to_storage();
         let reply = (gw.call)(person::Request {
+            profile: None,
             owner: scope.clone(),
             sender: format!("person:{scope}"),
             command: person::Command::Read {

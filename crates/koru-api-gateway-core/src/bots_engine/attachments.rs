@@ -38,12 +38,16 @@ impl Gateway {
         &self,
         scope: &str,
         envelope: &koru_bots_engine::messages::Envelope,
+        from_card: Option<koru_ai_core::bots::queue::CardSource>,
+        workspace: Option<Uuid>,
         home: koru_ai_core::WorkspaceId,
         pages: &mut Vec<BotPage>,
     ) -> Result<Option<Value>, Error> {
         match self.attachment_call(
             scope,
             Control::SendReceipt {
+                workspace,
+                from_card,
                 envelope: envelope.clone(),
             },
         )? {

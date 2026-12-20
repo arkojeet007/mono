@@ -63,6 +63,8 @@ pub fn assignment(stack: &Stack, bot: Uuid, main: Uuid) {
         Duration::from_secs(90),
         || {
             let page = stack.thread(Command::ReferenceSummaries {
+                include_global: false,
+                workspace: None,
                 targets: vec![ReferenceTarget::Conversation { thread }],
             });
             let row = &page["items"][0];

@@ -9,8 +9,25 @@ use koru_i18n::{Key as Words, t};
 use uuid::Uuid;
 mod assignment;
 mod card;
+pub use card::ReviewBody;
 mod controls;
 mod run_details;
+pub(crate) mod waiting;
+
+/// Desktop supplies one snapshot. Never infer this count from the open chat.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct QueuePill {
+    pub count: u64,
+    pub results: u64,
+    pub through: Option<u64>,
+    pub routines: Vec<wire::RoutineShare>,
+    pub more: bool,
+}
+pub enum QueueRequest {
+    Open { routine: Option<Uuid>, direct: bool },
+    Menu,
+    Clear { count: u64, through: u64 },
+}
 
 #[cfg(test)]
 mod tests;
@@ -33,6 +50,10 @@ enum MenuAnchor {
 
 #[derive(Default)]
 pub(crate) struct State {
+    pill: Option<QueuePill>,
+    pill_token: Uuid,
+    frozen: Option<QueuePill>,
+    queue: Option<QueueRequest>,
     /// Present only for a pane opened from a Needs you pill. The first
     /// page must select this thread before ordinary queue navigation starts.
     assignment: Option<ChatId>,
@@ -629,7 +650,58 @@ impl ChatSurface {
         }
     }
 
+    /// Host-owned only for a Bot's main conversation. An assignment keeps
+    /// its attached card and its own menu, including on older services.
+    pub fn queue_bot(&self) -> Option<BotId> {
+        self.review_subject()
+            .filter(|_| self.review.assignment.is_none())
+            .map(|s| s.0)
+    }
+    pub fn set_queue_pill(&mut self, pill: Option<QueuePill>) -> bool {
+        if self.review.pill == pill || self.queue_bot().is_none() {
+            return false;
+        }
+        if self.queue_menu().is_none() {
+            self.review.pill_token = Uuid::new_v4();
+        }
+        self.review.pill = pill;
+        self.messages_dirty = true;
+        true
+    }
+    pub fn take_queue_request(&mut self) -> Option<QueueRequest> {
+        self.review.queue.take()
+    }
+    fn pill_request(&mut self) -> bool {
+        if self.review.pill.as_ref().is_none_or(|p| p.count == 0) {
+            return false;
+        }
+        if self.review.open && !self.review.failed {
+            return self.close_review();
+        }
+        self.open_pill_review(None)
+    }
+    // The hub supplies the count, but a Bot's composer owns its review.
+    // Read on entry so work that arrived while the card was closed is included.
+    fn open_pill_review(&mut self, routine: Option<Uuid>) -> bool {
+        self.dismiss_review_menu();
+        self.open_with_keys_in_composer();
+        if self.review.failed
+            && let Some((_, command)) = self.review.pending.take()
+        {
+            self.review.open = true;
+            return self.request_review(command);
+        }
+        self.show_only(routine)
+    }
+    fn queue_menu(&self) -> Option<&QueuePill> {
+        (self.review.menu_anchor == MenuAnchor::Pill && self.review.menu)
+            .then(|| self.review.frozen.as_ref())
+            .flatten()
+    }
     pub(crate) fn refresh_reviews(&mut self) {
+        if self.review.pill.is_some() && !self.review.open {
+            return;
+        }
         let Some((bot, _, stamp)) = self.review_subject() else {
             return;
         };
@@ -1018,12 +1090,16 @@ impl ChatSurface {
         if self.review.assignment.is_some() {
             return None;
         }
-        if self.review.failed {
+        if self.review.failed && self.review.pill.is_none() {
             return Some(t(self.lang, Words::BotsRetry).into());
         }
         // Nothing waiting, nothing to count: a result reopened from a reply
         // is a reminder of what it said, not a queue (2026-11-23).
-        let count = self.review_total();
+        let count = self
+            .review
+            .pill
+            .as_ref()
+            .map_or_else(|| self.review_total(), |p| p.count);
         if count == 0 {
             return None;
         }
@@ -1126,7 +1202,7 @@ impl ChatSurface {
         self.review.menu = false;
         self.review.menu_at = None;
         self.review.confirm = None;
-        if self.review.filter == routine {
+        if self.review.filter == routine && (self.review.open || self.review.pill.is_none()) {
             if !self.review.open {
                 self.review.open = true;
                 self.open_with_keys_in_composer();
@@ -1141,6 +1217,7 @@ impl ChatSurface {
         self.review.filter = routine;
         self.review.items.clear();
         self.review.next = None;
+        self.review.advance = false;
         self.review.selected = None;
         self.review.open = true;
         self.open_with_keys_in_composer();
@@ -1172,10 +1249,11 @@ impl ChatSurface {
             .filter(|s| s.enabled && s.revision > 0)
             .map(|s| (s.routine, s.revision));
         self.request_review(wire::Command::ClearReviews {
+            through_sequence: None,
             id: Uuid::new_v4(),
             bot,
             routine,
-            through_ms,
+            through_ms: Some(through_ms),
         })
     }
     /// Whether the currently open review menu lists individual waiting items
@@ -1183,12 +1261,15 @@ impl ChatSurface {
     fn review_menu_lists_items(&self) -> bool {
         match self.review.menu_anchor {
             MenuAnchor::Count => self.assignment_item(),
-            MenuAnchor::Pill => self.review.routines.is_empty(),
+            MenuAnchor::Pill => self.queue_menu().is_none() && self.review.routines.is_empty(),
         }
     }
     /// Whether right-clicking the composer's unread decision cards pill can
     /// open the Routine filter / *Clear all* popover.
     fn review_pill_menu_available(&self) -> bool {
+        if let Some(pill) = &self.review.pill {
+            return self.queue_bot().is_some() && (pill.count > 0 || self.queue_menu().is_some());
+        }
         self.review_subject().is_some()
             && self.review_label().is_some()
             && !self.review.failed
@@ -1206,6 +1287,17 @@ impl ChatSurface {
         }
         if !self.review_pill_menu_available() {
             return false;
+        }
+        self.review.pill_token = Uuid::new_v4();
+        self.review.frozen = self.review.pill.clone();
+        if self
+            .review
+            .frozen
+            .as_ref()
+            .is_some_and(|p| p.more || p.routines.len() > MENU_ROUTINES)
+        {
+            self.review.queue = Some(QueueRequest::Menu);
+            return true;
         }
         self.dismiss_popovers();
         self.review.menu = true;
@@ -1281,19 +1373,27 @@ impl ChatSurface {
                 focused: (self.focus == Focus::RoutineReview).then_some(self.review.cursor),
             });
         }
-        let all: u64 = self
-            .review
-            .routines
-            .iter()
-            .map(|s| s.results + s.questions)
-            .sum();
+        let pill = self.queue_menu();
+        let routines = pill.map_or(&self.review.routines, |p| &p.routines);
+        let all: u64 = pill.map_or_else(
+            || routines.iter().map(|s| s.results + s.questions).sum(),
+            |p| p.count,
+        );
         let mut rows = vec![(
             Part::Show(0),
-            t(self.lang, Words::BotsReviewShowAll).to_owned(),
+            t(
+                self.lang,
+                if pill.is_some() {
+                    Words::QueueAll
+                } else {
+                    Words::BotsReviewShowAll
+                },
+            )
+            .to_owned(),
             self.number(all),
             self.review.filter.is_none(),
         )];
-        for (i, share) in self.review.routines.iter().take(MENU_ROUTINES).enumerate() {
+        for (i, share) in routines.iter().take(MENU_ROUTINES).enumerate() {
             rows.push((
                 Part::Show(i as u8 + 1),
                 share.name.clone(),
@@ -1301,7 +1401,8 @@ impl ChatSurface {
                 self.review.filter == Some(share.routine),
             ));
         }
-        let results: u64 = self.review.routines.iter().map(|s| s.results).sum();
+        let results: u64 =
+            pill.map_or_else(|| routines.iter().map(|s| s.results).sum(), |p| p.results);
         controls::Menu::new(&controls::MenuSpec {
             id,
             heading: t(self.lang, Words::BotsReviewShow),
@@ -1320,6 +1421,15 @@ impl ChatSurface {
     }
     /// The menu's parts, in the keyboard's order.
     fn menu_parts(&self) -> Vec<Part> {
+        if let Some(pill) = self.queue_menu() {
+            let mut parts: Vec<_> = (0..=pill.routines.len())
+                .map(|i| Part::Show(i as u8))
+                .collect();
+            if pill.results != 0 {
+                parts.push(Part::ClearAll);
+            }
+            return parts;
+        }
         if self.review_menu_lists_items() {
             return (0..self.review.items.len().min(MENU_ROUTINES + 1))
                 .map(|i| Part::Show(i as u8))
@@ -1591,6 +1701,7 @@ impl ChatSurface {
             }
         } else {
             koru_ai_wire::bot_threads::Command::Retry {
+                expected_generation: None,
                 id: Uuid::new_v4(),
                 thread: failed.thread,
                 turn: failed.turn,
@@ -2338,6 +2449,30 @@ impl ChatSurface {
     }
 
     pub(crate) fn review_action(&mut self, part: Part) -> bool {
+        if let Some(pill) = self.queue_menu() {
+            let request = match part {
+                Part::Show(0) => return self.open_pill_review(None),
+                Part::Show(index) => {
+                    let Some(share) = pill.routines.get(usize::from(index) - 1) else {
+                        return false;
+                    };
+                    return self.open_pill_review(Some(share.routine));
+                }
+                Part::ClearAll => {
+                    let Some(through) = pill.through else {
+                        return false;
+                    };
+                    QueueRequest::Clear {
+                        count: pill.results,
+                        through,
+                    }
+                }
+                _ => return false,
+            };
+            self.review.queue = Some(request);
+            self.dismiss_review_menu();
+            return true;
+        }
         if self.review.answer.is_some() && part != Part::Close {
             return false;
         }
@@ -3139,6 +3274,9 @@ impl ChatSurface {
             .and_then(|s| s.review())
             .is_some_and(|r| r.contains(x, y))
         {
+            if self.pill_request() {
+                return Some(true);
+            }
             self.focus = Focus::RoutineReview;
             if self.review.failed
                 && let Some((_, command)) = self.review.pending.take()
@@ -3384,6 +3522,8 @@ impl ChatSurface {
             Key::Named(NamedKey::Enter | NamedKey::Space) if mods.is_empty() => {
                 if self.review.open || self.review.menu {
                     Some(self.review_action(self.review.cursor))
+                } else if self.pill_request() {
+                    Some(true)
                 } else {
                     self.review.open = true;
                     self.open_with_keys_in_composer();

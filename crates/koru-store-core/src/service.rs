@@ -2740,6 +2740,31 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         file: DocumentId,
         at: Timestamp,
     ) -> Result<EnsuredFileNote> {
+        self.ensure_file_note_inner(workspace, file, None, at)
+    }
+
+    /// The native writer fixes the note candidate before taking its lease.
+    /// A link that already exists still wins, even with another candidate.
+    pub fn ensure_native_file_note(
+        &mut self,
+        binding: &crate::NativeEffectBinding,
+        file: DocumentId,
+        at: Timestamp,
+    ) -> Result<EnsuredFileNote> {
+        self.check_native_effect(binding)?;
+        if binding.kind != crate::NativeEffectKind::CreateDocument {
+            return Err(Error::bare(Code::InvalidRequest));
+        }
+        self.ensure_file_note_inner(binding.workspace, file, Some(binding.document), at)
+    }
+
+    fn ensure_file_note_inner(
+        &mut self,
+        workspace: WorkspaceId,
+        file: DocumentId,
+        candidate: Option<DocumentId>,
+        at: Timestamp,
+    ) -> Result<EnsuredFileNote> {
         self.ensure_open(workspace)?;
         let open = self.open.get_mut(&workspace).expect("just opened");
         let entry = open
@@ -2762,7 +2787,11 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             ));
         }
         let title = entry.title.clone();
-        let id = DocumentId::new();
+        let id = candidate.unwrap_or_else(DocumentId::new);
+        if candidate.is_some() && (open.manifest.contains(id) || open.repo.document(id)?.is_some())
+        {
+            return Err(Error::bare(Code::InvalidRequest));
+        }
 
         let before = open.manifest.version();
         open.manifest

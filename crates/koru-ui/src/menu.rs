@@ -127,7 +127,7 @@ pub trait MenuItem {
     fn shortcut(&self) -> Option<String> {
         None
     }
-    /// A `›` where a chord would be: there is more behind this row.
+    /// A `›` at the end of the row. A supplied hint sits before it.
     fn has_submenu(&self) -> bool {
         false
     }
@@ -463,18 +463,29 @@ fn trailing_width<T: MenuItem>(engine: &mut TextEngine, item: &T) -> f32 {
 
 /// [`trailing_width`] without the check lane.
 fn trailing_content_width<T: MenuItem>(engine: &mut TextEngine, item: &T) -> f32 {
-    if item.has_submenu() {
-        SHORTCUT_GAP
-            + engine
-                .icon_layout(koru_draw::icons::CARET_RIGHT, theme::CAPTION_ICON)
-                .width()
-    } else if let Some(chord) = item.shortcut() {
-        SHORTCUT_GAP + engine.simple_layout(&chord, theme::role::hint()).width()
-    } else if let Some(glyph) = item.trailing_icon() {
-        SHORTCUT_GAP + engine.icon_layout(glyph, theme::CAPTION_ICON).width()
+    let hint = item.shortcut();
+    let caret = if item.has_submenu() {
+        let gap = if hint.is_some() {
+            ROW_PAD_X
+        } else {
+            SHORTCUT_GAP
+        };
+        gap + engine
+            .icon_layout(koru_draw::icons::CARET_RIGHT, theme::CAPTION_ICON)
+            .width()
     } else {
         0.0
-    }
+    };
+    caret
+        + if let Some(chord) = hint {
+            SHORTCUT_GAP + engine.simple_layout(&chord, theme::role::hint()).width()
+        } else if caret == 0.0
+            && let Some(glyph) = item.trailing_icon()
+        {
+            SHORTCUT_GAP + engine.icon_layout(glyph, theme::CAPTION_ICON).width()
+        } else {
+            0.0
+        }
 }
 
 /// A row's label, in its own face when it names one.
@@ -1618,10 +1629,9 @@ impl<T: MenuItem> Menu<T> {
                 } else {
                     0.0
                 };
-            // A row that opens a submenu wears a `›` where a chord would be:
-            // the chord column is where "there is more to this row" already
-            // lives, and a second column for one row would be a column.
-            if item.has_submenu() {
+            // A submenu can show the current choice beside its caret.
+            let has_submenu = item.has_submenu();
+            let end = if has_submenu {
                 let caret = engine.icon_layout(koru_draw::icons::CARET_RIGHT, theme::CAPTION_ICON);
                 scene::draw_layout(
                     scene,
@@ -1631,7 +1641,11 @@ impl<T: MenuItem> Menu<T> {
                     scene::centre_y_in(&caret, r),
                     Some(colour),
                 );
-            } else if let Some(chord) = item.shortcut() {
+                end - caret.width() - ROW_PAD_X
+            } else {
+                end
+            };
+            if let Some(chord) = item.shortcut() {
                 let hint = match item.font_stack() {
                     Some(stack) => engine.simple_layout_in(&chord, theme::role::hint(), stack),
                     None => engine.simple_layout(&chord, theme::role::hint()),
@@ -1648,7 +1662,7 @@ impl<T: MenuItem> Menu<T> {
                     "theme::role::hint()",
                     pal.text_dim,
                 );
-            } else if let Some(glyph) = item.trailing_icon() {
+            } else if !has_submenu && let Some(glyph) = item.trailing_icon() {
                 // Where a chord would be, and as quiet as one: the row leaves
                 // the app, and the glyph says so without shouting.
                 let icon = engine.icon_layout(glyph, theme::CAPTION_ICON);

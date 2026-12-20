@@ -235,6 +235,40 @@ fn the_heading_band_names_the_app() {
     assert_eq!(v.heading_title_rect(shut).w, 0.0, "no band, no title");
 }
 
+#[test]
+fn bots_heading_stays_aligned_with_files_when_the_roster_loads() {
+    use crate::bots::roster::inbox;
+    use koru_draw::el::Name;
+    let _theme = crate::tests::lock_theme();
+    let mut v = ExploreView::new();
+    let a = Rect::new(48., 0., 256., 600.);
+    v.current = Some(WorkspaceId::new());
+    v.mode = NavigatorMode::Files;
+    let files = v.heading_title_rect(a);
+    v.mode = NavigatorMode::Bots;
+    let title = NavigatorMode::Bots.label();
+    assert_ne!(title, NavigatorMode::Chats.label());
+    let check = |node: &koru_draw::el::Node| {
+        assert!(matches!(node.label.as_ref(), Some(Name::Text(label)) if label == title));
+        assert_eq!(node.rect.x, files.x);
+        assert_eq!(node.rect.centre().1, files.centre().1);
+    };
+    v.with_heading_frame(a, |frame| {
+        check(frame.node(heading_elements::TITLE).unwrap())
+    });
+    v.bots.inbox_fixture(
+        koru_store_core::ids::WorkspaceId::new(),
+        vec![],
+        vec![],
+        vec![],
+        0,
+    );
+    v.bots
+        .with_input_frame(v.above_footer(a), v.rows_top(a), |_, frame| {
+            check(frame.node(inbox::TITLE).unwrap());
+        });
+}
+
 /// **The actions menu is a menu's width, under its `…`** (the review's note):
 /// its right edge is the button's, and it does not grow with the pane.
 #[test]

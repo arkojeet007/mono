@@ -476,6 +476,7 @@ fn main_chat_provider_switch_updates_bot_default_and_active_routines_without_aff
         &f.who,
         Uuid::new_v4(),
         &crate::routines::Change::Create {
+            importance: Default::default(),
             bot: f.bot.id,
             expected_bot_revision: 1,
             name: "Daily summary".into(),
@@ -544,6 +545,7 @@ fn main_chat_provider_switch_updates_bot_default_and_active_routines_without_aff
         &f.who,
         Uuid::new_v4(),
         &crate::routines::Change::Create {
+            importance: Default::default(),
             bot: f.bot.id,
             expected_bot_revision: bot_after.revision,
             name: "Weekly review".into(),

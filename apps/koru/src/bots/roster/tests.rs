@@ -6,6 +6,7 @@ use super::*;
 use crate::bots::link::Listing;
 use crate::bots::tests::bot;
 use koru_draw::el::{Name, SemNode};
+mod thread_cases;
 
 fn area() -> Rect {
     Rect::new(
@@ -39,6 +40,71 @@ fn fixture() -> Fixture {
         answers,
         home,
     }
+}
+
+#[test]
+fn shared_roster_shows_restart_dims_cached_rows_and_retires_denied_snapshots() {
+    let Fixture {
+        mut roster, home, ..
+    } = fixture();
+    let scope = Scope {
+        owner: 1,
+        profile: uuid::Uuid::new_v4(),
+        workspace: home,
+    };
+    roster.set_scope(Some(scope));
+    let snapshot = std::sync::Arc::new(crate::bots_hub::Snapshot {
+        progress: None,
+        archived_rooms: vec![],
+        room_replies: vec![],
+        rooms: vec![],
+        features: Default::default(),
+        bots: vec![bot(BotId::mint(), home, "fixture", true)],
+        activity: koru_ai_core::bots::BotActivityPage {
+            entries: vec![],
+            rooms: vec![],
+            truncated: false,
+            next_cursor: None,
+        },
+        creations: Listing::all(Vec::new()),
+        waiting: None,
+    });
+    roster.receive_snapshot(Update {
+        problem: Some(Problem::Older),
+        snapshot: Some(snapshot.clone()),
+        ..Default::default()
+    });
+    assert_eq!(roster.notice(), Some(Words::BotsQueueRestart));
+    assert!(!roster.writes_blocked());
+    assert_eq!(roster.bots.len(), 1);
+    roster.receive_snapshot(Update {
+        problem: Some(Problem::Offline),
+        snapshot: Some(snapshot.clone()),
+        ..Default::default()
+    });
+    assert_eq!(roster.notice(), Some(Words::BotsQueueOffline));
+    assert_eq!(roster.bots.len(), 1);
+    assert!(roster.writes_blocked());
+    assert!(!roster.ask_create());
+    roster.receive_snapshot(Update {
+        problem: Some(Problem::Denied),
+        ..Default::default()
+    });
+    assert_eq!(roster.notice(), Some(Words::BotsNoAccess));
+    assert!(roster.bots.is_empty() && roster.snapshot.is_none());
+    roster.receive_snapshot(Update {
+        problem: Some(Problem::from(Failure::Refused("schema_too_new".into()))),
+        ..Default::default()
+    });
+    assert_eq!(roster.notice(), Some(Words::BotsUpdateRequired));
+    assert!(roster.bots.is_empty() && roster.writes_blocked());
+    roster.receive_snapshot(Update {
+        snapshot: Some(snapshot),
+        ..Default::default()
+    });
+    assert_eq!(roster.bots.len(), 1);
+    roster.set_scope(Some(Scope { owner: 2, ..scope }));
+    assert!(roster.bots.is_empty() && roster.snapshot.is_none());
 }
 
 impl Fixture {
@@ -197,6 +263,17 @@ fn a_hidden_roster_asks_nothing_and_lays_nothing_out() {
     f.nothing_asked();
     assert_eq!(f.roster.work().commands, 2);
     assert_eq!(f.roster.work().layouts, 0);
+}
+
+#[test]
+fn newer_bot_work_asks_for_an_update_and_never_reports_an_empty_list() {
+    let mut f = fixture();
+    f.roster.set_shown(true);
+    f.roster.maintain();
+    let seq = f.asked();
+    assert!(f.answer(seq, Err(Failure::Refused("schema_too_new".into()))));
+    assert_eq!(f.roster.notice(), Some(Words::BotsUpdateRequired));
+    assert!(!f.roster.list_retry_due_for_test());
 }
 
 /// **A listing Koru AI did not answer is asked again while the roster is
@@ -966,6 +1043,45 @@ fn archived_asked(f: &Fixture) -> u64 {
             _ => continue,
         }
     }
+}
+
+#[test]
+fn search_close_lives_inside_the_field_without_covering_text() {
+    let _theme = crate::tests::lock_theme();
+    let mut roster = BotsRoster::default();
+    roster.inbox_fixture(WorkspaceId::new(), vec![], vec![], vec![], 0);
+    for lang in koru_i18n::Lang::ALL {
+        roster.lang = lang;
+        assert!(roster.press_key(inbox::SEARCH));
+        let (x, y) = roster.with_input_frame(area(), top(), |_, frame| {
+            let outer = frame.rect_of("Search chats").unwrap();
+            let field = frame.node(inbox::FIELD).unwrap().rect;
+            let close = frame.node(inbox::SEARCH).unwrap().rect;
+            assert!(close.x > outer.x && close.x + close.w < outer.x + outer.w);
+            assert!(close.x + close.w <= field.x || field.x + field.w <= close.x);
+            close.centre()
+        });
+        assert!(roster.mouse_down(area(), top(), x, y));
+        assert!(roster.inbox.input.is_none());
+    }
+}
+
+#[test]
+fn status_menu_keeps_category_and_search_when_switching_read_state() {
+    let mut roster = BotsRoster::default();
+    roster.inbox_fixture(WorkspaceId::new(), vec![], vec![], vec![], 0);
+    assert!(roster.press_key(inbox::BOTS));
+    roster.inbox.filters.search("Atlas");
+    let original = roster.inbox.filters.clone();
+    assert!(roster.press_key(inbox::FILTER));
+    assert!(roster.take_filter_menu());
+    assert!(!roster.take_add_menu());
+    assert_eq!(roster.inbox.filters, original);
+    assert!(roster.set_unread_filter(true));
+    assert!(roster.set_unread_filter(true));
+    assert!(roster.only_unread());
+    assert!(roster.set_unread_filter(false));
+    assert_eq!(roster.inbox.filters, original);
 }
 
 /// **The Archived filter** (S14): closed, it asks nothing; opened, it asks
@@ -2485,4 +2601,349 @@ fn ambient_face_ticks_reuse_cached_roster_layout_and_state_changes_invalidate() 
         focused_patches.is_none(),
         "focus ring on working row falls back to full redraw"
     );
+}
+
+#[test]
+fn all_threads_exposes_card_count_to_the_keyboard_and_native_roster_tree() {
+    use koru_ai_core::bots::queue::{Count, Rows, Stamp};
+    let _theme = crate::tests::lock_theme();
+    let Fixture {
+        mut roster, home, ..
+    } = fixture();
+    let id = BotId::mint();
+    let count = Count {
+        to_answer: 4,
+        to_read: 2,
+    };
+    roster.set_scope(Some(Scope {
+        owner: 1,
+        profile: uuid::Uuid::new_v4(),
+        workspace: home,
+    }));
+    let snapshot = crate::bots_hub::Snapshot {
+        progress: None,
+        archived_rooms: vec![],
+        room_replies: vec![],
+        rooms: vec![],
+        features: Default::default(),
+        bots: vec![bot(id, home, "Growth", false)],
+        creations: Listing::all(vec![]),
+        activity: koru_ai_core::bots::BotActivityPage {
+            entries: vec![],
+            rooms: vec![],
+            truncated: false,
+            next_cursor: None,
+        },
+        waiting: Some(Rows {
+            stamp: Stamp {
+                membership: None,
+                engine_boot: uuid::Uuid::new_v4(),
+                assign_summary_rev: 14,
+            },
+            total: count,
+            groups: vec![],
+            listed: vec![],
+            routines: vec![],
+            rows: vec![],
+            next: None,
+        }),
+    };
+    roster.receive_snapshot(Update {
+        snapshot: Some(std::sync::Arc::new(snapshot)),
+        ..Default::default()
+    });
+    assert_eq!(roster.waiting_count(), Some(6));
+    roster.with_input_frame(area(), top(), |_, frame| {
+        let tile = frame.rect_of("Threads avatar").unwrap();
+        let face = frame.rect_of("Bot face").unwrap();
+        assert_eq!((tile.x, tile.w), (face.x, face.w));
+        let count = frame.rect_of("Thread activity").unwrap();
+        assert!(frame.rect_of("Waiting cards").is_none());
+        assert!(count.x >= tile.x + tile.w && count.x + count.w <= area().w);
+    });
+    assert_eq!(roster.keyboard_stops().first(), Some(&ALL_THREADS));
+    assert!(roster.focus_queue());
+    let tree = crate::panes::explore::accessibility::roster_tree(&roster);
+    crate::bots::tests::assert_publishable("Inbox", &tree);
+    assert!(
+        tree.iter()
+            .any(|node| node.label.as_ref().is_some_and(|s| s.contains('6')))
+    );
+    assert!(roster.press_key(ALL_THREADS));
+    assert!(roster.take_queue());
+    assert!(!roster.take_queue());
+    roster.set_scope(None);
+    assert!(!roster.press_key(ALL_THREADS));
+    assert!(!roster.focus_queue());
+}
+
+impl BotsRoster {
+    /// Hand the list a real Hub shape, without starting a gateway or
+    /// creating a Room through a new-room path.
+    pub(crate) fn inbox_fixture(
+        &mut self,
+        home: WorkspaceId,
+        rooms: Vec<koru_ai_core::bots::references::RoomThread>,
+        room_replies: Vec<(koru_ai_core::ChatId, u64)>,
+        bots: Vec<Bot>,
+        waiting: u64,
+    ) {
+        use koru_ai_core::bots::queue::{Count, Rows, Stamp};
+        self.set_scope(Some(Scope {
+            owner: 1,
+            profile: uuid::Uuid::new_v4(),
+            workspace: home,
+        }));
+        self.receive_snapshot(Update {
+            snapshot: Some(std::sync::Arc::new(crate::bots_hub::Snapshot {
+                progress: None,
+                features: Default::default(),
+                archived_rooms: vec![],
+                room_replies,
+                rooms,
+                bots,
+                creations: Listing::all(vec![]),
+                activity: koru_ai_core::bots::BotActivityPage {
+                    entries: vec![],
+                    rooms: vec![],
+                    truncated: false,
+                    next_cursor: None,
+                },
+                waiting: Some(Rows {
+                    stamp: Stamp {
+                        membership: None,
+                        engine_boot: uuid::Uuid::new_v4(),
+                        assign_summary_rev: 1,
+                    },
+                    total: Count {
+                        to_answer: waiting,
+                        to_read: 0,
+                    },
+                    groups: vec![],
+                    listed: vec![],
+                    routines: vec![],
+                    rows: vec![],
+                    next: None,
+                }),
+            })),
+            ..Default::default()
+        });
+    }
+}
+
+#[test]
+fn unread_keeps_the_open_bot_but_does_not_turn_waiting_cards_into_unread() {
+    let _theme = crate::tests::lock_theme();
+    let home = WorkspaceId::new();
+    let mut focused = bot(BotId::mint(), home, "Quiet", false);
+    focused.summary = Some(koru_ai_core::bots::BotSummary {
+        scope: Default::default(),
+        open_requests: 2,
+        pending_results: 0,
+        failed_starts: 0,
+        active_at_ms: 3,
+        latest: None,
+    });
+    let paused = bot(BotId::mint(), home, "Paused", true);
+    let mut roster = BotsRoster::default();
+    roster.inbox_fixture(
+        home,
+        vec![],
+        vec![],
+        vec![focused.clone(), paused.clone()],
+        2,
+    );
+    roster.set_unread([focused.id].into_iter().collect());
+    assert!(roster.press_key(inbox::UNREAD));
+    assert!(roster.keyboard_stops().contains(&row_key(focused.id)));
+    assert!(!roster.press_key(row_key(paused.id)));
+    roster.set_current_conversation(Some((focused.id, focused.main_chat)));
+    roster.set_unread(Default::default());
+    roster.with_input_frame(area(), top(), |_, frame| {
+        assert!(frame.contains(row_key(focused.id)));
+        assert!(!frame.contains(row_key(paused.id)));
+        let Some(Name::Text(label)) = &frame.node(inbox::INFO).unwrap().label else {
+            panic!("missing count")
+        };
+        assert!(label.contains('1'), "{label}");
+        assert_eq!(
+            frame
+                .nodes
+                .iter()
+                .filter(|n| n.key == Some(ALL_THREADS))
+                .count(),
+            1
+        );
+    });
+    roster.set_current_conversation(None);
+    assert!(!roster.keyboard_stops().contains(&row_key(focused.id)));
+    assert_eq!(roster.waiting_count(), Some(2));
+    assert!(roster.press_key(ALL_THREADS) && roster.take_queue());
+    assert!(roster.press_key(inbox::SHOW));
+    assert!(roster.keyboard_stops().contains(&row_key(paused.id)));
+    assert!(roster.press_key(inbox::UNREAD));
+    roster.set_workspace(Some(WorkspaceId::new()));
+    assert!(!roster.is_filtered());
+    assert!(!BotsRoster::default().is_filtered());
+}
+
+#[test]
+fn zero_waiting_still_has_one_queue_row_and_only_unread_never_hides_it() {
+    let _theme = crate::tests::lock_theme();
+    let mut roster = BotsRoster::default();
+    roster.inbox_fixture(WorkspaceId::new(), vec![], vec![], vec![], 0);
+    roster.with_input_frame(area(), top(), |_, frame| {
+        assert!(frame.node(inbox::SEARCH).is_none());
+        assert!(frame.node(inbox::FIELD).is_none());
+        assert!(frame.node(inbox::NEW_ROOM).is_none());
+        let filter = frame.node(inbox::FILTER).unwrap().rect;
+        let all = frame.node(inbox::ALL).unwrap().rect;
+        let bots = frame.node(inbox::BOTS).unwrap().rect;
+        assert_eq!(all.x, frame.node(inbox::TITLE).unwrap().rect.x);
+        assert_eq!(all.x, frame.rect_of("Threads avatar").unwrap().x);
+        assert!(filter.y + filter.h <= all.y);
+        assert!(
+            all.w > 30. && all.w < bots.w && all.h == 30.,
+            "{all:?} {bots:?}"
+        );
+        assert!(frame.rect_of("Waiting cards").is_none());
+        assert_eq!(frame.rect_of("Threads avatar").unwrap().w, 36.);
+    });
+    for (key, words) in [
+        (inbox::ADD, Words::ChatsNew),
+        (inbox::FILTER, Words::A11yTaskFilters),
+    ] {
+        let (x, y) = roster.with_input_frame(area(), top(), |_, frame| {
+            frame.node(key).unwrap().rect.centre()
+        });
+        let (_, _, label) = roster.rail_tooltip(area(), top(), x, y).unwrap();
+        assert_eq!(label, t(roster.lang, words));
+    }
+    for filter in [
+        inbox::ALL,
+        inbox::UNREAD,
+        inbox::BOTS,
+        inbox::ROOMS,
+        inbox::SEARCH,
+    ] {
+        assert!(roster.press_key(filter));
+        roster.with_input_frame(area(), top(), |_, frame| {
+            assert_eq!(
+                frame
+                    .nodes
+                    .iter()
+                    .filter(|n| n.key == Some(ALL_THREADS))
+                    .count(),
+                1
+            );
+            let Some(Name::Text(label)) = &frame.node(ALL_THREADS).unwrap().label else {
+                panic!("missing queue name")
+            };
+            assert!(
+                label.contains(t(roster.lang, Words::QueueAllDone)),
+                "{label}"
+            );
+            assert!(frame.rect_of("Thread activity").is_some());
+        });
+        assert!(roster.press_key(ALL_THREADS) && roster.take_queue());
+        let tree = crate::panes::explore::accessibility::roster_tree(&roster);
+        crate::bots::tests::assert_publishable("filtered empty queue", &tree);
+    }
+}
+
+#[test]
+fn paused_and_empty_names_stay_visible_beside_the_face_in_both_directions() {
+    let _theme = crate::tests::lock_theme();
+    let home = WorkspaceId::new();
+    let mut roster = BotsRoster::default();
+    let paused = bot(BotId::mint(), home, &"Paused اختبار ".repeat(24), true);
+    let quiet = bot(BotId::mint(), home, "Quiet", false);
+    roster.inbox_fixture(home, vec![], vec![], vec![paused.clone(), quiet.clone()], 0);
+    for lang in Lang::ALL {
+        roster.lang = lang;
+        for width in [182., 280.] {
+            roster.with_input_frame(Rect::new(0., 0., width, 640.), 0., |_, frame| {
+                let names: Vec<_> = frame
+                    .nodes
+                    .iter()
+                    .filter(|n| n.name == "Bot name")
+                    .collect();
+                assert_eq!(names.len(), 2);
+                for name in names {
+                    let r = name.rect;
+                    assert!(
+                        r.w > 10. && r.x >= -0.5 && r.x + r.w <= width + 0.5,
+                        "{lang:?} {width} {r:?}"
+                    );
+                }
+                for k in [
+                    inbox::ALL,
+                    inbox::BOTS,
+                    inbox::ROOMS,
+                    inbox::ADD,
+                    inbox::OPTIONS,
+                    inbox::FILTER,
+                ] {
+                    let r = frame.node(k).unwrap().rect;
+                    assert!(
+                        r.w > 0. && r.x >= -0.5 && r.x + r.w <= width + 0.5,
+                        "{lang:?} {width} {k:?} {r:?}"
+                    );
+                }
+            });
+        }
+    }
+}
+
+#[test]
+fn bot_row_has_thread_controls_and_stale_float_actions_do_not_repin() {
+    use koru_workspace_host::{FloatCommand, ItemAction};
+    let mut f = fixture();
+    let bot = f.bot(&"λ أطلس 見本 ".repeat(20));
+    let id = bot.id;
+    f.roster.inbox_fixture(f.home, vec![], vec![], vec![bot], 2);
+    let (x, y) = frame_of(&f.roster).node(row_key(id)).unwrap().rect.centre();
+    f.roster.mouse_move(area(), top(), x, y);
+    let frame = frame_of(&f.roster);
+    assert!(frame.nodes.iter().all(|n| n.name != "Float Bot"));
+    for part in ["bot-expand-threads", "bot-start-thread"] {
+        let key = Key::model(id.as_uuid().as_u128(), part);
+        let (ax, ay) = frame.node(key).unwrap().rect.centre();
+        assert_eq!(frame.hit_at(ax, ay), Some(key));
+    }
+    if !koru_window::non_activating::is_supported() {
+        return;
+    }
+    assert!(f.roster.request_float(id, Words::SmallChatFloat, None));
+    assert!(
+        matches!(f.roster.take_float(), Some(FloatCommand::Item{id:uuid,action:ItemAction::Pin(None),..}) if uuid==id.as_uuid())
+    );
+    assert!(f.roster.set_floating(&[id.as_uuid()]));
+    assert!(!f.roster.request_float(id, Words::SmallChatFloat, None));
+    let current = frame_of(&f.roster);
+    assert!(current.nodes.iter().all(|n| n.name != "Float Bot"));
+    assert!(
+        f.roster
+            .accessible_name(f.roster.row(id).unwrap())
+            .contains(t(f.roster.lang, Words::FloatBotActive))
+    );
+    assert!(f.roster.request_float(id, Words::FloatBotBack, None));
+    f.roster.set_floating(&[]);
+    assert!(f.roster.take_float().is_none());
+    f.roster.begin_drag(id, area(), top(), x, y);
+    f.roster.move_drag(area(), top(), -80., y);
+    assert!(f.roster.drop_outside((-80., y), (800., 600.)));
+    assert!(matches!(
+        f.roster.take_float(),
+        Some(FloatCommand::Item {
+            action: ItemAction::Pin(Some((-80, _))),
+            ..
+        })
+    ));
+    assert!(!f.roster.pointer_active());
+    f.roster.begin_drag(id, area(), top(), x, y);
+    f.roster.move_drag(area(), top(), 420., y);
+    assert!(!f.roster.drop_outside((420., y), (800., 600.)));
+    f.roster.mouse_up();
+    assert!(f.roster.take_float().is_none());
 }

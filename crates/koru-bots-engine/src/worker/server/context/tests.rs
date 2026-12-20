@@ -25,6 +25,8 @@ fn assignment() -> (Worker, Reservation, Sources) {
             assignment: Uuid::new_v4(),
         },
         Sources {
+            launch: None,
+            limit: None,
             scope: "fixture".into(),
             grant: serde_json::json!({}),
             role: None,
@@ -49,6 +51,8 @@ fn pending_reads_keep_capacity_after_assignment_ends_and_polls_do_not_duplicate_
             .map_err(|_| Error::EngineUnavailable)?;
         released.recv().map_err(|_| Error::EngineUnavailable)?;
         Ok(Context {
+            launch: None,
+            limit: None,
             role: None,
             knowledge: vec![],
             memory: None,
@@ -109,6 +113,8 @@ fn a_changed_configuration_discards_completed_context_and_reads_again() {
         count.fetch_add(1, Ordering::Relaxed);
         observed.lock().unwrap().push(sources.role);
         Ok(Context {
+            launch: None,
+            limit: None,
             role: sources.role.map(|id| Page {
                 id,
                 text: "synthetic".into(),

@@ -146,7 +146,7 @@ pub fn apply(_window: &Window, _border: peniko::Color, _square: bool) {}
 /// belongs here. DWM's system-radius border must be disabled because it does
 /// not match the capsule radius at the left and right ends.
 #[cfg(windows)]
-pub(crate) fn apply_utility_shadow(window: &Window) {
+pub fn apply_utility_shadow(window: &Window) {
     use winit::platform::windows::{CornerPreference, WindowExtWindows};
 
     window.set_border_color(None);
@@ -154,7 +154,22 @@ pub(crate) fn apply_utility_shadow(window: &Window) {
 }
 
 #[cfg(not(windows))]
-pub(crate) fn apply_utility_shadow(_window: &Window) {}
+pub fn apply_utility_shadow(_window: &Window) {}
+
+/// A floating chat's window includes empty space for an overhanging badge.
+/// DWM casts its rounded shadow around that entire rectangle, even after
+/// SetWindowRgn clips the window. Let the icon and badge define the outline.
+#[cfg(windows)]
+pub fn apply_bubble(window: &Window) {
+    use winit::platform::windows::{CornerPreference, WindowExtWindows};
+
+    window.set_border_color(None);
+    window.set_corner_preference(CornerPreference::DoNotRound);
+}
+
+#[cfg(not(windows))]
+pub fn apply_bubble(_window: &Window) {}
+
 #[cfg(test)]
 mod tests {
     use super::*;

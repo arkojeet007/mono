@@ -10,8 +10,9 @@
 //! and any other shared widget ([`WidgetStory`]), whose inputs are held as
 //! plain values and whose behavior is its [`Widget`]'s, so that a widget's
 //! story is written in one place ([`super::stories`]).
-//! Each is plain data with no window, text engine or clock behind it, which
-//! is what lets a story be driven in a test exactly as the window drives it.
+//! State is plain data that a test can drive exactly as the window does.
+//! The chat specimen separately caches its inert painters to avoid creating
+//! a composer and laying out the same transcript on every paint.
 //!
 //! **What a story offers is the registration's and the production type's.**
 //! Its inputs are the recipe's [`Control`]s, its styles are the recipe's
@@ -382,6 +383,8 @@ pub(crate) struct WidgetStory {
     /// The part of the component the keyboard is on.
     cursor: usize,
     pub(crate) held: Held,
+    // Paint-only cache, never part of the recipe, its state or equality.
+    pub(crate) small_chat: std::rc::Rc<std::cell::RefCell<Option<Box<super::stories::ChatCache>>>>,
 }
 
 impl std::fmt::Debug for WidgetStory {
@@ -426,6 +429,7 @@ impl WidgetStory {
             opened,
             cursor: 0,
             held: widget.held(),
+            small_chat: Default::default(),
         }
     }
 
@@ -506,7 +510,7 @@ impl WidgetStory {
         options
     }
 
-    fn set(&mut self, control: Control, value: Value) -> bool {
+    pub(crate) fn set(&mut self, control: Control, value: Value) -> bool {
         match self.value_mut(control) {
             Some(held) if *held != value => {
                 *held = value;

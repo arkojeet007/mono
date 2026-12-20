@@ -37,6 +37,7 @@ use koru_draw::geometry::Rect;
 use koru_draw::text::TextEngine;
 use koru_draw::theme;
 
+use crate::bots::roster::inbox::RoomAction;
 use koru_session_profiles::built_in_profiles;
 use koru_session_protocol::{ProfileKind, ProjectId, SessionId, SessionProfileKey};
 /// Re-exported so this module's callers name the anchor the way they always
@@ -131,6 +132,15 @@ pub enum MenuSubject {
     },
     BotRoster {
         bot: Option<koru_ai_core::bots::BotId>,
+    },
+    RoomChat {
+        chat: koru_ai_core::ChatId,
+        visit: Option<uuid::Uuid>,
+    },
+    BotChat {
+        bot: koru_ai_core::bots::BotId,
+        tab: u64,
+        chat: koru_ai_core::ChatId,
     },
     /// **A Routine row's menu** in a Bot's Routines panel (Steven,
     /// 2026-11-26: "Allow me to right click and run"): Run now, its
@@ -395,10 +405,23 @@ pub enum MenuAction {
     PauseBot,
     ResumeBot,
     BotNewConversation,
+    Inbox(koru_chats_ui::inbox::ChatCommand),
+    Room(RoomAction),
     BotTeamPause(koru_i18n::Key),
     BotMetrics,
     BotArchived(bool),
     BotRooms,
+    ChatsWindow,
+    ChatList(koru_i18n::Key),
+    ChatStatus(bool),
+    ThreadPick(crate::bots::roster::threads::Pick),
+    ThreadDetails,
+    ChatUnread {
+        unread: bool,
+        selected: bool,
+    },
+    FloatChat(koru_i18n::Key),
+    ShowBotBubble(koru_draw::el::Key),
     /// Open the Trash tab from a navigator header menu (e.g. Bots `…`).
     OpenTrash,
     /// **Move a Bot to Trash** (S14): asks first; its conversations go with
@@ -746,6 +769,18 @@ thread_local! {
 /// Record the look the menu about to open belongs to.
 pub fn set_terminal_look_snapshot(look: (Option<String>, Option<String>)) {
     TERMINAL_LOOK.with(|cell| *cell.borrow_mut() = look);
+}
+
+fn chat_filter_value(unread: bool) -> &'static str {
+    use koru_i18n::{Key, t};
+    t(
+        crate::format::lang(),
+        if unread {
+            Key::InboxOnlyUnread
+        } else {
+            Key::QueueAll
+        },
+    )
 }
 
 /// A row's text, with a check before the choice that is current.
@@ -1350,6 +1385,22 @@ impl MenuAction {
                     koru_i18n::Key::BotsMenuResume,
                 ));
             }
+            MenuAction::Inbox(command) => {
+                return Cow::Borrowed(koru_i18n::t(crate::format::lang(), command.label()));
+            }
+            MenuAction::Room(action) => {
+                use koru_i18n::Key;
+                return Cow::Borrowed(koru_i18n::t(
+                    crate::format::lang(),
+                    match action {
+                        RoomAction::Archive(_) => Key::BotsArchiveConfirm,
+                        RoomAction::Unarchive(..) => Key::BotsUnarchive,
+                        RoomAction::Trash(_) => Key::BotsTrashConfirm,
+                        RoomAction::ConfirmTrash(_) => Key::RoomPaneTrash,
+                        RoomAction::Cancel => Key::BotsDialogCancel,
+                    },
+                ));
+            }
             MenuAction::BotNewConversation => {
                 return Cow::Borrowed(koru_i18n::t(
                     crate::format::lang(),
@@ -1364,6 +1415,51 @@ impl MenuAction {
             }
             MenuAction::BotTeamPause(words) => {
                 return Cow::Borrowed(koru_i18n::t(crate::format::lang(), words));
+            }
+            MenuAction::ThreadPick(pick) => {
+                let mut label = pick.label();
+                if pick.unread {
+                    label.push_str(" · ");
+                    label.push_str(koru_i18n::t(
+                        crate::format::lang(),
+                        koru_i18n::Key::ChatsStatusUnread,
+                    ));
+                }
+                return Cow::Owned(label);
+            }
+            MenuAction::ThreadDetails => {
+                let lang = crate::format::lang();
+                return Cow::Owned(format!(
+                    "{} · {}",
+                    koru_i18n::t(lang, koru_i18n::Key::BotsRoutines),
+                    koru_i18n::t(lang, koru_i18n::Key::ArtifactsTitle)
+                ));
+            }
+            MenuAction::ChatStatus(unread) => {
+                let status =
+                    koru_i18n::t(crate::format::lang(), koru_i18n::Key::TerminalDetailStatus);
+                return Cow::Owned(format!("{status}, {}", chat_filter_value(unread)));
+            }
+            MenuAction::ChatUnread { unread, .. } => {
+                return Cow::Borrowed(chat_filter_value(unread));
+            }
+            MenuAction::ShowBotBubble(key) => {
+                return Cow::Owned(crate::bots::roster::threads::published_label(key));
+            }
+            MenuAction::FloatChat(koru_i18n::Key::SmallChatFloat) => {
+                return Cow::Borrowed(koru_i18n::t(
+                    crate::format::lang(),
+                    koru_i18n::Key::FloatChatOpen,
+                ));
+            }
+            MenuAction::FloatChat(word) | MenuAction::ChatList(word) => {
+                return Cow::Borrowed(koru_i18n::t(crate::format::lang(), word));
+            }
+            MenuAction::ChatsWindow => {
+                return Cow::Borrowed(koru_i18n::t(
+                    crate::format::lang(),
+                    koru_i18n::Key::ChatsOpenWindow,
+                ));
             }
             MenuAction::BotRooms => {
                 return Cow::Borrowed(koru_i18n::t(
@@ -1809,6 +1905,24 @@ impl MenuAction {
             ),
             MenuAction::NewShell => Some(koru_draw::icons::TERMINAL),
             MenuAction::NewAgent => Some(koru_draw::icons::SPARKLE),
+            MenuAction::ChatList(koru_i18n::Key::InboxSearch)
+            | MenuAction::Inbox(koru_chats_ui::inbox::ChatCommand::Find) => {
+                Some(koru_draw::icons::SEARCH)
+            }
+            MenuAction::BotNewConversation => Some(koru_draw::icons::PLUS),
+            MenuAction::Room(action) => Some(match action {
+                RoomAction::Archive(_) => koru_draw::icons::ARCHIVE,
+                RoomAction::Unarchive(..) => koru_draw::icons::UNARCHIVE,
+                RoomAction::Trash(_) | RoomAction::ConfirmTrash(_) => koru_draw::icons::TRASH,
+                RoomAction::Cancel => koru_draw::icons::WINDOW_CLOSE,
+            }),
+            MenuAction::ThreadPick(pick) if pick.key.part == crate::bots::roster::threads::NEW => {
+                Some(koru_draw::icons::PLUS)
+            }
+            MenuAction::ThreadPick(pick) if pick.key.part == crate::bots::roster::threads::ALL => {
+                Some(koru_draw::icons::CHATS_CIRCLE)
+            }
+            MenuAction::ThreadPick(_) => Some(koru_draw::icons::CHAT_CIRCLE),
             MenuAction::BotSettings => Some(koru_draw::icons::GEAR),
             MenuAction::BotMetrics => Some(koru_draw::icons::CHART_BAR),
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
@@ -1827,6 +1941,17 @@ impl MenuAction {
             MenuAction::TestPodCheckout => Some(koru_draw::icons::CLOUD),
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             MenuAction::RouteLocalVm => Some(koru_draw::icons::DESKTOP),
+
+            MenuAction::ChatList(koru_i18n::Key::FloatChatDock) => {
+                Some(koru_draw::icons::PANEL_LEFT)
+            }
+            MenuAction::ShowBotBubble(_) | MenuAction::FloatChat(_) => {
+                Some(koru_draw::icons::PICTURE_IN_PICTURE)
+            }
+            MenuAction::Inbox(koru_chats_ui::inbox::ChatCommand::OpenMain) => {
+                Some(koru_draw::icons::POP_OUT)
+            }
+            MenuAction::ChatsWindow => Some(koru_draw::icons::POP_OUT),
             MenuAction::BotRooms => Some(koru_draw::icons::CHATS_CIRCLE),
             MenuAction::BotArchived(_) | MenuAction::ArchiveBot => Some(koru_draw::icons::ARCHIVE),
             MenuAction::UnarchiveBot => Some(koru_draw::icons::UNARCHIVE),
@@ -1993,6 +2118,7 @@ impl MenuAction {
                     | MenuAction::CodeRemoveWorktree
                     | MenuAction::DeleteRun
                     | MenuAction::DeleteAiChat
+                    | MenuAction::Room(RoomAction::Trash(_) | RoomAction::ConfirmTrash(_))
                     | MenuAction::TrashBot
                     | MenuAction::TrashBotConversation
                     | MenuAction::RoutineDelete
@@ -2030,9 +2156,20 @@ impl koru_ui::MenuItem for MenuAction {
                 | Self::HeaderZoom
                 | Self::HeaderSettings
                 | Self::HeaderBranch
+                | Self::BotNewConversation
+                | Self::Room(_)
+                | Self::Inbox(_)
                 | Self::BotSettings
                 | Self::BotMetrics
                 | Self::BotRooms
+                | Self::ChatsWindow
+                | Self::ChatList(_)
+                | Self::ChatStatus(_)
+                | Self::ThreadPick(_)
+                | Self::ThreadDetails
+                | Self::ChatUnread { .. }
+                | Self::FloatChat(_)
+                | Self::ShowBotBubble(_)
                 | Self::BotArchived(_)
                 | Self::OpenTrash
                 | Self::BotTeamPause(_)
@@ -2045,11 +2182,23 @@ impl koru_ui::MenuItem for MenuAction {
     }
     fn checked(&self) -> Option<bool> {
         match self {
+            Self::FloatChat(koru_i18n::Key::FloatChatOn) => Some(true),
             Self::BotArchived(on) => Some(*on),
+            Self::ChatUnread { selected, .. } => Some(*selected),
+            Self::ThreadPick(pick) => pick.selected,
             _ => None,
         }
     }
     fn label(&self) -> Cow<'_, str> {
+        if let Self::ThreadPick(pick) = self {
+            return Cow::Owned(pick.label());
+        }
+        if matches!(self, MenuAction::ChatStatus(_)) {
+            return Cow::Borrowed(koru_i18n::t(
+                crate::format::lang(),
+                koru_i18n::Key::TerminalDetailStatus,
+            ));
+        }
         (*self).label()
     }
 
@@ -2109,6 +2258,20 @@ impl koru_ui::MenuItem for MenuAction {
     }
 
     fn shortcut(&self) -> Option<String> {
+        if let Self::ThreadPick(pick) = self
+            && pick.selected == Some(false)
+        {
+            return pick.activity_ms.map(|at| {
+                koru_i18n::time::relative_narrow(
+                    crate::format::lang(),
+                    at,
+                    chrono::Utc::now().timestamp_millis(),
+                )
+            });
+        }
+        if let Self::ChatStatus(unread) = self {
+            return Some(chat_filter_value(*unread).to_owned());
+        }
         if matches!(self, MenuAction::HeaderBranch) {
             return Some("dev".into());
         }
@@ -2159,7 +2322,7 @@ impl koru_ui::MenuItem for MenuAction {
     }
 
     fn unread(&self) -> bool {
-        false
+        matches!(self, Self::ThreadPick(pick) if pick.unread)
     }
 
     /// A dimmed row that does not explain itself is a dead end; the rows that
@@ -2249,6 +2412,8 @@ impl koru_ui::MenuItem for MenuAction {
 pub(super) fn bots_menu_items(archived: bool, team: Option<koru_i18n::Key>) -> Vec<MenuAction> {
     use MenuAction::*;
     let mut items = vec![
+        ChatsWindow,
+        Divider,
         BotMetrics,
         BotRooms,
         Divider,
@@ -3209,6 +3374,17 @@ pub fn arrange_items() -> Vec<MenuAction> {
 /// which is the only visual difference between "this acts" and "there is more
 /// behind this".
 pub fn submenu(self_: MenuAction) -> Option<Vec<MenuAction>> {
+    if let MenuAction::ChatStatus(current) = self_ {
+        return Some(
+            [false, true]
+                .into_iter()
+                .map(|unread| MenuAction::ChatUnread {
+                    unread,
+                    selected: unread == current,
+                })
+                .collect(),
+        );
+    }
     if self_ == MenuAction::TerminalTheme {
         return Some(vec![
             MenuAction::TerminalThemeIs(None),
@@ -3419,7 +3595,10 @@ impl ContextMenu {
         let items = shown(items);
         Self {
             instance: mint_menu_instance(items.len() + controls_total(&items)),
-            inner: if matches!(subject, MenuSubject::BotRoster { .. }) {
+            inner: if matches!(items.first(), Some(MenuAction::ThreadPick(_))) {
+                let width = koru_ui::menu::measure_width(engine, &items).clamp(250., 304.);
+                koru_ui::Menu::at_width(anchor, items, align, width)
+            } else if matches!(subject, MenuSubject::BotRoster { .. }) {
                 // Both Bots menus use the same base width. Longer translations
                 // and larger text can still widen the panel.
                 let width = koru_ui::menu::measure_width(engine, &items).max(208.0);

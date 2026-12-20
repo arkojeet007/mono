@@ -92,14 +92,19 @@ const WAITING_QUESTIONS: &str = "FROM questions q JOIN turns t ON t.id=q.turn
      WHERE r.bot=?1 AND q.state='open' AND t.state='needs_you' AND t.stopped=0
      AND NOT EXISTS(SELECT 1 FROM turns n WHERE n.thread=t.thread AND n.bot=t.bot AND n.generation>t.generation)";
 
-fn waiting_questions(c: &Connection, bot: Uuid, routine: Option<Uuid>) -> Result<Vec<Item>, Error> {
+fn waiting_questions(
+    c: &Connection,
+    bot: Uuid,
+    routine: Option<Uuid>,
+    exact: Option<Uuid>,
+) -> Result<Vec<Item>, Error> {
     let rows = c
         .prepare(&format!(
             "SELECT q.id,t.thread,q.prompt,t.created_at_ms,r.id,r.name,r.revision,
              EXISTS(SELECT 1 FROM credentials k JOIN workers w ON w.incarnation=t.worker_incarnation WHERE k.session=t.session AND k.revoked=0)
-             {WAITING_QUESTIONS} AND (?2 IS NULL OR r.id=?2) ORDER BY t.created_at_ms DESC,q.id LIMIT 16"
+             {WAITING_QUESTIONS} AND (?2 IS NULL OR r.id=?2) AND (?3 IS NULL OR q.id=?3) ORDER BY t.created_at_ms DESC,q.id LIMIT 16"
         ))?
-        .query_map(params![bot.to_string(), routine.map(|r| r.to_string())], |r| {
+        .query_map(params![bot.to_string(), routine.map(|r| r.to_string()),exact.map(|q| q.to_string())], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
@@ -195,18 +200,28 @@ const ROOM_HOP_PAUSES: &str = "FROM room_floor rf JOIN threads th ON th.id=rf.th
 fn room_hop_pauses(
     c: &Connection,
     who: &Person,
-    bot: Uuid,
+    bot: Option<Uuid>,
     thread: Option<Uuid>,
 ) -> Result<Vec<Item>, Error> {
+    let source = if bot.is_none() {
+        // The workspace set already checked this exact room. A pause has
+        // no Bot when the lead is absent or archived.
+        "FROM room_floor rf JOIN threads th ON th.id=rf.thread
+         LEFT JOIN thread_assignments ta ON ta.thread=th.id AND ta.draft=0 AND ta.owner=rf.owner
+         WHERE rf.owner=?3 AND rf.thread=?4 AND ?1 IS NULL
+         AND EXISTS(SELECT 1 FROM participants p WHERE p.thread=rf.thread AND p.kind='person' AND p.participant=?2)"
+    } else {
+        ROOM_HOP_PAUSES
+    };
     let rows = c
         .prepare(&format!(
             "SELECT rf.thread,rf.hop_count,rf.hop_limit,rf.updated_at_ms,substr(th.title,1,256),
          ta.entity_kind,ta.workspace_id,ta.document_id,ta.node_id,substr(ta.title_snapshot,1,120)
-         {ROOM_HOP_PAUSES} ORDER BY rf.updated_at_ms DESC,rf.thread LIMIT 16"
+         {source} ORDER BY rf.updated_at_ms DESC,rf.thread LIMIT 16"
         ))?
         .query_map(
             params![
-                bot.to_string(),
+                bot.map(|b| b.to_string()),
                 who.sender,
                 who.owner,
                 thread.map(|id| id.to_string())
@@ -283,8 +298,17 @@ fn conversation_questions(
     who: &Person,
     bot: Uuid,
     thread: Option<Uuid>,
+    exact: Option<Uuid>,
 ) -> Result<Vec<Item>, Error> {
-    let filter = conversation_filter(thread);
+    let (source, filter) = if exact.is_some() {
+        ("FROM questions q JOIN turns t ON t.id=q.turn
+          JOIN threads th ON th.id=t.thread
+          LEFT JOIN thread_assignments ta ON ta.thread=th.id AND ta.draft=0 AND ta.owner=?3
+          WHERE t.bot=?1 AND q.id=?4
+          AND (th.kind='between_bots' OR EXISTS(SELECT 1 FROM participants p WHERE p.thread=th.id AND p.kind='person' AND p.participant=?2))", "")
+    } else {
+        (CONVERSATION_QUESTIONS, conversation_filter(thread))
+    };
     let rows = c
         .prepare(&format!(
             "SELECT q.id,t.thread,q.prompt,t.created_at_ms,th.kind,th.title,
@@ -293,9 +317,9 @@ fn conversation_questions(
               ORDER BY ob.name LIMIT 1),
              EXISTS(SELECT 1 FROM credentials k JOIN workers w ON w.incarnation=t.worker_incarnation WHERE k.session=t.session AND k.revoked=0),
              ta.entity_kind,ta.workspace_id,ta.document_id,ta.node_id,substr(ta.title_snapshot,1,120)
-             {CONVERSATION_QUESTIONS} {filter} ORDER BY t.created_at_ms DESC,q.id LIMIT 16"
+             {source} {filter} ORDER BY t.created_at_ms DESC,q.id LIMIT 16"
         ))?
-        .query_map(params![bot.to_string(), who.sender, who.owner, thread.map(|id| id.to_string())], |r| {
+        .query_map(params![bot.to_string(), who.sender, who.owner, exact.or(thread).map(|id| id.to_string())], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
@@ -356,8 +380,17 @@ fn conversation_failed_starts(
     who: &Person,
     bot: Uuid,
     thread: Option<Uuid>,
+    exact: Option<Uuid>,
 ) -> Result<Vec<Item>, Error> {
-    let filter = conversation_filter(thread);
+    let (source, filter) = if exact.is_some() {
+        ("FROM turns t
+          JOIN threads th ON th.id=t.thread
+          LEFT JOIN thread_assignments ta ON ta.thread=th.id AND ta.draft=0 AND ta.owner=?3
+          WHERE t.bot=?1 AND t.id=?4
+          AND (th.kind='between_bots' OR EXISTS(SELECT 1 FROM participants p WHERE p.thread=th.id AND p.kind='person' AND p.participant=?2))", "")
+    } else {
+        (CONVERSATION_FAILED_STARTS, conversation_filter(thread))
+    };
     let rows = c
         .prepare(&format!(
             "SELECT t.id,t.generation,t.worker_incarnation,t.session,t.thread,
@@ -366,9 +399,9 @@ fn conversation_failed_starts(
               WHERE op.thread=th.id AND op.kind='bot' AND op.participant<>?1
               ORDER BY ob.name LIMIT 1),
              ta.entity_kind,ta.workspace_id,ta.document_id,ta.node_id,substr(ta.title_snapshot,1,120)
-             {CONVERSATION_FAILED_STARTS} {filter} ORDER BY t.created_at_ms DESC,t.id LIMIT 16"
+             {source} {filter} ORDER BY t.created_at_ms DESC,t.id LIMIT 16"
         ))?
-        .query_map(params![bot.to_string(), who.sender, who.owner, thread.map(|id| id.to_string())], |r| {
+        .query_map(params![bot.to_string(), who.sender, who.owner, exact.or(thread).map(|id| id.to_string())], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, u64>(1)?,
@@ -436,26 +469,7 @@ pub struct Page {
     pub routines: Vec<RoutineShare>,
 }
 
-/// One Routine's waiting results and questions.
-#[derive(Clone, Serialize, Deserialize)]
-pub struct RoutineShare {
-    pub routine: Uuid,
-    pub name: String,
-    /// Its revision now, to pause it from the queue.
-    pub revision: u32,
-    pub enabled: bool,
-    /// Results that can be cleared.
-    pub results: u64,
-    /// Questions a run waits on: they stay until answered.
-    pub questions: u64,
-    /// When its newest waiting result reached the queue: a clear goes
-    /// through it, and leaves what came after.
-    pub newest_ms: i64,
-    /// When it runs next, while it is on (2026-11-25): the card says it
-    /// beside the result.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub next_due_ms: Option<i64>,
-}
+pub use koru_ai_core::bots::queue::RoutineShare;
 
 /// Every Routine of `bot` with something waiting, most waiting first.
 fn shares(c: &Connection, bot: Uuid) -> Result<Vec<RoutineShare>, Error> {
@@ -592,6 +606,29 @@ fn result(c: &Connection, bot: Uuid, key: Uuid) -> Result<(Item, String), Error>
     ))
 }
 
+/// Build only a selected, already authorized address. The older per-Bot
+/// page keeps its own filters, presentation and limits.
+pub(crate) fn queue_item(
+    c: &Connection,
+    who: &Person,
+    address: &koru_ai_core::bots::queue::Address,
+) -> Result<Item, Error> {
+    use koru_ai_core::bots::queue::CardId;
+    let bot = || address.bot.ok_or(Error::StorageUnavailable);
+    let mut items = match address.order.id {
+        CardId::Result(run) => return result(c, bot()?, run).map(|r| r.0),
+        CardId::Question(id) if address.routine.is_some() => {
+            waiting_questions(c, bot()?, address.routine, Some(id))?
+        }
+        CardId::Question(id) => conversation_questions(c, who, bot()?, None, Some(id))?,
+        CardId::FailedStart { turn, .. } => {
+            conversation_failed_starts(c, who, bot()?, None, Some(turn))?
+        }
+        CardId::Pause { thread, .. } => room_hop_pauses(c, who, None, Some(thread))?,
+    };
+    items.pop().ok_or(Error::StorageUnavailable)
+}
+
 impl Database {
     /// Current questions, failed starts and Room pauses for this assignment.
     /// A conversation upgraded through AddParticipant without an assignment
@@ -629,7 +666,7 @@ impl Database {
             if !upgraded {
                 return Err(Error::NotAllowed);
             }
-            let items = room_hop_pauses(c, who, bot, Some(thread))?;
+            let items = room_hop_pauses(c, who, Some(bot), Some(thread))?;
             return Ok(Page {
                 bot,
                 count: items.len() as u64,
@@ -638,9 +675,9 @@ impl Database {
                 routines: Vec::new(),
             });
         }
-        let mut items = conversation_questions(c, who, bot, Some(thread))?;
-        items.extend(conversation_failed_starts(c, who, bot, Some(thread))?);
-        items.extend(room_hop_pauses(c, who, bot, Some(thread))?);
+        let mut items = conversation_questions(c, who, bot, Some(thread), None)?;
+        items.extend(conversation_failed_starts(c, who, bot, Some(thread), None)?);
+        items.extend(room_hop_pauses(c, who, Some(bot), Some(thread))?);
         Ok(Page {
             bot,
             count: conversation_count(c, who, bot, Some(thread))?,
@@ -705,14 +742,21 @@ impl Database {
             .collect::<Result<Vec<_>, _>>()?;
         let mut more = keys.len() > MAX_REVIEW_PAGE_ENTRIES;
         let mut leading = if before.is_none() {
-            let mut items = waiting_questions(&self.connection, bot, routine)?;
+            let mut items = waiting_questions(&self.connection, bot, routine, None)?;
             if routine.is_none() {
-                items.extend(conversation_questions(&self.connection, who, bot, None)?);
-                items.extend(room_hop_pauses(&self.connection, who, bot, None)?);
+                items.extend(conversation_questions(
+                    &self.connection,
+                    who,
+                    bot,
+                    None,
+                    None,
+                )?);
+                items.extend(room_hop_pauses(&self.connection, who, Some(bot), None)?);
                 items.extend(conversation_failed_starts(
                     &self.connection,
                     who,
                     bot,
+                    None,
                     None,
                 )?);
             }
@@ -822,12 +866,8 @@ impl Database {
 }
 
 impl Database {
-    /// **Clear what waits** (Steven, 2026-11-24: "Let's implement a way to
-    /// clear specific cards"): every waiting result of `bot` — or of one of
-    /// its Routines — that reached the queue no later than `through_ms`, is
-    /// recorded skipped, as Skip records one. A result that arrives after
-    /// the person chose to clear stays. Questions a run waits on are not
-    /// results and stay until answered. Answers how many were cleared.
+    /// Legacy clear by reply timestamp. New queue menus use the main-chat
+    /// reference sequence in `person::queue::clear` to tolerate clock changes.
     pub fn clear_routine_reviews(
         &mut self,
         who: &Person,

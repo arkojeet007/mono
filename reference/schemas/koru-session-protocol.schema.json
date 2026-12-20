@@ -17102,6 +17102,121 @@
     "title": "WorktreeChanges",
     "type": "object"
   },
+  "WorktreeCreateProgress": {
+    "$defs": {
+      "WorktreeCreateStep": {
+        "description": "Which part of `CreateWorktree` the host is on.\n\nIn the order the host runs them. A step the creation does not need is\nskipped, never reported: a local base has no `Fetch`.",
+        "oneOf": [
+          {
+            "const": "check_name",
+            "description": "The name is checked against branches, folders and Koru's records.",
+            "type": "string"
+          },
+          {
+            "const": "fetch",
+            "description": "The remote base branch is fetched.",
+            "type": "string"
+          },
+          {
+            "const": "checkout",
+            "description": "`git worktree add` is writing the files.",
+            "type": "string"
+          },
+          {
+            "const": "save",
+            "description": "Koru's record of the worktree is written to the repository's config.",
+            "type": "string"
+          },
+          {
+            "const": "setup",
+            "description": "The project's setup command is started.",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "How far a running `CreateWorktree` has got (protocol v28).\n\nRead with `CreateWorktreeProgress` on another connection while the\ncreation's own request is still unanswered.",
+    "properties": {
+      "fetch_failed": {
+        "default": false,
+        "description": "The fetch failed and the creation went on from the local copy (C11).",
+        "type": "boolean"
+      },
+      "fetch_ref": {
+        "description": "The remote branch being fetched (`origin/main`), once the host knows\nthe base is remote. Absent for a local base, which has no fetch step.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "files_done": {
+        "description": "Files written to the new folder so far. `None` means not counted,\nnever zero.",
+        "format": "uint32",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "files_total": {
+        "description": "Files the base commit holds. `None` means not counted.",
+        "format": "uint32",
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
+      "setup": {
+        "description": "The project's setup command, when it has one.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "step": {
+        "$ref": "#/$defs/WorktreeCreateStep"
+      }
+    },
+    "required": [
+      "step"
+    ],
+    "title": "WorktreeCreateProgress",
+    "type": "object"
+  },
+  "WorktreeCreateStep": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Which part of `CreateWorktree` the host is on.\n\nIn the order the host runs them. A step the creation does not need is\nskipped, never reported: a local base has no `Fetch`.",
+    "oneOf": [
+      {
+        "const": "check_name",
+        "description": "The name is checked against branches, folders and Koru's records.",
+        "type": "string"
+      },
+      {
+        "const": "fetch",
+        "description": "The remote base branch is fetched.",
+        "type": "string"
+      },
+      {
+        "const": "checkout",
+        "description": "`git worktree add` is writing the files.",
+        "type": "string"
+      },
+      {
+        "const": "save",
+        "description": "Koru's record of the worktree is written to the repository's config.",
+        "type": "string"
+      },
+      {
+        "const": "setup",
+        "description": "The project's setup command is started.",
+        "type": "string"
+      }
+    ],
+    "title": "WorktreeCreateStep"
+  },
   "WorktreeCreated": {
     "$defs": {
       "AgentTurnId": {

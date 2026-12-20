@@ -188,6 +188,17 @@ impl ChatSurface {
         self.activity = self.activity.wrapping_add(1);
     }
 
+    /// The highest published Bot reply loaded in the conversation on screen.
+    /// A surface in transition must not lend its previous chat's position to
+    /// its new owner. Ordinary Chats keep their own divider and unread rules.
+    pub fn visible_reply_position(&self, thread: koru_ai_core::ChatId) -> Option<u64> {
+        let state = self.managed.as_ref()?;
+        if state.thread() != thread || self.transcript.as_ref()?.chat.id != thread {
+            return None;
+        }
+        state.newest_reply_position
+    }
+
     /// **The newest message the person can see here that is done** — what
     /// a look at this chat has seen up to. A reply still streaming is not
     /// it: a look before it ends has not seen how it ends.

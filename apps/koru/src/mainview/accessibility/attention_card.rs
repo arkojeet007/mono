@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! An attention card belongs to its chat. Unlike the work reader, it leaves
-//! the rest of the window reachable. The two hosts use the same painted keys.
+//! the rest of the window reachable. Page decisions use the queue's controls.
 use super::bot_work::{control, occurrence};
 use super::*;
 use koru_ai_ui::{BotWorkSemantics, ChatSurface};
@@ -10,7 +10,6 @@ use koru_draw::el::Key as ElKey;
 mod tests;
 
 const MAIN: &str = "bot-attention";
-const PANE: &str = "assignment-attention";
 
 fn card_node(
     cx: &Shell,
@@ -132,37 +131,5 @@ impl MainView {
         self.explore.clear_focus();
         self.ai_focused = false;
         true
-    }
-
-    // The assignment host decides when its slot is mounted and its composer
-    // owns the keyboard. Its viewport is already in window coordinates.
-    pub(crate) fn assignment_pane_card_semantics(&self, cx: &Shell) -> Option<SemanticNode> {
-        let card = self.ai_chat.attention_card_semantics()?;
-        Some(card_node(cx, PANE, card, (0.0, 0.0)))
-    }
-
-    pub(crate) fn assignment_pane_card_focus(&self, cx: &Shell) -> Option<Occurrence> {
-        focus(cx, &self.ai_chat.attention_card_semantics()?)
-    }
-
-    pub(crate) fn assignment_pane_card_action(
-        &mut self,
-        target: Occurrence,
-        action: Action,
-    ) -> bool {
-        if self.blockers().is_blocking()
-            || (self.bot_context.floating
-                && self.bot_context_current()
-                && self.bot_context_unobstructed())
-        {
-            return false;
-        }
-        let Some(card) = self.ai_chat.attention_card_semantics() else {
-            return false;
-        };
-        let Some(request) = request(&self.shell(target.view), &card, target, action) else {
-            return false;
-        };
-        dispatch(&mut self.ai_chat, request)
     }
 }

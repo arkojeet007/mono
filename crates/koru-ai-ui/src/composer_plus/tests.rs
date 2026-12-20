@@ -3,6 +3,26 @@
 use super::*;
 
 #[test]
+fn starting_a_thread_is_scoped_to_the_offering_host_and_consumed_once() {
+    let mut surface = ChatSurface::new();
+    surface.offer_new_thread(true);
+    surface.open_plus_menu();
+    let items = surface.plus_menu.as_ref().unwrap().items();
+    assert!(matches!(items[0], PlusItem::NewThread(_)));
+    assert_eq!(items[0].icon(), Some(icons::PLUS));
+    assert!(items[1].divider() && !items[1].selectable());
+    assert!(matches!(items[2], PlusItem::Recent(_)));
+    assert!(surface.choose_plus_item(0));
+    assert!(surface.plus_menu.is_none());
+    assert!(surface.take_new_thread_request());
+    assert!(!surface.take_new_thread_request());
+    surface.open_plus_menu();
+    surface.offer_new_thread(false);
+    surface.choose_plus_item(0);
+    assert!(!surface.take_new_thread_request());
+}
+
+#[test]
 fn a_recent_document_becomes_a_sendable_pill_at_the_caret() {
     let mut surface = ChatSurface::new();
     let document = DocumentId::new();

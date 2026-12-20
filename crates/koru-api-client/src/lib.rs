@@ -34,6 +34,11 @@ use koru_ai_wire::{
 };
 
 #[cfg(feature = "ai")]
+pub use koru_ai_core::bots::{
+    CREATE_ROOM_CAPABILITY, HISTORY_CAPABILITY, IMPORTANCE_CAPABILITY, QUEUE_CAPABILITY,
+    SCOPE_CAPABILITY, THREADS_CAPABILITY, queue, threads,
+};
+#[cfg(feature = "ai")]
 pub use koru_ai_wire::{bot_routines, bot_threads};
 use koru_store_core::errors::{Code, Error, Result};
 
@@ -682,13 +687,20 @@ impl Client {
     /// Opt in only while a surface displaying assignment summaries is visible.
     #[cfg(feature = "ai")]
     pub fn assignment_status(&self) -> Result<Option<(String, u64)>> {
-        let status: koru_api_wire::GatewayStatus = self.gateway_request(
+        let status = self.assignment_gateway_status()?;
+        Ok(status.engine_boot.zip(status.assign_summary_rev))
+    }
+
+    /// Read the engine's live capabilities alongside its revision in one
+    /// background request. An older gateway still serves ordinary commands.
+    #[cfg(feature = "ai")]
+    pub fn assignment_gateway_status(&self) -> Result<GatewayStatus> {
+        self.gateway_request(
             reqwest::Method::GET,
             "/v1/status",
             None,
             StatusProbe::Assignments,
-        )?;
-        Ok(status.engine_boot.zip(status.assign_summary_rev))
+        )
     }
 
     /// Checks workspace access even when neither revision has moved.
@@ -788,6 +800,7 @@ impl Client {
                 let code = match failure.code.as_str() {
                     "invalid_request" | "invalid_cursor" => Code::InvalidRequest,
                     "unauthenticated" => Code::Unauthenticated,
+                    "schema_too_new" => Code::SchemaTooNew,
                     "forbidden" => Code::Forbidden,
                     "ai_unavailable" | "gateway_unavailable" => Code::StoreUnreachable,
                     _ => Code::SearchUnavailable,
@@ -2084,6 +2097,9 @@ fn boundary_error(message: impl Into<String>) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "ai")]
+    mod room_compat;
 
     /// **A quiet agent is not a dropped stream.** The gateway's keep-alive
     /// comments between two events are skipped: the reader sees the two

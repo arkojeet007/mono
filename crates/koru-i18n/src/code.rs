@@ -89,6 +89,19 @@ catalog! {
     Starting => ["Starting…", "Iniciando…", "Iniciando…", "Wird gestartet…", "Démarrage…", "جارٍ البدء…", "正在启动…", "開始中…"],
     FastMode => ["Fast", "Rápido", "Rápido", "Schnell", "Rapide", "سريع", "快速", "高速"],
     SessionsUnavailable => ["Koru cannot reach its session service. Try again in a moment.", "Koru no puede conectar con su servicio de sesiones. Inténtalo de nuevo en un momento.", "O Koru não consegue acessar o serviço de sessões. Tente novamente em instantes.", "Koru erreicht seinen Sitzungsdienst nicht. Versuch es gleich noch einmal.", "Koru ne parvient pas à joindre son service de sessions. Réessayez dans un instant.", "يتعذر على Koru الوصول إلى خدمة الجلسات. حاول مرة أخرى بعد قليل.", "Koru 无法连接会话服务。请稍后重试。", "Koru がセッションサービスに接続できません。しばらくしてからもう一度お試しください。"],
+    CreatingNamed => ["Creating {name}", "Creando {name}", "Criando {name}", "{name} wird erstellt", "Création de {name}", "جارٍ إنشاء {name}", "正在创建 {name}", "{name} を作成中"],
+    CouldNotCreateNamed => ["Couldn’t create {name}", "No se pudo crear {name}", "Não foi possível criar {name}", "{name} konnte nicht erstellt werden", "Impossible de créer {name}", "تعذر إنشاء {name}", "无法创建 {name}", "{name} を作成できませんでした"],
+    StepCheckName => ["Check the name", "Comprobar el nombre", "Verificar o nome", "Namen prüfen", "Vérifier le nom", "التحقق من الاسم", "检查名称", "名前を確認"],
+    StepFetch => ["Fetch {ref}", "Obtener {ref}", "Buscar {ref}", "{ref} abrufen", "Récupérer {ref}", "جلب {ref}", "获取 {ref}", "{ref} を取得"],
+    StepCheckout => ["Check out files", "Extraer los archivos", "Extrair os arquivos", "Dateien auschecken", "Extraire les fichiers", "استخراج الملفات", "检出文件", "ファイルをチェックアウト"],
+    StepSave => ["Save the worktree", "Guardar el árbol de trabajo", "Salvar a árvore de trabalho", "Worktree speichern", "Enregistrer l’arbre de travail", "حفظ شجرة العمل", "保存工作树", "ワークツリーを保存"],
+    StepSetup => ["Run setup", "Ejecutar la configuración", "Executar a configuração", "Einrichtung ausführen", "Lancer la configuration", "تشغيل الإعداد", "运行初始化", "セットアップを実行"],
+    StepStartAgent => ["Start {agent}", "Iniciar {agent}", "Iniciar {agent}", "{agent} starten", "Démarrer {agent}", "بدء {agent}", "启动 {agent}", "{agent} を開始"],
+    FilesProgress => ["{done} of {total} files", "{done} de {total} archivos", "{done} de {total} arquivos", "{done} von {total} Dateien", "{done} sur {total} fichiers", "{done} من {total} ملف", "{done} / {total} 个文件", "{done} / {total} ファイル"],
+    FetchUsedLocalCopy => ["Couldn’t reach the remote; used the local copy", "No se pudo contactar con el remoto; se usó la copia local", "Não foi possível acessar o remoto; a cópia local foi usada", "Remote nicht erreichbar; lokale Kopie verwendet", "Dépôt distant injoignable ; copie locale utilisée", "تعذر الوصول إلى المستودع البعيد؛ استُخدمت النسخة المحلية", "无法连接远程仓库；已使用本地副本", "リモートに接続できないため、ローカルのコピーを使用しました"],
+    BackToForm => ["Back to form", "Volver al formulario", "Voltar ao formulário", "Zurück zum Formular", "Retour au formulaire", "العودة إلى النموذج", "返回表单", "フォームに戻る"],
+    Retry => ["Retry", "Reintentar", "Tentar novamente", "Erneut versuchen", "Réessayer", "إعادة المحاولة", "重试", "再試行"],
+    CreateFailedShort => ["Failed", "Falló", "Falhou", "Fehlgeschlagen", "Échec", "فشل", "失败", "失敗"],
 }
 
 /// Look up a Koru Code string in `lang`. Never allocates and never falls back.

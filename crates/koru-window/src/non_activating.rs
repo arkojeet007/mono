@@ -45,8 +45,9 @@ fn is_passive_style(styles: isize) -> bool {
         && styles & WS_EX_APPWINDOW as isize == 0
 }
 
+/// Apply and verify the passive style on a host-created native window.
 #[cfg(windows)]
-pub(crate) fn apply(window: &winit::window::Window) -> bool {
+pub fn apply(window: &winit::window::Window) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GWL_EXSTYLE, GetWindowLongPtrW, SetWindowLongPtrW,
     };
@@ -63,13 +64,16 @@ pub(crate) fn apply(window: &winit::window::Window) -> bool {
     // existing extended style.
     unsafe {
         let styles = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        if is_passive_style(styles) {
+            return true;
+        }
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, passive_style(styles));
         is_passive_style(GetWindowLongPtrW(hwnd, GWL_EXSTYLE))
     }
 }
 
 #[cfg(not(windows))]
-pub(crate) fn apply(_window: &winit::window::Window) -> bool {
+pub fn apply(_window: &winit::window::Window) -> bool {
     true
 }
 

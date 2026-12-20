@@ -67,6 +67,7 @@ pub(crate) fn trashed_chat(
 ) -> koru_ai_core::bots::BotTrashedChat {
     koru_ai_core::bots::BotTrashedChat {
         conversation: koru_ai_core::bots::BotConversation {
+            activity: None,
             chat: koru_ai_core::Chat {
                 id: chat,
                 title: title.to_owned(),

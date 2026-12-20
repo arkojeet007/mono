@@ -57,6 +57,17 @@ pub struct Handoff {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[schemars(rename = "BotThreadCommand")]
 pub enum Command {
+    /// Create a room without sending a message. Requires `bots.create_room`.
+    CreateRoom {
+        id: Uuid,
+        workspace: Uuid,
+        title: String,
+        /// Two to eight distinct Bots, in selection order.
+        bots: Vec<BotId>,
+        /// Defaults to the first selection. The lead answers first.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lead: Option<BotId>,
+    },
     AddParticipant {
         id: Uuid,
         thread: ChatId,
@@ -108,10 +119,20 @@ pub enum Command {
         observed_present: bool,
         store_doc_rev: u64,
     },
+    Threads(koru_ai_core::bots::threads::Threads),
     ReferenceSummaries {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        include_global: bool,
+        /// Opt in to a stamped read scoped to this workspace.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace: Option<koru_ai_core::WorkspaceId>,
         targets: Vec<ReferenceTarget>,
     },
     WorkspaceRooms {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        include_global: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        membership: Option<Uuid>,
         workspace: Uuid,
         after: Option<Uuid>,
         limit: u16,
@@ -187,6 +208,10 @@ pub enum Command {
         after: u64,
     },
     Send {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace: Option<koru_ai_core::WorkspaceId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_card: Option<koru_ai_core::bots::queue::CardSource>,
         id: Uuid,
         bot: BotId,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -240,6 +265,10 @@ pub enum Command {
         id: Uuid,
         thread: ChatId,
         turn: Uuid,
+        /// A failed-start card can retry only the exact waiting attempt.
+        /// Omitted for legacy conversation and stopped-assignment retries.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_generation: Option<u64>,
         /// **Start new** (2026-11-23): the next attempt opens a fresh agent
         /// session instead of resuming the one that failed to start.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -286,6 +315,8 @@ pub struct ActiveTurn {
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[schemars(rename = "BotThreadSnapshot")]
 pub struct Snapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send_workspace: Option<koru_ai_core::bots::SendWorkspace>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room: Option<RoomInfo>,
     pub conversation: BotConversation,
@@ -404,6 +435,13 @@ pub struct Content {
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[schemars(rename = "BotThreadMessage")]
 pub struct Message {
+    /// The service classified this message as a published Bot reply.
+    /// Absent on older services and for handovers, notes or stopped output.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub published_reply: bool,
+    /// Recorded request origin for the person looking at the transcript.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<koru_ai_core::WorkspaceId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sender_info: Option<ReferenceParticipant>,
     pub id: Uuid,
@@ -488,10 +526,17 @@ pub enum Response {
         link_seq: u64,
         link_doc_rev: u64,
     },
+    Threads {
+        page: koru_ai_core::bots::threads::Page,
+    },
     ReferenceSummaries {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stamp: Option<koru_ai_core::bots::queue::Stamp>,
         items: Vec<ReferenceSummary>,
     },
     WorkspaceRooms {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        membership: Option<Uuid>,
         items: Vec<RoomThread>,
         next: Option<Uuid>,
     },

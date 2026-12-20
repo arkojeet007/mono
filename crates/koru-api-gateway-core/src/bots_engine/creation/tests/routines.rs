@@ -4,6 +4,146 @@ use koru_ai_core::bots::*;
 use koru_bots_engine::routines as native;
 
 #[test]
+fn clear_forwards_one_bound_and_checks_authority_before_every_call() {
+    use koru_ai_wire::bot_routines::{Command as C, Response as R};
+    let mut f = Fixture::new();
+    let bot = creation(f.gateway.window_command(form(&f)).unwrap())
+        .bot
+        .unwrap()
+        .id;
+    let owner = crate::GatewayPrincipal {
+        label: "synthetic".into(),
+        scopes: vec![koru_ai_api::AiScope::ManageBots.as_str().into()],
+    };
+    let routine = Uuid::new_v4();
+    let inner = f.gateway.call.clone();
+    f.gateway.call = Arc::new(move |request: person::Request| {
+        if let Command::ClearRoutineReviews {
+            bot: asked,
+            routine: filter,
+            through_ms,
+            through_sequence,
+            ..
+        } = &request.command
+        {
+            assert_eq!(*asked, bot.as_uuid());
+            assert_eq!(*filter, Some(routine));
+            let count = match (*through_ms, *through_sequence) {
+                (Some(13), None) => 1,
+                (None, Some(7)) => 2,
+                _ => panic!("invalid clear forwarded"),
+            };
+            return Ok(person::Reply(
+                serde_json::json!({"answer":count,"replayed":false}),
+            ));
+        }
+        inner(request)
+    });
+    let clear = |through_ms, through_sequence| C::ClearReviews {
+        id: Uuid::new_v4(),
+        bot,
+        routine: Some(routine),
+        through_ms,
+        through_sequence,
+    };
+    for command in [clear(None, None), clear(Some(13), Some(7))] {
+        assert!(matches!(
+            f.gateway.routine_command(&owner, command),
+            Err(Error::InvalidRequest)
+        ));
+    }
+    let card = clear(None, Some(7));
+    let denied = crate::GatewayPrincipal {
+        label: "synthetic".into(),
+        scopes: vec![],
+    };
+    assert!(matches!(
+        f.gateway.routine_command(&denied, card.clone()),
+        Err(Error::NotAllowed)
+    ));
+    for (command, expected) in [(clear(Some(13), None), 1), (card.clone(), 2)] {
+        assert!(matches!(f.gateway.routine_command(&owner,command),
+            Ok(R::ClearedReviews{cleared,replayed:false,..}) if cleared==expected));
+    }
+    f.store.moved.store(true, Ordering::Relaxed);
+    assert!(matches!(
+        f.gateway.routine_command(&owner, card),
+        Err(Error::NotAllowed)
+    ));
+}
+
+#[test]
+fn importance_and_history_share_workspace_checks_including_replays() {
+    use koru_ai_core::bots::queue::{Handled, HistoryDays, HistorySection, Level};
+    use koru_ai_wire::bot_routines::{Command as C, Response as R};
+    let f = Fixture::new();
+    let bot = creation(f.gateway.window_command(form(&f)).unwrap())
+        .bot
+        .unwrap();
+    let owner = crate::GatewayPrincipal {
+        label: "synthetic".into(),
+        scopes: vec![koru_ai_api::AiScope::ManageBots.as_str().into()],
+    };
+    let command = C::Create {
+        importance: Level::High,
+        id: Uuid::new_v4(),
+        bot: bot.id,
+        expected_bot_revision: bot.revision,
+        name: "Watch changes".into(),
+        objective: "Report changes".into(),
+        recurrence: RoutineRecurrenceRule::zoned("0 9 * * *".parse().unwrap(), "UTC").unwrap(),
+        run: Default::default(),
+    };
+    let R::Created { item, .. } = f.gateway.routine_command(&owner, command.clone()).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(item.importance, Level::High);
+    let set = C::SetImportance {
+        id: Uuid::new_v4(),
+        bot: bot.id,
+        routine: item.schedule_id.as_uuid(),
+        level: Level::Low,
+    };
+    for expected in [false, true] {
+        let R::ImportanceSet { item, replayed, .. } =
+            f.gateway.routine_command(&owner, set.clone()).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(item.importance, Level::Low);
+        assert_eq!(replayed, expected);
+    }
+    let workspace = f.store.home;
+    let handled = C::Handled(Handled {
+        include_global: false,
+        workspace,
+        start_ms: 0,
+        end_ms: 1,
+        section: HistorySection::Handled,
+        cursor: None,
+    });
+    let days = C::HistoryDays(HistoryDays {
+        include_global: false,
+        workspace,
+        boundaries_ms: vec![0, 1],
+    });
+    assert!(
+        matches!(f.gateway.routine_command(&owner,handled.clone()),Ok(R::Handled{page}) if page.rows.is_empty())
+    );
+    assert!(
+        matches!(f.gateway.routine_command(&owner,days.clone()),Ok(R::HistoryDays{month}) if !month.any)
+    );
+    f.store.moved.store(true, Ordering::Relaxed);
+    for command in [command, set, handled, days] {
+        assert!(matches!(
+            f.gateway.routine_command(&owner, command),
+            Err(Error::NotAllowed)
+        ));
+    }
+}
+
+#[test]
 fn modal_creation_is_owner_scoped_narrow_and_retries_one_enabled_routine() {
     use koru_ai_wire::bot_routines::{Command as C, Response as R};
     let f = Fixture::new();
@@ -15,6 +155,7 @@ fn modal_creation_is_owner_scoped_narrow_and_retries_one_enabled_routine() {
         scopes: vec![koru_ai_api::AiScope::ManageBots.as_str().into()],
     };
     let command = C::Create {
+        importance: Default::default(),
         id: Uuid::new_v4(),
         bot: bot.id,
         expected_bot_revision: bot.revision,
@@ -23,6 +164,9 @@ fn modal_creation_is_owner_scoped_narrow_and_retries_one_enabled_routine() {
         recurrence: RoutineRecurrenceRule::zoned("0 9 * * *".parse().unwrap(), "UTC").unwrap(),
         run: Default::default(),
     };
+    let encoded = serde_json::to_value(&command).unwrap();
+    assert!(encoded.get("importance").is_none());
+    let command = serde_json::from_value::<C>(encoded).unwrap();
     let denied = crate::GatewayPrincipal {
         label: "synthetic".into(),
         scopes: vec![],
@@ -518,6 +662,8 @@ fn a_routine_result_saves_whole_once_per_request_into_the_bots_workspace() {
         .unwrap();
     let occurrence = Uuid::new_v4();
     // The engine's retained result, in two parts.
+    let cleared = Arc::new(AtomicBool::new(false));
+    let during_read = cleared.clone();
     let inner = f.gateway.call.clone();
     f.gateway.call = Arc::new(move |request: person::Request| {
         if let Command::Read {
@@ -526,6 +672,7 @@ fn a_routine_result_saves_whole_once_per_request_into_the_bots_workspace() {
                     bot,
                     occurrence: asked,
                     offset,
+                    ..
                 },
         } = &request.command
             && *asked == occurrence
@@ -544,7 +691,7 @@ fn a_routine_result_saves_whole_once_per_request_into_the_bots_workspace() {
                     "card": Uuid::nil(),
                     "reply": Uuid::nil(),
                     "published_at_ms": 1,
-                    "review": "pending",
+                    "review": if *offset!=0 && during_read.load(Ordering::Relaxed) {"skipped"} else {"pending"},
                     "preview": "Rates held.",
                     "truncated": true,
                 },
@@ -564,9 +711,17 @@ fn a_routine_result_saves_whole_once_per_request_into_the_bots_workspace() {
         id: Uuid::new_v4(),
         bot: bot.id,
         occurrence,
+        from_card: true,
         title: "Morning news".into(),
         document: Uuid::new_v4(),
     };
+    cleared.store(true, Ordering::Relaxed);
+    assert!(matches!(
+        f.gateway.routine_command(&principal, save.clone()),
+        Err(Error::AlreadySettled)
+    ));
+    assert_eq!(f.store.writes.load(Ordering::Relaxed), writes);
+    cleared.store(false, Ordering::Relaxed);
     let Ok(R::SavedReview {
         workspace, title, ..
     }) = f.gateway.routine_command(&principal, save.clone())
@@ -577,7 +732,7 @@ fn a_routine_result_saves_whole_once_per_request_into_the_bots_workspace() {
     assert_eq!(title, "Morning news");
     assert_eq!(f.store.writes.load(Ordering::Relaxed), writes + 1);
     assert!(matches!(
-        f.gateway.routine_command(&principal, save),
+        f.gateway.routine_command(&principal, save.clone()),
         Ok(R::SavedReview { .. })
     ));
     assert_eq!(
@@ -585,6 +740,31 @@ fn a_routine_result_saves_whole_once_per_request_into_the_bots_workspace() {
         writes + 1,
         "a retry finds its page"
     );
+    // A later clearance cannot undo a write already admitted by the last
+    // read. A fresh save from history retains its legacy semantics.
+    cleared.store(true, Ordering::Relaxed);
+    assert!(matches!(
+        f.gateway.routine_command(&principal, save.clone()),
+        Err(Error::AlreadySettled)
+    ));
+    assert_eq!(f.store.writes.load(Ordering::Relaxed), writes + 1);
+    let mut legacy = save;
+    if let C::SaveReview {
+        from_card,
+        id,
+        document,
+        ..
+    } = &mut legacy
+    {
+        *from_card = false;
+        *id = Uuid::new_v4();
+        *document = Uuid::new_v4();
+    }
+    assert!(matches!(
+        f.gateway.routine_command(&principal, legacy),
+        Ok(R::SavedReview { .. })
+    ));
+    assert_eq!(f.store.writes.load(Ordering::Relaxed), writes + 2);
 }
 
 /// **The person chooses what a Routine runs as** (Steven, 2026-11-26): at
@@ -611,6 +791,7 @@ fn a_routine_runs_as_the_model_and_effort_the_person_chose() {
         .routine_command(
             &principal,
             C::Create {
+                importance: Default::default(),
                 id: Uuid::new_v4(),
                 bot: bot.id,
                 expected_bot_revision: bot.revision,

@@ -13,12 +13,41 @@ pub(super) const CODE_NEW: Key = Key::surface("explore", "code-new");
 pub(super) const ACTIONS: Key = Key::surface("explore", "actions");
 pub(super) const BOTS_MORE: Key = Key::surface("explore", "bots-more");
 
+pub(crate) fn pane_title(key: Key, title: &str) -> El {
+    text(title)
+        .id(key)
+        .role(roles::PANE_TITLE)
+        .ink(Ink::Secondary)
+        .fill()
+        .truncate()
+        .semantics(Role::Heading)
+        .name_text(title)
+}
+
 impl ExploreView {
+    pub(super) fn roster_owns_heading(&self) -> bool {
+        self.mode == NavigatorMode::Bots
+            && self.current.is_some()
+            && (self.bots.has_chat_header() || self.bots.lane_expanded())
+    }
+
+    pub(crate) fn chat_header_anchor(&self, area: Rect, key: Key) -> (f32, f32) {
+        self.bots
+            .with_input_frame(self.above_footer(area), self.rows_top(area), |_, frame| {
+                frame
+                    .node(key)
+                    .map_or((area.x, area.y), |n| (n.rect.x, n.rect.y + n.rect.h))
+            })
+    }
+
     pub(crate) fn bots_menu_anchor(
         &self,
         area: Rect,
         bot: Option<koru_ai_core::bots::BotId>,
     ) -> (f32, f32) {
+        if bot.is_none() && self.roster_owns_heading() {
+            return self.chat_header_anchor(area, crate::bots::roster::inbox::OPTIONS);
+        }
         let rect = bot
             .and_then(|bot| {
                 self.bots.with_input_frame(
@@ -26,7 +55,11 @@ impl ExploreView {
                     self.rows_top(area),
                     |_, frame| {
                         frame
-                            .node(crate::bots::roster::more_key(bot))
+                            .node(
+                                self.bots
+                                    .thread_options(bot)
+                                    .unwrap_or_else(|| crate::bots::roster::more_key(bot)),
+                            )
                             .map(|node| node.rect)
                     },
                 )
@@ -39,7 +72,9 @@ impl ExploreView {
     }
 
     fn heading_tree(&self, width: f32) -> El {
-        if self.mode == NavigatorMode::Bots && width < koru_draw::theme::SIDEBAR_MIN_W - 32.0 {
+        if self.roster_owns_heading()
+            || (self.mode == NavigatorMode::Bots && width < koru_draw::theme::SIDEBAR_MIN_W - 32.0)
+        {
             return row("Navigator heading");
         }
         let mut heading = row("Navigator heading")
@@ -48,16 +83,7 @@ impl ExploreView {
                 Space::Px(leading_x(0.0)),
             ))
             .gap(Space::S2)
-            .child(
-                text(self.mode.label())
-                    .id(TITLE)
-                    .role(roles::PANE_TITLE)
-                    .ink(Ink::Secondary)
-                    .fill()
-                    .truncate()
-                    .semantics(Role::Heading)
-                    .name_text(self.mode.label()),
-            );
+            .child(pane_title(TITLE, self.mode.label()));
         // In Code mode, `+` (New project) sits immediately left of `…`
         // (matching Bots' `[+] […]` layout), replacing the old "Projects +"
         // sub-header row in the tree.

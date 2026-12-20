@@ -7,6 +7,7 @@ fn command(f: &mut Fixture, command: person::Command) -> Result<Value, Error> {
         &Default::default(),
         &mut Default::default(),
         person::Request {
+            profile: None,
             owner: f.person.owner.clone(),
             sender: f.person.sender.clone(),
             command,

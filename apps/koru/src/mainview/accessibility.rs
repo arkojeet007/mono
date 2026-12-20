@@ -92,6 +92,8 @@ mod tests;
 /// its own module note.
 #[cfg(test)]
 mod integration;
+#[cfg(test)]
+pub(crate) use integration::Window as TestWindow;
 
 /// The window's own furniture, as one object. A locator then reads
 /// `.../s:shell#tabs` and a person can see which layer a control came from.
@@ -250,24 +252,12 @@ impl MainView {
             bodies.retirement_is_moot();
         }
         drop(bodies);
-        let root = SemanticNode::new(cx.surface(SHELL, parts::ROOT), Role::Group)
-            .with_bounds(Rect::new(0.0, 0.0, self.viewport.0, self.viewport.1))
-            .with_children(children);
-        // **What the chrome just published, so the next chrome can say what has
-        // gone.** The last thing before the tree leaves, and after the blocker
-        // decision, so an open menu's set really is *the menu alone*.
-        let mut surfaces = self.surfaces.borrow_mut();
-        surfaces.published(std::iter::once(&root));
-        // Emptied **after** the comparison, not before it, for the same reason
-        // `bodies` is: a whole snapshot replaces the host's map outright, so it
-        // says by omission everything this list could say — including whatever
-        // the comparison just found. Clearing first would leave those entries
-        // queued behind a snapshot that had already dealt with them.
-        if scope == Scope::Whole {
-            surfaces.retirement_is_moot();
-        }
-        drop(surfaces);
-        vec![root]
+        self.surfaces.borrow_mut().publish_root(
+            cx.surface(SHELL, parts::ROOT),
+            self.viewport,
+            children,
+            scope,
+        )
     }
 
     /// Controls this view has taken away since the last publish. See
@@ -323,14 +313,11 @@ impl MainView {
         }
         out.extend(commands::semantics(self, cx));
         out.extend(self.assignment_half_semantics(cx));
+        out.extend(self.page_semantics(cx));
         // Named and empty, so that "the keyboard is in the AI composer" can be
         // published as somewhere that exists. Describing what is in it is
         // `koru-ai-ui`'s surface and another plan's.
-        if self.ai_visible()
-            && let Some(pane) = self.assignment_pane_semantics(cx)
-        {
-            out.push(pane);
-        } else if self.ai_visible() {
+        if self.ai_visible() {
             out.push(
                 SemanticNode::new(cx.surface(SHELL, parts::AI), Role::Group)
                     .with_label(t(cx.lang, Key::A11yAiPane))
@@ -416,10 +403,10 @@ impl MainView {
         // The AI composer, which sits below every chord and above the tab —
         // the same place `MainView::key` routes it and the same pair
         // `editable_target` asks.
+        if let Some(focus) = self.page_focus_node(&cx) {
+            return Some(focus);
+        }
         if self.ai_visible() && self.ai_focused {
-            if let Some(focus) = self.assignment_pane_focus(&cx) {
-                return Some(focus);
-            }
             return Some(cx.surface(SHELL, parts::AI));
         }
         if let Some(half) = self.assignment_half_focus(&cx) {
@@ -485,6 +472,11 @@ impl MainView {
             return Some(occurrence);
         }
         // …or the Manage tab, which answers for its nav.
+        if let TabView::BotQueue(page) = &self.tabs().active_tab().view
+            && let Some(id) = page.focused_id()
+        {
+            return Some(cx.instance("bot-queue", id, ControlPart::ROOT));
+        }
         if let TabView::BotMetrics(page) = &self.tabs().active_tab().view
             && let Some(id) = page.focused_id()
         {
@@ -584,7 +576,7 @@ impl MainView {
         rev.bool(self.explore_preview);
         rev.bool(self.ai_visible()).bool(self.ai_focused);
         rev.bool(self.empty_context_rect().is_some());
-        self.revise_assignment_pane(rev);
+        self.revise_page(rev);
         self.revise_artifacts(rev);
         self.explore.revise(rev);
         rev.u64(self.tabs().len() as u64);
@@ -670,6 +662,9 @@ impl MainView {
         self.revise_canvas(rev);
         self.revise_manage(rev);
         self.revise_bot(rev);
+        if let TabView::BotQueue(page) = &self.tabs().active_tab().view {
+            page.revise(rev);
+        }
         if let TabView::BotMetrics(page) = &self.tabs().active_tab().view {
             page.revise(rev);
         }
@@ -704,13 +699,30 @@ impl MainView {
             return false;
         }
         if !blocking
+            && let Some(id) = instance_of(target, "bot-queue")
+            && let TabView::BotQueue(page) = self.active_view()
+        {
+            if let (Action::SetValue, Some(ActionData::Value(text))) = (action, data) {
+                return page.set_value(id, text);
+            }
+            return page.accessible_action(id, action);
+        }
+        if !blocking
             && let Some(id) = instance_of(target, "bot-metrics")
             && let TabView::BotMetrics(page) = self.active_view()
         {
             return page.accessible_action(id, action);
         }
+        if !blocking {
+            if let Some(handled) = self.page_action_data(target, action, data) {
+                return handled;
+            }
+            if action == Action::Focus {
+                self.blur_page();
+            }
+        }
         if self.artifact_action(target, action)
-            || self.assignment_pane_action(target, action)
+            || self.page_controls_action(target, action)
             || self.assignment_accessible_action(target, action, data)
             || self.routine_creation_action(target, action, data)
         {
@@ -1211,6 +1223,13 @@ impl MainView {
                     node = node.with_children(vec![page]);
                 } else if let Some(canvas) = self.canvas_semantics(cx) {
                     node = node.with_children(vec![canvas]);
+                } else if let TabView::BotQueue(page) = &self.tabs().active_tab().view {
+                    let area = self
+                        .panes
+                        .view_rect_for(self.content(), self.panes.focused_path())
+                        .unwrap_or_else(|| self.content());
+                    let children = queue_nodes(cx, page, area);
+                    node = node.with_children(children);
                 } else if let TabView::BotMetrics(page) = &self.tabs().active_tab().view {
                     let area = self
                         .panes
@@ -1388,7 +1407,42 @@ fn bot_control_node(
 /// [`bot_control_node`]'s occurrence.
 /// The occurrence a Bot tab's control is published under: a selected
 /// page's by its document, everything else by the tab's surface.
-fn bot_occurrence(cx: &Shell, key: koru_draw::el::Key) -> Occurrence {
+pub(super) fn queue_nodes(
+    cx: &Shell,
+    page: &crate::bots::queue::QueueView,
+    area: Rect,
+) -> Vec<SemanticNode> {
+    page.controls()
+        .into_iter()
+        .map(|(id, label, mut rect, button)| {
+            rect.x += area.x;
+            rect.y += area.y;
+            if let Some(value) = page.field_value(id) {
+                return SemanticNode::new(
+                    cx.instance("bot-queue", id, ControlPart::ROOT),
+                    Role::TextInput,
+                )
+                .with_bounds(rect)
+                .with_label(label)
+                .with_value(value)
+                .with_actions([Action::Focus, Action::Click, Action::SetValue]);
+            }
+            let control = SemanticNode::new(
+                cx.instance("bot-queue", id, ControlPart::ROOT),
+                if button { Role::Button } else { Role::Label },
+            )
+            .with_bounds(rect)
+            .with_label(label);
+            if button {
+                control.with_actions(vec![Action::Focus, Action::Click])
+            } else {
+                control
+            }
+        })
+        .collect()
+}
+
+pub(super) fn bot_occurrence(cx: &Shell, key: koru_draw::el::Key) -> Occurrence {
     use koru_draw::el::Object;
     use koru_workspace_host::accessibility::ControlPart;
     let part = ControlPart::new(key.part);
@@ -1398,7 +1452,7 @@ fn bot_occurrence(cx: &Shell, key: koru_draw::el::Key) -> Occurrence {
     }
 }
 
-fn bot_key(target: Occurrence) -> Option<koru_draw::el::Key> {
+pub(super) fn bot_key(target: Occurrence) -> Option<koru_draw::el::Key> {
     use koru_workspace_host::accessibility::ObjectKey;
     let part = target.part.name();
     match target.object {
@@ -1461,6 +1515,28 @@ pub(crate) struct Surfaces {
 }
 
 impl Surfaces {
+    /// The host sends the window node only in a whole snapshot. Keep one
+    /// stable child of that window even when the view is empty, so a delta
+    /// always includes the parent of newly visible controls.
+    pub(crate) fn publish_root(
+        &mut self,
+        occurrence: Occurrence,
+        viewport: (f32, f32),
+        children: Vec<SemanticNode>,
+        scope: Scope,
+    ) -> Vec<SemanticNode> {
+        let root = SemanticNode::new(occurrence, Role::Group)
+            .with_bounds(Rect::new(0.0, 0.0, viewport.0, viewport.1))
+            .with_children(children);
+        self.published(std::iter::once(&root));
+        // A whole snapshot replaces the host's map. Clear retirements after
+        // the comparison so even the ones it just found are discarded.
+        if scope == Scope::Whole {
+            self.retired.clear();
+        }
+        vec![root]
+    }
+
     /// The chrome has just been built. Anything the last one carried and this
     /// one does not has left the window.
     fn published<'a>(&mut self, tree: impl IntoIterator<Item = &'a SemanticNode>) {
@@ -1471,15 +1547,8 @@ impl Surfaces {
         self.published = now;
     }
 
-    fn take_retired(&mut self) -> Vec<Occurrence> {
+    pub(crate) fn take_retired(&mut self) -> Vec<Occurrence> {
         std::mem::take(&mut self.retired)
-    }
-
-    /// A whole snapshot empties the host's occurrence map outright, so there is
-    /// nothing left to take away — and a list nobody drains is a list that
-    /// grows for the life of the window.
-    fn retirement_is_moot(&mut self) {
-        self.retired.clear();
     }
 }
 

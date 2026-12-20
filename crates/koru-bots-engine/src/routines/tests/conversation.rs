@@ -23,6 +23,7 @@ fn a_routine_appears_in_conversations_only_after_its_first_message() {
             &Default::default(),
             &mut Default::default(),
             person::Request {
+                profile: None,
                 owner: f.who.owner.clone(),
                 sender: f.who.sender.clone(),
                 command: person::Command::Read {
@@ -103,6 +104,7 @@ fn repeated_firings_share_named_thread_and_keep_its_edited_model_over_bot_defaul
         &Default::default(),
         &mut Default::default(),
         person::Request {
+            profile: None,
             owner: f.who.owner.clone(),
             sender: f.who.sender.clone(),
             command: person::Command::Change {
@@ -128,6 +130,7 @@ fn repeated_firings_share_named_thread_and_keep_its_edited_model_over_bot_defaul
         &Default::default(),
         &mut Default::default(),
         person::Request {
+            profile: None,
             owner: f.who.owner.clone(),
             sender: f.who.sender.clone(),
             command: person::Command::Change {

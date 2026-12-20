@@ -95,6 +95,17 @@ pub(crate) struct ImportReportSummary {
     pub already_known: usize,
 }
 
+#[cfg(test)]
+pub(crate) fn document(
+    workspace: koru_store_core::ids::WorkspaceId,
+    parent: koru_store_core::ids::DocumentId,
+    source: &Path,
+    intro: &str,
+    failed: &Failed,
+) -> Result<koru_import::ImportedDocument, String> {
+    document_with_summary(workspace, parent, source, intro, failed, None)
+}
+
 pub(crate) fn document_with_summary(
     workspace: koru_store_core::ids::WorkspaceId,
     parent: koru_store_core::ids::DocumentId,

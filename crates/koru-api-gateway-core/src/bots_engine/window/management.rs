@@ -269,6 +269,37 @@ impl Gateway {
                 )?;
                 Ok(Self::control_response(bot_id, request_id, receipt.kind))
             }
+            BotCommand::SetScope {
+                request_id,
+                bot_id,
+                workspace,
+                profile,
+                expected_revision,
+                scope,
+            } => {
+                let _: serde_json::Value = self.window_change(
+                    owner,
+                    request_id,
+                    Change::SetScope {
+                        bot: bot_id.as_uuid(),
+                        workspace: workspace.as_uuid(),
+                        profile: profile.as_uuid(),
+                        revision: expected_revision,
+                        scope,
+                    },
+                )?;
+                // A replay returns today's listed Bot, never an old permission
+                // snapshot stored in a durable receipt.
+                let bot = self.person_read(
+                    owner,
+                    Query::Bot {
+                        bot: bot_id.as_uuid(),
+                    },
+                )?;
+                Ok(BotResponse::Bot {
+                    bot: self.bot_view(owner, bot)?,
+                })
+            }
             BotCommand::UpdateAccess {
                 request_id,
                 bot_id,

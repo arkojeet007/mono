@@ -107,6 +107,7 @@ fn selection_of(
 }
 fn list_item(row: native::Routine, owner: BotOwner) -> Result<BotRoutineListItem, Error> {
     Ok(BotRoutineListItem {
+        importance: row.importance,
         run: run_of(&row),
         schedule_id: ScheduleId::from_uuid(row.id),
         creation: creation(&row),
@@ -157,7 +158,29 @@ impl Gateway {
         }
         let owner = self.authority.owner().map_err(authority_error)?;
         match command {
+            wire::Command::SetImportance {
+                id,
+                bot,
+                routine,
+                level,
+            } => {
+                let result = self.routine_change(
+                    owner,
+                    id,
+                    native::Change::SetImportance {
+                        bot: bot.as_uuid(),
+                        routine,
+                        level,
+                    },
+                )?;
+                Ok(wire::Response::ImportanceSet {
+                    request: id,
+                    item: list_item(result.answer.routine, owner)?,
+                    replayed: result.replayed,
+                })
+            }
             wire::Command::Create {
+                importance,
                 id,
                 bot,
                 expected_bot_revision,
@@ -175,6 +198,7 @@ impl Gateway {
                     owner,
                     id,
                     native::Change::Create {
+                        importance,
                         bot: bot.as_uuid(),
                         expected_bot_revision,
                         name,
@@ -191,6 +215,21 @@ impl Gateway {
                     replayed: result.replayed,
                 })
             }
+            wire::Command::Waiting(r) => Ok(wire::Response::Waiting {
+                page: self.routine_read(owner, Query::Waiting(r))?,
+            }),
+            wire::Command::WaitingCards(r) => Ok(wire::Response::WaitingCards {
+                page: self.routine_read(owner, Query::WaitingCards(r))?,
+            }),
+            wire::Command::Marks(r) => Ok(wire::Response::Marks {
+                page: self.routine_read(owner, Query::Marks(r))?,
+            }),
+            wire::Command::Handled(r) => Ok(wire::Response::Handled {
+                page: self.routine_read(owner, Query::Handled(r))?,
+            }),
+            wire::Command::HistoryDays(r) => Ok(wire::Response::HistoryDays {
+                month: self.routine_read(owner, Query::HistoryDays(r))?,
+            }),
             wire::Command::Reviews {
                 bot,
                 before,
@@ -224,6 +263,7 @@ impl Gateway {
                         bot: bot.as_uuid(),
                         occurrence,
                         offset,
+                        from_card: false,
                     },
                 )?;
                 Ok(wire::Response::Review {
@@ -311,7 +351,11 @@ impl Gateway {
                 bot,
                 routine,
                 through_ms,
+                through_sequence,
             } => {
+                if through_sequence.is_some() == through_ms.is_some() {
+                    return Err(Error::InvalidRequest);
+                }
                 let result: Receipt<u64> = serde_json::from_value(self.execute_owner(
                     owner,
                     Command::ClearRoutineReviews {
@@ -319,6 +363,7 @@ impl Gateway {
                         bot: bot.as_uuid(),
                         routine,
                         through_ms,
+                        through_sequence,
                     },
                 )?)
                 .map_err(|_| Error::EngineUnavailable)?;
@@ -332,6 +377,7 @@ impl Gateway {
                 id,
                 bot,
                 occurrence,
+                from_card,
                 title,
                 document,
             } => {
@@ -352,8 +398,14 @@ impl Gateway {
                             bot: bot.as_uuid(),
                             occurrence,
                             offset: at,
+                            from_card,
                         },
                     )?;
+                    // The final engine read admits the save. A subsequent
+                    // clear cannot cancel a Store write already in flight.
+                    if from_card && detail.item.review.as_deref() != Some("pending") {
+                        return Err(Error::AlreadySettled);
+                    }
                     words.push_str(&detail.text);
                     if words.len() > koru_ai_core::bots::BOT_ROLE_MARKDOWN_LIMIT {
                         return Err(Error::InvalidRequest);
@@ -551,6 +603,7 @@ impl Gateway {
                 Ok(wire::Response::Enabled {
                     request: id,
                     control: BotRoutineControl {
+                        importance: row.importance,
                         schedule_id: ScheduleId::from_uuid(routine),
                         action: if enabled {
                             BotRoutineLifecycleAction::Enable
@@ -697,6 +750,7 @@ impl Gateway {
                     })
                     .collect();
                 let detail = BotRoutineDetail {
+                    importance: row.importance,
                     bot_id,
                     schedule_id,
                     bot_revision: bot.revision,
@@ -745,6 +799,7 @@ impl Gateway {
                     owner,
                     request_id.as_uuid(),
                     native::Change::Create {
+                        importance: Default::default(),
                         bot: bot_id.as_uuid(),
                         expected_bot_revision,
                         name: name.as_str().into(),
@@ -812,6 +867,7 @@ impl Gateway {
                 let row = result.answer.routine;
                 Ok(BotResponse::RoutineControl {
                     control: BotRoutineControl {
+                        importance: row.importance,
                         schedule_id,
                         action: action.into(),
                         outcome: if result.replayed {
@@ -878,6 +934,7 @@ impl Gateway {
                 let row = result.answer.routine;
                 Ok(BotResponse::RoutineControl {
                     control: BotRoutineControl {
+                        importance: row.importance,
                         schedule_id,
                         action: BotRoutineControlAction::Edit,
                         outcome: if result.replayed {

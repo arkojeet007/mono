@@ -243,6 +243,30 @@ pub(super) fn content(all: &Data, surface: &Surface, engine: &mut TextEngine, la
     content
 }
 
+/// Only known engine codes become copy. Never display provider diagnostics.
+fn failure_reason(reason: Option<&str>) -> Words {
+    match reason {
+        Some("provider") => Words::BotsRoutineFailureProvider,
+        Some("missing_executable") => Words::TerminalManagedInstallRequired,
+        Some("provider_version") => Words::TerminalManagedProviderIncompatible,
+        Some("provider_timeout") => Words::RunFailureTimedOut,
+        Some("provider_handshake") => Words::BotsRoutineFailureHandshake,
+        Some("provider_exited") => Words::TerminalManagedProviderFailed,
+        Some("model_unavailable") => Words::BotsRoutineModelUnavailable,
+        Some("reasoning_rejected") => Words::AiAgentReasoningRejected,
+        Some("configuration") => Words::BotsRoutineFailureConfiguration,
+        Some("context") => Words::BotsRoutineFailureContext,
+        Some("input") => Words::BotsRoutineFailureInput,
+        Some("retirement") => Words::BotsRoutineFailureRetirement,
+        Some("authentication_required") => Words::BotsEngineAuthRequired,
+        Some("memory_in_trash") => Words::BotsEngineMemoryInTrash,
+        Some("unsupported") => Words::BotsEngineAgentUnsupported,
+        Some("run_ended") => Words::BotsEngineRunEnded,
+        Some("setup") => Words::BotsEngineCouldNotStart,
+        _ => Words::RunFailureUnknown,
+    }
+}
+
 /// **One run**: a mark for what it asked of the person, what it found in
 /// one line, and when.
 fn run(item: &koru_api_client::bot_routines::Occurrence, navigable: bool, lang: Lang) -> El {
@@ -251,7 +275,10 @@ fn run(item: &koru_api_client::bot_routines::Occurrence, navigable: bool, lang: 
         item.review.as_deref(),
         Some("pending" | "handled" | "skipped")
     ) || item.state == "needs_you";
-    let (glyph, tint) = if needed_you {
+    let failure = (item.state == "failed").then(|| t(lang, failure_reason(item.reason.as_deref())));
+    let (glyph, tint) = if failure.is_some() {
+        (icons::WARNING, koru_draw::theme::Surface::Hover)
+    } else if needed_you {
         (icons::BELL, koru_draw::theme::Surface::Selected)
     } else if item.preview.is_some() {
         (icons::NOTE, koru_draw::theme::Surface::Hover)
@@ -261,6 +288,7 @@ fn run(item: &koru_api_client::bot_routines::Occurrence, navigable: bool, lang: 
     let title = item
         .preview
         .as_ref()
+        .filter(|_| failure.is_none())
         .and_then(|preview| first_line(&preview.markdown))
         .unwrap_or_else(|| {
             t(
@@ -287,6 +315,20 @@ fn run(item: &koru_api_client::bot_routines::Occurrence, navigable: bool, lang: 
     } else {
         date(lang, item.occurrence_ms)
     };
+    let mut words = col("Run words").fill().child(
+        text(title.clone())
+            .named("Routine result preview")
+            .role(roles::ROW)
+            .wrap(),
+    );
+    if let Some(reason) = failure {
+        words = words.child(
+            text(reason)
+                .named("Run failure reason")
+                .role(roles::META)
+                .wrap(),
+        );
+    }
     let mut entry = row("Routine occurrence")
         .gap(Space::S2)
         .items_start()
@@ -303,25 +345,21 @@ fn run(item: &koru_api_client::bot_routines::Occurrence, navigable: bool, lang: 
                 .child(
                     koru_draw::el::icon(glyph, koru_draw::theme::IconSize::S)
                         .decorative()
-                        .ink(Ink::Secondary),
+                        .ink(if failure.is_some() {
+                            Ink::Notice
+                        } else {
+                            Ink::Secondary
+                        }),
                 )
                 .child(spacer()),
         )
         .child(
-            col("Run words")
-                .fill()
-                .child(
-                    text(title.clone())
-                        .named("Routine result preview")
-                        .role(roles::ROW)
-                        .wrap(),
-                )
-                .child(
-                    text(when.clone())
-                        .named("Run time")
-                        .role(roles::META)
-                        .ink(Ink::Secondary),
-                ),
+            words.child(
+                text(when.clone())
+                    .named("Run time")
+                    .role(roles::META)
+                    .ink(Ink::Secondary),
+            ),
         );
     if item.message.is_some() {
         entry = entry
@@ -331,7 +369,10 @@ fn run(item: &koru_api_client::bot_routines::Occurrence, navigable: bool, lang: 
             .disabled(!navigable)
             .states(&super::LINK_STATES)
             .semantics(Role::Button)
-            .name_text(format!("{title}, {when}"));
+            .name_text(match failure {
+                Some(reason) => format!("{title}. {reason} {when}"),
+                None => format!("{title}, {when}"),
+            });
     }
     entry
 }

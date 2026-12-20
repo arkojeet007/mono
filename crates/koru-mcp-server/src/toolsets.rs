@@ -349,6 +349,10 @@ pub(crate) const VIEW_TOOLS_BUDGET: usize = 1_650;
 #[cfg(test)]
 pub(crate) const BOT_DEFAULT_BUDGET: usize = 32_000;
 
+/// Full page operations and the ten additional wide-task tools.
+#[cfg(test)]
+pub(crate) const BOT_GLOBAL_BUDGET: usize = 38_000;
+
 /// The whole reply with every toolset on: every toolset's budget, the view
 /// tools' and the envelope.
 #[cfg(test)]

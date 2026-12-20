@@ -22,6 +22,7 @@ fn assignment_closed_source_restart_repair_removal_and_unavailable_are_distinct(
     let thread = ChatId::from_uuid(id);
     let view = crate::bots::BotView::labelled(BotId::mint(), thread, "CFO", None);
     let mut summary = ReferenceSummary {
+        newest_reply: None,
         target: ReferenceTarget::Conversation { thread },
         origin: Some(ReferenceOrigin {
             workspace_id: workspace.as_uuid(),
@@ -378,6 +379,7 @@ fn working(id: &Uuid) -> ReferenceSummary {
         bots::references::{ReferenceStatus, ReferenceTarget},
     };
     ReferenceSummary {
+        newest_reply: None,
         target: ReferenceTarget::Conversation {
             thread: ChatId::from_uuid(*id),
         },
@@ -448,7 +450,7 @@ struct Status {
     offline: Cell<bool>,
 }
 
-impl transport::StatusApi for Status {
+impl Status {
     fn revision(&self) -> Result<Revision, Failure> {
         self.polls.set(self.polls.get() + 1);
         if self.offline.get() {
@@ -456,6 +458,9 @@ impl transport::StatusApi for Status {
         }
         Ok(("boot".into(), self.rev.get()))
     }
+}
+
+impl transport::StatusApi for Status {
     fn summaries(&self, batch: &[Uuid]) -> Result<Vec<ReferenceSummary>, Failure> {
         self.fetches.set(self.fetches.get() + 1);
         if self.denied {
@@ -476,7 +481,7 @@ fn visible_status_recovers_after_an_extended_outage_without_waking_document_read
     status.offline.set(true);
     for seconds in [5, 10, 20, 30, 30] {
         assert_eq!(observer.due(None, now), (true, None));
-        let (stamp, rev, items) = observer.status_job().run(&status);
+        let (stamp, rev, items) = observer.status_job().run_at(&status, status.revision());
         observer.apply_status(stamp, rev, items, now);
         assert_eq!(observer.status_failure, Some(Failure::Offline));
         now += Duration::from_secs(seconds);
@@ -488,7 +493,7 @@ fn visible_status_recovers_after_an_extended_outage_without_waking_document_read
     assert_eq!(status.fetches.get(), 0);
     status.offline.set(false);
     assert_eq!(observer.due(None, now), (true, None));
-    let (stamp, rev, items) = observer.status_job().run(&status);
+    let (stamp, rev, items) = observer.status_job().run_at(&status, status.revision());
     let items = observer.apply_status(stamp, rev, items, now).unwrap();
     assert_eq!(items.len(), 1);
     assert_eq!(status.fetches.get(), 1);
@@ -508,7 +513,7 @@ fn global_refusal_is_one_request_preserves_denial_and_never_retries_per_target()
         visible_threads: (0..64).map(|_| Uuid::new_v4()).collect(),
         ..Default::default()
     };
-    let (stamp, rev, items) = observer.status_job().run(&status);
+    let (stamp, rev, items) = observer.status_job().run_at(&status, status.revision());
     observer.apply_status(stamp, rev, items, now);
     assert_eq!(status.fetches.get(), 1);
     assert_eq!(observer.status_failure, Some(Failure::Denied));
@@ -592,6 +597,13 @@ fn timed_windows(typing: bool) -> (usize, usize) {
         if tick == 100 {
             status.rev.set(1);
         }
+        // A single content-free clock drives all three visible windows.
+        if tick % 20 == 0 {
+            let signal = status.revision();
+            for window in &mut windows {
+                window.observe_revision(signal.clone());
+            }
+        }
         for (index, window) in windows.iter_mut().enumerate() {
             let key = (index < 2).then_some(store.key);
             let doc = if index == 0 { &live } else { &other };
@@ -620,8 +632,8 @@ fn timed_windows(typing: bool) -> (usize, usize) {
                 state.live = Some(doc.version());
                 store.run(state, doc);
             }
-            if probe {
-                let (stamp, rev, items) = window.status_job().run(&status);
+            if let Some(revision) = window.revision_due(probe) {
+                let (stamp, rev, items) = window.status_job().run_at(&status, Ok(revision));
                 window.apply_status(stamp, rev, items, now);
             }
         }
@@ -643,7 +655,7 @@ fn timed_windows(typing: bool) -> (usize, usize) {
 #[test]
 fn typing_and_idle_have_identical_clock_polls_and_only_fetch_on_revision_change() {
     let idle = timed_windows(false);
-    assert_eq!(idle, (33, 6));
+    assert_eq!(idle, (11, 6));
     assert_eq!(timed_windows(true), idle);
 }
 

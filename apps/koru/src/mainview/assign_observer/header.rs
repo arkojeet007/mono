@@ -5,6 +5,7 @@
 //! editor on that page, including when the page has no open editor.
 use super::*;
 use crate::bots::view::assignment::{Header, Request};
+use crate::mainview::chat_requests::{ChatHost, ChatRequest};
 use crate::mainview::tab::TabView;
 use koru_ai_core::bots::references::{LinkState, ReferenceTarget};
 use koru_i18n::Key as Words;
@@ -175,7 +176,16 @@ impl MainView {
         let TabView::Bot(view) = &self.tabs().active_tab().view else {
             return false;
         };
-        let header = self.assignment_observer.header_view(view);
+        let mut header = self.assignment_observer.header_view(view);
+        if let Some(h) = header.as_mut()
+            && let Some(source) = &h.source
+            && let Some(name) = self
+                .entity_titles
+                .get(&source.document.to_storage())
+                .filter(|name| !name.trim().is_empty())
+        {
+            h.title = view.assignment_title(name);
+        }
         let TabView::Bot(view) = self.active_view() else {
             return false;
         };
@@ -187,13 +197,12 @@ impl MainView {
             return false;
         };
         match view.take_assignment_request() {
-            Some(Request::Open(source)) => self.open_document_target(
-                koru_editor::trigger::DocumentTarget {
+            Some(Request::Open(source)) => {
+                self.handle_chat_request(ChatRequest::Page(koru_editor::trigger::DocumentTarget {
                     document: source.document,
                     node: Some(source.node),
-                },
-                koru_editor::OpenWhere::NewTab,
-            ),
+                }))
+            }
             Some(Request::Repair(mut source)) => {
                 let observer = &mut self.assignment_observer;
                 if observer.header_thread != Some(source.thread)

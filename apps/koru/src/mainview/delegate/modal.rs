@@ -76,6 +76,7 @@ pub(crate) enum Hit {
     RunModel(usize),
     /// **A Routine's effort**: 0 is the model's default, then its levels.
     RunEffort(usize),
+    Importance(koru_ai_core::bots::queue::Level),
     Submit,
     /// Retry a refused schedule with its retained request, token, and
     /// `ScheduleId`. Run once never exposes this control because repinning its
@@ -1113,6 +1114,15 @@ impl Delegation {
                 self.focus_on(hit);
                 if let Some(host) = self.routine_creation.as_mut() {
                     host.choose_model(index);
+                }
+                Outcome::Keep
+            }
+            Hit::Importance(level) => {
+                self.focus_on(hit);
+                if let Some(host) = self.routine_creation.as_mut()
+                    && host.supported
+                {
+                    host.importance = level;
                 }
                 Outcome::Keep
             }

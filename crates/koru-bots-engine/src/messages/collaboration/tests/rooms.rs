@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use super::*;
+mod queue;
 use crate::authority::{Call, Mint, Secret, Worker};
 use crate::messages::assignment::Assignment;
 use crate::person::Command;
 use koru_ai_core::bots::assignment::EntityOrigin;
+
+mod create;
+mod directed;
 
 impl Fixture {
     fn action(&mut self, command: Command) -> Result<Value, Error> {
@@ -13,6 +17,7 @@ impl Fixture {
             &crate::observations::LiveEvents::default(),
             &mut crate::questions::Transient::default(),
             person::Request {
+                profile: None,
                 owner: self.person.owner.clone(),
                 sender: self.person.sender.clone(),
                 command,
@@ -46,6 +51,8 @@ impl Fixture {
     }
     fn follow(&mut self, thread: Uuid, to: Uuid, mentions: Vec<Uuid>) -> Result<Uuid, Error> {
         let result = self.action(Command::Send {
+            workspace: None,
+            from_card: None,
             envelope: Envelope {
                 id: Uuid::new_v4(),
                 thread: Some(thread),
@@ -235,6 +242,105 @@ fn reservation_freezes_membership_and_explicit_initial_mentions_are_ordered() {
     assert_eq!(
         f.count("SELECT count(*) FROM messages WHERE kind='setup_note'"),
         6
+    );
+}
+
+#[test]
+fn only_live_profile_proof_grants_cross_workspace_room_admission() {
+    let mut f = Fixture::new(1);
+    let home = f.workspace;
+    f.workspace = koru_delegate_core::WorkspaceId::new();
+    f.add();
+    let other = f.workspace;
+    f.workspace = home;
+    let (local, global) = (f.bots[0].0, f.bots[1].0);
+    f.db.connection
+        .execute(
+            "UPDATE bots SET scope='profile' WHERE id=?1",
+            [global.to_string()],
+        )
+        .unwrap();
+    assert_eq!(
+        permitted(&f.db.connection, local, global),
+        Err(Error::NotAllowed)
+    );
+    assert_eq!(
+        permitted(&f.db.connection, global, local),
+        Err(Error::NotAllowed)
+    );
+    let thread = f.submit(f.assignment(1));
+    let addition = Command::AddParticipant {
+        id: Uuid::new_v4(),
+        thread,
+        bot: global,
+    };
+    assert_eq!(f.action(addition.clone()).err(), Some(Error::NotAllowed));
+    let command = person::Request {
+        profile: Some(person::ProfileWorkspaces {
+            profile: Uuid::new_v4(),
+            workspace: home.as_uuid(),
+            homes: vec![home.as_uuid(), other.as_uuid()],
+        }),
+        owner: f.person.owner.clone(),
+        sender: f.person.sender.clone(),
+        command: addition,
+    };
+    assert_eq!(
+        person::handle(
+            &mut f.db,
+            &crate::observations::LiveEvents::default(),
+            &mut crate::questions::Transient::default(),
+            command,
+            5
+        )
+        .err(),
+        None
+    );
+    let (worker, secret) = f.session(thread, local);
+    let session = f.db.session_head(worker, thread).unwrap().unwrap();
+    let delivery =
+        f.db.claim_session_messages(worker, session, Resume::Rebuilt, 65536, 3)
+            .unwrap()
+            .unwrap();
+    f.db.delivery_accepted(delivery.turn, delivery.id).unwrap();
+    let visible = f.invoke(worker, &secret, "list_bots", &json!({})).unwrap();
+    assert!(visible["items"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn workspace_membership_limits_peers_room_invitations_and_tool_results() {
+    let mut f = Fixture::new(2);
+    let home = f.workspace;
+    f.workspace = koru_delegate_core::WorkspaceId::new();
+    f.add();
+    f.workspace = home;
+    let (a, b, other) = (f.bots[0].0, f.bots[1].0, f.bots[2].0);
+    permitted(&f.db.connection, a, b).unwrap();
+    assert_eq!(
+        permitted(&f.db.connection, a, other),
+        Err(Error::NotAllowed)
+    );
+
+    let thread = f.submit(f.assignment(1));
+    let (worker, secret) = f.session(thread, a);
+    let session = f.db.session_head(worker, thread).unwrap().unwrap();
+    let delivery =
+        f.db.claim_session_messages(worker, session, Resume::Rebuilt, 65536, 3)
+            .unwrap()
+            .unwrap();
+    f.db.delivery_accepted(delivery.turn, delivery.id).unwrap();
+    let visible = f.invoke(worker, &secret, "list_bots", &json!({})).unwrap();
+    let bots = visible["items"].as_array().unwrap();
+    assert_eq!(bots.len(), 1);
+    assert_eq!(bots[0]["id"], json!(b));
+    assert_eq!(
+        f.action(Command::AddParticipant {
+            id: Uuid::new_v4(),
+            thread,
+            bot: other,
+        })
+        .err(),
+        Some(Error::NotAllowed)
     );
 }
 

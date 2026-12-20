@@ -5,7 +5,17 @@ use koru_ai_core::bots::MetricsScope;
 
 impl MainView {
     pub(super) fn open_metrics(&mut self, scope: MetricsScope) -> bool {
-        let Some(ws) = self.current_workspace() else {
+        self.open_metrics_at(None, scope)
+    }
+
+    /// A page in another workspace keeps its authorized thread scope when
+    /// promoted to Metrics. All other entries continue to follow Explore.
+    pub(super) fn open_metrics_at(
+        &mut self,
+        home: Option<WorkspaceId>,
+        scope: MetricsScope,
+    ) -> bool {
+        let Some(ws) = home.or_else(|| self.current_workspace()) else {
             return false;
         };
         let workspace = koru_ai_core::WorkspaceId::from_uuid(ws.as_uuid());
@@ -18,12 +28,14 @@ impl MainView {
         if let Some((path, index)) = existing {
             self.panes.set_focus(path);
             self.select(index);
+            self.tabs_mut().active_mut().home = home;
             if let TabView::BotMetrics(v) = self.active_view() {
                 v.open(workspace, scope);
             }
         } else {
             self.record_jump();
             let mut tab = Tab::welcome();
+            tab.home = home;
             tab.label =
                 koru_i18n::t(crate::format::lang(), koru_i18n::Key::MetricsTitle).to_owned();
             tab.view = TabView::BotMetrics(Box::new(MetricsView::new(workspace, scope)));
@@ -48,7 +60,12 @@ impl MainView {
         for (_, group) in self.panes.iter_groups_mut() {
             for tab in group.tabs_mut().iter_mut() {
                 if let TabView::BotMetrics(view) = &mut tab.view {
-                    changed |= view.visibility(ws, focused && tab.id == active);
+                    let effective = ws.map(|w| {
+                        tab.home.map_or(w, |home| {
+                            koru_ai_core::WorkspaceId::from_uuid(home.as_uuid())
+                        })
+                    });
+                    changed |= view.visibility(effective, focused && tab.id == active);
                     #[cfg(all(windows, feature = "cloud-bot-preview"))]
                     {
                         changed |= view.set_cloud_bots(self.cloud_watch.routes.ids());

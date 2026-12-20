@@ -1172,7 +1172,7 @@ fn object_of(id: uuid::Uuid) -> koru_workspace_host::accessibility::ObjectKey {
     koru_workspace_host::accessibility::ObjectKey::Model(id)
 }
 
-mod bots;
+pub(crate) mod bots;
 mod chats;
 
 #[cfg(test)]

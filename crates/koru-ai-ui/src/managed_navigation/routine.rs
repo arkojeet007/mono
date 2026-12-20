@@ -49,7 +49,7 @@ pub(super) fn row(
         targets: Vec::new(),
         replies,
         routine: true,
-        routine_group: None,
+        timeline_group: None,
         stalled: None,
         tile: None,
         handoff: None,

@@ -53,14 +53,9 @@ pub(crate) fn person_message(c: &Connection, thread: Uuid) -> Result<(), Error> 
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn permitted(c: &Connection, from: Uuid, to: Uuid) -> Result<(), Error> {
-    let allowed: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM bots a JOIN bots b ON b.owner=a.owner WHERE a.id=?1 AND b.id=?2 AND a.lifecycle='active' AND b.lifecycle='active' AND json_extract(CAST(a.access AS TEXT),'$.workspace')=json_extract(CAST(b.access AS TEXT),'$.workspace'))",
-        params![from.to_string(),to.to_string()], |r| r.get(0))?;
-    if allowed {
-        Ok(())
-    } else {
-        Err(Error::NotAllowed)
-    }
+    crate::reach::destination(c, from, to, None, None, None).map(|_| ())
 }
 
 pub(crate) fn participant(c: &Connection, thread: Uuid, bot: Uuid) -> Result<(), Error> {
@@ -192,11 +187,21 @@ pub(crate) fn pointer(
     Ok(card)
 }
 
+#[cfg(test)]
 pub(crate) fn ask(
     db: &mut Database,
     identity: &Resolution,
     request: &Ask,
     now: i64,
+) -> Result<Value, Error> {
+    ask_scoped(db, identity, request, now, None)
+}
+pub(crate) fn ask_scoped(
+    db: &mut Database,
+    identity: &Resolution,
+    request: &Ask,
+    now: i64,
+    profile: Option<&crate::membership::ProfileWorkspaces>,
 ) -> Result<Value, Error> {
     if request.id.is_nil()
         || request.to.is_nil()
@@ -218,9 +223,6 @@ pub(crate) fn ask(
     {
         return Err(Error::StaleTurn);
     }
-    if let Some(answer) = receipts::find::<Value>(&tx, &subject, request.id, &digest)? {
-        return Ok(answer);
-    }
     // A legacy direct ask can create participants or open a side thread.
     // Neither is a valid substitute for the person's Room membership decision.
     if tx.query_row(
@@ -231,7 +233,8 @@ pub(crate) fn ask(
     )? {
         return Err(Error::NotAllowed);
     }
-    permitted(&tx, identity.bot, request.to)?;
+    let workspace =
+        crate::reach::destination(&tx, identity.bot, request.to, identity.task, profile, None)?;
     let may_ask: bool = tx.query_row(
         "SELECT may_ask FROM bots WHERE id=?1",
         [identity.bot.to_string()],
@@ -239,6 +242,9 @@ pub(crate) fn ask(
     )?;
     if !may_ask {
         return Err(Error::NotAllowed);
+    }
+    if let Some(answer) = receipts::find::<Value>(&tx, &subject, request.id, &digest)? {
+        return Ok(answer);
     }
     // Tool arrival may beat the provider's acceptance observation. As with a
     // native write, a bound effect may start from offered work; it does not
@@ -302,7 +308,7 @@ pub(crate) fn ask(
     };
     let sequence = next_sequence(&tx, thread)?;
     tx.execute("INSERT INTO messages(id,thread,sequence,sender,kind,payload,state,accepted_at_ms) VALUES (?1,?2,?3,?4,'words',?5,'accepted',?6)",
-        params![message.to_string(),thread.to_string(),sequence,identity.bot.to_string(),encode(&content)?,now])?;
+        params![message.to_string(),thread.to_string(),sequence,identity.bot.to_string(),crate::reach::directed(&tx,encode(&content)?,Some(workspace),&[request.to])?,now])?;
     tx.execute("INSERT INTO bot_dispatches(message,origin_thread,origin_message,origin_turn,sender,recipient) VALUES (?1,?2,?3,?4,?5,?6)",
         params![message.to_string(),identity.thread.to_string(),request.source_message.to_string(),identity.binding.turn.id.to_string(),identity.bot.to_string(),request.to.to_string()])?;
     tx.execute(
@@ -373,9 +379,9 @@ pub(crate) fn published(
         limit_notice(c, chain, bot, turn, now)?;
         return Ok(());
     }
-    let targets: Vec<(String,String)> = c.prepare("SELECT DISTINCT a.origin_thread,a.sender FROM bot_dispatches a JOIN obligations o ON o.message=a.message AND o.bot=a.recipient JOIN turns t ON t.id=a.origin_turn JOIN threads h ON h.id=a.origin_thread JOIN messages m ON m.id=a.message WHERE o.answered_by=?1 AND t.stopped=0 AND h.lifecycle='active' AND (json_extract(CAST(m.payload AS TEXT),'$.deadline_ms') IS NULL OR json_extract(CAST(m.payload AS TEXT),'$.deadline_ms')>=?2) AND EXISTS(SELECT 1 FROM delivery_obligations x JOIN deliveries d ON d.id=x.delivery WHERE x.obligation=o.id AND d.turn=?3 AND d.state='accepted')")?
-        .query_map(params![message.to_string(),now,turn.id.to_string()], |r| Ok((r.get(0)?,r.get(1)?)))?.collect::<Result<_,_>>()?;
-    for (origin, asker) in targets {
+    let targets: Vec<(String,String,Vec<u8>)> = c.prepare("SELECT DISTINCT a.origin_thread,a.sender,t.details FROM bot_dispatches a JOIN obligations o ON o.message=a.message AND o.bot=a.recipient JOIN turns t ON t.id=a.origin_turn JOIN threads h ON h.id=a.origin_thread JOIN messages m ON m.id=a.message WHERE o.answered_by=?1 AND json_extract(CAST(m.payload AS TEXT),'$.references[0].kind') IS NOT 'room_handoff' AND t.stopped=0 AND h.lifecycle='active' AND (json_extract(CAST(m.payload AS TEXT),'$.deadline_ms') IS NULL OR json_extract(CAST(m.payload AS TEXT),'$.deadline_ms')>=?2) AND EXISTS(SELECT 1 FROM delivery_obligations x JOIN deliveries d ON d.id=x.delivery WHERE x.obligation=o.id AND d.turn=?3 AND d.state='accepted')")?
+        .query_map(params![message.to_string(),now,turn.id.to_string()], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?.collect::<Result<_,_>>()?;
+    for (origin, asker, details) in targets {
         let origin = id(origin)?;
         let asker = id(asker)?;
         // A Bot explicitly trashed or archived cannot be revived by an answer.
@@ -393,7 +399,21 @@ pub(crate) fn published(
             |r| r.get(0),
         )?;
         if active && !upgraded {
-            wake(c, origin, message, asker, false, now)?;
+            if let Some(workspace) = crate::reach::continuation(c, message, asker, &details)? {
+                // Keep the published answer while refusing to start foreign
+                // work at home after the asking Bot became ordinary.
+                super::refusal::notice(
+                    c,
+                    asker,
+                    origin,
+                    message,
+                    "workspace_unavailable",
+                    Some(workspace),
+                    now,
+                )?;
+            } else {
+                wake(c, origin, message, asker, false, now)?;
+            }
         }
     }
     Ok(())

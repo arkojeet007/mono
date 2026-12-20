@@ -30,8 +30,9 @@ pub use chat_tools::{AiToolDispatcher, ChatToolAdapter, invoke_profile_chat_tool
 pub use store_context::StoreContextAdapter;
 pub use store_tools::pinned::{PinnedPage, PinnedReadError, PinnedUnavailable, read_pinned_page};
 pub use store_tools::{
-    NativePageEditScope, NativeStoreAuthority, StoreToolAdapter, native_document_title,
-    native_store_backend, native_task_store_backend,
+    NativePageEditScope, NativeStoreAuthority, PageProof, StoreToolAdapter, apply_page_edit,
+    native_document_title, native_page_store_backend, native_store_backend,
+    native_task_store_backend, page_present, prove_page_edit,
 };
 pub use worker::catalog::validate_agent_model_catalog;
 pub use worker::{

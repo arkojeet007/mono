@@ -62,6 +62,86 @@ pub(crate) fn conversation_key(chat: ChatId) -> Key {
 }
 
 impl BotView {
+    pub(crate) fn thread_anchor(&self) -> (f32, f32) {
+        self.with_frame(|_, frame| {
+            frame
+                .node(CONVERSATIONS_BUTTON)
+                .map_or((0., 0.), |node| (node.rect.x, node.rect.y + node.rect.h))
+        })
+    }
+    pub(super) fn name_chip(&self) -> El {
+        use koru_draw::{el::leaf, theme::Metric};
+        let facts = self.facts.as_ref().expect("settled Bot");
+        let face = leaf(
+            "Bot face",
+            crate::bots::faces::FaceLeaf::still(
+                facts.avatar,
+                &facts.name,
+                Metric::new("CHAT_FACE", 22.),
+            ),
+        )
+        .decorative();
+        let mut name = self.marked_name(&facts.name);
+        if let Some(title) = self.conversations.title_of(self.chat)
+            && !title.trim().is_empty()
+            && title != koru_ai_core::NEW_CHAT_TITLE
+            && title != t(self.lang, Words::BotsMainConversation)
+            && title != name
+        {
+            name = format!("{name} · {title}");
+        }
+        let label = koru_i18n::fill(t(self.lang, Words::BotsConversationsA11y), &[&name]);
+        koru_chats_ui::inbox::name_chip(
+            CONVERSATIONS_BUTTON,
+            face,
+            &name,
+            label,
+            self.chat_context_visible || self.list_covers(),
+            self.lang.is_rtl(),
+        )
+    }
+    pub(super) fn chat_name_header(&self) -> El {
+        use koru_draw::el::spacer;
+        let chip = self.name_chip();
+        row("Chat header")
+            .id(super::HEADER)
+            .pad_y(Space::S1)
+            .items_center()
+            .child(spacer())
+            .child(chip)
+            .child(spacer())
+    }
+
+    /// The full panel needs a loaded Bot. Before then the existing local
+    /// conversation picker can still show the cached conversation list.
+    pub(super) fn request_chat_context(&mut self) -> bool {
+        if self.list_covers() || self.context_subject(0).is_none() {
+            return self.toggle_conversation_list();
+        }
+        self.focus = Some(CONVERSATIONS_BUTTON);
+        self.chat_context_request = Some(self.chat);
+        true
+    }
+    pub(crate) fn take_chat_context(&mut self) -> bool {
+        self.chat_context_request.take() == Some(self.chat) && self.context_subject(0).is_some()
+    }
+    pub(crate) fn set_chat_context_visible(&mut self, visible: bool) {
+        self.chat_context_visible = visible;
+    }
+    pub(crate) fn take_chat_menu(&mut self) -> Option<(ChatId, (f32, f32))> {
+        self.chat_menu.take().filter(|(chat, _)| *chat == self.chat)
+    }
+    pub(crate) fn find_in_chat(&mut self) -> bool {
+        if self.conversation().is_none() {
+            return false;
+        }
+        self.set_settings_open(false);
+        self.close_compact_list();
+        self.focus = None;
+        self.conversation_mut()
+            .is_some_and(|v| v.dictation_surface_mut().open_find())
+    }
+
     /// **Opened from the header**: the list takes
     /// the conversation's place, which takes no keys or presses meanwhile.
     pub(super) fn list_covers(&self) -> bool {
@@ -437,7 +517,7 @@ impl BotView {
     }
 
     /// *Show more*: the next page.
-    pub(super) fn more_conversations(&mut self) -> bool {
+    pub(crate) fn more_conversations(&mut self) -> bool {
         let Some(command) = self.conversations.more() else {
             return false;
         };
@@ -521,6 +601,10 @@ impl BotView {
     /// A right-click on the Bot tab: a conversation row's menu when on the
     /// list, or the active conversation's composer/selection menu otherwise.
     pub(crate) fn context_menu(&mut self, x: f32, y: f32) -> bool {
+        if self.with_frame(|_, f| f.hit_at(x, y) == Some(CONVERSATIONS_BUTTON)) {
+            self.chat_menu = Some((self.chat, (x, y)));
+            return true;
+        }
         if self.list_context_menu(x, y) {
             return true;
         }
@@ -664,6 +748,44 @@ impl BotView {
     /// or from its first message: the list reads again to show it.
     pub(crate) fn conversation_list_moved(&mut self) {
         self.conversations.owe_read();
+    }
+
+    /// Single-column companion: keep the same directory, authorization and
+    /// command receipts as the full tab without polling an unseen transcript.
+    /// A rename may have its own reply to drain on the ordinary AI client.
+    pub(crate) fn directory_pass(&mut self, root: Option<std::path::PathBuf>) -> bool {
+        if !self.started_link {
+            self.started_link = true;
+            self.link = super::BotsLink::start(root);
+        }
+        let mut changed = !self.asked && !self.in_flight && self.ask();
+        changed |= self.poll();
+        if let Some(v) = self.conversation.as_mut() {
+            changed |= v.drain_queued_updates();
+            if v.take_chat_list_changed() {
+                self.conversations.owe_read();
+            }
+        }
+        if !self.facts.as_ref().is_some_and(|f| f.trashed) {
+            changed |= self.list_pass();
+            if self.chat_context_visible {
+                changed |= self.library_pass();
+                changed |= self.routines_pass();
+                changed |= self.artifacts_pass();
+            }
+        }
+        changed
+    }
+
+    pub(crate) fn thread_list(&mut self) -> &mut super::conversations::Conversations {
+        &mut self.conversations
+    }
+
+    pub(crate) fn ranked_threads(&self) -> bool {
+        self.conversations.ranked()
+    }
+    pub(crate) fn thread_instance(&self) -> u64 {
+        self.context_instance
     }
 
     // ------------------------------------------------- renaming a row

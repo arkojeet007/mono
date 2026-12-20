@@ -15,6 +15,7 @@ fn dot_is_main_unread_or_pending_result_or_open_request_and_request_overrides_pr
             for requests in [0, 1] {
                 for failed in [0, 1] {
                     bot.summary = Some(BotSummary {
+                        scope: Default::default(),
                         latest: Some(BotMainPreview {
                             message: koru_ai_core::MessageId::new(),
                             at_ms: 1,
@@ -54,6 +55,7 @@ fn dot_is_main_unread_or_pending_result_or_open_request_and_request_overrides_pr
 fn flat_rows_clip_preview_and_keep_only_bot_and_menu_keyboard_targets() {
     let mut bot = crate::bots::tests::bot(BotId::mint(), WorkspaceId::new(), "Scout", false);
     bot.summary = Some(BotSummary {
+        scope: Default::default(),
         latest: Some(BotMainPreview {
             message: koru_ai_core::MessageId::new(),
             at_ms: 1,
@@ -84,7 +86,8 @@ fn flat_rows_clip_preview_and_keep_only_bot_and_menu_keyboard_targets() {
         roster.keyboard_stops(),
         vec![row_key(bot.id), more_key(bot.id)]
     );
-    for width in [220.0, 320.0] {
+    for (width, selected) in [(220.0, false), (220.0, true), (320.0, true)] {
+        roster.set_current_conversation(selected.then_some((bot.id, bot.main_chat)));
         roster.with_input_frame(Rect::new(0.0, 0.0, width, 700.0), 0.0, |_, frame| {
             assert!(!frame.nodes.iter().any(|n| n.name == "Bot activity"));
             let name = frame.nodes.iter().find(|n| n.name == "Bot name").unwrap();
@@ -114,6 +117,7 @@ fn the_most_recently_active_bot_is_listed_first() {
     let active = |name: &str, at: i64| {
         let mut bot = crate::bots::tests::bot(BotId::mint(), workspace, name, false);
         bot.summary = Some(BotSummary {
+            scope: Default::default(),
             latest: None,
             pending_results: 0,
             open_requests: 0,

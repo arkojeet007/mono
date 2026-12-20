@@ -159,6 +159,14 @@ pub enum SetupFailure {
     Configuration,
     Context,
     Provider,
+    // Content-free diagnostics retained for the run history.
+    MissingExecutable,
+    ProviderVersion,
+    ProviderTimeout,
+    ProviderHandshake,
+    ProviderExited,
+    ModelUnavailable,
+    ReasoningRejected,
     Input,
     Retirement,
     /// **The agent refused the session's settings** — its model, level or

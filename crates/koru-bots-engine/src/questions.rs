@@ -102,6 +102,24 @@ fn id(value: String) -> Result<Uuid, Error> {
     Uuid::parse_str(&value).map_err(|_| Error::StorageUnavailable)
 }
 
+/// Hydrate an already authorized, settled card from durable fields only.
+/// Never consult the transient answer map for a history read.
+pub(crate) fn answered(c: &Connection, key: Uuid) -> Result<Question, Error> {
+    let (turn, prompt, answer, delivery_state): (String, Vec<u8>, Vec<u8>, String) = c.query_row(
+        "SELECT turn,prompt,answer,delivery_state FROM questions WHERE id=?1 AND state='answered' AND answered_at_ms IS NOT NULL",
+        [key.to_string()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )?;
+    Ok(Question {
+        id: key,
+        turn: id(turn)?,
+        prompt: decode(&prompt)?,
+        answer: Some(decode::<Pending>(&answer)?.answer),
+        state: "answered".into(),
+        delivery_state,
+        provider_available: false,
+    })
+}
+
 fn prepared(prompt: &Prompt, answer: &Answer) -> Result<(Answer, Pending), Error> {
     let raw = match (prompt, answer) {
         (Prompt::Approval { choices, .. }, Answer::Approval { decision, choice }) => {
@@ -451,7 +469,7 @@ impl Database {
             now,
             continued,
         )?;
-        tx.execute("UPDATE questions SET answer=?2,command=?3,state='answered',delivery_state=?4 WHERE id=?1",params![question.to_string(),bytes(&pending)?,command.to_string(),if continued {"sent"}else{"pending"}])?;
+        tx.execute("UPDATE questions SET answer=?2,command=?3,state='answered',delivery_state=?4,answered_at_ms=?5 WHERE id=?1",params![question.to_string(),bytes(&pending)?,command.to_string(),if continued {"sent"}else{"pending"},now])?;
         if continued {
             tx.execute(
                 "UPDATE turns SET state='interrupted' WHERE id=?1 AND state='needs_you' AND NOT EXISTS(SELECT 1 FROM questions WHERE turn=?1 AND state='open' AND (json_extract(CAST(prompt AS TEXT),'$.kind')='approval' OR json_extract(CAST(prompt AS TEXT),'$.blocking')=1))",
@@ -498,10 +516,27 @@ fn continue_answer(
         reply_to: messages::ReplyTo::Thread,
     };
     c.execute("INSERT INTO messages(id,thread,sequence,sender,kind,payload,state,accepted_at_ms) VALUES (?1,?2,?3,?4,'words',?5,'accepted',?6)",params![message.to_string(),thread.to_string(),messages::next_sequence(c,thread)?,who.sender,bytes(&content)?,now])?;
+    continue_question(c, bot, message, question)?;
     if enqueue {
         enqueue_answer(c, thread, bot, message, now)?;
     }
     Ok(message)
+}
+fn continue_question(
+    c: &Connection,
+    bot: Uuid,
+    message: Uuid,
+    question: Uuid,
+) -> Result<(), Error> {
+    let details: Vec<u8> = c.query_row(
+        "SELECT t.details FROM questions q JOIN turns t ON t.id=q.turn WHERE q.id=?1 AND t.bot=?2",
+        params![question.to_string(), bot.to_string()],
+        |r| r.get(0),
+    )?;
+    if crate::reach::continuation(c, message, bot, &details)?.is_some() {
+        return Err(Error::NotAllowed);
+    }
+    Ok(())
 }
 fn enqueue_answer(
     c: &Connection,
@@ -614,6 +649,7 @@ pub(crate) fn reask(
     )?;
     // A next-message question can outlive its completed turn. Reasking it
     // needs new owed work; changing an answered turn alone cannot wake it.
+    continue_question(c, id(bot.clone())?, message, question)?;
     enqueue_answer(c, thread, id(bot)?, message, now)?;
     c.execute("UPDATE turns SET state='interrupted' WHERE id=?1 AND NOT EXISTS(SELECT 1 FROM questions WHERE turn=?1 AND state='open' AND (json_extract(CAST(prompt AS TEXT),'$.kind')='approval' OR json_extract(CAST(prompt AS TEXT),'$.blocking')=1))",[turn])?;
     Ok(())

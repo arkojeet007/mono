@@ -257,11 +257,34 @@ impl ChatSurface {
         true
     }
 
+    // A refresh or a send also sets waiting. Keep a matching transcript
+    // and its draft visible throughout either operation.
+    pub(crate) fn loading_conversation(&self) -> bool {
+        if self.unavailable.is_some() || self.showing_setup() {
+            return false;
+        }
+        self.owned.as_ref().is_some_and(|owned| {
+            if self
+                .transcript
+                .as_ref()
+                .is_none_or(|t| t.chat.id != owned.chat)
+            {
+                return self.waiting;
+            }
+            // A routine-only conversation has no messages. Its grouped
+            // timeline is published when the final page arrives.
+            self.managed.as_ref().is_some_and(|s| s.navigation.opening) && self.chat_is_empty()
+        })
+    }
+
     /// **Whether the conversation shown is read and empty**: `None` until
     /// it is read — for an owned surface, until the conversation it is
     /// bound to is the one read — `Some(true)` when there are no messages,
     /// timeline cards or earlier pages and no message is on its way.
     pub fn transcript_is_empty(&self) -> Option<bool> {
+        if self.loading_conversation() {
+            return None;
+        }
         let transcript = self.transcript.as_ref()?;
         if self
             .owned

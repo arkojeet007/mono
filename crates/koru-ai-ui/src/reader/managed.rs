@@ -2,6 +2,7 @@
 //! Blocking carrier work for the owned conversation, outside the UI thread.
 use super::*;
 use crate::managed::{Feed, Opened, Poll, Refreshed};
+use crate::managed_navigation::timeline;
 use koru_ai_wire::bot_threads::{Command as C, Response as R};
 mod rename;
 
@@ -15,18 +16,42 @@ fn malformed() -> koru_ai_wire::Failure {
 }
 fn navigation(
     client: &koru_api_client::Client,
-    thread: ChatId,
+    snapshot: &koru_ai_wire::bot_threads::Snapshot,
     after: Option<uuid::Uuid>,
+    previous: Option<timeline::Stamp>,
+    stamp: Option<timeline::Stamp>,
 ) -> Result<crate::managed_navigation::Page, koru_ai_wire::Failure> {
-    match client.ai().bot_thread(&C::Cards { thread, after })? {
-        R::Cards { items, next } => Ok(crate::managed_navigation::Page {
-            after,
-            items,
-            next,
-            ..Default::default()
-        }),
-        _ => Err(malformed()),
-    }
+    let thread = snapshot.conversation.chat.id;
+    let R::Cards { items, next } = client.ai().bot_thread(&C::Cards { thread, after })? else {
+        return Err(malformed());
+    };
+    // Read the opening page's statuses on the same worker as later pages.
+    // The first Observe establishes the revision for subsequent reuse.
+    let references =
+        if snapshot.conversation.label.purpose == koru_ai_core::bots::BotChatPurpose::Main {
+            timeline::read(&items, previous, stamp, |targets| {
+                match client
+                    .ai()
+                    .bot_thread(&C::ReferenceSummaries {
+                        include_global: false,
+                        targets,
+                        workspace: None,
+                    })
+                    .ok()?
+                {
+                    R::ReferenceSummaries { items, .. } => Some(items),
+                    _ => None,
+                }
+            })
+        } else {
+            timeline::Batch::default()
+        };
+    Ok(crate::managed_navigation::Page {
+        after,
+        items,
+        next,
+        references,
+    })
 }
 fn read(
     client: &koru_api_client::Client,
@@ -123,22 +148,13 @@ fn refreshed(
     else {
         return Err(malformed());
     };
-    let mut navigation = navigation(client, poll.thread, poll.navigation_after)?;
-    if snapshot.conversation.label.purpose == koru_ai_core::bots::BotChatPurpose::Main {
-        navigation.references = crate::managed_navigation::timeline::read(
-            &navigation.items,
-            poll.reference_stamp,
-            (boot, assign_summary_rev),
-            |targets| match client
-                .ai()
-                .bot_thread(&C::ReferenceSummaries { targets })
-                .ok()?
-            {
-                R::ReferenceSummaries { items } => Some(items),
-                _ => None,
-            },
-        );
-    }
+    let navigation = navigation(
+        client,
+        &snapshot,
+        poll.navigation_after,
+        poll.reference_stamp,
+        Some((boot, assign_summary_rev)),
+    )?;
     Ok(PollOutcome::Refreshed(Box::new(Refreshed {
         navigation,
         attention: attention(client, poll.thread, poll.attention_after)?,
@@ -285,7 +301,7 @@ pub(super) fn handle(
                     return Err(malformed());
                 };
                 Ok(Opened {
-                    navigation: navigation(client, *thread, None)?,
+                    navigation: navigation(client, &snapshot, None, None, None)?,
                     attention: attention(client, *thread, None)?,
                     snapshot,
                     messages,

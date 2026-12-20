@@ -3,6 +3,7 @@
 //! the committed membership, inside the same transaction as the enqueue.
 use super::*;
 use crate::authority::Resolution;
+use crate::membership::bot_workspace;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
@@ -26,15 +27,10 @@ pub(super) fn authorize_member(
     person: &Person,
     bot: Uuid,
     workspace: Uuid,
+    profile: Option<&crate::membership::ProfileWorkspaces>,
 ) -> Result<(), Error> {
     authorize_bot(c, person, bot)?;
-    let allowed: bool = c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM bots WHERE id=?1
-         AND json_extract(CAST(access AS TEXT),'$.workspace')=?2)",
-        params![bot.to_string(), workspace.to_string()],
-        |r| r.get(0),
-    )?;
-    allowed.then_some(()).ok_or(Error::NotAllowed)
+    crate::reach::Bot::read(c, bot)?.available(workspace, profile)
 }
 
 fn member(c: &Connection, thread: Uuid, bot: Uuid) -> Result<bool, Error> {
@@ -44,6 +40,46 @@ fn member(c: &Connection, thread: Uuid, bot: Uuid) -> Result<bool, Error> {
         params![thread.to_string(), bot.to_string()],
         |r| r.get(0),
     )?)
+}
+
+/// Authorize every member, including on receipt reads. A Room is never
+/// created by granting participation to an otherwise unavailable Bot.
+pub(crate) fn authorize_creation(
+    c: &Connection,
+    who: &Person,
+    workspace: Uuid,
+    bots: &[Uuid],
+    lead: Uuid,
+    profile: Option<&crate::membership::ProfileWorkspaces>,
+) -> Result<(), Error> {
+    distinct(bots)?;
+    if workspace.is_nil() || bots.len() < 2 || !bots.contains(&lead) {
+        return Err(Error::InvalidRequest);
+    }
+    for &bot in bots {
+        authorize_member(c, who, bot, workspace, profile)?;
+    }
+    Ok(())
+}
+
+/// The parent conversation already holds the person and lead. Seed each
+/// remaining Bot's settings and the floor within the same person change.
+pub(crate) fn complete_creation(
+    c: &Connection,
+    who: &Person,
+    thread: Uuid,
+    workspace: Uuid,
+    bots: &[Uuid],
+    lead: Uuid,
+    now: i64,
+) -> Result<(), Error> {
+    for &bot in bots {
+        if bot != lead {
+            collaboration::participant(c, thread, bot)?;
+        }
+    }
+    verify_members(c, thread, bots)?;
+    create(c, who, thread, workspace, lead, now)
 }
 
 fn size(c: &Connection, thread: Uuid) -> Result<usize, Error> {
@@ -119,7 +155,7 @@ pub(super) fn recipients(
             if !member(c, thread, bot)? {
                 return Err(Error::NotAllowed);
             }
-            collaboration::permitted(c, envelope.to, bot)?;
+            // The enqueue transaction checks each recipient against the Room's workspace.
         }
         c.execute(
             "UPDATE room_floor SET hop_count=0,paused_reason=NULL,updated_at_ms=?2 WHERE thread=?1",
@@ -186,6 +222,7 @@ impl Database {
             thread,
             Change::ContinueRoom(target),
             now,
+            None,
         )
     }
 }
@@ -197,6 +234,7 @@ pub(crate) fn change(
     thread: Uuid,
     change: Change,
     now: i64,
+    profile: Option<&crate::membership::ProfileWorkspaces>,
 ) -> Result<Receipt<()>, Error> {
     if command.is_nil() || thread.is_nil() {
         return Err(Error::InvalidRequest);
@@ -212,24 +250,32 @@ pub(crate) fn change(
         });
     }
     let key = thread.to_string();
-    let (starter,home,room): (Option<String>, String,bool) = tx.query_row(
-        "SELECT t.bot, COALESCE(rf.workspace_id,json_extract(CAST(b.access AS TEXT),'$.workspace')),
+    let (starter, home, room): (Option<String>, String, bool) = tx
+        .query_row(
+            concat!(
+                "SELECT t.bot, COALESCE(rf.workspace_id,a.workspace_id,",
+                bot_workspace!(home "b.access"),
+                "),
                 rf.thread IS NOT NULL
-         FROM threads t LEFT JOIN bots b ON b.id=t.bot LEFT JOIN room_floor rf ON rf.thread=t.id
+         FROM threads t LEFT JOIN bots b ON b.id=t.bot LEFT JOIN room_floor rf ON rf.thread=t.id LEFT JOIN thread_assignments a ON a.thread=t.id
          WHERE t.id=?1 AND t.kind='conversation' AND t.lifecycle='active'
-           AND COALESCE(b.owner,rf.owner)=?2",
-        params![key,person.owner],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
-    ).optional()?.ok_or(Error::NotAllowed)?;
+           AND COALESCE(b.owner,rf.owner)=?2"
+            ),
+            params![key, person.owner],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?
+        .ok_or(Error::NotAllowed)?;
     let workspace = id(home)?;
     match change {
         Change::AddParticipant(bot) => {
-            authorize_member(&tx, person, bot, workspace)?;
+            authorize_member(&tx, person, bot, workspace, profile)?;
             if member(&tx, thread, bot)? || size(&tx, thread)? >= MAX_MEMBERS {
                 return Err(Error::Conflict);
             }
             if !room {
                 let existing = id(starter.ok_or(Error::NotAllowed)?)?;
-                authorize_member(&tx, person, existing, workspace)?;
+                authorize_member(&tx, person, existing, workspace, profile)?;
                 create(&tx, person, thread, workspace, existing, now)?;
             } else if starter.is_none() {
                 tx.execute(
@@ -255,7 +301,7 @@ pub(crate) fn change(
             )?;
         }
         Change::SetRoomLead(bot) => {
-            authorize_member(&tx, person, bot, workspace)?;
+            authorize_member(&tx, person, bot, workspace, profile)?;
             if !room || !member(&tx, thread, bot)? {
                 return Err(Error::NotAllowed);
             }
@@ -345,12 +391,13 @@ struct Suggest {
 
 /// Called only with the carrier's authenticated, turn-bound identity. The
 /// provider cannot supply a thread, sender, owner or generation.
-pub(crate) fn tool(
+pub(crate) fn tool_scoped(
     db: &mut Database,
     identity: &Resolution,
     name: &str,
     arguments: &Value,
     now: i64,
+    profile: Option<&crate::membership::ProfileWorkspaces>,
 ) -> Result<Value, Error> {
     let (request, to, body) = match name {
         "handoff_in_room" => {
@@ -392,10 +439,20 @@ pub(crate) fn tool(
         .ok_or(Error::NotAllowed)?;
     let subject = format!("bot:{bot}:{thread}");
     let digest = receipts::digest(name, arguments)?;
+    let room_workspace = tx
+        .query_row(
+            "SELECT workspace_id FROM room_floor WHERE thread=?1",
+            [thread.to_string()],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+        .map(id)
+        .transpose()?;
+    let workspace =
+        crate::reach::destination(&tx, bot, to, identity.task, profile, room_workspace)?;
     if let Some(answer) = receipts::find(&tx, &subject, request, &digest)? {
         return Ok(answer);
     }
-    collaboration::permitted(&tx, bot, to)?;
     let message = if let Some(body) = body {
         if !room || !member(&tx, thread, to)? {
             return Err(Error::NotAllowed);
@@ -426,10 +483,16 @@ pub(crate) fn tool(
                 thread.to_string(),
                 next_sequence(&tx, thread)?,
                 bot.to_string(),
-                encode(&content)?,
+                crate::reach::directed(&tx, encode(&content)?, Some(workspace), &[to])?,
                 now
             ],
         )?;
+        let origin:String=tx.query_row("SELECT o.message FROM delivery_obligations x JOIN deliveries d ON x.delivery=d.id
+                JOIN obligations o ON o.id=x.obligation JOIN messages m ON m.id=o.message
+                WHERE d.turn=?1 AND d.state IN ('offered','accepted') AND o.bot=?2 ORDER BY m.sequence LIMIT 1",
+                params![identity.binding.turn.id.to_string(),bot.to_string()],|r|r.get(0)).optional()?.ok_or(Error::NotAllowed)?;
+        tx.execute("INSERT INTO bot_dispatches(message,origin_thread,origin_message,origin_turn,sender,recipient) VALUES (?1,?2,?3,?4,?5,?6)",
+            params![id.to_string(),thread.to_string(),origin,identity.binding.turn.id.to_string(),bot.to_string(),to.to_string()])?;
         collaboration::enqueue_recipient(
             &tx,
             thread,

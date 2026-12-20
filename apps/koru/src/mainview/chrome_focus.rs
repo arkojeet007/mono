@@ -96,6 +96,7 @@ enum Stop {
     /// keeps its own keyboard state and draws its own ring; this stop only
     /// hands the keyboard to it and takes it back.
     Tab,
+    Page,
     Library,
     MiniApp,
 }
@@ -123,6 +124,9 @@ impl MainView {
         if self.tab_header_stands() {
             out.push(Stop::Tab);
         }
+        if self.page_bubble_visible() {
+            out.push(Stop::Page);
+        }
         if self.bot_context_stands() {
             out.push(Stop::Library);
         }
@@ -133,6 +137,9 @@ impl MainView {
     }
 
     fn current_stop(&self) -> Option<Stop> {
+        if self.page_has_focus() {
+            return Some(Stop::Page);
+        }
         if self.bot_context_current() && self.bot_context.focus.is_some() {
             return Some(Stop::Library);
         }
@@ -226,6 +233,7 @@ impl MainView {
         moved |= self.reminder_creation.blur_pill();
         moved |= self.chrome_focus.take().is_some();
         moved |= self.release_tab_keyboard();
+        self.blur_page();
         moved |= self.blur_bot_context();
         moved |= self.explore.clear_focus();
         if let super::TabView::MiniApp(app) = &mut self.tabs_mut().active_mut().view {
@@ -280,6 +288,9 @@ impl MainView {
                     .unwrap_or(0);
                 self.chrome_focus = Some(ChromeStop::Apps(i));
                 moved = true;
+            }
+            Stop::Page => {
+                moved |= self.focus_page_bubble();
             }
             Stop::Tab => {
                 // The keys go to the tab, which answers them from its own

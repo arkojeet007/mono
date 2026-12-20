@@ -70,6 +70,91 @@ fn probe(workspace: WorkspaceId) -> Request<Body> {
         .unwrap()
 }
 
+#[test]
+fn worker_absence_alone_is_not_a_schema_warning() {
+    let cache = super::super::probe::Compatibility::default();
+    let absent = || Err::<(), _>(Error::EngineUnavailable);
+    let diagnostic = |status_error| {
+        Ok(koru_bots_engine::Diagnostic {
+            schema_version: 10,
+            supported_version: 10,
+            status: None,
+            status_error,
+        })
+    };
+    let now = std::time::Instant::now();
+    let later = now + std::time::Duration::from_secs(11);
+    assert_eq!(
+        cache.check_at(absent(), now, || Err(Error::StorageUnavailable)),
+        absent()
+    );
+    assert_eq!(
+        cache.check_at(absent(), now, || panic!("cooldown")),
+        absent()
+    );
+    assert_eq!(
+        cache.check_at(absent(), later, || diagnostic(Some(Error::SchemaTooNew))),
+        Err(Error::SchemaTooNew)
+    );
+    assert_eq!(
+        cache.check(absent(), || panic!("cached refusal")),
+        Err(Error::SchemaTooNew)
+    );
+    cache.check(Ok(()), || panic!()).unwrap();
+    assert_eq!(
+        cache.check(absent(), || {
+            cache.check(Ok(()), || panic!()).unwrap();
+            diagnostic(Some(Error::SchemaTooNew))
+        }),
+        absent()
+    );
+    for error in [
+        None,
+        Some(Error::StorageUnavailable),
+        Some(Error::SchemaTooNew),
+    ] {
+        cache.check(Ok(()), || panic!()).unwrap();
+        let expected = if error == Some(Error::SchemaTooNew) {
+            Error::SchemaTooNew
+        } else {
+            Error::EngineUnavailable
+        };
+        assert_eq!(cache.check(absent(), || diagnostic(error)), Err(expected));
+        assert_eq!(
+            cache.check(Err::<(), _>(Error::NotAllowed), || panic!()),
+            Err(Error::NotAllowed)
+        );
+    }
+}
+
+#[tokio::test]
+async fn opted_in_assignment_probe_distinguishes_startup_from_incompatible_work() {
+    for incompatible in [false, true] {
+        let mut gateway = Fixture::new().gateway;
+        gateway.engine_status = Arc::new(move || {
+            Err(if incompatible {
+                Error::SchemaTooNew
+            } else {
+                Error::EngineUnavailable
+            })
+        });
+        let app = routes(Arc::new(gateway));
+        let request = Request::get("/v1/status")
+            .extension(Fixture::principal())
+            .header("x-koru-assignment-status", "1")
+            .body(Body::empty())
+            .unwrap();
+        let (status, body) = call(&app, request).await;
+        if incompatible {
+            assert_eq!(status, StatusCode::CONFLICT);
+            assert_eq!(body["code"], "schema_too_new");
+        } else {
+            assert_eq!(status, StatusCode::OK);
+            assert!(body["assign_summary_rev"].is_null());
+        }
+    }
+}
+
 fn data(path: &str, payload: &impl serde::Serialize) -> Request<Body> {
     Request::post(path)
         .extension(Fixture::principal())
@@ -133,11 +218,14 @@ async fn metrics_status_probes_once_and_distinguishes_legacy_from_outage() {
     let boot = Uuid::new_v4();
     gateway.engine_status = Arc::new(move || {
         let n = count.fetch_add(1, Ordering::Relaxed);
-        (n < 2).then(|| EngineStatus {
-            boot: boot.to_string(),
-            assignment: 5,
-            metrics: (n == 0).then_some((8, 13)),
-        })
+        (n < 2)
+            .then(|| EngineStatus {
+                boot: boot.to_string(),
+                assignment: 5,
+                capabilities: vec![],
+                metrics: (n == 0).then_some((8, 13)),
+            })
+            .ok_or(Error::EngineUnavailable)
     });
     let app = routes(Arc::new(gateway));
     let mut denied = probe(authority.home);
@@ -206,9 +294,10 @@ async fn both_metrics_routes_recheck_workspace_access_on_every_read_and_quiet_pr
     let boot = Uuid::new_v4();
     gateway.engine_status = Arc::new(move || {
         count.fetch_add(1, Ordering::Relaxed);
-        Some(EngineStatus {
+        Ok(EngineStatus {
             boot: boot.to_string(),
             assignment: 2,
+            capabilities: vec![],
             metrics: Some((3, 8)),
         })
     });
@@ -284,9 +373,10 @@ async fn denied_scope_cannot_trigger_a_workspace_read() {
         Err(Error::NotAllowed)
     });
     gateway.engine_status = Arc::new(|| {
-        Some(EngineStatus {
+        Ok(EngineStatus {
             boot: Uuid::new_v4().to_string(),
             assignment: 0,
+            capabilities: vec![],
             metrics: Some((1, 1)),
         })
     });

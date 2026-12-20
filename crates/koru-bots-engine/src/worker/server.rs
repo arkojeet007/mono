@@ -10,6 +10,7 @@ use super::*;
 use crate::Database;
 mod context;
 mod metrics;
+mod placements;
 mod purge;
 mod recovery;
 
@@ -42,6 +43,7 @@ enum ActorCommand {
         crate::authority::Secret,
         Uuid,
         crate::authority::Descriptor,
+        Option<super::MemoryRead>,
         mpsc::SyncSender<Reply>,
     ),
     WakeBot(uuid::Uuid, mpsc::SyncSender<Reply>),
@@ -81,6 +83,10 @@ pub(super) fn serve(
     let launch_id = bootstrap.launch_id;
     let metrics_root = bootstrap.root.clone();
     let mut contexts = context::Jobs::new(
+        crate::workspace::endpoint(&bootstrap.root, &bootstrap.segment)?,
+        crate::authority::Secret::parse(bootstrap.authority.clone())?,
+    );
+    let mut placements = placements::Jobs::new(
         crate::workspace::endpoint(&bootstrap.root, &bootstrap.segment)?,
         crate::authority::Secret::parse(bootstrap.authority.clone())?,
     );
@@ -173,7 +179,7 @@ pub(super) fn serve(
             dispatch = true;
             routine_clock.changed();
         }
-        for request in worker_commands.try_iter().take(16) {
+        for (request, profile) in placements.ready(&database, worker_commands.try_iter().take(16)) {
             let who = request.worker;
             let context_assignment = match &request.command {
                 crate::carrier::Command::Context { reservation } => Some(*reservation),
@@ -199,13 +205,14 @@ pub(super) fn serve(
             if changes {
                 routine_clock.changed();
             }
-            let response = crate::carrier::handle(
+            let response = crate::carrier::handle_scoped(
                 &mut database,
                 &mut admission,
                 &mut answers,
                 who,
                 request.command,
                 now_ms(),
+                profile.as_ref(),
             );
             let response = match response {
                 crate::carrier::Reply::Observed(event) => observations
@@ -317,7 +324,13 @@ pub(super) fn serve(
             ActorCommand::SessionCatalog(secret, reply) => {
                 let result = database
                     .boundary_catalog_grant(&secret)
-                    .map(|grant| Reply::Catalog(CatalogGrant(grant)))
+                    .map(|(grant, global)| {
+                        if global {
+                            Reply::GlobalCatalog(CatalogGrant(grant))
+                        } else {
+                            Reply::Catalog(CatalogGrant(grant))
+                        }
+                    })
                     .unwrap_or_else(Reply::Refused);
                 let _ = reply.try_send(result);
             }
@@ -335,30 +348,15 @@ pub(super) fn serve(
                     .unwrap_or_else(Reply::Refused);
                 let _ = reply.try_send(result);
             }
-            ActorCommand::ResolveBotMemory(secret, binding, descriptor, reply) => {
-                let result = database
-                    .resolve_descriptor(&secret, binding, &descriptor)
-                    .and_then(|resolution| {
-                        let raw_memory: Option<String> = database
-                            .connection
-                            .query_row(
-                                "SELECT memory_page FROM bots WHERE id=?1 AND lifecycle='active'",
-                                [resolution.bot.to_string()],
-                                |row| row.get(0),
-                            )
-                            .map_err(|_| Error::NotAllowed)?;
-                        let memory_page = raw_memory
-                            .map(|id| Uuid::parse_str(&id).map_err(|_| Error::StorageUnavailable))
-                            .transpose()?;
-                        let seen_lists =
-                            crate::seen::bot_lists(&database.connection, resolution.bot)?;
-                        Ok(Reply::BotMemory {
-                            resolution,
-                            memory_page,
-                            seen_lists,
-                        })
-                    })
-                    .unwrap_or_else(Reply::Refused);
+            ActorCommand::ResolveBotMemory(secret, binding, descriptor, selection, reply) => {
+                let result = crate::own_tools::memory(
+                    &mut database,
+                    &secret,
+                    binding,
+                    &descriptor,
+                    selection,
+                )
+                .unwrap_or_else(Reply::Refused);
                 let _ = reply.try_send(result);
             }
             ActorCommand::Hello(reply) => {
@@ -373,6 +371,10 @@ pub(super) fn serve(
                 let _ = reply.try_send(Reply::AssignmentStatus {
                     engine_boot: observations.boot(),
                     assign_summary_rev: database.assign_summary_rev(),
+                    capabilities: koru_ai_core::bots::ENGINE_CAPABILITIES
+                        .iter()
+                        .map(|name| (*name).to_owned())
+                        .collect(),
                     metrics_rev: Some(metrics.rev),
                     metrics_live_rev: Some(metrics.live_rev),
                 });
@@ -557,11 +559,12 @@ fn exchange(
                 secret,
                 binding,
                 descriptor,
+                selection,
             } => {
                 let (reply, answer) = mpsc::sync_channel(1);
                 if actor
                     .try_send(ActorCommand::ResolveBotMemory(
-                        secret, binding, descriptor, reply,
+                        secret, binding, descriptor, selection, reply,
                     ))
                     .is_err()
                 {

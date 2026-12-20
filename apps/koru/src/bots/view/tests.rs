@@ -5,6 +5,12 @@ use std::sync::mpsc::{Receiver, SyncSender};
 use super::*;
 use crate::bots::tests::bot;
 
+impl BotView {
+    pub(crate) fn conversation_started(&self) -> bool {
+        self.started_chat
+    }
+}
+
 #[test]
 fn assignment_header_keyboard_pointer_accessibility_and_narrow_bounds_share_one_layout() {
     use super::assignment::{BUTTONS, Header, NOTICE, Request};
@@ -61,7 +67,18 @@ fn assignment_header_keyboard_pointer_accessibility_and_narrow_bounds_share_one_
                 assert!(f.view.conversation_area(frame).y >= rect.y + rect.h - 0.5);
             });
         }
+        // The name chip now precedes the repair actions. Keep keyboard
+        // access to both the picker and repair in visual order.
         assert!(f.view.focus_header());
+        assert_eq!(f.view.focus, Some(list::CONVERSATIONS_BUTTON));
+        assert_eq!(
+            f.view.region_key(
+                &named(winit::keyboard::NamedKey::Tab),
+                None,
+                ModifiersState::empty()
+            ),
+            Some(true)
+        );
         assert_eq!(f.view.focus, Some(repair));
         assert_eq!(
             f.view.region_key(
@@ -172,6 +189,7 @@ impl Fixture {
                 | Command::ReadLibrary { .. }
                 | Command::Artifacts { .. } => continue,
                 Command::List { .. }
+                | Command::Room { .. }
                 | Command::Seen { .. }
                 | Command::CreateRoutine { .. }
                 | Command::RoutineStartup { .. }
@@ -375,7 +393,7 @@ fn the_bots_refusal_words_are_handed_to_the_chat_and_match_the_settings() {
 }
 
 #[test]
-fn the_chat_retains_loading_notices_but_removes_the_identity_header() {
+fn the_chat_keeps_loading_notices_then_exposes_one_name_chip() {
     let mut f = fixture();
     f.view.shown_pass(None);
     assert_eq!(
@@ -401,23 +419,55 @@ fn the_chat_retains_loading_notices_but_removes_the_identity_header() {
         ] {
             assert!(!frame.contains(key), "removed header control {key:?}");
         }
-        assert_eq!(frame.node(HEADER).unwrap().rect.h, 0.0);
+        assert!(frame.node(HEADER).unwrap().rect.h > 0.0);
+        assert!(frame.contains(list::CONVERSATIONS_BUTTON));
         assert!(frame.contains(CONVERSATION));
     });
 }
 
 #[test]
-fn the_chat_uses_the_full_tab_without_header_or_side_columns() {
+fn the_chat_uses_the_full_width_below_the_name_chip_until_opened() {
     let mut f = listed(&[]);
     for width in [320.0, 628.0, 1000.0] {
         f.view.set_viewport(width, 600.0);
         f.view.with_frame(|_, frame| {
             let chat = f.view.conversation_area(frame);
-            assert!(chat.x.abs() < 0.5 && chat.y.abs() < 0.5, "{chat:?}");
+            assert!(
+                chat.x.abs() < 0.5 && chat.y >= frame.node(HEADER).unwrap().rect.h - 0.5,
+                "{chat:?}"
+            );
             assert!((chat.w - width).abs() < 0.5, "{chat:?}");
             assert!(!frame.contains(list::CONVERSATIONS));
-            assert!(!frame.contains(list::CONVERSATIONS_BUTTON));
+            assert!(frame.contains(list::CONVERSATIONS_BUTTON));
         });
+    }
+}
+
+#[test]
+fn name_chip_uses_the_active_chat_for_the_panel_and_its_menu_in_both_directions() {
+    let _theme = crate::tests::lock_theme();
+    for lang in Lang::ALL {
+        for width in [320., 1100.] {
+            let mut f = listed(&[]);
+            f.view.lang = lang;
+            f.view.facts.as_mut().unwrap().name = "Long اسم 長い ".repeat(24);
+            f.view.set_viewport(width, 600.);
+            let chip = f
+                .view
+                .with_frame(|_, frame| frame.node(list::CONVERSATIONS_BUTTON).unwrap().rect);
+            assert!(
+                chip.w > 0. && chip.x >= -0.5 && chip.x + chip.w <= width + 0.5,
+                "{lang:?} {width} {chip:?}"
+            );
+            assert!(f.press(list::CONVERSATIONS_BUTTON));
+            assert!(f.view.take_chat_context());
+            assert!(!f.view.take_chat_context());
+            assert_eq!(f.view.focus(), Some(list::CONVERSATIONS_BUTTON));
+            assert!(!f.view.list_covers());
+            let (x, y) = chip.centre();
+            assert!(f.view.context_menu(x, y));
+            assert_eq!(f.view.take_chat_menu().unwrap().0, f.bot.main_chat);
+        }
     }
 }
 
@@ -1224,14 +1274,15 @@ fn named(named: winit::keyboard::NamedKey) -> WinitKey {
 #[test]
 fn navigator_settings_back_returns_to_the_chat_without_a_hidden_focus_target() {
     let mut f = listed(&[]);
-    assert!(!f.view.header_stop());
-    assert!(!f.view.focus_header());
+    assert!(f.view.header_stop());
+    assert!(f.view.focus_header());
+    assert_eq!(f.view.focus(), Some(list::CONVERSATIONS_BUTTON));
     f.view.set_settings_open(true);
     assert_eq!(f.view.focus(), Some(region::SETTINGS_BUTTON));
     assert!(f.press(region::SETTINGS_BUTTON));
     assert!(!f.view.settings_shown());
     assert_eq!(f.view.focus(), None);
-    assert!(!f.view.header_stop());
+    assert!(f.view.header_stop());
 }
 
 /// **No header stop before the tab knows its Bot**: there is no *Settings*
@@ -1317,10 +1368,12 @@ fn bot_page(
     rows: &[(ChatId, koru_ai_core::bots::BotChatPurpose)],
 ) -> koru_ai_core::bots::BotChatPage {
     koru_ai_core::bots::BotChatPage {
+        view: None,
         chats: rows
             .iter()
             .enumerate()
             .map(|(i, (id, purpose))| koru_ai_core::bots::BotConversation {
+                activity: None,
                 chat: koru_ai_core::Chat {
                     id: *id,
                     title: format!("Conversation {i}"),
@@ -2170,4 +2223,92 @@ fn ambient_face_ticks_reuse_cached_bot_chrome_layout_and_resize_invalidates() {
         after_first + 1,
         "resize invalidates cached chrome layout"
     );
+}
+
+#[test]
+fn only_live_scope_offers_can_change_access_and_late_replies_never_revert_another_window() {
+    use crate::bots_hub::{Features, Scope, Snapshot, Update};
+    use koru_ai_core::bots::{BotActivityPage, BotScope, BotSummary};
+    let mut bot = unpaused();
+    bot.summary = Some(BotSummary::default());
+    let scope = Scope {
+        profile: uuid::Uuid::new_v4(),
+        owner: 1,
+        workspace: bot.home_workspace,
+    };
+    let update = |bot: &Bot, enabled: bool| {
+        let features = Features {
+            scope: enabled,
+            ..Default::default()
+        };
+        Update {
+            features,
+            problem: None,
+            revision: None,
+            wake: None,
+            snapshot: Some(std::sync::Arc::new(Snapshot {
+                bots: vec![bot.clone()],
+                features,
+                progress: None,
+                waiting: None,
+                rooms: vec![],
+                archived_rooms: vec![],
+                room_replies: vec![],
+                creations: crate::bots::link::Listing::all(vec![]),
+                activity: BotActivityPage {
+                    entries: vec![],
+                    rooms: vec![],
+                    truncated: false,
+                    next_cursor: None,
+                },
+            })),
+        }
+    };
+    let mut first = Fixture::opened(bot.clone());
+    let mut second = Fixture::opened(bot.clone());
+    for f in [&mut first, &mut second] {
+        assert!(f.press(ACCESS));
+        f.view.scope_update(scope, update(&bot, false));
+        assert!(f.view.scope_key().is_none());
+        assert!(f.view.scope_update(scope, update(&bot, true)));
+        f.publishable("available in profile");
+    }
+    let initial = first.view.scope_key().unwrap();
+    assert!(first.keys().contains(&initial));
+    assert!(first.press(initial));
+    assert!(!first.view.perform(region::Act::SetScope(initial)));
+    let (request, command) = first.wrote();
+    assert!(
+        matches!(command,BotCommand::SetScope{bot_id,profile,workspace,expected_revision,scope:BotScope::Profile,..}
+        if bot_id==bot.id&&profile.as_uuid()==scope.profile&&workspace==scope.workspace&&expected_revision==bot.revision)
+    );
+    bot.summary.as_mut().unwrap().scope = BotScope::Profile;
+    bot.revision += 1;
+    for f in [&mut first, &mut second] {
+        assert!(f.view.scope_update(scope, update(&bot, true)));
+        assert!(f.view.settings.global());
+        assert!(!f.view.perform(region::Act::SetScope(initial)));
+    }
+    let next = second.view.scope_key().unwrap();
+    assert!(second.press(next));
+    let (reset, command) = second.wrote();
+    assert!(matches!(
+        command,
+        BotCommand::SetScope {
+            scope: BotScope::Workspace,
+            ..
+        }
+    ));
+    let mut local = bot.clone();
+    local.summary.as_mut().unwrap().scope = BotScope::Workspace;
+    local.revision += 1;
+    second.reply(reset, Ok(BotResponse::Bot { bot: local.clone() }));
+    first.view.scope_update(scope, update(&local, true));
+    first.reply(request, Ok(BotResponse::Bot { bot }));
+    assert!(!first.view.settings.global());
+    assert!(!second.view.settings.global());
+    let last = first.view.scope_key().unwrap();
+    first.view.scope_update(scope, update(&local, false));
+    assert!(!first.keys().contains(&last));
+    assert!(!first.view.perform(region::Act::SetScope(last)));
 }

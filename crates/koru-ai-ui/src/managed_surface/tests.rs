@@ -349,6 +349,8 @@ pub(crate) fn surface() -> (ChatSurface, Receiver<Command>, SyncSender<Update>) 
 fn send(surface: &mut ChatSurface) -> C {
     let state = surface.managed.as_ref().unwrap();
     C::Send {
+        workspace: None,
+        from_card: None,
         mentions: Vec::new(),
         id: uuid::Uuid::new_v4(),
         bot: state.snapshot.conversation.label.bot_id,
@@ -396,9 +398,37 @@ fn acceptance_is_not_a_running_attempt_and_stop_names_real_turn() {
 }
 
 #[test]
+fn directed_workspace_is_fixed_for_room_and_required_for_global_main_only() {
+    use koru_ai_core::bots::SendWorkspace;
+    let (mut surface, commands, _updates) = surface();
+    let a = WorkspaceId::new();
+    let b = WorkspaceId::new();
+    surface.set_context_workspace(Some(a));
+    assert_eq!(surface.managed_send_workspace(), None);
+    surface.managed.as_mut().unwrap().snapshot.send_workspace = Some(SendWorkspace::Fixed(b));
+    assert!(surface.send_to_bot("Fixed"));
+    assert!(commands.try_iter().any(
+        |cmd| matches!(cmd,Command::Engine{command:C::Send{workspace:Some(w),..},..} if w==b)
+    ));
+    surface.managed.as_mut().unwrap().snapshot.send_workspace = Some(SendWorkspace::Window);
+    surface.set_context_workspace(None);
+    assert!(!surface.send_to_bot("No fallback"));
+}
+
+#[test]
 fn uncertain_send_reuses_id_after_rebinding_and_never_clears_other_chat() {
     let (mut surface, commands, _updates) = surface();
-    let command = send(&mut surface);
+    let a = WorkspaceId::new();
+    surface.set_context_workspace(Some(a));
+    let state = surface.managed.as_mut().unwrap();
+    state.snapshot.send_workspace = Some(koru_ai_core::bots::SendWorkspace::Window);
+    state.snapshot.turns.clear();
+    surface.composer.set_text("Keep exactly this");
+    assert!(surface.send_composer());
+    let command=commands.try_iter().find_map(|cmd|match cmd{
+        Command::Engine{command,..} if matches!(&command,C::Send{workspace:Some(w),..} if *w==a)=>Some(command),
+        _=>None,
+    }).expect("send captures workspace at acceptance");
     let serialized = serde_json::to_value(&command).unwrap();
     let C::Send { id, thread, .. } = command else {
         unreachable!()
@@ -417,6 +447,7 @@ fn uncertain_send_reuses_id_after_rebinding_and_never_clears_other_chat() {
     );
     assert!(surface.managed.as_ref().unwrap().retry_send);
     surface.leave_managed();
+    surface.set_context_workspace(Some(WorkspaceId::new()));
     assert!(surface.managed.is_none());
     assert_eq!(surface.managed_outbox.len(), 1);
     surface.managed_opened(managed::Opened {

@@ -14,6 +14,10 @@ fn max_escaped_summary_and_framed_batch_fit() {
     };
     let id = Uuid::new_v4();
     let item = ReferenceSummary {
+        newest_reply: Some(koru_ai_core::bots::threads::ReplyPosition {
+            id,
+            position: u64::MAX,
+        }),
         target: ReferenceTarget::RoutineOccurrence {
             thread: ChatId::from_uuid(id),
             occurrence: id,
@@ -52,8 +56,11 @@ fn max_escaped_summary_and_framed_batch_fit() {
         link_state: Some(LinkState::Unlinked),
     };
     assert!(serde_json::to_vec(&item).unwrap().len() <= MAX_REFERENCE_BYTES);
-    let batch =
-        serde_json::json!({"kind":"reference_summaries","items":vec![item;MAX_REFERENCE_TARGETS]});
+    let batch = serde_json::json!({
+        "kind":"reference_summaries",
+        "stamp":{"engine_boot":id,"assign_summary_rev":u64::MAX},
+        "items":vec![item;MAX_REFERENCE_TARGETS]
+    });
     let size = serde_json::to_vec(&batch).unwrap().len();
     assert!(size <= 165 * 1024);
     assert!(size < crate::limits::MAX_PAGE_BYTES / 3);

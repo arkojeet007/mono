@@ -18,6 +18,11 @@ pub use context::{Context, Page, Sources};
 #[derive(Serialize, Deserialize)]
 pub enum Command {
     Call(Request),
+    Placement {
+        authority: Secret,
+        owner: Uuid,
+        home: Uuid,
+    },
     Catalog {
         secret: Secret,
     },
@@ -122,6 +127,26 @@ pub fn request(endpoint: &koru_ipc::Endpoint, request: &Request) -> Result<Value
         Reply::Result(value) => Ok(value),
         Reply::Refused(error) => Err(error),
         _ => Err(Error::InvalidRequest),
+    }
+}
+
+pub(crate) fn placement(
+    endpoint: &koru_ipc::Endpoint,
+    authority: Secret,
+    owner: Uuid,
+    home: Uuid,
+) -> Result<crate::membership::ProfileWorkspaces, Error> {
+    match send(
+        endpoint,
+        &Command::Placement {
+            authority,
+            owner,
+            home,
+        },
+    )? {
+        Reply::Result(value) => serde_json::from_value(value).map_err(|_| Error::InvalidRequest),
+        Reply::Refused(e) => Err(e),
+        _ => Err(Error::EngineUnavailable),
     }
 }
 

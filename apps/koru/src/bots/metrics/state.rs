@@ -578,6 +578,7 @@ impl Job {
             old.accounts.roster.clone()
         } else {
             let BotResponse::List { bots } = call(BotCommand::List {
+                include_global: false,
                 workspace: s.workspace,
             })?
             else {

@@ -4,9 +4,9 @@
 //! The settings pages and their fixed footer are composed in `page`.
 
 mod page;
+pub(crate) use page::{ACCESS, AVATAR_PANEL, AvatarDialog, PAGE, Page};
 #[cfg(test)]
-pub(crate) use page::{ACCESS, CHANGE_AVATAR, DISCARD, GENERAL, LIBRARY, USE_AVATAR};
-pub(crate) use page::{AVATAR_PANEL, AvatarDialog, PAGE, Page};
+pub(crate) use page::{CHANGE_AVATAR, DISCARD, GENERAL, LIBRARY, USE_AVATAR};
 pub(super) use page::{heading, icon_action};
 
 use std::cell::RefCell;
@@ -64,6 +64,9 @@ pub(crate) const ACCESS_PENDING: Key = Key::surface(SURFACE, "access-pending");
 /// it allows, and — while this build keeps the asking tools closed — that it
 /// is kept for later.
 pub(crate) const MAY_ASK: Key = Key::surface(SURFACE, "may-ask");
+const SCOPE_ACCESS: Key = Key::surface(SURFACE, "scope-access");
+const SCOPE_TOOLS: Key = Key::surface(SURFACE, "scope-tools");
+const SCOPE_FILES: Key = Key::surface(SURFACE, "scope-files");
 pub(crate) const MAY_ASK_HELP: Key = Key::surface(SURFACE, "may-ask-help");
 pub(crate) const MAY_ASK_NOT_YET: Key = Key::surface(SURFACE, "may-ask-not-yet");
 pub(crate) const FOLDER_PATH: Key = Key::surface(SURFACE, "folder-path");
@@ -168,6 +171,7 @@ pub(crate) enum Act {
     OpenLeftPage,
     /// The access card's *May ask other bots* (M6, contract 7.6).
     ToggleMayAsk,
+    SetScope(Key),
 }
 
 /// One control as the accessibility tree publishes it, in the tab's
@@ -353,6 +357,9 @@ impl BotView {
 
     /// What the shown access choice allows, naming the home workspace.
     pub(super) fn access_summary(&self) -> String {
+        if self.settings.global() {
+            return self.words(Words::BotGlobalPageSummary);
+        }
         let home = self.home_words();
         match self.access_shown() {
             BotAccess::Default => koru_i18n::fill(
@@ -741,7 +748,11 @@ impl BotView {
     pub(super) fn choice_labels(&self) -> [String; 2] {
         [
             self.words(Words::BotsAccessChoiceDefault),
-            self.words(Words::BotsAccessChoiceWorkspace),
+            self.words(if self.settings.global() {
+                Words::BotGlobalAllPages
+            } else {
+                Words::BotsAccessChoiceWorkspace
+            }),
         ]
     }
 
@@ -826,6 +837,7 @@ impl BotView {
             k if k == super::actions::UNARCHIVE => Act::Unarchive,
             k if k == super::actions::RESTORE => Act::Restore,
             k if k == MAY_ASK => Act::ToggleMayAsk,
+            k if self.scope_key() == Some(k) => Act::SetScope(k),
             k if k.part == REMOVE_PART => Act::RemovePage(
                 self.pages_shown()
                     .iter()
@@ -855,7 +867,7 @@ impl BotView {
                 self.set_settings_open(!self.settings_open);
                 return true;
             }
-            Act::ToggleConversations => return self.toggle_conversation_list(),
+            Act::ToggleConversations => return self.request_chat_context(),
             Act::Assignment(key) => return self.activate_assignment(key),
             Act::OpenRole => return self.open_role(),
             Act::AddPage => {
@@ -912,6 +924,16 @@ impl BotView {
             }
             Act::SaveName | Act::SaveModel => self.settings.save_general(),
             Act::SaveAccess => self.settings.save_access(),
+            Act::SetScope(key) => {
+                let Some((profile, revision)) = self.scope_ready.filter(|_| {
+                    self.settings_open
+                        && self.settings_page == Page::Access
+                        && self.scope_key() == Some(key)
+                }) else {
+                    return false;
+                };
+                self.settings.set_scope(profile, revision)
+            }
             Act::TogglePause => self.settings.toggle_pause(),
             // Only the create form offers these.
             Act::Create
@@ -1425,6 +1447,7 @@ impl BotView {
                 let role = if key == NAME_FIELD || super::create::FIELDS.contains(&key) {
                     ControlRole::TextInput
                 } else if key == MAY_ASK
+                    || self.scope_key() == Some(key)
                     || (node.role == Some(Role::Button)
                         && node.selected.is_some()
                         && !node.disabled
@@ -1608,6 +1631,9 @@ impl BotView {
             k if k == ACCESS_SUMMARY => self.access_summary(),
             k if k == SELECTED_PAGES_TITLE => self.words(Words::BotsSelectedPages),
             k if k == MAY_ASK_HELP => self.words(Words::BotsMayAskHelp),
+            k if k == SCOPE_ACCESS => self.words(Words::BotGlobalAccess),
+            k if k == SCOPE_TOOLS => self.words(Words::BotGlobalTools),
+            k if k == SCOPE_FILES => self.words(Words::BotGlobalFiles),
             k if k == MAY_ASK_NOT_YET => self.words(Words::BotsMayAskNotYet),
             k if k == RUNS_HERE => self.words(if self.cloud_placed {
                 Words::BotsRunsCloud

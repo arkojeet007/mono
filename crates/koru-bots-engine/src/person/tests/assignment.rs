@@ -183,6 +183,7 @@ impl Job {
     }
     fn retry(&self, turn: Uuid) -> Change {
         Change::RetrySetup {
+            expected_generation: None,
             thread: self.thread,
             turn,
             fresh: false,
@@ -279,6 +280,8 @@ fn save_page(job: &mut Job, secret: &crate::authority::Secret) -> Uuid {
         .unwrap();
     let boundary = Uuid::new_v4();
     let prepared = operations::Prepared {
+        tags: Vec::new(),
+        directed: None,
         kind: NativeEffectKind::CreateDocument,
         workspace: job.f.bot.definition.access.workspace,
         document: None,
@@ -421,6 +424,36 @@ fn assignment_question_and_approval_resolve_on_the_exact_turn_then_allow_follow_
     job.f.db.delivery_accepted(next.turn, next.id).unwrap();
     job.publish(&next);
     job.summary(ReferenceStatus::Replied);
+}
+
+#[test]
+fn retry_of_a_stopped_foreign_message_or_turn_cannot_make_it_runnable() {
+    for sql in [
+        "UPDATE messages SET payload=CAST(json_set(CAST(payload AS TEXT),'$.workspace','b') AS BLOB)",
+        "UPDATE turns SET details=CAST(json_set(CAST(details AS TEXT),'$.reach',json_array('b')) AS BLOB)",
+    ] {
+        let mut job = Job::new();
+        let delivery = job.claim(Resume::Rebuilt);
+        job.f
+            .db
+            .delivery_accepted(delivery.turn, delivery.id)
+            .unwrap();
+        job.f
+            .db
+            .stop_turn(&job.f.who, Uuid::new_v4(), delivery.turn, 6)
+            .unwrap();
+        let snapshot = job.snapshot();
+        let action = job.retry(snapshot.turns[0].id);
+        job.f.db.connection.execute(sql, []).unwrap();
+        crate::database::compatibility::preflight(&job.f.db.connection).unwrap();
+        assert_eq!(
+            change::apply(&mut job.f.db, &job.f.who, Uuid::new_v4(), &action, 7).err(),
+            Some(Error::SchemaTooNew)
+        );
+        assert_eq!(job.snapshot().waiting_messages, 0);
+        assert_eq!(job.snapshot().turns[0].state, "stopped");
+        job.summary(ReferenceStatus::Stopped);
+    }
 }
 
 #[test]
@@ -585,6 +618,24 @@ fn assignment_interruption_recovers_only_owed_work_and_setup_retry_can_start() {
         job.summary(ReferenceStatus::NeedsYou);
         let failed = job.snapshot().turns.remove(0);
         if stop_first {
+            // A nil worker must never match an actual incarnation, even on a failed start.
+            assert_eq!(
+                job.f
+                    .db
+                    .stop_turn(
+                        &job.f.who,
+                        Uuid::new_v4(),
+                        messages::Turn {
+                            id: failed.id,
+                            generation: failed.generation,
+                            worker: Uuid::nil(),
+                            session: Uuid::nil(),
+                        },
+                        4
+                    )
+                    .err(),
+                Some(Error::StaleTurn)
+            );
             job.f
                 .db
                 .stop_turn(
@@ -599,6 +650,17 @@ fn assignment_interruption_recovers_only_owed_work_and_setup_retry_can_start() {
                     4,
                 )
                 .unwrap();
+            job.summary(ReferenceStatus::Stopped);
+            let card = Change::RetrySetup {
+                expected_generation: Some(failed.generation),
+                thread: job.thread,
+                turn: failed.id,
+                fresh: false,
+            };
+            assert_eq!(
+                change::apply(&mut job.f.db, &job.f.who, Uuid::new_v4(), &card, 5).err(),
+                Some(Error::StaleTurn)
+            );
             job.summary(ReferenceStatus::Stopped);
         }
         let action = job.retry(failed.id);

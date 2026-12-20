@@ -96,6 +96,9 @@ struct Record {
     expires_at_ms: i64,
     verified: Option<VerifiedImage>,
     uploading: bool,
+    /// A Bot owner can bind the PUT to a particular task. This capability
+    /// remains in memory only and is dropped on success or expiry.
+    writer: Option<Arc<dyn ImageBlobStore>>,
 }
 
 /// In-memory uploads. A restart drops them; the TTL is shorter than a process
@@ -116,6 +119,16 @@ impl ImageUploads {
         scope: UploadScope,
         filename: Option<String>,
         now_ms: i64,
+    ) -> Result<ImageUploadGrant, ToolError> {
+        self.create_with_writer(scope, filename, now_ms, None)
+    }
+
+    pub fn create_with_writer(
+        &self,
+        scope: UploadScope,
+        filename: Option<String>,
+        now_ms: i64,
+        writer: Option<Arc<dyn ImageBlobStore>>,
     ) -> Result<ImageUploadGrant, ToolError> {
         let filename = filename
             .as_deref()
@@ -143,6 +156,7 @@ impl ImageUploads {
                 expires_at_ms,
                 verified: None,
                 uploading: false,
+                writer,
             },
         );
         Ok(ImageUploadGrant {
@@ -165,7 +179,7 @@ impl ImageUploads {
         now_ms: i64,
         store: &dyn ImageBlobStore,
     ) -> Result<VerifiedImage, ToolError> {
-        let (scope, filename, expires_at_ms) = {
+        let (scope, filename, expires_at_ms, writer) = {
             let mut guard = self.lock();
             let record = guard.get_mut(upload_id).ok_or_else(|| upload_not_found())?;
             if !tokens_match(&record.token_hash, token) {
@@ -193,12 +207,13 @@ impl ImageUploads {
                 record.scope.clone(),
                 record.filename.clone(),
                 record.expires_at_ms,
+                record.writer.clone(),
             )
         };
 
         let result = (|| {
             let sniffed = crate::sniff_image(bytes)?;
-            let blob = store.put_image(
+            let blob = writer.as_deref().unwrap_or(store).put_image(
                 &scope.workspace_id,
                 bytes.to_vec(),
                 sniffed.mime,
@@ -233,6 +248,7 @@ impl ImageUploads {
             };
         }
         record.verified = Some(verified.clone());
+        record.writer = None;
         Ok(verified)
     }
 
@@ -641,9 +657,18 @@ pub fn spawn_upload_server(
     uploads: ImageUploads,
     store: Arc<dyn ImageBlobStore>,
 ) -> std::io::Result<std::net::SocketAddr> {
+    spawn_owned_upload_server(listener, uploads, store).map(|(addr, _)| addr)
+}
+
+/// The gateway aborts this listener when the workspace boundary retires.
+pub fn spawn_owned_upload_server(
+    listener: std::net::TcpListener,
+    uploads: ImageUploads,
+    store: Arc<dyn ImageBlobStore>,
+) -> std::io::Result<(std::net::SocketAddr, tokio::task::JoinHandle<()>)> {
     let addr = listener.local_addr()?;
     let listener = tokio::net::TcpListener::from_std(listener)?;
-    tokio::spawn(async move {
+    let task = tokio::spawn(async move {
         loop {
             match listener.accept().await {
                 Ok((socket, _)) => {
@@ -662,7 +687,7 @@ pub fn spawn_upload_server(
             }
         }
     });
-    Ok(addr)
+    Ok((addr, task))
 }
 
 async fn serve_one(

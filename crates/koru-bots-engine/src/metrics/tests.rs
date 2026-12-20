@@ -147,6 +147,57 @@ fn turn(c: &Connection, bot: &str, thread: Uuid, tokens: u64) {
     .unwrap();
 }
 #[test]
+fn workspace_membership_limits_metrics_before_and_after_purge() {
+    let mut f = Fixture::v8();
+    f.upgrade();
+    let home = f.ws;
+    let other = WorkspaceId::new();
+    let cto = BotId::from_uuid(f.cto);
+    let c = &f.db.connection;
+    c.execute(
+        "UPDATE turns SET state='running' WHERE bot=?1 AND thread=?2",
+        params![f.cto.to_string(), f.room.to_string()],
+    )
+    .unwrap();
+    for scope in [
+        MetricsScope::Bot(cto),
+        MetricsScope::Thread(ChatId::from_uuid(f.room)),
+    ] {
+        query::authorize(c, &f.who, &home.as_uuid().to_string(), scope).unwrap();
+        assert!(matches!(
+            query::authorize(c, &f.who, &other.as_uuid().to_string(), scope),
+            Err(Error::NotAllowed)
+        ));
+    }
+    for (workspace, expected) in [(home, 1), (other, 0)] {
+        let request = MetricsLiveRequest {
+            workspace,
+            scope: MetricsScope::Workspace,
+            visible_bots: vec![cto],
+            requester_id: Uuid::new_v4(),
+            live_seq: 1,
+        };
+        let status = live(c, &f.who, &request, Uuid::nil(), 1, (10, 1), 10000).unwrap();
+        assert_eq!(status.workspace.running, expected);
+        assert_eq!(status.visible[0].1.running, expected);
+    }
+    c.execute(
+        "UPDATE turns SET state='answered' WHERE state='running'",
+        [],
+    )
+    .unwrap();
+    for purged in [false, true] {
+        if purged {
+            f.purge_bot();
+        }
+        f.ws = other;
+        assert_eq!(f.read(MetricsScope::Workspace).overview.totals.turns, 0);
+        f.ws = home;
+        assert_eq!(f.read(MetricsScope::Workspace).overview.totals.turns, 6);
+    }
+}
+
+#[test]
 fn a_running_cto_is_live_before_the_turn_settles() {
     let mut f = Fixture::v8();
     f.upgrade();

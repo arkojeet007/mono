@@ -7,10 +7,28 @@ use rusqlite::{Connection, params};
 pub(super) fn validate(record: &Record, outcome: &Outcome) -> Result<(), Error> {
     match outcome {
         Outcome::Applied { evidence, result } => {
+            // An older note is the only successful result whose actual id
+            // differs from our candidate. It must never grant page credit.
+            let existing_note = if matches!(
+                record.prepared.directed.map(|d| d.edit),
+                Some(PageEdit::FileNote(_))
+            ) {
+                let created = result["created"].as_bool().ok_or(Error::InvalidRequest)?;
+                if result["disposition"]["changed"] != created
+                    || result["disposition"]["document_kind"] != "note"
+                    || result["note_id"] != serde_json::json!(evidence.document)
+                    || evidence.document.as_uuid().is_nil()
+                {
+                    return Err(Error::InvalidRequest);
+                }
+                !created
+            } else {
+                false
+            };
             if !evidence.valid()
                 || evidence.operation_id != record.key.operation
                 || evidence.workspace != record.store.workspace
-                || evidence.document != record.store.document
+                || (!existing_note && evidence.document != record.store.document)
                 || !matches!(
                     (record.store.kind, evidence.kind),
                     (

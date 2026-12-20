@@ -93,6 +93,20 @@ Two consequences:
 is the whole of "an ordinary session pays nothing": there is no separate
 "is anyone listening" query to get wrong.
 
+## Keep a stable parent for controls in a separate window
+
+The host sends the window's child list only in a whole snapshot. In a
+detached Chats window the roster can start loading after that snapshot.
+Sending the new `s:explore-bots#notice` as a direct child in a delta leaves
+it unattached and crashes AccessKit. Switching workspaces can do the same
+when a floating bubble gets a new button identity.
+
+Use `Surfaces::publish_root` to keep a single group under the window even
+while the group is empty. Send that group with its current children on
+each update and drain removed controls through `accessibility_retired`.
+Exercise the transition with `TestWindow` so the test applies each update
+to the tree the client already holds.
+
 ## A modal must withhold body deltas as well as the initial body
 
 AccessKit removes subtrees when a parent's child list drops them. Publishing a

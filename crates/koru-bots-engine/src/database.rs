@@ -12,10 +12,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::Error;
 
+pub(crate) mod compatibility;
+
 pub const DATABASE_NAME: &str = "engine.db";
 pub(crate) const SCHEMA: Schema = Schema {
     database: DATABASE_NAME,
-    understood: 9,
+    understood: 10,
     migrations: &[
         Migration {
             rebuild_tables: false,
@@ -84,6 +86,25 @@ pub(crate) const SCHEMA: Schema = Schema {
             sql: include_str!("../migrations/009_bot_metrics.sql"),
             columns: &[],
         },
+        Migration {
+            rebuild_tables: false,
+            to: 10,
+            name: "010_routine_importance.sql",
+            sql: include_str!("../migrations/010_routine_importance.sql"),
+            columns: &[
+                (
+                    "routines",
+                    "importance",
+                    "TEXT NOT NULL DEFAULT 'normal' CHECK(importance IN ('high','normal','low'))",
+                ),
+                ("questions", "answered_at_ms", "INTEGER"),
+                (
+                    "bots",
+                    "scope",
+                    "TEXT NOT NULL DEFAULT 'workspace' CHECK(scope IN ('workspace','profile'))",
+                ),
+            ],
+        },
     ],
 };
 
@@ -96,9 +117,10 @@ pub struct Database {
 
 impl Database {
     pub fn open(root: &Path) -> Result<Self, Error> {
-        Self::from_connection(koru_sqlite::open(
+        Self::from_connection(koru_sqlite::open_with_preflight(
             &SCHEMA,
             &root.join("bots").join(DATABASE_NAME),
+            compatibility::preflight,
         )?)
     }
 
@@ -157,6 +179,9 @@ impl Database {
                     | "participants"
                     | "bots"
                     | "inbox"
+                    | "obligations"
+                    | "messages"
+                    | "routines"
                     | "turns"
                     | "routine_occurrences"
                     | "questions"
@@ -252,7 +277,9 @@ fn diagnose(connection: &Connection) -> Result<Diagnostic, Error> {
     let result = if version > SCHEMA.understood {
         Err(Error::SchemaTooNew)
     } else {
-        status(connection)
+        compatibility::preflight(connection)
+            .map_err(Error::from)
+            .and_then(|()| status(connection))
     };
     Ok(Diagnostic {
         schema_version: version,

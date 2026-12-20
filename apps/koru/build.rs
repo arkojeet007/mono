@@ -4,6 +4,8 @@ use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod bots_icon;
+
 fn main() {
     stamp_branch();
 
@@ -41,6 +43,11 @@ fn main() {
     )
     .icon(2, assets.join("document.ico"))
     .versioned(version(), build_number());
+    let resource = if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        resource.icon(3, bots_icon::build())
+    } else {
+        resource
+    };
     koru_winres::embed("koru", &resource);
 }
 

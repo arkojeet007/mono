@@ -1948,3 +1948,81 @@ fn timeline_card_reply_links_project_previews_and_open_og_card() {
     assert_eq!(link.url, url);
     assert!(view.mouse_move(x, y));
 }
+
+#[test]
+fn workspace_labels_refresh_in_both_panes_and_drop_old_profile_titles() {
+    use koru_ai_core::{ProfileId, WorkspaceId};
+    let profile = ProfileId::new();
+    let space = WorkspaceId::new();
+    let install = |p: ProfileId, title: &str| {
+        ChatSurface::set_bot_workspace_names(p.as_uuid(), std::iter::once((space.as_uuid(), title)))
+    };
+    let v = install(profile, "Acme");
+    let make = || {
+        let (mut view, _, _) = surface();
+        let state = view.managed.as_mut().unwrap();
+        state.snapshot.conversation.chat.profile_id = Some(profile);
+        let host = state.snapshot.conversation.label.bot_id.as_uuid();
+        state.snapshot.room = Some(crate::managed_surface::tests::fixture_room(&[host]));
+        for (i, author) in ["person:owner".into(), host.to_string()]
+            .into_iter()
+            .enumerate()
+        {
+            let mut message = managed::tests::message(i as u64 + 1, Uuid::new_v4());
+            message.workspace = Some(space);
+            message.sender = author;
+            state.ingest(message);
+        }
+        view.rebuild_managed_navigation(240.);
+        view
+    };
+    let mut panes = [make(), make()];
+    assert_eq!(v, install(profile, "Acme"));
+    for pane in &panes {
+        assert!(!pane.workspace_labels_changed());
+        assert!(
+            pane.navigation()
+                .rows
+                .iter()
+                .any(|r| r.heading == "You · Acme")
+        );
+        assert!(
+            pane.navigation()
+                .rows
+                .iter()
+                .any(|r| r.targets.iter().any(|t| t.name == "Specialist 0 · Acme"))
+        );
+    }
+    install(profile, "Research");
+    for pane in &mut panes {
+        assert!(pane.workspace_labels_changed());
+        pane.rebuild_managed_navigation(240.);
+        assert!(
+            pane.navigation()
+                .rows
+                .iter()
+                .all(|r| r.heading.ends_with(" · Research"))
+        );
+    }
+    install(ProfileId::new(), "Private");
+    for pane in &mut panes {
+        assert!(pane.workspace_labels_changed());
+        pane.rebuild_managed_navigation(240.);
+        assert!(
+            pane.navigation()
+                .rows
+                .iter()
+                .all(|r| !r.heading.contains("Research") && !r.heading.contains("Private"))
+        );
+    }
+    install(profile, "Acme");
+    ChatSurface::set_bot_workspace_names(profile.as_uuid(), std::iter::empty());
+    panes[0].rebuild_managed_navigation(240.);
+    assert!(
+        panes[0]
+            .navigation()
+            .rows
+            .iter()
+            .all(|r| !r.heading.contains("Acme"))
+    );
+}

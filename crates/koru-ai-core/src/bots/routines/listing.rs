@@ -56,6 +56,8 @@ pub enum BotRoutineModelObservation {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct BotRoutineListItem {
+    #[serde(default, skip_serializing_if = "crate::bots::queue::Level::is_normal")]
+    pub importance: crate::bots::queue::Level,
     pub schedule_id: ScheduleId,
     pub creation: BotRoutineCreationObservation,
     pub grant: BotRoutineGrantSummary,

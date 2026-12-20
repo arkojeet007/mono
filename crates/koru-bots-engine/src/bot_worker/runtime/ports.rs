@@ -25,6 +25,7 @@ pub(super) struct Port {
     instructions: koru_delegate_preamble::session::Configuration,
     assigned: bool,
     provenance: Option<LaunchProvenance>,
+    root: Option<std::path::PathBuf>,
     paths: Arc<super::paths::Paths>,
     pub client: Client,
     pub reservation: Reservation,
@@ -36,6 +37,8 @@ pub(super) struct Port {
 }
 #[derive(Default)]
 struct State {
+    task: Option<crate::reach::Task>,
+    limit: Option<String>,
     secret: Option<Secret>,
     turn: Option<Turn>,
     final_stats: Option<RunStats>,
@@ -46,6 +49,16 @@ impl Port {
         // Drop the state lock before the normal Door binds and journals the call.
         let secret = self.state.lock().ok()?.secret.clone()?;
         self.registry.by_secret(&secret).ok()?.call(raw).ok()
+    }
+
+    pub(super) fn limited_workspace(&self) -> Result<Option<Uuid>, Error> {
+        Ok(self
+            .state
+            .lock()
+            .map_err(|_| Error::StorageUnavailable)?
+            .task
+            .filter(|task| !task.wide())
+            .map(|task| task.workspace))
     }
     pub fn new(
         client: Client,
@@ -60,6 +73,7 @@ impl Port {
             instructions: Default::default(),
             assigned: false,
             provenance: None,
+            root: None,
             paths,
             client,
             reservation,
@@ -69,6 +83,10 @@ impl Port {
             database,
             state: Mutex::new(State::default()),
         }
+    }
+    pub fn with_root(mut self, root: std::path::PathBuf) -> Self {
+        self.root = Some(root);
+        self
     }
     pub fn with_instructions(
         mut self,
@@ -137,6 +155,13 @@ impl sessions::Port for Port {
         self.paths.install(delivery, &prepared)?;
         Ok(prepared)
     }
+    fn limited_directory(&self, workspace: Uuid) -> Result<std::path::PathBuf, Error> {
+        Ok(crate::folders::limited_path(
+            self.root.as_deref().ok_or(Error::NotAllowed)?,
+            self.reservation.key.bot,
+            workspace,
+        ))
+    }
     fn context(&self, thread: Uuid) -> Result<sessions::Context, Error> {
         self.thread(thread)?;
         let deadline = Instant::now() + Duration::from_secs(30);
@@ -144,7 +169,15 @@ impl sessions::Port for Port {
             match self.client.call(Command::Context {
                 reservation: self.reservation,
             })? {
-                Reply::Context(context) => return Ok(context),
+                Reply::Context(mut context) => {
+                    let mut state = self.state.lock().map_err(|_| Error::StorageUnavailable)?;
+                    state.limit = context.limit.take();
+                    state.task = match context.launch {
+                        Some(crate::reach::Launch::Start { task, .. }) => task,
+                        _ => None,
+                    };
+                    return Ok(context);
+                }
                 Reply::ContextPending if Instant::now() < deadline => {
                     std::thread::sleep(Duration::from_millis(100))
                 }
@@ -189,6 +222,12 @@ impl sessions::Port for Port {
                 continue;
             };
             let port = Arc::new(ToolPort {
+                limit: self
+                    .state
+                    .lock()
+                    .map_err(|_| Error::StorageUnavailable)?
+                    .limit
+                    .clone(),
                 client: self.client.clone(),
                 reservation: self.reservation,
                 session: issued.session,
@@ -244,7 +283,13 @@ impl sessions::Port for Port {
         budget: usize,
     ) -> Result<Option<Delivery>, Error> {
         self.thread(thread)?;
+        let task = self
+            .state
+            .lock()
+            .map_err(|_| Error::StorageUnavailable)?
+            .task;
         let Reply::Delivery(delivery) = self.client.call(Command::Claim {
+            task,
             reservation: self.reservation,
             session,
             resume,
@@ -357,6 +402,7 @@ impl sessions::Port for Port {
 }
 
 struct ToolPort {
+    limit: Option<String>,
     client: Client,
     reservation: Reservation,
     session: Uuid,
@@ -406,25 +452,37 @@ impl door::Port for ToolPort {
             )
     }
     fn execute(&self, secret: &Secret, binding: Binding, call: &Call) -> Result<Value, Error> {
-        if crate::own_tools::handles(call.tool()) {
-            match self.client.call(Command::OwnTool {
-                reservation: self.reservation,
-                session: self.session,
-                secret: secret.clone(),
-                binding: binding.id,
-                door_call: call.door_call(),
-                tool: call.tool().into(),
-                arguments: serde_json::to_vec(call.arguments())
-                    .map_err(|_| Error::InvalidRequest)?,
-            })? {
-                Reply::Tool(value) => Ok(value),
-                _ => Err(Error::InvalidRequest),
+        let outcome = (|| {
+            if crate::own_tools::handles(call.tool()) {
+                match self.client.call(Command::OwnTool {
+                    reservation: self.reservation,
+                    session: self.session,
+                    secret: secret.clone(),
+                    binding: binding.id,
+                    door_call: call.door_call(),
+                    tool: call.tool().into(),
+                    arguments: serde_json::to_vec(call.arguments())
+                        .map_err(|_| Error::InvalidRequest)?,
+                })? {
+                    Reply::Tool(value) => Ok(value),
+                    _ => Err(Error::InvalidRequest),
+                }
+            } else {
+                workspace::request(
+                    &self.workspace,
+                    &workspace::Request::new(secret.clone(), binding.id, call)?,
+                )
             }
-        } else {
-            workspace::request(
-                &self.workspace,
-                &workspace::Request::new(secret.clone(), binding.id, call)?,
-            )
-        }
+        })();
+        limited_result(outcome, self.limit.as_deref())
+    }
+}
+
+fn limited_result(outcome: Result<Value, Error>, limit: Option<&str>) -> Result<Value, Error> {
+    match (outcome, limit) {
+        (Err(Error::NotAllowed), Some(reason)) => Ok(
+            serde_json::json!({"code":"not_allowed","status":"refused","workspace_limit":reason}),
+        ),
+        (outcome, _) => outcome,
     }
 }

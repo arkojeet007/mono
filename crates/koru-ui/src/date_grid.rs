@@ -580,5 +580,270 @@ pub fn draw_month(
     }
 }
 
+/// Optional restrictions for element hosts. The existing bare and phrase
+/// pickers keep their original geometry and input contract.
+#[derive(Default, Clone)]
+pub struct Options {
+    pub earliest: Option<NaiveDate>,
+    pub latest: Option<NaiveDate>,
+    /// None allows all dates in range. An empty set allows none. A host
+    /// paging by month can include the closest enabled dates on either side.
+    pub days: Option<std::collections::BTreeSet<NaiveDate>>,
+    pub arrows: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Control {
+    Previous,
+    Next,
+    Day(NaiveDate),
+}
+
+pub struct Calendar {
+    grid: DateGrid,
+    options: Options,
+}
+
+impl DateGrid {
+    pub fn with_options(self, options: Options) -> Calendar {
+        Calendar {
+            grid: self,
+            options,
+        }
+    }
+}
+
+impl Calendar {
+    pub fn enabled(&self, day: NaiveDate) -> bool {
+        self.options.earliest.is_none_or(|d| day >= d)
+            && self.options.latest.is_none_or(|d| day <= d)
+            && self
+                .options
+                .days
+                .as_ref()
+                .is_none_or(|days| days.contains(&day))
+    }
+
+    fn nearest(&self, start: NaiveDate, forward: bool) -> Option<NaiveDate> {
+        let date = if forward {
+            let start = self.options.earliest.map_or(start, |d| d.max(start));
+            self.options
+                .days
+                .as_ref()
+                .map_or(Some(start), |s| s.range(start..).next().copied())
+        } else {
+            let start = self.options.latest.map_or(start, |d| d.min(start));
+            self.options
+                .days
+                .as_ref()
+                .map_or(Some(start), |s| s.range(..=start).next_back().copied())
+        }?;
+        self.enabled(date).then_some(date)
+    }
+
+    /// Arrows move the focus. Only an explicit day press commits a date.
+    pub fn target(&self, control: Control) -> Option<NaiveDate> {
+        let start = dates::month_start(self.grid.selected);
+        match control {
+            Control::Previous => self.nearest(start.pred_opt()?, false),
+            Control::Next => self.nearest(start.checked_add_months(chrono::Months::new(1))?, true),
+            Control::Day(day) => {
+                (dates::month_start(day) == start && self.enabled(day)).then_some(day)
+            }
+        }
+    }
+
+    pub fn navigation(&self, key: NamedKey, rtl: bool) -> Option<NaiveDate> {
+        use NamedKey::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp, PageDown, PageUp};
+        let day = self.grid.selected;
+        let delta = match key {
+            PageUp => return self.target(Control::Previous),
+            PageDown => return self.target(Control::Next),
+            ArrowUp => -7,
+            ArrowDown => 7,
+            ArrowLeft => {
+                if rtl {
+                    1
+                } else {
+                    -1
+                }
+            }
+            ArrowRight => {
+                if rtl {
+                    -1
+                } else {
+                    1
+                }
+            }
+            _ => return None,
+        };
+        let start = day.checked_add_signed(chrono::TimeDelta::days(delta))?;
+        self.nearest(start, delta > 0).or_else(|| {
+            // A shorter final week may still contain a reachable day.
+            self.nearest(
+                if delta > 0 {
+                    day.succ_opt()?
+                } else {
+                    day.pred_opt()?
+                },
+                delta > 0,
+            )
+        })
+    }
+
+    pub fn elements(
+        &self,
+        lang: koru_i18n::Lang,
+        focus: Option<Control>,
+        hot: Option<Control>,
+        mut register: impl FnMut(Control) -> koru_draw::el::Key,
+    ) -> koru_draw::el::El {
+        use koru_draw::{
+            el::{Action, Role, col, row, spacer, text},
+            theme::{Ink, Metric, Radius, Space, Surface, roles},
+        };
+        use koru_i18n::{
+            Key::*,
+            t,
+            time::{DateTimeParts, LocaleFormat, absolute_date, month_title},
+        };
+        let rtl = lang.is_rtl();
+        let line = |name, mut children: Vec<_>| {
+            if rtl {
+                children.reverse();
+            }
+            row(name).items_center().children(children)
+        };
+        let size = Metric::new("DATE_CELL", CELL);
+        let day = self.grid.selected;
+        let mut cell = |control: Control, label: String, glyph: String| {
+            let enabled = self.target(control).is_some();
+            let mut el = row("Calendar cell")
+                .h(size)
+                .items_center()
+                .fill()
+                .radius(Radius::M);
+            if enabled {
+                el = el
+                    .id(register(control))
+                    .hit()
+                    .focusable()
+                    .action(Action::Click)
+                    .action(Action::Focus)
+                    .semantics(Role::Button)
+                    .name_text(label);
+                if focus == Some(control) {
+                    el = el.bg(Surface::Selected);
+                } else if hot == Some(control) {
+                    el = el.bg(Surface::Hover);
+                }
+            }
+            let content = text(glyph).role(roles::META);
+            el.child(spacer())
+                .child(if enabled {
+                    content
+                } else {
+                    content.ink(Ink::Hint)
+                })
+                .child(spacer())
+        };
+        let mut heading = Vec::new();
+        if self.options.arrows {
+            heading.push(
+                cell(
+                    Control::Previous,
+                    t(lang, DatePreviousMonth).into(),
+                    if rtl { "›" } else { "‹" }.into(),
+                )
+                .max_w(size),
+            );
+        }
+        heading.push(spacer());
+        heading.push(
+            text(month_title(lang, day.year(), day.month()))
+                .role(roles::POPOVER_HEADING)
+                .wrap(),
+        );
+        heading.push(spacer());
+        if self.options.arrows {
+            heading.push(
+                cell(
+                    Control::Next,
+                    t(lang, DateNextMonth).into(),
+                    if rtl { "‹" } else { "›" }.into(),
+                )
+                .max_w(size),
+            );
+        }
+        let weekdays = [
+            ScheduleMonday,
+            ScheduleTuesday,
+            ScheduleWednesday,
+            ScheduleThursday,
+            ScheduleFriday,
+            ScheduleSaturday,
+            ScheduleSunday,
+        ];
+        let mut grid = col("Date grid")
+            .bg(Surface::Raised)
+            .radius(Radius::M)
+            .max_w(Metric::new("DATE_PANEL", PANEL_W + CELL * 2.))
+            .pad(Space::S2)
+            .child(line("Month controls", heading))
+            .child(line(
+                "Weekdays",
+                weekdays
+                    .map(|key| {
+                        let name = t(lang, key);
+                        let short = match lang {
+                            koru_i18n::Lang::Ar => name.chars().skip(2).take(2).collect::<String>(),
+                            koru_i18n::Lang::Ja => name.chars().take(1).collect(),
+                            _ => name.chars().take(2).collect(),
+                        };
+                        row("Weekday")
+                            .fill()
+                            .child(spacer())
+                            .child(text(short).role(roles::META).ink(Ink::Secondary))
+                            .child(spacer())
+                    })
+                    .into_iter()
+                    .collect(),
+            ));
+        let locale = LocaleFormat::for_system(Some(lang.tag()), None);
+        let first = dates::first_weekday_col(day);
+        for week in 0..6 {
+            let fields = (0..7)
+                .map(|i| {
+                    let empty = || row("Empty day").fill().h(size);
+                    let Some(d) = day.with_day((week * 7 + i + 1u32).saturating_sub(first)) else {
+                        return empty();
+                    };
+                    if !self.enabled(d) && self.options.latest.is_none_or(|end| d <= end) {
+                        return empty();
+                    }
+                    cell(
+                        Control::Day(d),
+                        absolute_date(
+                            lang,
+                            DateTimeParts {
+                                year: d.year(),
+                                month: d.month() as u8,
+                                day: d.day() as u8,
+                                hour: 0,
+                                minute: 0,
+                                second: 0,
+                            },
+                            true,
+                        ),
+                        locale.whole_number_input(d.day()),
+                    )
+                })
+                .collect();
+            grid = grid.child(line("Week", fields));
+        }
+        grid
+    }
+}
+
 #[cfg(test)]
 mod tests;

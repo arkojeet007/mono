@@ -10,6 +10,9 @@ description = "The Bots engine worker, its durable ledger and local control inte
 [features]
 default = []
 cloud-bot-preview = ["provider-runtime", "dep:hmac"]
+
+# In-memory integration fixture for the gateway. No provider or file access.
+memory-fixture = []
 schema = ["dep:schemars", "koru-delegate-core/schema", "koru-ai-core/schema", "koru-recurrence/schema"]
 # Only the Bot worker owns provider processes. Gateway consumers use the
 # engine's contracts without acquiring the session runtime's composition.

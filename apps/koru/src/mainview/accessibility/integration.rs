@@ -340,10 +340,10 @@ impl Client {
 
 // -------------------------------------------------------------------- the window
 
-/// One window: a container, its host-side accessibility state, and the client
+/// One window: a view, its host-side accessibility state, and the client
 /// reading it.
-struct Window {
-    v: MainView,
+pub(crate) struct Window<V = MainView> {
+    pub(crate) v: V,
     pane: PaneAccessibility,
     adapter: Adapter,
     client: Client,
@@ -358,9 +358,15 @@ impl Window {
         let (mut v, _) = container();
         let slot = slots.window();
         let view = slots.view();
-        v.seat_accessibility(slot);
         v.open_node(&w.ws, document);
         v.recents.clear();
+        Self::attach(v, slot, view)
+    }
+}
+
+impl<V: View> Window<V> {
+    pub(crate) fn attach(mut v: V, slot: WindowSlot, view: ViewSlot) -> Self {
+        v.seat_accessibility(slot, view);
         let adapter = Adapter::default();
         let pane = PaneAccessibility::new(slot, view, Some(Box::new(adapter.clone())));
         let mut window = Self {
@@ -383,7 +389,7 @@ impl Window {
 
     /// One pass of the loop's accessibility service, written the way
     /// `App::service_accessibility` writes it.
-    fn service(&mut self) -> Option<Scope> {
+    pub(crate) fn service(&mut self) -> Option<Scope> {
         if self.pane.listening() {
             let revision = View::semantics_revision(&self.v);
             self.pane.observe(revision);
@@ -433,6 +439,17 @@ impl Window {
         }
     }
 
+    pub(crate) fn holds(&self, locator: &str) -> bool {
+        self.client.holds(locator)
+    }
+
+    pub(crate) fn assert_current(&self) {
+        assert_eq!(self.pane.counters().duplicate_ids, 0);
+        assert_eq!(self.pane.known_ids(), self.client.nodes.len());
+    }
+}
+
+impl Window {
     /// Perform whatever a client queued, the way the loop does, and say how
     /// many the *view* performed.
     fn perform(&mut self, ws: &mut WorkspaceDoc) -> usize {

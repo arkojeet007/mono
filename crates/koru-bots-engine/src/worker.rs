@@ -36,6 +36,20 @@ pub fn endpoint(root: &Path, segment: &str) -> Result<koru_ipc::Endpoint, Error>
         .map_err(|_| Error::EngineUnavailable)
 }
 
+/// Only the trusted gateway supplies a profile. Rebuild the descriptor
+/// from the original arguments before resolving any named Bot.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryRead {
+    pub arguments: serde_json::Value,
+    pub profile: Option<crate::person::ProfileWorkspaces>,
+}
+impl std::fmt::Debug for MemoryRead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MemoryRead(<redacted>)")
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Command {
@@ -62,12 +76,14 @@ pub enum Command {
         binding: Uuid,
         descriptor: crate::authority::Descriptor,
     },
-    /// Resolve a Bot's self-only `read_bot_memory` binding and return its
+    /// Resolve a Bot's `read_bot_memory` binding and return its
     /// bound Memory page reference plus seen-list summaries atomically.
     ResolveBotMemory {
         secret: crate::authority::Secret,
         binding: Uuid,
         descriptor: crate::authority::Descriptor,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selection: Option<MemoryRead>,
     },
     Stop,
     WakeBot {
@@ -94,6 +110,8 @@ pub enum Reply {
     AssignmentStatus {
         engine_boot: Uuid,
         assign_summary_rev: u64,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        capabilities: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         metrics_rev: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -107,11 +125,14 @@ pub enum Reply {
     Resolved(crate::authority::Resolution),
     BotMemory {
         resolution: crate::authority::Resolution,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_home: Option<Uuid>,
         memory_page: Option<Uuid>,
         seen_lists: Vec<crate::seen::List>,
     },
     Input(crate::authority::input::Grant),
     Catalog(CatalogGrant),
+    GlobalCatalog(CatalogGrant),
     Person(crate::person::Reply),
     Attachment(crate::attachments::Reply),
     Creation(crate::creation::Reply),

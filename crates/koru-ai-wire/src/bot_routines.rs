@@ -16,7 +16,23 @@ mod tests;
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[schemars(rename = "BotRoutineCommand")]
 pub enum Command {
+    Waiting(koru_ai_core::bots::queue::Waiting),
+    WaitingCards(koru_ai_core::bots::queue::WaitingCards),
+    Marks(koru_ai_core::bots::queue::Marks),
+    Handled(koru_ai_core::bots::queue::Handled),
+    HistoryDays(koru_ai_core::bots::queue::HistoryDays),
+    SetImportance {
+        id: Uuid,
+        bot: BotId,
+        routine: Uuid,
+        level: koru_ai_core::bots::queue::Level,
+    },
     Create {
+        #[serde(
+            default,
+            skip_serializing_if = "koru_ai_core::bots::queue::Level::is_normal"
+        )]
+        importance: koru_ai_core::bots::queue::Level,
         id: Uuid,
         bot: BotId,
         expected_bot_revision: u64,
@@ -51,15 +67,19 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         thread: Option<ChatId>,
     },
-    /// **Clear what waits** (2026-11-24): the waiting results of the Bot,
-    /// or of one of its Routines, that reached the queue by `through_ms`
-    /// are recorded skipped. Questions a run waits on stay.
+    /// Clear pending results through the captured main-chat reference
+    /// sequence. Older callers use the reply time in milliseconds. Supply
+    /// exactly one boundary. Omitting the time makes older services refuse
+    /// a sequence request even when they ignore unknown fields.
     ClearReviews {
         id: Uuid,
         bot: BotId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         routine: Option<Uuid>,
-        through_ms: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        through_ms: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        through_sequence: Option<u64>,
     },
     Review {
         bot: BotId,
@@ -83,6 +103,9 @@ pub enum Command {
         id: Uuid,
         bot: BotId,
         occurrence: Uuid,
+        /// Queue saves require a pending result on the last authorized read.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        from_card: bool,
         title: String,
         document: Uuid,
     },
@@ -194,6 +217,26 @@ impl std::fmt::Debug for Snapshot {
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[schemars(rename = "BotRoutineResponse")]
 pub enum Response {
+    Waiting {
+        page: koru_ai_core::bots::queue::Rows,
+    },
+    WaitingCards {
+        page: koru_ai_core::bots::queue::Cards<ReviewItem>,
+    },
+    Marks {
+        page: koru_ai_core::bots::queue::MarksPage,
+    },
+    ImportanceSet {
+        request: Uuid,
+        item: koru_ai_core::bots::BotRoutineListItem,
+        replayed: bool,
+    },
+    Handled {
+        page: koru_ai_core::bots::queue::HistoryPage<crate::bot_threads::Question>,
+    },
+    HistoryDays {
+        month: koru_ai_core::bots::queue::HistoryMonth,
+    },
     Created {
         request: Uuid,
         item: koru_ai_core::bots::BotRoutineListItem,
@@ -360,27 +403,7 @@ pub struct ReviewPage {
     pub routines: Vec<RoutineShare>,
 }
 
-/// One Routine's waiting results and questions.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[schemars(rename = "BotRoutineQueueShare")]
-pub struct RoutineShare {
-    pub routine: Uuid,
-    pub name: String,
-    /// Its revision now, to pause it from the queue.
-    pub revision: u32,
-    pub enabled: bool,
-    /// Results that can be cleared.
-    pub results: u64,
-    /// Questions a run waits on: they stay until answered.
-    pub questions: u64,
-    /// When its newest waiting result reached the queue: a clear goes
-    /// through it, and leaves what came after.
-    #[serde(default)]
-    pub newest_ms: i64,
-    /// When it runs next, while it is on (2026-11-25).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub next_due_ms: Option<i64>,
-}
+pub use koru_ai_core::bots::queue::RoutineShare;
 
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[schemars(rename = "BotRoutineReviewDetail")]

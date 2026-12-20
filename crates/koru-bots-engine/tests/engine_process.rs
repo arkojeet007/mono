@@ -115,6 +115,7 @@ fn prove_interrupted_recovery(root: &Path) {
             &Default::default(),
             &mut Default::default(),
             person::Request {
+                profile: None,
                 owner: person.owner.clone(),
                 sender: person.sender.clone(),
                 command: person::Command::Change {

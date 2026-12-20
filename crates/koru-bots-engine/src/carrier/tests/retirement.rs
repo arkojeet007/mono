@@ -26,6 +26,7 @@ fn spent(input: u64) -> RunStats {
 fn claim(f: &mut Fixture) -> Delivery {
     let issued = f.mint(None);
     let Reply::Delivery(Some(delivery)) = f.request(Command::Claim {
+        task: None,
         reservation: f.reservation,
         session: issued.session,
         resume: Resume::Rebuilt,
@@ -129,11 +130,13 @@ fn failed_turn_keeps_the_launch_account_and_records_usage_while_retry_is_pending
         &Default::default(),
         &mut Default::default(),
         crate::person::Request {
+            profile: None,
             owner: "owner".into(),
             sender: "person".into(),
             command: crate::person::Command::Change {
                 id: Uuid::new_v4(),
                 action: crate::person::Change::RetrySetup {
+                    expected_generation: None,
                     thread: f.reservation.key.thread,
                     turn: delivery.turn.id,
                     fresh: false,
@@ -268,6 +271,7 @@ fn old_worker_payloads_keep_unknown_provenance_and_usage() {
     assert!(matches!(
         claim,
         Command::Claim {
+            task: None,
             provenance: None,
             ..
         }

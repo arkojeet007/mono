@@ -132,6 +132,7 @@ impl Case {
             reservation,
             turn: delivery.turn,
             request: person::Request {
+                profile: None,
                 owner: f.person.owner,
                 sender: f.person.sender,
                 command,

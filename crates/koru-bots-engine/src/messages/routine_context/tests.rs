@@ -48,6 +48,82 @@ fn envelope(f: &Fixture, item: &review::Item) -> Envelope {
 }
 
 #[test]
+fn a_marked_result_send_can_only_win_once_and_only_while_pending() {
+    use koru_ai_core::bots::queue::CardSource;
+    for cleared_first in [true, false] {
+        let (mut f, item) = result("Read before replying");
+        let send = envelope(&f, &item);
+        let workspace: String =
+            f.db.connection
+                .query_row(
+                    "SELECT json_extract(CAST(access AS TEXT),'$.workspace') FROM bots WHERE id=?1",
+                    [f.bot.to_string()],
+                    |r| r.get(0),
+                )
+                .unwrap();
+        let source = Some(CardSource {
+            workspace: serde_json::from_value(serde_json::Value::String(workspace)).unwrap(),
+            occurrence: item.occurrence,
+        });
+        let count = |f: &Fixture| {
+            f.db.connection
+                .query_row(
+                    "SELECT count(*) FROM messages WHERE thread=?1 AND sender=?2",
+                    params![f.main.to_string(), f.who.sender],
+                    |r| r.get::<_, u64>(0),
+                )
+                .unwrap()
+        };
+        let disposition = |f: &Fixture| {
+            f.db.connection
+                .query_row(
+                    "SELECT review,reviewed_at_ms FROM routine_occurrences WHERE id=?1",
+                    [item.occurrence.to_string()],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+                )
+                .unwrap()
+        };
+        let before = count(&f);
+        let mut wrong = source.unwrap();
+        wrong.occurrence = Uuid::new_v4();
+        assert_eq!(
+            f.db.accept_from(&f.who, &send, Some(wrong), 14).err(),
+            Some(Error::NotAllowed)
+        );
+        wrong = source.unwrap();
+        wrong.workspace = koru_ai_core::WorkspaceId::new();
+        assert_eq!(
+            f.db.accept_from(&f.who, &send, Some(wrong), 14).err(),
+            Some(Error::NotAllowed)
+        );
+        if cleared_first {
+            f.db.skip_routine_review(&f.who, Uuid::new_v4(), f.bot, item.occurrence, 15)
+                .unwrap();
+            assert_eq!(
+                f.db.accept_from(&f.who, &send, source, 20).err(),
+                Some(Error::AlreadySettled)
+            );
+            assert_eq!(count(&f), before);
+            assert_eq!(disposition(&f), ("skipped".into(), 15));
+            f.db.accept_message(&f.who, &send, 21).unwrap();
+        } else {
+            let receipt = f.db.accept_from(&f.who, &send, source, 21).unwrap();
+            f.db.skip_routine_review(&f.who, Uuid::new_v4(), f.bot, item.occurrence, 22)
+                .unwrap();
+            let retry = f.db.accept_from(&f.who, &send, source, 23).unwrap();
+            assert!(retry.replayed);
+            assert_eq!(retry.answer.message, receipt.answer.message);
+            assert_eq!(
+                f.db.accept_message(&f.who, &send, 24).err(),
+                Some(Error::Conflict)
+            );
+        }
+        assert_eq!(count(&f), before + 1);
+        assert_eq!(disposition(&f), ("handled".into(), 21));
+    }
+}
+
+#[test]
 fn accepted_replies_are_atomic_repeatable_and_win_both_skip_orders() {
     for skip_first in [false, true] {
         let (mut f, item) = result("Exact result");

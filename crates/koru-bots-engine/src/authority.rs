@@ -190,14 +190,20 @@ impl Database {
 
     /// The Agent-authenticated gateway may discover a session's static grant.
     /// This is not resource authorization and never resolves a tool call.
-    pub fn boundary_catalog_grant(&self, secret: &Secret) -> Result<serde_json::Value, Error> {
+    pub fn boundary_catalog_grant(
+        &self,
+        secret: &Secret,
+    ) -> Result<(serde_json::Value, bool), Error> {
         let identity = identity(&self.connection, secret)?;
-        let grant: Vec<u8> = self.connection.query_row(
-            "SELECT grant FROM credentials WHERE session=?1",
+        // Discovery follows the Bot's current scope before a task exists.
+        // Leave both stored grants (and their digests) untouched.
+        let (grant, global): (Vec<u8>, bool) = self.connection.query_row(
+            "SELECT c.grant,b.scope='profile' FROM credentials c JOIN bots b ON b.id=c.bot
+             WHERE c.session=?1 AND b.lifecycle='active'",
             [identity.session.to_string()],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
-        decode(&grant)
+        Ok((decode(&grant)?, global))
     }
 
     /// The only persisted secret material is its digest. A retry returns the
@@ -261,7 +267,15 @@ impl Database {
         budget: usize,
         now: i64,
     ) -> Result<Option<messages::Delivery>, Error> {
-        self.claim_launched_session(who, session, resume, budget, now, None)
+        self.claim_launched_session(
+            who,
+            session,
+            resume,
+            budget,
+            now,
+            None,
+            crate::reach::Access::default(),
+        )
     }
 
     pub(crate) fn claim_launched_session(
@@ -272,6 +286,7 @@ impl Database {
         budget: usize,
         now: i64,
         provenance: Option<&crate::carrier::LaunchProvenance>,
+        access: crate::reach::Access<'_>,
     ) -> Result<Option<messages::Delivery>, Error> {
         worker(&self.connection, who)?;
         let thread:Option<String>=self.connection.query_row("SELECT thread FROM credentials WHERE bot=?1 AND worker_incarnation=?2 AND session=?3 AND revoked=0",params![who.bot.to_string(),who.incarnation.to_string(),session.to_string()],|r|r.get(0)).optional()?;
@@ -295,6 +310,7 @@ impl Database {
             budget,
             now,
             provenance,
+            access,
         )
     }
 }

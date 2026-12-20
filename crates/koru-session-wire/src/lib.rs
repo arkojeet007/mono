@@ -22,8 +22,9 @@ use koru_session_protocol::{
     RenderUpdate, RowRange, ScrollbackPage, SendPendingInputResult, SequencedAgentEvent,
     SequencedSessionEvent, SessionCatalogGeneration, SessionCommand, SessionFailure, SessionId,
     SessionMode, SessionObservation, SessionProfileKey, SessionSummary, TakeoverUrgency,
-    TerminalGeneration, ViewportGeneration, ViewportRequest, WorkspaceScope, WorktreeCreated,
-    WorktreeListOutcome, WorktreeStartSpec, WorktreeStatus,
+    TerminalGeneration, ViewportGeneration, ViewportRequest, WorkspaceScope,
+    WorktreeCreateProgress, WorktreeCreated, WorktreeListOutcome, WorktreeStartSpec,
+    WorktreeStatus,
 };
 use serde::{Deserialize, Serialize};
 
@@ -720,6 +721,13 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         start: Option<WorktreeStartSpec>,
     },
+    /// Protocol v28 (`code` capability). How far the `CreateWorktree` of
+    /// `name` in `project` has got. Asked on another connection while that
+    /// request is unanswered; answers `None` when no such creation is running.
+    CreateWorktreeProgress {
+        project: ProjectId,
+        name: String,
+    },
     /// Protocol v25 (`code` capability). Read the pending `koru-task` file for a worktree.
     PendingTask {
         project: ProjectId,
@@ -913,6 +921,12 @@ pub enum Response {
     WorktreeCreated {
         created: WorktreeCreated,
     },
+    /// Protocol v28 (`code`). The running creation's step and file counts,
+    /// or `None` when it has ended or never started.
+    WorktreeCreateProgress {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        progress: Option<WorktreeCreateProgress>,
+    },
     /// Protocol v25 (`code`). Pending task text, absence, or unreadable error.
     PendingTask {
         result: PendingTaskResult,
@@ -1037,6 +1051,50 @@ mod tests {
         })
         .unwrap();
         assert_eq!(request["request"]["kind"], "health");
+    }
+
+    /// **The progress question's words on the wire** (protocol v28). A
+    /// creation that is not running answers with no progress at all, not with
+    /// an error: the app asks on a timer, and the creation it asks about may
+    /// have just finished.
+    #[test]
+    fn create_worktree_progress_reads_and_writes_its_tags() {
+        use koru_session_protocol::{ProjectId, WorktreeCreateProgress, WorktreeCreateStep};
+
+        let request = serde_json::to_value(Request::CreateWorktreeProgress {
+            project: ProjectId::mint(),
+            name: "evernote".into(),
+        })
+        .unwrap();
+        assert_eq!(request["kind"], "create_worktree_progress");
+        assert_eq!(request["name"], "evernote");
+
+        let idle =
+            serde_json::to_value(Response::WorktreeCreateProgress { progress: None }).unwrap();
+        assert_eq!(idle["kind"], "worktree_create_progress");
+        assert!(idle.get("progress").is_none(), "{idle}");
+        assert!(matches!(
+            serde_json::from_value::<Response>(idle).unwrap(),
+            Response::WorktreeCreateProgress { progress: None }
+        ));
+
+        let running = serde_json::json!({
+            "kind": "worktree_create_progress",
+            "progress": { "step": "checkout", "files_done": 1840, "files_total": 6210 },
+        });
+        assert!(matches!(
+            serde_json::from_value::<Response>(running).unwrap(),
+            Response::WorktreeCreateProgress {
+                progress: Some(WorktreeCreateProgress {
+                    step: WorktreeCreateStep::Checkout,
+                    fetch_ref: None,
+                    fetch_failed: false,
+                    setup: None,
+                    files_done: Some(1840),
+                    files_total: Some(6210),
+                })
+            }
+        ));
     }
 
     #[test]

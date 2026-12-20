@@ -23,11 +23,11 @@ use vello::Scene;
 use vello::kurbo::Affine;
 
 /// Shared dropdown for the model and avatar style fields.
-pub(super) struct DropdownLeaf {
-    pub(super) label: String,
-    pub(super) width: f32,
-    pub(super) open: bool,
-    pub(super) focused: bool,
+pub(crate) struct DropdownLeaf {
+    pub(crate) label: String,
+    pub(crate) width: f32,
+    pub(crate) open: bool,
+    pub(crate) focused: bool,
 }
 
 impl Leaf for DropdownLeaf {

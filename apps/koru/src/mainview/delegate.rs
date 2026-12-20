@@ -290,9 +290,18 @@ impl MainView {
                 host.models = view.routine_run_models();
             }
             host.set_run(&seed.run);
+            host.importance = seed.importance;
+            host.save.baseline = seed.importance;
+            host.save.saved = Some(crate::bots::view::routine_modal::Fields {
+                name: seed.name.clone(),
+                recurrence: seed.recurrence.clone(),
+                objective: seed.objective.clone(),
+                run: Some(seed.run.clone()),
+            });
             modal.routine_creation = Some(host);
         }
         self.delegation = Some(modal);
+        self.sync_queue();
         true
     }
 
@@ -310,11 +319,12 @@ impl MainView {
     /// comes back with what was typed and the sentence. Polled from
     /// `maintain`, never from a draw.
     pub(crate) fn maintain_routine_timing(&mut self) -> bool {
-        if self
-            .delegation
-            .as_ref()
-            .is_some_and(|modal| modal.routine_creation.is_some())
-        {
+        if self.delegation.as_ref().is_some_and(|modal| {
+            modal
+                .routine_creation
+                .as_ref()
+                .is_some_and(|host| !host.editing)
+        }) {
             return self.maintain_routine_creation();
         }
         use crate::bots::routines::control::TimingAnswer;
@@ -336,6 +346,23 @@ impl MainView {
         };
         let answer = view.routines.take_timing_answer();
         let busy = view.routines.control_busy();
+        let level = view.routine_creation.level_answer.take();
+        if saving
+            && let Some(modal) = self.delegation.as_mut()
+            && let Some(host) = modal.routine_creation.as_mut()
+        {
+            return match host.save.finish(answer, busy, level) {
+                None => false,
+                Some(Ok(())) => {
+                    self.delegation = None;
+                    true
+                }
+                Some(Err(words)) => {
+                    modal.routine_answered(words);
+                    true
+                }
+            };
+        }
         match answer {
             Some(TimingAnswer::Applied) if saving => {
                 self.delegation = None;
@@ -968,9 +995,33 @@ impl MainView {
                 else {
                     return false;
                 };
+                let (write_fields, choice) = self
+                    .delegation
+                    .as_mut()
+                    .and_then(|m| m.routine_creation.as_mut())
+                    .map(|host| {
+                        host.save.begin(
+                            crate::bots::view::routine_modal::Fields {
+                                name: name.clone(),
+                                recurrence: recurrence.clone(),
+                                objective: objective.clone(),
+                                run: run.clone(),
+                            },
+                            host.importance,
+                            host.supported,
+                        )
+                    })
+                    .unwrap_or((true, None));
                 let sent = match self.asking_bot_tab_mut(routine.tab, routine.bot) {
                     Some(view) => {
-                        view.save_routine_timing(schedule, name, recurrence, objective, run)
+                        if let Some(choice) = choice {
+                            view.save_importance(routine.bot, schedule.as_uuid(), choice);
+                        }
+                        if write_fields {
+                            view.save_routine_timing(schedule, name, recurrence, objective, run)
+                        } else {
+                            Ok(())
+                        }
                     }
                     None => {
                         self.delegation = None;
@@ -978,7 +1029,11 @@ impl MainView {
                     }
                 };
                 if let (Err(words), Some(modal)) = (sent, self.delegation.as_mut()) {
-                    modal.routine_answered(words);
+                    if let Some(host) = modal.routine_creation.as_mut() {
+                        host.save.fields_refused(words);
+                    } else {
+                        modal.routine_answered(words);
+                    }
                 }
                 true
             }

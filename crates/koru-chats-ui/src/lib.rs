@@ -74,12 +74,16 @@ pub use koru_ai_core::Chat;
 use koru_ai_wire::{AgentProviderView, Failure};
 use koru_i18n::Lang;
 
+pub mod bubble;
 mod draw;
 mod gateway;
+pub mod inbox;
 mod input;
 mod reader;
+mod replies;
 mod rows;
 pub mod seen;
+pub use replies::ReplyBook;
 pub mod status;
 pub mod text;
 

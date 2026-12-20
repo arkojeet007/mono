@@ -41,6 +41,32 @@
 //! document is opened, so a moved folder corrects itself on the next open.
 
 #[cfg(windows)]
+pub(crate) mod bots;
+
+static BOTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static FLOATING_CHAT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn request_floating_chat() {
+    FLOATING_CHAT.store(true, std::sync::atomic::Ordering::Release);
+}
+
+pub(crate) fn take_floating_chat() -> bool {
+    use std::sync::atomic::Ordering;
+    FLOATING_CHAT.load(Ordering::Acquire) && FLOATING_CHAT.swap(false, Ordering::AcqRel)
+}
+
+pub(crate) fn request_bots() {
+    BOTS.store(true, std::sync::atomic::Ordering::Release);
+}
+
+/// Keep the request until the container has a workspace or the peer can
+/// refocus itself. A pinned shortcut can arrive before context is seated.
+pub(crate) fn take_bots() -> bool {
+    use std::sync::atomic::Ordering;
+    BOTS.load(Ordering::Acquire) && BOTS.swap(false, Ordering::AcqRel)
+}
+
+#[cfg(windows)]
 mod windows_impl {
     use std::ffi::OsString;
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -156,6 +182,11 @@ mod windows_impl {
                     '-'
                 });
             }
+        }
+        // A pin carrying --root must never activate another root's window.
+        if let Some(root) = super::bots::root() {
+            name.push('.');
+            name.push_str(&super::bots::root_id(&root));
         }
         name.encode_utf16().chain(Some(0)).collect()
     }
@@ -472,7 +503,13 @@ mod windows_impl {
                 // agent-owned and comes forward on its own; Koru's window
                 // stays wherever it was. `new` and `open` bring Koru forward.
                 let mut foreground_owed = false;
-                if line == "new" {
+                if line == "bots" {
+                    super::request_bots();
+                    acted = true;
+                } else if line == "floating-chat" {
+                    super::request_floating_chat();
+                    acted = true;
+                } else if line == "new" {
                     NEW_DOCUMENT.store(true, Ordering::Release);
                     acted = true;
                     foreground_owed = true;
@@ -599,6 +636,49 @@ mod windows_impl {
             properties.Commit()?;
         }
         Ok(link)
+    }
+
+    /// Register tasks for the standalone window's identity only. Explorer
+    /// keeps Koru's document list under the separate process identity.
+    pub(super) fn register_bots_tasks(
+        app_id: &str,
+        exe: &Path,
+        tasks: [(&str, String, i32); 2],
+    ) -> Result<()> {
+        let _guard = REGISTERING.lock();
+        let executable = HSTRING::from(exe.as_os_str());
+        // SAFETY: this worker owns the COM apartment and all of its interfaces.
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+            struct Com;
+            impl Drop for Com {
+                fn drop(&mut self) {
+                    unsafe { CoUninitialize() };
+                }
+            }
+            let _com = Com;
+            let list: ICustomDestinationList =
+                CoCreateInstance(&DestinationList, None, CLSCTX_INPROC_SERVER)?;
+            list.SetAppID(&HSTRING::from(app_id))?;
+            let mut slots = 0;
+            let _: IObjectArray = list.BeginList(&mut slots)?;
+            let collection: IObjectCollection =
+                CoCreateInstance(&EnumerableObjectCollection, None, CLSCTX_INPROC_SERVER)?;
+            for (label, args, icon) in tasks {
+                let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+                link.SetPath(&executable)?;
+                link.SetArguments(&HSTRING::from(args))?;
+                link.SetDescription(&HSTRING::from(label))?;
+                link.SetIconLocation(&executable, icon)?;
+                let properties: IPropertyStore = link.cast()?;
+                properties.SetValue(&PKEY_TITLE, &PROPVARIANT::from(label))?;
+                properties.Commit()?;
+                collection.AddObject(&link)?;
+            }
+            let links: IObjectArray = collection.cast()?;
+            list.AddUserTasks(&links)?;
+            list.CommitList()
+        }
     }
 
     unsafe fn register_jump_list(
@@ -871,6 +951,8 @@ fn search_task_title(shortcut: Option<&str>) -> String {
 #[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Debug, PartialEq, Eq)]
 pub enum Activation {
+    Bots,
+    FloatingChat,
     NewDocument,
     /// A stable document id, resolved through the store (the Jump List's Recent
     /// and pinned entries). Not [`Open`], which is the legacy node-id spelling
@@ -895,6 +977,8 @@ impl Activation {
     fn line(&self) -> String {
         match self {
             Self::NewDocument => "new".to_string(),
+            Self::Bots => "bots".to_string(),
+            Self::FloatingChat => "floating-chat".to_string(),
             Self::OpenDocument(id) => format!("open-document {}", id.to_storage()),
             Self::Open(id) => format!("open {}", id.to_storage()),
             Self::Search => "search".to_string(),
@@ -1139,6 +1223,8 @@ mod tests {
     #[test]
     fn the_search_activation_writes_its_own_line() {
         assert_eq!(Activation::Search.line(), "search");
+        assert_eq!(Activation::Bots.line(), "bots");
+        assert_eq!(Activation::FloatingChat.line(), "floating-chat");
         assert_eq!(Activation::NewDocument.line(), "new");
         assert_eq!(Activation::Foreground.line(), "foreground");
     }

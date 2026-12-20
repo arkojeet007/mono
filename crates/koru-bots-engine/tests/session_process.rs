@@ -38,6 +38,8 @@ struct Boundary {
 impl Port for Boundary {
     fn context(&self, _: Uuid) -> Result<sessions::Context, Error> {
         Ok(sessions::Context {
+            launch: None,
+            limit: None,
             role: Some(sessions::Page {
                 id: self.bot,
                 text: "This is a synthetic protocol test. Reply with only OK. Do not use tools."

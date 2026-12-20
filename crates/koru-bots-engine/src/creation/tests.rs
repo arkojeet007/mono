@@ -39,6 +39,7 @@ impl Fixture {
             id,
             bot,
             begin: Command::Begin {
+                maker: None,
                 request: id,
                 source_hash: blake3::hash(b"synthetic request").to_hex().to_string(),
                 bot,
@@ -144,6 +145,7 @@ fn lost_begin_reply_keeps_exact_seed_and_reserves_bot_before_effects() {
             &Default::default(),
             &mut Default::default(),
             person::Request {
+                profile: None,
                 owner: who.owner,
                 sender: who.sender,
                 command: person::Command::Change {

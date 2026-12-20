@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
+use crate::membership::bot_workspace;
 use rusqlite::Transaction;
 
 /// Called inside the deletion transaction. A failure rolls back both the
@@ -95,12 +96,12 @@ pub(crate) fn archive_departing(
         }
         Ok(())
     })?;
-    tx.execute("INSERT INTO metrics_retained_routine_runs
-        SELECT lower(hex(randomblob(16))),b.owner,json_extract(CAST(b.access AS TEXT),'$.workspace'),
+    tx.execute(concat!("INSERT INTO metrics_retained_routine_runs
+        SELECT lower(hex(randomblob(16))),b.owner,", bot_workspace!(home "b.access"), ",
         CASE WHEN r.bot=?1 THEN NULL ELSE r.bot END,o.occurrence_ms,o.manual,o.state
         FROM routine_occurrences o JOIN routines r ON r.id=o.routine JOIN bots b ON b.id=r.bot
         WHERE o.state IN ('answered','failed','missed','skipped','cancelled')
-        AND (r.bot=?1 OR r.thread IN purge_threads OR o.message IN purge_messages OR o.reply IN purge_messages OR o.card IN purge_messages)",[bot])?;
+        AND (r.bot=?1 OR r.thread IN purge_threads OR o.message IN purge_messages OR o.reply IN purge_messages OR o.card IN purge_messages)"),[bot])?;
     Ok(())
 }
 

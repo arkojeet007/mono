@@ -25,6 +25,7 @@ mod profile_wait;
 mod reading_rescan;
 mod recording;
 mod trash;
+pub(crate) mod workspace_float;
 mod zoom;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -51,8 +52,9 @@ use crate::profile_runtime::{
     ProfilePersistence, ProfileRuntime, StoreBlobSource, StoreCatalogRefresh,
 };
 use crate::settings::{
-    PreIdentityPreferences, PreIdentitySettings, Settings, Written, fit_window_size_to_monitor,
-    recover_window_size, restorable_position, usable_window_position, usable_window_size,
+    FloatingWindow, PreIdentityPreferences, PreIdentitySettings, Settings, Written,
+    fit_window_size_to_monitor, recover_window_size, restorable_position, usable_window_position,
+    usable_window_size,
 };
 
 use crate::startup;
@@ -2245,13 +2247,20 @@ struct Pane<V> {
     inspector_window: Option<inspector_window::NativeInspector>,
     inspector_geometry: Option<crate::inspector::Geometry>,
     window: Arc<Window>,
+    /// Last successfully installed native clip, including the physical surface
+    /// dimensions and paint scale. Reinstall only when one of them changes.
+    floating_clip: Option<(koru_window::FloatingShape, (u32, u32), f64)>,
+    floating_place: Option<FloatingWindow>,
+    bubble_menu: Option<workspace_float::BubbleMenu>,
+    #[cfg(windows)]
+    icon: Option<crate::native_surface::IconSlot>,
     /// Hidden with the rest of Koru in the notification area, and waiting for
     /// [`App::show_from_tray`]. A window opened since is not: it is on screen
     /// while the ones behind it stay where they were.
     stowed: bool,
     /// What the titlebar currently says, so it is only set when it changes.
     title: String,
-    surface: RenderSurface<'static>,
+    surface: Option<RenderSurface<'static>>,
     view: V,
     cursor: (f32, f32),
     /// The shape currently set on the window, so it is only set when it
@@ -2569,6 +2578,38 @@ fn press_ended_unseen(_believed_pressed: bool) -> bool {
 }
 
 impl<V: View> Pane<V> {
+    fn needs_shape(&self) -> bool {
+        self.view
+            .floating_window()
+            .is_some_and(FloatingWindow::needs_shape)
+    }
+
+    fn can_show(&self) -> bool {
+        !self.needs_shape() || self.floating_clip.is_some()
+    }
+
+    fn sync_floating_clip(&mut self, size: (u32, u32), scale: f64) -> bool {
+        let shape = self
+            .view
+            .floating_shape()
+            .filter(|_| koru_window::non_activating::apply(&self.window));
+        if let Some(shape) = shape {
+            let next = (shape, size, scale);
+            if self.floating_clip == Some(next) {
+                return true;
+            }
+            if shape.apply(&self.window, scale) {
+                self.floating_clip = Some(next);
+                return true;
+            }
+        }
+        self.floating_clip = None;
+        self.window.set_visible(false);
+        tracing::warn!(target: "koru::bubble", window = ?self.view.floating_window(),
+            supplied = shape.is_some(), "native bubble shape unavailable or refused");
+        false
+    }
+
     /// Set the pointer shape, if it moved onto something different.
     ///
     /// The resize border wins over whatever the view would say, the same way
@@ -2730,6 +2771,12 @@ struct App<H: Host> {
     /// `Box` ensures `HashMap::insert` and `HashMap::remove` move one pointer
     /// instead of a full `Pane<H::V>` on the 1 MB Windows stack.
     panes: HashMap<WindowId, Box<Pane<H::V>>>,
+    /// One native pointer drag. The companion stays mounted while hidden.
+    bubble_drag: Option<workspace_float::BubbleDrag>,
+    /// Only an explicit header drag carries the paired bubble along.
+    companion_drag: Option<workspace_float::CompanionDrag>,
+    /// A native edge resize can consume mouse-up. Sample its final size once.
+    companion_resize: Option<(WindowId, winit::dpi::PhysicalSize<u32>)>,
     /// The window currently previewing a tab dragged out of **another**
     /// window's strip, so the preview is cleared when the drag moves on. The
     /// pointer keeps its capture with the source for the whole gesture, so
@@ -5792,6 +5839,7 @@ static GPU_DEVICE_LOST_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::
 #[derive(Default)]
 struct GpuRecovery {
     lost_epoch_seen: u64,
+    retry_pending: bool,
     consecutive_surface_errors: u32,
     last_rebuild_at: Option<Instant>,
     surface_warn_total: u64,
@@ -5868,6 +5916,40 @@ fn watch_device_errors(device: &wgpu::Device) {
             );
         }
     });
+}
+
+/// During a driver reset, configure can report an invalid surface through
+/// wgpu's error sink even though Vello returned Ok. Capture that error before
+/// publishing the surface or trying to acquire the first frame.
+fn replacement_surface(
+    context: &mut RenderContext,
+    window: std::sync::Arc<Window>,
+) -> Result<RenderSurface<'static>, String> {
+    let size = window.inner_size();
+    let raw = context
+        .instance
+        .create_surface(window)
+        .map_err(|e| e.to_string())?;
+    let id = pollster::block_on(context.device(Some(&raw))).ok_or("No compatible device")?;
+    let device = context.devices[id].device.clone();
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let result = pollster::block_on(context.create_render_surface(
+        raw,
+        size.width.max(1),
+        size.height.max(1),
+        PRESENT_MODE,
+    ));
+    if let Some(error) = pollster::block_on(scope.pop()) {
+        return Err(error.to_string());
+    }
+    let mut surface = result.map_err(|e| e.to_string())?;
+    surface.config.desired_maximum_frame_latency = 1;
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    context.set_present_mode(&mut surface, PRESENT_MODE);
+    if let Some(error) = pollster::block_on(scope.pop()) {
+        return Err(error.to_string());
+    }
+    Ok(surface)
 }
 
 struct Warmed {
@@ -6950,6 +7032,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
             renderers: warmed.renderer.into_iter().collect(),
             patch_scratch: HashMap::new(),
             panes: HashMap::new(),
+            bubble_drag: None,
+            companion_drag: None,
+            companion_resize: None,
             foreign_hover: None,
             primary: None,
             images_dirty: true,
@@ -7134,6 +7219,21 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 .filter_map(|(pane_id, pane)| pane.view.popup_chosen(&id).then_some(*pane_id))
                 .collect();
             for pane_id in claimed {
+                // Auxiliary windows are outside the main session capture.
+                if let Some(pane) = self.panes.get(&pane_id)
+                    && matches!(pane.floating_place, Some(FloatingWindow::Workspace(_)))
+                {
+                    pane.view.capture(&mut self.runtime.settings);
+                    // The workspace avatar also identifies its running Chats window.
+                    for peer in self
+                        .panes
+                        .values_mut()
+                        .filter(|p| p.view.window_family() == Some("chats"))
+                    {
+                        peer.view.adopt_preferences(&self.runtime.settings);
+                        peer.window.request_redraw();
+                    }
+                }
                 self.request_redraw(pane_id);
             }
         }
@@ -8576,19 +8676,16 @@ Nothing was written. The store starts on demand, so this usually means it could 
         let global_search = view.is_global_search();
         let preferred = view.preferred_window_size();
         let min_window_size = pane_min_logical_size(&view);
-        let monitors: Vec<(i32, i32, i32, i32)> = event_loop
-            .available_monitors()
-            .map(|monitor| {
-                let origin = monitor.position();
-                let size = monitor.size();
-                (
-                    origin.x,
-                    origin.y,
-                    origin.x.saturating_add(size.width as i32),
-                    origin.y.saturating_add(size.height as i32),
-                )
-            })
-            .collect();
+        let monitor_bounds = |monitor: &MonitorHandle| {
+            let origin = monitor.position();
+            let size = monitor.size();
+            (
+                origin.x,
+                origin.y,
+                origin.x.saturating_add(size.width as i32),
+                origin.y.saturating_add(size.height as i32),
+            )
+        };
         let primary_monitor = event_loop.primary_monitor();
         let scale = primary_monitor
             .as_ref()
@@ -8600,8 +8697,20 @@ Nothing was written. The store starts on demand, so this usually means it could 
         });
         let window_size = if global_search {
             (620.0, search_window_height(&self.search_geometry))
-        } else if let Some((size, _)) = preferred {
-            size
+        } else if let Some((size, min)) = preferred {
+            if let Some(name) = view.window_family() {
+                let size = self
+                    .runtime
+                    .settings
+                    .peer_sizes
+                    .get(name)
+                    .copied()
+                    .filter(|&(w, h)| crate::settings::usable_window_size(w, h, min))
+                    .unwrap_or(size);
+                fit_window_size_to_monitor(size, min, primary_logical)
+            } else {
+                size
+            }
         } else {
             fit_window_size_to_monitor(self.runtime.settings.size, min_window_size, primary_logical)
         };
@@ -8679,19 +8788,33 @@ Nothing was written. The store starts on demand, so this usually means it could 
         // has it: one saved on a monitor that has since been unplugged, at a
         // resolution since dropped, describes nothing, and restoring it opened
         // the window off-screen where only the taskbar could see it.
-        let first = self.panes.is_empty();
-        let remembered =
-            restorable_position(self.runtime.settings.pos, window_size, scale, &monitors);
-        if let (Some((x, y)), true, false) = (remembered, first, global_search) {
-            attrs = attrs.with_position(winit::dpi::PhysicalPosition::new(x, y));
-        }
         let floating = view.floating_window();
+        let first = self.panes.is_empty();
+        if first && !global_search && floating.is_none() {
+            let monitors: Vec<_> = event_loop
+                .available_monitors()
+                .map(|monitor| monitor_bounds(&monitor))
+                .collect();
+            if let Some((x, y)) =
+                restorable_position(self.runtime.settings.pos, window_size, scale, &monitors)
+            {
+                attrs = attrs.with_position(winit::dpi::PhysicalPosition::new(x, y));
+            }
+        }
+        if view.floating_companion() {
+            attrs = attrs.with_window_level(winit::window::WindowLevel::AlwaysOnTop);
+            #[cfg(windows)]
+            {
+                use winit::platform::windows::WindowAttributesExtWindows;
+                attrs = attrs.with_skip_taskbar(true);
+            }
+        }
         let fixed_width = view.fixed_width();
         if fixed_width {
             attrs =
                 attrs.with_max_inner_size(winit::dpi::LogicalSize::new(window_size.0, 100_000.0));
         }
-        if floating {
+        if let Some(which) = floating {
             attrs = attrs
                 .with_decorations(false)
                 .with_resizable(false)
@@ -8702,31 +8825,24 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 use winit::platform::windows::WindowAttributesExtWindows;
                 attrs = attrs.with_skip_taskbar(true);
             }
-            let remembered = self.runtime.settings.floating_pos;
-            let corner = remembered.or_else(|| {
-                let monitor = self
-                    .primary
-                    .and_then(|id| self.panes.get(&id))
-                    .and_then(|pane| pane.window.current_monitor())?;
-                let pos = monitor.position();
-                let size = monitor.size();
-                let scale = monitor.scale_factor();
-                let edge = (window_size.0 as f64 * scale).round() as i32;
-                let margin = (24.0 * scale).round() as i32;
-                Some((
-                    pos.x + size.width as i32 - edge - margin,
-                    pos.y + size.height as i32 - edge - margin - (48.0 * scale) as i32,
-                ))
-            });
+            let corner = self.float_corner(event_loop, which, window_size);
             if let Some((x, y)) = corner {
                 attrs = attrs.with_position(winit::dpi::PhysicalPosition::new(x, y));
             }
         }
         // `with_maximized(true)` would defeat `with_visible(false)` — see
         // `maximize_at_reveal`. Remembered on the pane, applied at reveal.
-        let maximize_on_reveal =
-            maximize_at_reveal(first, self.runtime.settings.maximized, global_search);
-        let attrs = frame::with_shadow(attrs);
+        let maximize_on_reveal = maximize_at_reveal(
+            first && floating.is_none(),
+            self.runtime.settings.maximized,
+            global_search,
+        );
+        let shaped = floating.is_some_and(FloatingWindow::needs_shape);
+        let attrs = if shaped {
+            attrs
+        } else {
+            frame::with_shadow(attrs)
+        };
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
         // **Here, and before anything can reveal it.** Every window this file
         // opens is created hidden and shown later — by `reveal_pane`, by a
@@ -8757,7 +8873,11 @@ Nothing was written. The store starts on demand, so this usually means it could 
         // Flush is cached for the hairline; frame style (corners + shadow)
         // follows maximised only so a snap keeps its drop shadow.
         let flush = hairline::edges(&window);
-        frame::apply(&window, theme::p().panel_border, window.is_maximized());
+        if shaped {
+            frame::apply_bubble(&window);
+        } else {
+            frame::apply(&window, theme::p().panel_border, window.is_maximized());
+        }
         koru_window::traffic_lights::place(&window, f64::from(theme::CAPTION_H));
         // The tab strip now sits where AppKit's titlebar was; a tab drag must
         // not also move the window (`traffic_lights::shell_owns_drag`).
@@ -8872,10 +8992,23 @@ Nothing was written. The store starts on demand, so this usually means it could 
             timing::record("gpu pipeline ready", process_started().elapsed());
         }
 
-        view.attach_surface_host(crate::native_surface::SurfaceHost::new(
-            window.clone(),
-            self.wake_proxy.clone(),
-        ));
+        let mut host =
+            crate::native_surface::SurfaceHost::new(window.clone(), self.wake_proxy.clone());
+        let bubble_menu = floating
+            .filter(|f| f.needs_shape())
+            .map(|_| workspace_float::BubbleMenu::default());
+        host.bubble_menu = bubble_menu.clone();
+        #[cfg(windows)]
+        let icon =
+            (view.window_family() == Some("chats")).then(crate::native_surface::IconSlot::default);
+        #[cfg(windows)]
+        {
+            host.icon = icon.clone();
+        }
+        view.attach_surface_host(host);
+        if view.window_family() == Some("chats") {
+            view.adopt_preferences(&self.runtime.settings);
+        }
         self.panes.insert(
             id,
             Box::new(Pane {
@@ -8883,9 +9016,14 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 inspector_window: None,
                 inspector_geometry: None,
                 window,
+                floating_clip: None,
+                floating_place: floating,
+                bubble_menu,
+                #[cfg(windows)]
+                icon,
                 stowed: false,
                 title: title.to_string(),
-                surface,
+                surface: Some(surface),
                 view,
                 cursor: (0.0, 0.0),
                 cursor_icon: CursorIcon::Default,
@@ -8896,7 +9034,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 // Only the first window restores a remembered pin; a window
                 // opened later (Ctrl+N, a popped-out document) starts unpinned,
                 // the way it starts un-maximised.
-                pinned: floating || (first && self.runtime.settings.pinned),
+                pinned: floating.is_some() || (first && self.runtime.settings.pinned),
                 fixed_width,
                 size_locked: false,
                 saved_geometry: None,
@@ -9104,14 +9242,13 @@ Nothing was written. The store starts on demand, so this usually means it could 
     }
 
     fn open_fab(&mut self, event_loop: &ActiveEventLoop) {
-        if let Some(window) = self
-            .panes
-            .values()
-            .find(|pane| pane.view.floating_window())
-            .map(|pane| pane.window.clone())
-        {
-            window.set_visible(true);
-            window.request_redraw();
+        if let Some(pane) = FloatingWindow::Support.find_in(
+            self.panes
+                .values()
+                .map(|pane| (pane.view.floating_window(), pane)),
+        ) {
+            pane.window.set_visible(true);
+            pane.window.request_redraw();
             return;
         }
         let Some(view) = self.host.open_fab(&self.runtime.workspace.ws) else {
@@ -9150,7 +9287,13 @@ Nothing was written. The store starts on demand, so this usually means it could 
             match intent {
                 crate::native_surface::BackgroundIntent::Close => self.close_pane(event_loop, id),
                 crate::native_surface::BackgroundIntent::SetVisible(visible) => {
-                    if let Some(pane) = self.panes.get(&id) {
+                    if visible && self.panes.get(&id).is_some_and(|pane| pane.needs_shape()) {
+                        // A new reply ends a temporary hide but must not undo
+                        // an explicit, application-wide Hide Koru command.
+                        if !self.panes[&id].stowed {
+                            self.reveal_pane(id);
+                        }
+                    } else if let Some(pane) = self.panes.get(&id) {
                         pane.window.set_visible(visible);
                         if visible {
                             pane.window.request_redraw();
@@ -9205,6 +9348,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
         for pane in self.panes.values_mut() {
             let want = if pane.view.is_global_search() {
                 search_title.clone()
+            } else if pane.view.window_family() == Some("chats") {
+                format!("Koru Bots — {workspace_title}")
             } else {
                 workspace_title.clone()
             };
@@ -9485,6 +9630,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 .view
                 .set_pane_context(profiles.clone(), open.id, workspaces.clone(), current)
             {
+                if pane.view.window_family() == Some("chats") {
+                    pane.view.adopt_preferences(&self.runtime.settings);
+                }
                 changed = true;
                 pane.window.request_redraw();
             }
@@ -9659,6 +9807,10 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 );
                 continue;
             };
+            // A bubble cannot host a search result or take foreground focus.
+            if pane.needs_shape() {
+                continue;
+            }
             let accepted = if let Some(tasks) = tasks {
                 pane.view.open_tasks_target(tasks, match_text)
             } else if file {
@@ -13332,7 +13484,11 @@ Nothing was written. The store starts on demand, so this usually means it could 
         let height = (size.height * scale).ceil() as u32;
         let mut scene = Scene::new();
         koru_draw::diagram::paint(prepared, palette, Affine::scale(scale), 1.0, &mut scene);
-        let dev_id = self.panes.get(&source).map(|pane| pane.surface.dev_id);
+        let dev_id = self
+            .panes
+            .get(&source)
+            .and_then(|pane| pane.surface.as_ref())
+            .map(|s| s.dev_id);
         let rendered = match dev_id.and_then(|dev_id| {
             self.renderers
                 .get_mut(&dev_id)
@@ -14233,10 +14389,28 @@ Nothing was written. The store starts on demand, so this usually means it could 
     }
 
     fn foreground_pane(&mut self, id: WindowId) {
-        if self.panes.get(&id).is_some_and(|pane| pane.stowed) {
-            self.show_from_tray();
+        if self.panes.get(&id).is_some_and(|pane| pane.needs_shape()) {
+            self.reveal_pane(id);
+            return;
+        }
+        if let Some(pane) = self.panes.get(&id).filter(|pane| pane.stowed) {
+            if pane.view.window_family().is_some() {
+                // A pinned peer can be restored independently of the workspace.
+                self.show_beside_the_tray();
+                if let Some(pane) = self.panes.get_mut(&id) {
+                    pane.stowed = false;
+                    pane.occluded = false;
+                    pane.view.window_shown();
+                }
+            } else {
+                self.show_from_tray();
+            }
         }
         if let Some(pane) = self.panes.get(&id) {
+            // winit ignores focus_window on a minimized HWND.
+            if pane.window.is_minimized() == Some(true) {
+                pane.window.set_minimized(false);
+            }
             pane.window.set_visible(true);
             pane.window.focus_window();
             pane.window.request_redraw();
@@ -17010,6 +17184,16 @@ Nothing was written. The store starts on demand, so this usually means it could 
             // remembered — so its pin is the one that comes back on the next
             // launch, and a document window's pin is not.
             self.runtime.settings.pinned = pane.pinned;
+        } else {
+            // A peer can outlive the main window. Its own state includes
+            // shared read positions, never the main tab strip or geometry.
+            for pane in self
+                .panes
+                .values()
+                .filter(|p| p.view.window_family().is_some())
+            {
+                pane.view.capture(&mut self.runtime.settings);
+            }
         }
         self.capture_preferences();
     }
@@ -17087,9 +17271,35 @@ Nothing was written. The store starts on demand, so this usually means it could 
     /// machine can be shut down from, and "I put it in the tray last night" must
     /// not be how a day's work is lost.
     fn hide_to_tray(&mut self) -> bool {
+        self.stow(None)
+    }
+
+    fn live_bubble(&self) -> bool {
+        self.panes
+            .values()
+            .any(|p| !p.stowed && p.needs_shape() && p.view.visible_after_restore())
+    }
+
+    /// Ctrl-close on the primary leaves an open peer on screen. An
+    /// application-wide hide still orders out the entire application.
+    fn hide_window_to_tray(&mut self, id: WindowId) -> bool {
+        // A temporary Hide still owns its listener. Stowing the icon here
+        // would keep the next arrival from returning it beside the tray.
+        let alone = self.primary == Some(id)
+            && self.panes.values().any(|p| p.needs_shape() && !p.stowed)
+            || stow_primary_only(
+                self.primary == Some(id),
+                self.panes
+                    .values()
+                    .map(|p| (p.view.window_family(), WindowKind::of(p))),
+            );
+        self.stow(alone.then_some(id))
+    }
+
+    fn stow(&mut self, only: Option<WindowId>) -> bool {
         // A handled refusal keeps the window visible. Returning false here
         // would ask callers to fall back to destroying it.
-        if !self.prepare_private_creation_close(None) {
+        if !self.prepare_private_creation_close(only) {
             return true;
         }
         // **The Agent says whether it has an icon**, rather than this build
@@ -17097,7 +17307,11 @@ Nothing was written. The store starts on demand, so this usually means it could 
         // StatusNotifierItem host, and an icon can fail to appear anywhere. A
         // window hidden with no icon is a process nobody can reach — the case
         // `WindowRequest::HideToTray` already says must fall back to closing.
-        if self.panes.is_empty() || !self.host.agent_has_notification_area() {
+        // A visible bubble can also bring the container back via Open in Koru.
+        let reachable = only.is_some_and(|id| {
+            self.panes.get(&id).is_some_and(|p| p.view.is_container()) && self.live_bubble()
+        });
+        if self.panes.is_empty() || !(reachable || self.host.agent_has_notification_area()) {
             return false;
         }
         self.capture_geometry();
@@ -17112,8 +17326,11 @@ Nothing was written. The store starts on demand, so this usually means it could 
         // — what a Dock click performs — restores the *app*, and the windows it
         // finds are still ordered out, so Koru comes forward with its menu bar
         // and nothing else on screen. Exactly what the bug report showed.
-        if !cfg!(target_os = "macos") {
-            for pane in self.panes.values_mut() {
+        if only.is_some() || !cfg!(target_os = "macos") {
+            for (id, pane) in &mut self.panes {
+                if only.is_some_and(|window| window != *id) {
+                    continue;
+                }
                 pane.window.set_visible(false);
                 pane.stowed = true;
                 pane.retained = None;
@@ -17128,7 +17345,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
             }
         }
         self.patch_scratch.clear();
-        hide_application(true);
+        if only.is_none() {
+            hide_application(true);
+        }
         // Not hidden *yet*: `hide:` is asynchronous.
         self.seen_hidden = false;
         self.in_tray = true;
@@ -17171,6 +17390,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
         // Undo `hide_application`. Harmless when macOS already unhid us,
         // which is what a Dock click does by itself.
         hide_application(false);
+        let mut bubbles = Vec::new();
         let mut shown = Vec::new();
         for (&id, pane) in self.panes.iter_mut() {
             let was_stowed = std::mem::take(&mut pane.stowed);
@@ -17178,6 +17398,12 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 continue;
             }
             child_document::adopt(&mut pane.view, &self.runtime.workspace);
+            if pane.needs_shape() {
+                if pane.window.is_visible() != Some(true) {
+                    bubbles.push(id);
+                }
+                continue;
+            }
             // A window that was on screen all along stays as it is, minimized
             // included: it was never part of what was hidden.
             if was_stowed && pane.window.is_minimized() == Some(true) {
@@ -17201,6 +17427,12 @@ Nothing was written. The store starts on demand, so this usually means it could 
         }
         for id in shown {
             self.recover_collapsed_pane(id);
+        }
+        for id in bubbles {
+            self.reveal_pane(id);
+            if let Some(pane) = self.panes.get_mut(&id).filter(|pane| pane.can_show()) {
+                pane.view.window_shown();
+            }
         }
     }
 
@@ -17259,7 +17491,12 @@ Nothing was written. The store starts on demand, so this usually means it could 
             return;
         }
         self.collect_task_commands();
-        if self.panes.len() == 1 && !self.may_leave_pending_tasks() {
+        if self
+            .panes
+            .iter()
+            .all(|(&other, p)| other == id || p.needs_shape())
+            && !self.may_leave_pending_tasks()
+        {
             return;
         }
         self.profile_waits.leave(id);
@@ -17301,7 +17538,24 @@ Nothing was written. The store starts on demand, so this usually means it could 
         {
             self.delegate_folder_check = None;
         }
+        if self.bubble_drag.is_some_and(|drag| drag.icon == id) {
+            self.bubble_drag = None;
+        }
+        if self.companion_drag.is_some_and(|drag| drag.includes(id)) {
+            self.companion_drag = None;
+        }
+        if self.companion_resize.is_some_and(|(panel, _)| panel == id) {
+            self.companion_resize = None;
+        }
         self.panes.remove(&id);
+        // A bubble normally keeps its container mounted. If the container
+        // was actually destroyed (e.g. during shutdown), retire orphan icons.
+        if !self.panes.is_empty() && self.panes.values().all(|p| p.needs_shape()) {
+            for pane in self.panes.values_mut() {
+                pane.access.retire();
+            }
+            self.panes.clear();
+        }
         if self.panes.is_empty() {
             self.runtime.settings.save_all(
                 &self.runtime.profile_dir,
@@ -17375,6 +17629,25 @@ Nothing was written. The store starts on demand, so this usually means it could 
             .panes
             .get(&id)
             .is_some_and(|pane| pane.view.is_auxiliary());
+        // Bubble visits use this container for settings, navigation and the
+        // return to the main window. Closing a companion must also leave the
+        // parked container alone, irrespective of the last-window preference.
+        match bubble_close(
+            id,
+            self.container_pane(),
+            self.live_bubble(),
+            self.closing_for_update || self.quitting,
+        ) {
+            BubbleClose::ParkContainer => {
+                self.stow(Some(id));
+                return;
+            }
+            BubbleClose::ClosePeer => {
+                self.close_pane_with_restore(event_loop, id);
+                return;
+            }
+            BubbleClose::Normal => {}
+        }
         let documents = self
             .panes
             .values()
@@ -17686,7 +17959,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
     }
 
     /// Open the windows views asked for, one each, in the order asked.
-    fn drain_new_windows(&mut self, event_loop: &ActiveEventLoop) {
+    fn drain_window_opens(&mut self, event_loop: &ActiveEventLoop) {
         let mut asked = Vec::new();
         for (_, pane) in self.panes.iter_mut() {
             while let Some(opens_on) = pane.view.take_wants_new_window() {
@@ -17695,6 +17968,46 @@ Nothing was written. The store starts on demand, so this usually means it could 
         }
         for opens_on in asked {
             self.open_new_tab_window(event_loop, opens_on);
+        }
+    }
+
+    fn drain_container_requests(&mut self, event_loop: &ActiveEventLoop) {
+        // The peer has its own composer. A request carries only an owned
+        // action, never that composer or its draft. Drain outside the borrow
+        // of the source pane, since the last container may have closed.
+        let mut requests = Vec::new();
+        for (&source, pane) in &mut self.panes {
+            while let Some(request) = pane.view.take_container_request() {
+                requests.push((source, request));
+            }
+        }
+        for (source, request) in requests {
+            let ordinary = |v: &H::V| {
+                v.is_container()
+                    && !v.is_auxiliary()
+                    && !v.is_global_search()
+                    && !v.is_feedback_window()
+                    && !v.is_support_window()
+            };
+            let id = self
+                .primary
+                .filter(|id| self.panes.get(id).is_some_and(|p| ordinary(&p.view)))
+                .or_else(|| {
+                    self.panes
+                        .iter()
+                        .find_map(|(&id, p)| ordinary(&p.view).then_some(id))
+                })
+                .unwrap_or_else(|| self.open_main_window(event_loop));
+            if let Some(pane) = self.panes.get_mut(&id)
+                && pane.view.serve_container_request(request.payload)
+            {
+                // Restore before focusing. Closing the only visible pane
+                // first would run the last-window/tray path.
+                self.foreground_pane(id);
+                if request.close_on_success && source != id {
+                    self.initiate_close(event_loop, source);
+                }
+            }
         }
     }
 
@@ -17711,14 +18024,39 @@ Nothing was written. The store starts on demand, so this usually means it could 
         else {
             return;
         };
-        let title = self.app_window_title();
+        if let Some(name) = view.window_family()
+            && let Some((&id, _)) = self
+                .panes
+                .iter()
+                .find(|(_, p)| p.view.window_family() == Some(name))
+        {
+            tracing::info!(target: "koru::taskbar", name, "bringing existing window forward");
+            self.foreground_pane(id);
+            return;
+        }
+        let title = if view.window_family() == Some("chats") {
+            format!("Koru Bots — {}", self.app_window_title())
+        } else {
+            self.app_window_title()
+        };
+        let family = view.window_family();
+        if let Some(name) = family {
+            tracing::info!(target: "koru::taskbar", name, "opening dedicated window");
+        }
         self.show_own_window(event_loop, view, &title);
+        if family.is_some() {
+            self.sync_pane_context();
+        }
     }
 
     /// Tell every window whether it could be docked: into the main window, or
     /// into the one that opens for it once the person has closed that.
     fn sync_dockable(&mut self) {
         let main = self.primary;
+        let chats = self
+            .panes
+            .values()
+            .any(|pane| pane.view.window_family() == Some("chats"));
         let takes = main
             .and_then(|id| self.panes.get(&id))
             .is_none_or(|main| main.view.is_container());
@@ -17727,7 +18065,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 && main != Some(id)
                 && !pane.view.is_auxiliary()
                 && !pane.view.is_global_search();
-            if pane.view.set_dockable(dockable) {
+            let changed = pane.view.sync_standalone_chats(chats);
+            if pane.view.set_dockable(dockable) || changed {
                 pane.window.request_redraw();
             }
         }
@@ -18024,7 +18363,11 @@ Nothing was written. The store starts on demand, so this usually means it could 
             // The border is a palette colour, so it flips with everything else.
             // The hairline flips with it for free — it is drawn each frame from
             // the live palette. Corners stay on maximised state, not flush.
-            frame::apply(&pane.window, border, pane.window.is_maximized());
+            if pane.needs_shape() {
+                frame::apply_bubble(&pane.window);
+            } else {
+                frame::apply(&pane.window, border, pane.window.is_maximized());
+            }
         }
         self.sync_window_icons();
     }
@@ -18041,6 +18384,11 @@ Nothing was written. The store starts on demand, so this usually means it could 
         if self.host.window_icon().is_none() {
             let icon = app_icon();
             for pane in self.panes.values() {
+                #[cfg(windows)]
+                if pane.view.window_family() == Some("chats") {
+                    // This window owns its own live taskbar and title-bar icon.
+                    continue;
+                }
                 pane.window.set_window_icon(icon.clone());
                 #[cfg(windows)]
                 {
@@ -18762,7 +19110,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 return self.panes.contains_key(&id);
             }
             WindowRequest::HideToTray => {
-                if !self.hide_to_tray() {
+                if !self.hide_window_to_tray(id) {
                     self.initiate_close(event_loop, id);
                 }
                 return self.panes.contains_key(&id);
@@ -18896,6 +19244,16 @@ Nothing was written. The store starts on demand, so this usually means it could 
     fn reveal_pane(&mut self, id: WindowId) {
         if let Some(pane) = self.panes.get_mut(&id) {
             pane.occluded = false;
+            if pane.needs_shape() {
+                // A hidden HWND may never receive a queued redraw. Paint it
+                // directly, even when this is a retry after a rejected shape.
+                pane.stowed = false;
+                pane.needs_frame.set(true);
+                pane.ambient_redraw_only.set(false);
+                if pane.window.is_visible() != Some(true) {
+                    pane.floating_clip = None;
+                }
+            }
             if !pane.stowed && !pane.view.is_global_search() && !pane.view.is_auxiliary() {
                 self.show_beside_the_tray();
             }
@@ -18904,6 +19262,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
         let Some(pane) = self.panes.get_mut(&id) else {
             return;
         };
+        if !pane.can_show() {
+            return;
+        }
         // The provider was installed at creation; this only records that the
         // window has been on screen, which is the boundary a later plan's
         // "was this ever visible" questions are asked against.
@@ -18916,6 +19277,12 @@ Nothing was written. The store starts on demand, so this usually means it could 
             pane.window.set_maximized(true);
         }
         pane.window.set_visible(true);
+        // A winit style rewrite can remove WS_EX_NOACTIVATE at reveal.
+        if pane.needs_shape() && !koru_window::non_activating::apply(&pane.window) {
+            pane.window.set_visible(false);
+            pane.floating_clip = None;
+            return;
+        }
         self.recover_collapsed_pane(id);
     }
 
@@ -18927,7 +19294,10 @@ Nothing was written. The store starts on demand, so this usually means it could 
         let Some(pane) = self.panes.get_mut(&id) else {
             return;
         };
-        if pane.size_locked
+        // The compact chat fits its own monitor, even when that means
+        // going below its normal minimum. Never give it the workspace size.
+        if pane.view.floating_companion()
+            || pane.size_locked
             || pane.window.is_visible() == Some(false)
             || pane.window.is_minimized() == Some(true)
             || pane.window.is_maximized()
@@ -19002,7 +19372,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
         // The maximise command's label is *Maximize* or *Restore*, and its
         // identity is neither — see `accessibility::window_commands`.
         pane.access.invalidate();
-        frame::apply(&pane.window, border, now);
+        if !pane.needs_shape() {
+            frame::apply(&pane.window, border, now);
+        }
     }
 
     /// Recompute which of a window's edges are against the screen's, and say
@@ -19041,6 +19413,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             if let Some(pane) = self.panes.get_mut(&id) {
                 pane.moved_at = None;
             }
+            self.fit_moved_companion(id);
             if self.sync_flush(id) {
                 self.request_redraw(id);
             }
@@ -19200,10 +19573,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
         }
         let lost_epoch = GPU_DEVICE_LOST_EPOCH.load(std::sync::atomic::Ordering::Acquire);
         if lost_epoch != self.gpu_recovery.lost_epoch_seen {
-            self.gpu_recovery.lost_epoch_seen = lost_epoch;
-            if self.recover_gpu_context(Instant::now()) {
-                return;
-            }
+            self.recover_gpu_context(Instant::now());
+            return;
         }
         let _stall = timing::Watch::start("redraw");
         let caret_on = self.caret_on();
@@ -19219,7 +19590,10 @@ Nothing was written. The store starts on demand, so this usually means it could 
         let scale = pane.scale();
         let scale_zoom = scale * self.zoom as f64;
         let theme_ptr = theme::p() as *const _ as usize;
-        let (width, height) = (pane.surface.config.width, pane.surface.config.height);
+        let Some(surface) = pane.surface.as_ref() else {
+            return;
+        };
+        let (width, height) = (surface.config.width, surface.config.height);
         if width == 0 || height == 0 {
             return;
         }
@@ -19244,7 +19618,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 let t = framestats::Phase::start();
                 let acquired = {
                     let _phase = timing::Watch::start("redraw.acquire");
-                    pane.surface.surface.get_current_texture()
+                    surface.surface.get_current_texture()
                 };
                 timing.2 = t.stop();
                 let frame = match acquired {
@@ -19258,7 +19632,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                         return;
                     }
                 };
-                let dev_id = pane.surface.dev_id;
+                let dev_id = surface.dev_id;
                 let device = &self.context.devices[dev_id];
                 let Some(renderer) = self.renderers.get_mut(&dev_id) else {
                     return;
@@ -19301,7 +19675,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                             label: Some("blit"),
                         });
-                pane.surface.blitter.copy(
+                surface.blitter.copy(
                     &device.device,
                     &mut encoder,
                     &retained.view,
@@ -19331,8 +19705,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
         let inspection_root = Affine::scale(scale * self.zoom as f64);
         if let Some(inspector) = pane.inspector.as_mut() {
             inspector.constrain(
-                pane.surface.config.width as f32 / scale as f32 / self.zoom,
-                pane.surface.config.height as f32 / scale as f32 / self.zoom,
+                surface.config.width as f32 / scale as f32 / self.zoom,
+                surface.config.height as f32 / scale as f32 / self.zoom,
             );
         }
         let inspection_frame = pane
@@ -19345,8 +19719,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 let viewport = vello::kurbo::Rect::new(
                     0.0,
                     0.0,
-                    pane.surface.config.width as f64 / scale / self.zoom as f64,
-                    pane.surface.config.height as f64 / scale / self.zoom as f64,
+                    surface.config.width as f64 / scale / self.zoom as f64,
+                    surface.config.height as f64 / scale / self.zoom as f64,
                 );
                 let frame =
                     koru_draw::inspect::Frame::begin(inspector.frame, inspection_root, viewport);
@@ -19397,28 +19771,26 @@ Nothing was written. The store starts on demand, so this usually means it could 
         }
         timing.0 = t.stop();
 
-        let (width, height) = (pane.surface.config.width, pane.surface.config.height);
-        if width == 0 || height == 0 {
-            return;
-        }
         // The window's own outline, once the compositor's has gone off-screen.
         // After the view, because it is the outermost thing; in physical
         // pixels, because it has to be exactly one of them. `flush` is read,
         // never recomputed — see [`hairline::edges`].
-        hairline::draw(
-            &mut self.scene,
-            width,
-            height,
-            pane.flush,
-            theme::p().panel_border,
-        );
+        if !pane.needs_shape() {
+            hairline::draw(
+                &mut self.scene,
+                width,
+                height,
+                pane.flush,
+                theme::p().panel_border,
+            );
+        }
         // Acquire the swapchain frame *before* running the Vello render pass so
         // an unavailable/lost surface never wastes GPU work on a discarded frame
         // and can trigger surface reconfiguration or full device recovery.
         let t = framestats::Phase::start();
         let acquired = {
             let _phase = timing::Watch::start("redraw.acquire");
-            pane.surface.surface.get_current_texture()
+            surface.surface.get_current_texture()
         };
         timing.2 = t.stop();
         let frame = match acquired {
@@ -19433,11 +19805,11 @@ Nothing was written. The store starts on demand, so this usually means it could 
             }
         };
 
-        let device = &self.context.devices[pane.surface.dev_id];
+        let device = &self.context.devices[surface.dev_id];
         // Shared with every other window on this device — see `renderers`. A
         // window whose device has somehow gone has nothing to draw with, and
         // skipping the frame is the only honest answer.
-        let Some(renderer) = self.renderers.get_mut(&pane.surface.dev_id) else {
+        let Some(renderer) = self.renderers.get_mut(&surface.dev_id) else {
             return;
         };
         let retained = partial_render::RetainedFrame::ensure(
@@ -19480,7 +19852,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
         // vello 0.8 has no `render_to_surface`: it draws into an intermediate
         // texture and getting that on screen is the caller's job. `RenderSurface`
         // carries the blitter for exactly this.
-        pane.surface.blitter.copy(
+        surface.blitter.copy(
             &device.device,
             &mut encoder,
             &retained.view,
@@ -19489,8 +19861,17 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 .create_view(&wgpu::TextureViewDescriptor::default()),
         );
         device.queue.submit([encoder.finish()]);
+        // Only a rendered frame can earn a reveal. If a changed region fails
+        // to install, hide even a previously visible bubble before presenting.
+        if pane.needs_shape() && !pane.sync_floating_clip((width, height), scale_zoom) {
+            return;
+        }
         let t = framestats::Phase::start();
         frame.present();
+        #[cfg(windows)]
+        if let Some(icon) = &pane.icon {
+            icon.submit(renderer, device);
+        }
         self.frames.record(timing.0, timing.1, timing.2, t.stop());
         // The frame is on the glass, so whatever was being timed is now over.
         // Fully qualified: `timing` is a local tuple in this function.
@@ -19550,16 +19931,14 @@ Nothing was written. The store starts on demand, so this usually means it could 
         match error {
             wgpu::SurfaceError::Timeout => {}
             wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated if attempts <= 2 => {
-                if let Some(pane) = self.panes.get_mut(&id) {
-                    self.context
-                        .resize_surface(&mut pane.surface, width, height);
+                if let Some(surface) = self.panes.get_mut(&id).and_then(|p| p.surface.as_mut()) {
+                    self.context.resize_surface(surface, width, height);
                 }
                 self.request_redraw(id);
             }
             wgpu::SurfaceError::Other | wgpu::SurfaceError::OutOfMemory if attempts == 1 => {
-                if let Some(pane) = self.panes.get_mut(&id) {
-                    self.context
-                        .resize_surface(&mut pane.surface, width, height);
+                if let Some(surface) = self.panes.get_mut(&id).and_then(|p| p.surface.as_mut()) {
+                    self.context.resize_surface(surface, width, height);
                 }
                 self.request_redraw(id);
             }
@@ -19573,6 +19952,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
     /// each device's Vello `Renderer` after a lost device or persisting
     /// `SurfaceError::Other`. Backed off so a driver mid-reset cannot spin.
     fn recover_gpu_context(&mut self, now: Instant) -> bool {
+        self.gpu_recovery.retry_pending = true;
         if self
             .gpu_recovery
             .last_rebuild_at
@@ -19586,6 +19966,14 @@ Nothing was written. The store starts on demand, so this usually means it could 
             return false;
         }
         let configured_custom = koru_window::configured_backends().is_some();
+        // DXGI allows only one flip-model swap chain per HWND. Release all
+        // old chains before configuring replacements on the same windows.
+        for pane in self.panes.values_mut() {
+            pane.surface = None;
+            pane.retained = None;
+        }
+        self.patch_scratch.clear();
+        self.renderers.clear();
         let try_rebuild = |backends: wgpu::Backends| -> Result<
             (
                 RenderContext,
@@ -19601,16 +19989,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 let Some(pane) = self.panes.get(pane_id) else {
                     continue;
                 };
-                let size = pane.window.inner_size();
-                let mut surface = pollster::block_on(context.create_surface(
-                    pane.window.clone(),
-                    size.width.max(1),
-                    size.height.max(1),
-                    PRESENT_MODE,
-                ))
-                .map_err(|e| format!("create_surface failed: {e}"))?;
-                surface.config.desired_maximum_frame_latency = 1;
-                context.set_present_mode(&mut surface, PRESENT_MODE);
+                let surface = replacement_surface(&mut context, pane.window.clone())?;
                 let dev_id = surface.dev_id;
                 if let std::collections::hash_map::Entry::Vacant(entry) = renderers.entry(dev_id) {
                     watch_device_errors(&context.devices[dev_id].device);
@@ -19646,11 +20025,10 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 }
                 self.context = context;
                 self.renderers = renderers;
-                self.patch_scratch.clear();
+                self.gpu_recovery.retry_pending = false;
                 for (pane_id, surface) in surfaces {
                     if let Some(pane) = self.panes.get_mut(&pane_id) {
-                        pane.surface = surface;
-                        pane.retained = None;
+                        pane.surface = Some(surface);
                     }
                     self.request_redraw(pane_id);
                 }
@@ -21029,8 +21407,26 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             WindowEvent::Resized(size) => {
                 if size.width > 0 && size.height > 0 {
                     if let Some(pane) = self.panes.get_mut(&id) {
-                        self.context
-                            .resize_surface(&mut pane.surface, size.width, size.height);
+                        if let Some(surface) = pane.surface.as_mut() {
+                            self.context
+                                .resize_surface(surface, size.width, size.height);
+                        }
+                        if let Some(name) = pane.view.window_family()
+                            && !pane.window.is_maximized()
+                            && pane.window.is_minimized() != Some(true)
+                        {
+                            let logical = size.to_logical::<f32>(pane.window.scale_factor());
+                            if crate::settings::usable_window_size(
+                                logical.width,
+                                logical.height,
+                                pane_min_logical_size(&pane.view),
+                            ) {
+                                self.runtime
+                                    .settings
+                                    .peer_sizes
+                                    .insert(name.into(), (logical.width, logical.height));
+                            }
+                        }
                     }
                     if let Some(pane) = self
                         .panes
@@ -21073,10 +21469,19 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             // that here made the move loop itself stutter. Record activity and
             // recompute once the stream settles in `about_to_wait`.
             WindowEvent::Moved(position) => {
+                self.follow_companion(id, position);
                 if let Some(pane) = self.panes.get_mut(&id) {
                     pane.moved_at = Some(Instant::now());
-                    if pane.view.floating_window() {
-                        self.runtime.settings.floating_pos = Some((position.x, position.y));
+                    // Save a dragged Bot only on release. A drop on Bots
+                    // docks it and must leave the previous position intact.
+                    if let Some(which) = pane.floating_place
+                        && !self
+                            .bubble_drag
+                            .is_some_and(|drag| drag.defers_position(id))
+                    {
+                        self.runtime
+                            .settings
+                            .remember_floating(which, (position.x, position.y));
                     }
                 }
             }
@@ -21090,7 +21495,13 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 // bypasses `WM_GETMINMAXINFO`. If the window was temporarily in
                 // Windows' 160×28 iconic stub, clamp the proposed physical size
                 // here before winit stamps it onto the desktop.
-                if let Some(pane) = self.panes.get(&id)
+                if let Some(pane) = self
+                    .panes
+                    .get_mut(&id)
+                    .filter(|p| p.view.floating_companion())
+                {
+                    pane.moved_at = Some(Instant::now());
+                } else if let Some(pane) = self.panes.get(&id)
                     && !pane.size_locked
                     && pane.window.is_minimized() != Some(true)
                     && !pane.window.is_maximized()
@@ -21623,8 +22034,14 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 let was_shown = AppearanceShown::now();
                 let changed = pane.view.mouse_move(x / self.zoom, y / self.zoom);
                 pane.sync_cursor_icon();
-                if let Some(WindowRequest::Drag) = pane.view.take_window_request() {
-                    let _ = pane.window.drag_window();
+                if let Some(WindowRequest::Drag) = pane.view.take_window_request()
+                    && pane.window.drag_window().is_ok()
+                {
+                    if let Some(owner) = pane.floating_place {
+                        self.begin_bubble_drag(id, owner);
+                    } else if pane.view.floating_companion() {
+                        self.begin_companion_drag(id);
+                    }
                 }
                 if self.show_appearance_change(&was_shown) {
                 } else if changed {
@@ -21757,7 +22174,8 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                         // Windows key does the same. Switching documents in the
                         // tree was a click that happened to activate; this makes
                         // every press do that.
-                        if !pane.focused {
+                        // A passive bubble must never take keyboard focus.
+                        if !pane.focused && !pane.needs_shape() {
                             inputdebug::write(format_args!(
                                 "[Koru][input][pid={}] shell focus-on-press",
                                 std::process::id(),
@@ -21770,7 +22188,15 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                         // `drag_resize_window` only works while the button that
                         // asked for it is still down.
                         if let Some(dir) = pane.resize_edge {
-                            let _ = pane.window.drag_resize_window(dir);
+                            let start = pane
+                                .view
+                                .floating_companion()
+                                .then(|| pane.window.inner_size());
+                            if pane.window.drag_resize_window(dir).is_ok()
+                                && let Some(size) = start
+                            {
+                                self.companion_resize = Some((id, size));
+                            }
                             return;
                         }
                         let now = Instant::now();
@@ -21875,6 +22301,9 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                                         {
                                             let outcome = window.drag_window();
                                             inputdebug::note_result("drag_window", &outcome);
+                                            if outcome.is_ok() && pane.view.floating_companion() {
+                                                self.begin_companion_drag(id);
+                                            }
                                         }
                                     }
                                     // **A maximised window is not dragged.**
@@ -21941,7 +22370,7 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                                 WindowRequest::HideToTray => {
                                     // Falls back to a normal close when there
                                     // is no tray to go to — see `hide_to_tray`.
-                                    if !self.hide_to_tray() {
+                                    if !self.hide_window_to_tray(id) {
                                         self.initiate_close(event_loop, id);
                                     }
                                     return;
@@ -22214,6 +22643,9 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
         let _stall = timing::Watch::start("about_to_wait");
         let pass_began = Instant::now();
         self.loop_watch.begin(pass_began);
+        if self.gpu_recovery.retry_pending && !self.panes.is_empty() {
+            self.recover_gpu_context(pass_began);
+        }
         // **A native Windows move owns the interaction until it settles.**
         //
         // `drag_window` enters Windows' modal move loop. winit still calls this
@@ -22256,6 +22688,9 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
         // an internal AppKit source), re-arm the already-computed deadline
         // instead of running full maintenance again.
         if !self.events_since_maintain
+            && self.bubble_drag.is_none()
+            && self.companion_drag.is_none()
+            && self.companion_resize.is_none()
             && !self
                 .panes
                 .values()
@@ -22447,7 +22882,12 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
         // tray early-return below: the window may be sat in the notification
         // area, and only a drain that runs while hidden can make it visible.
         if self.host.take_activation_focus() {
-            self.restore_from_tray();
+            if let Some(id) = self.container_pane() {
+                self.restore_from_tray();
+                self.foreground_pane(id);
+            } else {
+                self.open_main_window(event_loop);
+            }
         }
         // A Jump List *Search* click. The overlay is the agent's window, so the
         // host performs the whole ask; nothing here needs to focus or draw.
@@ -22713,6 +23153,17 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             let _phase = timing::Watch::start("maintenance.agent_requests");
             self.drain_agent_requests(event_loop);
         }
+        // A taskbar pin can request a dedicated window while every pane
+        // is stowed. Its own window must be able to end the tray wait.
+        let mut floating_task = self.runtime.live_workspace
+            && self.pending_reveal.is_none()
+            && self.host.take_floating_chat_activation();
+        if self.nothing_shown() {
+            self.drain_window_opens(event_loop);
+            if std::mem::take(&mut floating_task) {
+                self.sync_workspace_icon(event_loop, true);
+            }
+        }
         self.loop_watch.step("requests");
         if self.nothing_shown() {
             // **macOS may have unhidden us already** — a Dock click does it
@@ -22866,7 +23317,24 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
             let _phase = timing::Watch::start("maintenance.popouts");
             self.drain_popouts(event_loop);
             self.drain_session_popouts(event_loop);
-            self.drain_new_windows(event_loop);
+            // On cold start the initial reveal takes focus. Open the
+            // requested peer last so that the workspace cannot cover it.
+            if self.pending_reveal.is_none() {
+                self.drain_window_opens(event_loop);
+            }
+            self.drain_container_requests(event_loop);
+            self.sync_workspace_icon(event_loop, floating_task);
+            // Without a notification area, docking or hiding the last
+            // bubble must never strand an invisible workspace.
+            if self.in_tray
+                && self.nothing_shown()
+                && !self.host.agent_has_notification_area()
+                && !self.closing_for_update
+                && !self.quitting
+                && !self.panes.is_empty()
+            {
+                self.restore_from_tray();
+            }
             self.drain_docks(event_loop);
         }
         self.loop_watch.step("settings and popouts");
@@ -23099,6 +23567,14 @@ impl<H: Host> ApplicationHandler<Wake> for App<H> {
                 pane.moved_at.map(|moved_at| moved_at + WINDOW_MOVE_SETTLE),
                 "window move",
             );
+        }
+        // A stationary pointer can end the native drag without sending a
+        // final move or button-up. Only arm this backstop during the drag.
+        if self.bubble_drag.is_some()
+            || self.companion_drag.is_some()
+            || self.companion_resize.is_some()
+        {
+            earliest.offer(Some(now + WINDOW_MOVE_SETTLE), "bubble drag");
         }
         let deadline = earliest.at;
         // **A live drag polls.** It is the one thing here with no event to
@@ -23381,12 +23857,42 @@ fn last_window_close_asks_about_the_tray(open_windows: usize, closing_for_update
     open_windows == 1 && !closing_for_update
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum BubbleClose {
+    Normal,
+    ParkContainer,
+    ClosePeer,
+}
+
+fn bubble_close(
+    id: WindowId,
+    container: Option<WindowId>,
+    floating: bool,
+    exiting: bool,
+) -> BubbleClose {
+    match container {
+        Some(main) if floating && !exiting && main == id => BubbleClose::ParkContainer,
+        Some(_) if floating && !exiting => BubbleClose::ClosePeer,
+        _ => BubbleClose::Normal,
+    }
+}
+
 /// What closing one window has to know about another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct WindowKind {
     auxiliary: bool,
     search: bool,
     stowed: bool,
+}
+
+fn stow_primary_only(
+    primary: bool,
+    mut others: impl Iterator<Item = (Option<&'static str>, WindowKind)>,
+) -> bool {
+    primary
+        && others.any(|(family, kind)| {
+            family.is_some() && !kind.stowed && !kind.auxiliary && !kind.search
+        })
 }
 
 impl WindowKind {
@@ -23595,6 +24101,45 @@ fn other_profile_workspace<'a>(
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires a Windows desktop and DX12"]
+    #[allow(deprecated)]
+    fn recovers_two_windows_on_the_same_native_handles() {
+        use winit::platform::windows::EventLoopBuilderExtWindows;
+        let events = winit::event_loop::EventLoop::builder()
+            .with_any_thread(true)
+            .build()
+            .unwrap();
+        let windows = [(); 2].map(|_| {
+            Arc::new(
+                events
+                    .create_window(
+                        Window::default_attributes()
+                            .with_visible(false)
+                            .with_inner_size(winit::dpi::PhysicalSize::new(320, 240)),
+                    )
+                    .unwrap(),
+            )
+        });
+        let mut context = context_with(wgpu::Backends::DX12);
+        let mut surfaces = windows
+            .each_ref()
+            .map(|w| replacement_surface(&mut context, w.clone()).unwrap());
+        for _ in 0..2 {
+            for surface in &surfaces {
+                surface.surface.get_current_texture().unwrap().present();
+            }
+            drop(surfaces);
+            let mut next = context_with(wgpu::Backends::DX12);
+            surfaces = windows
+                .each_ref()
+                .map(|w| replacement_surface(&mut next, w.clone()).unwrap());
+            context = next;
+            assert_eq!(context.devices.len(), 1);
+        }
+    }
+
     /// **A wheel notch moves by the chosen speed; a trackpad's pixels do not.**
     #[test]
     fn a_wheel_notch_is_scaled_and_a_pixel_delta_is_not() {
@@ -23632,6 +24177,19 @@ mod tests {
         };
         let last = |closing, others: &[WindowKind]| last_one_shown(closing, others.iter().copied());
 
+        let peer = |kind| (Some("chat"), kind);
+        assert!(stow_primary_only(true, [peer(window(false))].into_iter()));
+        assert!(!stow_primary_only(false, [peer(window(false))].into_iter()));
+        assert!(!stow_primary_only(
+            true,
+            [
+                (None, window(false)),
+                peer(window(true)),
+                peer(search),
+                peer(float)
+            ]
+            .into_iter()
+        ));
         assert!(last(window(false), &[window(true)]));
         assert!(last(window(false), &[window(true), search, float]));
         assert!(
@@ -24742,6 +25300,31 @@ mod tests {
         assert!(!last_window_close_asks_about_the_tray(1, true));
         assert!(!last_window_close_asks_about_the_tray(2, false));
         assert!(!last_window_close_asks_about_the_tray(2, true));
+    }
+
+    #[test]
+    fn bubbles_keep_the_main_container_for_navigation_until_an_explicit_exit() {
+        let main = WindowId::from(1u64);
+        let chat = WindowId::from(2u64);
+        assert_eq!(
+            bubble_close(main, Some(main), true, false),
+            BubbleClose::ParkContainer
+        );
+        assert_eq!(
+            bubble_close(chat, Some(main), true, false),
+            BubbleClose::ClosePeer
+        );
+        for window in [main, chat] {
+            assert_eq!(
+                bubble_close(window, Some(main), true, true),
+                BubbleClose::Normal
+            );
+            assert_eq!(
+                bubble_close(window, Some(main), false, false),
+                BubbleClose::Normal
+            );
+            assert_eq!(bubble_close(window, None, true, false), BubbleClose::Normal);
+        }
     }
 
     /// The daemon names the devices a parked hydration waits on; the sentence

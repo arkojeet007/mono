@@ -244,6 +244,7 @@ fn expanded_attachment_metadata_cannot_commit_an_undeliverable_first_message() {
     });
     let wire_len = |request: &Assignment| {
         encode(&person::Request {
+            profile: None,
             owner: f.person.owner.clone(),
             sender: f.person.sender.clone(),
             command: person::Command::Assign {

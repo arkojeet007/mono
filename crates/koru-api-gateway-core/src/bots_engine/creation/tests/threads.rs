@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
+mod profile;
 mod retained;
 use crate::bots_engine::window::readiness::Refusal;
 use koru_ai_wire::bot_threads::{Command as C, Response as R};
@@ -15,6 +16,88 @@ fn request(f: &Fixture, command: C) -> R {
         .thread_command(&principal(), command, |_| Ok(()))
         .ok()
         .unwrap()
+}
+
+#[test]
+fn create_room_round_trips_an_unassigned_room_and_checks_current_authority() {
+    use koru_ai_core::bots::BotCommand;
+
+    let f = Fixture::new();
+    let create = |name: &str| {
+        let mut command = form(&f);
+        if let BotCommand::CreateBotWithRole { config, .. } = &mut command {
+            config.name = name.into();
+        }
+        creation(f.gateway.window_command(command).unwrap())
+            .bot
+            .unwrap()
+            .id
+    };
+    let (a, b) = (create("One"), create("Two"));
+    let workspace = f.store.home.as_uuid();
+    let id = Uuid::new_v4();
+    let command = C::CreateRoom {
+        id,
+        workspace,
+        title: "編集 · مؤتمر".into(),
+        bots: vec![a, b],
+        lead: None,
+    };
+    let mut denied = principal();
+    denied.scopes.clear();
+    assert!(matches!(
+        f.gateway
+            .thread_command(&denied, command.clone(), |_| Ok(())),
+        Err(Refusal::Engine(Error::NotAllowed))
+    ));
+    let mut elsewhere = command.clone();
+    if let C::CreateRoom { workspace, .. } = &mut elsewhere {
+        *workspace = Uuid::new_v4();
+    }
+    assert!(matches!(
+        f.gateway
+            .thread_command(&principal(), elsewhere, |_| Ok(())),
+        Err(Refusal::Engine(Error::NotAllowed))
+    ));
+    let call = |command| {
+        let encoded = serde_json::to_vec(&command).unwrap();
+        let response = request(&f, serde_json::from_slice(&encoded).unwrap());
+        serde_json::from_slice::<R>(&serde_json::to_vec(&response).unwrap()).unwrap()
+    };
+    let R::RoomChanged {
+        request,
+        room,
+        replayed: false,
+    } = call(command.clone())
+    else {
+        panic!("expected a room")
+    };
+    assert_eq!(request, id);
+    assert_eq!(room.title, "編集 · مؤتمر");
+    assert_eq!(room.room.lead_bot, Some(a.as_uuid()));
+    assert_eq!(room.room.workspace_id, workspace);
+    assert_eq!(room.room.participants.len(), 2);
+    assert!(matches!(call(command.clone()), R::RoomChanged {
+        request, room: same, replayed: true
+    } if request == id && same == room));
+    assert!(
+        matches!(call(C::WorkspaceRooms { include_global: false, membership: None, workspace, after: None, limit: 8 }),
+        R::WorkspaceRooms { items, next: None, .. } if items == [room])
+    );
+    let mut other_lead = command.clone();
+    if let C::CreateRoom { id, lead, .. } = &mut other_lead {
+        *id = Uuid::new_v4();
+        *lead = Some(b);
+    }
+    assert!(matches!(
+        call(other_lead),
+        R::RoomChanged { room, .. } if room.room.lead_bot == Some(b.as_uuid())
+    ));
+    f.store.moved.store(true, Ordering::Relaxed);
+    assert!(matches!(
+        f.gateway.thread_command(&principal(), command, |_| Ok(())),
+        Err(Refusal::Engine(Error::NotAllowed))
+    ));
 }
 
 #[test]
@@ -76,12 +159,132 @@ fn native_rename_is_revision_checked_receipted_and_requires_bot_authority() {
     assert_eq!(read().conversation.chat.title, "News discussion");
 }
 #[test]
+fn queue_reads_recheck_workspace_and_keep_the_workers_stamp() {
+    use koru_ai_core::bots::queue::*;
+    use koru_ai_wire::bot_routines::{Command, Response};
+    let f = Fixture::new();
+    let bot = creation(f.gateway.window_command(form(&f)).unwrap())
+        .bot
+        .unwrap()
+        .id
+        .as_uuid();
+    let workspace = f.store.home;
+    let call = |cmd| f.gateway.routine_command(&principal(), cmd);
+    let request = Waiting {
+        include_global: false,
+        workspace,
+        filter: Some(Filter::Bot(bot)),
+        cursor: None,
+    };
+    let Response::Waiting { page: rows } = call(Command::Waiting(request)).unwrap() else {
+        panic!()
+    };
+    assert_eq!(rows.total, Count::default());
+    assert!(rows.groups.iter().any(|g| g.bot == Some(bot)));
+    let Response::WaitingCards { page: cards } = call(Command::WaitingCards(WaitingCards {
+        include_global: false,
+        workspace,
+        filter: None,
+        cursor: None,
+        start: None,
+    }))
+    .unwrap() else {
+        panic!()
+    };
+    assert_eq!(rows.stamp, cards.stamp);
+    let Response::Marks { page } = call(Command::Marks(Marks {
+        include_global: false,
+        workspace,
+        groups: vec![Some(bot), None],
+        cursor: None,
+    }))
+    .unwrap() else {
+        panic!()
+    };
+    assert_eq!(rows.stamp, page.stamp);
+    let other = WorkspaceId::new();
+    assert_eq!(
+        call(Command::Waiting(Waiting {
+            include_global: false,
+            workspace: other,
+            ..request
+        }))
+        .err(),
+        Some(Error::NotAllowed)
+    );
+    assert_eq!(
+        call(Command::Marks(Marks {
+            include_global: false,
+            workspace: other,
+            groups: vec![],
+            cursor: None
+        }))
+        .err(),
+        Some(Error::NotAllowed)
+    );
+    assert_eq!(
+        call(Command::WaitingCards(WaitingCards {
+            include_global: false,
+            workspace: other,
+            filter: None,
+            cursor: None,
+            start: None
+        }))
+        .err(),
+        Some(Error::NotAllowed)
+    );
+    assert_eq!(
+        f.gateway
+            .routine_command(
+                &crate::GatewayPrincipal {
+                    label: "no".into(),
+                    scopes: vec![]
+                },
+                Command::Waiting(request)
+            )
+            .err(),
+        Some(Error::NotAllowed)
+    );
+}
+
+#[test]
+fn marked_send_rejects_unknown_occurrence_and_wrong_workspace() {
+    let f = Fixture::new();
+    let bot = creation(f.gateway.window_command(form(&f)).unwrap())
+        .bot
+        .unwrap();
+    for workspace in [f.store.home, WorkspaceId::new()] {
+        let request = C::Send {
+            workspace: None,
+            from_card: Some(koru_ai_core::bots::queue::CardSource {
+                workspace,
+                occurrence: Uuid::new_v4(),
+            }),
+            mentions: Vec::new(),
+            id: Uuid::new_v4(),
+            bot: bot.id,
+            thread: bot.main_chat,
+            body: "Synthetic input".into(),
+            in_reply_to: Some(Uuid::new_v4()),
+            attachments: vec![],
+            references: vec![],
+        };
+        assert!(matches!(
+            f.gateway.thread_command(&principal(), request, |_| Ok(())),
+            Err(Refusal::Engine(Error::NotAllowed))
+        ));
+    }
+}
+
+#[test]
 fn typed_chat_uses_actual_message_identity_receipts_and_history() {
     let f = Fixture::new();
     let bot = creation(f.gateway.window_command(form(&f)).unwrap())
         .bot
         .unwrap();
     let command = C::Send {
+        workspace: None,
+        from_card: None,
         mentions: Vec::new(),
         id: Uuid::new_v4(),
         bot: bot.id,
@@ -490,6 +693,8 @@ fn another_agents_model_hands_the_conversation_off_with_a_file() {
     request(
         &f,
         C::Send {
+            workspace: None,
+            from_card: None,
             mentions: Vec::new(),
             id: Uuid::new_v4(),
             bot: bot.id,

@@ -47,6 +47,7 @@ pub(crate) enum ChatDictation {
     Pane,
     /// The chat tab's at this index of the focused group.
     Tab(usize),
+    Page(uuid::Uuid),
 }
 
 /// **What the composer draws about a session**: its level, whether the
@@ -80,6 +81,9 @@ impl MainView {
     /// The chat composer the running dictation is going into, if it is one.
     pub(crate) fn chat_dictation(&self) -> Option<ChatDictation> {
         let live = self.dictation.as_ref()?;
+        if let Some(id) = live.page {
+            return Some(ChatDictation::Page(id));
+        }
         if live.chat_tab {
             return Some(ChatDictation::Tab(live.tab));
         }
@@ -89,6 +93,9 @@ impl MainView {
     fn chat_surface(&self, which: ChatDictation) -> Option<&ChatSurface> {
         match which {
             ChatDictation::Pane => Some(&self.ai_chat),
+            ChatDictation::Page(id) => self
+                .page_surface()
+                .filter(|_| self.page_visit() == Some(id)),
             ChatDictation::Tab(index) => self
                 .tabs()
                 .get(index)
@@ -100,6 +107,13 @@ impl MainView {
     fn chat_surface_mut(&mut self, which: ChatDictation) -> Option<&mut ChatSurface> {
         match which {
             ChatDictation::Pane => Some(&mut self.ai_chat),
+            ChatDictation::Page(id) => {
+                if self.page_visit() == Some(id) {
+                    self.page_surface_mut()
+                } else {
+                    None
+                }
+            }
             ChatDictation::Tab(index) => self
                 .tabs_mut()
                 .get_mut(index)
@@ -119,37 +133,17 @@ impl MainView {
 
     /// Perform `action` on the composer of the chat tab at `tab`.
     pub(crate) fn dictate_chat_tab(&mut self, tab: usize, action: &DictationAction) -> bool {
-        let Some(surface) = self.chat_surface_mut(ChatDictation::Tab(tab)) else {
+        self.dictate_chat(ChatDictation::Tab(tab), action)
+    }
+
+    pub(crate) fn dictate_page(&mut self, id: uuid::Uuid, action: &DictationAction) -> bool {
+        self.dictate_chat(ChatDictation::Page(id), action)
+    }
+    fn dictate_chat(&mut self, which: ChatDictation, action: &DictationAction) -> bool {
+        let Some(surface) = self.chat_surface_mut(which) else {
             return false;
         };
-        let handled = {
-            let mut compose = ComposeInto::Held(surface.dictation_composer());
-            match action {
-                DictationAction::Begin { .. } => compose.begin(),
-                DictationAction::Update { text, .. } => {
-                    compose.update(text.as_str());
-                    true
-                }
-                DictationAction::Commit { text, .. } => {
-                    compose.commit(text.as_str());
-                    true
-                }
-                DictationAction::Cancel { .. } => {
-                    compose.cancel();
-                    true
-                }
-            }
-        };
-        match action {
-            DictationAction::Commit { .. } => {
-                surface.finish_armed_dictation_send();
-            }
-            DictationAction::Cancel { .. } => {
-                surface.clear_dictation_send();
-            }
-            _ => {}
-        }
-        handled
+        compose_chat(surface, action)
     }
 
     /// Arm sending the active chat composer's message once its stopping
@@ -167,7 +161,9 @@ impl MainView {
     /// composer rather than in the global toast.
     pub(crate) fn arm_chat_voice_download(&mut self) {
         let target = self.chat_dictation().or_else(|| {
-            if self.ai_visible() && self.ai_focused {
+            if let Some(id) = self.page_dictation_target() {
+                Some(ChatDictation::Page(id))
+            } else if self.ai_visible() && self.ai_focused {
                 Some(ChatDictation::Pane)
             } else if self.tabs().active_tab().view.chat_view().is_some() {
                 Some(ChatDictation::Tab(self.tabs().active()))
@@ -196,6 +192,9 @@ impl MainView {
             None => {
                 let armed = self.chat_voice_download.take().is_some();
                 let mut changed = self.ai_chat.set_dictation_download(None);
+                if let Some(chat) = self.page_surface_mut() {
+                    changed |= chat.set_dictation_download(None);
+                }
                 for (_, group) in self.panes.iter_groups_mut() {
                     for tab in group.iter_tabs_mut() {
                         if let Some(view) = tab.view.chat_view_mut() {
@@ -224,6 +223,9 @@ impl MainView {
                 // The session has ended, and `LiveDictation` with it: every
                 // chat lets its row go. Free — one `Option` each.
                 let mut changed = self.ai_chat.show_dictation(None, now);
+                if let Some(chat) = self.page_surface_mut() {
+                    changed |= chat.show_dictation(None, now);
+                }
                 for tab in self.tabs_mut().iter_mut() {
                     if let Some(view) = tab.view.chat_view_mut() {
                         changed |= view.dictation_surface_mut().show_dictation(None, now);
@@ -239,6 +241,11 @@ impl MainView {
     /// composer.
     pub(crate) fn chat_dictation_press(&self, x: f32, y: f32) -> Option<DictationPress> {
         match self.chat_dictation()? {
+            ChatDictation::Page(id) => {
+                let (x, y) = self.page_composer_point(x, y)?;
+                self.chat_surface(ChatDictation::Page(id))?
+                    .dictation_press_at(x, y)
+            }
             ChatDictation::Pane => {
                 if !self.ai_visible() {
                     return None;
@@ -263,7 +270,9 @@ impl MainView {
     /// pane shows, or the showing chat tab of any group. A `bool` per
     /// surface — the shell asks on every pass.
     pub(crate) fn chat_meter_wanted(&self) -> bool {
-        (self.ai_visible() && self.ai_chat.microphone_meter_wanted())
+        self.page_surface()
+            .is_some_and(ChatSurface::microphone_meter_wanted)
+            || (self.ai_visible() && self.ai_chat.microphone_meter_wanted())
             || self.panes.iter_groups().any(|(_, group)| {
                 group
                     .active_tab()
@@ -277,6 +286,9 @@ impl MainView {
     /// Answers whether a bar moved.
     pub(crate) fn push_chat_meter_level(&mut self, level: u8) -> bool {
         let mut changed = self.ai_chat.set_microphone_level(level);
+        if let Some(chat) = self.page_surface_mut() {
+            changed |= chat.set_microphone_level(level);
+        }
         for (_, group) in self.panes.iter_groups_mut() {
             if let Some(view) = group.active_view().chat_view_mut() {
                 changed |= view.dictation_surface_mut().set_microphone_level(level);
@@ -291,6 +303,9 @@ impl MainView {
     pub(crate) fn push_chat_microphones(&mut self) -> bool {
         let microphones = microphones();
         let mut changed = self.ai_chat.set_microphones(microphones.clone());
+        if let Some(chat) = self.page_surface_mut() {
+            changed |= chat.set_microphones(microphones.clone());
+        }
         for (_, group) in self.panes.iter_groups_mut() {
             for tab in group.iter_tabs_mut() {
                 if let Some(view) = tab.view.chat_view_mut() {
@@ -315,6 +330,10 @@ impl MainView {
     pub(crate) fn serve_chat_microphones(&mut self) -> bool {
         let mut cancel_download = self.ai_chat.take_wants_cancel_voice_download();
         let mut asks = self.ai_chat.take_microphone_asks();
+        if let Some(chat) = self.page_surface_mut() {
+            cancel_download |= chat.take_wants_cancel_voice_download();
+            asks.extend(chat.take_microphone_asks());
+        }
         if let Some(view) = self.tabs_mut().active_view().chat_view_mut() {
             let surface = view.dictation_surface_mut();
             cancel_download |= surface.take_wants_cancel_voice_download();
@@ -353,7 +372,15 @@ impl MainView {
     /// **A chat's microphone was pressed**: the pane's, which also takes the
     /// keyboard so the dictation is routed there, or the active chat tab's.
     pub(crate) fn take_chat_wants_dictation(&mut self) -> bool {
+        if self.page_dictation_target().is_some()
+            && self
+                .page_surface_mut()
+                .is_some_and(ChatSurface::take_wants_dictation)
+        {
+            return true;
+        }
         if self.ai_chat.take_wants_dictation() {
+            self.blur_page();
             self.ai_focused = true;
             return true;
         }
@@ -366,3 +393,34 @@ impl MainView {
 
 #[cfg(test)]
 mod tests;
+
+pub(crate) fn compose_chat(surface: &mut ChatSurface, action: &DictationAction) -> bool {
+    let handled = {
+        let mut compose = ComposeInto::Held(surface.dictation_composer());
+        match action {
+            DictationAction::Begin { .. } => compose.begin(),
+            DictationAction::Update { text, .. } => {
+                compose.update(text.as_str());
+                true
+            }
+            DictationAction::Commit { text, .. } => {
+                compose.commit(text.as_str());
+                true
+            }
+            DictationAction::Cancel { .. } => {
+                compose.cancel();
+                true
+            }
+        }
+    };
+    match action {
+        DictationAction::Commit { .. } => {
+            surface.finish_armed_dictation_send();
+        }
+        DictationAction::Cancel { .. } => {
+            surface.clear_dictation_send();
+        }
+        _ => {}
+    }
+    handled
+}

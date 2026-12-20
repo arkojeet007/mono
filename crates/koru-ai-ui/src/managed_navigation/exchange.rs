@@ -180,7 +180,7 @@ fn summary(
         targets,
         replies: Vec::new(),
         routine: false,
-        routine_group: None,
+        timeline_group: None,
         stalled: None,
         tile: None,
         handoff: None,

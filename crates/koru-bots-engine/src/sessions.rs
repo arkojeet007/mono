@@ -50,6 +50,9 @@ pub trait Port: Send + Sync + 'static {
     fn assigned_instructions(&self) -> Option<koru_delegate_preamble::Resolved> {
         None
     }
+    fn limited_directory(&self, _workspace: Uuid) -> Result<std::path::PathBuf, Error> {
+        Err(Error::NotAllowed)
+    }
     fn context(&self, thread: Uuid) -> Result<Context, Error>;
     /// A new mint command for each attempt, including failed-resume fallback.
     /// The engine selects the session incarnation. Secrets stay in this return

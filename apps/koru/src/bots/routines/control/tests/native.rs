@@ -123,6 +123,7 @@ fn first_enable_offer_is_bound_to_matching_command_and_consumed_once() {
         panic!("Enable")
     };
     let control = BotRoutineControl {
+        importance: Default::default(),
         schedule_id: schedule,
         action: BotRoutineControlAction::Enable,
         outcome: RoutineControlOutcome::Applied,
@@ -284,6 +285,7 @@ fn old_enable_receipt_cannot_overwrite_a_newer_pause_observation() {
     }
     list(&mut pane, bot, vec![newer]);
     let control = BotRoutineControl {
+        importance: Default::default(),
         schedule_id: schedule,
         action: BotRoutineControlAction::Enable,
         outcome: RoutineControlOutcome::AlreadyApplied,

@@ -216,6 +216,7 @@ pub(crate) fn execute(
     identity: &Resolution,
     call: &Call,
     now: i64,
+    profile: Option<&crate::membership::ProfileWorkspaces>,
 ) -> Result<Value, Error> {
     let row = messages::turns::turn_row(&db.connection, identity.binding.turn)?;
     if row.2 != "running"
@@ -238,9 +239,7 @@ pub(crate) fn execute(
         }
         let args: Arguments =
             serde_json::from_value(call.arguments().clone()).map_err(|_| Error::InvalidRequest)?;
-        if args.bot_id.is_some_and(|id| id != bot) {
-            return Err(Error::NotAllowed);
-        }
+        let bot = crate::own_tools::named(&db.connection, identity, args.bot_id, profile)?;
         let Some(list) = args.list else {
             let lists = lists(&db.connection, bot)?;
             return Ok(

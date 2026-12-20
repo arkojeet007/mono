@@ -93,7 +93,7 @@ mod tool_pages;
 mod toolsets;
 pub use image_upload::{
     DocumentClaims, ImageBlobStore, ImageUploadGrant, ImageUploads, UploadScope, VerifiedImage,
-    bind_loopback, spawn_upload_server,
+    bind_loopback, grant_json, spawn_owned_upload_server, spawn_upload_server,
 };
 pub use registry::{
     CallerKind, Callers, CatalogSelection, HandlerFamilies, HandlerFamily, ToolSpec,
@@ -5389,6 +5389,17 @@ impl<'a> TagSpec<'a> {
 #[schemars(inline)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum InitialOperation {
+    // Only the wide Bot parser constructs this variant, after validating
+    // the corresponding EditOperation. The Person vocabulary is unchanged.
+    #[serde(skip_deserializing)]
+    #[schemars(skip)]
+    BotTag {
+        node_id: String,
+        expected: String,
+        tag: Option<String>,
+        tag_id: Option<String>,
+        remove: bool,
+    },
     /// Insert a fresh text-shaped block. `parent_id` names the supplied
     /// document root or a node inserted earlier in this batch, by UUID or by
     /// local name; `node_id` is a UUID, a local name or absent, as the edit.
@@ -6609,6 +6620,32 @@ fn apply_initial_ops(
 
     for operation in operations {
         let edit = match operation {
+            InitialOperation::BotTag {
+                node_id,
+                expected,
+                tag,
+                tag_id,
+                remove,
+            } => {
+                if !available.contains(&node(node_id)?) {
+                    return Err(ToolError::invalid("seed tag target must already exist"));
+                }
+                if *remove {
+                    EditOperation::RemoveTag {
+                        node_id: node_id.clone(),
+                        expected: expected.clone(),
+                        tag: tag.clone(),
+                        tag_id: tag_id.clone(),
+                    }
+                } else {
+                    EditOperation::AddTag {
+                        node_id: node_id.clone(),
+                        expected: expected.clone(),
+                        tag: tag.clone(),
+                        tag_id: tag_id.clone(),
+                    }
+                }
+            }
             InitialOperation::Insert {
                 node_id,
                 parent_id,
@@ -8189,7 +8226,7 @@ impl ServerHandler for KoruMcp {
             ));
         }
         if let Some(spec) = registry::spec(&request.name)
-            && !self.families.contains(spec.family)
+            && (!self.families.contains(spec.family) || !spec.callers.allows(CallerKind::Person))
         {
             return Ok(rmcp::model::CallToolResponse::Complete(
                 CallToolResult::structured_error(json!({

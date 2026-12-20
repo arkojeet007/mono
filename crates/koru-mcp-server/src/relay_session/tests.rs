@@ -386,8 +386,9 @@ async fn supervised_m3_session_routes_all_person_bot_tools_and_enforces_toolset_
             "missing M3 external Bot tool {expected}"
         );
     }
-    // Bot-only mutation tools must never appear on the external Person surface.
+    // Bot-only tools must never appear on the external Person surface.
     for bot_only in [
+        "list_waiting_cards",
         "create_routine",
         "edit_routine",
         "delete_routine",
@@ -443,6 +444,15 @@ async fn supervised_m3_session_routes_all_person_bot_tools_and_enforces_toolset_
         );
         assert_eq!(reply["result"]["structuredContent"]["handled"], *name);
     }
+    full.send(json!({"jsonrpc":"2.0","id":190,"method":"tools/call",
+        "params":{"name":"list_waiting_cards","arguments":{}}}))
+        .await;
+    let refused = full.recv_response().await;
+    assert_eq!(refused["result"]["isError"], true);
+    assert_eq!(
+        refused["result"]["structuredContent"]["code"],
+        "tool_not_available"
+    );
     assert_eq!(bot_tools.calls.lock().unwrap().len(), 8);
 
     // A narrowed `--toolsets docs` session on the same worker hides Bot groups

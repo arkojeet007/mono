@@ -229,6 +229,7 @@ impl Stack {
             &self.engine.endpoint,
             self.engine.authority.expose(),
             worker::Command::Person(person::Request {
+                profile: None,
                 owner: self.owner.clone(),
                 sender: format!("person:{}", self.owner),
                 command,
@@ -278,6 +279,8 @@ impl Stack {
     }
     pub fn send(&self, envelope: koru_bots_engine::messages::Envelope) -> Value {
         self.thread(koru_ai_wire::bot_threads::Command::Send {
+            workspace: None,
+            from_card: None,
             mentions: envelope
                 .mentions
                 .into_iter()

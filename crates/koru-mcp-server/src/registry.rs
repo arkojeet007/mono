@@ -24,6 +24,7 @@ use crate::{
 pub enum CallerKind {
     Person,
     Bot,
+    GlobalBot,
 }
 
 /// Which authenticated caller kind may see or invoke a registered tool.
@@ -31,6 +32,8 @@ pub enum CallerKind {
 pub enum Callers {
     Both,
     BotOnly,
+    GlobalBotOnly,
+    PersonOrGlobalBot,
     PersonOnly,
 }
 
@@ -38,7 +41,9 @@ impl Callers {
     pub const fn allows(self, caller: CallerKind) -> bool {
         match (self, caller) {
             (Self::Both, _) => true,
-            (Self::BotOnly, CallerKind::Bot) => true,
+            (Self::BotOnly, CallerKind::Bot | CallerKind::GlobalBot) => true,
+            (Self::GlobalBotOnly, CallerKind::GlobalBot) => true,
+            (Self::PersonOrGlobalBot, CallerKind::Person | CallerKind::GlobalBot) => true,
             (Self::PersonOnly, CallerKind::Person) => true,
             _ => false,
         }
@@ -208,6 +213,14 @@ impl CatalogSelection {
         }
     }
 
+    pub const fn global_bot_native() -> Self {
+        Self {
+            caller: CallerKind::GlobalBot,
+            toolsets: Toolsets::all(),
+            ..Self::bot_native()
+        }
+    }
+
     pub const fn bot_native() -> Self {
         Self {
             caller: CallerKind::Bot,
@@ -354,29 +367,29 @@ pub const REGISTRY: &[ToolSpec] = &[
     ToolSpec {
         name: "create_image_upload",
         group: Toolset::Docs,
-        callers: Callers::Both,
+        callers: Callers::PersonOrGlobalBot,
         family: HandlerFamily::Workspace,
         policy: EDIT_ONE,
         safety: CREATE_NON_IDEMPOTENT,
-        bot_supported: false,
+        bot_supported: true,
     },
     ToolSpec {
         name: "add_image",
         group: Toolset::Docs,
-        callers: Callers::Both,
+        callers: Callers::PersonOrGlobalBot,
         family: HandlerFamily::Workspace,
         policy: EDIT_ONE,
         safety: CREATE_NON_IDEMPOTENT,
-        bot_supported: false,
+        bot_supported: true,
     },
     ToolSpec {
         name: "replace_image",
         group: Toolset::Docs,
-        callers: Callers::Both,
+        callers: Callers::PersonOrGlobalBot,
         family: HandlerFamily::Workspace,
         policy: EDIT_ONE,
         safety: DESTRUCTIVE_NON_IDEMPOTENT,
-        bot_supported: false,
+        bot_supported: true,
     },
     ToolSpec {
         name: "extract_to_document",
@@ -478,48 +491,48 @@ pub const REGISTRY: &[ToolSpec] = &[
     ToolSpec {
         name: "ensure_file_note",
         group: Toolset::Files,
-        callers: Callers::Both,
+        callers: Callers::PersonOrGlobalBot,
         family: HandlerFamily::Workspace,
         policy: EDIT_ONE,
         safety: WRITE_IDEMPOTENT,
-        bot_supported: false,
+        bot_supported: true,
     },
     // ── versions ────────────────────────────────────────────────────────────
     ToolSpec {
         name: "save_document_version",
         group: Toolset::Versions,
-        callers: Callers::Both,
+        callers: Callers::PersonOrGlobalBot,
         family: HandlerFamily::Workspace,
         policy: EDIT_ONE,
         safety: CREATE_NON_IDEMPOTENT,
-        bot_supported: false,
+        bot_supported: true,
     },
     ToolSpec {
         name: "list_document_versions",
         group: Toolset::Versions,
-        callers: Callers::Both,
+        callers: Callers::PersonOrGlobalBot,
         family: HandlerFamily::Workspace,
         policy: READ_ONE,
         safety: READ_SAFETY,
-        bot_supported: false,
+        bot_supported: true,
     },
     ToolSpec {
         name: "compare_document_versions",
         group: Toolset::Versions,
-        callers: Callers::Both,
+        callers: Callers::PersonOrGlobalBot,
         family: HandlerFamily::Workspace,
         policy: READ_ONE,
         safety: READ_SAFETY,
-        bot_supported: false,
+        bot_supported: true,
     },
     ToolSpec {
         name: "restore_document_version",
         group: Toolset::Versions,
-        callers: Callers::Both,
+        callers: Callers::PersonOrGlobalBot,
         family: HandlerFamily::Workspace,
         policy: EDIT_ONE,
         safety: DESTRUCTIVE_IDEMPOTENT,
-        bot_supported: false,
+        bot_supported: true,
     },
     // ── tasks ───────────────────────────────────────────────────────────────
     ToolSpec {
@@ -768,6 +781,15 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     // ── bots ────────────────────────────────────────────────────────────────
     ToolSpec {
+        name: "list_waiting_cards",
+        group: Toolset::Bots,
+        callers: Callers::GlobalBotOnly,
+        family: HandlerFamily::BotDomain,
+        policy: None,
+        safety: READ_SAFETY,
+        bot_supported: true,
+    },
+    ToolSpec {
         name: "list_bots",
         group: Toolset::Bots,
         callers: Callers::Both,
@@ -779,11 +801,11 @@ pub const REGISTRY: &[ToolSpec] = &[
     ToolSpec {
         name: "create_bot",
         group: Toolset::Bots,
-        callers: Callers::PersonOnly,
+        callers: Callers::PersonOrGlobalBot,
         family: HandlerFamily::BotDomain,
         policy: None,
         safety: WRITE_IDEMPOTENT,
-        bot_supported: false,
+        bot_supported: true,
     },
     ToolSpec {
         name: "handoff_in_room",
@@ -883,7 +905,7 @@ pub fn is_eligible(entry: &ToolSpec, selection: &CatalogSelection) -> bool {
     if !selection.capabilities.allows(entry.name) {
         return false;
     }
-    if selection.caller == CallerKind::Bot && !entry.bot_supported {
+    if selection.caller != CallerKind::Person && !entry.bot_supported {
         return false;
     }
     if !entry.callers.allows(selection.caller) {

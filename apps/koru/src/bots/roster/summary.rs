@@ -33,39 +33,13 @@ pub(super) fn caption(bot: &RosterBot, lang: koru_i18n::Lang) -> String {
         .unwrap_or_default()
 }
 
-/// A semibold Bot name above its last message (or amber allowance-paused status),
-/// both at the UI's 14 px.
-pub(super) fn labels(
+pub(super) fn placement_caption(
     bot: &RosterBot,
-    selected: bool,
     lang: koru_i18n::Lang,
     movement: Option<koru_ai_ui::bot_move::Badge>,
-    allowance_subline: Option<String>,
-) -> El {
-    let mut labels = col("Bot labels").fill().gap(Space::S1).child(
-        text(&bot.name)
-            .named("Bot name")
-            .role(roles::UI)
-            .ink(if selected {
-                Ink::Primary
-            } else {
-                Ink::Secondary
-            })
-            .weight(koru_draw::theme::FontWeight::SemiBold)
-            .truncate(),
-    );
-    if let Some(subline) = allowance_subline {
-        labels = labels.child(
-            text(subline)
-                .named("Bot allowance paused")
-                .role(roles::META)
-                .ink(Ink::Notice)
-                .truncate(),
-        );
-        return labels;
-    }
+) -> String {
     use koru_ai_ui::bot_move::Badge;
-    let preview = match movement {
+    match movement {
         Some(Badge::Cloud) => "Moving to cloud…".into(),
         Some(Badge::UpgradeToDesktop) => "Upgrading to desktop…".into(),
         Some(Badge::DowngradeToLight) => "Downgrading to light…".into(),
@@ -83,25 +57,7 @@ pub(super) fn labels(
             }
         }
         None => caption(bot, lang),
-    };
-    if !preview.is_empty() {
-        labels = labels.child(
-            text(preview)
-                .named("Bot last message")
-                .role(roles::UI)
-                .ink(
-                    if movement.is_some_and(|m| {
-                        !matches!(m, Badge::Ready | Badge::Desktop | Badge::Disconnected)
-                    }) {
-                        Ink::Accent
-                    } else {
-                        Ink::Hint
-                    },
-                )
-                .truncate(),
-        );
     }
-    labels
 }
 
 impl BotsRoster {

@@ -993,8 +993,17 @@ fn code_home_new_worktree_defaults_to_dot_wt_and_accepts_custom_location() {
         other => panic!("unexpected action: {other:?}"),
     }
 
-    // Clear busy via error, pick a custom location, and resubmit.
+    // The creation fails; Escape brings the form back as it was filled in.
+    // Pick a custom location there and resubmit.
     home.set_error("name taken".into());
+    home.key(
+        &mut ws,
+        &Key::Named(NamedKey::Escape),
+        None,
+        ModifiersState::empty(),
+    );
+    assert_eq!(home.take_action(), None);
+    assert_eq!(home.tab_title(), "New worktree");
     home.set_worktree_folder(PathBuf::from("D:/custom-wt"));
     home.key(
         &mut ws,
@@ -1012,15 +1021,203 @@ fn code_home_new_worktree_defaults_to_dot_wt_and_accepts_custom_location() {
         other => panic!("unexpected action: {other:?}"),
     }
 
-    // Escape cancels the New worktree page.
+    // Escape leaves the failed creation for the form, then cancels the form.
     home.set_error("retry".into());
-    home.key(
-        &mut ws,
-        &Key::Named(NamedKey::Escape),
+    for expected in [None, Some(CodeHomeAction::Cancel)] {
+        home.key(
+            &mut ws,
+            &Key::Named(NamedKey::Escape),
+            None,
+            ModifiersState::empty(),
+        );
+        assert_eq!(home.take_action(), expected);
+    }
+}
+
+/// **Pressing *Create worktree* turns the form into the list of what Koru is
+/// doing**, and the list is the host's own: a step is done, running or still
+/// to come by where the host says it is, a fetch appears only for a remote
+/// base, and the files being checked out are counted. A failure stops on the
+/// step it reached with Git's words under it, and *Retry* asks for exactly
+/// the same worktree again.
+#[test]
+fn creating_a_worktree_shows_the_hosts_steps_and_a_failure_can_be_retried() {
+    use std::path::PathBuf;
+
+    use koru_core::schema::WorkspaceDoc;
+    use koru_session_protocol::{WorktreeCreateProgress, WorktreeCreateStep};
+    use koru_ui::progress_bar::ProgressMode;
+    use koru_workspace_host::View;
+    use vello::Scene;
+    use vello::kurbo::Affine;
+    use winit::keyboard::{Key, ModifiersState, NamedKey};
+
+    use super::agent_option::AgentOption;
+    use super::home::{CodeHomeAction, CodeHomeView, NewWorktreeContext, StepState};
+
+    let agents = vec![AgentOption {
+        id: "agent-claude".into(),
+        label: "Claude".into(),
+        model: "default".into(),
+        mode: String::new(),
+        ready: true,
+        readiness: koru_ai_ui::agent_catalog::config::picker::Readiness::Ready,
+        reasoning: koru_ai_core::ReasoningChoice::Default,
+        fast: None,
+    }];
+    let mut home = CodeHomeView::new(agents);
+    let mut ws = WorkspaceDoc::create(koru_core::ids::WorkspaceId::new(), "test").unwrap();
+    home.set_viewport(960.0, 720.0);
+    home.enter_new_worktree(
+        NewWorktreeContext {
+            project_id: ProjectId::mint(),
+            project_name: "koru-mono".into(),
+            project_root: PathBuf::from("D:/work/koru-mono"),
+            base: "origin/main".into(),
+            parent_folder: PathBuf::from("D:/work/koru-mono/.wt"),
+            custom_folder: false,
+        },
         None,
-        ModifiersState::empty(),
     );
-    assert_eq!(home.take_action(), Some(CodeHomeAction::Cancel));
+    for ch in "evernote".chars() {
+        let s = ch.to_string();
+        home.key(
+            &mut ws,
+            &Key::Character(s.as_str().into()),
+            Some(&s),
+            ModifiersState::empty(),
+        );
+    }
+    assert_eq!(home.create_rows(), None);
+    let enter = Key::Named(NamedKey::Enter);
+    home.key(&mut ws, &enter, None, ModifiersState::empty());
+    let asked = home.take_action().expect("the creation was asked for");
+
+    // The tab names the worktree from the first frame, and nothing is
+    // placed on a step until the host has said where it is.
+    assert_eq!(home.tab_title(), "evernote · Creating…");
+    let labels = |home: &CodeHomeView| -> Vec<(StepState, String)> {
+        home.create_rows()
+            .unwrap()
+            .into_iter()
+            .map(|row| (row.state, row.label))
+            .collect()
+    };
+    assert_eq!(
+        labels(&home),
+        [
+            (StepState::Waiting, "Check the name".to_owned()),
+            (StepState::Waiting, "Check out files".to_owned()),
+            (StepState::Waiting, "Save the worktree".to_owned()),
+            (StepState::Waiting, "Start Claude".to_owned()),
+        ]
+    );
+    // Keys are swallowed while it runs: nothing can be asked twice.
+    home.key(&mut ws, &enter, None, ModifiersState::empty());
+    assert_eq!(home.take_action(), None);
+
+    let progress = |step, files_done| WorktreeCreateProgress {
+        step,
+        fetch_ref: Some("origin/main".into()),
+        fetch_failed: true,
+        setup: Some("cargo fetch".into()),
+        files_done,
+        files_total: Some(6210),
+    };
+    // No word from the host changes nothing; the same word twice asks for
+    // no second frame.
+    assert!(!home.set_create_progress(None));
+    assert!(home.set_create_progress(Some(progress(WorktreeCreateStep::Checkout, Some(1840)))));
+    assert!(!home.set_create_progress(Some(progress(WorktreeCreateStep::Checkout, Some(1840)))));
+
+    let rows = home.create_rows().unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|row| (row.state, row.label.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (StepState::Done, "Check the name"),
+            (StepState::Done, "Fetch origin/main"),
+            (StepState::Running, "Check out files"),
+            (StepState::Waiting, "Save the worktree"),
+            (StepState::Waiting, "Run setup"),
+            (StepState::Waiting, "Start Claude"),
+        ]
+    );
+    assert_eq!(
+        rows[1].note.as_deref(),
+        Some("Couldn’t reach the remote; used the local copy")
+    );
+    assert_eq!(rows[2].note.as_deref(), Some("1840 of 6210 files"));
+    match rows[2].bar {
+        Some(ProgressMode::Determinate(fraction)) => {
+            assert!((fraction - 1840.0 / 6210.0).abs() < 1e-6);
+        }
+        other => panic!("the checkout is measured: {other:?}"),
+    }
+    assert_eq!(rows[4].aside.as_deref(), Some("cargo fetch"));
+
+    // It fails where it was: the step carries Git's words, and the page
+    // offers the form or the same request.
+    home.set_error("error: unable to create file: Filename too long".into());
+    assert_eq!(home.tab_title(), "evernote · Failed");
+    let rows = home.create_rows().unwrap();
+    assert_eq!(rows[2].state, StepState::Failed);
+    assert_eq!(
+        rows[2].error.as_deref(),
+        Some("error: unable to create file: Filename too long")
+    );
+    assert_eq!((rows[2].bar, rows[2].note.as_deref()), (None, None));
+    // A late answer about the creation that failed is not a new step.
+    assert!(!home.set_create_progress(Some(progress(WorktreeCreateStep::Save, None))));
+
+    // Drawn, the two answers are where the form's buttons were.
+    let mut scene = Scene::new();
+    let workspace = koru_workspace::Workspace::new(
+        WorkspaceDoc::create(koru_core::WorkspaceId::new(), "t").unwrap(),
+    );
+    let images = koru_draw::ImageCache::new();
+    home.draw(
+        &mut scene,
+        &workspace,
+        &images,
+        Affine::IDENTITY,
+        false,
+        (0.0, 0.0),
+    );
+    let (back, retry) = home.failed_rects().expect("a failure offers two answers");
+    assert!(back.x + back.w <= retry.x);
+
+    // Retry is the default answer, and asks for exactly what was asked.
+    home.key(&mut ws, &enter, None, ModifiersState::empty());
+    assert_eq!(home.take_action(), Some(asked));
+    assert_eq!(home.tab_title(), "evernote · Creating…");
+    assert!(
+        home.create_rows()
+            .unwrap()
+            .iter()
+            .all(|row| row.state == StepState::Waiting && row.error.is_none())
+    );
+
+    // Back to form, by the pointer this time: the name is still there.
+    home.set_error("name taken".into());
+    home.draw(
+        &mut scene,
+        &workspace,
+        &images,
+        Affine::IDENTITY,
+        false,
+        (0.0, 0.0),
+    );
+    let (back, _) = home.failed_rects().unwrap();
+    home.mouse_down(&mut ws, back.x + 4.0, back.y + 4.0, false);
+    assert_eq!(home.create_rows(), None);
+    assert_eq!(home.tab_title(), "New worktree");
+    home.key(&mut ws, &enter, None, ModifiersState::empty());
+    assert!(matches!(
+        home.take_action(),
+        Some(CodeHomeAction::CreateWorktree { name, .. }) if name == "evernote"
+    ));
 }
 
 #[test]

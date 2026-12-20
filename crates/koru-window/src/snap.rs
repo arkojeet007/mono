@@ -114,7 +114,7 @@ pub enum Placement {
 /// which is why this asks the OS directly — the same reason and the same call
 /// `hairline::edges` makes.
 #[cfg(windows)]
-fn work_area(monitor: &winit::monitor::MonitorHandle) -> Option<(i32, i32, i32, i32)> {
+pub fn work_area(monitor: &winit::monitor::MonitorHandle) -> Option<(i32, i32, i32, i32)> {
     use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFO};
     use winit::platform::windows::MonitorHandleExtWindows;
 

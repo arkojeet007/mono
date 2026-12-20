@@ -81,7 +81,12 @@ pub fn logo_brush() -> &'static ImageBrush {
 /// weights eliminates both artifacts and preserves pure edge hues at every
 /// small size (16–64 px).
 fn resample_master(size: u32) -> image::RgbaImage {
-    let src = master();
+    resample_icon(master(), size)
+}
+
+/// Apply the product mark's linear, premultiplied downsampling to a
+/// square RGBA icon, including a Bot face rendered on a transparent tile.
+pub fn resample_icon(src: &image::RgbaImage, size: u32) -> image::RgbaImage {
     let (src_w, src_h) = src.dimensions();
     let dst = size.max(1) as usize;
     if dst == src_w as usize && dst == src_h as usize {

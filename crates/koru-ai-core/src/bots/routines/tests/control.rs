@@ -96,6 +96,7 @@ fn routine_control_replies_roundtrip_with_their_stable_spelling() {
     let schedule_id = ScheduleId::from_uuid(id(5));
     let control = BotResponse::RoutineControl {
         control: BotRoutineControl {
+            importance: Default::default(),
             schedule_id,
             action: BotRoutineControlAction::Enable,
             outcome: RoutineControlOutcome::AlreadyApplied,

@@ -17,6 +17,14 @@ pub(super) struct Navigation {
     // The local Routine snapshot is frozen for the duration of a cloud move.
     cloud_queues: std::collections::HashMap<BotId, bool>,
     pub current: Option<ChatId>,
+    pub pending_threads: Option<(BotId, threads::RowIntent)>,
+    floating: Vec<uuid::Uuid>,
+    float_request: Option<FloatRequest>,
+}
+
+enum FloatRequest {
+    Bot(BotId, Words, Option<(i32, i32)>),
+    Room(ChatId),
 }
 
 pub(super) struct Drag {
@@ -96,12 +104,152 @@ impl BotsRoster {
             .take()
             .filter(|&bot| self.has(bot) && self.desktop(bot))
     }
+
+    pub(crate) fn set_floating(&mut self, ids: &[uuid::Uuid]) -> bool {
+        if self.navigation.floating == ids {
+            return false;
+        }
+        self.navigation.floating = ids.to_vec();
+        true
+    }
+    pub(crate) fn floating(&self, bot: BotId) -> bool {
+        self.navigation.floating.contains(&bot.as_uuid())
+    }
+    pub(crate) fn global_home(&self, id: uuid::Uuid) -> Option<koru_core::WorkspaceId> {
+        if self.listener.is_none() || self.writes_blocked() || self.problem.is_some() {
+            return None;
+        }
+        let snapshot = self.snapshot.as_ref().filter(|s| s.features.scope)?;
+        let bot = snapshot.bots.iter().find(|b| {
+            b.id.as_uuid() == id
+                && b.lifecycle.is_active()
+                && b.summary
+                    .as_ref()
+                    .is_some_and(|s| s.scope == koru_ai_core::bots::BotScope::Profile)
+        })?;
+        Some(koru_core::WorkspaceId::from_uuid(
+            bot.home_workspace.as_uuid(),
+        ))
+    }
+
+    pub(crate) fn float_action(&self, bot: BotId) -> Option<Words> {
+        let row = self.row(bot)?;
+        (koru_window::non_activating::is_supported()
+            && (self.workspace == Some(row.home) || self.global_home(bot.as_uuid()).is_some())
+            && !self.writes_blocked()
+            && !row.archived)
+            .then(|| {
+                if self.floating(bot) {
+                    Words::FloatBotBack
+                } else {
+                    Words::SmallChatFloat
+                }
+            })
+    }
+    pub(crate) fn float_label(&self, bot: &RosterBot) -> String {
+        if self.floating(bot.id) {
+            t(self.lang, Words::FloatBotBack).to_owned()
+        } else {
+            koru_i18n::fill(t(self.lang, Words::FloatBotName), &[&bot.name])
+        }
+    }
+    pub(crate) fn request_float(
+        &mut self,
+        bot: BotId,
+        action: Words,
+        at: Option<(i32, i32)>,
+    ) -> bool {
+        if self.float_action(bot) != Some(action) {
+            return false;
+        }
+        self.navigation.float_request = Some(FloatRequest::Bot(bot, action, at));
+        true
+    }
+    pub(crate) fn floating_room_owner(&self, chat: ChatId) -> Option<&RosterBot> {
+        let room = self.listed_room(chat)?;
+        if self.writes_blocked()
+            || room.lifecycle != "active"
+            || self.workspace?.as_uuid() != room.room.workspace_id
+        {
+            return None;
+        }
+        self.row(BotId::from_uuid(room.bot?))
+            .filter(|owner| !owner.archived)
+    }
+    pub(crate) fn can_float_room(&self, chat: ChatId) -> bool {
+        koru_window::non_activating::is_supported()
+            && !self.navigation.floating.contains(&chat.as_uuid())
+            && self.floating_room_owner(chat).is_some()
+    }
+    pub(crate) fn request_float_room(&mut self, chat: ChatId) -> bool {
+        if !self.can_float_room(chat) {
+            return false;
+        }
+        self.navigation.float_request = Some(FloatRequest::Room(chat));
+        true
+    }
+    pub(crate) fn take_float(&mut self) -> Option<koru_workspace_host::FloatCommand> {
+        use koru_workspace_host::{FloatCommand, ItemAction};
+        let (id, action) = match self.navigation.float_request.take()? {
+            FloatRequest::Bot(bot, word, at) if self.float_action(bot) == Some(word) => {
+                let action = if word == Words::FloatBotBack {
+                    ItemAction::Dock
+                } else {
+                    ItemAction::Pin(at)
+                };
+                (bot.as_uuid(), action)
+            }
+            FloatRequest::Room(chat) if self.can_float_room(chat) => {
+                (chat.as_uuid(), ItemAction::Pin(None))
+            }
+            _ => return None,
+        };
+        Some(FloatCommand::Item {
+            workspace: koru_core::WorkspaceId::from_uuid(self.workspace?.as_uuid()),
+            id,
+            action,
+        })
+    }
+    pub(crate) fn drop_outside(&mut self, (x, y): (f32, f32), viewport: (f32, f32)) -> bool {
+        let Some(bot) = self.carried_bot() else {
+            return false;
+        };
+        if x >= 0. && y >= 0. && x < viewport.0 && y < viewport.1 {
+            return false;
+        }
+        self.cancel_drag();
+        self.request_float(
+            bot,
+            Words::SmallChatFloat,
+            Some((x.round() as i32, y.round() as i32)),
+        )
+    }
+    pub(crate) fn current_thread(&self, bot: BotId) -> Option<ChatId> {
+        self.navigation
+            .current
+            .filter(|_| self.selected == Some(bot))
+    }
     pub(crate) fn set_current_conversation(&mut self, current: Option<(BotId, ChatId)>) -> bool {
         let chat = current.map(|(_, chat)| chat);
-        let bot = current.map(|(bot, _)| bot);
+        let bot = current
+            .filter(|(_, chat)| !self.rooms().iter().any(|r| r.thread == chat.as_uuid()))
+            .map(|(bot, _)| bot);
         let changed = self.navigation.current != chat || self.selected != bot;
         self.navigation.current = chat;
+        if self.selected != bot {
+            self.threads = Default::default();
+        }
+        if self
+            .navigation
+            .pending_threads
+            .is_some_and(|(id, _)| Some(id) != bot)
+        {
+            self.navigation.pending_threads = None;
+        }
         self.selected = bot;
+        if changed {
+            self.keep_focus();
+        }
         changed
     }
 
@@ -124,6 +272,9 @@ impl BotsRoster {
         let Some(key) = self.with_input_frame(area, top, |_, frame| frame.hit_at(x, y)) else {
             return false;
         };
+        if self.thread_menu(key) || self.room_menu(key, (x, y)) {
+            return true;
+        }
         let bot = self
             .bots
             .iter()
@@ -134,6 +285,7 @@ impl BotsRoster {
                     || key == more_key(*bot)
                     || key == control_key(*bot)
                     || key == archived_key(*bot)
+                    || self.thread_control_owner(key) == Some(*bot)
             });
         let Some(bot) = bot else {
             return false;
@@ -274,9 +426,12 @@ impl BotsRoster {
     pub(super) fn navigation_workspace_changed(&mut self) {
         self.navigation.drag = None;
         self.navigation.menu = None;
+        self.navigation.floating.clear();
+        self.navigation.float_request = None;
         self.navigation.unread.clear();
         self.navigation.cloud_queues.clear();
         self.navigation.current = None;
+        self.navigation.pending_threads = None;
     }
 
     pub(super) fn carried_key(&self) -> Option<Key> {
@@ -319,6 +474,7 @@ impl BotsRoster {
             return false;
         }
         self.navigation.unread = unread;
+        self.keep_focus();
         true
     }
 }

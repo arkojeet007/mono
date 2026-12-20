@@ -34,10 +34,70 @@ impl Boundary {
                 {
                     return Err(Error::RecoveryPending);
                 }
-                let backend = self.backend(ReadAuthority {
-                    owner: record.store.user_scope,
+                if let Some(directed) = record
+                    .prepared
+                    .directed
+                    .filter(|d| d.edit != koru_bots_engine::operations::PageEdit::FullPage)
+                {
+                    let grant = koru_ai_server::NativeStoreAuthority {
+                        workspace: record.store.workspace,
+                        owner_scope: record.store.user_scope,
+                        expected_profile: directed.profile,
+                        directed: Some((directed.home, directed.request)),
+                    };
+                    use koru_ai_server::PageProof;
+                    use koru_bots_engine::operations::PageEdit;
+                    let proof = match directed.edit {
+                        PageEdit::AddImage => PageProof::Image,
+                        PageEdit::Restore => PageProof::Restore,
+                        PageEdit::SaveVersion => PageProof::Version,
+                        PageEdit::FileNote(file) => PageProof::Note(file),
+                        // No durable Store receipt identifies this replacement.
+                        // Even a matching image may predate the operation.
+                        PageEdit::FullPage => unreachable!(),
+                        PageEdit::ReplaceImage => {
+                            return Ok(workspace::RecoveryReply::Evidence(None));
+                        }
+                    };
+                    let result = koru_ai_server::prove_page_edit(
+                        self.store.clone(),
+                        grant,
+                        record.store.document,
+                        record.key.mark(directed.edit),
+                        proof,
+                    );
+                    let proof = match result {
+                        Ok(evidence) => evidence,
+                        Err(e)
+                            if matches!(
+                                e.code.as_str(),
+                                "permission_denied" | "document_not_found" | "not_found"
+                            ) =>
+                        {
+                            None
+                        }
+                        Err(e) => return Err(native_error(e)),
+                    };
+                    return Ok(workspace::RecoveryReply::Evidence(
+                        proof.map(|e| writes::outcome(&record, e)),
+                    ));
+                }
+                let authority = koru_ai_server::NativeStoreAuthority {
+                    owner_scope: record.store.user_scope,
                     workspace: record.store.workspace,
-                })?;
+                    directed: record.prepared.directed.map(|d| (d.home, d.request)),
+                    expected_profile: if let Some(d) = record.prepared.directed {
+                        d.profile
+                    } else {
+                        self.store_authority(ReadAuthority {
+                            owner: record.store.user_scope,
+                            directed: None,
+                            workspace: record.store.workspace,
+                        })?
+                        .expected_profile
+                    },
+                };
+                let backend = koru_ai_server::native_store_backend(self.store.clone(), authority);
                 let description = NativeWriteDescription {
                     kind: match record.prepared.kind {
                         NativeEffectKind::CreateDocument => NativeWriteKind::Created,

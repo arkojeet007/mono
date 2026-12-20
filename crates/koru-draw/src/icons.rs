@@ -275,6 +275,8 @@ pub const CORNERS_OUT: char = '\u{E1D0}';
 /// arrow leaving its top-right corner. The conventional "open in new window"
 /// glyph, used for tearing a document tab off the strip.
 pub const POP_OUT: char = '\u{E5DE}';
+/// Phosphor picture-in-picture, used for floating chat bubbles.
+pub const PICTURE_IN_PICTURE: char = '\u{E64C}';
 /// Pin a window above the others — `ph-push-pin`. Drawn in the accent colour
 /// while the window is pinned, dim when it is not; one glyph, tinted by state.
 pub const PUSH_PIN: char = '\u{E3E2}';
@@ -449,6 +451,13 @@ pub const ARCHIVE: char = '\u{E00E}';
 pub const UNARCHIVE: char = '\u{EE54}';
 /// See [`SUN`]. Upcoming.
 pub const CARET_DOUBLE_RIGHT: char = '\u{E12A}';
+/// Result priorities, from the same Phosphor family.
+pub const CARET_DOUBLE_UP: char = '\u{E12C}';
+pub const CARET_DOUBLE_DOWN: char = '\u{E126}';
+pub const EQUALS: char = '\u{E21C}';
+/// Multiple routine results.
+pub const STACK: char = '\u{E466}';
+pub const CHECKS: char = '\u{E53A}';
 /// See [`SUN`]. Later.
 pub const CLOCK_COUNTDOWN: char = '\u{ED2C}';
 /// Keyboard Enter / Return — `ph-key-return`. Footer chords and shortcut
@@ -593,7 +602,7 @@ pub fn for_scheme(url: Option<&str>) -> char {
 pub const MEGAPHONE: char = '\u{e324}';
 
 /// Every icon, for tests and for a future picker.
-pub const ALL: [(&str, char); 164] = [
+pub const ALL: [(&str, char); 170] = [
     ("GRAPH", GRAPH),
     ("TERMINAL", TERMINAL),
     ("TABLE_COMPACT", TABLE_COMPACT),
@@ -674,6 +683,7 @@ pub const ALL: [(&str, char); 164] = [
     ("WINDOW_RESTORE", WINDOW_RESTORE),
     ("CORNERS_OUT", CORNERS_OUT),
     ("POP_OUT", POP_OUT),
+    ("PICTURE_IN_PICTURE", PICTURE_IN_PICTURE),
     ("PUSH_PIN", PUSH_PIN),
     ("STAR", STAR),
     ("CARET_LEFT", CARET_LEFT),
@@ -730,6 +740,11 @@ pub const ALL: [(&str, char); 164] = [
     ("ARCHIVE", ARCHIVE),
     ("UNARCHIVE", UNARCHIVE),
     ("CARET_DOUBLE_RIGHT", CARET_DOUBLE_RIGHT),
+    ("CARET_DOUBLE_DOWN", CARET_DOUBLE_DOWN),
+    ("CARET_DOUBLE_UP", CARET_DOUBLE_UP),
+    ("CHECKS", CHECKS),
+    ("EQUALS", EQUALS),
+    ("STACK", STACK),
     ("CLOCK_COUNTDOWN", CLOCK_COUNTDOWN),
     ("KEY_RETURN", KEY_RETURN),
     ("PHONE", PHONE),

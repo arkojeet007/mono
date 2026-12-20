@@ -2,6 +2,7 @@
 //! Durable attachment metadata. The gateway validates and publishes bytes;
 //! the engine owns the staged identity and binds it atomically to a message.
 //! No file access or provider-session cleanup belongs in this module.
+use crate::membership::bot_workspace;
 use crate::{
     Database, Error,
     messages::{self, Person},
@@ -103,6 +104,10 @@ pub enum Command {
         cutoff_ms: i64,
     },
     SendReceipt {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace: Option<Uuid>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_card: Option<koru_ai_core::bots::queue::CardSource>,
         envelope: crate::messages::Envelope,
     },
     /// Routing distinguishes an absent ordinary chat from an engine thread.
@@ -161,9 +166,13 @@ pub fn handle(db: &mut Database, request: Request) -> Result<Reply, Error> {
         Command::Home { thread } => {
             messages::authorize_including_drafts(&db.connection, &who, thread)?;
             let home: String = db.connection.query_row(
-                "SELECT COALESCE(json_extract(CAST(b.access AS TEXT),'$.workspace'),rf.workspace_id)
+                concat!(
+                    "SELECT ",
+                    bot_workspace!(home_or_room),
+                    "
                  FROM threads t LEFT JOIN bots b ON b.id=t.bot
-                 LEFT JOIN room_floor rf ON rf.thread=t.id WHERE t.id=?1",
+                 LEFT JOIN room_floor rf ON rf.thread=t.id WHERE t.id=?1"
+                ),
                 [thread.to_string()],
                 |r| r.get(0),
             )?;
@@ -181,9 +190,13 @@ pub fn handle(db: &mut Database, request: Request) -> Result<Reply, Error> {
         } => db
             .collect_attachment(&who, thread, id, cutoff_ms)
             .map(Reply::Collect),
-        Command::SendReceipt { envelope } => {
-            db.message_receipt(&who, &envelope).map(Reply::Receipt)
-        }
+        Command::SendReceipt {
+            workspace,
+            envelope,
+            from_card,
+        } => db
+            .message_receipt_at(&who, &envelope, from_card, workspace)
+            .map(Reply::Receipt),
         Command::Probe { thread } => {
             let exists: bool = db.connection.query_row(
                 "SELECT EXISTS(SELECT 1 FROM threads WHERE id=?1)",

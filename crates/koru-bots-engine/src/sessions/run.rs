@@ -37,7 +37,7 @@ fn prompt_context(common: &str, pages: Context) -> PromptContext {
 }
 
 pub(super) fn run(
-    start: Start,
+    mut start: Start,
     database: Arc<Mutex<BotDatabase>>,
     stop: Arc<AtomicBool>,
     commands: mpsc::Receiver<Control>,
@@ -48,10 +48,32 @@ pub(super) fn run(
     let thread = start.thread;
     let provider_name = start.request.provider.as_str().to_owned();
     let orientation = start.port.instructions();
-    let pages = start.port.context(thread).inspect_err(|error| {
+    let mut pages = start.port.context(thread).inspect_err(|error| {
         tracing::warn!(target: "koru::bots", event = "session.context_failed", %thread, %error);
     })?;
+    let selection = pages.launch.take();
+    if selection == Some(crate::reach::Launch::Skip) {
+        return Ok(());
+    }
     let mut context = prompt_context(&orientation.text, pages);
+    if let Some(crate::reach::Launch::Start {
+        task: Some(task), ..
+    }) = selection
+    {
+        if !task.wide() {
+            start.request.working_directory = start.port.limited_directory(task.workspace)?;
+            tracing::info!(target:"koru_bots::scope",%thread,workspace=%task.workspace,"limited working folder");
+        }
+        context.instructions.push_str(&format!(
+            "\nRequest workspace: {}. This task may work in {}.",
+            task.workspace,
+            if task.wide() {
+                "the current profile"
+            } else {
+                "this workspace only"
+            }
+        ));
+    }
     let mut notice = orientation.notice;
     if let Some(assigned) = start.port.assigned_instructions() {
         context.instructions.push_str("\n\n");
@@ -69,6 +91,13 @@ pub(super) fn run(
     // *Start new*: the saved session is the one that would not start.
     let previous = previous
         .filter(|_| !start.fresh)
+        .filter(|row| match selection {
+            Some(crate::reach::Launch::Start { resume, .. }) if resume != Some(row.session) => {
+                tracing::info!(target:"koru_bots::scope",%thread,"session limits changed");
+                false
+            }
+            _ => true,
+        })
         // A session saved before the Bot moved ran in its old folder.
         .filter(|row| {
             start

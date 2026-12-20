@@ -12,8 +12,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use koru_session_client::{ClientError, SessionClient};
 use koru_session_protocol::{
     ErrorCode, PendingTaskResult, ProjectGitSettings, ProjectId, RemovalCheck,
-    RemoveWorktreeOutcome, SessionFailure, WorktreeCreated, WorktreeListOutcome, WorktreeStartSpec,
-    WorktreeStatus,
+    RemoveWorktreeOutcome, SessionFailure, WorktreeCreateProgress, WorktreeCreated,
+    WorktreeListOutcome, WorktreeStartSpec, WorktreeStatus,
 };
 
 use super::{BackendEvent, BackendSink, protocol_offer, send};
@@ -34,6 +34,12 @@ pub enum CodeRequest {
         base: String,
         folder: Option<String>,
         start: Option<WorktreeStartSpec>,
+    },
+    /// How far the running creation of `name` has got. A read, so it travels
+    /// on the other connection from the creation it asks about.
+    CreateProgress {
+        project: ProjectId,
+        name: String,
     },
     PendingTask {
         project: ProjectId,
@@ -99,6 +105,13 @@ pub enum CodeResponse {
     WorktreeCreated {
         project: ProjectId,
         created: WorktreeCreated,
+    },
+    /// `None` when the creation has ended, never started, or the host is
+    /// too old to say.
+    CreateProgress {
+        project: ProjectId,
+        name: String,
+        progress: Option<WorktreeCreateProgress>,
     },
     PendingTask {
         project: ProjectId,
@@ -325,6 +338,14 @@ fn run_once(client: &SessionClient, request: CodeRequest) -> Result<CodeResponse
             let created = client.create_worktree(project, name, base, folder, start)?;
             Ok(CodeResponse::WorktreeCreated { project, created })
         }
+        CodeRequest::CreateProgress { project, name } => {
+            let progress = client.create_worktree_progress(project, name.clone())?;
+            Ok(CodeResponse::CreateProgress {
+                project,
+                name,
+                progress,
+            })
+        }
         CodeRequest::PendingTask { project, path } => {
             let result = client.pending_task(project, path.clone())?;
             Ok(CodeResponse::PendingTask {
@@ -401,5 +422,32 @@ fn map_client_error(error: ClientError) -> SessionFailure {
             code: ErrorCode::Internal,
             message: "unexpected response from session host".to_owned(),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// **The progress question is a read.** Mutations travel one at a time on
+    /// their own connection, and the creation it asks about is holding that
+    /// connection for as long as it runs: a question queued behind it would be
+    /// answered only once there was nothing left to ask.
+    #[test]
+    fn a_progress_question_does_not_wait_behind_the_creation_it_asks_about() {
+        let project = ProjectId::mint();
+        let create = CodeRequest::CreateWorktree {
+            project,
+            name: "evernote".into(),
+            base: "origin/main".into(),
+            folder: None,
+            start: None,
+        };
+        let ask = CodeRequest::CreateProgress {
+            project,
+            name: "evernote".into(),
+        };
+        assert!(create.is_mutation());
+        assert!(!ask.is_mutation());
     }
 }

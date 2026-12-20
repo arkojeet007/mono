@@ -95,6 +95,10 @@ pub struct Receipt<T> {
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Message {
+    /// The service classified this message as a published Bot reply.
+    /// Absent on older services and for handovers, notes or stopped output.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub published_reply: bool,
     pub id: Uuid,
     pub sequence: u64,
     pub sender: String,

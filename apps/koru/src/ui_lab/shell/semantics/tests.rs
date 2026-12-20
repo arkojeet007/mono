@@ -690,6 +690,9 @@ fn a_request_for_something_the_frame_does_not_show_does_nothing() {
 
 #[test]
 fn the_revision_follows_what_is_published_and_not_the_pointer() {
+    // The revision includes the active theme. Hold it steady across both
+    // frames while the parallel preview stories exercise each theme.
+    let _theme = crate::tests::lock_theme();
     english(|| {
         let (mut lab, mut engine) = drawn();
         let opened = lab.semantics_revision();

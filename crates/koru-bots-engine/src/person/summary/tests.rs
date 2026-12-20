@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
+use crate::membership::local_workspace;
 use crate::routines::tests::Fixture;
 
 fn read(f: &Fixture) -> BotSummary {
@@ -14,7 +15,7 @@ fn read(f: &Fixture) -> BotSummary {
     page(
         &f.db.connection,
         &f.who,
-        id(workspace).unwrap(),
+        &local_workspace(id(workspace).unwrap()),
         &[f.bot.to_string()],
     )
     .unwrap()
@@ -210,7 +211,7 @@ fn preview_uses_only_published_own_main_words_and_is_bounded_and_redacted() {
         page(
             &f.db.connection,
             &foreign,
-            Uuid::new_v4(),
+            &local_workspace(Uuid::new_v4()),
             &[f.bot.to_string()]
         )
         .unwrap()
@@ -249,7 +250,7 @@ fn request_after_first_two_hundred_targets_is_counted_and_reachable() {
         .unwrap();
     }
     assert_eq!(read(&f).open_requests, 1);
-    let first = lists::activity_page(c, &f.who, workspace, None).unwrap();
+    let first = lists::activity_page(c, &f.who, &local_workspace(workspace), None).unwrap();
     assert_eq!(first["items"].as_array().unwrap().len(), 200);
     assert!(
         first["items"]
@@ -259,7 +260,7 @@ fn request_after_first_two_hundred_targets_is_counted_and_reachable() {
             .all(|v| v["needs_you"] == false)
     );
     let next = serde_json::from_value(first["next"].clone()).unwrap();
-    let second = lists::activity_page(c, &f.who, workspace, next).unwrap();
+    let second = lists::activity_page(c, &f.who, &local_workspace(workspace), next).unwrap();
     assert_eq!(second["items"].as_array().unwrap().len(), 5);
     assert_eq!(second["items"][4]["needs_you"], true);
     assert!(second["next"].is_null());
@@ -324,7 +325,7 @@ fn operation_attention_counts_only_with_a_current_needs_you_turn() {
     };
     let workspace = id(workspace).unwrap();
     let check = |expected| {
-        let summary = page(c, &who, workspace, &[bot.clone()]).unwrap();
+        let summary = page(c, &who, &local_workspace(workspace), &[bot.clone()]).unwrap();
         assert_eq!(summary[&id(bot.clone()).unwrap()].open_requests, expected);
         let activity = lists::activity(c, &who, workspace).unwrap();
         assert_eq!(

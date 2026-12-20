@@ -115,7 +115,14 @@ pub const MIN_PROTOCOL_VERSION: u32 = 1;
 /// expected active turn; unlike ordinary input it never starts a new turn.
 /// v26 adds initial-only managed input with retained, lease-independent replay.
 /// v27 adds the Koru Code worktree verbs behind the `code` capability.
-pub const MAX_PROTOCOL_VERSION: u32 = 27;
+/// v28 adds `create_worktree_progress` and its `worktree_create_progress`
+/// answer to that family: how far a running `create_worktree` has got, read
+/// on a second connection while the creation is still unanswered. New tags,
+/// so the version; a client asks only a v28 host, and against an older one
+/// the creation simply shows no steps.
+pub const MAX_PROTOCOL_VERSION: u32 = 28;
+/// The first version that answers `create_worktree_progress`.
+pub const CODE_CREATE_PROGRESS_PROTOCOL_VERSION: u32 = 28;
 /// The first version that carries the Koru Code worktree verbs behind the
 /// `code` capability (TECHNICAL.final §8).
 pub const CODE_PROTOCOL_VERSION: u32 = 27;

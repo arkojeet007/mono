@@ -94,6 +94,14 @@ impl ChatSurface {
         use std::hash::{Hash, Hasher};
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         self.bot_work_generation.hash(&mut hash);
+        self.pill_focus_key().hash(&mut hash);
+        for c in self.pill_controls() {
+            c.key.hash(&mut hash);
+            c.name.hash(&mut hash);
+            [c.bounds.x, c.bounds.y, c.bounds.w, c.bounds.h]
+                .map(f32::to_bits)
+                .hash(&mut hash);
+        }
         self.work_focus().hash(&mut hash);
         self.conversation_scroll.to_bits().hash(&mut hash);
         if let Some(open) = &self.bot_work {
@@ -172,10 +180,14 @@ impl ChatSurface {
                     name: t(self.lang, TextKey::AiReplyDetails).into(),
                 })
             })
+            .chain(self.pill_controls())
             .collect()
     }
 
     pub fn bot_work_focused_anchor(&self) -> Option<ElKey> {
+        if let Some(key) = self.pill_focus_key() {
+            return Some(key);
+        }
         if self.bot_work_open() {
             return None;
         }
@@ -188,6 +200,9 @@ impl ChatSurface {
     }
 
     pub fn activate_bot_work_anchor(&mut self, target: ElKey) -> bool {
+        if self.pill_access(target, true) {
+            return true;
+        }
         let reply = self
             .message_layouts
             .iter()
@@ -551,6 +566,9 @@ impl ChatSurface {
 
     pub fn focus_bot_work_control(&mut self, target: ElKey) -> bool {
         if !self.bot_work_open() {
+            if self.pill_access(target, false) {
+                return true;
+            }
             let reply = self
                 .message_layouts
                 .iter()

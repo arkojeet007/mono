@@ -177,6 +177,8 @@ pub(super) const RECORDS: &[Entry] = &[
         &[
             support("koru_workspace_host::View"),
             support("koru_workspace_host::Host"),
+            support("koru_workspace_host::FloatCommand"),
+            support("koru_workspace_host::ItemAction"),
             support("koru_workspace_host::run"),
             support("koru_workspace_host::run_with_args"),
             support("koru_workspace_host::ImeTarget"),
@@ -310,6 +312,8 @@ pub(super) const RECORDS: &[Entry] = &[
             (Platform::Ios, Availability::NativeOwned),
         ],
         &[
+            boundary("koru_workspace_host::hover_label::HoverLabel"),
+            boundary("koru_workspace_host::hover_label::HoverLabel::new"),
             boundary("koru_workspace_host::menus::Popup"),
             boundary("koru_workspace_host::menus::Popup::new"),
             boundary("koru_workspace_host::menus::Popup::show"),

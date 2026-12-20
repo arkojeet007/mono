@@ -247,6 +247,13 @@ fn v2_migration_preserves_history_without_pending_backfill() {
     f.db.connection
         .execute("ALTER TABLE routines ADD COLUMN deleted_at_ms INTEGER", [])
         .unwrap();
+    // The same applies to v10's importance column.
+    f.db.connection
+        .execute(
+            "ALTER TABLE routines ADD COLUMN importance TEXT NOT NULL DEFAULT 'normal'",
+            [],
+        )
+        .unwrap();
     let routine = f.create();
     let occurrence = Uuid::new_v4();
     let reply = Uuid::new_v4();

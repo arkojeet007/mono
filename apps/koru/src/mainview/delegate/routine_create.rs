@@ -80,7 +80,11 @@ impl MainView {
         modal.kind = modal::repeat::Kind::Repeat;
         let mut host = Host::new(bot, tab, name, draft.is_some());
         host.models = models;
-        if let Some(wire::Command::Create { run, .. }) = &draft {
+        if let Some(wire::Command::Create {
+            run, importance, ..
+        }) = &draft
+        {
+            host.importance = *importance;
             host.set_run(run);
         }
         modal.routine_creation = Some(host);
@@ -104,6 +108,7 @@ impl MainView {
             };
         }
         self.delegation = Some(modal);
+        self.sync_queue();
         true
     }
 
@@ -114,11 +119,18 @@ impl MainView {
         recurrence: koru_recurrence::RecurrenceRule,
         run: koru_ai_core::bots::routines::RoutineRun,
     ) -> bool {
-        let Some((bot, tab)) = self
+        let Some((bot, tab, importance, allowed)) = self
             .delegation
             .as_ref()
             .and_then(|m| m.routine_creation.as_ref())
-            .map(|c| (c.bot, c.tab))
+            .map(|c| {
+                (
+                    c.bot,
+                    c.tab,
+                    c.importance,
+                    c.uncertain || c.supported || c.importance.is_normal(),
+                )
+            })
         else {
             return false;
         };
@@ -126,7 +138,11 @@ impl MainView {
             self.delegation = None;
             return self.say_asking_tab_gone();
         };
-        let answer = view.create_routine(name, objective, recurrence, run);
+        let answer = if allowed {
+            view.create_routine(name, objective, recurrence, run, importance)
+        } else {
+            Err(koru_i18n::Key::ImportanceRejected)
+        };
         if let (Err(words), Some(modal)) = (answer, self.delegation.as_mut()) {
             modal.routine_answered(words);
         }

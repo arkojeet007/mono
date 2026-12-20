@@ -359,7 +359,6 @@ impl MainView {
     pub(super) fn set_ai_width(&mut self, w: f32) -> bool {
         let moved = self.ai_panel.set_full(w.clamp(AI_MIN_W, AI_MAX_W));
         if moved {
-            self.assignment_slot.resized();
             self.resolve_regions();
         }
         moved
@@ -1177,7 +1176,6 @@ impl MainView {
             return false;
         }
         if opening {
-            self.close_assignment_pane();
             self.context.set_immediately(false);
             self.ai_panel.set_immediately(false);
             self.ai_focused = false;
@@ -1193,9 +1191,6 @@ impl MainView {
     }
 
     pub(super) fn toggle_ai(&mut self) -> bool {
-        if self.close_assignment_pane() {
-            return true;
-        }
         // The one door the pane opens by; a build that hides Koru AI has no
         // pane to open (koru-features).
         if !koru_features::ai() {
@@ -1558,7 +1553,7 @@ impl MainView {
                 // (see the icon chain in `draw`), so its width has to agree.
                 let has_icon =
                     t.strip_shows_icon() || t.document.is_some_and(|d| note_documents.contains(&d));
-                (pinned, has_icon, t.show_title, t.label.clone())
+                (pinned, has_icon, t.show_title, t.strip_label().to_owned())
             })
             .collect();
         let widths: Vec<f32> = tab_data

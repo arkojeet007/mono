@@ -190,6 +190,9 @@ impl ExploreView {
         mods: winit::keyboard::ModifiersState,
     ) -> bool {
         use winit::keyboard::{Key, NamedKey};
+        if self.mode == NavigatorMode::Bots {
+            return self.bots.search_key(engine, key, text, mods);
+        }
         if !self.quick_filterable() {
             return false;
         }

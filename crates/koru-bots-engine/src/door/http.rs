@@ -249,12 +249,52 @@ fn rpc(door: &Door, bytes: &[u8]) -> Result<Option<Value>, Error> {
         "tools/call" => {
             let raw = serde_json::to_vec(&params).map_err(|_| Error::InvalidRequest)?;
             match door.call(&raw) {
+                Ok(value)
+                    if value["status"] == "refused" && value["workspace_limit"].is_string() =>
+                {
+                    serde_json::json!({
+                        "content":[{"type":"text","text":value["workspace_limit"]}],"structuredContent":value,"isError":true
+                    })
+                }
+                Ok(value) if value["status"] == "refused" && value["code"] == "tag_not_found" => {
+                    serde_json::json!({"content":[{"type":"text","text":value.to_string()}],"structuredContent":value,"isError":true})
+                }
                 Ok(value) => {
                     serde_json::json!({"content":[{"type":"text","text":value.to_string()}],"structuredContent":value,"isError":false})
                 }
                 Err(error) => {
                     let code = error.to_string();
-                    match schedule_reason(error, &params) {
+                    // Provider instructions, never UI text. The same answer
+                    // covers direct calls outside the advertised allowlist,
+                    // a revoked scope and the live reach check.
+                    let reason = if error == Error::NotAllowed
+                        && params["name"] == "list_waiting_cards"
+                    {
+                        Some(
+                            "Reading waiting cards requires a global Bot and a profile-wide task."
+                                .to_owned(),
+                        )
+                    } else if error == Error::NotAllowed
+                        && matches!(
+                            params["name"].as_str(),
+                            Some(
+                                "create_bot"
+                                    | "restore_document_version"
+                                    | "add_image"
+                                    | "replace_image"
+                                    | "save_document_version"
+                                    | "ensure_file_note"
+                                    | "create_image_upload"
+                                    | "list_document_versions"
+                                    | "compare_document_versions"
+                            )
+                        )
+                    {
+                        Some("This tool requires a global Bot, a profile-wide task and current access to the target.".to_owned())
+                    } else {
+                        schedule_reason(error, &params)
+                    };
+                    match reason {
                         Some(reason) => serde_json::json!({
                             "content":[{"type":"text","text":format!("{code}: {reason}")}],
                             "structuredContent":{"code":code,"reason":reason},

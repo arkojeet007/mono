@@ -230,6 +230,9 @@ windows = { version = "0.62.2", features = [
 # because finding `rc.exe` is sixty lines nobody should own twice.
 [build-dependencies]
 koru-winres = { path = "../../crates/koru-winres" }
+image = { version = "0.25", default-features = false, features = ["ico"] }
+kurbo.workspace = true
+serde_json.workspace = true
 
 [features]
 # Local Windows acceptance only. Requires an operator-installed setup helper.

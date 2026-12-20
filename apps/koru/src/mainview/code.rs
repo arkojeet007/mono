@@ -27,7 +27,7 @@ use vello::kurbo::Affine;
 use winit::keyboard::{Key, ModifiersState};
 
 use super::context_menu::{self, ContextMenu, MenuSubject};
-use super::tab::{Tab, TabView};
+use super::tab::{Tab, TabPlace, TabView};
 use super::{MainView, ProjectFolderAsk};
 use crate::code::agent_option::AgentOption;
 use crate::code::files_pane::FilesPaneAction;
@@ -162,7 +162,19 @@ impl MainView {
             }
             CodeEventAction::CreateFailed { message } => {
                 self.deliver_code_home_error(message);
+                self.sync_code_surfaces();
                 true
+            }
+            CodeEventAction::CreateProgress { progress } => {
+                let mut changed = false;
+                for (_, group) in self.panes.iter_groups_mut() {
+                    for tab in group.tabs_mut().iter_mut() {
+                        if let TabView::CodeHome(home) = &mut tab.view {
+                            changed |= home.set_create_progress(progress.clone());
+                        }
+                    }
+                }
+                changed
             }
         }
     }
@@ -342,6 +354,16 @@ impl MainView {
             changed = true;
         }
 
+        // 3b. Ask how far a creation in flight has got.
+        if self
+            .code
+            .create_poll_deadline()
+            .is_some_and(|due| now >= due)
+            && let Some(sender) = self.session_verbs()
+        {
+            self.code.poll_create_progress(&sender, now);
+        }
+
         // 4. Periodic 60 s refresh while Code view is visible (§5).
         if let Some(deadline) = self.code.refresh.next_deadline()
             && now >= deadline
@@ -391,7 +413,7 @@ impl MainView {
                 let tab = self.tabs_mut().active_mut();
                 if let TabView::CodeHome(home) = &mut tab.view {
                     home.reset_to_start();
-                    tab.label = home.tab_title().to_owned();
+                    tab.label = home.tab_title();
                 }
                 self.mark_tab_widths_stale();
             }
@@ -466,7 +488,7 @@ impl MainView {
                 home.set_wake(wake);
                 home.set_agents(agents);
                 home.enter_new_worktree(ctx, default_agent.as_deref());
-                tab.label = home.tab_title().to_owned();
+                tab.label = home.tab_title();
             }
             self.mark_tab_widths_stale();
             self.size_visible_groups();
@@ -478,7 +500,7 @@ impl MainView {
         if let TabView::CodeHome(home) = &mut tab.view {
             home.set_wake(wake);
             home.enter_new_worktree(ctx, default_agent.as_deref());
-            tab.label = home.tab_title().to_owned();
+            tab.label = home.tab_title();
         }
         self.tabs_mut().push(tab);
         self.slides_mut().clear();
@@ -529,7 +551,7 @@ impl MainView {
                 home.set_wake(wake);
                 home.set_agents(agents);
                 home.enter_new_session(ctx, default_agent.as_deref());
-                tab.label = home.tab_title().to_owned();
+                tab.label = home.tab_title();
             }
             self.mark_tab_widths_stale();
             self.size_visible_groups();
@@ -541,7 +563,7 @@ impl MainView {
         if let TabView::CodeHome(home) = &mut tab.view {
             home.set_wake(wake);
             home.enter_new_session(ctx, default_agent.as_deref());
-            tab.label = home.tab_title().to_owned();
+            tab.label = home.tab_title();
         }
         self.tabs_mut().push(tab);
         self.slides_mut().clear();
@@ -722,7 +744,7 @@ impl MainView {
             let tab = self.tabs_mut().active_mut();
             if let TabView::CodeHome(home) = &mut tab.view {
                 home.reset_to_start();
-                tab.label = home.tab_title().to_owned();
+                tab.label = home.tab_title();
             }
             self.mark_tab_widths_stale();
             return;
@@ -742,14 +764,27 @@ impl MainView {
 
         // 1. CodeHome actions
         let mut home_actions = Vec::new();
+        // The tab is named for what its page is doing — the form, the
+        // worktree being made, the one that failed — and a key or a click
+        // moves between those without asking anything of the host.
+        let mut home_renamed = false;
         for (_, group) in self.panes.iter_groups_mut() {
             for tab in group.tabs_mut().iter_mut() {
-                if let TabView::CodeHome(home) = &mut tab.view
-                    && let Some(action) = home.take_action()
-                {
-                    home_actions.push(action);
+                if let TabView::CodeHome(home) = &mut tab.view {
+                    if let Some(action) = home.take_action() {
+                        home_actions.push(action);
+                    }
+                    let title = home.tab_title();
+                    if tab.label != title {
+                        tab.label = title;
+                        home_renamed = true;
+                    }
                 }
             }
+        }
+        if home_renamed {
+            self.mark_tab_widths_stale();
+            changed = true;
         }
         for action in home_actions {
             changed = true;
@@ -1337,7 +1372,14 @@ impl MainView {
         if !koru_features::code() {
             return None;
         }
-        self.code.refresh.next_deadline()
+        // A creation in flight is asked about sooner than the list is reread.
+        match (
+            self.code.refresh.next_deadline(),
+            self.code.create_poll_deadline(),
+        ) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     /// Push Code worktrees, statuses and open-chat activity to `ExploreView` and
@@ -1431,11 +1473,20 @@ impl MainView {
                                 .code
                                 .header_for_chat(&cid_str, |pid| project_names.get(&pid).cloned());
                             let folder = header_data.as_ref().map(|h| h.folder_path.clone());
+                            let place = header_data.as_ref().map(tab_place);
+                            if TabPlace::set(&mut tab.place, &tab.label, place) {
+                                tab_label_changed = true;
+                                changed = true;
+                            }
                             if chat.set_worktree_header(header_data) {
                                 changed = true;
                             }
                             folder
                         } else {
+                            if TabPlace::set(&mut tab.place, &tab.label, None) {
+                                tab_label_changed = true;
+                                changed = true;
+                            }
                             None
                         };
                         if let Some(cid) = persisted_cid {
@@ -1482,6 +1533,11 @@ impl MainView {
                             changed = true;
                         }
                         let header_data = session_headers.remove(&tab.id);
+                        let place = header_data.as_ref().map(tab_place);
+                        if TabPlace::set(&mut tab.place, &tab.label, place) {
+                            tab_label_changed = true;
+                            changed = true;
+                        }
                         if sess.set_code_header(header_data) {
                             changed = true;
                         }
@@ -1491,7 +1547,7 @@ impl MainView {
                         home.set_agents(agents.clone());
                         let title = home.tab_title();
                         if tab.label != title {
-                            tab.label = title.to_owned();
+                            tab.label = title;
                             tab_label_changed = true;
                             changed = true;
                         }
@@ -2223,4 +2279,15 @@ impl MainView {
             }
         }
     }
+}
+
+/// What a tab's worktree is called beside its label: the worktree's name,
+/// or the project's for the main checkout and for a folder that is not a
+/// worktree at all.
+fn tab_place(header: &crate::code::header::WorktreeHeaderData) -> (&str, &str) {
+    let name = match &header.worktree {
+        Some(worktree) if !worktree.home => &worktree.name,
+        _ => &header.project_name,
+    };
+    (name, &header.folder_path)
 }

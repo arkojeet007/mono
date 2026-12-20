@@ -121,27 +121,29 @@ baffling for an afternoon if you do not.
 
 ```rust
 let surface = pollster::block_on(context.create_surface(
-    window.clone(), width, height, wgpu::PresentMode::AutoVsync,
+    window.clone(), width, height, wgpu::PresentMode::AutoNoVsync,
 ))?;
 ```
 
-`create_surface` is the **only** `async` call in the app. Rather than pull an
-async runtime through the whole binary for one `await` at startup,
-`pollster::block_on` runs it to completion on the spot.
+The workspace host shares one `Renderer` per device across windows. Compiling
+Vello pipelines can take seconds. The Bots taskbar icon uses that same
+renderer after presentation, then a worker reads and resamples the pixels.
 
-`PresentMode::AutoVsync` waits for the display refresh — no tearing, no frames
-rendered that nobody sees.
-
-Each window gets its own `Renderer` here. Two surfaces usually resolve to the
-same device and could share one, but a `Renderer` is cheap next to a window and
-tying it to the surface removes the question.
+On Windows, release the old DX12 swap chain **before** configuring a
+replacement on the same HWND. Keeping both alive during device recovery
+can produce access denied and a fatal validation error in `Surface::configure`.
+The host clears the pane surfaces first and checks the device's error scope
+before it publishes replacements. While the driver resets, panes without a
+surface skip drawing and resizing. The next attempt uses the current window size.
 
 ## Resizing
 
 A surface has a fixed size and must be told when the window changes:
 
 ```rust
-context.resize_surface(&mut pane.surface, size.width, size.height);
+if let Some(surface) = pane.surface.as_mut() {
+    context.resize_surface(surface, size.width, size.height);
+}
 ```
 
 In physical pixels, straight from winit — this is one of the few places that is

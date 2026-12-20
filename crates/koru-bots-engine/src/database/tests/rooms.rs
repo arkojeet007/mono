@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
 
-fn populated_v7() -> Connection {
+pub(super) fn populated_v7() -> Connection {
     let c = koru_sqlite::open_in_memory(&Schema {
         database: DATABASE_NAME,
         understood: 7,

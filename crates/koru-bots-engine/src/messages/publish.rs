@@ -172,13 +172,47 @@ impl Database {
         let digest = receipts::digest("stop", &turn)?;
         let subject = person.receipt_subject();
         let tx = self.connection.transaction()?;
-        let row = turns::turn_row(&tx, turn)?;
+        // A retained setup failure can predate assignment of a worker.
+        // Nil is never a wildcard for a live worker or a real session.
+        let row = if turn.worker.is_nil() {
+            if !turn.session.is_nil() {
+                return Err(Error::StaleTurn);
+            }
+            tx.query_row(
+                "SELECT thread,bot,state FROM turns
+                 WHERE id=?1 AND generation=?2 AND reply_message IS NULL
+                   AND (worker_incarnation IS NULL OR worker_incarnation=?3)
+                   AND (session IS NULL OR session=?3)
+                   AND json_extract(CAST(details AS TEXT),'$.setup_failure') IS NOT NULL",
+                params![
+                    turn.id.to_string(),
+                    turn.generation,
+                    Uuid::nil().to_string()
+                ],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?
+            .ok_or(Error::StaleTurn)?
+        } else {
+            let (thread, bot, state, ..) = turns::turn_row(&tx, turn)?;
+            (thread, bot, state)
+        };
         authorize_thread(&tx, person, id(row.0.clone())?)?;
         if let Some(answer) = receipts::find(&tx, &subject, command, &digest)? {
             return Ok(Receipt {
                 answer,
                 replayed: true,
             });
+        }
+        let failed_start: bool = tx.query_row(
+            "SELECT json_extract(CAST(details AS TEXT),'$.setup_failure') IS NOT NULL FROM turns WHERE id=?1",
+            [turn.id.to_string()],
+            |r| r.get(0),
+        )?;
+        // In between Retry and its next claim the old row still names the
+        // same generation. A late card action cannot cancel the new attempt.
+        if failed_start && row.2 != "needs_you" {
+            return Err(Error::StaleTurn);
         }
         if turns::floor::is_room(&tx, id(row.0.clone())?)? {
             let answer = stop_room(&tx, id(row.0.clone())?, turn.id, false, now)?;
@@ -211,11 +245,6 @@ impl Database {
         // **Stopping a turn that could not start ends the waiting too**
         // (2026-11-23): what the person sent after it is not answered by a
         // new attempt behind their back. *Start new* is the way to go on.
-        let failed_start: bool = tx.query_row(
-            "SELECT json_extract(CAST(details AS TEXT),'$.setup_failure') IS NOT NULL FROM turns WHERE id=?1",
-            [turn.id.to_string()],
-            |r| r.get(0),
-        )?;
         let mut cancelled=tx.execute("UPDATE obligations SET state='cancelled' WHERE state IN ('owed','delivered') AND id IN (SELECT x.obligation FROM delivery_obligations x JOIN deliveries d ON d.id=x.delivery WHERE d.turn=?1)",[turn.id.to_string()])? as u64;
         tx.execute("DELETE FROM inbox WHERE id IN (SELECT x.obligation FROM delivery_obligations x JOIN deliveries d ON d.id=x.delivery WHERE d.turn=?1)",[turn.id.to_string()])?;
         if failed_start {
@@ -275,7 +304,7 @@ fn stop_room(
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(2)?,
                     r.get::<_, Option<String>>(3)?,
                     r.get::<_, u64>(4)?,
                 ))
@@ -314,7 +343,12 @@ fn stop_room(
     if let Some((key, bot, worker, session, generation)) = active {
         let turn = Turn {
             id: id(key.clone())?,
-            worker: id(worker)?,
+            worker: match worker {
+                Some(worker) => id(worker)?,
+                // The turn-bound caller verified this exact setup failure.
+                None if !allow_queue => Uuid::nil(),
+                None => return Err(Error::StaleTurn),
+            },
             session: session.map(id).transpose()?.unwrap_or_default(),
             generation,
         };

@@ -38,12 +38,92 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../apps/koru/src/app_menu.rs"),
     ),
     (
+        "apps/koru/src/bots/queue/mod.rs",
+        include_str!("../../../../../../../apps/koru/src/bots/queue/mod.rs"),
+    ),
+    (
+        "apps/koru/src/bots/queue/actions.rs",
+        include_str!("../../../../../../../apps/koru/src/bots/queue/actions.rs"),
+    ),
+    (
+        "apps/koru/src/bots/queue/directory.rs",
+        include_str!("../../../../../../../apps/koru/src/bots/queue/directory.rs"),
+    ),
+    (
+        "apps/koru/src/bots/queue/elements.rs",
+        include_str!("../../../../../../../apps/koru/src/bots/queue/elements.rs"),
+    ),
+    (
+        "apps/koru/src/bots/queue/elements/history_view.rs",
+        include_str!("../../../../../../../apps/koru/src/bots/queue/elements/history_view.rs"),
+    ),
+    (
+        "apps/koru/src/bots/queue/history.rs",
+        include_str!("../../../../../../../apps/koru/src/bots/queue/history.rs"),
+    ),
+    (
+        "apps/koru/src/bots/queue/small.rs",
+        include_str!("../../../../../../../apps/koru/src/bots/queue/small.rs"),
+    ),
+    (
+        "apps/koru/src/bots/queue/view.rs",
+        include_str!("../../../../../../../apps/koru/src/bots/queue/view.rs"),
+    ),
+    (
+        "apps/koru/src/bots/queue/worker.rs",
+        include_str!("../../../../../../../apps/koru/src/bots/queue/worker.rs"),
+    ),
+    (
+        "apps/koru/src/bots/roster.rs",
+        include_str!("../../../../../../../apps/koru/src/bots/roster.rs"),
+    ),
+    (
+        "apps/koru/src/bots/roster/inbox.rs",
+        include_str!("../../../../../../../apps/koru/src/bots/roster/inbox.rs"),
+    ),
+    (
+        "apps/koru/src/bots/roster/new_room.rs",
+        include_str!("../../../../../../../apps/koru/src/bots/roster/new_room.rs"),
+    ),
+    (
+        "apps/koru/src/bots/roster/new_room/panel.rs",
+        include_str!("../../../../../../../apps/koru/src/bots/roster/new_room/panel.rs"),
+    ),
+    (
+        "apps/koru/src/bots/roster/threads.rs",
+        include_str!("../../../../../../../apps/koru/src/bots/roster/threads.rs"),
+    ),
+    (
         "apps/koru/src/bots/view.rs",
         include_str!("../../../../../../../apps/koru/src/bots/view.rs"),
     ),
     (
         "apps/koru/src/bots/view/assignment.rs",
         include_str!("../../../../../../../apps/koru/src/bots/view/assignment.rs"),
+    ),
+    (
+        "apps/koru/src/bots/view/context_library.rs",
+        include_str!("../../../../../../../apps/koru/src/bots/view/context_library.rs"),
+    ),
+    (
+        "apps/koru/src/bots/view/list.rs",
+        include_str!("../../../../../../../apps/koru/src/bots/view/list.rs"),
+    ),
+    (
+        "apps/koru/src/bots_hub.rs",
+        include_str!("../../../../../../../apps/koru/src/bots_hub.rs"),
+    ),
+    (
+        "apps/koru/src/bots_hub/marks.rs",
+        include_str!("../../../../../../../apps/koru/src/bots_hub/marks.rs"),
+    ),
+    (
+        "apps/koru/src/bots_hub/worker.rs",
+        include_str!("../../../../../../../apps/koru/src/bots_hub/worker.rs"),
+    ),
+    (
+        "apps/koru/src/bubble.rs",
+        include_str!("../../../../../../../apps/koru/src/bubble.rs"),
     ),
     (
         "apps/koru/src/build_stamp.rs",
@@ -206,38 +286,56 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../apps/koru/src/mainview/assignment/menu.rs"),
     ),
     (
-        "apps/koru/src/mainview/assignment/pane.rs",
-        include_str!("../../../../../../../apps/koru/src/mainview/assignment/pane.rs"),
+        "apps/koru/src/mainview/assignment/chat.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assignment/chat.rs"),
     ),
     (
-        "apps/koru/src/mainview/assignment/pane/accessibility.rs",
+        "apps/koru/src/mainview/assignment/chat/accessibility.rs",
         include_str!(
-            "../../../../../../../apps/koru/src/mainview/assignment/pane/accessibility.rs"
+            "../../../../../../../apps/koru/src/mainview/assignment/chat/accessibility.rs"
         ),
     ),
     (
-        "apps/koru/src/mainview/assignment/pane/artifacts.rs",
-        include_str!("../../../../../../../apps/koru/src/mainview/assignment/pane/artifacts.rs"),
+        "apps/koru/src/mainview/assignment/chat/artifacts.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assignment/chat/artifacts.rs"),
     ),
     (
-        "apps/koru/src/mainview/assignment/pane/artifacts/access.rs",
+        "apps/koru/src/mainview/assignment/chat/artifacts/access.rs",
         include_str!(
-            "../../../../../../../apps/koru/src/mainview/assignment/pane/artifacts/access.rs"
+            "../../../../../../../apps/koru/src/mainview/assignment/chat/artifacts/access.rs"
         ),
     ),
     (
-        "apps/koru/src/mainview/assignment/pane/artifacts/draw.rs",
+        "apps/koru/src/mainview/assignment/chat/artifacts/draw.rs",
         include_str!(
-            "../../../../../../../apps/koru/src/mainview/assignment/pane/artifacts/draw.rs"
+            "../../../../../../../apps/koru/src/mainview/assignment/chat/artifacts/draw.rs"
         ),
     ),
     (
-        "apps/koru/src/mainview/assignment/pane/header.rs",
-        include_str!("../../../../../../../apps/koru/src/mainview/assignment/pane/header.rs"),
+        "apps/koru/src/mainview/assignment/chat/header.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assignment/chat/header.rs"),
     ),
     (
-        "apps/koru/src/mainview/assignment/pane/rooms.rs",
-        include_str!("../../../../../../../apps/koru/src/mainview/assignment/pane/rooms.rs"),
+        "apps/koru/src/mainview/assignment/chat/page.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assignment/chat/page.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/assignment/chat/page/input.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assignment/chat/page/input.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/assignment/chat/page/paint.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assignment/chat/page/paint.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/assignment/chat/page/semantics.rs",
+        include_str!(
+            "../../../../../../../apps/koru/src/mainview/assignment/chat/page/semantics.rs"
+        ),
+    ),
+    (
+        "apps/koru/src/mainview/assignment/chat/rooms.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/assignment/chat/rooms.rs"),
     ),
     (
         "apps/koru/src/mainview/assignment/panel.rs",
@@ -264,8 +362,36 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
         include_str!("../../../../../../../apps/koru/src/mainview/canvas_runs.rs"),
     ),
     (
+        "apps/koru/src/mainview/chat_requests.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/chat_requests.rs"),
+    ),
+    (
         "apps/koru/src/mainview/chat_status.rs",
         include_str!("../../../../../../../apps/koru/src/mainview/chat_status.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/chats_window.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/chats_window.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/chats_window/accessibility.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/chats_window/accessibility.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/chats_window/compact.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/chats_window/compact.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/chats_window/interaction.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/chats_window/interaction.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/chats_window/panel.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/chats_window/panel.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/chats_window/voice.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/chats_window/voice.rs"),
     ),
     (
         "apps/koru/src/mainview/chrome_debug.rs",
@@ -418,6 +544,10 @@ pub(super) const SOURCES: &[(&str, &str)] = &[
     (
         "apps/koru/src/mainview/mini_app_pins.rs",
         include_str!("../../../../../../../apps/koru/src/mainview/mini_app_pins.rs"),
+    ),
+    (
+        "apps/koru/src/mainview/bot_queue.rs",
+        include_str!("../../../../../../../apps/koru/src/mainview/bot_queue.rs"),
     ),
     (
         "apps/koru/src/mainview/mod.rs",
@@ -1800,6 +1930,13 @@ pub(super) const ROOTS: &[Root] = &[
             // origin bar. Roster and context panes still await dedicated records.
             ("bots", Module::Records(&["H-APP-TAB-HOSTS"])),
             (
+                "bots_hub",
+                Module::Excluded(
+                    "orchestration: one process reader for Bot summaries and marks, draws nothing",
+                ),
+            ),
+            ("bubble", Module::Records(&["H-APP-TAB-HOSTS"])),
+            (
                 "build_stamp",
                 Module::Excluded("data: the build's branch, which the caption's branch chip draws"),
             ),
@@ -2247,6 +2384,12 @@ pub(super) const ROOTS: &[Root] = &[
                 ),
             ),
             (
+                "bot_queue",
+                Module::Excluded(
+                    "orchestration: opens the waiting tab and binds its main-chat pill to BotsHub",
+                ),
+            ),
+            (
                 "bot_roster",
                 Module::Excluded(
                     "orchestration: the window's Bots roster reads, refreshes and its link to the explorer; draws nothing of its own",
@@ -2281,11 +2424,18 @@ pub(super) const ROOTS: &[Root] = &[
                 Module::Excluded("orchestration: the canvas tab's agent runs; draws nothing"),
             ),
             (
+                "chat_requests",
+                Module::Excluded(
+                    "orchestration: hands chat requests to their host and draws nothing",
+                ),
+            ),
+            (
                 "chat_status",
                 Module::Excluded(
                     "data: the chats' status book behind the tab strip's status marks",
                 ),
             ),
+            ("chats_window", Module::Records(&["H-APP-TAB-HOSTS"])),
             (
                 "chrome_debug",
                 Module::Excluded("io: chrome diagnostics to stderr"),
@@ -2710,7 +2860,7 @@ pub(super) const ROOTS: &[Root] = &[
         owner: "koru",
         file: "apps/koru/src/taskbar.rs",
         own: &["C-JUMP-LIST"],
-        modules: &[],
+        modules: &[("bots", Module::Records(&["C-JUMP-LIST"]))],
     },
     Root {
         owner: "koru",

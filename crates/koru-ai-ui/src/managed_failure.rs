@@ -80,6 +80,7 @@ impl ChatSurface {
         self.queue_command(Command::Engine {
             thread,
             command: C::Retry {
+                expected_generation: None,
                 id: uuid::Uuid::new_v4(),
                 thread,
                 turn,
@@ -177,6 +178,7 @@ impl ChatSurface {
         };
         let thread = self.managed.as_ref().expect("a failed turn").thread();
         let command = C::Retry {
+            expected_generation: None,
             id: uuid::Uuid::new_v4(),
             thread,
             turn: turn.id,
@@ -229,6 +231,7 @@ impl ChatSurface {
         let id = uuid::Uuid::new_v4();
         let command = match action {
             FailureAction::Retry => C::Retry {
+                expected_generation: None,
                 id,
                 thread,
                 turn: turn.id,

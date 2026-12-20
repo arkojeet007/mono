@@ -12,6 +12,7 @@ use crate::{
     messages::{self, Person, Receipt},
 };
 pub use control::change;
+use koru_ai_core::bots::queue::Level;
 use koru_delegate_core::{BotAccess, CapturedBotPolicy};
 pub use koru_recurrence::RecurrenceRule;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -41,7 +42,14 @@ pub struct RunSelection {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Change {
+    SetImportance {
+        bot: Uuid,
+        routine: Uuid,
+        level: Level,
+    },
     Create {
+        #[serde(default, skip_serializing_if = "Level::is_normal")]
+        importance: Level,
         bot: Uuid,
         expected_bot_revision: u64,
         name: String,
@@ -98,7 +106,8 @@ pub enum Change {
 impl Change {
     pub fn bot(&self) -> Uuid {
         match self {
-            Self::Create { bot, .. }
+            Self::SetImportance { bot, .. }
+            | Self::Create { bot, .. }
             | Self::Edit { bot, .. }
             | Self::Timing { bot, .. }
             | Self::Enable { bot, .. }
@@ -111,6 +120,8 @@ impl Change {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Routine {
+    #[serde(default, skip_serializing_if = "Level::is_normal")]
+    pub importance: Level,
     pub id: Uuid,
     pub bot: Uuid,
     pub thread: Uuid,
@@ -202,9 +213,18 @@ fn read(c: &Connection, bot: Uuid, key: Uuid) -> Result<Routine, Error> {
     read_any(c, bot, key, false)
 }
 
+pub(crate) fn level(text: &str) -> Result<Level, Error> {
+    match text {
+        "high" => Ok(Level::High),
+        "normal" => Ok(Level::Normal),
+        "low" => Ok(Level::Low),
+        _ => Err(Error::StorageUnavailable),
+    }
+}
+
 /// [`read`], or with `deleted` a deleted Routine too: the delete's own answer.
 fn read_any(c: &Connection, bot: Uuid, key: Uuid, deleted: bool) -> Result<Routine, Error> {
-    let row=c.query_row("SELECT thread,created_by,revision,grant_revision,source_policy_revision,name,objective,recurrence,access,initial_access,enabled,effective_at_ms,observed_through_ms,next_due_ms,created_at_ms,updated_at_ms FROM routines WHERE id=?1 AND bot=?2 AND (?3 OR deleted_at_ms IS NULL)",params![key.to_string(),bot.to_string(),deleted],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get::<_,Vec<u8>>(7)?,r.get::<_,Vec<u8>>(8)?,r.get::<_,Vec<u8>>(9)?,r.get(10)?,r.get(11)?,r.get(12)?,r.get(13)?,r.get(14)?,r.get(15)?))).optional()?.ok_or(Error::NotAllowed)?;
+    let row=c.query_row("SELECT thread,created_by,revision,grant_revision,source_policy_revision,name,objective,recurrence,access,initial_access,enabled,effective_at_ms,observed_through_ms,next_due_ms,created_at_ms,updated_at_ms,importance FROM routines WHERE id=?1 AND bot=?2 AND (?3 OR deleted_at_ms IS NULL)",params![key.to_string(),bot.to_string(),deleted],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get::<_,Vec<u8>>(7)?,r.get::<_,Vec<u8>>(8)?,r.get::<_,Vec<u8>>(9)?,r.get(10)?,r.get(11)?,r.get(12)?,r.get(13)?,r.get(14)?,r.get(15)?,r.get::<_, String>(16)?))).optional()?.ok_or(Error::NotAllowed)?;
     let thread = id(row.0)?;
     let selection = crate::configuration::conversation(c, bot, thread)
         .map(|settings| RunSelection {
@@ -213,6 +233,7 @@ fn read_any(c: &Connection, bot: Uuid, key: Uuid, deleted: bool) -> Result<Routi
         })
         .unwrap_or_default();
     Ok(Routine {
+        importance: level(&row.16)?,
         id: key,
         bot,
         thread,
@@ -297,6 +318,21 @@ pub(crate) fn run_report(
 fn occurrence(c: &Connection, key: Uuid) -> Result<Occurrence, Error> {
     let row=c.query_row("SELECT routine,definition_revision,occurrence_ms,manual,state,reason,message,reply,card,recorded_at_ms,updated_at_ms FROM routine_occurrences WHERE id=?1",[key.to_string()],|r|Ok((r.get::<_,String>(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get::<_,Option<String>>(6)?,r.get::<_,Option<String>>(7)?,r.get::<_,Option<String>>(8)?,r.get(9)?,r.get(10)?)))?;
     let mut state: String = row.4;
+    let mut reason: Option<String> = row.5;
+    // Older builds saved only "setup". A turn created at launch failure
+    // shares the exact transaction timestamp and carries the Routine id.
+    // Never guess from the latest turn or an ambiguous timestamp.
+    if state == "failed" && reason.as_deref() == Some("setup") {
+        let cause: Option<String> = c.query_row(
+            "SELECT CASE WHEN COUNT(*)=1 THEN MAX(json_extract(CAST(t.details AS TEXT),'$.setup_failure')) END
+             FROM turns t WHERE t.created_at_ms=?2 AND t.state='stopped'
+             AND json_extract(CAST(t.details AS TEXT),'$.routine')=?1
+             AND EXISTS(SELECT 1 FROM routines r WHERE r.id=?1 AND r.thread=t.thread AND r.bot=t.bot)",
+            params![row.0, row.10],
+            |r| r.get(0),
+        )?;
+        reason = cause.or(reason);
+    }
     if state=="running" && c.query_row("SELECT EXISTS(SELECT 1 FROM routine_occurrences r JOIN routines s ON s.id=r.routine JOIN obligations o ON o.message=r.message AND o.bot=s.bot AND o.thread=s.thread JOIN delivery_obligations x ON x.obligation=o.id JOIN deliveries d ON d.id=x.delivery AND d.state='accepted' JOIN turns t ON t.id=d.turn AND t.bot=s.bot AND t.thread=s.thread WHERE r.id=?1 AND o.state='delivered' AND t.state IN ('needs_you','parked') AND t.stopped=0)",[key.to_string()],|r|r.get::<_,bool>(0))? {
         state="needs_you".into();
     }
@@ -323,7 +359,7 @@ fn occurrence(c: &Connection, key: Uuid) -> Result<Occurrence, Error> {
         occurrence_ms: row.2,
         manual: row.3,
         state,
-        reason: row.5,
+        reason,
         message: row.6.map(id).transpose()?,
         reply: row.7.map(id).transpose()?,
         card: row.8.map(id).transpose()?,

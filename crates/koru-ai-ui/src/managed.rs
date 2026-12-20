@@ -81,12 +81,18 @@ pub(crate) struct Live {
 
 pub(crate) struct State {
     pub navigation: crate::managed_navigation::State,
+    /// Set by timeline layout. Routine runs, notices and cards can fill a
+    /// Bot conversation without adding a single ordinary message.
+    pub has_timeline_content: bool,
     pub snapshot: wire::Snapshot,
     pub room_changed: bool,
     pub attention: crate::managed_attention::State,
     pub questions: Vec<wire::Question>,
     pub requests_dirty: bool,
     pub messages: BTreeMap<u64, wire::Message>,
+    /// Updated only as history arrives. The host reads it on its existing
+    /// maintenance pass, so a visible chat never rescans its history.
+    pub newest_reply_position: Option<u64>,
     /// Local rendering blocks, kept stable between deltas. These ids are not
     /// engine history identities and must never be used as durable links.
     blocks: BTreeMap<u64, Vec<koru_ai_core::MessageBlock>>,
@@ -187,8 +193,15 @@ impl State {
             snapshot: opened.snapshot.clone(),
             room_changed: opened.snapshot.room.is_some(),
             attention: crate::managed_attention::State::new(std::mem::take(&mut opened.attention)),
+            has_timeline_content: false,
             questions: std::mem::take(&mut opened.questions),
             requests_dirty: true,
+            newest_reply_position: opened
+                .messages
+                .iter()
+                .filter(|m| m.published_reply && is_visible_message(m))
+                .map(|m| m.sequence)
+                .max(),
             messages: std::mem::take(&mut opened.messages)
                 .into_iter()
                 .map(|m| (m.sequence, m))
@@ -433,6 +446,7 @@ impl State {
             }
         }
         self.snapshot = update.snapshot;
+        let previous_page = self.navigation.next;
         changed |= self.navigation.ingest(update.navigation);
         changed |= self.attention.ingest(update.attention);
         self.requests_dirty |= self.questions != update.questions;
@@ -465,6 +479,9 @@ impl State {
         // the fast cadence and an idle unchanged thread backs off cleanly.
         self.full_refresh_at = now + REFRESH_INTERVAL;
         self.settled(now);
+        if self.navigation.opening && self.navigation.next != previous_page {
+            self.request_full_refresh(now);
+        }
         changed |= self.observe_live(update.feed);
         changed
     }
@@ -695,6 +712,8 @@ impl State {
         if self.messages.get(&message.sequence).is_some_and(|old| {
             old.id == message.id
                 && old.sender_info == message.sender_info
+                && old.workspace == message.workspace
+                && old.published_reply == message.published_reply
                 && old.content.body == message.content.body
                 && old.content.references == message.content.references
         }) {
@@ -702,6 +721,9 @@ impl State {
         }
         self.blocks
             .insert(message.sequence, render_blocks(&message));
+        if message.published_reply && is_visible_message(&message) {
+            self.newest_reply_position = self.newest_reply_position.max(Some(message.sequence));
+        }
         self.messages.insert(message.sequence, message);
         self.requests_dirty = true;
         true

@@ -79,6 +79,20 @@ impl<C: Catalog, B: Backend> Store<C, B> {
         attribution: Option<&str>,
         at: Timestamp,
     ) -> std::result::Result<ProvenSeededCreation, NativeUpdateError> {
+        self.create_native_document_at(binding, title, None, initial_update, attribution, at)
+    }
+
+    /// A parent changes where the same manifest entry is registered. The
+    /// parent document's content is never edited.
+    pub fn create_native_document_at(
+        &mut self,
+        binding: &NativeEffectBinding,
+        title: &str,
+        parent: Option<DocumentId>,
+        initial_update: Vec<u8>,
+        attribution: Option<&str>,
+        at: Timestamp,
+    ) -> std::result::Result<ProvenSeededCreation, NativeUpdateError> {
         self.check_native_effect(binding)?;
         if binding.kind != NativeEffectKind::CreateDocument {
             return Err(Error::bare(Code::InvalidRequest).into());
@@ -92,7 +106,7 @@ impl<C: Catalog, B: Backend> Store<C, B> {
             binding.workspace,
             title,
             "page",
-            None,
+            parent,
             None,
             &binding.scope,
             &binding.request_key.to_string(),

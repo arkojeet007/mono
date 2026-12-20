@@ -98,6 +98,7 @@ impl Fixture {
     }
     fn identity(&self, d: &Delivery, bot: Uuid, thread: Uuid) -> Resolution {
         Resolution {
+            task: None,
             scope: self.person.owner.clone(),
             bot,
             thread,
@@ -213,6 +214,7 @@ fn vm_accepts_both_sides_of_real_dispatch_and_subsequent_owner_chat() {
             6,
             1,
             None,
+            Default::default(),
         )
         .unwrap()
         .unwrap();
@@ -537,6 +539,7 @@ fn delete_forever_keeps_a_shared_conversation_until_its_last_bot_goes() {
         &Default::default(),
         &mut Default::default(),
         person::Request {
+            profile: None,
             owner: f.person.owner.clone(),
             sender: f.person.sender.clone(),
             command: person::Command::Read {

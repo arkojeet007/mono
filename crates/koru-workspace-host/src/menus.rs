@@ -33,6 +33,9 @@ use winit::window::Window;
 
 use crate::app::Wake;
 
+#[cfg(windows)]
+mod beside;
+
 /// A menu row's id where muda is not linked: muda's shape, a string in `.0`,
 /// which is what [`drain`]'s caller and [`Popup::tag_of_str`] read.
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -94,6 +97,24 @@ pub struct Popup {
 }
 
 impl Popup {
+    /// Append a separated action after any submenu. Keep the leaf IDs in
+    /// native traversal order so choices and the final action stay distinct.
+    pub fn with_final_action(mut self, label: &str, tag: u32) -> Self {
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            if !self.rows.is_empty() {
+                let _ = self.menu.append(&muda::PredefinedMenuItem::separator());
+            }
+            let item = MenuItem::new(label, true, None);
+            if self.menu.append(&item).is_ok() {
+                self.rows.push((item.id().clone(), tag));
+            }
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        self.rows.extend(Self::new(&[(label, tag)]).rows);
+        self
+    }
+
     /// `rows` are `(label, tag)`; the tag comes back from [`Popup::tag_of`].
     #[cfg(any(windows, target_os = "macos"))]
     pub fn new(rows: &[(&str, u32)]) -> Self {
@@ -101,8 +122,9 @@ impl Popup {
         let mut ids = Vec::with_capacity(rows.len());
         for (label, tag) in rows {
             let item = MenuItem::new(*label, true, None);
-            ids.push((item.id().clone(), *tag));
-            let _ = menu.append(&item);
+            if menu.append(&item).is_ok() {
+                ids.push((item.id().clone(), *tag));
+            }
         }
         Self { menu, rows: ids }
     }
@@ -122,6 +144,69 @@ impl Popup {
             })
             .collect();
         Self { rows }
+    }
+
+    /// A named list of destinations. The disabled first row is the Windows
+    /// type-to-find prompt, or the empty state. It has no destination tag.
+    pub fn with_directory(
+        mut self,
+        title: &str,
+        search: &str,
+        empty: &str,
+        entries: &[(&str, u32)],
+    ) -> Self {
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            let group = muda::Submenu::new(title, true);
+            let mut rows = Vec::new();
+            let header = if entries.is_empty() { empty } else { search };
+            if entries.is_empty() || cfg!(windows) {
+                let prompt = MenuItem::new(header, false, None);
+                if group.append(&prompt).is_ok() {
+                    rows.push((prompt.id().clone(), 0));
+                }
+            }
+            for &(label, tag) in entries {
+                let item = MenuItem::new(label.replace('&', "&&"), true, None);
+                if group.append(&item).is_ok() {
+                    rows.push((item.id().clone(), tag));
+                }
+            }
+            if self.menu.append(&group).is_ok() {
+                self.rows.extend(rows);
+            }
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            let _ = (title, search, empty);
+            self.rows.extend(Self::new(entries).rows);
+        }
+        self
+    }
+
+    /// Append one trailing group of mutually exclusive choices.
+    pub fn with_choices(mut self, title: &str, choices: &[(&str, u32, bool)]) -> Self {
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            let group = muda::Submenu::new(title, true);
+            for &(label, tag, checked) in choices {
+                let item = muda::CheckMenuItem::new(label, true, checked, None);
+                if group.append(&item).is_ok() {
+                    self.rows.push((item.id().clone(), tag));
+                }
+            }
+            let _ = self.menu.append(&group);
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            let _ = title;
+            let rows: Vec<_> = choices
+                .iter()
+                .map(|&(label, tag, _)| (label, tag))
+                .collect();
+            self.rows.extend(Self::new(&rows).rows);
+        }
+        self
     }
 
     /// Show at the pointer and return at once; the choice arrives through
@@ -157,6 +242,115 @@ impl Popup {
         let _ = window;
     }
 
+    /// Match leaf commands in append order. A submenu parent has no command.
+    #[cfg(windows)]
+    fn command_id(&self, command: u32) -> Option<&MenuId> {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetMenuItemCount, GetMenuItemID, GetMenuState, GetSubMenu, MF_BYPOSITION, MF_SEPARATOR,
+        };
+        if command == 0 {
+            return None;
+        }
+        let menu = self.menu.hpopupmenu() as *mut _;
+        let mut rows = self.rows.iter();
+        // SAFETY: the popup owns both native menus for the whole lookup.
+        unsafe {
+            for i in 0..GetMenuItemCount(menu) {
+                let group = GetSubMenu(menu, i);
+                let (parent, indices) = if group.is_null() {
+                    (menu, i..i + 1)
+                } else {
+                    (group, 0..GetMenuItemCount(group))
+                };
+                for index in indices {
+                    if GetMenuState(parent, index as u32, MF_BYPOSITION) & MF_SEPARATOR != 0 {
+                        continue;
+                    }
+                    let (id, _) = rows.next()?;
+                    if GetMenuItemID(parent, index) == command {
+                        return Some(id);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Match the companion's edge and keep the icon clear if Windows
+    /// needs to adjust the menu for the work area.
+    pub fn show_beside(&self, host: &crate::native_surface::SurfaceHost, glyphs: &[char]) {
+        let window = host.window();
+        #[cfg(not(windows))]
+        let _ = glyphs;
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                GetWindowRect, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_NOANIMATION,
+                TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_VCENTERALIGN, TPM_VERTICAL, TPMPARAMS,
+                TrackPopupMenuEx,
+            };
+            use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            if let Ok(handle) = window.window_handle()
+                && let RawWindowHandle::Win32(h) = handle.as_raw()
+            {
+                let hwnd = h.hwnd.get() as *mut _;
+                let menu = self.menu.hpopupmenu() as *mut _;
+                // SAFETY: window and menu stay alive for this synchronous
+                // call. Both the anchor and exclusion use screen pixels.
+                unsafe {
+                    let mut params = TPMPARAMS {
+                        cbSize: size_of::<TPMPARAMS>() as u32,
+                        rcExclude: std::mem::zeroed(),
+                    };
+                    if GetWindowRect(hwnd, &mut params.rcExclude) != 0 {
+                        use crate::app::workspace_float::MenuEdge;
+                        let (edge, gap) = host
+                            .bubble_menu
+                            .as_ref()
+                            .and_then(|menu| menu.anchor(window))
+                            .unwrap_or((MenuEdge::Above { align_right: true }, 0));
+                        let r = params.rcExclude;
+                        let (x, y, flags) = match edge {
+                            MenuEdge::Above { align_right } | MenuEdge::Below { align_right } => {
+                                let (x, align) = if align_right {
+                                    (r.right, TPM_RIGHTALIGN)
+                                } else {
+                                    (r.left, 0)
+                                };
+                                if matches!(edge, MenuEdge::Above { .. }) {
+                                    (x, r.top - gap, align | TPM_VERTICAL | TPM_BOTTOMALIGN)
+                                } else {
+                                    (x, r.bottom + gap, align | TPM_VERTICAL)
+                                }
+                            }
+                            MenuEdge::Left => (
+                                r.left - gap,
+                                (r.top + r.bottom) / 2,
+                                TPM_RIGHTALIGN | TPM_VCENTERALIGN,
+                            ),
+                            MenuEdge::Right => {
+                                (r.right + gap, (r.top + r.bottom) / 2, TPM_VCENTERALIGN)
+                            }
+                        };
+                        let paint =
+                            beside::Paint::install(hwnd, menu, window.scale_factor(), glyphs);
+                        // Windows may animate from a bitmap of the square native
+                        // frame before the first owner draw can clip its corners.
+                        let flags = flags | if paint.is_some() { TPM_NOANIMATION } else { 0 };
+                        SetForegroundWindow(hwnd);
+                        let command =
+                            TrackPopupMenuEx(menu, TPM_RETURNCMD | flags, x, y, hwnd, &params);
+                        if let Some(id) = self.command_id(command as u32) {
+                            ingest(id.clone(), None);
+                        }
+                        return;
+                    }
+                }
+            }
+        }
+        self.show(window);
+    }
+
     /// The tag for a chosen row, if it is one of this popup's.
     pub fn tag_of(&self, id: &MenuId) -> Option<u32> {
         tag_in(&self.rows, |row| row == id)
@@ -190,6 +384,35 @@ mod tests {
     // Both queue tests call the production drain, which consumes every id.
     // Distinct ids alone cannot isolate concurrent drains.
     static QUEUE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[cfg(windows)]
+    #[test]
+    fn native_choices_route_by_command_even_with_duplicate_names() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetMenuItemCount, GetMenuItemID, GetMenuState, GetSubMenu, MF_BYPOSITION, MF_SEPARATOR,
+        };
+        let popup = Popup::new(&[("Open chats", 1), ("Hide until activity", 3)])
+            .with_choices(
+                "Change avatar",
+                &[("Automatic", 4, false), ("Bot", 5, true), ("Bot", 6, false)],
+            )
+            .with_final_action("Close bubble", 2);
+        let menu = popup.menu.hpopupmenu() as *mut _;
+        let tag = |command| popup.command_id(command).and_then(|id| popup.tag_of(id));
+        assert_eq!(tag(0), None);
+        // SAFETY: popup remains live while the handles are inspected.
+        unsafe {
+            assert_eq!(GetMenuItemCount(menu), 5);
+            assert_eq!(tag(GetMenuItemID(menu, 1)), Some(3));
+            let group = GetSubMenu(menu, 2);
+            assert!(!group.is_null());
+            for i in 0..3 {
+                assert_eq!(tag(GetMenuItemID(group, i)), Some(4 + i as u32));
+            }
+            assert_ne!(GetMenuState(menu, 3, MF_BYPOSITION) & MF_SEPARATOR, 0);
+            assert_eq!(tag(GetMenuItemID(menu, 4)), Some(2));
+        }
+    }
 
     #[test]
     fn ingest_then_drain_keeps_order_and_empties_the_queue() {

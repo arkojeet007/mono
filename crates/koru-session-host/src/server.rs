@@ -654,6 +654,7 @@ async fn serve_connection(
             Request::ListWorktrees { .. }
                 | Request::WorktreeStatus { .. }
                 | Request::CreateWorktree { .. }
+                | Request::CreateWorktreeProgress { .. }
                 | Request::PendingTask { .. }
                 | Request::TaskDelivered { .. }
                 | Request::SetWorktreeChat { .. }
@@ -1706,6 +1707,11 @@ fn handle_request(
             );
             res.map(|created| Response::WorktreeCreated { created })
         }),
+        Request::CreateWorktreeProgress { project, name } => require_code(protocol)
+            .and_then(|()| require_create_progress(protocol))
+            .map(|()| Response::WorktreeCreateProgress {
+                progress: state.code.create_progress(project, &name),
+            }),
         Request::PendingTask { project, path } => require_code(protocol).and_then(|()| {
             let root = project_root_for(state, project)?;
             state
@@ -1897,6 +1903,13 @@ fn delegation_negotiated(protocol: &ConnectionProtocol) -> bool {
 
 fn require_delegation(protocol: &ConnectionProtocol) -> Result<(), SessionFailure> {
     delegation_negotiated(protocol)
+        .then_some(())
+        .ok_or_else(|| failure(ErrorCode::CapabilityNotNegotiated))
+}
+
+/// The answer is a new tag, so only a v28 peer can read it.
+fn require_create_progress(protocol: &ConnectionProtocol) -> Result<(), SessionFailure> {
+    (protocol.version >= koru_session_protocol::CODE_CREATE_PROGRESS_PROTOCOL_VERSION)
         .then_some(())
         .ok_or_else(|| failure(ErrorCode::CapabilityNotNegotiated))
 }

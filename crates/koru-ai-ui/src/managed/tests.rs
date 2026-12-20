@@ -84,12 +84,14 @@ pub(crate) fn opened() -> Opened {
     Opened {
         navigation: Default::default(),
         snapshot: wire::Snapshot {
+            send_workspace: None,
             room: None,
             joined: true,
             participants: vec![],
             origin: None,
             context_usage: None,
             conversation: BotConversation {
+                activity: None,
                 chat: Chat {
                     id: ChatId::new(),
                     title: "Main".into(),
@@ -164,7 +166,9 @@ pub(crate) fn event(state: &State, cursor: u64, text: Option<&str>) -> wire::Eve
 
 pub(crate) fn message(sequence: u64, id: Uuid) -> wire::Message {
     wire::Message {
+        workspace: None,
         sender_info: None,
+        published_reply: false,
         id,
         sequence,
         sender: Uuid::new_v4().to_string(),
@@ -653,6 +657,51 @@ fn running_bot_thread_uses_fast_observe_polls_between_full_refreshes() {
         .poll(now + REFRESH_INTERVAL)
         .expect("periodic full refresh");
     assert!(full_again.full);
+}
+
+#[test]
+fn the_initial_card_scan_continues_immediately_and_settles_even_if_empty() {
+    let now = Instant::now();
+    let mut initial = opened();
+    initial.snapshot.turns.clear();
+    let first = Some(Uuid::new_v4());
+    let second = Some(Uuid::new_v4());
+    initial.navigation.next = first;
+    let mut state = State::new(&mut initial, now);
+    let boot = Uuid::new_v4();
+    for (after, next) in [(first, second), (second, None)] {
+        let poll = state.poll(now).expect("continue without idle backoff");
+        assert!(poll.full);
+        assert_eq!(poll.navigation_after, after);
+        assert!(state.poll(now).is_none());
+        let changed = state.refresh(
+            Refreshed {
+                navigation: crate::managed_navigation::Page {
+                    after,
+                    next,
+                    ..Default::default()
+                },
+                snapshot: state.snapshot.clone(),
+                messages: vec![],
+                attention: Default::default(),
+                questions: vec![],
+                after: 0,
+                feed: Feed {
+                    summary_rev: 0,
+                    boot,
+                    cursor: 0,
+                    gap: false,
+                    entries: vec![],
+                },
+            },
+            now,
+        );
+        if next.is_none() {
+            assert!(changed);
+        }
+    }
+    assert!(!state.navigation.opening);
+    assert!(state.poll(now).is_none());
 }
 
 #[test]

@@ -235,6 +235,33 @@ one-pixel top non-client strip. Disable DWM's own border with
 The native region covers the full window, and the scene's single outline sits
 on that same edge rather than introducing a second inset shape.
 
+Floating chat bubbles reserve space outside the icon for the count or unread
+badge. On Windows 11, DWM casts the `Round` shadow around the entire window
+rectangle even when the native region excludes that space. This leaves a
+second rounded box around the icon. Use `frame::apply_bubble` at creation
+and on theme changes. Its `DoNotRound` setting suppresses the window shadow
+while the native region still rounds the icon and badge.
+
+The bubble uses a filled accent ring inside the window mask. A centered
+stroke straddles the mask and gets clipped. On Windows, `GetRgnBox` reports
+the right and bottom of a `CreateRoundRectRgn` region one pixel short of the
+supplied bounds. Add one physical pixel to those two arguments after DPI
+rounding for both the bubble and its badge.
+
+On Windows, winit posts the caption drag message and returns before the
+move ends. Hide the open chat when the drag starts and keep its view alive.
+The native move loop can consume the button release, so check the button
+state during maintenance and position the chat beside the bubble before
+showing it again. Only restore the window that the drag hid.
+
+Windows can paint a bubble submenu into a memory DC until the pointer
+enters it. In that case `WindowFromDC` gives no window to clip and the
+square native frame surrounds the rounded panel. Use the popup handle
+from `WM_ENTERIDLE` and match `GetMenuBarInfo(OBJID_CLIENT).hMenu` to the
+open menu or submenu. Test by hovering over the parent row without moving
+into the submenu. Keyboard navigation can trigger a second draw and hide
+the problem.
+
 ## Control flow: not spinning
 
 ```rust
@@ -348,7 +375,7 @@ What is left to do, all of it what the titlebar used to:
 | --- | --- |
 | `Window::drag_window()` | move the window |
 | `Window::drag_resize_window(dir)` | the resize border |
-| `set_minimized`, `set_maximized` / `is_maximized` | the other two buttons, and the double-click on the caption |
+| `set_minimized`, `set_maximized` / `is_maximized` | the other two buttons, and the double-click on the caption. On Windows, restore a minimized window with `set_minimized(false)` before `focus_window()`, which otherwise ignores it. |
 | `show_window_menu(pos)` | the right-click system menu. **Windows only** — gate it |
 
 Both drag calls **must happen inside the press that asked for them** — winit only

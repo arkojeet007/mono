@@ -205,8 +205,56 @@ fn the_covered_tab_takes_no_key_while_the_view_is_shown() {
     );
 }
 
-/// **Opened as a modal (once the workspace has a Bot), the dialog owns every
-/// key while it stands, and Escape closes it with nothing created.**
+#[test]
+fn chats_header_plus_offers_both_creators_from_the_visible_button() {
+    use crate::bots::roster::inbox;
+    let (mut v, w) = on_bots();
+    let workspace = home(&v);
+    v.refresh_explore(&w.ws, true);
+    v.explore.bots_mut().offer_room_for_test(workspace);
+    let area = v.explore_area();
+    let (x, y) = v.explore.chat_header_anchor(area, inbox::ADD);
+    v.explore
+        .mouse_down(area, v.viewport, x + 15., y - 15., false);
+    assert!(v.maintain_bot_roster_actions());
+    let menu = v.menu.take().expect("Chats creation menu");
+    let bot = MenuAction::ChatList(Words::BotsNewBot);
+    let room = MenuAction::ChatList(Words::RoomNew);
+    assert_eq!(menu.items(), &[bot, room]);
+    assert!(v.item_is_enabled(&menu, bot) && v.item_is_enabled(&menu, room));
+    assert!(v.run_menu_action(menu.subject, bot));
+    assert!(v.new_bot_open());
+}
+
+#[test]
+fn room_form_owns_keys_and_returns_to_plus_without_opening_a_tab() {
+    use crate::bots::roster::inbox::NEW_ROOM;
+    let (mut v, mut w) = on_bots();
+    let workspace = home(&v);
+    v.explore.bots_mut().offer_room_for_test(workspace);
+    let tabs = v.tabs().len();
+    assert!(v.choose_bot_roster_action(None, MenuAction::ChatList(Words::RoomNew)));
+    assert_eq!(v.blockers(), Blockers::Modal(ModalKind::NewBot));
+    assert!(press(&mut v, &mut w, ch("Q"), Some("Q")));
+    v.draw_new_bot(&mut Scene::new(), Affine::IDENTITY);
+    let nodes = all_nodes(&v);
+    let focus = v.accessibility_focus(VIEW).unwrap();
+    let field = nodes.iter().find(|n| n.occurrence == focus).unwrap();
+    assert_eq!(field.role, Role::TextInput);
+    assert_eq!(field.value.as_deref(), Some("Q"));
+    let prior = field.occurrence;
+    assert!(press(&mut v, &mut w, named(NamedKey::Escape), None));
+    assert!(!v.new_bot_open());
+    assert_eq!(
+        v.explore.bots().focus(),
+        Some(crate::bots::roster::inbox::ADD)
+    );
+    assert_eq!(v.tabs().len(), tabs);
+    assert!(v.explore.bots_mut().press_key(NEW_ROOM));
+    v.draw_new_bot(&mut Scene::new(), Affine::IDENTITY);
+    assert!(!v.new_bot_is_target(prior));
+}
+
 #[test]
 fn the_dialog_owns_the_keys_and_escape_returns_the_keyboard() {
     let (mut v, mut w) = on_bots();

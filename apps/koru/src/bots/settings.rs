@@ -66,6 +66,7 @@ pub(crate) enum Change {
     Folder,
     /// The agent-and-model card's model, effort, mode and Fast (S7).
     Model,
+    Scope,
     Access,
     Pause,
     Resume,
@@ -649,6 +650,39 @@ impl Settings {
         true
     }
 
+    pub(crate) fn global(&self) -> bool {
+        self.bot
+            .as_ref()
+            .and_then(|b| b.summary.as_ref())
+            .is_some_and(|s| s.scope == koru_ai_core::bots::BotScope::Profile)
+    }
+
+    pub(crate) fn set_scope(&mut self, profile: uuid::Uuid, observed: u64) -> Option<Command> {
+        let bot = self.bot.as_ref()?;
+        if !bot.lifecycle.is_active()
+            || bot.revision != observed
+            || !self.pending.is_empty()
+            || self.delivering()
+        {
+            return None;
+        }
+        let (bot_id, workspace) = (bot.id, bot.home_workspace);
+        use koru_ai_core::bots::BotScope;
+        let scope = if self.global() {
+            BotScope::Workspace
+        } else {
+            BotScope::Profile
+        };
+        Some(self.send(Change::Scope, |request_id| BotCommand::SetScope {
+            request_id,
+            bot_id,
+            workspace,
+            profile: koru_ai_core::ProfileId::from_uuid(profile),
+            expected_revision: observed,
+            scope,
+        }))
+    }
+
     pub(crate) fn can_save_access(&self) -> bool {
         self.bot.is_some()
             && self.access_draft.is_some()
@@ -863,7 +897,7 @@ impl Settings {
             Ok(BotResponse::Bot { bot })
                 if matches!(
                     self.pending[index].change,
-                    Change::Name | Change::Folder | Change::Model
+                    Change::Name | Change::Folder | Change::Model | Change::Scope
                 ) && self.bot.as_ref().is_none_or(|known| known.id == bot.id) =>
             {
                 let saved = self.pending.remove(index);
@@ -872,6 +906,16 @@ impl Settings {
                 }
                 self.unanswered = None;
                 self.notice = None;
+                // Another window may already have moved on after the owner
+                // read this receipt. Never roll back a newer Hub revision.
+                if self
+                    .bot
+                    .as_ref()
+                    .is_some_and(|current| current.revision > bot.revision)
+                {
+                    self.read_owed = true;
+                    return settled;
+                }
                 // An acknowledged name is normalized. Keep any newer keystrokes.
                 if saved.change == Change::Name
                     && self.name_draft.as_deref().map(str::trim) == Some(bot.config.name.as_str())
@@ -1006,6 +1050,9 @@ impl Settings {
 fn read_as_made(command: &BotCommand, bot: &Bot) -> bool {
     match command {
         BotCommand::Update { config, .. } => *config == bot.config,
+        BotCommand::SetScope { scope, .. } => {
+            bot.summary.as_ref().is_some_and(|s| s.scope == *scope)
+        }
         BotCommand::Pause { .. } => bot.paused,
         BotCommand::Resume { .. } => !bot.paused,
         BotCommand::UpdateAccess {

@@ -12,11 +12,14 @@ impl Port for Fixture {
         if self.revoked.load(Ordering::Acquire) {
             return Err(Error::CredentialRevoked);
         }
-        Ok(vec![serde_json::json!({
-            "name": "read_older_messages",
-            "description": "Read an ordered page of messages in this conversation.",
-            "inputSchema": {"type": "object", "properties": {"after": {"type": "integer", "minimum": 0}}, "additionalProperties": false}
-        })])
+        Ok(vec![
+            serde_json::json!({
+                "name": "read_older_messages",
+                "description": "Read an ordered page of messages in this conversation.",
+                "inputSchema": {"type": "object", "properties": {"after": {"type": "integer", "minimum": 0}}, "additionalProperties": false}
+            }),
+            serde_json::json!({"name":"edit_document","inputSchema":{"type":"object"}}),
+        ])
     }
     fn bind(&self, _: &Secret, _: Uuid, _: &Call) -> Result<Binding, Error> {
         if !self.open.load(Ordering::Acquire) {
@@ -36,7 +39,12 @@ impl Port for Fixture {
     fn journal(&self, _: Binding, _: &str) -> Result<(), Error> {
         Ok(())
     }
-    fn execute(&self, _: &Secret, _: Binding, _: &Call) -> Result<Value, Error> {
+    fn execute(&self, _: &Secret, _: Binding, call: &Call) -> Result<Value, Error> {
+        if call.tool() == "edit_document" {
+            return Ok(
+                serde_json::json!({"status":"refused","code":"tag_not_found","details":{"tag":"Missing"}}),
+            );
+        }
         Ok(serde_json::json!({"messages":[]}))
     }
 }
@@ -70,6 +78,53 @@ fn discovery_before_turn_is_static_but_tool_calls_require_a_turn() {
         rpc(&door, br#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#).err(),
         Some(Error::CredentialRevoked)
     );
+}
+
+#[test]
+fn missing_tag_is_an_error_with_the_offending_name_in_both_formats() {
+    let (port, door) = fixture();
+    port.open.store(true, Ordering::Release);
+    let reply=rpc(&door,br#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"edit_document","arguments":{}}}"#).unwrap().unwrap();
+    let result = &reply["result"];
+    assert_eq!(result["isError"], true);
+    assert_eq!(result["structuredContent"]["details"]["tag"], "Missing");
+    assert!(
+        result["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Missing")
+    );
+}
+
+#[test]
+fn unlisted_profile_tools_have_explanatory_text_before_binding() {
+    let (port, door) = fixture();
+    port.open.store(true, Ordering::Release);
+    for name in [
+        "list_waiting_cards",
+        "create_bot",
+        "restore_document_version",
+        "add_image",
+        "replace_image",
+        "create_image_upload",
+        "ensure_file_note",
+        "save_document_version",
+        "list_document_versions",
+        "compare_document_versions",
+    ] {
+        let call=serde_json::to_vec(&serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":name,"arguments":{}}})).unwrap();
+        let result = rpc(&door, &call).unwrap().unwrap();
+        let result = &result["result"];
+        assert_eq!(result["isError"], true);
+        assert_eq!(result["structuredContent"]["code"], "not_allowed");
+        assert!(
+            result["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("requires a global Bot")
+        );
+    }
+    assert_eq!(port.bound.load(Ordering::Relaxed), 0);
 }
 #[test]
 fn duplicate_keys_in_outer_packet_do_not_disappear_before_binding() {

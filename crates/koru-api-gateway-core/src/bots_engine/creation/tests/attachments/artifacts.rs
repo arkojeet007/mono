@@ -37,6 +37,7 @@ async fn publish_checked_picture_lost_before_and_after_binding_sweep_open_and_pu
         },
     };
     let resolved = Resolution {
+        task: None,
         scope: f.store.owner.user_scope.to_storage(),
         bot: bot.id.as_uuid(),
         thread,

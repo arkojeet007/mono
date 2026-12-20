@@ -114,6 +114,16 @@ fn showing(rect: Rect, viewport: Rect) -> Option<Rect> {
 /// is what brings it back and a line of text can still be read; it is placed
 /// as an empty box on the edge it left by.
 fn within(rect: Rect, viewport: Rect) -> Rect {
+    // Publish the exact measured hit box whenever it fits. Recomputing
+    // (x + width) - x loses precision for fractional tracks such as a
+    // calendar's seven equal columns.
+    if rect.w > 0.0
+        && rect.h > 0.0
+        && viewport.contains(rect.x, rect.y)
+        && viewport.contains(rect.x + rect.w, rect.y + rect.h)
+    {
+        return rect;
+    }
     showing(rect, viewport).unwrap_or_else(|| {
         let x = rect.x.clamp(viewport.x, viewport.x + viewport.w);
         let y = rect.y.clamp(viewport.y, viewport.y + viewport.h);

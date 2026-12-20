@@ -237,6 +237,29 @@ fn step_skips_disabled_rows() {
 /// not — nothing moves when the state flips under an open menu — and leads
 /// with nothing, so its label lines up with every other row's.
 #[test]
+fn submenu_value_and_caret_both_contribute_to_width() {
+    struct Filter(bool);
+    impl MenuItem for Filter {
+        fn label(&self) -> Cow<'_, str> {
+            "Status".into()
+        }
+        fn has_submenu(&self) -> bool {
+            true
+        }
+        fn shortcut(&self) -> Option<String> {
+            self.0.then(|| "Only unread".to_owned())
+        }
+    }
+    let mut engine = TextEngine::new();
+    let caret = trailing_width(&mut engine, &Filter(false));
+    let both = trailing_width(&mut engine, &Filter(true));
+    let value = engine
+        .simple_layout("Only unread", theme::role::hint())
+        .width();
+    assert!(caret > 0. && both >= caret + value);
+}
+
+#[test]
 fn a_toggle_row_reserves_its_check_lane_at_the_end_either_way() {
     let mut engine = TextEngine::new();
     let set = Row::Toggle("Keyboard hints", true);

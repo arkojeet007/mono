@@ -40,6 +40,7 @@ fn fixture() -> Fixture {
             let workspace = store.create_workspace(profile, "Work", at).unwrap().id;
             (
                 NativeStoreAuthority {
+                    directed: None,
                     owner_scope: store.local_user_scope().unwrap(),
                     expected_profile: profile,
                     workspace,

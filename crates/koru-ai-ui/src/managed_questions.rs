@@ -802,6 +802,24 @@ fn text<'a>(reference: &'a serde_json::Value, field: &str) -> &'a str {
 
 fn notice_words(lang: koru_i18n::Lang, reference: &serde_json::Value) -> Option<String> {
     match reference.get("notice").and_then(|value| value.as_str())? {
+        "operation_applied" => Some(koru_i18n::fill(
+            t(lang, Words::BotsNotePageSaved),
+            &[
+                reference["maker_name"].as_str()?,
+                reference["reference"]["title"].as_str()?,
+            ],
+        )),
+        "operation_no_page" if reference["changed"] == false => Some(koru_i18n::fill(
+            t(lang, Words::BotsNoteNoChange),
+            &[reference["maker_name"].as_str()?],
+        )),
+        "bot_created" => Some(koru_i18n::fill(
+            t(lang, Words::BotsNoteCreatedBot),
+            &[
+                reference["maker_name"].as_str()?,
+                reference["name"].as_str()?,
+            ],
+        )),
         "secret_answer_not_delivered" => Some(t(lang, Words::BotsEngineSecretLost).to_owned()),
         "bot_chain_limit" => Some(t(lang, Words::BotsEngineChainLimit).to_owned()),
         // **The Bot moved folder** (2026-12-01): where to, and why the next
@@ -835,6 +853,11 @@ fn notice_words(lang: koru_i18n::Lang, reference: &serde_json::Value) -> Option<
             &[text(reference, "from"), text(reference, "to")],
         )),
         "input_too_large" => Some(t(lang, Words::BotsEngineInputTooLarge).to_owned()),
+        "workspace_untraced" => Some(t(lang, Words::BotsWorkspaceUntraced).to_owned()),
+        "workspace_unavailable" => Some(koru_i18n::fill(
+            t(lang, Words::BotsWorkspaceUnavailable),
+            &[text(reference, "workspace")],
+        )),
         "waiting_for_capacity" => {
             let names = reference
                 .get("running_bots")

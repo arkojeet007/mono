@@ -38,6 +38,23 @@ fn stop_is_silent_but_input_refusal_remains_visible() {
 }
 
 #[test]
+fn lost_workspace_has_a_durable_explanation_in_the_thread() {
+    let lang = koru_i18n::Lang::En;
+    let gone = notice_words(lang, &serde_json::json!({"notice":"workspace_untraced"})).unwrap();
+    assert_eq!(
+        gone,
+        "This request could not be traced to a workspace you can use, so it was not run."
+    );
+    let id = Uuid::new_v4();
+    let unavailable = notice_words(
+        lang,
+        &serde_json::json!({"notice":"workspace_unavailable","workspace":id}),
+    )
+    .unwrap();
+    assert!(unavailable.contains(&id.to_string()));
+}
+
+#[test]
 fn waiting_notice_names_the_occupants_and_the_global_setting_without_an_attempt() {
     let mut opened = crate::managed::tests::opened();
     let mut notice = crate::managed::tests::message(1, Uuid::new_v4());
@@ -104,6 +121,48 @@ fn surface(
     surface.rebuild_messages(600.0);
     while commands.try_recv().is_ok() {}
     (surface, commands, updates, id)
+}
+
+#[test]
+fn answered_question_precedes_the_reply_even_after_relayout() {
+    let mut opened = managed::tests::opened();
+    let id = Uuid::new_v4();
+    let reply = Uuid::new_v4();
+    let turn = &mut opened.snapshot.turns[0];
+    turn.state = "answered".into();
+    turn.reply_message = Some(reply);
+    opened.questions = vec![wire::Question {
+        id,
+        turn: turn.id,
+        prompt: question(false),
+        answer: Some(wire::Answer::Questions {
+            answers: Some(vec![wire::QuestionAnswer {
+                question_id: "first".into(),
+                value: wire::QuestionAnswerValue::Text {
+                    text: "Search".into(),
+                },
+            }]),
+        }),
+        state: "answered".into(),
+        delivery_state: "sent".into(),
+        provider_available: true,
+    }];
+    let mut message = managed::tests::message(11, reply);
+    message.published_reply = true;
+    opened.messages = vec![message];
+    let mut surface = ChatSurface::new_owned_at(None);
+    surface.managed_opened(opened);
+    for width in [600., 360.] {
+        surface.rebuild_messages(width);
+        let card = &surface.managed_cards[&id];
+        let response = surface
+            .message_layouts
+            .iter()
+            .find(|m| m.id == Some(MessageId::from_uuid(reply)))
+            .unwrap();
+        assert!(!card.open && card.height > 0.);
+        assert!(card.top + card.height <= response.top);
+    }
 }
 
 #[test]
@@ -485,4 +544,27 @@ fn approval_buttons_work_by_click_and_keyboard_in_observed_bot_threads() {
             ..
         }) if question == id && choice.as_uuid() == allow
     ));
+}
+
+#[test]
+fn confirmed_write_notices_name_the_maker_and_keep_the_reply_separate() {
+    let mut opened = crate::managed::tests::opened();
+    for (i,reference) in [
+        serde_json::json!({"notice":"operation_applied","maker_name":"Scout","reference":{"title":"Minutes"}}),
+        serde_json::json!({"notice":"operation_no_page","maker_name":"Scout","changed":false}),
+        serde_json::json!({"notice":"bot_created","maker_name":"Scout","name":"Guide"}),
+    ].into_iter().enumerate(){
+        let words=notice_words(koru_i18n::Lang::En,&reference).unwrap();
+        assert!(words.contains("Scout") && words.contains(["Minutes","no changes","Guide"][i]));
+        let mut message=crate::managed::tests::message((i+1) as u64,Uuid::new_v4());
+        message.kind="setup_note".into();
+        message.content.body.clear();
+        message.content.references=vec![reference];
+        opened.messages.push(message);
+    }
+    let mut surface = ChatSurface::new_owned_at(None);
+    surface.managed_opened(opened);
+    surface.rebuild_managed_notices(320.0);
+    assert_eq!(surface.notice_layouts.len(), 3);
+    assert!(surface.transcript.as_ref().unwrap().messages.is_empty());
 }

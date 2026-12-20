@@ -556,6 +556,21 @@ pub fn date_long(lang: Lang, parts: DateTimeParts) -> String {
     localize_digits(lang, &text)
 }
 
+/// Calendar heading without a day.
+pub fn month_title(lang: Lang, year: i32, month: u32) -> String {
+    let m = month.clamp(1, 12) as usize - 1;
+    let name = match lang {
+        Lang::En => MONTHS_EN[m],
+        Lang::Es => MONTHS_ES[m],
+        Lang::PtBr => MONTHS_PT_BR[m],
+        Lang::Fr => MONTHS_FR[m],
+        Lang::De => MONTHS_DE[m],
+        Lang::Ar => MONTHS_AR[m],
+        Lang::Ja | Lang::ZhHans => return format!("{year}年{month}月"),
+    };
+    localize_digits(lang, &format!("{name} {year}"))
+}
+
 /// 0 = Monday … 6 = Sunday, from a proleptic Gregorian date.
 fn weekday_of(year: i32, month: u8, day: u8) -> usize {
     // Zeller's congruence, with January and February as months 13 and 14

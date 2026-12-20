@@ -46,6 +46,9 @@ const ARRIVE_WITHIN: Duration = Duration::from_secs(30);
 pub(super) struct Launched {
     /// Asks for another window, each with what it opens on.
     windows: Vec<Option<Seat>>,
+    pub(super) chats: Option<super::chats_window::Open>,
+    pub(super) floating: bool,
+    pub(super) float_request: Option<(WorkspaceId, koru_workspace_host::FloatCommand)>,
     /// Choices this window cannot act on yet, in the order they came.
     waiting: Vec<Waiting>,
     /// What was pasted and is on its way to the Store.

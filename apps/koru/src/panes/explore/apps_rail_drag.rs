@@ -62,7 +62,35 @@ pub(super) struct PinDrag {
 impl ExploreView {
     /// The views the rail draws, in the person's order.
     pub fn rail_modes(&self) -> Vec<NavigatorMode> {
-        self.rail_order.visible()
+        let mut modes = self.rail_order.visible();
+        if self.standalone_chats {
+            modes.retain(|m| *m != NavigatorMode::Bots);
+        }
+        modes
+    }
+
+    pub(crate) fn set_standalone_chats(&mut self, open: bool, rail: Rect) -> bool {
+        if self.standalone_chats == open {
+            return false;
+        }
+        self.cancel_rail_drag(rail);
+        self.standalone_chats = open;
+        true
+    }
+
+    fn commit_rail_modes(&mut self, mut modes: Vec<NavigatorMode>) -> bool {
+        // RailOrder validates a full permutation, including the temporarily
+        // detached square. Preserve its slot when other apps are moved.
+        if self.standalone_chats
+            && let Some(index) = self
+                .rail_order
+                .visible()
+                .iter()
+                .position(|m| *m == NavigatorMode::Bots)
+        {
+            modes.insert(index, NavigatorMode::Bots);
+        }
+        self.rail_order.set_visible(&modes)
     }
 
     /// The view in rail slot `slot`, counted from zero down the views drawn
@@ -253,7 +281,7 @@ impl ExploreView {
         let was = before.apps.iter().find(|(m, _)| *m == mode)?.1.y;
         modes.remove(index);
         modes.insert(to, mode);
-        if !self.rail_order.set_visible(&modes) {
+        if !self.commit_rail_modes(modes) {
             return None;
         }
         let after = self.apps_rail_rects(rail);
@@ -306,7 +334,7 @@ impl ExploreView {
         for (slot, mode) in slots.into_iter().zip(movable) {
             modes[slot] = mode;
         }
-        if !self.rail_order.set_visible(&modes) {
+        if !self.commit_rail_modes(modes) {
             return false;
         }
         let after = tops(self);

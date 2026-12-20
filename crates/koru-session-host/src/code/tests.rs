@@ -127,6 +127,19 @@ impl CodeFs for Arc<MemoryFs> {
     fn has_dot_git(&self, dir: &Path) -> bool {
         self.dot_git.lock().unwrap().contains(&MemoryFs::key(dir))
     }
+
+    fn count_files(&self, dir: &Path, limit: u32) -> u32 {
+        let prefix = format!("{}/", MemoryFs::key(dir).trim_end_matches('/'));
+        let files = self.files.lock().unwrap();
+        let found = files
+            .keys()
+            .filter(|key| {
+                key.replace('\\', "/")
+                    .starts_with(&prefix.replace('\\', "/"))
+            })
+            .count();
+        u32::try_from(found).unwrap_or(u32::MAX).min(limit)
+    }
 }
 
 struct FakeSessions {
@@ -240,9 +253,19 @@ struct FakeGitState {
     branch_unpublished: BTreeSet<String>,
     remove_fails_keep_listed: bool,
     remove_fails_unlisted_leave_files: bool,
+    /// How many files `ls-tree` says the base holds.
+    tree_files: u32,
+    /// `worktree add` makes its branch and then fails, as Git does when the
+    /// checkout cannot be written.
+    add_fails: bool,
+    /// Run in the middle of `worktree add`, handed the new folder.
+    during_add: Option<DuringAdd>,
     calls: Vec<Vec<String>>,
     fs: Arc<MemoryFs>,
 }
+
+/// What a test runs in the middle of `git worktree add`.
+type DuringAdd = Arc<dyn Fn(&str) + Send + Sync>;
 
 #[derive(Clone)]
 struct FakeWt {
@@ -296,6 +319,9 @@ impl FakeGit {
                 branch_unpublished: BTreeSet::new(),
                 remove_fails_keep_listed: false,
                 remove_fails_unlisted_leave_files: false,
+                tree_files: 0,
+                add_fails: false,
+                during_add: None,
                 calls: Vec::new(),
                 fs,
             })),
@@ -477,6 +503,12 @@ impl GitRunner for FakeGit {
                             "1111111111111111111111111111111111111111".to_owned()
                         });
                     st.refs.insert(format!("refs/heads/{branch}"), oid.clone());
+                    if let Some(during) = st.during_add.clone() {
+                        during(&wt_path);
+                    }
+                    if st.add_fails {
+                        return Self::err("error: unable to create file: Filename too long");
+                    }
                     st.fs.add_dir(&wt_path);
                     st.worktrees.push(FakeWt {
                         path: wt_path,
@@ -545,6 +577,7 @@ impl GitRunner for FakeGit {
                 }
                 Self::ok(b"0\n".to_vec())
             }
+            Some("ls-tree") => Self::ok("blob\n".repeat(st.tree_files as usize).into_bytes()),
             Some("branch") => {
                 let branch = sub.last().unwrap().clone();
                 st.refs.remove(&format!("refs/heads/{branch}"));
@@ -1209,4 +1242,101 @@ fn create_worktree_in_respects_custom_folder_override() {
         .unwrap();
     assert_eq!(created.worktree.path, "D:/custom-worktrees/custom-wt");
     assert_eq!(created.worktree.name, "custom-wt");
+}
+
+/// **The host can say where a creation is while Git is still writing it.**
+/// The question arrives on another thread, so it reads the list of running
+/// creations and counts the new folder's files itself; the creation's own
+/// thread is inside `git worktree add`.
+#[test]
+fn create_reports_its_step_and_file_count_while_git_checks_out() {
+    let fs = Arc::new(MemoryFs::default());
+    let git = FakeGit::new(Arc::clone(&fs));
+    git.state.lock().unwrap().tree_files = 4;
+    git.state.lock().unwrap().config.insert(
+        "koru.setup".to_owned(),
+        "bash scripts/setup/worktree.sh".to_owned(),
+    );
+    let svc = Arc::new(CodeService::with_case_sensitivity(
+        git.clone(),
+        Arc::clone(&fs),
+        true,
+    ));
+    let project = ProjectId::mint();
+    let seen = Arc::new(Mutex::new(None));
+    git.state.lock().unwrap().during_add = Some(Arc::new({
+        let (svc, fs, seen) = (Arc::clone(&svc), Arc::clone(&fs), Arc::clone(&seen));
+        move |folder: &str| {
+            for name in ["a.rs", "src/b.rs"] {
+                fs.write_atomic(&Path::new(folder).join(name), b"x")
+                    .unwrap();
+            }
+            *seen.lock().unwrap() = svc.create_progress(project, "evernote");
+        }
+    }));
+
+    assert_eq!(svc.create_progress(project, "evernote"), None);
+    svc.create_worktree(
+        project,
+        "D:/repo",
+        "evernote",
+        "origin/main",
+        None,
+        100,
+        &FakeSessions::default(),
+    )
+    .unwrap();
+
+    let progress = seen
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("a creation was running");
+    assert_eq!(
+        progress.step,
+        koru_session_protocol::WorktreeCreateStep::Checkout
+    );
+    assert_eq!(progress.fetch_ref.as_deref(), Some("origin/main"));
+    assert!(!progress.fetch_failed);
+    assert_eq!(
+        progress.setup.as_deref(),
+        Some("bash scripts/setup/worktree.sh")
+    );
+    assert_eq!(progress.files_done, Some(2));
+    assert_eq!(progress.files_total, Some(4));
+    // Another project's creation of the same name is not this one.
+    assert_eq!(svc.create_progress(ProjectId::mint(), "evernote"), None);
+    // Answered: there is nothing left to describe.
+    assert_eq!(svc.create_progress(project, "evernote"), None);
+    git.state.lock().unwrap().during_add = None;
+}
+
+/// **A checkout that fails gives its branch back.** Git removes the folder
+/// it could not fill but keeps the branch it made first, and a branch of that
+/// name is exactly what refuses the same request a second time.
+#[test]
+fn a_failed_checkout_takes_its_branch_back_so_the_name_can_be_tried_again() {
+    let fs = Arc::new(MemoryFs::default());
+    let git = FakeGit::new(Arc::clone(&fs));
+    git.state.lock().unwrap().add_fails = true;
+    let svc = CodeService::with_case_sensitivity(git.clone(), Arc::clone(&fs), true);
+    let project = ProjectId::mint();
+    let sessions = FakeSessions::default();
+
+    let failure = svc
+        .create_worktree(project, "D:/repo", "retry", "main", None, 100, &sessions)
+        .unwrap_err();
+    assert!(failure.message.contains("Filename too long"));
+    assert!(
+        !git.state
+            .lock()
+            .unwrap()
+            .refs
+            .contains_key("refs/heads/retry")
+    );
+    assert_eq!(svc.create_progress(project, "retry"), None);
+
+    git.state.lock().unwrap().add_fails = false;
+    svc.create_worktree(project, "D:/repo", "retry", "main", None, 200, &sessions)
+        .unwrap();
 }

@@ -150,6 +150,36 @@ fn ready(surface: &mut ChatSurface, provider: AiProviderId) {
 /// message, a Retry and the answers to an agent's questions — the three
 /// paths that used to send `None`, which the Bot owner refuses.
 #[test]
+fn only_the_initial_owned_read_replaces_the_composer_with_loading_dots() {
+    let chat = ChatId::new();
+    let (mut surface, _commands) = owned_surface(chat, WorkspaceId::new());
+    surface.set_viewport(Rect::new(0., 0., 400., 558.));
+    surface.waiting = true;
+    let draw =
+        |s: &mut ChatSurface| s.draw(&mut vello::Scene::new(), vello::kurbo::Affine::IDENTITY);
+    draw(&mut surface);
+    assert!(surface.loading_conversation());
+    assert!(surface.work_tick_deadline().is_some());
+    assert!(surface.composer_shell.is_none());
+    assert_eq!(surface.composer_box().h, 0.);
+    assert!(!surface.mouse_down(180., 510.));
+    surface.set_reduced_motion(true);
+    assert!(surface.work_tick_deadline().is_none());
+    boot(&mut surface, Some(chat_on(chat, codex())), false);
+    surface.waiting = true;
+    draw(&mut surface);
+    assert!(!surface.loading_conversation());
+    assert!(surface.composer_box().h > 0.);
+    assert!(surface.composer_shell.is_some());
+    assert!(surface.bind_owned(conversation(ChatId::new(), WorkspaceId::new())));
+    draw(&mut surface);
+    assert!(surface.loading_conversation());
+    assert_eq!(surface.composer_box().h, 0.);
+    surface.owned_unavailable(Unavailable::Missing);
+    assert!(!surface.loading_conversation());
+}
+
+#[test]
 fn owned_sends_carry_the_destination() {
     let chat = ChatId::new();
     let destination = WorkspaceId::new();

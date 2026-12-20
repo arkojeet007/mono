@@ -1050,6 +1050,7 @@ fn conversation_page(
         conversations.push(listed);
     }
     koru_ai_core::bots::BotChatPage {
+        view: None,
         chats: conversations,
         next_cursor: None,
     }

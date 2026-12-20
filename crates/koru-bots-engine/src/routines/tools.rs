@@ -86,7 +86,7 @@ fn run_selection(
     Ok(Some(crate::routines::RunSelection { model, effort }))
 }
 
-fn metadata(c: &Connection, bot: Uuid) -> Result<(String, String, u64), Error> {
+pub(crate) fn metadata(c: &Connection, bot: Uuid) -> Result<(String, String, u64), Error> {
     c.query_row("SELECT b.owner,p.participant,b.revision FROM bots b JOIN threads t ON t.bot=b.id AND t.kind='main' JOIN participants p ON p.thread=t.id AND p.kind='person' WHERE b.id=?1 AND b.lifecycle='active'",[bot.to_string()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))
         .optional()?.ok_or(Error::NotAllowed)
 }
@@ -96,6 +96,7 @@ pub fn execute(
     identity: &Resolution,
     call: &Call,
     now: i64,
+    profile: Option<&crate::membership::ProfileWorkspaces>,
 ) -> Result<Value, Error> {
     let row = messages::turns::turn_row(&db.connection, identity.binding.turn)?;
     if row.2 != "running"
@@ -104,7 +105,7 @@ pub fn execute(
     {
         return Err(Error::StaleTurn);
     }
-    let (owner, sender, bot_revision) = metadata(&db.connection, identity.bot)?;
+    let (owner, sender, revision) = metadata(&db.connection, identity.bot)?;
     if call.tool() == "set_routine_attention" {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
@@ -177,15 +178,13 @@ pub fn execute(
         }
         let args: Arguments =
             serde_json::from_value(call.arguments().clone()).map_err(|_| Error::InvalidRequest)?;
-        if args.bot_id.is_some_and(|id| id != identity.bot) {
-            return Err(Error::NotAllowed);
-        }
-        let page = db.routines(
-            &Person { owner, sender },
-            identity.bot,
-            args.after,
-            PAGE_LIMIT,
-        )?;
+        let target = crate::own_tools::named(&db.connection, identity, args.bot_id, profile)?;
+        let bot_revision = if target == identity.bot {
+            revision
+        } else {
+            metadata(&db.connection, target)?.2
+        };
+        let page = db.routines(&Person { owner, sender }, target, args.after, PAGE_LIMIT)?;
         return Ok(json!({"bot_revision":bot_revision,"items":page.items,"next":page.next}));
     }
     let mut arguments = call.arguments().clone();
@@ -245,6 +244,7 @@ pub fn execute(
         } => (
             id,
             Change::Create {
+                importance: Default::default(),
                 bot: identity.bot,
                 expected_bot_revision,
                 name,

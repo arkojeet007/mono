@@ -170,7 +170,15 @@ fn operation(tool: &str) -> Option<Key> {
         "list_documents" => Key::AiActivityListPages,
         "read_document" => Key::AiActivityReadPage,
         "create_document" => Key::AiActivityCreatePage,
-        "edit_document" | "update_document" => Key::AiActivityEditPage,
+        "list_document_versions" | "compare_document_versions" => Key::AiStepReading,
+        "create_image_upload" | "ensure_file_note" => Key::AiStepUsingKoru,
+        "save_document_version" => Key::AiStepEditing,
+        "edit_document"
+        | "update_document"
+        | "add_image"
+        | "replace_image"
+        | "restore_document_version" => Key::AiActivityEditPage,
+        "create_bot" => Key::BotsCreating,
         "list_routines" => Key::AiActivityListRoutines,
         "create_routine" => Key::AiActivityCreateRoutine,
         "edit_routine" => Key::AiActivityEditRoutine,
@@ -185,7 +193,8 @@ fn operation(tool: &str) -> Option<Key> {
         "read_conversation" => Key::AiActivityReadConversation,
         "message_bot" => Key::AiActivityAskBot,
         "open_terminal" => Key::AiActivityOpenTerminal,
-        "read_older_messages" => Key::AiStepReading,
+        "read_bot_memory" => Key::AiActivityReadMemory,
+        "read_older_messages" | "list_waiting_cards" => Key::AiStepReading,
         _ => return None,
     })
 }

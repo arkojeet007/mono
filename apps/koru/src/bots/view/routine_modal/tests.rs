@@ -1,8 +1,120 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
 
+fn fields(name: &str) -> Fields {
+    let wire::Command::Create {
+        recurrence,
+        objective,
+        run,
+        ..
+    } = command(Uuid::new_v4(), name)
+    else {
+        unreachable!()
+    };
+    Fields {
+        name: koru_delegate_schedule::ScheduleName::new(name.to_string()).unwrap(),
+        recurrence,
+        objective: Some(objective),
+        run: Some(run),
+    }
+}
+
+#[test]
+fn title_only_edit_does_not_echo_an_old_level_or_repeat_a_confirmed_half() {
+    let mut save = Edit {
+        saved: Some(fields("Old")),
+        ..Default::default()
+    };
+    // Another window set High after the form opened at Normal.
+    let (definition, choice) = save.begin(fields("New"), Importance::Normal, true);
+    assert!(definition && choice.is_none());
+    assert_eq!(
+        save.finish(Some(TimingAnswer::Applied), false, None),
+        Some(Ok(()))
+    );
+
+    let (definition, choice) = save.begin(fields("Third"), Importance::Low, true);
+    let id = choice.unwrap().id;
+    assert!(definition);
+    assert_eq!(save.finish(None, true, Some((id, Ok(())))), None);
+    assert_eq!(
+        save.finish(
+            Some(TimingAnswer::Problem(Words::BotsRoutineErrPending)),
+            false,
+            None
+        ),
+        Some(Err(Words::RoutineFieldsFailed))
+    );
+    let (definition, choice) = save.begin(fields("Third"), Importance::Low, true);
+    assert!(definition && choice.is_none());
+    assert_eq!(
+        save.finish(Some(TimingAnswer::Applied), false, None),
+        Some(Ok(()))
+    );
+}
+
+#[test]
+fn failed_level_retries_it_alone_with_its_original_receipt_until_confirmed() {
+    let mut save = Edit::default();
+    let (definition, choice) = save.begin(fields("New"), Importance::High, true);
+    assert!(definition);
+    let id = choice.unwrap().id;
+    assert_eq!(
+        save.finish(
+            Some(TimingAnswer::Applied),
+            false,
+            Some((Uuid::new_v4(), Ok(())))
+        ),
+        None
+    );
+    assert_eq!(
+        save.finish(None, false, Some((id, Err(Words::ImportanceFailed)))),
+        Some(Err(Words::ImportanceFailed))
+    );
+    let (definition, retry) = save.begin(fields("New"), Importance::High, true);
+    assert!(!definition);
+    assert_eq!(retry.unwrap().id, id);
+    assert_eq!(save.finish(None, false, Some((id, Ok(())))), Some(Ok(())));
+    assert_eq!(save.baseline, Importance::High);
+    let (definition, choice) = save.begin(fields("New"), Importance::Low, false);
+    assert!(!definition && choice.is_none());
+    assert_eq!(
+        save.finish(None, false, None),
+        Some(Err(Words::ImportanceRejected))
+    );
+}
+
+#[test]
+fn older_gateway_hides_choices_and_a_refusal_never_drops_the_selected_level() {
+    use crate::mainview::delegate::modal::Hit;
+    let mut host = form::Host::new(BotId::from_uuid(Uuid::new_v4()), 1, "Scout".into(), false);
+    assert!(host.run_controls().is_empty());
+    assert!(host.set_support(true));
+    assert_eq!(
+        host.run_controls(),
+        koru_ai_ui::importance::LEVELS.map(Hit::Importance)
+    );
+    let id = Uuid::new_v4();
+    let mut request = command(id, "Report");
+    host.importance = Importance::High;
+    if let wire::Command::Create { importance, .. } = &mut request {
+        *importance = host.importance;
+    }
+    let mut create = Creation::default();
+    create.begin(request).unwrap();
+    assert!(create.received(id, Err(Refusal::code("invalid_request"))));
+    assert_eq!(create.answer, Some(Err(Words::ImportanceRejected)));
+    assert!(create.pending.is_none());
+    let previous = host.instance;
+    assert!(host.set_support(false));
+    assert_ne!(previous, host.instance);
+    assert!(host.run_controls().is_empty());
+    assert_eq!(host.importance, Importance::High);
+}
+
 fn command(id: Uuid, name: &str) -> wire::Command {
     wire::Command::Create {
+        importance: Default::default(),
         id,
         bot: BotId::from_uuid(Uuid::new_v4()),
         expected_bot_revision: 1,

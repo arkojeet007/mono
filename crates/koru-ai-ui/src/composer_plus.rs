@@ -38,6 +38,8 @@ pub struct WorkspaceImportRequest {
 
 #[derive(Clone)]
 pub(super) enum PlusItem {
+    NewThread(&'static str),
+    Divider,
     Recent(&'static str),
     KoruContext(&'static str),
     UploadFiles(&'static str),
@@ -55,7 +57,9 @@ pub(super) enum PlusItem {
 impl MenuItem for PlusItem {
     fn label(&self) -> Cow<'_, str> {
         match self {
-            Self::Recent(label)
+            Self::Divider => Cow::Borrowed(""),
+            Self::NewThread(label)
+            | Self::Recent(label)
             | Self::KoruContext(label)
             | Self::UploadFiles(label)
             | Self::AddFolder(label)
@@ -72,6 +76,8 @@ impl MenuItem for PlusItem {
 
     fn icon(&self) -> Option<char> {
         match self {
+            Self::NewThread(_) => Some(icons::PLUS),
+            Self::Divider => None,
             Self::Recent(_) => Some(icons::CLOCK),
             Self::KoruContext(_) | Self::Document(_, _) => Some(icons::DOCUMENT),
             Self::UploadFiles(_) => Some(icons::PAPERCLIP),
@@ -98,8 +104,11 @@ impl MenuItem for PlusItem {
         }
     }
 
+    fn divider(&self) -> bool {
+        matches!(self, Self::Divider)
+    }
     fn selectable(&self) -> bool {
-        !matches!(self, Self::Empty(_))
+        !matches!(self, Self::Empty(_) | Self::Divider)
     }
 }
 
@@ -232,13 +241,33 @@ impl ChatSurface {
         std::mem::take(&mut self.add_routine_requested)
     }
 
+    /// Only a host that owns a writable bot conversation can start a sibling thread.
+    pub fn offer_new_thread(&mut self, enabled: bool) {
+        if enabled {
+            self.thread_creation.get_or_insert(false);
+        } else {
+            self.thread_creation = None;
+        }
+    }
+
+    pub fn take_new_thread_request(&mut self) -> bool {
+        self.thread_creation.as_mut().is_some_and(std::mem::take)
+    }
+
     pub(super) fn open_plus_menu(&mut self) {
         self.dismiss_popovers();
-        let mut items = vec![
+        let mut items = Vec::new();
+        if self.thread_creation.is_some() {
+            items.extend([
+                PlusItem::NewThread(t(self.lang, TextKey::BotsNewConversation)),
+                PlusItem::Divider,
+            ]);
+        }
+        items.extend([
             PlusItem::Recent(t(self.lang, TextKey::HomeRecent)),
             PlusItem::KoruContext(t(self.lang, TextKey::AiComposerKoruContext)),
             PlusItem::UploadFiles(t(self.lang, TextKey::AiComposerUploadFiles)),
-        ];
+        ]);
         // A folder is attached by its path: absent where an owner does not
         // admit path references, as the working folder is where it keeps
         // the folder itself (`owned`).
@@ -309,6 +338,13 @@ impl ChatSurface {
             return false;
         };
         match item {
+            PlusItem::Divider => return false,
+            PlusItem::NewThread(_) => {
+                self.plus_menu = None;
+                if let Some(request) = self.thread_creation.as_mut() {
+                    *request = true;
+                }
+            }
             PlusItem::Recent(_) => self.open_recent_plus_menu(),
             PlusItem::AddRoutine(_) => {
                 self.plus_menu = None;

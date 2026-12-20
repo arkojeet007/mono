@@ -565,7 +565,7 @@ impl BotView {
                         face,
                         name: name.into(),
                         pose: koru_draw::face::FacePose::STILL,
-                        side: faces::LIST_FACE,
+                        side: faces::RAIL_FACE,
                     },
                 )
                 .semantic()
@@ -888,7 +888,73 @@ impl BotView {
             .child(self.disclosures().fill())
     }
 
+    pub(in crate::bots::view) fn scope_key(&self) -> Option<Key> {
+        let (profile, revision) = self.scope_ready?;
+        let bot = self.settings.bot()?;
+        if bot.revision != revision || !bot.lifecycle.is_active() {
+            return None;
+        }
+        Some(Key::model(
+            profile.as_u128() ^ bot.id.as_uuid().as_u128() ^ u128::from(revision),
+            "bot-scope",
+        ))
+    }
+
+    fn scope_section(&self, card: El, pending: bool) -> El {
+        let Some(key) = self.scope_key() else {
+            return card;
+        };
+        let on = self.settings.global();
+        let disabled = pending || self.settings.delivering();
+        let mut card = card.child(
+            row("Global Bot scope")
+                .items_center()
+                .gap(Space::S2)
+                .child(
+                    text(self.words(Words::BotAcrossProfile))
+                        .named("Scope heading")
+                        .role(roles::POPOVER_HEADING)
+                        .weight(FontWeight::SemiBold)
+                        .fill()
+                        .wrap(),
+                )
+                .child(
+                    leaf(
+                        "Profile availability",
+                        ToggleLeaf {
+                            on,
+                            enabled: !disabled,
+                            pending,
+                            focused: self.focus == Some(key),
+                            rtl: self.lang.is_rtl(),
+                        },
+                    )
+                    .semantic()
+                    .id(key)
+                    .hit()
+                    .focusable()
+                    .disabled(disabled)
+                    .semantics(Role::Button)
+                    .selected(on)
+                    .name(Words::BotAcrossProfile),
+                ),
+        );
+        for (label, k, w) in [
+            (
+                "Scope and page access",
+                SCOPE_ACCESS,
+                Words::BotGlobalAccess,
+            ),
+            ("Additional Bot tools", SCOPE_TOOLS, Words::BotGlobalTools),
+            ("Local file access", SCOPE_FILES, Words::BotGlobalFiles),
+        ] {
+            card = card.child(line(label, k, self.words(w), Ink::Secondary));
+        }
+        card.child(divider(Line::Divider))
+    }
+
     pub(super) fn access_section(&self, engine: &mut TextEngine, pending: bool) -> El {
+        let pending = pending || self.settings.is_pending(Change::Scope);
         let selected = usize::from(self.access_shown() == BotAccess::Workspace);
         let hovered = (self.hot == Some(ACCESS_CHOICE))
             .then_some(self.hot_segment)
@@ -903,7 +969,8 @@ impl BotView {
         .focusable()
         .disabled(pending)
         .name(Words::BotsAccess);
-        let mut content = section(ACCESS_CARD, Words::BotsAccess)
+        let mut content = self
+            .scope_section(section(ACCESS_CARD, Words::BotsAccess), pending)
             .child(heading(self.words(Words::BotsAccessHeading)))
             .child(line(
                 "Bot access summary",

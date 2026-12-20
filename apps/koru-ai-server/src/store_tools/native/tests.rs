@@ -60,6 +60,7 @@ fn native_edit_checks_the_exact_fence_before_revision_or_update_validation() {
     let native = NativeStore {
         client: memory.client(),
         authority: authority.clone(),
+        required_tags: Vec::new(),
         task_writes: None,
     };
     let identity = NativeStoreIdentity {
@@ -128,6 +129,7 @@ fn setup() -> (MemoryStore, NativeStoreAuthority, ProfileId) {
             let workspace = store.create_workspace(profile, "Work", at).unwrap().id;
             (
                 NativeStoreAuthority {
+                    directed: None,
                     owner_scope: store.local_user_scope().unwrap(),
                     expected_profile: profile,
                     workspace,
@@ -195,6 +197,7 @@ fn native_target_visibility_inherits_ancestor_trash_and_denies_other_owner() {
     let native = NativeStore {
         client: memory.client(),
         authority: authority.clone(),
+        required_tags: Vec::new(),
         task_writes: None,
     };
     assert!(native.document_entry(workspace, child).unwrap().is_some());
@@ -232,9 +235,11 @@ fn native_target_visibility_inherits_ancestor_trash_and_denies_other_owner() {
     let stranger = NativeStore {
         client: memory.client(),
         authority: NativeStoreAuthority {
+            directed: None,
             owner_scope: UserScopeId::new(),
             ..authority
         },
+        required_tags: Vec::new(),
         task_writes: None,
     };
     assert!(stranger.workspace(workspace).is_err());
@@ -290,6 +295,7 @@ fn a_native_page_and_its_edit_are_told_to_the_open_rooms_once() {
     let native = NativeStore {
         client: memory.client(),
         authority,
+        required_tags: Vec::new(),
         task_writes: None,
     };
     let edit = NativeStoreIdentity {
@@ -326,6 +332,171 @@ fn wait_for_sweep(memory: &MemoryStore, workspace: WorkspaceId) {
             "task projection sweep timed out"
         );
         std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+#[test]
+fn drained_replace_version_and_note_cannot_reach_any_effect() {
+    use koru_core::{BlobHash, Node, Parent, WorkspaceDoc};
+    #[derive(Clone, Copy, PartialEq)]
+    enum Write {
+        Replace,
+        Version,
+        Note,
+    }
+    for write in [Write::Replace, Write::Version, Write::Note] {
+        for drain in [false, true] {
+            let (memory, authority, _) = setup();
+            let workspace = authority.workspace;
+            let page = add_task_page(&memory, workspace, "Page", "Question");
+            let file = memory
+                .with_store(move |store| {
+                    store
+                        .create_document(workspace, "File", "file", None, None, Timestamp::now())
+                        .unwrap()
+                        .0
+                })
+                .unwrap();
+            let native = NativeStore {
+                client: memory.client(),
+                authority: authority.clone(),
+                required_tags: Vec::new(),
+                task_writes: None,
+            };
+            let mut doc =
+                WorkspaceDoc::from_snapshot(&native.snapshot(workspace, page).unwrap()).unwrap();
+            let parent = Parent::Node(doc.children(Parent::Root).unwrap()[0]);
+            let seed = doc.version();
+            let block = doc
+                .insert(
+                    parent,
+                    Node::image(BlobHash("a".repeat(64)), "image/png", Some(1), Some(1)).unwrap(),
+                )
+                .unwrap();
+            memory
+                .client()
+                .apply_document_update(
+                    workspace,
+                    page,
+                    doc.export_updates_since(&seed).unwrap(),
+                    Timestamp::now(),
+                )
+                .unwrap()
+                .unwrap();
+            let before = doc.version();
+            doc.replace_image_bytes(block, BlobHash("b".repeat(64)), "image/png", 2, 2)
+                .unwrap();
+            let update = doc.export_updates_since(&before).unwrap();
+            let mut open = memory.join_document(page);
+            let mut manifest = memory.join_manifest(workspace);
+            let note = write == Write::Note;
+            let identity = NativeStoreIdentity {
+                candidate: if note { DocumentId::new() } else { page },
+                scope: "native-proof".into(),
+                request_key: uuid::Uuid::new_v4().to_string(),
+            };
+            let binding = identity
+                .binding(
+                    authority.owner_scope,
+                    workspace,
+                    if note {
+                        NativeEffectKind::CreateDocument
+                    } else {
+                        NativeEffectKind::EditDocument
+                    },
+                    [10; 32],
+                )
+                .unwrap();
+            let held = binding.clone();
+            let expected = before.encode();
+            let release = || {
+                native.effect(held.clone(), move |store, announcements| {
+                    let at = Timestamp::now();
+                    match write {
+                        Write::Replace => {
+                            store
+                                .apply_native_update_at_version(
+                                    &held,
+                                    &expected,
+                                    update.clone(),
+                                    at,
+                                    koru_store_core::ports::UpdateOrigin::Store,
+                                )
+                                .map_err(native_update_error)?;
+                            announcements.document(page, update);
+                        }
+                        Write::Version => {
+                            store
+                                .capture_history(
+                                    workspace,
+                                    page,
+                                    None,
+                                    HistoryReason::Manual,
+                                    at,
+                                    Some("held"),
+                                    None,
+                                    Some("held"),
+                                )
+                                .map_err(|e| NativeWriteError::Unconfirmed(e.into()))?;
+                        }
+                        Write::Note => {
+                            let ensured = store
+                                .ensure_native_file_note(&held, file, at)
+                                .map_err(|e| NativeWriteError::Unconfirmed(e.into()))?;
+                            assert!(ensured.created);
+                            announcements.manifest(workspace, ensured.delta);
+                        }
+                    }
+                    Ok(())
+                })
+            };
+            let manifest_id = memory
+                .with_store(move |store| store.manifest_id(workspace).unwrap())
+                .unwrap();
+            let observe = || {
+                memory
+                    .with_store(move |store| {
+                        (
+                            store.version(workspace, page).unwrap(),
+                            store
+                                .history_entries(workspace, page, None, 100)
+                                .unwrap()
+                                .len(),
+                            store.document_entry(workspace, file).unwrap().unwrap().note,
+                            store.documents(workspace).unwrap().len(),
+                            store.version(workspace, manifest_id).unwrap(),
+                        )
+                    })
+                    .unwrap()
+            };
+            let original = observe();
+            assert_eq!(original.0, before);
+            assert_eq!(original.2, None);
+            if drain {
+                memory
+                    .with_store(move |store| {
+                        store
+                            .drain_native_effect(&binding, Timestamp::now())
+                            .unwrap()
+                    })
+                    .unwrap();
+                assert!(
+                    matches!(release(),Err(NativeWriteError::Refused(e)) if e.code=="forbidden")
+                );
+                assert_eq!(observe(), original);
+                assert!(open.told().is_empty());
+                assert!(manifest.told().is_empty());
+            } else {
+                release().unwrap();
+                let after = observe();
+                assert_eq!(after.0 != original.0, write == Write::Replace);
+                assert_eq!(after.1 > original.1, !note);
+                assert_eq!(after.2.is_some(), note);
+                assert_eq!(after.3, original.3 + usize::from(note));
+                assert_eq!(after.4 != original.4, note);
+                assert_eq!(open.told().len(), usize::from(write == Write::Replace));
+                assert_eq!(manifest.told().len(), usize::from(note));
+            }
+        }
     }
 }
 
@@ -468,6 +639,7 @@ fn native_task_reads_return_fixture_rows_and_enforce_workspace_and_pre_post_auth
     let native = NativeStore {
         client: memory.client(),
         authority: authority.clone(),
+        required_tags: Vec::new(),
         task_writes: None,
     };
     let page = native
@@ -567,6 +739,7 @@ fn native_file_reads_return_metadata_and_bytes_and_refuse_foreign_or_moved_acces
             let foreign = store.create_workspace(other, "Foreign", at).unwrap().id;
             (
                 NativeStoreAuthority {
+                    directed: None,
                     owner_scope: store.local_user_scope().unwrap(),
                     expected_profile: profile,
                     workspace,
@@ -655,6 +828,7 @@ fn native_file_reads_return_metadata_and_bytes_and_refuse_foreign_or_moved_acces
     let native = NativeStore {
         client: client.clone(),
         authority: authority.clone(),
+        required_tags: Vec::new(),
         task_writes: None,
     };
     assert_eq!(
@@ -725,6 +899,7 @@ fn native_store_keeps_ordinary_write_and_history_escape_methods_unavailable() {
     let native = NativeStore {
         client: memory.client(),
         authority,
+        required_tags: Vec::new(),
         task_writes: None,
     };
 
@@ -995,4 +1170,142 @@ fn native_task_store_supports_standalone_tasks_task_lists_and_enforces_page_scop
         )
         .expect("Workspace-scoped Bot updates page task");
     assert_eq!(allowed["task"]["lifecycle"], "completed");
+}
+
+/// Hold a prepared single-page update outside the owner. Draining before
+/// release must stop even the before-marker, not just the conditional edit.
+#[test]
+fn drained_restore_and_image_insertion_never_reach_the_first_effect() {
+    use koru_core::{Node, Parent, WorkspaceDoc};
+    for restore in [true, false] {
+        let (memory, authority, _) = setup();
+        let workspace = authority.workspace;
+        let page = add_task_page(&memory, workspace, "Page", "Question");
+
+        let native = NativeStore {
+            client: memory.client(),
+            authority: authority.clone(),
+            required_tags: Vec::new(),
+            task_writes: None,
+        };
+        let original = native.snapshot(workspace, page).unwrap();
+        let mut doc = WorkspaceDoc::from_snapshot(&original).unwrap();
+        let parent = Parent::Node(doc.children(Parent::Root).unwrap()[0]);
+        if restore {
+            let initial = doc.version();
+            doc.insert(parent, Node::task("Later").unwrap()).unwrap();
+            memory
+                .client()
+                .apply_document_update(
+                    workspace,
+                    page,
+                    doc.export_updates_since(&initial).unwrap(),
+                    Timestamp::now(),
+                )
+                .unwrap()
+                .unwrap();
+        }
+        let mut open = memory.join_document(page);
+        let before = doc.version();
+        if restore {
+            doc.restore_snapshot_forward(&original).unwrap();
+        } else {
+            doc.insert(
+                parent,
+                Node::image(
+                    koru_core::BlobHash("a".repeat(64)),
+                    "image/png",
+                    Some(1),
+                    Some(1),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        }
+        assert_ne!(doc.version(), before);
+        let update = doc.export_updates_since(&before).unwrap();
+        let identity = NativeStoreIdentity {
+            candidate: page,
+            scope: "native-proof".into(),
+            request_key: uuid::Uuid::new_v4().to_string(),
+        };
+        let binding = identity
+            .binding(
+                authority.owner_scope,
+                workspace,
+                NativeEffectKind::EditDocument,
+                [9; 32],
+            )
+            .unwrap();
+        let held = binding.clone();
+        let expected = before.encode();
+        let release = || {
+            native.effect(held.clone(), move |store, announcements| {
+                if restore {
+                    store
+                        .capture_history(
+                            workspace,
+                            page,
+                            None,
+                            HistoryReason::RestoreBefore,
+                            Timestamp::now(),
+                            None,
+                            None,
+                            Some("held"),
+                        )
+                        .map_err(|e| NativeWriteError::Refused(e.into()))?;
+                }
+                store
+                    .apply_native_update_at_version(
+                        &held,
+                        &expected,
+                        update.clone(),
+                        Timestamp::now(),
+                        koru_store_core::ports::UpdateOrigin::Store,
+                    )
+                    .map_err(native_update_error)?;
+                announcements.document(page, update);
+                if restore {
+                    store
+                        .capture_history(
+                            workspace,
+                            page,
+                            None,
+                            HistoryReason::RestoreAfter,
+                            Timestamp::now(),
+                            Some("held"),
+                            None,
+                            Some("held"),
+                        )
+                        .map_err(|e| NativeWriteError::Unconfirmed(e.into()))?;
+                }
+                Ok(())
+            })
+        };
+        let history = || {
+            memory
+                .with_store(move |store| {
+                    store
+                        .history_entries(workspace, page, None, 100)
+                        .unwrap()
+                        .len()
+                })
+                .unwrap()
+        };
+        let count = history();
+        let drain = binding.clone();
+        let receipt = memory
+            .with_store(move |store| store.drain_native_effect(&drain, Timestamp::now()).unwrap())
+            .unwrap();
+        assert_eq!(receipt.binding, binding);
+        assert!(matches!(release(),Err(NativeWriteError::Refused(e)) if e.code=="forbidden"));
+        assert_eq!(
+            WorkspaceDoc::from_snapshot(&native.snapshot(workspace, page).unwrap())
+                .unwrap()
+                .version(),
+            before
+        );
+        assert_eq!(history(), count);
+        assert!(open.told().is_empty());
+    }
 }

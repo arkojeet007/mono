@@ -28,8 +28,8 @@ from the Android and iOS apps are in the registry and in none of those, and
 no page shows a phone's cell. The macOS share extension and the desktop's
 system surfaces are native and are listed.
 
-**Twenty-one records have a story**: the nine the gallery opened with, and
-the shared widgets plan L4b has reached (see *L4b batch 1* below). A record
+**Twenty-six records have a story** including the original nine, the
+shared widgets from L4b, small chat, the thread row and floating chat. A record
 with a story names the symbol the
 story drives as a `Recipe`: its typed styles, the inputs the properties
 column offers, and the option sets the symbol takes. Its Windows cell is
@@ -58,6 +58,11 @@ column offers, and the option sets the symbol takes. Its Windows cell is
 | `C-BUTTON-GROUP/cluster` | Button group | `koru_ui::button_group::ButtonGroup`: the caption's three, the button pressed last; disabled |
 | `C-SPLIT-BUTTON/split` | Split button | `koru_ui::split_button::SplitButton`: tone, disabled action; each half's presses |
 | `C-COPY/confirm` | Copy affordance | `koru_ui::copy_affordance::CopyAffordance`: the icon confirms; what it would have copied |
+| `C-AI-IMPORTANCE/levels` | Routine importance | `koru_ai_ui::importance::option` as a form or compact menu |
+| `C-DATE-GRID/available` | Date grid | `koru_ui::date_grid::Calendar::elements` with two separated months |
+| `C-AI-SMALL-CHAT/chat` | Small chat | `koru_ai_ui::small_chat::KoruSmallChat::paint` with desktop or page controls and an optional approval |
+| `C-CHAT-THREAD-ROW/rows` | Thread row | `koru_chats_ui::inbox::ThreadRow::element` with six states, narrow and wide |
+| `C-CHAT-BUBBLE/icon` | Floating chat | `koru_chats_ui::bubble::Bubble::element` in five shared states plus a Bot face with a result or an answer waiting. Press to open and close |
 
 The text input's story drives three of `InputStyle`'s four constructors;
 `bare` draws no box and waits for a story of its own, as do `invalid` and the
@@ -245,15 +250,15 @@ batch's counts.
 | koru-draw public modules | 22 |
 | koru-draw theme public submodules | 5 |
 | domain crates | 21 |
-| domain crate source files | 399 |
-| domain crate lib.rs modules | 305 |
-| domain crate lib.rs public modules | 129 |
-| domain crate modules excluded | 104 |
+| domain crate source files | 410 |
+| domain crate lib.rs modules | 311 |
+| domain crate lib.rs public modules | 134 |
+| domain crate modules excluded | 102 |
 | app crates baselined | 5 |
-| app source files | 391 |
+| app source files | 423 |
 | app files baselined | 24 |
-| app modules classified | 318 |
-| app modules excluded | 176 |
+| app modules classified | 324 |
+| app modules excluded | 179 |
 | records: app crates | 68 |
 | native files: Android | 30 |
 | native files: iOS | 10 |
@@ -262,38 +267,38 @@ batch's counts.
 | native views | 30 |
 | native entry points baselined | 32 |
 | records: native platforms | 36 |
-| records | 337 |
+| records | 343 |
 | records: foundations | 61 |
 | records: controls | 90 |
-| records: application compositions | 186 |
-| records: domain crates | 113 |
+| records: application compositions | 192 |
+| records: domain crates | 119 |
 | kind: token | 25 |
 | kind: primitive | 24 |
 | kind: widget | 60 |
 | kind: support | 73 |
-| kind: domain composition | 56 |
+| kind: domain composition | 62 |
 | kind: app-local | 63 |
 | kind: native adapter | 36 |
 | token values listed | 177 |
-| symbols | 2486 |
-| symbols with typed recipes | 22 |
+| symbols | 2545 |
+| symbols with typed recipes | 27 |
 | inspector identities | 54 |
 | inspector identity registration sites | 58 |
-| disposition: story exists | 21 |
-| disposition: no story yet | 194 |
+| disposition: story exists | 26 |
+| disposition: no story yet | 195 |
 | disposition: nonvisual | 63 |
 | disposition: platform-only | 34 |
 | disposition: boundary | 25 |
-| symbol story: available | 21 |
-| symbol story: no story yet | 442 |
-| symbol story: nonvisual | 1725 |
+| symbol story: available | 26 |
+| symbol story: no story yet | 460 |
+| symbol story: nonvisual | 1759 |
 | symbol story: platform-only | 134 |
-| symbol story: boundary | 164 |
+| symbol story: boundary | 166 |
 | A2UI: component | 11 |
 | A2UI: host-styled | 1 |
 | A2UI: declarable values | 9 |
 | A2UI: host only | 31 |
-| A2UI: not supported | 2434 |
+| A2UI: not supported | 2493 |
 <!-- counts:end -->
 
 Platform cells, by platform and availability: each record says one thing
@@ -302,11 +307,11 @@ about each platform.
 <!-- cells:begin -->
 | Platform | available | existing | shared source | native partial | planned | unavailable | not applicable | native-owned | not audited |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Windows | 21 | 269 | 0 | 0 | 0 | 0 | 37 | 10 | 0 |
-| macOS | 0 | 1 | 288 | 0 | 1 | 4 | 35 | 8 | 0 |
-| Linux | 0 | 0 | 288 | 0 | 0 | 8 | 37 | 3 | 1 |
-| Android | 0 | 19 | 0 | 75 | 13 | 195 | 31 | 3 | 1 |
-| iOS | 0 | 14 | 0 | 55 | 13 | 211 | 37 | 6 | 1 |
+| Windows | 26 | 270 | 0 | 0 | 0 | 0 | 37 | 10 | 0 |
+| macOS | 0 | 1 | 294 | 0 | 1 | 4 | 35 | 8 | 0 |
+| Linux | 0 | 0 | 294 | 0 | 0 | 8 | 37 | 3 | 1 |
+| Android | 0 | 19 | 0 | 75 | 13 | 201 | 31 | 3 | 1 |
+| iOS | 0 | 14 | 0 | 55 | 13 | 217 | 37 | 6 | 1 |
 <!-- cells:end -->
 
 ## Batch 1 — shared APIs and tokens
@@ -447,12 +452,12 @@ being private.
 
 | Crate | Non-test files | `lib.rs` modules | Excluded | Records | Symbols | Component identities | Dispositions |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `koru-ai-ui` | 59 | 35 | 3 | 16 | 113 | `ComposerQueue` | 12 no story yet, 3 nonvisual, 1 boundary |
+| `koru-ai-ui` | 60 | 35 | 3 | 16 | 114 | `ComposerQueue` | 12 no story yet, 3 nonvisual, 1 boundary |
 | `koru-agents-ui` | 4 | 3 | 0 | 2 | 20 | — | 2 no story yet |
 | `koru-appearance-ui` | 1 | 0 | 0 | 1 | 13 | `EmojiColorPanel` | 1 no story yet |
 | `koru-artifacts-ui` | 12 | 9 | 3 | 2 | 40 | — | 2 no story yet |
 | `koru-canvas-ui` | 11 | 10 | 1 | 3 | 31 | — | 1 no story yet, 1 nonvisual, 1 boundary |
-| `koru-chats-ui` | 9 | 8 | 3 | 2 | 28 | — | 1 no story yet, 1 nonvisual |
+| `koru-chats-ui` | 12 | 11 | 4 | 5 | 52 | — | 2 stories, 2 no story yet, 1 nonvisual |
 | `koru-runs-ui` | 11 | 10 | 3 | 2 | 47 | — | 1 no story yet, 1 nonvisual |
 | `koru-search-ui` | 12 | 11 | 6 | 3 | 54 | `SearchModal` | 2 no story yet, 1 nonvisual |
 | `koru-settings-ui` | 9 | 8 | 2 | 1 | 40 | — | 1 no story yet |
@@ -460,7 +465,7 @@ being private.
 | `koru-socials-ui` | 5 | 4 | 2 | 2 | 30 | — | 2 no story yet |
 | `koru-voice-ui` | 2 | 1 | 0 | 2 | 19 | — | 2 no story yet |
 | `koru-workspaces-ui` | 10 | 6 | 6 | 0 | 0 | — | — |
-| **13 crates** | **156** | **115** | **29** | **46** | **494** | **4** | |
+| **13 crates** | **159** | **117** | **30** | **47** | **510** | **4** | |
 
 The records, by crate (IDs marked * are minted here, in batch 1's style:
 `C-` and the component's name for a surface or widget, `H-` for support,
@@ -481,7 +486,7 @@ cannot collide with another crate's):
 - `koru-canvas-ui`: `C-CANVAS-SURFACE`*, `H-CANVAS-CAMERA`*,
   `C-CANVAS-OBJECTS`* (a boundary: the cards, images, workflow nodes and
   arrows the surface draws as its own content).
-- `koru-chats-ui`: `C-CHATS-LIST`*, `H-CHAT-STATUS`*.
+- `koru-chats-ui`: `C-CHATS-LIST`*, `C-CHAT-INBOX`*, `C-CHAT-THREAD-ROW`*, `C-CHAT-BUBBLE`*, `H-CHAT-STATUS`*.
 - `koru-runs-ui`: `C-RUNS-SURFACE`*, `H-RUN-SUMMARY`*.
 - `koru-search-ui`: `C-SEARCH-MODAL` (COMPONENTS.md's ID, family
   `C-OVERLAY`), `C-SEARCH-SURFACE`*, `H-ENTITY-SEARCH`*.
@@ -647,6 +652,7 @@ excluded ones:
 | `koru-artifacts-ui` | `result` | IO: `read_result`, a blocking gateway read a host calls from its own worker |
 | `koru-canvas-ui` | `dependency` | Test-only dependency fence |
 | `koru-chats-ui` | `gateway`, `reader` | IO: the gateway client and the list and delete threads |
+| `koru-chats-ui` | `replies` | The device's highest seen Bot reply positions, stored in the session's `chat_replies` line |
 | `koru-chats-ui` | `seen` | Data: the per-device book of what has been seen, one host-stored line |
 | `koru-runs-ui` | `dependency` | Its only items are `#[test]` functions (not `cfg(test)`-gated; see defects) |
 | `koru-runs-ui` | `index` | IO: the run index worker; its rows and motion are data a navigator draws from |
@@ -676,14 +682,14 @@ The table at the top of this page is the whole registration's and
 includes these crates; its domain rows (crates, source files, `lib.rs`
 modules, excluded modules, records owned by a domain crate) are computed
 from `tests/drift/domain.rs`. Modules, records and occurrences are separate
-numbers: 115 `lib.rs` modules hold 46 records; 23 inspector scopes are
+numbers. The 116 `lib.rs` modules hold 46 records. 23 inspector scopes are
 opened across the crates, of which 4 register a component identity, each at
 one site; where these surfaces are drawn across the apps is not counted here
 (consumer routes arrive with stories, L8).
 
 ### Drift checks added
 
-`tests/drift/domain.rs` compiles in all 156 files and each crate's module
+`tests/drift/domain.rs` compiles in all 157 files and each crate's module
 baseline. With them, `tests/drift.rs` now also checks:
 
 - every module of each domain crate's `lib.rs` against its baseline, and
@@ -1277,6 +1283,15 @@ reports were then checked against the source for every name a record
 uses, and the drift checks below hold each recorded name to a
 declaration. The `mini_app` folder, `leaf.rs` and the module root of
 `tasks_view` were read by the batch's author directly.
+
+### Assignment page chat
+
+`H-APP-TAB-HOSTS` lists `draw_page_chat` and `draw_page_controls` in
+`mainview/assignment/chat`. Open the Small chat story for the two shared
+headers and the attached card. The page chooser, Room menu and retained
+history require the app host. Use a page with two assignments, choose
+the face and open a Room. The app Trash menu hosts retained Room actions.
+These desktop compositions have no mobile adapter.
 
 ### How app symbols are written and checked
 
@@ -2214,6 +2229,10 @@ compositions' helper takes the platforms as every other helper does.
 | `C-AI-TOOL-CALL-DETAIL` | unavailable | unavailable | no AI chat in either phone's UI source |
 | `C-AI-NEW-DIVIDER` | unavailable | unavailable | no AI chat in either phone's UI source |
 | `C-AI-COMPOSER` | unavailable | unavailable | no AI chat in either phone's UI source |
+| `C-AI-WAITING-ROW` | unavailable | unavailable | the shared desktop queue has no mobile adapter |
+| `C-AI-IMPORTANCE` | unavailable | unavailable | Routine queue order has no mobile adapter |
+| `C-AI-SMALL-CHAT` | unavailable | unavailable | The desktop bubble and page overlay have no mobile host |
+| `C-CHAT-THREAD-ROW` | unavailable | unavailable | The Bot and workspace thread lists have no mobile host |
 | `C-AI-COMPOSER-DOCUMENT` | unavailable | unavailable | no AI chat in either phone's UI source |
 | `C-AI-COMPOSER-PLUS-MENU` | unavailable | unavailable | no AI chat in either phone's UI source |
 | `C-AI-ATTACHMENT-STRIP` | unavailable | unavailable | no AI chat in either phone's UI source |
@@ -2239,6 +2258,7 @@ compositions' helper takes the platforms as every other helper does.
 | `C-CANVAS-SURFACE` | unavailable | unavailable | no counterpart anywhere in the phone's UI source (read in full): a canvas block is drawn as its stored picture |
 | `H-CANVAS-CAMERA` | unavailable | unavailable | no counterpart anywhere in the phone's UI source (read in full) |
 | `C-CANVAS-OBJECTS` | unavailable | unavailable | no counterpart anywhere in the phone's UI source (read in full): a canvas block is drawn as its stored picture |
+| `C-CHAT-BUBBLE` | unavailable | unavailable | Windows passive chat window, no mobile host |
 | `C-CHATS-LIST` | unavailable | unavailable | no AI chat in either phone's UI source |
 | `H-CHAT-STATUS` | unavailable | unavailable | no AI chat in either phone's UI source |
 | `C-DOCUMENT-EDITOR` | native partial | native partial | C-ANDROID-DOCUMENT-VIEWER with C-ANDROID-RICH-EDITOR (text editing only); C-IOS-DOCUMENT-VIEW with C-IOS-RICH-TEXT (reading; its edits are refused) |
@@ -2710,3 +2730,58 @@ next, and for the stories that will read these records.
 - A phone cell names its counterpart in *Reconciliation* when it says
   native partial, and its page when it says not applicable; a desktop
   record's phone cell is never `Existing`.
+
+### Inbox and the main-conversation pill
+
+`C-AI-WAITING-ROW` maps to `koru_ai_ui::waiting_row`. Its title, source and
+state make one control. The desktop tab in `H-APP-TAB-HOSTS` owns the
+read-only list and card fixture in `bots/queue/tests.rs`. `C-AI-COMPOSER`
+accepts the count and opens the Bot’s existing review in the conversation.
+The Inbox keeps its Bot filters and uses the same formatted result body.
+`mainview::bot_queue` routes overflow and clear requests without drawing.
+These records have no standalone story yet.
+
+### Small chat
+
+One additional desktop composition and runnable story,
+`C-AI-SMALL-CHAT/chat`, uses `koru_ai_ui::small_chat::KoruSmallChat`.
+The source inventory includes `crates/koru-ai-ui/src/small_chat.rs` and
+`apps/koru/src/bots/queue/small.rs`. The second supplies the host adapter
+and the in-memory approval fixture. No new A2UI component.
+
+Style chooses Desktop bubble or Page bubble, Size chooses Narrow or Wide,
+Label sets the title, and Pending shows the addressed approval. The story
+uses a retained, unactivated ChatSurface for the message and composer and
+the real QueueView elements for the approval. Acting on a decision checks
+that the corresponding answer can be constructed, displays its label and
+returns to the conversation. No worker starts or receipt is simulated.
+The fixture never sends, subscribes to a workspace or opens a window.
+Receipt, scope, draft and stale-action cases live beside the queue.
+Windows has the gallery, macOS and Linux share the sources and need
+native verification. Neither phone has the host.
+
+## Routine importance and queue history
+
+`C-AI-IMPORTANCE/levels` uses the same `Importance option` elements as
+the Routine form and card menu. Size switches between the full and compact
+variants. Press any choice to select its level. In `C-DATE-GRID/available`,
+go back from December to October, across an empty November. Only the
+offered days have press targets. Size changes the available width.
+Reset restores the initial values in both stories. Both run in memory.
+
+The source inventory adds `crates/koru-ai-ui/src/importance.rs`, the
+history state in `apps/koru/src/bots/queue/history.rs` and its elements
+in `apps/koru/src/bots/queue/elements/history_view.rs`.
+Windows has the Lab stories. Linux and macOS share source and need native
+verification. Neither phone has an adapter. No new A2UI declaration.
+
+## New room
+
+`H-APP-TAB-HOSTS` includes the room form painter beside the roster and
+compact page chat. The two new source entries are `bots/roster/new_room.rs`
+and `bots/roster/new_room/panel.rs`. The form composes `C-CHAT-INBOX`
+rows, text fields, dropdown and action buttons. It has no separate Lab
+story. Open Bots → New room on a workspace with two active Bots, choose
+the second as lead, then inspect Members in the page chat header.
+Escape dismisses the picker and then the form. Windows has the adapter.
+Linux and macOS share the code and need native verification.

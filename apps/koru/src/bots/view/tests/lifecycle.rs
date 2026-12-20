@@ -1156,6 +1156,7 @@ fn routines_listed(f: &mut Fixture, count: usize) -> Vec<koru_delegate_core::Sch
     };
     let items: Vec<BotRoutineListItem> = (0..count)
         .map(|_| BotRoutineListItem {
+            importance: Default::default(),
             run: Default::default(),
             schedule_id: koru_delegate_core::ScheduleId::mint(),
             creation: BotRoutineCreationObservation {

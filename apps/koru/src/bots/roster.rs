@@ -47,7 +47,7 @@
 //! **Only while it is shown.** The host says when that changes
 //! ([`set_shown`](BotsRoster::set_shown)); a hidden roster sends nothing,
 //! folds nothing and lays nothing out. Being hidden marks it stale, so the
-//! next showing asks once — nothing polls on a timer.
+//! next showing joins the current snapshot. Only BotsHub probes the engine.
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -71,10 +71,14 @@ use vello::Scene;
 use vello::kurbo::Affine;
 
 use super::link::{Answer, BotsLink, Command, Failure, Reread};
+use crate::bots_hub::{Interest, Listener, Problem, Scope, Update};
 
 mod allowance_strip;
+pub(crate) mod inbox;
 mod navigation;
+pub(crate) mod new_room;
 mod summary;
+pub(crate) mod threads;
 pub(crate) use allowance_strip::AllowanceAction;
 pub(crate) use navigation::more_key;
 use navigation::{control_key, face_key};
@@ -85,6 +89,7 @@ pub(crate) const SURFACE: &str = "bots";
 pub(crate) const ROW_PART: &str = "bot";
 /// The list viewport.
 pub(crate) const LIST: Key = Key::surface(SURFACE, "list");
+pub(crate) const ALL_THREADS: Key = Key::surface(SURFACE, "all-threads");
 /// The line over the list while it loads or the service is not answering.
 pub(crate) const NOTICE: Key = Key::surface(SURFACE, "notice");
 /// The empty roster's sentence.
@@ -190,7 +195,7 @@ pub(crate) fn row_key(bot: BotId) -> Key {
 
 /// A Bot row's treatments, the library's: the open Bot on the card, the
 /// pointer's row tinted, the keyboard's ringed.
-static BOT_ROW_STATES: StateRecipe = StateRecipe {
+pub(crate) static BOT_ROW_STATES: StateRecipe = StateRecipe {
     name: "bot row",
     base: Look::NONE,
     selected: Look::bg(Surface::Selected),
@@ -216,9 +221,9 @@ pub(crate) enum Load {
     Unavailable,
     /// **Koru AI answered, refusing this window access to Bots** past the
     /// while a starting Koru takes to vouch for it ([`super::link::Vouching`]).
-    /// What was on screen stays; the sentence says why, not that Koru AI is
-    /// silent.
+    /// The shared reader also retires the inaccessible snapshot.
     Denied,
+    UpdateRequired,
 }
 
 /// One row: what the service said about one Bot that the roster draws, and
@@ -246,6 +251,21 @@ pub(crate) struct RosterBot {
     /// picked, else the default one, as the Bot itself says
     /// (`Bot::avatar`). An index into `koru_draw::face::ROWS`.
     pub avatar: u8,
+}
+
+impl RosterBot {
+    pub(crate) fn global(&self) -> bool {
+        self.summary
+            .as_ref()
+            .is_some_and(|s| s.scope == koru_ai_core::bots::BotScope::Profile)
+    }
+    pub(crate) fn display_name(&self, lang: koru_i18n::Lang) -> String {
+        if self.global() {
+            format!("{} · {}", self.name, t(lang, Words::BotGlobal))
+        } else {
+            self.name.clone()
+        }
+    }
 }
 
 impl From<Bot> for RosterBot {
@@ -309,7 +329,17 @@ impl Press {
 
 #[derive(Default)]
 pub(crate) struct BotsRoster {
+    compact: bool,
+    threads: threads::Lane,
     navigation: navigation::Navigation,
+    inbox: inbox::Inbox,
+    scope: Option<Scope>,
+    listener: Option<Listener>,
+    suspended: bool,
+    collect_at: Option<std::time::Instant>,
+    problem: Option<Problem>,
+    snapshot: Option<std::sync::Arc<crate::bots_hub::Snapshot>>,
+    wants_queue: bool,
     lang: Lang,
     load: Load,
     /// In the person's local order, applied to every new listing.
@@ -484,6 +514,9 @@ impl BotsRoster {
     }
 
     pub(crate) fn set_lang(&mut self, lang: Lang) {
+        if let Some(form) = self.room_form_mut() {
+            form.set_lang(lang);
+        }
         self.lang = lang;
     }
 
@@ -493,6 +526,11 @@ impl BotsRoster {
 
     pub(crate) fn bots(&self) -> &[RosterBot] {
         &self.bots
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn icon_snapshot(&self) -> Option<&std::sync::Arc<crate::bots_hub::Snapshot>> {
+        self.snapshot.as_ref()
     }
 
     /// What the roster has done, for a test to count.
@@ -586,8 +624,14 @@ impl BotsRoster {
         if self.workspace == workspace {
             return false;
         }
+        self.disconnect();
+        self.snapshot = None;
+        self.wants_queue = false;
+        self.problem = None;
         self.workspace = workspace;
         self.navigation_workspace_changed();
+        self.inbox = Default::default();
+        self.threads = Default::default();
         self.bots.clear();
         self.load = Load::Cold;
         self.selected = None;
@@ -648,6 +692,8 @@ impl BotsRoster {
         }
         self.shown = shown;
         if !shown {
+            self.park_room();
+            self.disconnect();
             self.cancel_drag();
             self.fresh = false;
             self.in_flight = false;
@@ -667,13 +713,135 @@ impl BotsRoster {
         true
     }
 
+    pub(crate) fn set_scope(&mut self, scope: Option<Scope>) -> bool {
+        if self.scope == scope {
+            return false;
+        }
+        // A changed account or profile invalidates even the same workspace id.
+        // The first binding may already have this workspace's local rows.
+        if self.scope.is_some() {
+            self.set_workspace(None);
+        }
+        self.scope = scope;
+        self.set_workspace(scope.map(|scope| scope.workspace));
+        true
+    }
+
+    pub(crate) fn suspend(&mut self, suspended: bool) {
+        if self.suspended != suspended {
+            self.suspended = suspended;
+            if suspended {
+                self.disconnect();
+            }
+        }
+    }
+
+    fn disconnect(&mut self) {
+        self.listener = None;
+        self.collect_at = None;
+    }
+
+    pub(crate) fn writes_blocked(&self) -> bool {
+        matches!(
+            self.problem,
+            Some(Problem::Offline | Problem::Denied | Problem::Update)
+        )
+    }
+
+    fn receive_snapshot(&mut self, update: Update) {
+        self.problem = update.problem;
+        match update.problem {
+            Some(problem @ (Problem::Denied | Problem::Update)) => {
+                // Leave no stale rows, menus, activity or unfinished work.
+                let workspace = self.workspace;
+                let listener = self.listener.take();
+                self.set_workspace(None);
+                self.set_workspace(workspace);
+                self.listener = listener;
+                self.problem = Some(problem);
+                self.load = if problem == Problem::Denied {
+                    Load::Denied
+                } else {
+                    Load::UpdateRequired
+                };
+                self.fresh = true;
+                return;
+            }
+            Some(Problem::Offline) => {
+                self.load = Load::Unavailable;
+                self.activity_read_at = None;
+                self.navigation.menu = None;
+                self.wants_team_pause = false;
+            }
+            _ => {}
+        }
+        if let Some(snapshot) = update.snapshot
+            && !self
+                .snapshot
+                .as_ref()
+                .is_some_and(|old| std::sync::Arc::ptr_eq(old, &snapshot))
+        {
+            self.seq = self.seq.wrapping_add(1);
+            self.take(Ok(snapshot.bots.clone()));
+            self.take_creations(self.seq, Ok(snapshot.creations.clone()));
+            if let Some(workspace) = self.workspace {
+                self.take_activity(self.activity_seq, workspace, Ok(snapshot.activity.clone()));
+            }
+            self.snapshot = Some(snapshot);
+            self.inbox.observe_replies = true;
+            self.activity_owed = false;
+            self.activity_next = None;
+            if self.problem == Some(Problem::Offline) {
+                self.load = Load::Unavailable;
+                self.activity_read_at = None;
+            }
+        }
+        self.sync_room_form();
+        self.keep_focus();
+    }
+
+    fn maintain_shared(&mut self) -> bool {
+        let Some(scope) = self.scope else {
+            return false;
+        };
+        let now = std::time::Instant::now();
+        if self.listener.is_none() {
+            self.listener = Listener::listen(scope, Interest::Directory);
+            if self.listener.is_none() {
+                self.load = Load::Unavailable;
+                self.problem = Some(Problem::Offline);
+                return false;
+            }
+            self.fresh = true;
+            if self.load == Load::Cold {
+                self.load = Load::Loading;
+            }
+        } else if !self.fresh || self.activity_owed {
+            if let Some(listener) = &self.listener {
+                listener.refresh();
+            }
+            self.fresh = true;
+            self.activity_owed = false;
+        }
+        let update = self.listener.as_ref().and_then(Listener::take);
+        let changed = update.is_some();
+        if let Some(update) = update {
+            self.receive_snapshot(update);
+        }
+        if self.collect_at.is_none_or(|at| at <= now) {
+            let wait = if self.load == Load::Loading { 50 } else { 1000 };
+            self.collect_at = Some(now + std::time::Duration::from_millis(wait));
+        }
+        changed
+    }
+
     /// The pass the window runs on its wake path. A hidden roster returns
     /// at once: no request, no answer folded. `true` when a repaint is owed.
     pub(crate) fn maintain(&mut self) -> bool {
-        if !self.shown {
+        if !self.shown || self.suspended {
             return false;
         }
-        // A moving creation's clock came due: list again.
+        // A moving creation’s clock came due: list again.
         if self
             .creations_next
             .is_some_and(|at| at <= std::time::Instant::now())
@@ -698,15 +866,28 @@ impl BotsRoster {
             self.activity_next = None;
             self.activity_owed = true;
         }
-        let asked = !self.fresh && self.refresh();
-        let archived = self.archived_open && !self.archived_fresh && self.ask_archived();
+        // The direct command pair is the existing injected roster fixture.
+        // Production joins the process reader for all three live listings.
+        let shared = self.listener.is_some() || !cfg!(test);
+        let asked = if shared {
+            self.maintain_shared()
+        } else {
+            !self.fresh && self.refresh()
+        };
+        let archived = !self.writes_blocked()
+            && self.archived_open
+            && !self.archived_fresh
+            && self.ask_archived();
         let answered = self.poll();
-        let activity = self.ask_activity();
-        let team = self.ask_team();
+        let room = self.maintain_room_form() | self.poll_room_change();
+        let activity = !shared && self.ask_activity();
+        let team = !self.writes_blocked() && self.ask_team();
         let acc_gen = crate::agent_accounts::generation();
         let allow_gen = super::allowance::generation();
-        let gen_moved = acc_gen != self.allowance.last_accounts_gen
-            || allow_gen != self.allowance.last_allowance_gen;
+        // No allowance row can change before the roster has loaded.
+        let gen_moved = self.load == Load::Ready
+            && (acc_gen != self.allowance.last_accounts_gen
+                || allow_gen != self.allowance.last_allowance_gen);
         let allowance_changed = if gen_moved {
             self.allowance.last_accounts_gen = acc_gen;
             self.allowance.last_allowance_gen = allow_gen;
@@ -719,7 +900,7 @@ impl BotsRoster {
         } else {
             false
         };
-        asked || answered || activity || archived || team || allowance_changed
+        asked || answered || activity || archived || team || room || allowance_changed
     }
 
     /// Pending action from the Global Bots pane allowance strip (`+` or `Switch to …`).
@@ -771,6 +952,9 @@ impl BotsRoster {
     /// question and answers with [`Self::pause_team_confirmed`]. Resuming is
     /// sent at once. `false` while the control is disabled or not drawn.
     pub(crate) fn press_team(&mut self) -> bool {
+        if self.writes_blocked() {
+            return false;
+        }
         if self.team.press_asks() {
             self.wants_team_pause = true;
             return true;
@@ -789,6 +973,9 @@ impl BotsRoster {
     }
 
     fn send_team_change(&mut self, paused: bool) -> bool {
+        if self.writes_blocked() {
+            return false;
+        }
         let Some(change) = self.team.begin(paused) else {
             return false;
         };
@@ -859,7 +1046,8 @@ impl BotsRoster {
     /// Not while another operation of the Bot is open (`open_operation`):
     /// the owner would refuse it, and that operation is the tab's to follow.
     pub(crate) fn can_unarchive(&self, bot: BotId) -> bool {
-        self.archive_source(bot).is_some()
+        !self.writes_blocked()
+            && self.archive_source(bot).is_some()
             && self
                 .archived
                 .iter()
@@ -969,6 +1157,9 @@ impl BotsRoster {
     /// the Archived filter listed. Nothing is shown as unarchived until the
     /// owner says so. `false` when nothing was sent.
     pub(crate) fn unarchive(&mut self, bot: BotId) -> bool {
+        if self.writes_blocked() {
+            return false;
+        }
         if !self.can_unarchive(bot) {
             return false;
         }
@@ -1253,6 +1444,7 @@ impl BotsRoster {
                         }
                         // What was listed stays; the sentence says it may be
                         // old.
+                        Err(f) if f.update_required() => self.archived_load = Load::UpdateRequired,
                         Err(_) => self.archived_load = Load::Unavailable,
                     }
                     changed = true;
@@ -1274,28 +1466,7 @@ impl BotsRoster {
                     if seq != self.seq || Some(workspace) != self.workspace {
                         continue;
                     }
-                    self.creations_in_flight = false;
-                    // **What was abandoned here was said once**: a listing
-                    // asked after it lists the workspace without it, and the
-                    // note goes with it.
-                    if seq != self.abandoned_at {
-                        self.abandoned = None;
-                    }
-                    // A failed read keeps what was listed.
-                    if let Ok(listed) = result {
-                        self.creations_more = listed.more;
-                        self.creations = listed
-                            .items
-                            .into_iter()
-                            .filter(|creation| {
-                                matches!(
-                                    creation.stage,
-                                    BotCreationStage::Pending | BotCreationStage::Incomplete
-                                )
-                            })
-                            .collect();
-                    }
-                    self.schedule_creations();
+                    self.take_creations(seq, result);
                     changed = true;
                 }
                 _ => {}
@@ -1305,6 +1476,35 @@ impl BotsRoster {
             self.keep_focus();
         }
         changed
+    }
+
+    fn take_creations(
+        &mut self,
+        seq: u64,
+        result: Result<super::link::Listing<BotCreation>, Failure>,
+    ) {
+        self.creations_in_flight = false;
+        // **What was abandoned here was said once**: a listing
+        // asked after it lists the workspace without it, and the
+        // note goes with it.
+        if seq != self.abandoned_at {
+            self.abandoned = None;
+        }
+        // A failed read keeps what was listed.
+        if let Ok(listed) = result {
+            self.creations_more = listed.more;
+            self.creations = listed
+                .items
+                .into_iter()
+                .filter(|creation| {
+                    matches!(
+                        creation.stage,
+                        BotCreationStage::Pending | BotCreationStage::Incomplete
+                    )
+                })
+                .collect();
+        }
+        self.schedule_creations();
     }
 
     /// **The keyboard stays in the roster** when what it was on leaves — a
@@ -1364,7 +1564,11 @@ impl BotsRoster {
                         false
                     }
                     Reread::Final => {
-                        self.load = Load::Unavailable;
+                        self.load = if failure.update_required() {
+                            Load::UpdateRequired
+                        } else {
+                            Load::Unavailable
+                        };
                         false
                     }
                 };
@@ -1433,14 +1637,18 @@ impl BotsRoster {
     /// When the shown roster next wants a bounded activity re-read while a Bot
     /// is reported `Running` (`None` whenever hidden or nothing runs).
     pub(crate) fn activity_deadline(&self) -> Option<std::time::Instant> {
-        self.shown.then_some(self.activity_next).flatten()
+        (self.shown && !self.suspended)
+            .then_some(self.collect_at.or(self.activity_next))
+            .flatten()
     }
 
     /// Whether an answer is owed — the one reason the window keeps a wake
     /// clock for the roster.
     pub(crate) fn awaiting(&self) -> bool {
         self.shown
-            && (self.in_flight
+            && (self.room_pending()
+                || self.inbox.pending_change.is_some()
+                || self.in_flight
                 || self.activity_in_flight
                 || self.archived_in_flight
                 || self.creations_in_flight
@@ -1500,17 +1708,16 @@ impl BotsRoster {
     /// Exactly the controls drawn now, so the keyboard never lands on one
     /// that is not there.
     pub(crate) fn keyboard_stops(&self) -> Vec<Key> {
+        if self.lane_expanded() {
+            return self.thread_keys();
+        }
         // Each Bot row, then its running and Needs-you sub-rows under it,
         // as `bot_row` draws them: the pointer and an assistive technology
         // press those too.
         let mut stops: Vec<Key> = Vec::new();
-        // Global controls belong to the heading menu.
-        for bot in &self.bots {
-            stops.push(row_key(bot.id));
-            if self.desktop(bot.id) {
-                stops.push(control_key(bot.id));
-            }
-            stops.push(more_key(bot.id));
+        self.chat_stops(&mut stops);
+        if self.inbox.rail.get() || self.is_filtered() {
+            return stops;
         }
         if self
             .abandoned
@@ -1546,7 +1753,7 @@ impl BotsRoster {
     pub(crate) fn focus_first(&mut self) -> bool {
         let landing = self
             .selected
-            .filter(|id| self.has(*id))
+            .filter(|id| self.row(*id).is_some_and(|b| self.visible_bot(b)))
             .map(row_key)
             .or_else(|| {
                 // The first Bot or list control; the team
@@ -1572,6 +1779,10 @@ impl BotsRoster {
             return false;
         }
         self.reveal_pending = None;
+        if self.row(bot).is_some_and(|b| !self.visible_bot(b)) {
+            self.inbox.input = None;
+            self.inbox.filters = Default::default();
+        }
         self.selected = Some(bot);
         self.focus = Some(row_key(bot));
         self.reveal_owed = true;
@@ -1599,6 +1810,12 @@ impl BotsRoster {
     /// the focused control does, through the same functions the pointer and
     /// an assistive technology use.
     pub(crate) fn key(&mut self, press: Press) -> bool {
+        if press == Press::Escape && self.escape_thread() {
+            return true;
+        }
+        if press == Press::Escape && self.inbox.input.is_some() {
+            return self.press_chat(inbox::SEARCH);
+        }
         if press == Press::Escape && self.cancel_drag() {
             return true;
         }
@@ -1632,6 +1849,22 @@ impl BotsRoster {
     /// **Enter on a control**: a Bot row opens its tab; the Unfinished and
     /// Archived controls go to their own press functions.
     pub(crate) fn press_key(&mut self, key: Key) -> bool {
+        if self.lane_expanded() && !key.part.starts_with("thread-") {
+            return false;
+        }
+        if self.press_chat(key) {
+            return true;
+        }
+        if self.is_filtered()
+            && matches!(key.part, ROW_PART | "bot-more")
+            && !self.keyboard_stops().contains(&key)
+        {
+            return false;
+        }
+        if key == ALL_THREADS && self.waiting_count().is_some() {
+            self.wants_queue = true;
+            return true;
+        }
         if key.part == "bot-control" {
             self.navigation.control = self
                 .bots
@@ -1689,6 +1922,41 @@ impl BotsRoster {
     /// background must not fall through to the view beside the column.
     pub(crate) fn mouse_down(&mut self, area: Rect, top: f32, x: f32, y: f32) -> bool {
         let hit = self.with_input_frame(area, top, |_, frame| frame.hit_at(x, y));
+        if let Some(key) = hit
+            && self.press_inactive_thread_control(key)
+        {
+            return true;
+        }
+        if let Some(key) = hit.filter(|k| k.part.starts_with("thread-")) {
+            if let Some(rect) = self.with_input_frame(area, top, |_, f| f.node(key).map(|n| n.rect))
+                && self.press_thread(key)
+            {
+                self.thread_click(key, rect, x, y);
+                if let Some(bot) = self.thread_control_owner(key) {
+                    self.focus = Some(row_key(bot));
+                }
+            }
+            return true;
+        }
+        if self.lane_expanded() {
+            return true;
+        }
+        if let Some(key) = hit
+            && self.press_chat(key)
+        {
+            if key == inbox::FIELD
+                && let Some(input) = &self.inbox.input
+            {
+                let rect = self.with_input_frame(area, top, |_, f| f.node(key).map(|n| n.rect));
+                if let Some(r) = rect {
+                    crate::input_engine::with(|e| input.borrow_mut().click(e, r, x, y));
+                }
+            }
+            return true;
+        }
+        if hit == Some(ALL_THREADS) {
+            return self.press_key(ALL_THREADS);
+        }
         if let Some(key) = hit.filter(|k| k.part == "bot-control") {
             return self.press_key(key);
         }
@@ -1772,11 +2040,17 @@ impl BotsRoster {
             .unfinished_at(area, top, x, y)
             .or_else(|| self.archived_at(area, top, x, y))
             .or_else(|| {
-                self.with_input_frame(area, top, |_, frame| frame.hit_at(x, y))
-                    .filter(|k| k.part == "bot-control")
+                self.with_input_frame(area, top, |_, f| f.hit_at(x, y))
+                    .filter(|k| {
+                        inbox::PARTS.contains(k)
+                            || k.part == inbox::ROOM_PART
+                            || *k == ALL_THREADS
+                            || k.part == "bot-control"
+                            || k.part.starts_with("thread-")
+                    })
             });
-        let hover = if archived.is_some() {
-            None
+        let hover = if let Some(key) = archived {
+            self.thread_control_owner(key)
         } else {
             self.bot_at(area, top, x, y)
         };
@@ -1805,9 +2079,11 @@ impl BotsRoster {
             return None;
         }
         let key = self.with_input_frame(area, top, |_, frame| frame.hit_at(x, y))?;
-        self.rows()
-            .map(|bot| bot.id)
-            .find(|bot| row_key(*bot) == key || more_key(*bot) == key)
+        self.thread_control_owner(key).or_else(|| {
+            self.rows()
+                .map(|bot| bot.id)
+                .find(|bot| row_key(*bot) == key || more_key(*bot) == key)
+        })
     }
 
     // ------------------------------------------------------------ frame
@@ -1820,11 +2096,17 @@ impl BotsRoster {
     /// The line over the list, when there is one to say — what the roster
     /// draws and what it publishes, from this one place.
     pub(crate) fn notice(&self) -> Option<Words> {
+        match self.problem {
+            Some(Problem::Older) => return Some(Words::BotsQueueRestart),
+            Some(Problem::Offline) => return Some(Words::BotsQueueOffline),
+            _ => {}
+        }
         match self.load {
             Load::Loading => Some(Words::BotsLoading),
             Load::Unavailable => Some(Words::BotsUnavailable),
             Load::Denied => Some(Words::BotsNoAccess),
-            Load::Cold | Load::Ready => None,
+            Load::UpdateRequired => Some(Words::BotsUpdateRequired),
+            Load::Cold | Load::Ready => self.inbox.change_error,
         }
     }
 
@@ -1841,6 +2123,16 @@ impl BotsRoster {
             )
         } else {
             bot.name.clone()
+        };
+        let name = if bot.global() {
+            format!("{name} · {}", t(self.lang, Words::BotGlobal))
+        } else {
+            name
+        };
+        let name = if self.floating(bot.id) {
+            format!("{name}, {}", t(self.lang, Words::FloatBotActive))
+        } else {
+            name
         };
         let preview = summary::caption(bot, self.lang);
         let name = if preview.is_empty() {
@@ -1874,78 +2166,64 @@ impl BotsRoster {
                 )
             }
         });
-        let mut primary = row("Bot primary")
-            .id(key)
-            .fill()
-            .min_h(super::faces::ROW_MIN)
-            .pad_x(alias::ROW_PLATE_INSET)
-            .pad_y(Space::S1)
-            .gap(Space::S3)
-            .items_center()
-            .radius(Radius::M)
-            .states(&BOT_ROW_STATES)
-            .hit()
-            .focusable()
-            .action(Action::Click)
-            .action(Action::Focus)
-            .semantics(Role::ListItem)
-            .name_text(self.accessible_name(bot))
-            .selected(selected)
-            // Its face (O155): the one it stores, else the one its id
-            // gives it; moving only while it works.
-            .child(
-                koru_draw::el::leaf(
-                    "Bot face",
-                    super::faces::FaceLeaf {
-                        face: bot.avatar,
-                        name: bot.name.clone(),
-                        pose: self.face_pose(bot),
-                        live: Some(self.live_face(bot.id)),
-                        size: super::faces::LIST_FACE,
-                    },
-                )
-                .decorative()
-                .id(face_key(bot.id)),
-            )
-            .child(summary::labels(
-                bot,
-                selected,
-                self.lang,
-                self.placement(bot.id),
-                allowance_subline,
-            ));
-        if bot.paused {
-            primary = primary.child(
-                text(t(self.lang, Words::BotsPaused))
-                    .named("Bot paused")
-                    .role(roles::META)
-                    .ink(Ink::Hint),
-            );
+        let preview = if let Some(status) = allowance_subline {
+            status
+        } else if bot.paused {
+            t(self.lang, Words::BotsPaused).into()
         } else if self.held_with_team(bot) {
-            primary = primary.child(
-                text(t(self.lang, Words::BotsPausedWithTeam))
-                    .named("Bot paused with the team")
-                    .role(roles::META)
-                    .ink(Ink::Hint),
-            );
-        }
-        if self.desktop(bot.id) && self.focus != Some(more_key(bot.id)) {
-            primary = primary.child(self.control_button(bot.id));
+            t(self.lang, Words::BotsPausedWithTeam).into()
         } else {
-            primary = primary.child(self.more_button(bot.id));
+            summary::placement_caption(bot, self.lang, self.placement(bot.id))
+        };
+        let avatar = koru_draw::el::leaf(
+            "Bot face",
+            super::faces::FaceLeaf {
+                face: bot.avatar,
+                name: bot.name.clone(),
+                pose: self.face_pose(bot),
+                live: Some(self.live_face(bot.id)),
+                size: super::faces::LIST_FACE,
+            },
+        )
+        .decorative()
+        .id(face_key(bot.id));
+        let mut tail = vec![];
+        let nested = selected && self.lane_shown();
+        let show_control = self.desktop(bot.id) && self.focus != Some(more_key(bot.id));
+        if !show_control {
+            tail.push(self.more_button(bot.id));
         }
         if allowance_exhausted.is_some() {
-            primary = primary.child(
+            tail.push(
                 koru_draw::el::leaf("Bot allowance paused dot", allowance_strip::AmberDotLeaf)
                     .decorative(),
             );
-        } else if self.has_unread(bot.id) && (!self.desktop(bot.id) || self.focus == Some(more_key(bot.id))) {
-            primary = primary.child(self.unread_mark());
+        } else if self.has_unread(bot.id) && !show_control {
+            tail.push(self.unread_mark());
         }
+        tail.extend(self.bot_thread_buttons(bot.id, nested));
+        // Hover reveals the thread actions. Keep the desktop target under
+        // the pointer as those actions appear beside it.
+        if show_control {
+            tail.push(self.control_button(bot.id));
+        }
+        let tail = row("Bot controls").items_center().children(tail);
+        let primary = koru_chats_ui::inbox::ChatRow {
+            key,
+            kind: koru_chats_ui::inbox::Kind::Bots,
+            name: &bot.display_name(self.lang),
+            preview,
+            label: self.accessible_name(bot),
+            selected: selected && !nested,
+            stale: self.writes_blocked(),
+            rtl: self.lang.is_rtl(),
+        }
+        .element(avatar, [tail])
+        .fill();
         // The margins press the row's primary, so the whole band is the row.
         col("Bot block").child(
             row("Bot row")
-                .pad_x(alias::ROW_PLATE_INSET)
+                .min_h(super::faces::ROW_MIN)
                 .hit_as(key)
                 .child(primary),
         )
@@ -1982,11 +2260,24 @@ impl BotsRoster {
     ) -> Option<(u64, Rect, String)> {
         use koru_ai_ui::bot_move::Badge;
         let rail = Self::is_rail(area);
-        if !rail && self.face_state.borrow().moves.is_empty() {
+        if !area.contains(x, y) || y < top {
             return None;
         }
         self.with_input_frame(area, top, |_, frame| {
             let key = frame.hit_at(x, y)?;
+            if matches!(key, inbox::ADD | inbox::OPTIONS | inbox::FILTER) {
+                let id = match key {
+                    inbox::ADD => (1u64 << 61) + 1,
+                    inbox::OPTIONS => (1u64 << 61) + 3,
+                    inbox::FILTER => (1u64 << 61) + 2,
+                    _ => return None,
+                };
+                let node = frame.node(key)?;
+                let koru_draw::el::Name::Text(label) = node.label.as_ref()? else {
+                    return None;
+                };
+                return Some((id, node.rect, label.clone()));
+            }
             if !rail {
                 let bot = self
                     .bots
@@ -2013,6 +2304,16 @@ impl BotsRoster {
                 let rect = frame.node(key)?.rect;
                 return Some((1u64 << 61, rect, t(self.lang, Words::BotsCreate).to_owned()));
             }
+            if key.part == inbox::ROOM_PART {
+                let node = frame.node(key)?;
+                let koru_draw::el::Name::Text(label) = node.label.as_ref()? else {
+                    return None;
+                };
+                let koru_draw::el::Object::Model(id) = key.object else {
+                    return None;
+                };
+                return Some((id as u64, node.rect, label.clone()));
+            }
             let bot = self.bots.iter().find(|bot| row_key(bot.id) == key)?;
             let rect = frame.node(key)?.rect;
             let tip_id = (bot.id.as_uuid().as_u128() as u64) | (1u64 << 62);
@@ -2027,6 +2328,7 @@ impl BotsRoster {
             .child(
                 koru_draw::el::boxed("Bot rail add")
                     .id(CREATE)
+                    .disabled(self.writes_blocked())
                     .w(super::faces::RAIL_TILE)
                     .h(super::faces::RAIL_TILE)
                     .items_center()
@@ -2074,7 +2376,7 @@ impl BotsRoster {
                                 name: bot.name.clone(),
                                 pose: self.face_pose(bot),
                                 live: Some(self.live_face(bot.id)),
-                                size: super::faces::LIST_FACE,
+                                size: super::faces::RAIL_FACE,
                                 badge: self.has_unread(bot.id),
                             },
                         )
@@ -2085,11 +2387,127 @@ impl BotsRoster {
             .child(koru_draw::el::spacer())
     }
 
-    fn tree_for(&self, rail: bool) -> El {
+    pub(crate) fn take_queue(&mut self) -> bool {
+        std::mem::take(&mut self.wants_queue)
+    }
+
+    pub(crate) fn focus_queue(&mut self) -> bool {
+        if self.waiting_count().is_none() {
+            return false;
+        }
+        self.focus = Some(ALL_THREADS);
+        true
+    }
+
+    pub(crate) fn waiting_count(&self) -> Option<u64> {
+        let count = self.snapshot.as_ref()?.waiting.as_ref()?.total;
+        Some(count.to_answer + count.to_read)
+    }
+
+    fn all_threads(&self, rail: bool, engine: &mut TextEngine) -> Option<El> {
+        use koru_draw::el::{leaf, spacer};
+        use koru_draw::theme::{FontWeight, Metric};
+        let count = self.waiting_count()?;
+        let rtl = self.lang.is_rtl();
+        let label = t(self.lang, Words::QueueInbox);
+        let badge = (rail && count > 0)
+            .then(|| {
+                koru_ui::NumericBadge::measure(
+                    engine,
+                    Rect::new(0., 0., 0., 0.),
+                    &inbox::thread_number(self.lang, count),
+                )
+            })
+            .flatten()
+            .map(|badge| leaf("Waiting cards", inbox::CountBadge(badge)).decorative());
+        let mut parts = vec![];
+        let side = super::faces::LIST_FACE;
+        let glyph = icon(icons::TRAY, IconSize::L)
+            .decorative()
+            .ink(if count > 0 {
+                Ink::Accent
+            } else {
+                Ink::Secondary
+            });
+        if rail {
+            parts.push(spacer());
+            parts.push(badge.unwrap_or(glyph));
+            parts.push(spacer());
+        } else {
+            parts.push(
+                row("Threads avatar")
+                    .w(side)
+                    .h(side)
+                    .radius(Radius::L)
+                    .bg(Surface::Chip)
+                    .items_center()
+                    .child(spacer())
+                    .child(glyph)
+                    .child(spacer()),
+            );
+            let mut lines = col("Thread counts").fill().gap(Space::S0_5).child(
+                text(label)
+                    .role(roles::UI)
+                    .weight(FontWeight::SemiBold)
+                    .truncate(),
+            );
+            lines = lines.child(
+                text(self.queue_activity())
+                    .named("Thread activity")
+                    .role(roles::META)
+                    .ink(if count > 0 {
+                        Ink::Accent
+                    } else {
+                        Ink::Secondary
+                    })
+                    .truncate(),
+            );
+            parts.push(lines);
+            if rtl {
+                parts.reverse();
+            }
+        }
+        let entry = row("Inbox")
+            .id(ALL_THREADS)
+            .items_center()
+            .states(&BOT_ROW_STATES)
+            .hit()
+            .focusable()
+            .action(Action::Click)
+            .action(Action::Focus)
+            .semantics(Role::Button)
+            .name_text(self.queue_label())
+            .children(parts);
+        Some(if rail {
+            row("Inbox rail slot")
+                .child(spacer())
+                .child(
+                    entry
+                        .w(super::faces::RAIL_TILE)
+                        .h(super::faces::RAIL_TILE)
+                        .radius(Radius::L),
+                )
+                .child(spacer())
+                .pad_bottom(Space::S1)
+        } else {
+            col("Pinned chats")
+                .pad_x(Space::S2)
+                .pad_top(Space::S1)
+                .child(
+                    entry
+                        .pad_x(Space::S2)
+                        .gap(Space::S2_5)
+                        .min_h(Metric::new("Pinned chat", 52.))
+                        .radius(Radius::M),
+                )
+        })
+    }
+    fn tree_for(&self, area: Rect, engine: &mut TextEngine) -> El {
+        let rail = Self::is_rail(area);
         if rail {
             return col("Bots roster")
                 .id(Key::surface(SURFACE, "roster"))
-                .pad_top(Space::S1)
+                .children(self.all_threads(true, engine))
                 .child(
                     scroll_y("Bots list")
                         .id(LIST)
@@ -2098,24 +2516,48 @@ impl BotsRoster {
                         .gap(Space::S1)
                         .semantics(Role::List)
                         .name(Words::BotsTitle)
-                        .children(self.bots.iter().map(|bot| self.bot_rail_row(bot))),
+                        .children(self.rail_chats()),
                 )
                 .child(self.bot_rail_add_row());
         }
         let mut root = col("Bots roster")
             .id(Key::surface(SURFACE, "roster"))
-            .pad_top(Space::S1)
-            .gap(Space::S1);
+            .gap(Space::S0_5);
+        if self.has_chat_header() {
+            // Keep the title, filters and avatars on the navigator's text inset.
+            root = root.pad_start(Space::S0_5).child(self.chat_header());
+        }
         if let Some(notice) = self.notice() {
             root = root.child(Self::sentence("Bots notice", NOTICE, t(self.lang, notice)));
         }
-        root = root.children(self.team_section());
+        if self.lane_expanded() {
+            return root.child(self.thread_header()).child(
+                scroll_y("Bot threads")
+                    .id(LIST)
+                    .fill()
+                    .offset(self.scroll)
+                    .scrollbar()
+                    .gap(Space::S1)
+                    .semantics(Role::List)
+                    .name(Words::BotThreads)
+                    .pad_x(Space::S2)
+                    .children(self.thread_rows()),
+            );
+        }
+        root = root
+            .children(self.chat_filters(area.w))
+            .children(self.all_threads(false, engine))
+            .children(self.team_section());
         root = root.children(allowance_strip::build(
             &self.allowance,
             &self.bots,
             self.lang,
         ));
-        if self.load == Load::Ready && self.bots.is_empty() {
+        if self.load == Load::Ready
+            && self.bots.is_empty()
+            && self.listed_rooms().next().is_none()
+            && !self.is_filtered()
+        {
             // No active Bot: one short line (O155: the pitch and *New bot*
             // are the main area's, and the heading keeps its `+`), what has
             // not finished, and the Archived filter (S14).
@@ -2138,15 +2580,20 @@ impl BotsRoster {
         root.child(
             scroll_y("Bots list")
                 .id(LIST)
+                .pad_x(Space::S2)
                 .fill()
                 .offset(self.scroll)
                 .scrollbar()
                 .gap(Space::S0_5)
                 .semantics(Role::List)
                 .name(Words::BotsTitle)
-                .children(self.bots.iter().map(|bot| self.bot_row(bot)))
-                .children(self.unfinished_section())
-                .child(self.archived_section()),
+                .children(self.chat_rows())
+                .children(
+                    (!self.is_filtered())
+                        .then(|| self.unfinished_section())
+                        .flatten(),
+                )
+                .children((!self.is_filtered()).then(|| self.archived_section())),
         )
     }
 
@@ -2164,6 +2611,7 @@ impl BotsRoster {
             .action(Action::Click)
             .semantics(Role::Button)
             .name_text(label)
+            .disabled(self.writes_blocked())
             .child(
                 text(t(self.lang, words))
                     .named("Bots action label")
@@ -2384,6 +2832,9 @@ impl BotsRoster {
     /// **Create a bot** was asked for: the empty state's button, or an
     /// assistive technology's click on it.
     pub(crate) fn ask_create(&mut self) -> bool {
+        if self.writes_blocked() {
+            return false;
+        }
         self.wants_create = true;
         true
     }
@@ -2406,6 +2857,9 @@ impl BotsRoster {
     /// **Send a creation command by its request alone**: Retry, or an
     /// Abandon the person confirmed. `false` when nothing was sent.
     fn act_on_creation(&mut self, request: BotRequestId, command: BotCommand) -> bool {
+        if self.writes_blocked() {
+            return false;
+        }
         let (Some(creation), Some(link)) = (
             self.creations.iter().find(|c| c.request_id == request),
             &self.link,
@@ -2670,6 +3124,7 @@ impl BotsRoster {
                 Some(Words::BotsArchivedLoading)
             }
             Load::Unavailable => Some(Words::BotsArchivedUnavailable),
+            Load::UpdateRequired => Some(Words::BotsUpdateRequired),
             Load::Ready if self.archived.is_empty() => Some(Words::BotsArchivedEmpty),
             _ if self.unarchive_refused.is_some() => self.unarchive_refused,
             _ if self.archived.iter().any(|bot| !self.can_unarchive(bot.id)) => {
@@ -2757,7 +3212,10 @@ impl BotsRoster {
         self.face_state.borrow().moves.hash(&mut h);
         (self.lang as u8).hash(&mut h);
         (self.load as u8).hash(&mut h);
+        self.notice().map(|key| key as usize).hash(&mut h);
         self.selected.map(|id| id.as_uuid()).hash(&mut h);
+        self.waiting_count().hash(&mut h);
+        self.inbox_revision().hash(&mut h);
         self.activity_truncated.hash(&mut h);
         self.reduced_motion.hash(&mut h);
         self.team.holds_bots().hash(&mut h);
@@ -2838,7 +3296,7 @@ impl BotsRoster {
 
     #[cfg(test)]
     fn layout(&self, engine: &mut TextEngine, area: Rect, top: f32) -> (El, Frame) {
-        let tree = self.tree_for(Self::is_rail(area));
+        let tree = self.tree_for(area, engine);
         let frame = tree.layout(
             engine,
             &mut self.cache.borrow_mut(),
@@ -2859,11 +3317,12 @@ impl BotsRoster {
         read: impl FnOnce(&El, &Frame, &mut TextEngine) -> R,
     ) -> R {
         let key = self.layout_key(area, top);
+        self.inbox.rail.set(key.rail);
         {
             let mut slot = self.cached_frame.borrow_mut();
             let miss = slot.as_ref().is_none_or(|cached| cached.key != key);
             if miss {
-                let tree = self.tree_for(Self::is_rail(area));
+                let tree = self.tree_for(area, engine);
                 let frame = tree.layout(
                     engine,
                     &mut self.cache.borrow_mut(),
@@ -2913,6 +3372,28 @@ impl BotsRoster {
         }
         let clamped = self.with_cached_layout(engine, area, top, |tree, frame, engine| {
             frame.paint(tree, scene, root, engine);
+            if self.inbox.input.is_some()
+                && let Some(r) = frame.rect_of("Search chats")
+            {
+                let style = koru_ui::text_input::InputStyle::form(self.focus == Some(inbox::FIELD));
+                if let Some(color) = style.border {
+                    let shape = koru_draw::scene::rrect(r.x, r.y, r.w, r.h, style.radius);
+                    let _scope = koru_draw::inspect::scope(
+                        "Search chats",
+                        "input",
+                        root,
+                        koru_draw::scene::rect(r.x, r.y, r.w, r.h),
+                        |_| {},
+                    );
+                    koru_draw::scene::stroke(
+                        scene,
+                        root,
+                        color,
+                        koru_draw::theme::BORDER_W,
+                        &shape,
+                    );
+                }
+            }
             frame
                 .node(LIST)
                 .and_then(|node| node.scroll)
@@ -2968,7 +3449,9 @@ impl BotsRoster {
                 continue;
             }
             let rkey = row_key(bot.id);
-            let row_idx = frame.nodes.iter().position(|n| n.key == Some(rkey))?;
+            let Some(row_idx) = frame.nodes.iter().position(|n| n.key == Some(rkey)) else {
+                continue;
+            };
             let row_node = &frame.nodes[row_idx];
             if row_node.ring.is_some() {
                 return None;
@@ -2987,7 +3470,12 @@ impl BotsRoster {
                 }
                 None
             })?;
-            let face_rect = super::faces::centred(face_node.rect, super::faces::LIST_FACE.value);
+            let side = if rail {
+                super::faces::RAIL_FACE
+            } else {
+                super::faces::LIST_FACE
+            };
+            let face_rect = super::faces::centred(face_node.rect, side.value);
             let badge = rail && self.has_unread(bot.id);
             let pad = 1.0;
             let extra_br = if badge { 4.5 } else { pad };

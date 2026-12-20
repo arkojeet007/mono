@@ -20,8 +20,8 @@
 //! ordinary — the Chats list's, the Koru AI pane's recents — opens exactly
 //! as it always did, with nothing asked.
 
-use super::MainView;
 use super::tab::{Tab, TabView};
+use super::{MainView, chat_requests::ChatHost};
 use crate::bots::BotView;
 use crate::bots::labels::{Known, Resolved};
 use crate::bots::roster::RosterBot;
@@ -492,6 +492,7 @@ impl MainView {
         let chat = bot.main_chat;
         // Focus the tab already on the Bot's main conversation, or open one.
         // Side-conversation tabs of the same Bot stay separate closable tabs.
+
         let showing = self.panes.iter_groups().find_map(|(path, group)| {
             group
                 .tabs()
@@ -638,6 +639,9 @@ impl MainView {
         if !crate::bots::shown() {
             return false;
         }
+        if self.page_showing(chat) {
+            return self.finish_page_chat(true, false);
+        }
         let showing = self.panes.iter_groups().find_map(|(path, group)| {
             group
                 .tabs()
@@ -704,34 +708,6 @@ impl MainView {
             TabView::Bot(view) if view.bot() == Some(expected) => view.show_conversation(chat),
             _ => false,
         }
-    }
-    /// **A result card's *Edit*** (Steven, 2026-11-25): the Routine's
-    /// instructions open as a note, as the Routines panel's *Instructions*
-    /// open them.
-    pub(super) fn open_pending_routine_edit(&mut self) -> bool {
-        if let Some(id) = self
-            .active_view()
-            .chat_view_mut()
-            .and_then(|v| v.take_routine_metrics_request())
-        {
-            return self.open_metrics(koru_ai_core::bots::MetricsScope::Routine(
-                koru_delegate_core::ScheduleId::from_uuid(id),
-            ));
-        }
-        let request = self
-            .active_view()
-            .chat_view_mut()
-            .and_then(|view| view.take_routine_edit_request());
-        let Some((bot, routine, name)) = request else {
-            return false;
-        };
-        self.open_routine_note(
-            koru_ai_core::bots::BotId::from_uuid(bot),
-            crate::bots::routine_note::NoteSource::Instructions(
-                koru_delegate_core::ScheduleId::from_uuid(routine),
-            ),
-            &name,
-        )
     }
 
     pub(super) fn drain_bot_routine_open(&mut self) -> bool {
@@ -845,15 +821,6 @@ impl MainView {
         false
     }
 
-    /// Leave the Bot tab and its unsaved drafts in place while managing providers.
-    pub(super) fn open_pending_bot_providers(&mut self) -> bool {
-        let TabView::Bot(view) = self.active_view() else {
-            return false;
-        };
-        view.take_manage_providers()
-            && self.open_settings_page(koru_settings_ui::PageId::AgentProviders)
-    }
-
     /// **The create tab in front asked to abandon its creation** (S8): the
     /// window asks first, saying nothing is deleted. `true` when it asked.
     pub(super) fn drain_bot_create_asks(&mut self) -> bool {
@@ -884,7 +851,7 @@ impl MainView {
             where_,
             koru_editor::OpenWhere::SameTab | koru_editor::OpenWhere::Reuse
         ) {
-            return self.open_assignment_pane(koru_ai_core::ChatId::from_uuid(thread));
+            return self.open_assignment_chat(koru_ai_core::ChatId::from_uuid(thread));
         }
         self.open_assignment_thread(thread, where_)
     }
@@ -929,19 +896,15 @@ impl MainView {
     /// Bots share the home workspace, so the roster usually lists the one
     /// named; when it does not yet, the conversation opens in a tab that
     /// knows its Bot by the name the band carried, as a link's does.
-    pub(super) fn drain_bot_child_open(&mut self) -> bool {
-        let TabView::Bot(view) = &mut self.tabs_mut().active_mut().view else {
-            return false;
-        };
-        let request = match view.take_open_request() {
-            None => return false,
-            Some(crate::bots::view::OpenRequest::Bot { bot }) => {
+    pub(super) fn open_bot_request(&mut self, request: crate::bots::view::OpenRequest) -> bool {
+        let request = match request {
+            crate::bots::view::OpenRequest::Bot { bot } => {
                 // Another Bot, opened as itself (2026-11-23).
                 return self
                     .roster_bot(bot)
                     .is_some_and(|row| self.open_bot_tab(row));
             }
-            Some(crate::bots::view::OpenRequest::Conversation(request)) => request,
+            crate::bots::view::OpenRequest::Conversation(request) => request,
         };
         if let Some(occurrence) = request.result {
             let opened = self.open_routine_conversation(request.bot, request.chat);
@@ -1101,19 +1064,6 @@ impl MainView {
         true
     }
 
-    /// **A Bot tab's *Open role page***: the Role is an ordinary page, so it
-    /// opens as an ordinary page tab, through the door every document link
-    /// uses.
-    pub(super) fn open_pending_bot_role(&mut self) -> bool {
-        let TabView::Bot(view) = self.active_view() else {
-            return false;
-        };
-        let Some(target) = view.take_document_request() else {
-            return false;
-        };
-        self.open_document_target(target, koru_editor::OpenWhere::NewTab)
-    }
-
     /// **Keep every Bot tab's words current** — its label from its Bot's
     /// name, the header's workspace from the catalog, the titles of its
     /// selected pages — and **tell every Bot tab that is not in front of its
@@ -1122,6 +1072,7 @@ impl MainView {
     /// strip owes a remeasure.
     pub(super) fn refresh_bot_tabs(&mut self) -> bool {
         self.sync_bot_context();
+        let scope = self.current_workspace().and_then(|w| self.bots_scope(w));
         let placed = self.place_opening_tabs();
         // What every Bot tab's lifecycle finished, into the window's book,
         // and the book back into every tab (S14).
@@ -1170,6 +1121,8 @@ impl MainView {
                     {
                         moved |= view.update_routine_catalog(host);
                     }
+
+                    moved |= view.sync_scope((index == active).then_some(scope).flatten());
                     if index != active {
                         view.hidden();
                     }
@@ -1234,8 +1187,10 @@ impl MainView {
                     if let Some(creation) = view.take_creation_news() {
                         creations.push(creation);
                     }
-                    if let Some((workspace, document)) = view.take_restore_memory_request() {
-                        restore_memory_requests.push((workspace, document));
+                    if let Some(request) =
+                        super::chat_requests::ChatRequest::take_restore_memory(view)
+                    {
+                        restore_memory_requests.push(request);
                     }
                     // Its conversations' titles, so the roster's activity
                     // rows say the same words as the list's rows.
@@ -1283,12 +1238,8 @@ impl MainView {
         // roster's Unfinished group says so at once, shown or not (the
         // second window run: it appeared only once the roster was shown
         // again).
-        for (workspace, document) in restore_memory_requests {
-            self.ask_pane(koru_workspace_host::PaneRequest::RestoreDocumentIn {
-                workspace,
-                document,
-            });
-            moved = true;
+        for request in restore_memory_requests {
+            moved |= self.handle_chat_request(request);
         }
         for creation in creations {
             moved |= self.explore.bots_mut().know_creation(creation);
@@ -1299,6 +1250,36 @@ impl MainView {
             _ => None,
         };
         moved |= self.explore.bots_mut().set_current_conversation(current);
+        if let Some((bot, _)) = current {
+            use super::chat_requests::{ChatHost, ChatRequest};
+            use crate::bots::roster::threads::Request;
+            let tab = self.panes.focused_mut().active_mut();
+            let tab_id = tab.id;
+            if let TabView::Bot(view) = &mut tab.view {
+                let (changed, request) = self.explore.bots_mut().sync_threads(view);
+                moved |= changed;
+                moved |= match request {
+                    Some(Request::Room(id)) => self.open_workspace_room(id),
+                    // Both an authorized thread row and a Routine link
+                    // resolve the Bot and bind its owned surface here. A
+                    // parked assignment composer must travel with its tab.
+                    Some(Request::Open(id)) if !self.assignment_slot.has_draft(id) => {
+                        self.open_routine_conversation(bot, id)
+                    }
+                    Some(Request::Open(id) | Request::Tab(id)) => self
+                        .explore
+                        .bots()
+                        .row(bot)
+                        .cloned()
+                        .is_some_and(|b| self.open_bot_conversation(b, id)),
+                    Some(Request::Origin(target)) => {
+                        self.handle_chat_request(ChatRequest::Page(target))
+                    }
+                    Some(Request::Trash(id)) => self.ask_trash_bot_conversation(bot, tab_id, id),
+                    None => false,
+                };
+            }
+        }
         moved || placed || recorded
     }
 }

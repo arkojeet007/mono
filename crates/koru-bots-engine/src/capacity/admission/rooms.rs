@@ -106,6 +106,7 @@ impl Room {
         let Reply::Delivery(Some(d)) = self.worker_command(
             reservation.key.bot,
             Command::Claim {
+                task: None,
                 provenance: None,
                 reservation,
                 session,
@@ -319,11 +320,13 @@ impl Room {
             &Default::default(),
             &mut Default::default(),
             person::Request {
+                profile: None,
                 owner: self.who.owner.clone(),
                 sender: self.who.sender.clone(),
                 command: person::Command::Change {
                     id: Uuid::new_v4(),
                     action: person::Change::RetrySetup {
+                        expected_generation: None,
                         thread: ROOM,
                         turn: d.turn.id,
                         fresh: false,
@@ -624,6 +627,7 @@ fn idle_reservation_cannot_claim_outside_admission_or_move_its_credentials() {
         r.worker_command(
             A,
             Command::Claim {
+                task: None,
                 provenance: None,
                 reservation,
                 session,
@@ -714,6 +718,7 @@ fn stopping_speaker_remains_exclusive_until_confirmed_retirement() {
         r.worker_command(
             A,
             Command::Claim {
+                task: None,
                 provenance: None,
                 reservation,
                 session: d.turn.session,

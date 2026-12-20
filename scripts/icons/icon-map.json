@@ -748,6 +748,13 @@
     "remix_filled": "Device/phone-fill",
     "tabler": "phone"
   },
+  "PICTURE_IN_PICTURE": {
+    "filled": "picture-in-picture",
+    "lucide": "picture-in-picture-2",
+    "remix": "Media/picture-in-picture-line",
+    "remix_filled": "Media/picture-in-picture-fill",
+    "tabler": "picture-in-picture"
+  },
   "PLAY": {
     "filled": "player-play",
     "lucide": "play",
@@ -1113,6 +1120,41 @@
     "remix": "System/settings-3-line",
     "remix_filled": "System/settings-3-fill",
     "tabler": "settings"
+  },
+  "CARET_DOUBLE_DOWN": {
+    "filled": null,
+    "lucide": "chevrons-down",
+    "remix": "Arrows/arrow-down-double-line",
+    "remix_filled": "Arrows/arrow-down-double-fill",
+    "tabler": "chevrons-down"
+  },
+  "CARET_DOUBLE_UP": {
+    "filled": null,
+    "lucide": "chevrons-up",
+    "remix": "Arrows/arrow-up-double-line",
+    "remix_filled": "Arrows/arrow-up-double-fill",
+    "tabler": "chevrons-up"
+  },
+  "CHECKS": {
+    "filled": null,
+    "lucide": "check-check",
+    "remix": "System/check-double-line",
+    "remix_filled": "System/check-double-fill",
+    "tabler": "checks"
+  },
+  "EQUALS": {
+    "filled": null,
+    "lucide": "equal",
+    "remix": "System/equal-line",
+    "remix_filled": "System/equal-fill",
+    "tabler": "equal"
+  },
+  "STACK": {
+    "filled": "stack",
+    "lucide": "layers",
+    "remix": "Business/stack-line",
+    "remix_filled": "Business/stack-fill",
+    "tabler": "stack"
   },
   "ACTIVITY": {
     "filled": null,

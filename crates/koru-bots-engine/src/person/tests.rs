@@ -11,6 +11,53 @@ mod permissions;
 mod presentation;
 mod settings;
 
+/// Exercise the real command with an authenticated disposable home. The
+/// fixture chooses only the intended scope. SQL supplies the displayed
+/// identity and revision, and never writes the setting.
+pub(crate) fn switch(db: &mut Database, bot: Uuid, global: bool) {
+    use koru_ai_core::bots::BotScope;
+    let (owner,home,revision):(String,String,u64)=db.connection.query_row(
+        "SELECT owner,json_extract(CAST(access AS TEXT),'$.workspace'),revision FROM bots WHERE id=?1",
+        [bot.to_string()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+    let workspace = Uuid::parse_str(&home).unwrap();
+    let profile = Uuid::new_v4();
+    let action = Change::SetScope {
+        bot,
+        workspace,
+        profile,
+        revision,
+        scope: if global {
+            BotScope::Profile
+        } else {
+            BotScope::Workspace
+        },
+    };
+    let request = Request {
+        sender: format!("person:{owner}"),
+        owner,
+        profile: Some(ProfileWorkspaces {
+            workspace,
+            profile,
+            homes: vec![workspace],
+        }),
+        command: Command::Change {
+            id: Uuid::new_v4(),
+            action,
+        },
+    };
+    let rev = db.assign_summary_rev();
+    let reply = handle(
+        db,
+        &crate::observations::LiveEvents::default(),
+        &mut crate::questions::Transient::default(),
+        request,
+        5,
+    )
+    .unwrap();
+    assert_eq!(reply.0["replayed"], false);
+    assert_eq!(db.assign_summary_rev(), rev + 1);
+}
+
 struct Fixture {
     db: Database,
     who: Person,
@@ -280,6 +327,7 @@ fn failed_configuration_transaction_rolls_back_and_setup_retry_is_exact() {
     let turn = Uuid::new_v4();
     f.db.connection.execute("INSERT INTO turns(id,thread,bot,grant,state,generation,details,created_at_ms) VALUES (?1,?2,?3,x'7b7d','needs_you',1,?4,1)",params![turn.to_string(),f.bot.main_thread.to_string(),f.bot.id.to_string(),br#"{"setup_failure":"configuration"}"#.as_slice()]).unwrap();
     f.change(Change::RetrySetup {
+        expected_generation: None,
         fresh: false,
         thread: f.bot.main_thread,
         turn,
@@ -290,6 +338,7 @@ fn failed_configuration_transaction_rolls_back_and_setup_retry_is_exact() {
             &f.who,
             Uuid::new_v4(),
             &Change::RetrySetup {
+                expected_generation: None,
                 fresh: false,
                 thread: f.bot.main_thread,
                 turn
@@ -464,6 +513,7 @@ fn a_failed_start_can_start_new_or_stop_with_what_waits_behind_it() {
 
     let turn = failed(&mut f);
     f.change(Change::RetrySetup {
+        expected_generation: None,
         thread,
         turn,
         fresh: true,
@@ -474,6 +524,7 @@ fn a_failed_start_can_start_new_or_stop_with_what_waits_behind_it() {
 
     let plain = failed(&mut f);
     f.change(Change::RetrySetup {
+        expected_generation: None,
         thread,
         turn: plain,
         fresh: false,
@@ -515,6 +566,95 @@ fn a_failed_start_can_start_new_or_stop_with_what_waits_behind_it() {
             .unwrap();
     assert_eq!(owed, 0, "nothing is left to start on its own");
     let _ = waiting;
+}
+
+#[test]
+fn failed_start_cards_bind_the_generation_and_only_the_winning_command_replays() {
+    for retry_first in [false, true] {
+        let mut f = Fixture::new();
+        let thread = f.bot.main_thread;
+        f.send(thread);
+        let turn = messages::Turn {
+            id: Uuid::new_v4(),
+            generation: 1,
+            worker: Uuid::nil(),
+            session: Uuid::nil(),
+        };
+        f.db.connection
+            .execute(
+                "INSERT INTO turns(id,thread,bot,grant,state,generation,details,created_at_ms)
+             VALUES (?1,?2,?3,x'7b7d','needs_you',1,x'7b7d',1)",
+                params![
+                    turn.id.to_string(),
+                    thread.to_string(),
+                    f.bot.id.to_string()
+                ],
+            )
+            .unwrap();
+        let retry = |generation| Change::RetrySetup {
+            expected_generation: Some(generation),
+            thread,
+            turn: turn.id,
+            fresh: false,
+        };
+        let stop_id = Uuid::new_v4();
+        let retry_id = Uuid::new_v4();
+        // No worker or session does not suffice without a failed setup.
+        assert_eq!(
+            f.db.stop_turn(&f.who, stop_id, turn, 2).err(),
+            Some(Error::StaleTurn)
+        );
+        f.db.connection
+            .execute(
+                "UPDATE turns SET details=?1 WHERE id=?2",
+                params![
+                    br#"{"setup_failure":"provider"}"#.as_slice(),
+                    turn.id.to_string()
+                ],
+            )
+            .unwrap();
+        assert_eq!(
+            f.db.stop_turn(
+                &f.who,
+                stop_id,
+                messages::Turn {
+                    generation: 2,
+                    ..turn
+                },
+                3
+            )
+            .err(),
+            Some(Error::StaleTurn)
+        );
+        assert_eq!(
+            change::apply(&mut f.db, &f.who, retry_id, &retry(2), 3).err(),
+            Some(Error::StaleTurn)
+        );
+        for replay in [false, true] {
+            if retry_first {
+                assert_eq!(
+                    change::apply(&mut f.db, &f.who, retry_id, &retry(1), 4)
+                        .unwrap()
+                        .replayed,
+                    replay
+                );
+            } else {
+                assert_eq!(
+                    f.db.stop_turn(&f.who, stop_id, turn, 4).unwrap().replayed,
+                    replay
+                );
+            }
+        }
+        // This also covers the gap between a Retry and the worker's claim.
+        assert_eq!(
+            f.db.stop_turn(&f.who, Uuid::new_v4(), turn, 5).err(),
+            Some(Error::StaleTurn)
+        );
+        assert_eq!(
+            change::apply(&mut f.db, &f.who, Uuid::new_v4(), &retry(1), 5).err(),
+            Some(Error::StaleTurn)
+        );
+    }
 }
 
 /// **A Bot moves to another folder only while it is not working**
