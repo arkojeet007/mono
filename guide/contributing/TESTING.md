@@ -688,7 +688,13 @@ flow. Check for the Bot’s name and the Light or Desktop choice before
 confirming. The hosted service verifies the account grant independently
 of checkout. Check that the same menu still works after testing checkout
 and that **Move local** returns only the selected Bot. Rebuild both
-preview roots when upgrading from older clients.
+preview roots when upgrading from older clients. A rebuild refreshes
+the account session helper alongside the Agent even with an active
+placement. It keeps the existing peer, host pins and Bot tickets.
+After a rebuild with an assigned Bot, open **Move to cloud** on a
+different local Bot and check the destination before confirming.
+If Pods fail to load, verify that the account API serving this root
+has both the Pod list and session routes enabled.
 
 In New Bot, choose Cloud while signed out and check that the sign-in
 prompt opens before creation. After signing in, select Cloud with a

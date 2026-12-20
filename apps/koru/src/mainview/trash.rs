@@ -51,6 +51,7 @@ pub(super) enum ConfirmSubject {
     },
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
     SendGrokTest {
+        destinations: Vec<uuid::Uuid>,
         modes: super::cloud_setup::grok::MoveModes,
         tab: u64,
         bot: koru_ai_core::bots::BotId,
@@ -574,6 +575,7 @@ impl MainView {
             Some((
                 dialog,
                 ConfirmSubject::SendGrokTest {
+                    destinations,
                     tab,
                     bot,
                     profile,
@@ -584,7 +586,10 @@ impl MainView {
                 let Some(chosen) = modes.choose(&selection, &dialog, true) else {
                     return true;
                 };
-                self.confirm_grok_reply(tab, bot, profile, chosen)
+                if !destinations.is_empty() {
+                    return true;
+                }
+                self.confirm_grok_reply(tab, bot, profile, chosen, None)
             }
             Some((_, ConfirmSubject::TrashRuns(runs))) => {
                 self.send_run_trash(runs, koru_delegate_core::ArtifactDisposition::Delete)
@@ -894,6 +899,14 @@ impl MainView {
     /// the drain run again, so there is still exactly one place each verb
     /// happens.
     pub(super) fn settle_confirm(&mut self, confirmed: bool) -> bool {
+        if confirmed
+            && self
+                .confirm
+                .as_ref()
+                .is_some_and(|(dialog, _)| !dialog.confirm_enabled())
+        {
+            return true;
+        }
         let Some((_dialog, subject)) = self.confirm.take() else {
             return false;
         };
@@ -903,6 +916,7 @@ impl MainView {
         // press would be ignored as *already offering*.
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
         if let ConfirmSubject::SendGrokTest {
+            destinations,
             tab,
             bot,
             profile,
@@ -916,7 +930,13 @@ impl MainView {
             let Some(chosen) = modes.choose(&selection, &_dialog, false) else {
                 return true;
             };
-            return self.confirm_grok_reply(tab, bot, profile, chosen);
+            let destination = _dialog
+                .review_destination()
+                .and_then(|index| destinations.get(index).copied());
+            if !destinations.is_empty() && destination.is_none() {
+                return true;
+            }
+            return self.confirm_grok_reply(tab, bot, profile, chosen, destination);
         }
         if subject == ConfirmSubject::VoiceConsent {
             self.ask_pane(koru_workspace_host::PaneRequest::VoiceConsent(confirmed));

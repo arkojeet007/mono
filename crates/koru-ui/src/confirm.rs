@@ -193,8 +193,11 @@ impl Confirm {
     }
 
     pub fn option_enabled(&self, i: usize) -> bool {
+        if self.picker_page().is_some() {
+            return self.review_enabled(i);
+        }
         let Some(i) = self.checklist_index(i) else {
-            return i < self.review_count();
+            return self.review_enabled(i);
         };
         let Some(o) = self.visible_options() else {
             return false;
@@ -218,6 +221,10 @@ impl Confirm {
     pub fn activate_option(&mut self, i: usize) -> bool {
         if !self.option_enabled(i) {
             return false;
+        }
+        if self.picker_page().is_some() {
+            self.activate_picker(Some(i));
+            return true;
         }
         let control = i;
         let Some(i) = self.checklist_index(i) else {
@@ -257,6 +264,9 @@ impl Confirm {
             return vec![];
         }
         let body = self.body_rect(engine, viewport);
+        if let Some(rows) = self.picker_controls(body, viewport) {
+            return rows;
+        }
         let mut controls = self.review_controls(body);
         let Some(o) = self.visible_options() else {
             return controls;
@@ -378,6 +388,9 @@ impl Confirm {
     /// identical answer the keyboard identically, and this is how a suite pins
     /// that rather than driving a key and inferring it.
     pub fn default_action(&self) -> Option<Outcome> {
+        if !self.confirm_enabled() && (self.focus == Hit::Confirm || !self.focus_moved) {
+            return None;
+        }
         if self.focused_option().is_some() {
             return None;
         }
@@ -552,8 +565,16 @@ impl Confirm {
     }
 
     fn hit_at(&self, engine: &mut TextEngine, viewport: (f32, f32), x: f32, y: f32) -> Option<Hit> {
+        if self.picker_page().is_some() {
+            return self
+                .option_controls(engine, viewport)
+                .iter()
+                .position(|(_, _, r)| r.contains(x, y))
+                .map(Hit::Option);
+        }
         self.targets(engine, viewport)
             .into_iter()
+            .filter(|(h, _)| *h != Hit::Confirm || self.confirm_enabled())
             .find(|(_, r)| r.contains(x, y))
             .map(|(h, _)| h)
             .or_else(|| {
@@ -570,6 +591,9 @@ impl Confirm {
     /// Everything else is swallowed, for `ErrorDialog`'s reason: a modal that
     /// let keystrokes through would take dictation during a warning.
     pub fn key(&mut self, key: &Key) -> Outcome {
+        if self.picker_key(key) {
+            return Outcome::Keep;
+        }
         match key {
             Key::Named(NamedKey::Escape) => Outcome::Cancel,
             Key::Named(NamedKey::Tab)
@@ -577,6 +601,7 @@ impl Confirm {
             | Key::Named(NamedKey::ArrowRight)
             | Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown) => {
                 let mut hits = self.hits();
+                hits.retain(|h| *h != Hit::Confirm || self.confirm_enabled());
                 let count = self.review_count()
                     + self
                         .visible_options()
@@ -632,6 +657,10 @@ impl Confirm {
                 Outcome::Keep
             }
             Some(hit) => answer(hit),
+            None if self.picker_page().is_some() => {
+                self.activate_picker(None);
+                Outcome::Keep
+            }
             None => Outcome::Keep,
         }
     }
@@ -818,7 +847,7 @@ impl Confirm {
                 Hit::Confirm => self.confirm_role,
             };
             let label: &str = self.label_of(hit);
-            button::draw_button(
+            button::draw_button_enabled(
                 scene,
                 root,
                 engine,
@@ -827,8 +856,10 @@ impl Confirm {
                 role,
                 self.hover == Some(hit),
                 ringed == Some(answer(hit)),
+                hit != Hit::Confirm || self.confirm_enabled(),
             );
         }
+        self.draw_picker(scene, root, engine, viewport);
     }
 }
 

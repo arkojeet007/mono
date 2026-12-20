@@ -256,7 +256,9 @@ use serde::{Deserialize, Serialize};
 /// browser email sign-in, Cloud access / checkout handoff, and subscription
 /// kind labels. A 50 agent cannot read those commands; the handshake refuses it.
 /// 53 adds scoped cloud Bot session requests and requester-only peer pins.
-pub const PROTOCOL_VERSION: u32 = 53;
+/// 54 lists the active account's Pods and binds login to a selected Pod.
+/// Refuse older workers that could silently ignore the destination.
+pub const PROTOCOL_VERSION: u32 = 54;
 
 /// The frame version the agent's stream stamps, handed to `koru_ipc::frame`.
 ///
@@ -1258,6 +1260,16 @@ pub enum BotSessionIntent {
     Rejoin,
 }
 
+/// An eligible account destination. No host address or credential.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BotPod {
+    pub id: String,
+    pub name: String,
+    pub region: String,
+    pub desktop: bool,
+}
+
 /// Commands accepted by the account worker. String ids remain strings on this
 /// leaf IPC crate and are validated by the owning account/Profile domains.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1348,6 +1360,8 @@ pub enum AccountCommand {
     /// A fresh client public key for an exact, previously confirmed move.
     OpenBotSession {
         account: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pod_id: Option<String>,
         intent: BotSessionIntent,
         desktop: bool,
         client: String,
@@ -1475,6 +1489,10 @@ pub enum AccountCommand {
         profile_ids: Vec<String>,
     },
     Logout,
+    ListBotPods {
+        account: String,
+        after: Option<String>,
+    },
 }
 
 impl std::fmt::Debug for AccountCommand {
@@ -1507,6 +1525,7 @@ impl std::fmt::Debug for AccountCommand {
             Self::RemoveCloudFile { .. } => "AccountCommand::RemoveCloudFile",
             Self::InspectCloudSubscription { .. } => "AccountCommand::InspectCloudSubscription",
             Self::InspectCloudAccess { .. } => "AccountCommand::InspectCloudAccess",
+            Self::ListBotPods { .. } => "AccountCommand::ListBotPods",
             Self::OpenBotSession { .. } => "AccountCommand::OpenBotSession",
             Self::StartCheckout { .. } => "AccountCommand::StartCheckout(<redacted>)",
             Self::SetProfileCloudSync { .. } => "AccountCommand::SetProfileCloudSync(<redacted>)",
@@ -2020,6 +2039,9 @@ pub enum AccountOperationResult {
     ProfilesSelected {
         profiles: Vec<AccountProfileEnrollment>,
     },
+    BotPods {
+        pods: Vec<BotPod>,
+    },
     SignedOut,
     Cancelled,
     Failed {
@@ -2037,6 +2059,7 @@ impl std::fmt::Debug for AccountOperationResult {
             Self::CloudFileRemoval { .. } => "CloudFileRemoval(<redacted>)",
             Self::CloudSubscription { .. } => "CloudSubscription(<redacted>)",
             Self::CloudAccess { .. } => "CloudAccess(<redacted>)",
+            Self::BotPods { .. } => "BotPods(<redacted>)",
             Self::BotSession { .. } => "BotSession(<redacted>)",
             Self::CheckoutFinished { .. } => "CheckoutFinished(<redacted>)",
             Self::CloudSync { .. } => "CloudSync(<redacted>)",

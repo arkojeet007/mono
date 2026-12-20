@@ -301,7 +301,8 @@ fn unique_route(
         };
         if bot == ticket.bot && !found {
             found = true;
-        } else if bot == ticket.bot || routes.len() >= koru_agent_accounts::cloud_routes::MAX_ROUTES
+        } else if bot == ticket.bot
+            || (host != Host::Pool && routes.len() >= koru_agent_accounts::cloud_routes::MAX_ROUTES)
         {
             return Err(ErrorKind::PermissionDenied.into());
         } else {
@@ -312,7 +313,7 @@ fn unique_route(
         }
     }
     let remote_limit = if let Some(id) = pilot {
-        if matches!(host, Host::Invalid | Host::Shared)
+        if matches!(host, Host::Invalid | Host::Shared | Host::Pool)
             || routes.iter().any(|r| r.remote != (r.bot == id))
         {
             return Err(ErrorKind::PermissionDenied.into());

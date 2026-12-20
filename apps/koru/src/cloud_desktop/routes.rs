@@ -10,6 +10,7 @@ use uuid::Uuid;
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Stamp {
     light: bool,
+    return_ready: bool,
     revision: blake3::Hash,
     route: Route,
     treg: bool,
@@ -86,6 +87,7 @@ impl Routes {
             })
             .map(|t| Stamp {
                 light: t.light,
+                return_ready: false,
                 revision: blake3::hash(bytes),
                 route: Route {
                     bot,
@@ -108,10 +110,15 @@ impl Routes {
         use std::{fs, io::Read};
         let exe = std::env::current_exe()?;
         let dir = exe.parent().ok_or(std::io::ErrorKind::NotFound)?;
+        let host = Host::read(dir)?;
         let mut routes = Self {
-            pool: dir.join("agent37.pool").is_file(),
+            pool: host == Host::Pool,
             light_available: dir.join("agent37.light").is_file(),
-            host: Host::read(dir)?,
+            host: if host == Host::Pool {
+                Host::Shared
+            } else {
+                host
+            },
             ..Self::default()
         };
         for entry in fs::read_dir(dir)? {
@@ -134,6 +141,26 @@ impl Routes {
                 bytes.clear();
             }
             routes.observe(bot, &bytes);
+            if routes.pool
+                && let Some(State::Active(stamp)) = routes.bots.get_mut(&bot)
+                && stamp.route.remote
+                && !stamp.route.paired
+                && let Some(root) = koru_env::value(koru_env::name::KORU_ROOT)
+                && std::path::Path::new(&root).is_absolute()
+            {
+                let path = std::path::Path::new(&root)
+                    .join("bots/handoffs")
+                    .join(format!("{bot}.json"));
+                let mut receipt = Vec::new();
+                if fs::File::open(&path)
+                    .and_then(|f| f.take(4097).read_to_end(&mut receipt))
+                    .is_ok()
+                    && closed_for(&receipt, &bytes, &stamp.route)
+                    && path.with_extension("pending").is_file()
+                {
+                    stamp.return_ready = true;
+                }
+            }
         }
         Ok(routes)
     }
@@ -161,6 +188,7 @@ impl Routes {
     }
     pub(crate) fn needs_rejoin(&self, bot: Uuid) -> bool {
         self.pool
+            && !self.return_ready(bot)
             && self.disconnected(bot)
             && matches!(self.bots.get(&bot),Some(State::Active(s)) if s.route.remote && !s.route.paired)
     }
@@ -180,7 +208,7 @@ impl Routes {
                 let State::Active(stamp) = state else {
                     return None;
                 };
-                (!ports.contains(&stamp.route.port)).then_some(id)
+                (stamp.return_ready || !ports.contains(&stamp.route.port)).then_some(id)
             })
             .collect();
     }
@@ -213,8 +241,16 @@ impl Routes {
         !self.ambiguous_pilot && self.pilots.len() == 1 && self.pilots.contains(&bot)
     }
 
+    fn remote_limit(&self) -> usize {
+        if self.account_pod() {
+            Host::Pool.remote_limit()
+        } else {
+            self.host.remote_limit()
+        }
+    }
+
     fn active(&self) -> Option<Vec<Route>> {
-        if self.bots.len() > koru_agent_accounts::cloud_routes::MAX_ROUTES
+        if (!self.account_pod() && self.bots.len() > koru_agent_accounts::cloud_routes::MAX_ROUTES)
             || self.ambiguous_pilot
             || self.pilots.len() > 1
         {
@@ -236,7 +272,7 @@ impl Routes {
             }
             1
         } else {
-            self.host.remote_limit()
+            self.remote_limit()
         };
         compatible(&routes, remote_limit).then_some(routes)
     }
@@ -245,8 +281,7 @@ impl Routes {
         self.pool && self.hosted_prefix() == Some("s1")
     }
 
-    /// The preview releases one full VM per account. There is no customer
-    /// name or list of selectable machines in the placement contract.
+    /// Older local tickets do not have a verified display name.
     pub(crate) const ACCOUNT_POD: &'static str = "Koru Pod · Full VM";
 
     pub(crate) fn location(&self, bot: Uuid) -> (&'static str, &'static str) {
@@ -271,7 +306,9 @@ impl Routes {
         } else {
             word(&words::REMOTE)
         };
-        let status = if self.disconnected(bot) {
+        let status = if self.return_ready(bot) {
+            word(&words::RETURN_READY)
+        } else if self.disconnected(bot) {
             word(&words::DISCONNECTED)
         } else if stamp.light {
             word(&words::RUNNING_LIGHT)
@@ -322,7 +359,7 @@ impl Routes {
                 channel == koru_channel::ReleaseChannel::Internal
                     && (routes.is_empty() || (self.host == Host::Shared && remote == routes.len()))
             }
-            other => self.hosted_prefix() == Some(other) && remote < self.host.remote_limit(),
+            other => self.hosted_prefix() == Some(other) && remote < self.remote_limit(),
         }
     }
 
@@ -351,7 +388,7 @@ impl Routes {
                 })
                 .count()
                 + unobserved
-                < self.host.remote_limit()
+                < self.remote_limit()
     }
 
     pub(crate) fn accepts_identity(&self, owner: Uuid, thread: Uuid) -> bool {
@@ -411,7 +448,7 @@ impl Routes {
     }
 
     pub(crate) fn reachable(&self, bot: Uuid) -> bool {
-        if self.disconnected(bot) {
+        if self.disconnected(bot) || self.return_ready(bot) {
             return false;
         }
         match self.bots.get(&bot) {
@@ -421,10 +458,16 @@ impl Routes {
         }
     }
 
+    pub(crate) fn return_ready(&self, bot: Uuid) -> bool {
+        self.account_pod()
+            && matches!(self.bots.get(&bot), Some(State::Active(s))
+                if s.return_ready && s.route.remote && !s.route.paired)
+    }
+
     // The offline paired computer is retired by its operator as a unit.
     // Never hand either Bot to a legacy singleton return helper.
     pub(crate) fn can_return(&self, bot: Uuid) -> bool {
-        self.reachable(bot)
+        (self.reachable(bot) || (self.return_ready(bot) && self.active().is_some()))
             && !matches!(self.bots.get(&bot), Some(State::Active(s)) if s.route.paired)
     }
 
@@ -435,6 +478,37 @@ impl Routes {
                 .values()
                 .all(|s| matches!(s, State::Active(t) if !t.route.paired && !t.route.remote))
     }
+}
+
+// A UI hint only. The companion verifies the exact closed receipt and
+// export again under the placement locks before committing local ownership.
+fn closed_for(receipt: &[u8], ticket: &[u8], route: &Route) -> bool {
+    use sha2::{Digest, Sha256};
+    #[derive(serde::Deserialize)]
+    struct Receipt {
+        phase: String,
+        scope: (Uuid, Uuid, Uuid, String),
+        ticket: String,
+        transfer: Uuid,
+    }
+    let Ok(r) = serde_json::from_slice::<Receipt>(receipt) else {
+        return false;
+    };
+    if receipt.len() > 4096
+        || r.phase != "closed"
+        || r.transfer.is_nil()
+        || r.scope.0 != route.owner
+        || r.scope.2 != route.bot
+        || r.scope.1.is_nil()
+    {
+        return false;
+    }
+    let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(ticket) else {
+        return false;
+    };
+    value.sort_all_objects();
+    serde_json::to_vec(&value)
+        .is_ok_and(|bytes| bytes.is_ascii() && format!("{:x}", Sha256::digest(&bytes)) == r.ticket)
 }
 
 // Inspect the OS listener table on the existing placement worker. No

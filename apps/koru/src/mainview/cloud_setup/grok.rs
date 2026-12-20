@@ -15,7 +15,7 @@ const UNAVAILABLE: &str = "Could not read the Bot’s conversation and Routines.
 
 enum Action {
     Route { local_vm: bool },
-    Confirmed(String, bool),
+    Confirmed(String, bool, Option<Uuid>),
 }
 
 pub(in crate::mainview) struct Pending {
@@ -23,7 +23,83 @@ pub(in crate::mainview) struct Pending {
     tab: u64,
     selected: Box<Bot>,
     profile: Uuid,
-    result: mpsc::Receiver<Result<String>>,
+    result: mpsc::Receiver<Result<(String, Vec<koru_agent_wire::BotPod>)>>,
+}
+
+#[cfg(not(test))]
+fn load_pods((scope, account): (u64, String)) -> Option<Vec<koru_agent_wire::BotPod>> {
+    use std::{os::windows::process::CommandExt, process::Command};
+    let exe = std::env::current_exe()
+        .ok()?
+        .with_file_name("koru-bot-session.exe");
+    let output = Command::new(exe)
+        .arg("pods")
+        .arg(scope.to_string())
+        .arg(account)
+        .creation_flags(0x08000000)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    std::str::from_utf8(&output.stdout)
+        .ok()?
+        .lines()
+        .map(|line| serde_json::from_str(line).ok())
+        .collect()
+}
+
+fn destinations(
+    dialog: koru_ui::Confirm,
+    pods: Vec<koru_agent_wire::BotPod>,
+    modes: MoveModes,
+) -> Result<(koru_ui::Confirm, Vec<Uuid>)> {
+    use koru_i18n::{Key, t};
+    let mut ids = Vec::new();
+    let mut rows = Vec::new();
+    for pod in pods {
+        let unavailable = modes == MoveModes::Desktop && !pod.desktop;
+        let id = Uuid::parse_str(&pod.id)
+            .ok()
+            .filter(|id| !id.is_nil() && id.to_string() == pod.id)
+            .ok_or(word(&words::PODS_FAILED))?;
+        if ids.last().is_some_and(|previous| *previous >= id) {
+            return Err(word(&words::PODS_FAILED));
+        }
+        ids.push(id);
+        let region = pod.region.to_ascii_uppercase();
+        let name = format!("{} · {region} · {}", pod.name, &pod.id[..8]);
+        let label = if unavailable {
+            format!("{name} · {}", word(&words::NO_DESKTOP))
+        } else if !pod.desktop && modes == MoveModes::Both {
+            format!("{name} · Light")
+        } else {
+            name
+        };
+        rows.push((
+            label,
+            if unavailable {
+                0
+            } else if pod.desktop && modes == MoveModes::Both {
+                2
+            } else {
+                1
+            },
+        ));
+    }
+    if ids.is_empty() {
+        return Err(word(&words::NO_PODS));
+    }
+    let lang = crate::format::lang();
+    Ok((
+        dialog.with_review_picker(
+            1,
+            rows,
+            t(lang, Key::Back),
+            t(lang, Key::BotsReviewSkipToNext),
+        ),
+        ids,
+    ))
 }
 
 // Never forward titles, content, page references, account IDs or paths. Use
@@ -358,7 +434,7 @@ fn review_move(
                 (word(&words::ACCOUNT).into(), account.into()),
                 (
                     word(&words::DESTINATION).into(),
-                    super::Routes::ACCOUNT_POD.into(),
+                    word(&words::PICK_POD).into(),
                 ),
             ],
             word(&words::MODE),
@@ -438,8 +514,9 @@ impl MainView {
         bot: koru_ai_core::bots::BotId,
         profile: Uuid,
         selection: String,
+        destination: Option<Uuid>,
     ) -> bool {
-        self.recheck_move(tab, bot, profile, selection, false)
+        self.recheck_move(tab, bot, profile, selection, false, destination)
     }
 
     pub(super) fn recheck_move(
@@ -449,6 +526,7 @@ impl MainView {
         profile: Uuid,
         selection: String,
         resumed: bool,
+        destination: Option<Uuid>,
     ) -> bool {
         let Some(Ok(saved)) = self
             .asking_bot_tab_mut(tab, bot)
@@ -465,7 +543,7 @@ impl MainView {
         self.inspect_grok(
             tab,
             Ok((saved, profile)),
-            Action::Confirmed(selection, resumed),
+            Action::Confirmed(selection, resumed, destination),
         )
     }
 
@@ -483,7 +561,11 @@ impl MainView {
                 .stage(bot.id.as_uuid(), super::Stage::Failed);
             return self.open_cloud_setup(Err(CHANGED));
         }
-        self.inspect_grok(tab, Ok((bot, profile)), Action::Confirmed(selection, true))
+        self.inspect_grok(
+            tab,
+            Ok((bot, profile)),
+            Action::Confirmed(selection, true, None),
+        )
     }
 
     fn inspect_grok(&mut self, tab: u64, selected: Result<(Bot, Uuid)>, action: Action) -> bool {
@@ -498,11 +580,30 @@ impl MainView {
         #[cfg(not(test))]
         {
             let selected = bot.clone();
+            let account = if matches!(action, Action::Route { local_vm: false })
+                && self.cloud_watch.routes.account_pod()
+            {
+                self.cloud_watch
+                    .move_accounts
+                    .get(&bot.id.as_uuid())
+                    .cloned()
+            } else {
+                None
+            };
+            let failed = word(&words::PODS_FAILED);
             let wake = self.agent.wake_proxy();
             if std::thread::Builder::new()
                 .name("grok-prepare".into())
                 .spawn(move || {
-                    let _ = send.send(read(&selected, profile));
+                    let _ = send.send(read(&selected, profile).and_then(|selector| {
+                        let pods = match account {
+                            Some(owner) if !selector.starts_with("r1.") => {
+                                load_pods(owner).ok_or(failed)?
+                            }
+                            _ => Vec::new(),
+                        };
+                        Ok((selector, pods))
+                    }));
                     if let Some(proxy) = wake {
                         let _ = proxy.send_event(koru_workspace_host::app::Wake::Store);
                     }
@@ -520,7 +621,7 @@ impl MainView {
         let id = bot.id.as_uuid();
         if moving {
             self.cloud_watch.timeline.bots.entry(id).or_default().begin(
-                matches!(&action,Action::Confirmed(s,_) if s.starts_with("r1.")),
+                matches!(&action,Action::Confirmed(s,..) if s.starts_with("r1.")),
                 Some(bot.main_chat.as_uuid()),
                 bot.avatar(),
                 &bot.config.name,
@@ -558,7 +659,7 @@ impl MainView {
                     .and_then(|v| v.cloud_selection())
                     == Some(Ok(&*p.selected))
             } else {
-                matches!(&p.action, Action::Confirmed(selection, _) if selection.starts_with("s1."))
+                matches!(&p.action, Action::Confirmed(selection, ..) if selection.starts_with("s1."))
                     && self.asking_bot_tab_mut(p.tab, p.selected.id).is_some()
             };
         let id = p.selected.id.as_uuid();
@@ -566,7 +667,7 @@ impl MainView {
             self.cloud_watch.stage(id, super::Stage::Failed);
             return self.open_cloud_setup(Err(CHANGED));
         }
-        let selection = match result {
+        let (selection, pods) = match result {
             Ok(selection) => selection,
             Err(reason) => {
                 self.cloud_watch.stage(id, super::Stage::Failed);
@@ -629,8 +730,13 @@ impl MainView {
                     &selection,
                     routes.selected(bot),
                     routes.supports_light(),
-                    routes.desktop_full(),
+                    if routes.account_pod() {
+                        !pods.iter().any(|p| p.desktop)
+                    } else {
+                        routes.desktop_full()
+                    },
                 );
+                let mut pod_ids = Vec::new();
                 self.toast = None;
                 self.confirm = Some((
                     if selection.starts_with("s1.") && routes.account_pod() {
@@ -648,7 +754,7 @@ impl MainView {
                             })
                             .map(|w| w.name.as_str())
                             .unwrap_or("—");
-                        review_move(
+                        let dialog = review_move(
                             &p.selected.config.name,
                             &selection,
                             modes,
@@ -656,7 +762,14 @@ impl MainView {
                                 workspace,
                                 self.sync_email().unwrap_or_else(|| word(&words::SIGNED_IN)),
                             )),
-                        )
+                        );
+                        match destinations(dialog, pods, modes) {
+                            Ok((dialog, ids)) => {
+                                pod_ids = ids;
+                                dialog
+                            }
+                            Err(reason) => return self.open_cloud_setup(Err(reason)),
+                        }
                     } else if !selection.starts_with("r1.") {
                         move_dialog(&p.selected.config.name, &selection, modes)
                     } else {
@@ -668,6 +781,7 @@ impl MainView {
                         )
                     },
                     crate::mainview::trash::ConfirmSubject::SendGrokTest {
+                        destinations: pod_ids,
                         tab: p.tab,
                         bot: p.selected.id,
                         profile: p.profile,
@@ -677,10 +791,15 @@ impl MainView {
                 ));
                 true
             }
-            Action::Confirmed(expected, resumed)
+            Action::Confirmed(expected, resumed, destination)
                 if matches_consent(&expected, &selection) && super::is_chat(&expected) =>
             {
-                self.start_check(Ok(expected), Some((p.tab, p.selected)), resumed)
+                self.start_check(
+                    Ok(expected),
+                    Some((p.tab, p.selected)),
+                    resumed,
+                    destination,
+                )
             }
             Action::Confirmed(..) => {
                 self.cloud_watch.stage(id, super::Stage::Failed);

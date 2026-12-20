@@ -317,6 +317,9 @@ impl MainView {
             };
             Some(
                 SemanticNode::new(cx.surface(SHELL, answer_part(outcome)?), role)
+                    .disabled(
+                        outcome == koru_ui::confirm::Outcome::Confirm && !dialog.confirm_enabled(),
+                    )
                     .with_label(label)
                     .with_bounds(rect)
                     .with_action(Action::Click),

@@ -26,14 +26,25 @@ fn receive<T: serde::de::DeserializeOwned>(r: &mut impl Read) -> io::Result<T> {
     Ok(value)
 }
 
+enum Operation {
+    List {
+        expected: (u64, String),
+        after: Option<String>,
+    },
+    Connect {
+        intent: BotSessionIntent,
+        desktop: bool,
+        selector: String,
+        client: String,
+        pod_id: Option<String>,
+    },
+}
+
 fn exchange(
     mut r: impl Read,
     mut w: impl Write,
-    intent: BotSessionIntent,
-    desktop: bool,
-    selector: String,
-    client: String,
-) -> io::Result<(String, String)> {
+    operation: Operation,
+) -> io::Result<AccountOperationResult> {
     let send = |w: &mut dyn Write, command, expected_owner_scope, id| {
         frame::write_frame(
             &mut &mut *w,
@@ -78,12 +89,30 @@ fn exchange(
                 current = Some((state.active_scope, account.clone()));
                 send(
                     &mut w,
-                    AccountCommand::OpenBotSession {
-                        account,
-                        intent,
-                        desktop,
-                        selector: selector.clone(),
-                        client: client.clone(),
+                    match &operation {
+                        Operation::List { expected, after }
+                            if Some(expected) == current.as_ref() =>
+                        {
+                            AccountCommand::ListBotPods {
+                                account,
+                                after: after.clone(),
+                            }
+                        }
+                        Operation::Connect {
+                            intent,
+                            desktop,
+                            selector,
+                            client,
+                            pod_id,
+                        } => AccountCommand::OpenBotSession {
+                            account,
+                            intent: *intent,
+                            desktop: *desktop,
+                            selector: selector.clone(),
+                            client: client.clone(),
+                            pod_id: pod_id.clone(),
+                        },
+                        _ => return Err(denied()),
                     },
                     Some(state.active_scope),
                     2,
@@ -104,13 +133,25 @@ fn exchange(
                     Push::AccountResult {
                         owner_scope,
                         generation: g,
-                        result: AccountOperationResult::BotSession { request, peer },
+                        result,
                     },
             } if generation == Some(g)
                 && current.as_ref().map(|v| v.0) == Some(owner_scope)
                 && answer.is_none() =>
             {
-                answer = Some((request, peer));
+                if !matches!(
+                    (&operation, &result),
+                    (
+                        Operation::List { .. },
+                        AccountOperationResult::BotPods { .. }
+                    ) | (
+                        Operation::Connect { .. },
+                        AccountOperationResult::BotSession { .. }
+                    )
+                ) {
+                    return Err(denied());
+                }
+                answer = Some(result);
                 send(&mut w, AccountCommand::Status, None, 3)?;
             }
             FromAgent::Response {
@@ -135,12 +176,7 @@ fn exchange(
     Err(denied())
 }
 
-fn authorize(
-    intent: BotSessionIntent,
-    desktop: bool,
-    selector: String,
-    client: String,
-) -> io::Result<(String, String)> {
+fn authorize(operation: Operation) -> io::Result<AccountOperationResult> {
     let root = koru_env::value(koru_env::name::KORU_ROOT).ok_or_else(denied)?;
     if !Path::new(&root).is_absolute() {
         return Err(denied());
@@ -149,13 +185,50 @@ fn authorize(
         .map_err(|_| denied())?;
     let stream = koru_ipc::connect(&ep).map_err(|_| denied())?;
     koru_ipc::set_timeouts(&stream, Some(Duration::from_secs(15)));
-    exchange(&stream, &stream, intent, desktop, selector, client)
+    exchange(&stream, &stream, operation)
 }
 
 async fn run() -> io::Result<()> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
-    let [intent, mode, selector] = args.as_slice() else {
-        return Err(denied());
+    if let [action, scope, account] = args.as_slice()
+        && action == "pods"
+    {
+        let expected = (scope.parse().map_err(|_| denied())?, account.clone());
+        let mut after = None;
+        loop {
+            let AccountOperationResult::BotPods { pods } = authorize(Operation::List {
+                expected: expected.clone(),
+                after: after.clone(),
+            })?
+            else {
+                return Err(denied());
+            };
+            if pods.len() > 64 {
+                return Err(denied());
+            }
+            for pod in &pods {
+                if after.as_ref().is_some_and(|last| last >= &pod.id) {
+                    return Err(denied());
+                }
+                after = Some(pod.id.clone());
+                serde_json::to_writer(io::stdout(), pod)?;
+                println!();
+            }
+            if pods.len() < 64 {
+                return Ok(());
+            }
+        }
+    }
+    let (intent, mode, selector, pod_id) = match args.as_slice() {
+        [intent, mode, selector] => (intent, mode, selector, None),
+        [intent, mode, selector, pod]
+            if intent == "login"
+                && uuid::Uuid::parse_str(pod)
+                    .is_ok_and(|id| !id.is_nil() && id.to_string() == *pod) =>
+        {
+            (intent, mode, selector, Some(pod.clone()))
+        }
+        _ => return Err(denied()),
     };
     let desktop = match mode.as_str() {
         "resident" => true,
@@ -171,13 +244,24 @@ async fn run() -> io::Result<()> {
     let d = Dialer::new(koru_network_iroh::PRODUCTION_RELAY_URL).await?;
     let key = d.public_key();
     let input = selector.clone();
-    let (request, peer) = tokio::time::timeout(
+    let AccountOperationResult::BotSession { request, peer } = tokio::time::timeout(
         Duration::from_secs(30),
-        tokio::task::spawn_blocking(move || authorize(intent, desktop, input, key)),
+        tokio::task::spawn_blocking(move || {
+            authorize(Operation::Connect {
+                intent,
+                desktop,
+                selector: input,
+                client: key,
+                pod_id,
+            })
+        }),
     )
     .await
     .map_err(|_| denied())?
-    .map_err(|_| denied())??;
+    .map_err(|_| denied())??
+    else {
+        return Err(denied());
+    };
     let link = d.connect(&peer, &request, desktop, selector).await?;
     if intent == BotSessionIntent::Login {
         let (pipe, out) = tokio::io::duplex(16384);

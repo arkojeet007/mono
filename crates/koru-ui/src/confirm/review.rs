@@ -3,8 +3,11 @@
 //! Optional review step for a confirmation. The exclusive choice and the
 //! checklist have separate indices so a choice can never grant an option.
 use super::*;
+mod picker;
+use crate::dropdown::Dropdown;
 
 pub(super) struct Review {
+    picker: Option<picker::Picker>,
     details: Vec<(String, String)>,
     heading: String,
     choices: Vec<(String, String)>,
@@ -18,6 +21,23 @@ pub(super) struct Review {
 const ROW: f32 = 48.;
 const CHOICE: f32 = 62.;
 const GAP: f32 = 12.;
+
+impl Review {
+    fn detail_height(&self, index: usize) -> f32 {
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|p| p.detail == index && p.items.len() > 1)
+        {
+            ROW + GAP
+        } else {
+            ROW
+        }
+    }
+    fn details_height(&self) -> f32 {
+        (0..self.details.len()).map(|i| self.detail_height(i)).sum()
+    }
+}
 
 impl Confirm {
     /// Show read-only details, one required choice and an optional checklist.
@@ -33,6 +53,7 @@ impl Confirm {
     ) -> Self {
         assert!(selected < choices.len());
         self.review = Some(Box::new(Review {
+            picker: None,
             details,
             heading: heading.into(),
             choices,
@@ -72,6 +93,14 @@ impl Confirm {
         self.review.as_ref().is_some_and(|r| r.expanded)
     }
     pub fn is_choice(&self, i: usize) -> bool {
+        if let Some(p) = self
+            .review
+            .as_ref()
+            .and_then(|r| r.picker.as_ref())
+            .filter(|p| p.open)
+        {
+            return p.rows().get(i).is_some_and(|(_, on)| on.is_some());
+        }
         self.review.as_ref().is_some_and(|r| i < r.choices.len())
     }
 
@@ -98,9 +127,11 @@ impl Confirm {
     }
 
     pub(super) fn review_count(&self) -> usize {
-        self.review
-            .as_ref()
-            .map_or(0, |r| r.choices.len() + usize::from(self.options.is_some()))
+        self.review.as_ref().map_or(0, |r| {
+            r.choices.len()
+                + usize::from(self.options.is_some())
+                + usize::from(r.picker.as_ref().is_some_and(|p| p.items.len() > 1))
+        })
     }
 
     pub(super) fn checklist_index(&self, i: usize) -> Option<usize> {
@@ -108,6 +139,16 @@ impl Confirm {
     }
 
     pub(super) fn activate_review(&mut self, i: usize) {
+        if self
+            .review
+            .as_ref()
+            .and_then(|r| r.picker.as_ref())
+            .is_some_and(|p| p.items.len() > 1)
+            && i + 1 == self.review_count()
+        {
+            self.activate_picker(None);
+            return;
+        }
         let Some(r) = &mut self.review else { return };
         if i < r.choices.len() {
             r.selected = i;
@@ -121,7 +162,7 @@ impl Confirm {
 
     pub(super) fn review_height(&self) -> f32 {
         self.review.as_ref().map_or(0., |r| {
-            GAP + ROW * r.details.len() as f32
+            GAP + r.details_height()
                 + 34.
                 + CHOICE
                 + if self.options.is_some() {
@@ -134,7 +175,7 @@ impl Confirm {
 
     pub(super) fn review_controls(&self, body: Rect) -> Vec<(&str, Option<bool>, Rect)> {
         let Some(r) = &self.review else { return vec![] };
-        let y = body.y + body.h + GAP + ROW * r.details.len() as f32 + 34.;
+        let y = body.y + body.h + GAP + r.details_height() + 34.;
         let w = (body.w + 8.) / r.choices.len() as f32;
         let mut result: Vec<_> = r
             .choices
@@ -154,6 +195,9 @@ impl Confirm {
                 None,
                 Rect::new(body.x, y + CHOICE + GAP, body.w, button::H),
             ));
+        }
+        if let Some(p) = r.picker.as_ref().filter(|p| p.items.len() > 1) {
+            result.push((&r.details[p.detail].1, None, p.field(body)));
         }
         result
     }
@@ -198,7 +242,7 @@ impl Confirm {
             );
         };
         let mut y = body.y + body.h + GAP;
-        let h = ROW * r.details.len() as f32;
+        let h = r.details_height();
         if h > 0. {
             scene::stroke(
                 canvas,
@@ -226,19 +270,39 @@ impl Confirm {
                 body.w - 24.,
                 true,
             );
-            line(
-                canvas,
-                engine,
-                value,
-                body.x + 12.,
-                y + 32.,
-                body.w - 24.,
-                false,
-            );
-            y += ROW;
+            if let Some(picker) = r
+                .picker
+                .as_ref()
+                .filter(|p| p.detail == i && p.items.len() > 1)
+            {
+                let idx = self.review_count() - 1;
+                Dropdown::new(value).open(picker.open).draw_focused(
+                    canvas,
+                    root,
+                    engine,
+                    picker.field(body),
+                    self.hover == Some(Hit::Option(idx)),
+                    self.focused_option() == Some(idx),
+                    1.,
+                );
+            } else {
+                line(
+                    canvas,
+                    engine,
+                    value,
+                    body.x + 12.,
+                    y + 32.,
+                    body.w - 24.,
+                    false,
+                );
+            }
+            y += r.detail_height(i);
         }
         line(canvas, engine, &r.heading, body.x, y + 18., body.w, false);
         for (i, (label, on, rect)) in self.review_controls(body).into_iter().enumerate() {
+            if i >= r.choices.len() + usize::from(self.options.is_some()) {
+                continue;
+            }
             let shape = scene::rrect(rect.x, rect.y, rect.w, rect.h, 8.);
             let selected = on == Some(true);
             if selected || self.hover == Some(Hit::Option(i)) {
@@ -271,7 +335,7 @@ impl Confirm {
                     rect.x + 12.,
                     rect.y + 20.,
                     rect.w - 46.,
-                    false,
+                    !self.review_enabled(i),
                 );
                 line(
                     canvas,

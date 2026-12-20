@@ -15,6 +15,8 @@ pub enum Intent {
 
 #[derive(Serialize)]
 pub struct Session<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pod_id: Option<ReadUuid>,
     pub workspace_id: ReadUuid,
     pub bot_id: ReadUuid,
     pub desktop: bool,
@@ -37,7 +39,45 @@ fn pin(key: &str) -> bool {
         && key.bytes().any(|b| b != b'0')
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pod {
+    pub id: ReadUuid,
+    pub name: String,
+    pub region: String,
+    pub desktop: bool,
+}
+
 impl AccountClient {
+    pub fn bot_pods(
+        &self,
+        authorization: &AccountAuthorization<'_>,
+        after: Option<ReadUuid>,
+    ) -> Result<Vec<Pod>, ClientError> {
+        let pods: Vec<Pod> = self.send_json_at(
+            RouteId::CreateProfile,
+            "/v1/account/compute/pods".into(),
+            &serde_json::json!({"after":after}),
+            authorization,
+        )?;
+        let mut last = after.map(|id| id.0).unwrap_or_default();
+        if pods.len() > 64 {
+            return Err(ClientError::ContractMismatch);
+        }
+        for p in &pods {
+            if p.id.0 <= last
+                || p.name.trim().is_empty()
+                || p.name.chars().count() > 48
+                || p.name.chars().any(char::is_control)
+                || !matches!(p.region.as_str(), "us" | "eu" | "ap-south")
+            {
+                return Err(ClientError::ContractMismatch);
+            }
+            last = p.id.0;
+        }
+        Ok(pods)
+    }
+
     /// Retain the same request ID for a rejoin. Each new connection
     /// supplies its own fresh public key. The reply is a peer pin only.
     pub fn bot_session(
@@ -47,6 +87,7 @@ impl AccountClient {
         session: &Session<'_>,
     ) -> Result<String, ClientError> {
         if request.0.is_nil()
+            || session.pod_id.is_some_and(|id| id.0.is_nil())
             || session.workspace_id.0.is_nil()
             || session.bot_id.0.is_nil()
             || !pin(session.client)

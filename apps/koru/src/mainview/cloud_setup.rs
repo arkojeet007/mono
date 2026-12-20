@@ -882,7 +882,7 @@ impl MainView {
         provider: &str,
     ) -> Option<&'static str> {
         let placed = self.chat_connected(bot);
-        if self.cloud_watch.routes.disconnected(bot) {
+        if self.cloud_watch.routes.disconnected(bot) && !self.cloud_watch.routes.return_ready(bot) {
             return Some(
                 "The cloud connection was interrupted. This bot’s slot is still reserved.",
             );
@@ -1015,7 +1015,7 @@ impl MainView {
     }
 
     pub(super) fn begin_cloud_check(&mut self, request: Result<String, &'static str>) -> bool {
-        self.start_check(request, None, false)
+        self.start_check(request, None, false, None)
     }
 
     fn start_check(
@@ -1023,6 +1023,7 @@ impl MainView {
         request: Result<String, &'static str>,
         approval: Option<(u64, Box<Bot>)>,
         resumed: bool,
+        destination: Option<uuid::Uuid>,
     ) -> bool {
         if self.cloud_check.is_some() {
             return false;
@@ -1076,7 +1077,9 @@ impl MainView {
             // run_check reads fresh tickets before launching the companion.
             if self.cloud_watch.moves.contains_key(&id)
                 || saved.id.as_uuid() != id
-                || self.cloud_watch.moves.len() >= koru_agent_accounts::cloud_routes::SHARED_BOTS
+                || (!self.cloud_watch.routes.account_pod()
+                    && self.cloud_watch.moves.len()
+                        >= koru_agent_accounts::cloud_routes::SHARED_BOTS)
             {
                 self.cloud_watch.stage(id, Stage::Failed);
                 return self.open_cloud_setup(Err("No cloud slot is available for this move."));
@@ -1114,6 +1117,10 @@ impl MainView {
                         && tab.is_some()
                         && std::env::current_exe()
                             .is_ok_and(|p| p.with_file_name("agent37.pool").is_file());
+                    if !resumed && pool != destination.is_some() {
+                        send(Progress::Stage(Stage::Failed));
+                        return;
+                    }
                     let selector = if pool {
                         let Some(bound) = attempt.and_then(|id| pool_selection(&selector, id))
                         else {
@@ -1133,7 +1140,8 @@ impl MainView {
                     send(Progress::Stage(match end {
                         Stage::ChatUnavailable if tab.is_some() && !resumed => {
                             send(Progress::Stage(Stage::SigningIn));
-                            signin::run(&selector, &send).unwrap_or(Stage::ChatUnavailable)
+                            signin::run(&selector, destination, &send)
+                                .unwrap_or(Stage::ChatUnavailable)
                         }
                         Stage::Failed if start == Stage::Opening => Stage::ViewerFailed,
                         Stage::Failed if start == Stage::WaitingIdle => Stage::ModeFailed,
@@ -1154,7 +1162,7 @@ impl MainView {
         }
         #[cfg(test)]
         {
-            let _ = (resumed, attempt);
+            let _ = (resumed, attempt, destination);
             let _ = sender.send(Progress::Stage(Stage::ChatFailed));
         }
         if let Some((id, tab, approved)) = shared {
@@ -1290,6 +1298,7 @@ impl MainView {
             profile,
             selection,
             true,
+            None,
         )
     }
 

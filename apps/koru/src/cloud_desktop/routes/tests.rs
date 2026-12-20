@@ -41,6 +41,20 @@ impl Routes {
 }
 
 #[test]
+fn pool_capacity_is_per_pod_while_pilot_capacity_stays_local() {
+    let mut routes = Routes::account_pod_fixture();
+    let owner = Uuid::new_v4();
+    for slot in 0..10 {
+        let bot = Uuid::new_v4();
+        routes.observe(bot, &hosted_ticket(bot, owner, slot));
+    }
+    let next = Uuid::new_v4();
+    assert!(routes.allows_shared(next, 0));
+    routes.pool = false;
+    assert!(!routes.allows_shared(next, 0));
+}
+
+#[test]
 fn cloud_location_is_specific_to_a_live_account_route() {
     let bot = Uuid::new_v4();
     let mut routes = Routes::account_pod_fixture();
@@ -100,6 +114,43 @@ fn light_bot_can_return_but_only_its_desktop_sibling_can_open_a_viewer() {
     routes.disconnected.insert(a);
     assert!(!routes.can_switch(a, true));
 }
+#[test]
+fn only_the_closed_placement_can_return_without_a_carrier() {
+    use sha2::{Digest, Sha256};
+    let [owner, bot, other] = [(); 3].map(|_| Uuid::new_v4());
+    let mut routes = Routes::account_pod_fixture();
+    let ticket = hosted_ticket(bot, owner, 0);
+    routes.observe(bot, &ticket);
+    routes.observe(other, &hosted_ticket(other, owner, 1));
+    routes.observe_listeners(&BTreeSet::new());
+    assert!(!routes.can_return(bot) && routes.needs_rejoin(bot));
+    let Some(State::Active(stamp)) = routes.bots.get_mut(&bot) else {
+        panic!()
+    };
+    let mut canonical: serde_json::Value = serde_json::from_slice(&ticket).unwrap();
+    canonical.sort_all_objects();
+    let receipt = |phase| {
+        serde_json::to_vec(&serde_json::json!({
+            "scope": [owner, Uuid::new_v4(), bot, "claude"],
+            "phase": phase, "transfer": Uuid::new_v4(),
+            "ticket": format!("{:x}", Sha256::digest(serde_json::to_vec(&canonical).unwrap())),
+        }))
+        .unwrap()
+    };
+    for phase in ["cloud", "outgoing", "incoming"] {
+        assert!(!closed_for(&receipt(phase), &ticket, &stamp.route));
+    }
+    assert!(!closed_for(
+        &receipt("closed"),
+        &hosted_ticket(bot, owner, 2),
+        &stamp.route
+    ));
+    stamp.return_ready = closed_for(&receipt("closed"), &ticket, &stamp.route);
+    assert!(routes.can_return(bot) && !routes.needs_rejoin(bot));
+    assert!(!routes.can_view(bot) && !routes.can_switch(bot, true));
+    assert!(!routes.can_return(other) && routes.needs_rejoin(other));
+}
+
 #[test]
 fn lost_carriers_remain_reserved_and_do_not_disable_healthy_siblings() {
     let [a, b, c, d] = [(); 4].map(|_| Uuid::new_v4());

@@ -2740,6 +2740,7 @@ impl AccountService for ProductionAccountService {
             AccountCommand::InspectAccountSession
                 | AccountCommand::InspectCloudSubscription { .. }
                 | AccountCommand::InspectCloudAccess { .. }
+                | AccountCommand::ListBotPods { .. }
                 | AccountCommand::OpenBotSession { .. }
                 | AccountCommand::StartCheckout { .. }
                 | AccountCommand::InspectCloudPlan { .. }
@@ -2758,6 +2759,7 @@ impl AccountService for ProductionAccountService {
             AccountCommand::InspectAccountSession
                 | AccountCommand::InspectCloudSubscription { .. }
                 | AccountCommand::InspectCloudAccess { .. }
+                | AccountCommand::ListBotPods { .. }
                 | AccountCommand::OpenBotSession { .. }
                 | AccountCommand::StartCheckout { .. }
                 | AccountCommand::InspectCloudPlan { .. }
@@ -2911,8 +2913,45 @@ impl AccountService for ProductionAccountService {
                     follow_up: None,
                 })
             }
+            AccountCommand::ListBotPods { account, after } => {
+                if self.unacknowledged_session_id.is_some()
+                    || cancel.cancelled()
+                    || !self
+                        .durable_owner
+                        .is_some_and(|o| o.account.to_string() == account)
+                {
+                    return Err(ServiceError::terminal("bot_session_unavailable"));
+                }
+                let after = after
+                    .as_deref()
+                    .map(cloud_inventory::read_uuid)
+                    .transpose()?;
+                let page = self
+                    .client
+                    .bot_pods(&self.authorization()?, after)
+                    .map_err(|_| ServiceError::terminal("bot_session_unavailable"))?;
+                if cancel.cancelled() {
+                    return Err(ServiceError::terminal("cancelled"));
+                }
+                let pods = page
+                    .into_iter()
+                    .map(|p| koru_agent_wire::BotPod {
+                        id: p.id.0.to_string(),
+                        name: p.name,
+                        region: p.region,
+                        desktop: p.desktop,
+                    })
+                    .collect();
+                Ok(ServiceOutcome {
+                    state: self.state(generation, AccountStage::SignedIn),
+                    credential: CredentialChange::Keep,
+                    result: AccountOperationResult::BotPods { pods },
+                    follow_up: None,
+                })
+            }
             AccountCommand::OpenBotSession {
                 account,
+                pod_id,
                 intent,
                 desktop,
                 client,
@@ -2936,6 +2975,10 @@ impl AccountService for ProductionAccountService {
                     BotSessionIntent::Rejoin => Intent::Rejoin,
                 };
                 let session = Session {
+                    pod_id: pod_id
+                        .as_deref()
+                        .map(cloud_inventory::read_uuid)
+                        .transpose()?,
                     workspace_id,
                     bot_id,
                     desktop,
@@ -4020,8 +4063,18 @@ fn validate_command(command: &AccountCommand) -> Result<(), ServiceError> {
             }
             Ok(())
         }
-        AccountCommand::OpenBotSession { account,selector,desktop,client,.. } => {
-            bot_session_ids(account,selector,*desktop,client).map(|_|())
+        AccountCommand::ListBotPods { account, after } => {
+            cloud_inventory::read_uuid(account)?;
+            after.as_deref().map(cloud_inventory::read_uuid).transpose().map(|_| ())
+        }
+        AccountCommand::OpenBotSession { account, selector, desktop, client, pod_id, intent } => {
+            if let Some(id) = pod_id {
+                if *intent != koru_agent_wire::BotSessionIntent::Login {
+                    return Err(ServiceError::terminal("invalid_request"));
+                }
+                cloud_inventory::read_uuid(id)?;
+            }
+            bot_session_ids(account, selector, *desktop, client).map(|_| ())
         }
         AccountCommand::InspectCloudUsageWorkspaces { cursor, .. } => {
             cloud_inventory::validate_cursor(cursor)

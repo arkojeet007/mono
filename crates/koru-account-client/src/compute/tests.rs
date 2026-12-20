@@ -2,6 +2,41 @@
 use super::*;
 
 struct Fixture(String);
+
+#[test]
+fn pages_are_bound_to_the_active_account_and_move_forward() {
+    let id = ReadUuid(uuid::Uuid::from_u128(7));
+    struct Pods;
+    impl Transport for Pods {
+        fn send(&self, request: HttpRequest) -> Result<HttpResponse, TransportError> {
+            assert_eq!(request.path_and_query, "/v1/account/compute/pods");
+            assert!(
+                request
+                    .headers
+                    .iter()
+                    .any(|(key, value)| key == "authorization" && value == "Bearer test-token")
+            );
+            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+            assert_eq!(body.as_object().unwrap().len(), 1);
+            assert!(body.get("after").is_some());
+            Ok(HttpResponse {
+                status: 200,
+                document_removal: false,
+                body: serde_json::to_vec(&serde_json::json!([{
+                    "id":uuid::Uuid::from_u128(7),"name":"Studio","region":"us","desktop":true
+                }]))
+                .unwrap(),
+            })
+        }
+    }
+    let auth = AccountAuthorization::Bearer(&AccessToken("test-token".into()));
+    let client = AccountClient::with_transport(Arc::new(Pods));
+    assert_eq!(client.bot_pods(&auth, None).unwrap()[0].id, id);
+    assert!(matches!(
+        client.bot_pods(&auth, Some(id)),
+        Err(ClientError::ContractMismatch)
+    ));
+}
 impl Transport for Fixture {
     fn send(&self, request: HttpRequest) -> Result<HttpResponse, TransportError> {
         assert_eq!(request.method, HttpMethod::Post);
@@ -33,6 +68,7 @@ fn only_pinned_peers_and_the_active_session() {
     let id = |n| ReadUuid(uuid::Uuid::from_u128(n));
     let client_key = "a".repeat(64);
     let request = Session {
+        pod_id: None,
         workspace_id: id(1),
         bot_id: id(2),
         client: &client_key,

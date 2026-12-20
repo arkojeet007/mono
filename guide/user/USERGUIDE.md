@@ -7343,8 +7343,14 @@ Cloud sync account and destination Pod. If Koru asks you to set up sync,
 open sync settings and sign in, then start the move again. Signing in to
 an agent such as Claude leaves your Koru account unchanged.
 
-The preview assigns one Pod to your Koru account. Choose **Light** for chat
-and Routines or **Desktop** for browser control when available. Expand
+When your account has several available Pods, open **Destination Pod** and
+choose the one that should run this Bot. Check the name, region and short
+ID. If only one Pod is available, Koru selects it for you. If the selected
+Pod becomes unavailable, try the move again and choose a destination.
+Reconnecting a Bot keeps it on its original Pod.
+
+Choose **Light** for chat and Routines or **Desktop** for browser control
+when available. Pod capacity is checked separately for each Pod. Expand
 **Tools from this PC** to grant access to specific tools for chat. No tools
 are selected initially. Review the choices and confirm the move. Keep this
 PC online during the preview.
@@ -7352,6 +7358,12 @@ PC online during the preview.
 Open **Profile** in the Bot’s context pane to see where it runs and its
 current mode. **Move local** returns only this Bot to your device. Other
 Bots can keep running on the same Pod, including Bots from other workspaces.
+
+If the connection is lost, Koru keeps the Bot reserved while it checks
+whether the cloud copy can still run. In the preview, an operator can
+verify that it stopped and recover its latest Routine data. When the Bot
+shows **Ready to move local**, choose **Move local** from its menu or
+profile to finish the return. Review paused Routines before enabling them.
 
 For a simulation, choose **Test Pod checkout** in the Bot’s menu.
 Checkout always uses Stripe test mode. You can also choose **Cloud** in **New Bot** and

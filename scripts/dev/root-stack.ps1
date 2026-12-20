@@ -366,11 +366,6 @@ try {
                             throw "Pool preview markers do not match."
                         }
                     }
-                    & cargo build --target-dir (Split-Path -Parent $buildBin) -p koru-account-runtime --features bot-session --bin koru-bot-session
-                    if ($LASTEXITCODE -ne 0) { throw "The Bot session helper did not build." }
-                    if ($isolated) {
-                        Copy-Item -LiteralPath (Join-Path $buildBin 'koru-bot-session.exe') -Destination $bin -Force -ErrorAction Stop
-                    }
                 } elseif (Test-Path -LiteralPath (Join-Path $bin 'agent37.pool')) {
                     throw "Use a clean output directory before switching away from the pool preview."
                 }
@@ -410,6 +405,16 @@ try {
                     }
                 }
                 Copy-Item -LiteralPath (Join-Path $companion 'novnc') -Destination $bin -Recurse -Force
+            }
+            # A placement pins the peer and its ticket. The disposable session
+            # helper speaks the local Agent protocol and must follow its build,
+            # even when this root still uses a previously staged pool.
+            if (Test-Path -LiteralPath (Join-Path $bin 'agent37.pool') -PathType Leaf) {
+                & cargo build --target-dir (Split-Path -Parent $buildBin) -p koru-account-runtime --features bot-session --bin koru-bot-session
+                if ($LASTEXITCODE -ne 0) { throw "The Bot session helper did not build." }
+                if ($isolated) {
+                    Copy-Item -LiteralPath (Join-Path $buildBin 'koru-bot-session.exe') -Destination $bin -Force -ErrorAction Stop
+                }
             }
             (Get-FileHash -LiteralPath $agent).Hash | Set-Content -LiteralPath (Join-Path $bin 'preview-agent.sha256') -Encoding ASCII
         }

@@ -610,6 +610,7 @@ impl MainView {
             rev.u64(dialog.option_page() as u64);
             rev.u64(dialog.focused_option().unwrap_or(usize::MAX) as u64);
             rev.byte(dialog.review_expanded() as u8);
+            rev.u64(dialog.picker_page().unwrap_or(usize::MAX) as u64);
             for index in dialog.selected_options() {
                 rev.u64(index as u64);
             }

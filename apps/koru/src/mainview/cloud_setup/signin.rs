@@ -82,7 +82,11 @@ fn device(value: &str) -> bool {
 }
 
 #[cfg(not(test))]
-pub(super) fn run(selector: &str, send: impl Fn(Progress)) -> std::io::Result<Stage> {
+pub(super) fn run(
+    selector: &str,
+    destination: Option<uuid::Uuid>,
+    send: impl Fn(Progress),
+) -> std::io::Result<Stage> {
     use std::{
         env,
         io::{self, BufRead, Read, Write},
@@ -102,6 +106,9 @@ pub(super) fn run(selector: &str, send: impl Fn(Progress)) -> std::io::Result<St
     // Never try a second sign-in path after a missing or outdated helper.
     let exe = env::current_exe()?;
     let pool = selection.target == "s1" && exe.with_file_name("agent37.pool").is_file();
+    if pool != destination.is_some() {
+        return Ok(Stage::Failed);
+    }
     let mut login = if pool {
         let light = selector
             .split(".tools-")
@@ -115,8 +122,11 @@ pub(super) fn run(selector: &str, send: impl Fn(Progress)) -> std::io::Result<St
         cmd.arg(command);
         cmd
     };
+    login.arg(request);
+    if let Some(pod) = destination {
+        login.arg(pod.to_string());
+    }
     let mut child = login
-        .arg(request)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

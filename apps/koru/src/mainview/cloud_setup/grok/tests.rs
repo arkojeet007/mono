@@ -7,6 +7,97 @@ use koru_ai_core::{
 use koru_store_core::ids::WorkspaceId;
 
 #[test]
+fn pod_choice_binds_the_visible_identity_without_granting_tools() {
+    use koru_ui::confirm::Outcome;
+    use winit::keyboard::{Key, NamedKey};
+    let item = |n: u128| koru_agent_wire::BotPod {
+        id: Uuid::from_u128(n).to_string(),
+        name: format!("Test {n}"),
+        region: "us".into(),
+        desktop: n != 2,
+    };
+    let offer = r#"s1.test.catalog:[{"id":"koru","label":"Koru"}]"#;
+    let modes = MoveModes::Both;
+    let dialog = || review_move("Dos", offer, modes, Some(("Offline", "owner@example.com")));
+    assert!(destinations(dialog(), vec![], modes).is_err());
+    assert!(destinations(dialog(), vec![item(2), item(2)], modes).is_err());
+    let (single, ids) = destinations(dialog(), vec![item(1)], modes).unwrap();
+    let desktop = MoveModes::Desktop;
+    let desktop_dialog = || {
+        review_move(
+            "Dos",
+            offer,
+            desktop,
+            Some(("Offline", "owner@example.com")),
+        )
+    };
+    let (mut full, _) = destinations(desktop_dialog(), vec![item(2)], desktop).unwrap();
+    assert!(full.description().contains("Desktop full"));
+    assert!(!full.confirm_enabled() && full.review_destination().is_none());
+    assert!(!full.activate_option(0));
+    let (mut mixed, _) = destinations(desktop_dialog(), vec![item(2), item(3)], desktop).unwrap();
+    assert!(mixed.activate_option(2));
+    assert!(!mixed.option_enabled(0) && !mixed.activate_option(0));
+    mixed.key(&Key::Named(NamedKey::Enter));
+    assert_eq!(mixed.review_destination(), None);
+    assert!(mixed.activate_option(1) && mixed.confirm_enabled());
+    assert_eq!(mixed.review_destination(), Some(1));
+    assert!(single.confirm_enabled());
+    assert_eq!(
+        ids[single.review_destination().unwrap()],
+        Uuid::from_u128(1)
+    );
+    assert!(single.description().contains("Test 1"));
+    let (mut d, ids) = destinations(dialog(), (1..=9).map(item).collect(), modes).unwrap();
+    let mut engine = koru_draw::text::TextEngine::new();
+    let viewport = (1120., 704.);
+    let press = |d: &mut koru_ui::Confirm, engine: &mut koru_draw::text::TextEngine, i: usize| {
+        let rect = d.option_controls(engine, viewport)[i].2;
+        assert_eq!(
+            d.mouse_down(engine, viewport, rect.x + 6., rect.y + 6.),
+            Outcome::Keep
+        );
+    };
+    assert!(!d.confirm_enabled());
+    let confirm = d.answers(&mut engine, viewport).pop().unwrap().2;
+    assert_eq!(
+        d.mouse_down(&mut engine, viewport, confirm.x + 5., confirm.y + 5.),
+        Outcome::Keep
+    );
+    press(&mut d, &mut engine, 3);
+    assert_eq!(d.picker_page(), Some(0));
+    let mut scene = vello::Scene::new();
+    d.draw(
+        &mut scene,
+        vello::kurbo::Affine::IDENTITY,
+        &mut engine,
+        viewport,
+    );
+    assert_eq!(d.key(&Key::Named(NamedKey::Escape)), Outcome::Keep);
+    assert_eq!(d.review_destination(), None);
+    d.key(&Key::Named(NamedKey::Enter));
+    d.key(&Key::Named(NamedKey::ArrowDown));
+    d.key(&Key::Named(NamedKey::Enter));
+    assert!(d.confirm_enabled());
+    assert_eq!(ids[d.review_destination().unwrap()], Uuid::from_u128(2));
+    assert!(!d.activate_option(1));
+    assert_eq!(modes.choose(offer, &d, false).unwrap(), "s1.test.light");
+    press(&mut d, &mut engine, 3);
+    press(&mut d, &mut engine, 6);
+    assert_eq!(d.picker_page(), Some(1));
+    press(&mut d, &mut engine, 2);
+    assert_eq!(ids[d.review_destination().unwrap()], Uuid::from_u128(8));
+    assert!(d.activate_option(1));
+    assert_eq!(modes.choose(offer, &d, false).unwrap(), "s1.test");
+    assert!(d.description().contains("owner@example.com"));
+    assert!(d.description().contains("Test 8"));
+    assert_eq!(
+        d.mouse_down(&mut engine, viewport, confirm.x + 5., confirm.y + 5.),
+        Outcome::Confirm
+    );
+}
+
+#[test]
 fn signed_out_move_offers_the_welcome_cloud_page_before_any_preparation() {
     use crate::mainview::{MenuAction, TabView, trash::ConfirmSubject};
     let (mut view, _) = crate::mainview::harness::on_document();
@@ -151,7 +242,7 @@ fn cloud_move_cannot_cross_accounts_between_confirmation_and_launch() {
     view.account_state.active_account_id = Some("first".into());
     assert!(view.authorize_cloud_move(bot.id.as_uuid()));
     view.account_state.active_account_id = Some("second".into());
-    view.start_check(Ok(selector), Some((1, Box::new(bot))), false);
+    view.start_check(Ok(selector), Some((1, Box::new(bot))), false, None);
     assert!(view.cloud_check.is_none() && view.cloud_watch.moves.is_empty());
 }
 
@@ -205,7 +296,8 @@ fn shared_cloud_signin_rechecks_the_approved_bot_after_switching_tabs() {
     };
     let (send, result) = mpsc::sync_channel(1);
     pending.result = result;
-    send.send(Ok(selector.replacen("s1.", "m1.", 1))).unwrap();
+    send.send(Ok((selector.replacen("s1.", "m1.", 1), Vec::new())))
+        .unwrap();
     assert!(view.finish_grok_move());
     assert_eq!(view.cloud_watch.moves[&id].selector, selector);
     assert_eq!(view.tabs().active_tab().id, second);
@@ -218,6 +310,7 @@ fn cancel_or_missing_tab_cannot_launch_the_reply_test() {
         view.confirm = Some((
             koru_ui::Confirm::asking("Test?", "One prompt", "Send once", "Cancel"),
             crate::mainview::trash::ConfirmSubject::SendGrokTest {
+                destinations: Vec::new(),
                 tab: u64::MAX,
                 bot: BotId::mint(),
                 profile: Uuid::new_v4(),

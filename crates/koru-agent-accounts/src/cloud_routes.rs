@@ -19,6 +19,8 @@ pub enum Host {
     Absent,
     Single,
     Shared,
+    /// Account grants are capacity-checked per Pod by Compute.
+    Pool,
     Invalid,
 }
 
@@ -37,7 +39,23 @@ impl Host {
         }
         let host = marker(&dir.join("agent37.host"))?;
         let shared = marker(&dir.join("agent37.shared"))?;
-        Ok(Self::from_markers(host.as_deref(), shared.as_deref()))
+        let mode = Self::from_markers(host.as_deref(), shared.as_deref());
+        if let Some(pool) = marker(&dir.join("agent37.pool"))? {
+            return Ok(
+                if mode == Self::Shared
+                    && host.as_ref() == Some(&pool)
+                    && marker(&dir.join("agent37.light"))?.as_ref() == Some(&pool)
+                    && !dir.join("agent37-host.json").try_exists()?
+                    && !dir.join("agent37-pilot.json").try_exists()?
+                    && !dir.join("agent37.independent").try_exists()?
+                {
+                    Self::Pool
+                } else {
+                    Self::Invalid
+                },
+            );
+        }
+        Ok(mode)
     }
 
     fn from_markers(host: Option<&[u8]>, shared: Option<&[u8]>) -> Self {
@@ -62,6 +80,7 @@ impl Host {
     pub fn remote_limit(self) -> usize {
         match self {
             Self::Shared => SHARED_BOTS,
+            Self::Pool => usize::MAX,
             Self::Single => 1,
             Self::Absent | Self::Invalid => 0,
         }
@@ -122,7 +141,7 @@ pub fn compatible(routes: &[Route], remote_limit: usize) -> bool {
     let Some(first) = routes.first() else {
         return true;
     };
-    if routes.len() > MAX_ROUTES {
+    if remote_limit != Host::Pool.remote_limit() && routes.len() > MAX_ROUTES {
         return false;
     }
     let remotes = routes.iter().filter(|r| r.remote).count();
@@ -133,18 +152,18 @@ pub fn compatible(routes: &[Route], remote_limit: usize) -> bool {
     } else if remotes > remote_limit || routes.len() - remotes > 1 {
         return false;
     }
-    routes.iter().enumerate().all(|(i, r)| {
+    let mut bots = std::collections::HashSet::new();
+    let mut threads = std::collections::HashSet::new();
+    let mut ports = std::collections::HashSet::new();
+    let mut listeners = std::collections::HashSet::new();
+    routes.iter().all(|r| {
         r.paired == first.paired
             && (r.port != 0
-                || (remote_limit == SHARED_BOTS && r.remote && !r.paired && r.listener == [0; 32]))
+                || (remote_limit >= SHARED_BOTS && r.remote && !r.paired && r.listener == [0; 32]))
             && r.owner == first.owner
-            && routes[..i].iter().all(|other| {
-                r.bot != other.bot
-                    && r.thread != other.thread
-                    && (r.port == 0
-                        || other.port == 0
-                        || (r.port != other.port && r.listener != other.listener))
-            })
+            && bots.insert(r.bot)
+            && threads.insert(r.thread)
+            && (r.port == 0 || (ports.insert(r.port) && listeners.insert(r.listener)))
     })
 }
 

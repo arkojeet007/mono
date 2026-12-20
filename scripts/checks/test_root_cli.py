@@ -162,6 +162,21 @@ class RootArguments(unittest.TestCase):
         self.assertFalse((out / "vm-existing.json").exists())
         self.assertFalse((self.repo / "target/offline-preview").exists())
 
+        # An assigned Bot pins the companion and its ticket, but the account
+        # helper speaks the newly built Agent's protocol on every launch.
+        (out / "vm-assigned.json").write_text("keep ticket")
+        (out / "cloud_peer.exe").write_bytes(b"keep peer")
+        (out / "agent37.pool").write_text("b" * 64)
+        (out / "koru-bot-session.exe").write_bytes(b"old")
+        (build / "koru-bot-session.exe").write_bytes(b"new")
+        self.log.unlink()
+        self.assert_ok(self.run_launcher("root", ".dev-data\\root-cloud"))
+        self.assertIn("koru-bot-session", self.calls("cargo")[-1])
+        self.assertEqual((out / "koru-bot-session.exe").read_bytes(), b"new")
+        self.assertEqual((out / "vm-assigned.json").read_text(), "keep ticket")
+        self.assertEqual((out / "cloud_peer.exe").read_bytes(), b"keep peer")
+        self.assertEqual((out / "agent37.pool").read_text(), "b" * 64)
+
     def test_spaces_metacharacters_and_trailing_slash_in_either_order(self):
         path = str(self.repo / "data !&%TEST_BRANCH%^ space") + "\\"
         self.env["CARGO_TARGET_DIR"] = "custom target"
