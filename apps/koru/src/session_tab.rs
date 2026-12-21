@@ -163,6 +163,11 @@ pub struct SessionView {
     /// Project + folder remembered from `pending_launch` so the Code session
     /// header never flickers away while the launch IPC is in flight.
     pub code_project: Option<(ProjectId, String)>,
+    /// Live status derived from the session catalog, surfaced on the tab strip
+    /// (spinner while working, question while waiting, done checkmark when
+    /// finished in the background, and back to the provider logo when idle).
+    session_state: crate::code::worktree_view::WorktreeSessionState,
+    reduced_motion: bool,
 }
 
 impl SessionView {
@@ -234,6 +239,61 @@ impl SessionView {
             pending_files_pane_width: None,
             pending_files_action: None,
             code_project,
+            session_state: crate::code::worktree_view::WorktreeSessionState::Idle,
+            reduced_motion: false,
+        }
+    }
+
+    /// Update the tab's live session state from the session catalog.
+    pub fn set_session_state(
+        &mut self,
+        state: crate::code::worktree_view::WorktreeSessionState,
+    ) -> bool {
+        let changed = self.session_state != state;
+        self.session_state = state;
+        changed
+    }
+
+    /// Clear a background `Done` mark as soon as the user selects/attaches this tab.
+    pub fn clear_done_state(&mut self) -> bool {
+        if self.session_state == crate::code::worktree_view::WorktreeSessionState::Done {
+            self.session_state = crate::code::worktree_view::WorktreeSessionState::Idle;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn set_reduced_motion(&mut self, reduced: bool) -> bool {
+        let changed = self.reduced_motion != reduced;
+        self.reduced_motion = reduced;
+        changed
+    }
+
+    pub fn status_animating(&self, reduced: bool) -> bool {
+        self.session_state == crate::code::worktree_view::WorktreeSessionState::Working && !reduced
+    }
+
+    /// The tab strip mark for this session: spinner while working, question
+    /// while waiting on the user, done checkmark when background work finishes,
+    /// and `None` (provider logo) when idle or viewed.
+    pub fn status_mark(&self) -> Option<koru_shell_chrome::status_mark::StatusMark> {
+        use crate::code::worktree_view::{WorktreeSessionState, done_state_color};
+        use koru_shell_chrome::status_mark::{self, StatusMark};
+        let p = theme::p();
+        match self.session_state {
+            WorktreeSessionState::Working => Some(StatusMark::Spinner {
+                phase: (!self.reduced_motion).then(|| status_mark::spin_phase(Instant::now())),
+                color: p.accent,
+            }),
+            WorktreeSessionState::NeedsYou => {
+                let color = theme::accent_tone("orange")
+                    .map(|tone| tone.swatch)
+                    .unwrap_or(p.notice_fg);
+                Some(StatusMark::Question(color))
+            }
+            WorktreeSessionState::Done => Some(StatusMark::Done(done_state_color())),
+            WorktreeSessionState::Idle | WorktreeSessionState::Ended => None,
         }
     }
 
@@ -1545,6 +1605,33 @@ mod tests {
             commands.try_recv().is_err(),
             "modified Enter must not submit the composer draft"
         );
+    }
+
+    #[test]
+    fn session_tab_status_mark_shows_done_and_returns_to_provider_logo_on_clear() {
+        use crate::code::worktree_view::WorktreeSessionState;
+        use koru_shell_chrome::status_mark::StatusMark;
+
+        let (sender, _commands) = koru_session_backend::channel();
+        let mut v = SessionView::new(&SessionSender(sender), None);
+        assert_eq!(v.status_mark(), None, "idle wears default provider logo");
+
+        assert!(v.set_session_state(WorktreeSessionState::Working));
+        assert!(matches!(v.status_mark(), Some(StatusMark::Spinner { .. })));
+        assert!(v.status_animating(false));
+        assert!(!v.status_animating(true));
+
+        assert!(v.set_session_state(WorktreeSessionState::Done));
+        assert!(matches!(v.status_mark(), Some(StatusMark::Done(_))));
+        assert!(!v.status_animating(false));
+
+        assert!(v.clear_done_state());
+        assert_eq!(
+            v.status_mark(),
+            None,
+            "clicking/attaching restores the default provider logo"
+        );
+        assert!(!v.clear_done_state());
     }
 }
 

@@ -214,6 +214,9 @@ impl MainView {
                 family,
                 envelope,
             } => {
+                if !koru_features::mini_apps() {
+                    return false;
+                }
                 let Some(workspace) = self.current_workspace() else {
                     return false;
                 };

@@ -28,6 +28,7 @@ use koru_terminal_emulator::{
     encode_paste,
 };
 
+mod activity;
 mod agent_stream;
 mod control;
 mod delivery;
@@ -35,6 +36,8 @@ mod managed;
 mod orientation;
 mod render;
 mod reply_seam;
+
+use activity::{ActivityTransition, RawActivityTracker};
 
 pub use agent_stream::AgentEventUpdate;
 use agent_stream::AgentStreamState;
@@ -349,6 +352,7 @@ struct TerminalState {
     emulator: TerminalEmulator,
     terminal_generation: TerminalGeneration,
     render_sequence: StreamSequence,
+    activity: RawActivityTracker,
 }
 
 #[derive(Clone, Copy)]
@@ -566,6 +570,7 @@ impl SessionOwner {
             handover: HandoverState::Idle,
             model: None,
             origin: create.origin,
+            raw_working: false,
             created_at_ms: create.created_at_ms,
         };
         let shared = Arc::new(Shared {
@@ -577,6 +582,7 @@ impl SessionOwner {
                     emulator,
                     terminal_generation: counter(1),
                     render_sequence: counter(1),
+                    activity: RawActivityTracker::default(),
                 }),
                 event_sequence: counter(1),
                 output_sequence: counter(1),
@@ -730,6 +736,7 @@ impl SessionOwner {
             handover: HandoverState::Idle,
             model,
             origin: create.origin,
+            raw_working: false,
             created_at_ms: create.created_at_ms,
         };
         let shared = Arc::new(Shared {
@@ -907,7 +914,18 @@ impl SessionHandle {
                 gapped: false,
             }),
         });
-        let cleared_attention = raw && state.summary.attention != AttentionState::default();
+        if let Some(terminal) = state.terminal.as_mut() {
+            terminal.activity.on_attach();
+        }
+        let cleared_attention = if raw {
+            state.summary.attention != AttentionState::default()
+        } else {
+            !state.summary.attention.requires_user
+                && matches!(
+                    state.summary.attention.reason,
+                    Some(AttentionReason::Completed | AttentionReason::BackgroundOutput)
+                )
+        };
         state.summary.controller = ControllerState::Controlled;
         // A lease granted after a release is the handover happening; one
         // granted after a return is the original holder reclaiming. Any other
@@ -1056,6 +1074,9 @@ impl SessionHandle {
     pub fn detach(&self, lease: ControllerLeaseToken) -> Result<(), ErrorCode> {
         let mut state = self.shared.lock();
         require_lease(&state, lease)?;
+        if let Some(terminal) = state.terminal.as_mut() {
+            terminal.activity.on_detach(Instant::now());
+        }
         drop_controller(&mut state);
         // A holder that goes away mid-request has released, and a person
         // whose window goes away has returned: the two crash shortcuts of
@@ -1308,35 +1329,118 @@ impl SessionHandle {
             return Ok(());
         }
 
+        let mut pasted_attachment: Option<AttachmentId> = None;
         let result = match &self.shared.io {
             SessionIo::Raw { writer, control } => {
-                let modes = state
-                    .terminal
-                    .as_ref()
-                    .expect("raw session owns terminal state")
-                    .emulator
-                    .modes();
-                drop(state);
-                let result = match &command.action {
-                    RawCommand::WriteBytes { bytes } => writer.write_bytes(bytes),
-                    RawCommand::WriteText { text } => writer.write_text(text),
-                    RawCommand::SendKey { key } => {
-                        let bytes = encode_key(key, modes)?;
-                        writer.write_key(&bytes)
+                let now = Instant::now();
+                let mut interrupt_stopped = false;
+                let modes = {
+                    let terminal = state
+                        .terminal
+                        .as_mut()
+                        .expect("raw session owns terminal state");
+                    match &command.action {
+                        RawCommand::WriteBytes { bytes } => {
+                            let submit = bytes.iter().any(|b| matches!(*b, b'\r' | b'\n'));
+                            terminal.activity.on_input(submit, now);
+                        }
+                        RawCommand::WriteText { text } => {
+                            let submit = text.contains('\r') || text.contains('\n');
+                            terminal.activity.on_input(submit, now);
+                        }
+                        RawCommand::SendKey { key } => {
+                            let submit =
+                                matches!(key.key, koru_session_protocol::TerminalKey::Enter)
+                                    && !key.modifiers.shift
+                                    && !key.modifiers.alt;
+                            terminal.activity.on_input(submit, now);
+                        }
+                        RawCommand::PasteText { text } => {
+                            let submit = text.contains('\r') || text.contains('\n');
+                            terminal.activity.on_input(submit, now);
+                        }
+                        RawCommand::PasteAttachment { .. } => {
+                            terminal.activity.on_input(false, now);
+                        }
+                        RawCommand::Interrupt => {
+                            if terminal.activity.on_interrupt(now) == ActivityTransition::Completed
+                            {
+                                interrupt_stopped = true;
+                            }
+                        }
+                        RawCommand::SendMouse { .. }
+                        | RawCommand::SetFocus { .. }
+                        | RawCommand::Resize { .. }
+                        | RawCommand::Terminate => {}
                     }
-                    RawCommand::SendMouse { event } => match encode_mouse(*event, modes)? {
-                        Some(bytes) => writer.write_key(&bytes),
-                        None => Ok(()),
-                    },
+                    terminal.emulator.modes()
+                };
+                if interrupt_stopped {
+                    state.summary.raw_working = false;
+                    let attention = state.summary.attention.clone();
+                    publish_event_locked(
+                        &mut state,
+                        self.shared.id,
+                        SessionEvent::AttentionChanged { attention },
+                        &self.shared.stats,
+                    );
+                }
+                let prepared_attachment = match &command.action {
+                    RawCommand::PasteAttachment { attachment_id } => {
+                        if !state.attachments.contains_key(attachment_id) {
+                            Some(Err(ErrorCode::AttachmentNotFound))
+                        } else {
+                            let resolved = self
+                                .shared
+                                .attachment_paths
+                                .resolve(self.shared.id, *attachment_id)
+                                .and_then(|path| format_terminal_attachment_path(&path, modes))
+                                .map(|formatted| (*attachment_id, encode_paste(&formatted, modes)));
+                            Some(resolved)
+                        }
+                    }
+                    _ => None,
+                };
+                drop(state);
+                if interrupt_stopped {
+                    control.set_activity_deadline(None);
+                }
+                let result = match &command.action {
+                    RawCommand::WriteBytes { bytes } => {
+                        writer.write_bytes(bytes).map_err(map_transport)
+                    }
+                    RawCommand::WriteText { text } => {
+                        writer.write_text(text).map_err(map_transport)
+                    }
+                    RawCommand::SendKey { key } => encode_key(key, modes)
+                        .and_then(|bytes| writer.write_key(&bytes).map_err(map_transport)),
+                    RawCommand::SendMouse { event } => {
+                        encode_mouse(*event, modes).and_then(|opt| match opt {
+                            Some(bytes) => writer.write_key(&bytes).map_err(map_transport),
+                            None => Ok(()),
+                        })
+                    }
                     RawCommand::SetFocus { focused } => match encode_focus(*focused, modes) {
-                        Some(bytes) => writer.write_key(bytes),
+                        Some(bytes) => writer.write_key(bytes).map_err(map_transport),
                         None => Ok(()),
                     },
                     RawCommand::PasteText { text } => {
                         let bytes = encode_paste(text, modes);
-                        writer.write_bytes(&bytes)
+                        writer.write_bytes(&bytes).map_err(map_transport)
                     }
-                    RawCommand::Interrupt => writer.interrupt(),
+                    RawCommand::PasteAttachment { .. } => {
+                        match prepared_attachment.expect("checked PasteAttachment") {
+                            Ok((attachment_id, bytes)) => {
+                                let written = writer.write_bytes(&bytes).map_err(map_transport);
+                                if written.is_ok() {
+                                    pasted_attachment = Some(attachment_id);
+                                }
+                                written
+                            }
+                            Err(code) => Err(code),
+                        }
+                    }
+                    RawCommand::Interrupt => writer.interrupt().map_err(map_transport),
                     RawCommand::Resize { size } => {
                         control.resize(*size);
                         Ok(())
@@ -1345,8 +1449,7 @@ impl SessionHandle {
                         control.terminate();
                         Ok(())
                     }
-                }
-                .map_err(map_transport);
+                };
                 if result.is_ok() {
                     self.shared.stats.add(
                         Counter::InputBytes,
@@ -1391,6 +1494,10 @@ impl SessionHandle {
             }
         };
         let mut state = self.shared.lock();
+        if let Some(attachment_id) = pasted_attachment {
+            state.attachments.remove(&attachment_id);
+            refresh_pending_attachment_count(&mut state);
+        }
         finish_mutation(&mut state, command.idempotency_key, result.is_ok());
         result
     }
@@ -1804,7 +1911,48 @@ impl Shared {
                 let _ = writer.write_protocol(bytes);
             }
         }
-        apply_emulator_update(&mut state, self.id, old_visible, update, false, &self.stats);
+        let deadline =
+            apply_emulator_update(&mut state, self.id, old_visible, update, false, &self.stats);
+        drop(state);
+        self.raw_control().set_activity_deadline(deadline);
+    }
+
+    pub(super) fn check_activity_quiescence(&self, now: Instant) {
+        let mut state = self.lock();
+        if state.summary.process != ProcessState::Running {
+            return;
+        }
+        let Some(terminal) = state.terminal.as_mut() else {
+            return;
+        };
+        let transition = terminal.activity.on_timeout(now);
+        let working_now = terminal.activity.is_working();
+        let next_deadline = terminal.activity.deadline();
+        if transition == ActivityTransition::Completed
+            || (state.summary.raw_working && !working_now)
+        {
+            state.summary.raw_working = working_now;
+            let detached = state
+                .controller
+                .as_ref()
+                .and_then(|controller| controller.render.as_ref())
+                .is_none_or(|render| !render.queue.is_alive());
+            if detached {
+                state.summary.attention.unread_count = state.summary.attention.unread_count.max(1);
+                if !state.summary.attention.requires_user {
+                    state.summary.attention.reason = Some(AttentionReason::Completed);
+                }
+            }
+            let attention = state.summary.attention.clone();
+            publish_event_locked(
+                &mut state,
+                self.id,
+                SessionEvent::AttentionChanged { attention },
+                &self.stats,
+            );
+        }
+        drop(state);
+        self.raw_control().set_activity_deadline(next_deadline);
     }
 
     fn raw_writer(&self) -> &PtyWriter {
@@ -1929,6 +2077,18 @@ impl Shared {
                 clear_active_turn(&mut state, *turn_id);
                 state.cancel_reasons.remove(turn_id);
                 state.summary.managed = Some(koru_session_protocol::ManagedState::Completed);
+                if state.controller.is_none() && !state.summary.attention.requires_user {
+                    state.summary.attention.unread_count =
+                        state.summary.attention.unread_count.saturating_add(1);
+                    state.summary.attention.reason = Some(AttentionReason::Completed);
+                    let attention = state.summary.attention.clone();
+                    publish_event_locked(
+                        &mut state,
+                        self.id,
+                        SessionEvent::AttentionChanged { attention },
+                        &self.stats,
+                    );
+                }
             }
             AgentEvent::TurnCancelled { turn_id, .. } => {
                 clear_active_turn(&mut state, *turn_id);
@@ -2038,6 +2198,7 @@ impl Shared {
         }
         state.summary.process = process.clone();
         state.summary.controller = ControllerState::Detached;
+        state.summary.raw_working = false;
         state.summary.attention = AttentionState {
             unread_count: state.summary.attention.unread_count.saturating_add(1),
             requires_user: true,
@@ -2247,9 +2408,55 @@ fn input_bytes(action: &RawCommand) -> usize {
         RawCommand::SendKey { .. }
         | RawCommand::SendMouse { .. }
         | RawCommand::SetFocus { .. }
+        | RawCommand::PasteAttachment { .. }
         | RawCommand::Interrupt => 1,
         RawCommand::Resize { .. } | RawCommand::Terminate => 0,
     }
+}
+
+/// Format a stored attachment path for pasting into a raw PTY.
+///
+/// Strips Windows verbatim `\\?\` drive prefixes so CLI agents and shells see
+/// an ordinary path. When bracketed paste is active (Claude Code, Codex,
+/// Antigravity, OpenCode, modern readline/PSReadLine), the unquoted path goes
+/// inside `\x1b[200~...\x1b[201~` so TUI image-path detectors recognize the
+/// extension directly. When bracketed paste is off, paths containing
+/// whitespace or shell quotes are quoted so the shell keeps them as one token.
+fn format_terminal_attachment_path(
+    path: &std::path::Path,
+    modes: koru_session_protocol::TerminalModes,
+) -> Result<String, ErrorCode> {
+    let raw = path.to_str().ok_or(ErrorCode::DeliveryFailed)?;
+    let clean = strip_windows_verbatim(raw);
+    if modes.bracketed_paste {
+        return Ok(clean.to_owned());
+    }
+    let needs_quoting = clean
+        .chars()
+        .any(|ch| ch.is_whitespace() || matches!(ch, '\'' | '"' | '&' | '|' | ';'));
+    if !needs_quoting {
+        return Ok(clean.to_owned());
+    }
+    #[cfg(windows)]
+    {
+        Ok(format!("\"{}\"", clean.replace('"', "\"\"")))
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(quote_path(
+            clean,
+            koru_session_protocol::ShellQuoting::Posix,
+        ))
+    }
+}
+
+fn strip_windows_verbatim(path: &str) -> &str {
+    path.strip_prefix(r"\\?\")
+        .filter(|rest| {
+            let bytes = rest.as_bytes();
+            bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+        })
+        .unwrap_or(path)
 }
 
 fn map_transport(error: TransportError) -> ErrorCode {

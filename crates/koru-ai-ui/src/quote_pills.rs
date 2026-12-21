@@ -225,8 +225,7 @@ impl ChatSurface {
         else {
             return true;
         };
-        koru_ui::clipboard::put_plain(&text);
-        self.show_copy_feedback("Copied");
+        self.copy_text_with_feedback(&text, "Copied");
         true
     }
 
@@ -331,6 +330,7 @@ impl ChatSurface {
         // Under anything that floats over the transcript it is neither drawn
         // nor pressed: the menu, a picker, a confirmation.
         let covered = self.response_menu.is_some()
+            || self.file_link_menu.is_some()
             || self.showing_setup()
             || self.chat_model_open
             || self.tool_mode_open
@@ -520,8 +520,15 @@ impl ChatSurface {
         }
         let review_dismissed = self.dismiss_review_menu();
         if !self.response_selection_contains(x, y) {
+            if let Some(link) = self.conversation_link_at(x, y)
+                && let Some(path) = crate::file_citations::path_from_link(&link.url)
+            {
+                return self.open_file_link_menu(path, (x, y));
+            }
             self.response_menu_anchor = None;
-            return review_dismissed || self.response_menu.take().is_some();
+            return review_dismissed
+                || self.response_menu.take().is_some()
+                || self.file_link_menu.take().is_some();
         }
         let add = koru_i18n::t(self.lang, koru_i18n::Key::AiAddToChat);
         let mut menu = Menu::aligned(

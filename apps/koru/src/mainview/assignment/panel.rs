@@ -70,6 +70,16 @@ impl Row {
 }
 
 impl Composer {
+    pub(super) fn cursor(&self, x: f32, y: f32) -> winit::window::CursorIcon {
+        match self.hits.iter().find(|(_, r)| r.contains(x, y)) {
+            Some((Action::Input, _)) if self.page == Page::Compose && self.job.is_none() => {
+                winit::window::CursorIcon::Text
+            }
+            Some(_) => koru_ui::cursor::PRESS,
+            None => koru_ui::cursor::IDLE,
+        }
+    }
+
     pub(super) fn show_bots(&mut self, bots: &[Bot]) {
         self.page(Page::Bots);
         self.focus = bots
@@ -291,6 +301,15 @@ impl Assignments {
 }
 
 impl MainView {
+    pub(in super::super) fn assignment_cursor(&self) -> winit::window::CursorIcon {
+        self.assignments
+            .modal
+            .as_ref()
+            .map_or(koru_ui::cursor::IDLE, |m| {
+                m.cursor(self.pointer.0, self.pointer.1)
+            })
+    }
+
     pub(in super::super) fn assignment_ime_target(&self) -> Option<koru_workspace_host::ImeTarget> {
         let m = self.assignments.modal.as_ref()?;
         if m.page != Page::Compose || m.focus != Action::Input || m.job.is_some() {

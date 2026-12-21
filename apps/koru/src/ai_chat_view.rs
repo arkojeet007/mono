@@ -105,7 +105,7 @@ impl AiChatView {
     }
 
     fn over(mut surface: Box<ChatSurface>) -> Self {
-        surface.offer_mini_apps(true);
+        surface.offer_mini_apps(koru_features::mini_apps());
         surface.set_hidden_agents(hidden_agents());
         surface.set_agent_defaults(agent_defaults());
         surface.set_agent_order(agent_order());
@@ -694,7 +694,8 @@ impl AiChatView {
         self.surface.mini_app_renderer_id()
     }
     pub fn offer_mini_apps(&mut self, visible: bool) {
-        self.surface.offer_mini_apps(visible);
+        self.surface
+            .offer_mini_apps(koru_features::mini_apps() && visible);
     }
     pub fn mini_app_opened(&mut self, request: uuid::Uuid, opened: bool) {
         self.surface.mini_app_opened(request, opened);

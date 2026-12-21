@@ -3,6 +3,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::Instant;
 
 use koru_events::TerminalSessionOutcome;
 use koru_session_protocol::{ErrorCode, GridSize, ProcessState};
@@ -65,14 +66,18 @@ pub(super) fn control_loop(
                             .map(|update| (old_visible, update))
                     };
                     match resized {
-                        Ok((old_visible, update)) => apply_emulator_update(
-                            &mut state,
-                            shared.id,
-                            old_visible,
-                            update,
-                            true,
-                            &shared.stats,
-                        ),
+                        Ok((old_visible, update)) => {
+                            let deadline = apply_emulator_update(
+                                &mut state,
+                                shared.id,
+                                old_visible,
+                                update,
+                                true,
+                                &shared.stats,
+                            );
+                            drop(state);
+                            shared.raw_control().set_activity_deadline(deadline);
+                        }
                         Err(_) => {
                             drop(state);
                             let _ = transport.terminate();
@@ -83,6 +88,9 @@ pub(super) fn control_loop(
                             return;
                         }
                     }
+                }
+                ControlAction::ActivityCheck => {
+                    shared.check_activity_quiescence(Instant::now());
                 }
                 ControlAction::Exited(result) => match result.and_then(|_| transport.wait()) {
                     Ok(exit) => shared.finish(
@@ -138,6 +146,7 @@ pub(super) fn control_loop(
 
 struct ControlState {
     resize: Option<GridSize>,
+    activity_deadline: Option<Instant>,
     terminal: Option<ControlAction>,
 }
 
@@ -165,6 +174,7 @@ pub(super) struct ControlReceiver {
 #[derive(Clone, Debug)]
 enum ControlAction {
     Resize(GridSize),
+    ActivityCheck,
     Exited(crate::TransportResult<crate::ProcessExit>),
     Terminate,
     Failed,
@@ -175,6 +185,7 @@ pub(super) fn control_queue() -> (ControlQueue, ControlReceiver) {
     let shared = Arc::new(ControlShared {
         state: Mutex::new(ControlState {
             resize: None,
+            activity_deadline: None,
             terminal: None,
         }),
         ready: Condvar::new(),
@@ -197,6 +208,22 @@ impl ControlQueue {
         if state.terminal.is_none() {
             state.resize = Some(size);
         }
+        drop(state);
+        self.shared.ready.notify_one();
+    }
+
+    /// Arm or clear the one-shot raw-activity quiescence check. `None` parks
+    /// the control thread indefinitely with zero wakeups while idle.
+    pub(super) fn set_activity_deadline(&self, deadline: Option<Instant>) {
+        let mut state = self
+            .shared
+            .state
+            .lock()
+            .unwrap_or_else(|held| held.into_inner());
+        if state.terminal.is_some() || state.activity_deadline == deadline {
+            return;
+        }
+        state.activity_deadline = deadline;
         drop(state);
         self.shared.ready.notify_one();
     }
@@ -226,6 +253,7 @@ impl ControlQueue {
         if !matches!(state.terminal, Some(ControlAction::Terminate)) {
             state.terminal = Some(action);
             state.resize = None;
+            state.activity_deadline = None;
         }
         drop(state);
         self.shared.ready.notify_one();
@@ -239,23 +267,32 @@ impl ControlReceiver {
             .state
             .lock()
             .unwrap_or_else(|held| held.into_inner());
-        if let Some(action) = state.terminal.take() {
-            return action;
-        }
-        if let Some(size) = state.resize.take() {
-            return ControlAction::Resize(size);
-        }
         loop {
-            state = self
-                .shared
-                .ready
-                .wait(state)
-                .unwrap_or_else(|held| held.into_inner());
             if let Some(action) = state.terminal.take() {
                 return action;
             }
             if let Some(size) = state.resize.take() {
                 return ControlAction::Resize(size);
+            }
+            if let Some(deadline) = state.activity_deadline {
+                let now = Instant::now();
+                if now >= deadline {
+                    state.activity_deadline = None;
+                    return ControlAction::ActivityCheck;
+                }
+                let remaining = deadline.saturating_duration_since(now);
+                let (next, _) = self
+                    .shared
+                    .ready
+                    .wait_timeout(state, remaining)
+                    .unwrap_or_else(|held| held.into_inner());
+                state = next;
+            } else {
+                state = self
+                    .shared
+                    .ready
+                    .wait(state)
+                    .unwrap_or_else(|held| held.into_inner());
             }
         }
     }

@@ -7,6 +7,12 @@ use koru_workspace_host::ChildDocumentRequest;
 
 impl MainView {
     pub(super) fn sync_mini_app_refinement_target(&mut self) {
+        if !koru_features::mini_apps() {
+            if self.ai_chat.mini_app_refinement_target().is_some() {
+                self.ai_chat.set_mini_app_refinement_context(None);
+            }
+            return;
+        }
         let target = if self.ai_panel.is_open() {
             match &self.tabs().active_tab().view {
                 TabView::MiniApp(app) => Some(app.refinement_target()),
@@ -26,6 +32,20 @@ impl MainView {
 
     pub(super) fn open_pending_mini_apps(&mut self) -> bool {
         self.sync_mini_app_refinement_target();
+        if !koru_features::mini_apps() {
+            self.ai_chat.offer_mini_apps(false);
+            let _ = self.ai_chat.take_mini_app_creation();
+            let _ = self.ai_chat.take_mini_app_refinement();
+            for (_, group) in self.panes.iter_groups_mut() {
+                for tab in group.tabs_mut().iter_mut() {
+                    if let TabView::AiChat(view) = &mut tab.view {
+                        view.offer_mini_apps(false);
+                        let _ = view.take_mini_app_creation();
+                    }
+                }
+            }
+            return false;
+        }
         let mut ready = Vec::new();
         self.ai_chat.offer_mini_apps(self.ai_panel.is_open());
         if let Some(creation) = self.ai_chat.take_mini_app_creation() {
@@ -74,7 +94,8 @@ impl MainView {
     }
 
     fn apply_mini_app_refinement(&mut self, refinement: &koru_ai_ui::MiniAppRefinement) -> bool {
-        if !self.ai_panel.is_open()
+        if !koru_features::mini_apps()
+            || !self.ai_panel.is_open()
             || refinement.host.renderer_id != self.ai_chat.mini_app_renderer_id()
         {
             return false;
@@ -112,6 +133,9 @@ impl MainView {
                 reason, "mini-app native opening refused");
             false
         };
+        if !koru_features::mini_apps() {
+            return refuse("feature_disabled");
+        }
         let Some((_, profile, _, Some(workspace))) = &self.pane_context else {
             return refuse("missing_pane_context");
         };

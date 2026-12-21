@@ -672,7 +672,7 @@ impl ChatSurface {
         // A press on a link that did not become a selection follows it.
         if let Some(url) = link {
             self.review.selection = None;
-            return self.follow_link(&url);
+            return self.click_link(&url, self.pointer);
         }
         released
     }
@@ -767,8 +767,8 @@ impl ChatSurface {
             return false;
         };
         if detail.offset == 0 && detail.next.is_none() {
-            koru_ui::clipboard::put_plain(&detail.text);
-            self.show_copy_feedback("Copied");
+            let text = detail.text.clone();
+            self.copy_text_with_feedback(&text, "Copied");
             return true;
         }
         let occurrence = detail.item.occurrence;
@@ -804,8 +804,7 @@ impl ChatSurface {
                 })
             }
             _ => {
-                koru_ui::clipboard::put_plain(&words);
-                self.show_copy_feedback("Copied");
+                self.copy_text_with_feedback(&words, "Copied");
                 true
             }
         }

@@ -4955,6 +4955,7 @@ fn a_session(name: &str, project: Option<ProjectId>, created_at_ms: i64) -> Sess
         handover: Default::default(),
         model: None,
         origin: Default::default(),
+        raw_working: false,
         created_at_ms,
     }
 }

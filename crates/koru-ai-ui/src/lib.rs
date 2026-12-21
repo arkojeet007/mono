@@ -1072,6 +1072,7 @@ pub struct ChatSurface {
     web_search_tooltip: Tooltip,
     response_selection: Option<ResponseSelection>,
     response_menu: Option<Menu<ResponseMenuItem>>,
+    file_link_menu: Option<link_card::FileLinkMenu>,
     /// Pictures by where they come from: a reply's web address, or the
     /// resolved path of a picture a call read (D38).
     images: HashMap<String, ImageLoad>,
@@ -1654,6 +1655,7 @@ impl ChatSurface {
             web_search_tooltip: Tooltip::default(),
             response_selection: None,
             response_menu: None,
+            file_link_menu: None,
             images: HashMap::new(),
             link_previews: true,
             link_previews_seen: 0,
@@ -2573,7 +2575,11 @@ impl ChatSurface {
         if let Some((_, choice)) = &self.computer_file_choice {
             return choice.cursor();
         }
-        if self.confirm.is_some() || self.response_menu.is_some() || self.plus_menu.is_some() {
+        if self.confirm.is_some()
+            || self.response_menu.is_some()
+            || self.file_link_menu.is_some()
+            || self.plus_menu.is_some()
+        {
             return CursorIcon::Default;
         }
         let p = self.pointer;
@@ -2785,6 +2791,9 @@ impl ChatSurface {
             return handled;
         }
         if let Some(handled) = self.plus_menu_key(key) {
+            return handled;
+        }
+        if let Some(handled) = self.file_link_menu_key(key) {
             return handled;
         }
         if let Some(handled) = self.quote_key(key, text, mods) {
@@ -3554,6 +3563,9 @@ impl ChatSurface {
         if let Some(handled) = self.response_menu_mouse_down(x, y) {
             return handled;
         }
+        if let Some(handled) = self.file_link_menu_mouse_down(x, y) {
+            return handled;
+        }
         if let Some(handled) = self.link_card_mouse_down(x, y) {
             return handled;
         }
@@ -3840,7 +3852,7 @@ impl ChatSurface {
             return true;
         }
         if let Some(url) = self.user_link_at(x, y) {
-            return self.follow_link(&url);
+            return self.click_link(&url, (x, y));
         }
         if self.open_chat_diagram_at(x, y) {
             return true;
@@ -3873,8 +3885,38 @@ impl ChatSurface {
         false
     }
 
-    /// Follow a link the person clicked in the conversation: a Koru document
-    /// goes to the host to open, a web address to the browser.
+    /// Open a local file directly in Koru: pictures in the chat's viewer,
+    /// other files in the host's file tab / preview.
+    pub(crate) fn open_local_file_in_koru(&mut self, path: std::path::PathBuf) -> bool {
+        if let Some(chat) = self.shown_chat_id()
+            && let Err(path) = self.open_local_picture(chat, path)
+        {
+            self.attachment_open_request =
+                Some(attachments::AttachmentOpenRequest::local_file(chat, path));
+        }
+        true
+    }
+
+    /// Handle a direct click on a link at `at`: local image paths open in the
+    /// image viewer, other local file/folder references open the action menu
+    /// (Open file, Open in default app, Reveal in Explorer/Finder, Copy path),
+    /// and all other links follow directly.
+    pub(crate) fn click_link(&mut self, url: &str, at: (f32, f32)) -> bool {
+        if let Some(path) = file_citations::path_from_link(url) {
+            if let Some(chat) = self.shown_chat_id() {
+                match self.open_local_picture(chat, path) {
+                    Ok(()) => return true,
+                    Err(path) => return self.open_file_link_menu(path, at),
+                }
+            }
+            return self.open_file_link_menu(path, at);
+        }
+        self.follow_link(url)
+    }
+
+    /// Follow a link directly: a Koru document goes to the host to open, a
+    /// local file opens in Koru's viewer/preview, and a web address goes to
+    /// the browser.
     fn follow_link(&mut self, url: &str) -> bool {
         // A terminal link a Bot wrote where nothing opens by itself: the
         // person's click is the ask.
@@ -3883,21 +3925,14 @@ impl ChatSurface {
             return true;
         }
         if let Some(path) = file_citations::path_from_link(url) {
-            if let Some(chat) = self.shown_chat_id() {
-                // A picture opens in the chat's viewer (Steven, 2026-11-25);
-                // any other file in the host's preview.
-                if let Err(path) = self.open_local_picture(chat, path) {
-                    self.attachment_open_request =
-                        Some(attachments::AttachmentOpenRequest::local_file(chat, path));
-                }
-            }
-            return true;
+            return self.open_local_file_in_koru(path);
         }
         match koru_link::parse(url) {
             Ok(link @ (koru_link::KoruLink::Document { .. } | koru_link::KoruLink::Bot { .. })) => {
                 self.request_document_open(link);
                 true
             }
+            Ok(koru_link::KoruLink::Skill { .. } | koru_link::KoruLink::Command { .. }) => false,
             _ => {
                 open_web_link(url);
                 true
@@ -3950,6 +3985,9 @@ impl ChatSurface {
                         &message.links,
                         x - origin.0,
                         y - origin.1,
+                    ) && !matches!(
+                        koru_link::parse(hit.url),
+                        Ok(koru_link::KoruLink::Skill { .. } | koru_link::KoruLink::Command { .. })
                     ) {
                         return Some(link_card::ConversationLink::from_hit(&hit, origin, (x, y)));
                     }
@@ -3982,14 +4020,9 @@ impl ChatSurface {
         match hit {
             LinkCardHit::Copy => {
                 self.link_card.hide();
-                // `koru_ui`'s own test guard does not reach this crate's
-                // tests, which must not write the real clipboard.
                 let address = file_citations::address_for_card(&url);
-                #[cfg(test)]
-                tests::COPIED.with(|copied| copied.borrow_mut().push(address.clone()));
-                #[cfg(not(test))]
-                koru_ui::clipboard::put_plain(&address);
-                self.show_copy_feedback(koru_i18n::t(self.lang, koru_i18n::Key::AiLinkCopied));
+                let label = koru_i18n::t(self.lang, koru_i18n::Key::AiLinkCopied);
+                self.copy_text_with_feedback(&address, label);
             }
             LinkCardHit::Action => {
                 self.link_card.hide();
@@ -4040,7 +4073,7 @@ impl ChatSurface {
             if let Some(link) = message
                 .links
                 .iter()
-                .find(|link| link.range.contains(&index))
+                .find(|link| doc_links::is_interactive(link) && link.range.contains(&index))
             {
                 return Some(link.url.clone());
             }
@@ -4076,6 +4109,9 @@ impl ChatSurface {
         }
         if self.response_menu.take().is_some() {
             self.response_menu_anchor = None;
+            changed = true;
+        }
+        if self.file_link_menu.take().is_some() {
             changed = true;
         }
         if self.plus_menu.take().is_some() {
@@ -4142,6 +4178,9 @@ impl ChatSurface {
             return changed || old != self.cursor_icon();
         }
         if let Some(changed) = self.response_menu_mouse_move(x, y, old) {
+            return changed;
+        }
+        if let Some(changed) = self.file_link_menu_mouse_move(x, y, old) {
             return changed;
         }
         if let Some(grab) = self.conversation_scroll_drag {
@@ -4284,7 +4323,7 @@ impl ChatSurface {
         if let Some(url) = pressed {
             let (x, y) = self.pointer;
             if self.response_text_hit(x, y).and_then(|hit| hit.link) == Some(url.clone()) {
-                self.follow_link(&url);
+                self.click_link(&url, (x, y));
             }
         }
         self.pressed_alt = false;
@@ -4390,6 +4429,7 @@ impl ChatSurface {
         // card goes too: what it hung from has moved.
         self.add_pill.hide();
         self.link_card.hide();
+        self.file_link_menu = None;
         self.reply_tooltip.clear();
         // Over the composer's open picker, or over its own lines once they
         // overflow, the wheel is the composer's.
@@ -4753,6 +4793,12 @@ impl ChatSurface {
         let menu_viewport = self.menu_viewport();
         if let Some(menu) = &self.response_menu {
             menu.draw(canvas, root, &mut self.engine, menu_viewport, &[true, true]);
+        }
+        if let Some(file_menu) = &self.file_link_menu {
+            let enabled = vec![true; file_menu.menu.items().len()];
+            file_menu
+                .menu
+                .draw(canvas, root, &mut self.engine, menu_viewport, &enabled);
         }
         if let Some(menu) = &self.plus_menu {
             let enabled: Vec<_> = menu
@@ -5651,6 +5697,13 @@ impl ChatSurface {
                         {
                             transcript.agent_commands = Some(commands.clone());
                             self.sync_skill_list();
+                            if self.message_layouts.iter().any(|message| {
+                                message.role == ChatRole::User
+                                    && (message.markdown.contains("koru://skill/")
+                                        || message.markdown.contains("koru://command/"))
+                            }) {
+                                self.messages_dirty = true;
+                            }
                         }
                     }
                     PublicAiEvent::Notice {
@@ -9271,6 +9324,7 @@ impl ChatSurface {
         }
         if self.plus_menu.is_some()
             || self.response_menu.is_some()
+            || self.file_link_menu.is_some()
             || self.confirm.is_some()
             || self.computer_file_choice.is_some()
             || self.chat_model_open
@@ -9655,6 +9709,7 @@ impl ChatSurface {
                     .as_ref()
                     .is_some_and(|open| open.calls.contains(id))
         });
+        let command_titles = self.command_titles();
         let expanded = &self.expanded_outputs;
         let cache = &mut self.call_details;
         // A picture a call read is drawn from its file (D38): its path read
@@ -9802,16 +9857,17 @@ impl ChatSurface {
                         message.markdown.clone()
                     };
                     // The person's own message carries its chips as
-                    // `[[koru://doc/…]]`; they read as titled links. A
-                    // mentioned Bot reads as `@` and its name.
+                    // `[[koru://…]]` links (documents, Bots, skills, commands);
+                    // they read as inline icon + caption just as in the composer.
                     let (mut display, links) = if message.role == ChatRole::User {
-                        let (display, links) = doc_links::titled_for_message(
+                        let (display, links) = doc_links::titled_for_message_with_commands(
                             &doc_links::mentions_linked(
                                 &quote_pills::quote_bars(&display),
                                 &self.mention_names,
                                 unnamed,
                             ),
                             &self.document_titles,
+                            &command_titles,
                             untitled,
                         );
                         let links = doc_links::with_web_links(&display, links);
@@ -9873,6 +9929,10 @@ impl ChatSurface {
                         role: message.role,
                         state: message.state,
                         markdown: message.markdown.clone(),
+                        working_folder: (message.role == ChatRole::Assistant
+                            && message.state.is_terminal())
+                        .then(|| folder.clone())
+                        .flatten(),
                         display,
                         links,
                         wrap_width,
@@ -10137,7 +10197,7 @@ impl ChatSurface {
             &mut self.engine,
             old,
             inputs,
-            render_chat_block,
+            render_chat_block_in,
             &self.bot_faces,
         );
         self.last_rebuild_stats = stats;
@@ -10212,6 +10272,7 @@ impl ChatSurface {
                         role: ChatRole::Assistant,
                         state: MessageState::Pending,
                         markdown: self.draft.clone(),
+                        working_folder: None,
                         display: display.clone(),
                         links: Vec::new(),
                         wrap_width: assistant_width,
@@ -10362,13 +10423,15 @@ impl ChatSurface {
         let untitled = koru_i18n::t(self.lang, koru_i18n::Key::AiDocumentLinkUntitled);
         let user_width = bot_presentation::wrap_width(ChatRole::User, width, self.bot_chat_flow());
         let unnamed = koru_i18n::t(self.lang, koru_i18n::Key::BotsMentionKind);
-        let (display, links) = doc_links::titled_for_message(
+        let command_titles = self.command_titles();
+        let (display, links) = doc_links::titled_for_message_with_commands(
             &doc_links::mentions_linked(
                 &quote_pills::quote_bars(markdown),
                 &self.mention_names,
                 unnamed,
             ),
             &self.document_titles,
+            &command_titles,
             untitled,
         );
         let links = doc_links::with_web_links(&display, links);
@@ -11007,6 +11070,7 @@ impl ChatSurface {
                                 card.x + message.padding_x(),
                                 text_y,
                                 &self.bot_faces,
+                                !message.is_external_sender(),
                             );
                         }
                     }
@@ -11675,7 +11739,7 @@ impl ChatSurface {
             let card = message_card(area, card_y, h, message);
             if message.role == ChatRole::Assistant {
                 if message.blocks.is_empty() {
-                    let origin = (card.x + message.padding_x(), card.y + message.padding_y());
+                    let origin = (card.x + message.padding_x(), message.text_top(card.y));
                     let rect = Rect::new(
                         origin.0,
                         origin.1,
@@ -12078,7 +12142,10 @@ impl ChatSurface {
     fn response_text(&self, message: usize, block: Option<usize>) -> Option<&str> {
         let message = self.message_layouts.get(message)?;
         match block {
-            None if message.blocks.is_empty() => Some(&message.markdown),
+            // `message.layout` is built from `message.display` (which drops
+            // pre-tool commentary when `cut.answer_start > 0` and rewrites doc
+            // links), so selection byte offsets index into `display`.
+            None if message.blocks.is_empty() => Some(&message.display),
             // A table is selected through its reading text (2026-11-27).
             Some(index) => message.blocks.get(index).and_then(|block| {
                 (block.image.is_none() && !block.diagram_drawn()).then_some(block.text.as_str())
@@ -12525,8 +12592,7 @@ impl ChatSurface {
         };
         match action {
             ResponseAction::Copy(markdown) => {
-                koru_ui::clipboard::put_plain(&markdown);
-                self.show_copy_feedback("Copied");
+                self.copy_text_with_feedback(&markdown, "Copied");
                 true
             }
             ResponseAction::Reply(markdown) => {
@@ -12571,11 +12637,9 @@ impl ChatSurface {
                 true
             }
             ResponseAction::Link(block) => {
-                koru_ui::clipboard::put_plain(&koru_link::chat_link(
-                    chat.id.as_uuid(),
-                    Some(block.as_uuid()),
-                ));
-                self.show_copy_feedback(koru_i18n::t(self.lang, koru_i18n::Key::AiLinkCopied));
+                let link = koru_link::chat_link(chat.id.as_uuid(), Some(block.as_uuid()));
+                let label = koru_i18n::t(self.lang, koru_i18n::Key::AiLinkCopied);
+                self.copy_text_with_feedback(&link, label);
                 true
             }
             ResponseAction::Retry(message) => {
@@ -12602,6 +12666,35 @@ impl ChatSurface {
             }
             ResponseAction::Details(message) => self.open_bot_work(message),
         }
+    }
+
+    pub(crate) fn copy_text_with_feedback(&mut self, text: &str, label: &str) -> bool {
+        // `koru_ui`'s own test guard does not reach this crate's tests, which
+        // must not write the real clipboard.
+        #[cfg(test)]
+        let copied = tests::CLIPBOARD_FAIL.with(|fail| {
+            if fail.get() {
+                false
+            } else {
+                tests::COPIED.with(|copied| copied.borrow_mut().push(text.to_owned()));
+                true
+            }
+        });
+        #[cfg(not(test))]
+        let copied = {
+            let ok = koru_ui::clipboard::put_plain(text);
+            if ok {
+                // Drop any older in-process editor copy so a transient system
+                // clipboard lock on the next paste into a Koru document or
+                // composer cannot fall back to stale text.
+                koru_editor::clipboard::clear();
+            }
+            ok
+        };
+        if copied {
+            self.show_copy_feedback(label);
+        }
+        copied
     }
 
     fn show_copy_feedback(&mut self, label: &str) {
@@ -13561,6 +13654,7 @@ pub(crate) fn draw_link_icons_with(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_user_document_icons(
     canvas: &mut Scene,
     root: Affine,
@@ -13569,19 +13663,32 @@ fn draw_user_document_icons(
     ox: f32,
     oy: f32,
     faces: &HashMap<uuid::Uuid, u8>,
+    dark_bubble: bool,
 ) {
-    let icon = engine.icon_layout(icons::DOCUMENT, 13.0);
+    let doc_icon = engine.icon_layout(icons::DOCUMENT, 13.0);
+    let skill_icon = engine.icon_layout(icons::WRENCH, 13.0);
+    let skill_ink = if dark_bubble {
+        theme::chat_user_colors().1
+    } else {
+        theme::p().document.fg
+    };
     for link in &message.links {
-        let bot = koru_link::parse(&link.url)
-            .ok()
-            .and_then(|link| match link {
-                koru_link::KoruLink::Bot { bot, name } => Some((bot, name)),
-                _ => None,
-            });
-        let lead = if bot.is_some() {
-            doc_links::BOT_CHIP_LEAD
-        } else {
-            doc_links::CHIP_LEAD
+        enum UserChipIcon {
+            Bot(uuid::Uuid, String),
+            Skill,
+            Document,
+        }
+        let chip = match koru_link::parse(&link.url) {
+            Ok(koru_link::KoruLink::Bot { bot, name }) => UserChipIcon::Bot(bot, name),
+            Ok(koru_link::KoruLink::Skill { .. } | koru_link::KoruLink::Command { .. }) => {
+                UserChipIcon::Skill
+            }
+            Ok(koru_link::KoruLink::Document { .. }) => UserChipIcon::Document,
+            _ => continue,
+        };
+        let lead = match chip {
+            UserChipIcon::Bot(_, _) => doc_links::BOT_CHIP_LEAD,
+            UserChipIcon::Skill | UserChipIcon::Document => doc_links::CHIP_LEAD,
         };
         let end = link.range.start + lead.len();
         if message.display.get(link.range.start..end) != Some(lead) {
@@ -13597,29 +13704,45 @@ fn draw_user_document_icons(
                 return;
             }
             drawn = true;
-            if let Some((bot, name)) = &bot {
-                let side = ((box_.x1 - box_.x0) as f32 - 4.0)
-                    .min((box_.y1 - box_.y0) as f32 - 4.0)
-                    .max(1.0);
-                let avatar = Rect::new(
-                    ox + box_.x0 as f32,
-                    oy + (box_.y0 + box_.y1) as f32 * 0.5 - side * 0.5,
-                    side,
-                    side,
-                );
-                let face = faces.get(bot).copied().unwrap_or(0);
-                koru_draw::face::Face::new(face, name).draw(canvas, root, engine, avatar);
-                koru_draw::pill::draw_bot_avatar_border(canvas, root, face, avatar);
-                return;
+            match &chip {
+                UserChipIcon::Bot(bot, name) => {
+                    let side = ((box_.x1 - box_.x0) as f32 - 4.0)
+                        .min((box_.y1 - box_.y0) as f32 - 4.0)
+                        .max(1.0);
+                    let avatar = Rect::new(
+                        ox + box_.x0 as f32,
+                        oy + (box_.y0 + box_.y1) as f32 * 0.5 - side * 0.5,
+                        side,
+                        side,
+                    );
+                    let face = faces.get(bot).copied().unwrap_or(0);
+                    koru_draw::face::Face::new(face, name).draw(canvas, root, engine, avatar);
+                    koru_draw::pill::draw_bot_avatar_border(canvas, root, face, avatar);
+                }
+                UserChipIcon::Skill => {
+                    scene::draw_layout(
+                        canvas,
+                        root,
+                        &skill_icon,
+                        ox + box_.x0 as f32
+                            + ((box_.x1 - box_.x0) as f32 - skill_icon.width()) * 0.5,
+                        oy + box_.y0 as f32
+                            + ((box_.y1 - box_.y0) as f32 - skill_icon.height()) * 0.5,
+                        Some(skill_ink),
+                    );
+                }
+                UserChipIcon::Document => {
+                    scene::draw_layout(
+                        canvas,
+                        root,
+                        &doc_icon,
+                        ox + box_.x0 as f32 + ((box_.x1 - box_.x0) as f32 - doc_icon.width()) * 0.5,
+                        oy + box_.y0 as f32
+                            + ((box_.y1 - box_.y0) as f32 - doc_icon.height()) * 0.5,
+                        Some(theme::p().accent),
+                    );
+                }
             }
-            scene::draw_layout(
-                canvas,
-                root,
-                &icon,
-                ox + box_.x0 as f32 + ((box_.x1 - box_.x0) as f32 - icon.width()) * 0.5,
-                oy + box_.y0 as f32 + ((box_.y1 - box_.y0) as f32 - icon.height()) * 0.5,
-                Some(theme::p().accent),
-            );
         });
     }
 }
@@ -13774,7 +13897,7 @@ pub(crate) fn render_chat_block_live(
     markdown: &str,
     max_w: f32,
 ) -> BlockLayout {
-    render_chat_block_inner(engine, id, markdown, max_w, false)
+    render_chat_block_inner(engine, id, markdown, None, max_w, false)
 }
 
 fn render_chat_block(
@@ -13783,22 +13906,36 @@ fn render_chat_block(
     markdown: &str,
     max_w: f32,
 ) -> BlockLayout {
-    render_chat_block_inner(engine, id, markdown, max_w, true)
+    render_chat_block_inner(engine, id, markdown, None, max_w, true)
+}
+
+fn render_chat_block_in(
+    engine: &mut TextEngine,
+    id: MessageBlockId,
+    markdown: &str,
+    working_folder: Option<&str>,
+    max_w: f32,
+) -> BlockLayout {
+    render_chat_block_inner(engine, id, markdown, working_folder, max_w, true)
 }
 
 fn render_chat_block_inner(
     engine: &mut TextEngine,
     id: MessageBlockId,
     markdown: &str,
+    working_folder: Option<&str>,
     max_w: f32,
     allow_diagram: bool,
 ) -> BlockLayout {
-    let projected = file_citations::project(markdown, false);
+    let projected =
+        file_citations::project_in(markdown, false, working_folder.map(std::path::Path::new));
     let shown_markdown = projected.as_ref();
+    let stored_folder = working_folder.map(str::to_owned);
     if let Some(image) = generated_image_spec(markdown) {
         return BlockLayout {
             id,
             markdown: markdown.to_owned(),
+            working_folder: stored_folder,
             wrap_width: max_w,
             layout: chat_text_layout(engine, &image.alt, max_w),
             text: image.alt.clone(),
@@ -13868,6 +14005,7 @@ fn render_chat_block_inner(
         } => BlockLayout {
             id,
             markdown: markdown.to_owned(),
+            working_folder: stored_folder,
             wrap_width: max_w,
             text,
             layout,
@@ -13883,6 +14021,7 @@ fn render_chat_block_inner(
         koru_markdown::Rendered::Table(table) => BlockLayout {
             id,
             markdown: markdown.to_owned(),
+            working_folder: stored_folder,
             wrap_width: max_w,
             // What a selection in it indexes and copies (2026-11-27).
             text: table.reading_text(),
@@ -13914,6 +14053,7 @@ fn render_chat_block_inner(
             BlockLayout {
                 id,
                 markdown: markdown.to_owned(),
+                working_folder: stored_folder,
                 wrap_width: max_w,
                 layout: chat_text_layout(engine, &text, max_w),
                 text,
@@ -13930,6 +14070,7 @@ fn render_chat_block_inner(
         koru_markdown::Rendered::Image { url, alt } => BlockLayout {
             id,
             markdown: markdown.to_owned(),
+            working_folder: stored_folder,
             wrap_width: max_w,
             text: alt.clone(),
             layout: chat_text_layout(engine, &alt, max_w),
@@ -13945,6 +14086,7 @@ fn render_chat_block_inner(
         koru_markdown::Rendered::Rule => BlockLayout {
             id,
             markdown: markdown.to_owned(),
+            working_folder: stored_folder,
             wrap_width: max_w,
             layout: chat_text_layout(engine, "", max_w),
             text: String::new(),
@@ -14554,10 +14696,14 @@ pub(crate) mod tests {
         /// open, which under test opens nothing.
         pub(crate) static OPENED: std::cell::RefCell<Vec<String>> =
             const { std::cell::RefCell::new(Vec::new()) };
-        /// Every link a card copied, which under test leaves the system
+        /// Every link or passage copied, which under test leaves the system
         /// clipboard alone.
         pub(crate) static COPIED: std::cell::RefCell<Vec<String>> =
             const { std::cell::RefCell::new(Vec::new()) };
+        /// Forces clipboard writes to fail under test so feedback behavior can
+        /// be verified without touching the desktop clipboard.
+        pub(crate) static CLIPBOARD_FAIL: std::cell::Cell<bool> =
+            const { std::cell::Cell::new(false) };
     }
 
     use koru_ai_core::{ProfileId, ToolApproval, UsageTotals};
@@ -18104,6 +18250,64 @@ pub(crate) mod tests {
         let _ = updates;
     }
 
+    #[test]
+    fn command_and_skill_chips_render_inline_in_user_messages_and_stay_non_interactive() {
+        let mut surface = ChatSurface::new();
+        surface.lang = koru_i18n::Lang::En;
+        surface.set_viewport(Rect::new(0.0, 0.0, 900.0, 600.0));
+        let mut transcript = transcript();
+        transcript.agent_commands = Some(vec![
+            koru_ai_wire::AgentCommandView {
+                name: "draft-technical".into(),
+                display_name: None,
+                description: "Draft technical spec".into(),
+                kind: koru_ai_wire::AgentCommandKindView::Command,
+                input_hint: None,
+            },
+            koru_ai_wire::AgentCommandView {
+                name: "review-pr".into(),
+                display_name: Some("Review PR".into()),
+                description: String::new(),
+                kind: koru_ai_wire::AgentCommandKindView::RepoSkill,
+                input_hint: None,
+            },
+        ]);
+        let message = user_message(
+            &transcript,
+            "Ok, [[koru://command/draft-technical]] and [[koru://skill/review-pr]] and I'll review",
+        );
+        transcript.messages.push(message);
+        surface.transcript = Some(transcript);
+        surface.rebuild_messages(400.0);
+
+        let (display, link_urls) = {
+            let layout = &surface.message_layouts[0];
+            (
+                layout.display.clone(),
+                layout
+                    .links
+                    .iter()
+                    .map(|link| link.url.clone())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(
+            display,
+            format!(
+                "Ok, {}draft-technical and {}Review PR and I'll review",
+                doc_links::CHIP_LEAD,
+                doc_links::CHIP_LEAD
+            )
+        );
+        assert_eq!(link_urls.len(), 2);
+        assert!(!surface.follow_link(&link_urls[0]));
+        assert!(!surface.follow_link(&link_urls[1]));
+        assert!(surface.take_open_document_request().is_none());
+
+        // Draw to verify icon painting runs cleanly on the black user bubble.
+        surface.draw(&mut Scene::new(), Affine::IDENTITY);
+    }
+
     /// **D78: *Stored “…” in Koru.* is followed by *Open***; a press asks
     /// the host to open the new document as a tab, as a document link does.
     /// A later status line takes the link with it.
@@ -21329,6 +21533,7 @@ pub(crate) mod tests {
                 role: ChatRole::User,
                 state: MessageState::Complete,
                 markdown: "Please check the release checklist.".into(),
+                working_folder: None,
                 display: "Please check the release checklist.".into(),
                 links: Vec::new(),
                 wrap_width: 360.0,
@@ -21343,6 +21548,7 @@ pub(crate) mod tests {
                 role: ChatRole::User,
                 state: MessageState::Complete,
                 markdown: "Please check the release checklist.".into(),
+                working_folder: None,
                 display: "Please check the release checklist.".into(),
                 links: Vec::new(),
                 wrap_width: 360.0,

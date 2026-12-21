@@ -54,19 +54,17 @@ thread_local! {
 
 /// Put one line of plain text on the system clipboard.
 ///
-/// Failure is silent by design: a copy that could not reach the OS is a
-/// disappointment, and a dialog about it in the middle of typing a name would
-/// be worse than the disappointment.
-pub fn put_plain(text: &str) {
+/// Returns `true` when the OS clipboard accepted the text and `false` when it
+/// could not be opened or written, so callers do not report "Copied" while the
+/// clipboard still holds older content.
+pub fn put_plain(text: &str) -> bool {
     #[cfg(test)]
     {
-        FIXTURE.with(|clipboard| {
-            let _ = clipboard.set_text(text);
-        });
+        FIXTURE.with(|clipboard| clipboard.set_text(text).is_ok())
     }
     #[cfg(not(test))]
     {
-        let _ = koru_clipboard::system().set_text(text);
+        koru_clipboard::system().set_text(text).is_ok()
     }
 }
 
@@ -136,19 +134,19 @@ mod tests {
     /// rather than dropped.
     #[test]
     fn a_multi_line_copy_comes_back_as_one_line() {
-        put_plain("one\r\ntwo\tthree");
+        assert!(put_plain("one\r\ntwo\tthree"));
         assert_eq!(one_line().as_deref(), Some("one  two three"));
     }
 
     #[test]
     fn whitespace_alone_is_nothing_to_paste() {
-        put_plain("   \n  ");
+        assert!(put_plain("   \n  "));
         assert_eq!(one_line(), None);
     }
 
     #[test]
     fn terminal_plain_text_preserves_lines_and_tabs() {
-        put_plain("one\r\ntwo\tthree");
+        assert!(put_plain("one\r\ntwo\tthree"));
         assert_eq!(plain().as_deref(), Some("one\r\ntwo\tthree"));
     }
 }

@@ -118,6 +118,7 @@ pub(crate) fn plain_block(
     BlockLayout {
         id,
         markdown: text.to_owned(),
+        working_folder: None,
         wrap_width: width,
         text: shown.into_owned(),
         layout,

@@ -44,15 +44,19 @@ pub fn adopt(section: &TerminalSettings) {
     }
 }
 
-/// Moves when the section does, **or when the editor caret's colour does**:
-/// a cursor matching the editor caret takes that colour, so a tab has to
-/// re-read when either changes.
+/// Moves when the section does, **or when the editor caret's color or app text
+/// size does**: a cursor matching the editor caret takes that color, and
+/// terminal cells follow app text size, so an open tab has to re-read when any
+/// of them changes.
 pub fn version() -> u64 {
     let editor = koru_draw::theme::caret_color().key();
     let editor = editor.bytes().fold(0u64, |hash, b| {
         hash.wrapping_mul(31).wrapping_add(u64::from(b))
     });
-    VERSION.load(Ordering::Relaxed).wrapping_mul(1_000_003) ^ editor
+    let app_px = u64::from(koru_draw::theme::app_text_size().to_bits());
+    VERSION.load(Ordering::Relaxed).wrapping_mul(1_000_003)
+        ^ editor
+        ^ app_px.wrapping_mul(2654435761)
 }
 
 /// The cursor a terminal tab should draw: the stored one, or the built-in

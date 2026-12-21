@@ -453,7 +453,7 @@ impl ChatSurface {
             return self.toggle_work(hit);
         }
         if let Some(url) = self.user_link_at(x, y) {
-            return self.follow_link(&url);
+            return self.click_link(&url, (x, y));
         }
         if let Some(url) = self.source_link_at(x, y) {
             open_web_link(&url);
@@ -1444,7 +1444,7 @@ impl ChatSurface {
                     let frame =
                         questions::elements::layout(&tree, rect, koru_draw::el::FrameCx::root());
                     if let Some(url) = reply::link_at(row, &frame, x, y) {
-                        return Some(self.follow_link(&url));
+                        return Some(self.click_link(&url, (x, y)));
                     }
                     if let Some(stalled) = row.stalled.clone()
                         && frame.hit_at(x, y) == Some(exchange::retry_key(row.id))

@@ -115,6 +115,7 @@ pub(super) fn sample_summary() -> SessionSummary {
         handover: HandoverState::Idle,
         model: None,
         origin: Default::default(),
+        raw_working: false,
         created_at_ms: 42,
     }
 }

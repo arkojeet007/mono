@@ -805,13 +805,8 @@ impl crate::ChatSurface {
         else {
             return false;
         };
-        // The dependency is not compiled with cfg(test) for this crate's
-        // suite, so keep the real clipboard out of the surface tests here.
-        #[cfg(test)]
-        crate::tests::COPIED.with(|copied| copied.borrow_mut().push(text.clone()));
-        #[cfg(not(test))]
-        koru_ui::clipboard::put_plain(&text);
-        self.show_copy_feedback(t(self.lang, TextKey::AiLinkCopied));
+        let label = t(self.lang, TextKey::AiLinkCopied);
+        self.copy_text_with_feedback(&text, label);
         true
     }
 

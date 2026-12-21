@@ -228,6 +228,7 @@ fn a_test_build_shows_everything_and_an_override_is_per_thread() {
                 && !cloud_sync()
                 && !canvas()
                 && !socials()
+                && !mini_apps()
         );
         // Nested overrides restore the outer one.
         testing::with(
@@ -242,6 +243,25 @@ fn a_test_build_shows_everything_and_an_override_is_per_thread() {
         assert_eq!(*other, Features::ALL_ON, "another thread is not overridden");
     });
     assert_eq!(*features(), Features::ALL_ON);
+}
+
+#[test]
+fn mini_apps_are_off_by_default_and_overridable_in_both_directions() {
+    if option_env!("KORU_ENABLE_MINI_APPS").is_none() {
+        assert!(
+            !Features::BAKED.mini_apps,
+            "mini-apps are hidden when unset"
+        );
+    }
+    let enabled = Features::resolve(Features::ALL_OFF, |name| {
+        (name == env::KORU_ENABLE_MINI_APPS).then(|| "1".to_owned())
+    });
+    assert!(enabled.mini_apps);
+    let disabled = Features::resolve(Features::ALL_ON, |name| {
+        (name == env::KORU_ENABLE_MINI_APPS).then(|| "0".to_owned())
+    });
+    assert!(!disabled.mini_apps);
+    testing::with(disabled, || assert!(!mini_apps()));
 }
 
 #[test]
@@ -318,6 +338,6 @@ fn code_is_enabled_on_nightly_and_internal_and_hidden_on_stable_and_beta() {
 fn the_summary_names_every_flag() {
     assert_eq!(
         Features::ALL_OFF.to_string(),
-        "cloud_sync=off agents=off agent_views=off code=off tasks=off ai=off reminders=off canvas=off socials=off"
+        "cloud_sync=off agents=off agent_views=off code=off tasks=off ai=off reminders=off canvas=off socials=off mini_apps=off"
     );
 }

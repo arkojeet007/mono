@@ -1657,7 +1657,7 @@ fn run_worker(
     let mut agent_views = Vec::new();
     let session_host_present = config.session_host.is_some();
     let bridge_present = koru_ai_provider_agent::desktop_bridge_present();
-    let managed_mini_apps = session_host_present && bridge_present;
+    let managed_mini_apps = koru_features::mini_apps() && session_host_present && bridge_present;
     tracing::info!(
         event = "ai.mini_apps.startup",
         session_host_present,

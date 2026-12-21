@@ -529,17 +529,7 @@ fn prepare(request: &AttachmentOpenRequest) -> Result<Prepared, String> {
         let parent = path.parent().ok_or("No preview directory")?;
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         let root = crate::search::gateway_root();
-        let client = match root {
-            Some(root) => koru_api_client::Client::open_at_with_scopes(
-                koru_channel::segment(),
-                root,
-                &["ai.chat"],
-            ),
-            None => {
-                koru_api_client::Client::ensure_with_scopes(koru_channel::segment(), &["ai.chat"])
-            }
-        }
-        .map_err(|error| error.to_string())?;
+        let client = connect_preview_client(root, request.owned)?;
         let bytes = client
             .ai()
             .attachment_bytes(request.chat, request.id)
@@ -566,6 +556,39 @@ fn prepare(request: &AttachmentOpenRequest) -> Result<Prepared, String> {
         lines,
         truncated,
     })
+}
+
+fn preview_scopes(owned: bool) -> &'static [&'static str] {
+    if owned {
+        &["ai.chat", "bots.manage"]
+    } else {
+        &["ai.chat"]
+    }
+}
+
+fn connect_preview_client(
+    root: Option<PathBuf>,
+    owned: bool,
+) -> Result<koru_api_client::Client, String> {
+    let scopes = preview_scopes(owned);
+    if owned {
+        match root {
+            Some(root) => koru_api_client::Client::connect_at_first_party(
+                koru_channel::segment(),
+                root,
+                scopes,
+            ),
+            None => koru_api_client::Client::connect_first_party(koru_channel::segment(), scopes),
+        }
+    } else {
+        match root {
+            Some(root) => {
+                koru_api_client::Client::open_at_with_scopes(koru_channel::segment(), root, scopes)
+            }
+            None => koru_api_client::Client::ensure_with_scopes(koru_channel::segment(), scopes),
+        }
+    }
+    .map_err(|error| error.to_string())
 }
 
 fn panel_rect(viewport: (f32, f32)) -> Rect {
@@ -615,6 +638,7 @@ mod tests {
             name: "notes.txt".into(),
             reference_path: None,
             preview: AttachmentPreview::Text,
+            owned: false,
         };
         let mut preview = FilePreview::open(request);
         preview.lines = Some((0..100).map(|n| n.to_string()).collect());
@@ -632,5 +656,11 @@ mod tests {
         assert!(body.y >= panel.y + HEADER_H);
         assert!(body.x >= panel.x && body.x + body.w <= panel.x + panel.w);
         assert!(body.y + body.h <= panel.y + panel.h);
+    }
+
+    #[test]
+    fn preview_scopes_request_bots_manage_only_for_owned_chats() {
+        assert_eq!(preview_scopes(false), &["ai.chat"]);
+        assert_eq!(preview_scopes(true), &["ai.chat", "bots.manage"]);
     }
 }

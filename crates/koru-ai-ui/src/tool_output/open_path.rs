@@ -121,49 +121,89 @@ impl crate::ChatSurface {
         let Some(path) = resolve(path, folder.as_deref(), home.as_deref()) else {
             return false;
         };
-        match action(&path, |candidate| candidate.exists()) {
-            PathAction::Open(file) => open_on_the_desktop(file),
-            PathAction::Reveal(target) if self.reveal_paths_offered => {
-                self.reveal_path_request = Some(target);
+        self.open_resolved_path(path)
+    }
+
+    /// Open `path` in the OS default app when its extension is on
+    /// [`OPENS_IN_EDITOR`], otherwise reveal it (or its nearest existing
+    /// parent folder) in the OS file manager so scripts/executables are never
+    /// executed from a chat click.
+    pub(crate) fn open_resolved_path(&mut self, path: PathBuf) -> bool {
+        let exists = |candidate: &Path| {
+            #[cfg(test)]
+            {
+                let _ = candidate;
+                true
             }
-            // No file manager seam: the folder itself, which a double-click
-            // opens and nothing runs.
-            PathAction::Reveal(target) => {
-                let folder = if target.is_dir() {
-                    target
-                } else {
-                    target.parent().map(Path::to_path_buf).unwrap_or(target)
-                };
-                open_on_the_desktop(folder);
+            #[cfg(not(test))]
+            {
+                candidate.exists()
             }
-            PathAction::Nothing => return false,
+        };
+        match action(&path, exists) {
+            PathAction::Open(file) => {
+                open_on_the_desktop(file);
+                true
+            }
+            PathAction::Reveal(target) => self.reveal_local_path(target),
+            PathAction::Nothing => false,
+        }
+    }
+
+    /// Ask the host to reveal `target` in the OS file manager (Explorer on
+    /// Windows, Finder on macOS), falling back to opening its folder when the
+    /// host does not offer a reveal seam.
+    pub(crate) fn reveal_local_path(&mut self, target: PathBuf) -> bool {
+        if self.reveal_paths_offered {
+            self.reveal_path_request = Some(target);
+        } else {
+            let folder = if target.is_dir() {
+                target
+            } else {
+                target.parent().map(Path::to_path_buf).unwrap_or(target)
+            };
+            open_on_the_desktop(folder);
         }
         true
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static OPENED_DESKTOP_PATHS: std::cell::RefCell<Vec<PathBuf>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Hand `path` to the desktop off the thread that draws, as a web link is
 /// ([`crate::open_web_link`]): the desktop may take as long as it likes. The
 /// path is the person's own and is not logged.
 pub(crate) fn open_on_the_desktop(path: PathBuf) {
-    if cfg!(any(test, feature = "no-client")) {
+    #[cfg(test)]
+    {
+        OPENED_DESKTOP_PATHS.with(|opened| opened.borrow_mut().push(path));
         return;
     }
-    let spawned = std::thread::Builder::new()
-        .name("koru-ai-open-file".into())
-        .spawn(move || {
-            if let Err(error) = koru_window::open_uri(&path.to_string_lossy()) {
-                tracing::warn!(
-                    target: "koru_ai::ui",
-                    "AI UI could not open a local path: {error}"
-                );
-            }
-        });
-    if let Err(error) = spawned {
-        tracing::warn!(
-            target: "koru_ai::ui",
-            "AI UI could not start the thread that opens a local path: {error}"
-        );
+    #[cfg(not(test))]
+    {
+        if cfg!(feature = "no-client") {
+            return;
+        }
+        let spawned = std::thread::Builder::new()
+            .name("koru-ai-open-file".into())
+            .spawn(move || {
+                if let Err(error) = koru_window::open_uri(&path.to_string_lossy()) {
+                    tracing::warn!(
+                        target: "koru_ai::ui",
+                        "AI UI could not open a local path: {error}"
+                    );
+                }
+            });
+        if let Err(error) = spawned {
+            tracing::warn!(
+                target: "koru_ai::ui",
+                "AI UI could not start the thread that opens a local path: {error}"
+            );
+        }
     }
 }
 

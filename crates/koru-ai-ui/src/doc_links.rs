@@ -495,25 +495,49 @@ fn parse_markdown_link(text: &str) -> Option<(&str, &str, usize)> {
     None
 }
 
-/// `markdown` with every document token replaced by its title, and where
-/// each title now sits. The link's URL is the token's own `koru://doc/…`, so
-/// a heading chip still opens at its heading.
+/// `markdown` with every inline chip token replaced by its display text, and
+/// where each token now sits. Document links keep their `koru://doc/…` URL so
+/// a heading chip opens at its heading; skills and commands read as `$name`
+/// and `/name` in plain-text surfaces (queued strip, auto-title, reply bar),
+/// and escaped literal `\[[koru://…]]` tokens unescape back to ordinary text.
 pub(crate) fn titled(
     markdown: &str,
     titles: &HashMap<DocumentId, String>,
     fallback: &str,
 ) -> (String, Vec<LinkSpan>) {
-    titled_with_lead(markdown, titles, fallback, "")
+    titled_with_lead(markdown, titles, None, fallback, "")
 }
 
-/// A sent message keeps a document icon beside every titled link. The lead
-/// occupies real layout width so wrapping and hit testing agree with drawing.
+/// A sent message keeps an icon beside every document, skill, and command chip
+/// (and an avatar beside every Bot mention). The lead occupies real layout
+/// width so wrapping and hit testing agree with drawing.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn titled_for_message(
     markdown: &str,
     titles: &HashMap<DocumentId, String>,
     fallback: &str,
 ) -> (String, Vec<LinkSpan>) {
-    titled_with_lead(markdown, titles, fallback, CHIP_LEAD)
+    titled_with_lead(markdown, titles, None, fallback, CHIP_LEAD)
+}
+
+/// Like [`titled_for_message`], preferring the agent catalog's display name
+/// for skill and command chips when known so sent messages match the composer.
+pub(crate) fn titled_for_message_with_commands(
+    markdown: &str,
+    titles: &HashMap<DocumentId, String>,
+    command_titles: &HashMap<String, String>,
+    fallback: &str,
+) -> (String, Vec<LinkSpan>) {
+    titled_with_lead(markdown, titles, Some(command_titles), fallback, CHIP_LEAD)
+}
+
+/// Whether `link` is a navigable link (document, Bot, or web address) rather
+/// than a non-interactive inline chip such as an agent skill or command.
+pub(crate) fn is_interactive(link: &LinkSpan) -> bool {
+    !matches!(
+        koru_link::parse(&link.url),
+        Ok(koru_link::KoruLink::Skill { .. } | koru_link::KoruLink::Command { .. })
+    )
 }
 
 /// **A web address the person wrote is a link too** (Steven, 2026-11-25:
@@ -553,16 +577,29 @@ fn joins_mention(rest: &str) -> bool {
 fn titled_with_lead(
     markdown: &str,
     titles: &HashMap<DocumentId, String>,
+    command_titles: Option<&HashMap<String, String>>,
     fallback: &str,
     lead: &str,
 ) -> (String, Vec<LinkSpan>) {
     let found = koru_link::wrapped(markdown);
     if found.is_empty() {
-        return (markdown.to_owned(), Vec::new());
+        let plain = if markdown.contains("\\[[") {
+            koru_link::unescape_literal_links(markdown)
+        } else {
+            markdown.to_owned()
+        };
+        return (plain, Vec::new());
     }
     let mut text = String::with_capacity(markdown.len());
     let mut links = Vec::new();
     let mut at = 0;
+    let push_plain = |out: &mut String, slice: &str| {
+        if slice.contains("\\[[") {
+            out.push_str(&koru_link::unescape_literal_links(slice));
+        } else {
+            out.push_str(slice);
+        }
+    };
     for token in found {
         let bot_chip = !lead.is_empty() && matches!(&token.link, koru_link::KoruLink::Bot { .. });
         let (title, url) = match token.link {
@@ -573,27 +610,57 @@ fn titled_with_lead(
                     .filter(|title| !title.trim().is_empty())
                     .unwrap_or(fallback)
                     .to_owned(),
-                koru_link::document_link(document, node),
+                Some(koru_link::document_link(document, node)),
             ),
             koru_link::KoruLink::Bot { bot, name } => {
-                (name.clone(), koru_link::bot_link(bot, &name))
+                (name.clone(), Some(koru_link::bot_link(bot, &name)))
+            }
+            koru_link::KoruLink::Skill { name } => {
+                if lead.is_empty() {
+                    (format!("${name}"), None)
+                } else {
+                    let display = command_titles
+                        .and_then(|map| map.get(&name))
+                        .map(String::as_str)
+                        .filter(|label| !label.trim().is_empty())
+                        .unwrap_or(&name)
+                        .to_owned();
+                    let url = koru_link::skill_link(&name).ok();
+                    (display, url)
+                }
+            }
+            koru_link::KoruLink::Command { name } => {
+                if lead.is_empty() {
+                    (format!("/{name}"), None)
+                } else {
+                    let display = command_titles
+                        .and_then(|map| map.get(&name))
+                        .map(String::as_str)
+                        .filter(|label| !label.trim().is_empty())
+                        .unwrap_or(&name)
+                        .to_owned();
+                    let url = koru_link::command_link(&name).ok();
+                    (display, url)
+                }
             }
             _ => continue,
         };
-        text.push_str(&markdown[at..token.range.start]);
+        push_plain(&mut text, &markdown[at..token.range.start]);
         let start = text.len();
         text.push_str(if bot_chip { BOT_CHIP_LEAD } else { lead });
         text.push_str(&title);
-        links.push(LinkSpan {
-            range: start..text.len(),
-            url,
-        });
+        if let Some(url) = url {
+            links.push(LinkSpan {
+                range: start..text.len(),
+                url,
+            });
+        }
         at = token.range.end;
         if bot_chip && joins_mention(&markdown[at..]) {
             at += 1;
         }
     }
-    text.push_str(&markdown[at..]);
+    push_plain(&mut text, &markdown[at..]);
     (text, links)
 }
 
@@ -829,5 +896,52 @@ mod tests {
             rewrite_assistant_doc_links(&in_code, &titles, "Document", true),
             in_code
         );
+    }
+
+    #[test]
+    fn command_and_skill_chips_render_with_lead_in_messages_and_readable_text_elsewhere() {
+        let markdown = r"Ok, [[koru://command/draft-technical]] and [[koru://skill/review-pr]] (literal \[[koru://command/draft-technical]])";
+        let command_titles = HashMap::from([("review-pr".to_owned(), "Review PR".to_owned())]);
+
+        let (display, links) = titled_for_message_with_commands(
+            markdown,
+            &HashMap::new(),
+            &command_titles,
+            "Document",
+        );
+        assert_eq!(
+            display,
+            format!(
+                "Ok, {CHIP_LEAD}draft-technical and {CHIP_LEAD}Review PR (literal [[koru://command/draft-technical]])"
+            )
+        );
+        assert_eq!(links.len(), 2);
+        assert_eq!(links[0].url, "koru://command/draft-technical");
+        assert_eq!(
+            &display[links[0].range.clone()],
+            format!("{CHIP_LEAD}draft-technical")
+        );
+        assert!(!is_interactive(&links[0]));
+        assert_eq!(links[1].url, "koru://skill/review-pr");
+        assert_eq!(
+            &display[links[1].range.clone()],
+            format!("{CHIP_LEAD}Review PR")
+        );
+        assert!(!is_interactive(&links[1]));
+
+        let (plain, plain_links) = titled(markdown, &HashMap::new(), "Document");
+        assert_eq!(
+            plain,
+            "Ok, /draft-technical and $review-pr (literal [[koru://command/draft-technical]])"
+        );
+        assert!(plain_links.is_empty());
+
+        let (unescaped_only, no_links) = titled_for_message(
+            r"Literal \[[koru://command/foo]]",
+            &HashMap::new(),
+            "Document",
+        );
+        assert_eq!(unescaped_only, "Literal [[koru://command/foo]]");
+        assert!(no_links.is_empty());
     }
 }

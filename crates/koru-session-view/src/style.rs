@@ -36,6 +36,9 @@ pub struct StyleEpoch {
     pub custom_stack: Option<&'static str>,
     pub scale_bits: u32,
     pub zoom_bits: u32,
+    /// Chosen app text size (in px) so changing Settings → App text size
+    /// invalidates the cached cell geometry and renegotiates the PTY grid.
+    pub app_text_size_bits: u32,
 }
 
 impl StyleEpoch {
@@ -47,6 +50,7 @@ impl StyleEpoch {
             custom_stack: None,
             scale_bits: scale.to_bits(),
             zoom_bits: 1.0f32.to_bits(),
+            app_text_size_bits: theme::app_text_size().to_bits(),
         }
     }
 }
@@ -105,11 +109,15 @@ impl TerminalStyle {
         engine: &mut koru_draw::text::TextEngine,
         epoch: StyleEpoch,
     ) -> Self {
-        let text = theme::role::terminal();
-        // This is terminal text zoom only. The host's display zoom is still
-        // applied exactly once by its root transform, never read here.
+        let base = match epoch.density {
+            Density::Compact => theme::text_metrics::SM,
+            Density::Normal | Density::Comfortable => theme::text_metrics::UI_BODY,
+        };
+        let app_scaled = theme::app_metrics_at(base, f32::from_bits(epoch.app_text_size_bits));
+        // This is terminal text zoom on top of the app text size. The host's
+        // display zoom is still applied exactly once by its root transform.
         let zoom = f32::from_bits(epoch.zoom_bits);
-        let metrics = TextMetrics::new(text.metrics.size * zoom, text.metrics.line_height * zoom);
+        let metrics = TextMetrics::new(app_scaled.size * zoom, app_scaled.line_height * zoom);
         let stack = epoch.custom_stack.unwrap_or_else(|| epoch.font.stack());
         let cell_width = engine.measure_advance("M", stack, metrics.size, 400.0);
         Self {

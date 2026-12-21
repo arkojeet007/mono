@@ -111,7 +111,7 @@ impl TerminalEmulator {
     /// Parse a borrowed PTY read batch synchronously; no byte queue is created.
     pub fn parse(&mut self, bytes: &[u8]) -> EmulatorUpdate {
         let history_before = self.history_size();
-        self.parser.advance(&mut self.term, bytes);
+        self.parser.advance(&mut self.term, &self.listener, bytes);
         self.finish_update(history_before)
     }
 

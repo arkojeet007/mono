@@ -19,10 +19,12 @@
 //! shell in that folder as a tab — the same request a Bot's terminal link
 //! makes ([`crate::OpenTerminal`]).
 
-use std::path::PathBuf;
+use std::borrow::Cow;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use koru_draw::geometry::Rect;
+use koru_draw::icons;
 use koru_draw::text::TextEngine;
 use koru_draw::theme;
 use koru_editor::draw::{
@@ -30,10 +32,13 @@ use koru_editor::draw::{
     link_card_label_with,
 };
 use koru_i18n::{Key, Lang, t};
+use koru_ui::{Anchor, Menu, MenuItem};
 use parley::editing::{Cursor, Selection};
 use parley::layout::Affinity;
 use vello::Scene;
 use vello::kurbo::Affine;
+use winit::keyboard::{Key as WinitKey, NamedKey};
+use winit::window::CursorIcon;
 
 /// A link in the conversation, as its card needs it.
 #[derive(Clone, Debug, PartialEq)]
@@ -134,12 +139,15 @@ impl LinkCard {
         pointer: (f32, f32),
         now: Instant,
     ) -> bool {
-        // Bot identities are direct app controls, not URL previews. Preserve
-        // normal document/web cards, including their crossing-to-card behavior.
+        // Bot identities and agent skill/command chips are not URL previews.
+        // Preserve normal document/web cards, including their crossing-to-card
+        // behavior.
         if under.as_ref().is_some_and(|link| {
             matches!(
                 koru_link::parse(&link.url),
-                Ok(koru_link::KoruLink::Bot { .. })
+                Ok(koru_link::KoruLink::Bot { .. }
+                    | koru_link::KoruLink::Skill { .. }
+                    | koru_link::KoruLink::Command { .. })
             )
         }) {
             return self.hide();
@@ -354,7 +362,203 @@ impl LinkCard {
 
 /// The folder `url` is a path to, when it is a folder on this computer.
 fn local_folder(url: &str) -> Option<PathBuf> {
-    crate::file_citations::path_from_link(url).filter(|path| path.is_dir())
+    crate::file_citations::path_from_link(url).filter(|path| is_local_folder(path))
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_EXISTING_DIRS: std::cell::RefCell<Option<std::collections::HashSet<PathBuf>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_test_existing_dirs(dirs: Option<Vec<PathBuf>>) {
+    TEST_EXISTING_DIRS.with(|slot| {
+        *slot.borrow_mut() = dirs.map(|items| items.into_iter().collect());
+    });
+}
+
+fn is_local_folder(path: &Path) -> bool {
+    #[cfg(test)]
+    {
+        if let Some(found) =
+            TEST_EXISTING_DIRS.with(|slot| slot.borrow().as_ref().map(|known| known.contains(path)))
+        {
+            return found;
+        }
+    }
+    path.is_dir()
+}
+
+/// Actions offered when clicking a local file or folder reference in a chat
+/// reply.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FileLinkAction {
+    OpenFile,
+    OpenInDefaultApp,
+    OpenInTerminal,
+    Reveal,
+    CopyPath,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FileLinkMenuItem {
+    pub action: FileLinkAction,
+    pub label: &'static str,
+}
+
+impl MenuItem for FileLinkMenuItem {
+    fn label(&self) -> Cow<'_, str> {
+        Cow::Borrowed(self.label)
+    }
+
+    fn icon(&self) -> Option<char> {
+        Some(match self.action {
+            FileLinkAction::OpenFile => icons::DOCUMENT,
+            FileLinkAction::OpenInDefaultApp => icons::POP_OUT,
+            FileLinkAction::OpenInTerminal => icons::TERMINAL,
+            FileLinkAction::Reveal => icons::FOLDER,
+            FileLinkAction::CopyPath => icons::COPY,
+        })
+    }
+}
+
+/// Floating options menu opened when clicking a local file reference in chat.
+pub(crate) struct FileLinkMenu {
+    pub(crate) path: PathBuf,
+    pub(crate) menu: Menu<FileLinkMenuItem>,
+}
+
+fn reveal_label_key() -> Key {
+    #[cfg(windows)]
+    {
+        Key::AiFileLinkRevealExplorer
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Key::AiFileLinkRevealFinder
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        Key::AiFileLinkShowInFolder
+    }
+}
+
+impl crate::ChatSurface {
+    /// Open the local-file action menu at `at` for a clicked file or folder
+    /// reference in a chat reply.
+    pub(crate) fn open_file_link_menu(&mut self, path: PathBuf, at: (f32, f32)) -> bool {
+        self.dismiss_popovers();
+        self.link_card.hide();
+        let is_dir = is_local_folder(&path);
+        let mut items = Vec::with_capacity(4);
+        if is_dir {
+            items.push(FileLinkMenuItem {
+                action: FileLinkAction::OpenInTerminal,
+                label: t(self.lang, Key::AiLinkOpenInTerminal),
+            });
+        } else {
+            items.push(FileLinkMenuItem {
+                action: FileLinkAction::OpenFile,
+                label: t(self.lang, Key::AiFileLinkOpen),
+            });
+            items.push(FileLinkMenuItem {
+                action: FileLinkAction::OpenInDefaultApp,
+                label: t(self.lang, Key::AiFileLinkOpenDefaultApp),
+            });
+        }
+        if self.reveal_paths_offered {
+            items.push(FileLinkMenuItem {
+                action: FileLinkAction::Reveal,
+                label: t(self.lang, reveal_label_key()),
+            });
+        }
+        items.push(FileLinkMenuItem {
+            action: FileLinkAction::CopyPath,
+            label: t(self.lang, Key::AiFileLinkCopyPath),
+        });
+        let enabled = vec![true; items.len()];
+        let mut menu = Menu::aligned(&mut self.engine, at, items, Anchor::Cursor);
+        menu.step(&enabled, 1);
+        self.file_link_menu = Some(FileLinkMenu { path, menu });
+        true
+    }
+
+    pub(crate) fn file_link_menu_mouse_move(
+        &mut self,
+        x: f32,
+        y: f32,
+        old_cursor: CursorIcon,
+    ) -> Option<bool> {
+        let viewport = self.menu_viewport();
+        let menu = &mut self.file_link_menu.as_mut()?.menu;
+        let next = menu.item_at(viewport, x, y);
+        let changed = menu.hover != next;
+        menu.hover = next;
+        Some(changed || old_cursor != self.cursor_icon())
+    }
+
+    pub(crate) fn file_link_menu_mouse_down(&mut self, x: f32, y: f32) -> Option<bool> {
+        let viewport = self.menu_viewport();
+        let hit = self.file_link_menu.as_ref()?.menu.item_at(viewport, x, y);
+        if let Some(item) = hit {
+            return Some(self.activate_file_link_menu_item(item));
+        }
+        self.file_link_menu = None;
+        Some(true)
+    }
+
+    pub(crate) fn file_link_menu_key(&mut self, key: &WinitKey) -> Option<bool> {
+        let menu = self.file_link_menu.as_mut()?;
+        match key {
+            WinitKey::Named(NamedKey::Escape) => {
+                self.file_link_menu = None;
+                Some(true)
+            }
+            WinitKey::Named(NamedKey::ArrowUp | NamedKey::ArrowDown) => {
+                let delta = if matches!(key, WinitKey::Named(NamedKey::ArrowUp)) {
+                    -1
+                } else {
+                    1
+                };
+                let enabled = vec![true; menu.menu.items().len()];
+                menu.menu.step(&enabled, delta);
+                Some(true)
+            }
+            WinitKey::Named(NamedKey::Enter) => {
+                let selected = menu.menu.hover.unwrap_or(0);
+                Some(self.activate_file_link_menu_item(selected))
+            }
+            _ => Some(false),
+        }
+    }
+
+    pub(crate) fn activate_file_link_menu_item(&mut self, index: usize) -> bool {
+        let Some(menu) = self.file_link_menu.take() else {
+            return false;
+        };
+        let Some(item) = menu.menu.items().get(index).copied() else {
+            return true;
+        };
+        match item.action {
+            FileLinkAction::OpenFile => self.open_local_file_in_koru(menu.path),
+            FileLinkAction::OpenInDefaultApp => self.open_resolved_path(menu.path),
+            FileLinkAction::OpenInTerminal => {
+                self.open_terminal_request = Some(crate::OpenTerminal {
+                    directory: menu.path,
+                    program: String::new(),
+                });
+                true
+            }
+            FileLinkAction::Reveal => self.reveal_local_path(menu.path),
+            FileLinkAction::CopyPath => {
+                let address = menu.path.to_string_lossy().into_owned();
+                let label = t(self.lang, Key::AiFileLinkPathCopied);
+                self.copy_text_with_feedback(&address, label);
+                true
+            }
+        }
+    }
 }
 
 /// **The page's preview**, hung from the card at `card`: below it where

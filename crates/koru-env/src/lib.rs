@@ -638,6 +638,11 @@ pub const VARS: &[EnvVar] = &[
         "Shows Socials: the Socials view on the rail, New social post and the Socials tab, and starts the Agent's Socials publisher (off, nothing publishes; scheduled posts wait). Off by default; a release bakes it on by setting it for koru-release, and a set value overrides the baked one at run time.",
         "koru.exe (product surfaces), koru-agent.exe (the Socials publisher)",
     ),
+    switch_var(
+        name::KORU_ENABLE_MINI_APPS,
+        "Enables mini-apps: offering mini-app tools in chat, opening or refining native mini-app tabs, reopening saved mini-app artifacts, rail pins, and exposing mini-app tools in the AI and MCP servers. Off by default; a release bakes it on by setting it for koru-release, and a set value overrides the baked one at run time.",
+        "koru.exe (product surfaces), koru-ai-server, koru-mcp-server",
+    ),
     // -------------------------------------------- behaviour / test switches
     switch_var(
         name::KORU_STORE_NO_DIALOG,
@@ -1052,6 +1057,7 @@ pub mod name {
     pub const KORU_ENABLE_REMINDERS: &str = "KORU_ENABLE_REMINDERS";
     pub const KORU_ENABLE_CANVAS: &str = "KORU_ENABLE_CANVAS";
     pub const KORU_ENABLE_SOCIALS: &str = "KORU_ENABLE_SOCIALS";
+    pub const KORU_ENABLE_MINI_APPS: &str = "KORU_ENABLE_MINI_APPS";
     pub const KORU_INPUT_DEBUG: &str = "KORU_INPUT_DEBUG";
     pub const KORU_RECORDING_DEBUG: &str = "KORU_RECORDING_DEBUG";
     pub const KORU_WORKER_OWNS_GROUP: &str = "KORU_WORKER_OWNS_GROUP";

@@ -174,6 +174,18 @@ impl ChatSurface {
         }
     }
 
+    /// Display titles for listed skills and commands keyed by canonical name,
+    /// so sent user messages match the label the composer showed.
+    pub(crate) fn command_titles(&self) -> std::collections::HashMap<String, String> {
+        self.listed_skills()
+            .iter()
+            .filter_map(|skill| {
+                let display = title(skill);
+                (display != skill.name).then(|| (skill.name.clone(), display.to_owned()))
+            })
+            .collect()
+    }
+
     /// Prime the current chat's provider list when its transcript arrives,
     /// before the person has to type a trigger. The source and freshness
     /// checks in `ask_skills` also cover repeated transcript updates.
@@ -299,6 +311,13 @@ impl ChatSurface {
                 skills,
                 at: Instant::now(),
             });
+            if self.message_layouts.iter().any(|message| {
+                message.role == koru_ai_core::ChatRole::User
+                    && (message.markdown.contains("koru://skill/")
+                        || message.markdown.contains("koru://command/"))
+            }) {
+                self.messages_dirty = true;
+            }
         }
         self.sync_skill_list()
     }

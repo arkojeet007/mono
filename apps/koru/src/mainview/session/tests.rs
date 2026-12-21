@@ -1086,6 +1086,7 @@ fn remove_project_with_running_sessions_asks_to_stop_them_then_removes() {
             handover: Default::default(),
             model: None,
             origin: Default::default(),
+            raw_working: false,
             created_at_ms: 1,
         }
     }]);
@@ -1229,6 +1230,7 @@ fn a_running_session(id: SessionId, project: Option<ProjectId>) -> SessionSummar
         handover: Default::default(),
         model: None,
         origin: Default::default(),
+        raw_working: false,
         created_at_ms: 1,
     }
 }
@@ -1693,6 +1695,7 @@ fn a_watched_session_is_running_rather_than_a_controller_conflict() {
         handover: Default::default(),
         model: None,
         origin: Default::default(),
+        raw_working: false,
         created_at_ms: 1,
     };
     v.deliver_test_session_event(BackendEvent::Sessions(vec![summary]));
@@ -1876,4 +1879,133 @@ fn escape_mid_drag_leaves_the_rail_as_it_was() {
     let mut settings = Settings::default();
     v.capture(&mut settings);
     assert_eq!(settings.rail_order, "");
+}
+
+/// Closing an AI chat tab scoped to a project or worktree must NOT drop its row
+/// from the Projects sidebar: persisted chats stay listed like terminal
+/// sessions until deleted, while unrelated chats never leak into Projects.
+#[test]
+fn closed_project_chats_stay_in_projects_sidebar_until_deleted() {
+    use koru_ai_core::{AiProviderId, ChatId, ModelSelection, ReasoningChoice, Timestamp};
+    use koru_session_protocol::{
+        ProjectSummary, WorktreeHead, WorktreeListOutcome, WorktreeSummary,
+    };
+
+    let (mut v, _workspace) = container();
+    let git_project_id = ProjectId::mint();
+    let local_project_id = ProjectId::mint();
+    let wt_path = "D:/work/koru-mono/improvements";
+    let local_path = "D:/work/notes-folder";
+
+    v.explore.set_agent_projects(vec![
+        ProjectSummary {
+            id: git_project_id,
+            name: "koru-mono".into(),
+            root_directory: Some("D:/work/koru-mono".into()),
+            workspace_scope: None,
+            created_at_ms: 1,
+        },
+        ProjectSummary {
+            id: local_project_id,
+            name: "notes-folder".into(),
+            root_directory: Some(local_path.into()),
+            workspace_scope: None,
+            created_at_ms: 2,
+        },
+    ]);
+    v.code.worktrees.insert(
+        git_project_id,
+        WorktreeListOutcome::Worktrees {
+            worktrees: vec![WorktreeSummary {
+                path: wt_path.into(),
+                name: "improvements".into(),
+                home: false,
+                locked: false,
+                missing: false,
+                head: WorktreeHead::Branch {
+                    name: "improvements".into(),
+                },
+                koru: None,
+            }],
+            branches: vec!["improvements".into()],
+            default_base: Some("main".into()),
+        },
+    );
+    v.explore.show_agents();
+
+    let make_chat = |n: u128, title: &str, folder: Option<&str>| koru_chats_ui::Chat {
+        id: ChatId::from_uuid(uuid::Uuid::from_u128(n)),
+        title: title.to_owned(),
+        private: false,
+        current_model: ModelSelection {
+            provider: AiProviderId::parse("agent-claude").unwrap(),
+            requested_model: "default".into(),
+            default_reasoning: ReasoningChoice::Default,
+        },
+        branched_from: None,
+        agent_working_folder: folder.map(str::to_owned),
+        agent_mode: None,
+        agent_fast: None,
+        pinned_at: None,
+        profile_id: None,
+        bot: None,
+        created_at: Timestamp::from_millis(n as i64),
+        updated_at: Timestamp::from_millis(n as i64),
+    };
+
+    let wt_chat = make_chat(0xc1, "improvements", Some(wt_path));
+    let local_chat = make_chat(0xc2, "folder chat", Some(local_path));
+    let general_chat = make_chat(0xc3, "general chat", None);
+
+    v.explore
+        .chats_mut()
+        .take_listing(Ok(koru_chats_ui::Listing {
+            chats: vec![wt_chat.clone(), local_chat.clone(), general_chat.clone()],
+            agents: Vec::new(),
+        }));
+
+    // Open the worktree chat tab, verify it is listed in Projects, then close it.
+    assert!(v.open_ai_chat_tab_for(wt_chat.id));
+    v.sync_code_surfaces();
+    let wt_node = koru_core::NodeId::from_uuid(wt_chat.id.as_uuid());
+    let local_node = koru_core::NodeId::from_uuid(local_chat.id.as_uuid());
+    let general_node = koru_core::NodeId::from_uuid(general_chat.id.as_uuid());
+    assert_eq!(v.explore.code_chat_session_id(wt_node), Some(wt_chat.id));
+    assert_eq!(
+        v.explore.code_chat_session_id(local_node),
+        Some(local_chat.id),
+        "closed non-Git project chat is also listed under its LocalFolder project"
+    );
+    assert_eq!(
+        v.explore.code_chat_session_id(general_node),
+        None,
+        "unrelated chat without a project folder never appears under Projects"
+    );
+
+    // Close the AiChat tab and re-sync: the worktree chat row MUST stay.
+    assert!(v.close_ai_chat_tabs(wt_chat.id));
+    v.sync_code_surfaces();
+    assert_eq!(
+        v.explore.code_chat_session_id(wt_node),
+        Some(wt_chat.id),
+        "closing a worktree chat tab must keep its row in the Projects sidebar"
+    );
+
+    // Deleting the chat from the listing removes its row from Projects.
+    v.explore
+        .chats_mut()
+        .take_listing(Ok(koru_chats_ui::Listing {
+            chats: vec![local_chat.clone(), general_chat],
+            agents: Vec::new(),
+        }));
+    v.sync_code_surfaces();
+    assert_eq!(
+        v.explore.code_chat_session_id(wt_node),
+        None,
+        "deleted chat drops out of the Projects sidebar"
+    );
+    assert_eq!(
+        v.explore.code_chat_session_id(local_node),
+        Some(local_chat.id)
+    );
 }

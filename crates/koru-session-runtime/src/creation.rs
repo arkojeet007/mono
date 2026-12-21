@@ -179,6 +179,7 @@ mod tests {
             handover: HandoverState::Idle,
             model: None,
             origin: Default::default(),
+            raw_working: false,
             created_at_ms: 1,
         }
     }

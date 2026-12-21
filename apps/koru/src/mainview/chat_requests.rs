@@ -238,6 +238,11 @@ impl ChatHost for MainView {
             ChatRequest::Terminal(ask) => self.open_terminal_in(&ask.directory, &ask.program),
             ChatRequest::Forward(markdown) => self.open_forward_menu(markdown),
             ChatRequest::Attachment(file) => {
+                if let Some(path) = file.reference_path.as_ref()
+                    && self.open_code_file_tab(path.clone())
+                {
+                    return true;
+                }
                 self.file_preview = Some(file_preview::FilePreview::open(file));
                 true
             }

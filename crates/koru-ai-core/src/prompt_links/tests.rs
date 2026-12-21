@@ -95,3 +95,15 @@ fn a_stale_bot_link_renders_without_resolving_its_identity() {
         "@Gone please"
     );
 }
+
+#[test]
+fn title_from_message_renders_command_and_skill_links_readably() {
+    assert_eq!(
+        crate::title_from_message("Ok, [[koru://command/draft-technical]] and I'll review"),
+        Some("Ok, /draft-technical and I'll review".to_owned())
+    );
+    assert_eq!(
+        crate::title_from_message("Use [[koru://skill/review-pr]] here"),
+        Some("Use $review-pr here".to_owned())
+    );
+}

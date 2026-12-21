@@ -278,6 +278,7 @@ impl MainView {
                     if let Some(id) = ChatId::parse(&chat_id) {
                         self.open_ai_chat_tab_for(id);
                     }
+                    self.explore.chats_mut().refresh();
                     self.trigger_code_refresh();
                 }
                 StartAgentOutcome::NeedsManualSend { chat_id, task } => {
@@ -289,6 +290,7 @@ impl MainView {
                     if let Some(id) = ChatId::parse(&chat_id) {
                         self.open_ai_chat_tab_for(id);
                     }
+                    self.explore.chats_mut().refresh();
                 }
                 StartAgentOutcome::WrongProfile { required_profile } => {
                     self.code.row_errors.insert(
@@ -1446,16 +1448,19 @@ impl MainView {
         let mut overview_map: HashMap<u64, WorktreeOverviewData> =
             overview_updates.into_iter().collect();
 
-        // Collect live open-chat working/needs_you state + per-worktree open chats
-        // across all open AiChat tabs.
+        // Collect live open-chat working/needs_you state across open AiChat tabs,
+        // then merge with all persisted project/worktree chats so closing a chat
+        // tab keeps its row in the Projects sidebar just like terminal sessions.
         let ci = platform_case_insensitive();
         let files_pane_width = self.code.files_pane_width;
+        struct OpenChatTabInfo {
+            working: bool,
+            needs_you: bool,
+            folder: Option<String>,
+            label: String,
+        }
         let mut chat_activity: HashMap<String, ChatActivity> = HashMap::new();
-        let mut open_chats_by_wt: HashMap<
-            String,
-            Vec<crate::panes::explore::CodeWorktreeChatEntry>,
-        > = HashMap::new();
-        let mut seen_chat_entries = std::collections::HashSet::new();
+        let mut open_chat_tabs: HashMap<ChatId, OpenChatTabInfo> = HashMap::new();
         let mut tab_label_changed = false;
         for (_, group) in self.panes.iter_groups_mut() {
             for tab in group.tabs_mut().iter_mut() {
@@ -1491,40 +1496,26 @@ impl MainView {
                         };
                         if let Some(cid) = persisted_cid {
                             let cid_str = cid.to_string();
+                            let working = chat.is_working();
+                            let needs_you = chat.needs_you();
                             let entry = chat_activity.entry(cid_str).or_default();
-                            entry.open_working |= chat.is_working();
-                            entry.open_needs_you |= chat.needs_you();
-                            if seen_chat_entries.insert(cid) {
-                                let meta =
-                                    self.explore.chats().chats().iter().find(|c| c.id == cid);
-                                let folder = folder_for_tree
-                                    .or_else(|| meta.and_then(|c| c.agent_working_folder.clone()));
-                                if let Some(folder) = folder {
-                                    let norm = normalize_path_for_compare(&folder, ci);
-                                    let title = meta
-                                        .map(|c| c.title.clone())
-                                        .filter(|s| !s.trim().is_empty())
-                                        .unwrap_or_else(|| tab.label.clone());
-                                    let provider_id = meta
-                                        .map(|c| c.current_model.provider.as_str().to_owned())
-                                        .unwrap_or_else(|| "agent-claude".to_owned());
-                                    let state = if chat.needs_you() {
-                                        WorktreeSessionState::NeedsYou
-                                    } else if chat.is_working() {
-                                        WorktreeSessionState::Working
-                                    } else {
-                                        WorktreeSessionState::Idle
-                                    };
-                                    open_chats_by_wt.entry(norm).or_default().push(
-                                        crate::panes::explore::CodeWorktreeChatEntry {
-                                            chat_id: cid,
-                                            title,
-                                            provider_id,
-                                            state,
-                                        },
-                                    );
-                                }
-                            }
+                            entry.open_working |= working;
+                            entry.open_needs_you |= needs_you;
+                            open_chat_tabs
+                                .entry(cid)
+                                .and_modify(|info| {
+                                    info.working |= working;
+                                    info.needs_you |= needs_you;
+                                    if info.folder.is_none() {
+                                        info.folder = folder_for_tree.clone();
+                                    }
+                                })
+                                .or_insert_with(|| OpenChatTabInfo {
+                                    working,
+                                    needs_you,
+                                    folder: folder_for_tree,
+                                    label: tab.label.clone(),
+                                });
                         }
                     }
                     TabView::Session(sess) => {
@@ -1572,11 +1563,211 @@ impl MainView {
             self.mark_tab_widths_stale();
         }
 
+        // Build folder-to-worktree / non-Git project bucket resolver across
+        // visible Code projects so both open and closed persisted chats land in
+        // the exact same sidebar row.
+        let visible_project_ids: std::collections::HashSet<ProjectId> =
+            project_names.keys().copied().collect();
+        let mut worktree_paths: Vec<String> = Vec::new();
+        let mut recorded_chat_to_wt: HashMap<String, String> = HashMap::new();
+        for (&pid, outcome) in &self.code.worktrees {
+            if !visible_project_ids.contains(&pid) {
+                continue;
+            }
+            if let WorktreeListOutcome::Worktrees { worktrees, .. } = outcome {
+                for wt in worktrees {
+                    worktree_paths.push(wt.path.clone());
+                    if let Some(cid) = wt.koru.as_ref().and_then(|k| k.chat.as_deref()) {
+                        recorded_chat_to_wt
+                            .insert(cid.to_owned(), normalize_path_for_compare(&wt.path, ci));
+                    }
+                }
+            }
+        }
+        let mut non_git_roots: Vec<String> = Vec::new();
+        for project in self.explore.agent_projects() {
+            if !visible_project_ids.contains(&project.id) {
+                continue;
+            }
+            let has_worktrees = matches!(
+                self.code.worktrees.get(&project.id),
+                Some(WorktreeListOutcome::Worktrees { worktrees, .. }) if !worktrees.is_empty()
+            );
+            if !has_worktrees && let Some(root) = project.root_directory.as_deref() {
+                non_git_roots.push(root.to_owned());
+            }
+        }
+        let wt_path_refs: Vec<&str> = worktree_paths.iter().map(String::as_str).collect();
+        let non_git_root_refs: Vec<&str> = non_git_roots.iter().map(String::as_str).collect();
+        let bucket_for_folder = |folder: &str| -> Option<String> {
+            if let Some(idx) = koru_git::most_specific_containing_path(folder, &wt_path_refs, ci) {
+                return Some(normalize_path_for_compare(&worktree_paths[idx], ci));
+            }
+            if let Some(idx) =
+                koru_git::most_specific_containing_path(folder, &non_git_root_refs, ci)
+            {
+                return Some(normalize_path_for_compare(&non_git_roots[idx], ci));
+            }
+            None
+        };
+        let bucket_for_chat =
+            |cid: ChatId, open_folder: Option<&str>, meta_folder: Option<&str>| -> Option<String> {
+                let cid_str = cid.to_string();
+                if let Some(norm) = recorded_chat_to_wt.get(&cid_str) {
+                    return Some(norm.clone());
+                }
+                if let Some((pid, folder)) = self.code.project_chats.get(&cid_str)
+                    && visible_project_ids.contains(pid)
+                {
+                    return bucket_for_folder(folder)
+                        .or_else(|| Some(normalize_path_for_compare(folder, ci)));
+                }
+                if let Some(folder) = open_folder
+                    && let Some(norm) = bucket_for_folder(folder)
+                {
+                    return Some(norm);
+                }
+                meta_folder.and_then(&bucket_for_folder)
+            };
+
+        let mut chats_with_order: HashMap<
+            String,
+            Vec<(i64, ChatId, crate::panes::explore::CodeWorktreeChatEntry)>,
+        > = HashMap::new();
+        let mut seen_chat_entries = std::collections::HashSet::new();
+        for meta in self.explore.chats().chats() {
+            if meta.bot.is_some() {
+                continue;
+            }
+            let open_info = open_chat_tabs.get(&meta.id);
+            let Some(norm) = bucket_for_chat(
+                meta.id,
+                open_info.and_then(|o| o.folder.as_deref()),
+                meta.agent_working_folder.as_deref(),
+            ) else {
+                continue;
+            };
+            if !seen_chat_entries.insert(meta.id) {
+                continue;
+            }
+            let cid_str = meta.id.to_string();
+            let (cat_working, cat_needs_you) = crate::code::projection::catalog_agent_state(
+                self.explore.agent_sessions(),
+                &cid_str,
+            );
+            let chat_status = self.explore.chats().status(meta.id);
+            let needs_you = open_info.is_some_and(|o| o.needs_you)
+                || cat_needs_you
+                || chat_status == koru_chats_ui::ChatStatus::NeedsYou;
+            let working = open_info.is_some_and(|o| o.working)
+                || cat_working
+                || chat_status == koru_chats_ui::ChatStatus::Working;
+            let unread = chat_status == koru_chats_ui::ChatStatus::Unread;
+            if unread {
+                chat_activity.entry(cid_str).or_default().unread = true;
+            }
+            let state = if needs_you {
+                WorktreeSessionState::NeedsYou
+            } else if working {
+                WorktreeSessionState::Working
+            } else if unread {
+                WorktreeSessionState::Done
+            } else {
+                WorktreeSessionState::Idle
+            };
+            let provider_id = meta.current_model.provider.as_str().to_owned();
+            let title = if !meta.title.trim().is_empty() {
+                meta.title.clone()
+            } else if let Some(label) = open_info
+                .map(|o| o.label.as_str())
+                .filter(|s| !s.trim().is_empty())
+            {
+                label.to_owned()
+            } else {
+                crate::code::agent_picker::friendly_agent_name(&provider_id)
+            };
+            chats_with_order.entry(norm).or_default().push((
+                meta.created_at.millis(),
+                meta.id,
+                crate::panes::explore::CodeWorktreeChatEntry {
+                    chat_id: meta.id,
+                    title,
+                    provider_id,
+                    state,
+                },
+            ));
+        }
+        for (cid, open_info) in &open_chat_tabs {
+            if !seen_chat_entries.insert(*cid) {
+                continue;
+            }
+            let Some(norm) =
+                bucket_for_chat(*cid, open_info.folder.as_deref(), None).or_else(|| {
+                    open_info
+                        .folder
+                        .as_deref()
+                        .map(|f| normalize_path_for_compare(f, ci))
+                })
+            else {
+                continue;
+            };
+            let cid_str = cid.to_string();
+            let (cat_working, cat_needs_you) = crate::code::projection::catalog_agent_state(
+                self.explore.agent_sessions(),
+                &cid_str,
+            );
+            let chat_status = self.explore.chats().status(*cid);
+            let needs_you = open_info.needs_you
+                || cat_needs_you
+                || chat_status == koru_chats_ui::ChatStatus::NeedsYou;
+            let working = open_info.working
+                || cat_working
+                || chat_status == koru_chats_ui::ChatStatus::Working;
+            let unread = chat_status == koru_chats_ui::ChatStatus::Unread;
+            let state = if needs_you {
+                WorktreeSessionState::NeedsYou
+            } else if working {
+                WorktreeSessionState::Working
+            } else if unread {
+                WorktreeSessionState::Done
+            } else {
+                WorktreeSessionState::Idle
+            };
+            chats_with_order.entry(norm).or_default().push((
+                i64::MAX,
+                *cid,
+                crate::panes::explore::CodeWorktreeChatEntry {
+                    chat_id: *cid,
+                    title: open_info.label.clone(),
+                    provider_id: "agent-claude".to_owned(),
+                    state,
+                },
+            ));
+        }
+        let open_chats_by_wt: HashMap<String, Vec<crate::panes::explore::CodeWorktreeChatEntry>> =
+            chats_with_order
+                .into_iter()
+                .map(|(norm, mut entries)| {
+                    entries.sort_by_key(|(created_at, cid, _)| (*created_at, *cid));
+                    (
+                        norm,
+                        entries.into_iter().map(|(_, _, entry)| entry).collect(),
+                    )
+                })
+                .collect();
+
         let mut ended_counts: HashMap<String, usize> = HashMap::new();
         for (norm_path, entry) in &self.code.worktree_sessions_cache {
             let visible = self.filter_out_running_in_koru(entry.items.clone());
-            if !visible.is_empty() {
-                ended_counts.insert(norm_path.clone(), visible.len());
+            let extra = visible
+                .iter()
+                .filter(|item| match item.target {
+                    WorktreeSessionTarget::KoruChat(cid) => !seen_chat_entries.contains(&cid),
+                    _ => true,
+                })
+                .count();
+            if extra > 0 {
+                ended_counts.insert(norm_path.clone(), extra);
             }
         }
         if self
@@ -1824,13 +2015,14 @@ impl MainView {
                 });
             }
         }
-        // NeedsYou first, then Working, then Idle, newest first within each tier.
+        // NeedsYou first, then Working, then Done, then Idle, newest first within each tier.
         fn rank(s: WorktreeSessionState) -> u8 {
             match s {
                 WorktreeSessionState::NeedsYou => 0,
                 WorktreeSessionState::Working => 1,
-                WorktreeSessionState::Idle => 2,
-                WorktreeSessionState::Ended => 3,
+                WorktreeSessionState::Done => 2,
+                WorktreeSessionState::Idle => 3,
+                WorktreeSessionState::Ended => 4,
             }
         }
         running.sort_by(|a, b| {
@@ -1916,26 +2108,49 @@ impl MainView {
         self.menu = None;
 
         // Focus existing Worktree Overview tab for this worktree if already open.
-        let existing = self.tabs().iter().position(|t| {
-            matches!(
-                &t.view,
-                TabView::CodeWorktree(view)
-                    if view.project_id() == project_id
-                        && same_worktree_path(view.worktree_path(), &path, ci)
-            )
-        });
-        if let Some(idx) = existing {
-            self.tabs_mut().select(idx);
+        let already_active = matches!(
+            &self.tabs().active_tab().view,
+            TabView::CodeWorktree(view)
+                if view.project_id() == project_id
+                    && same_worktree_path(view.worktree_path(), &path, ci)
+        );
+        if already_active {
             if let TabView::CodeWorktree(view) = &mut self.tabs_mut().active_mut().view {
                 view.update_data(data);
             }
-            self.size_visible_groups();
         } else {
-            let tab = Tab::code_worktree(data);
-            let idx = self.tabs_mut().push(tab);
-            self.tabs_mut().select(idx);
-            self.mark_tab_widths_stale();
-            self.size_visible_groups();
+            let existing = self.panes.iter_groups().find_map(|(pane_path, group)| {
+                group
+                    .tabs()
+                    .iter()
+                    .position(|t| {
+                        matches!(
+                            &t.view,
+                            TabView::CodeWorktree(view)
+                                if view.project_id() == project_id
+                                    && same_worktree_path(view.worktree_path(), &path, ci)
+                        )
+                    })
+                    .map(|idx| (pane_path, idx))
+            });
+            if let Some((pane_path, idx)) = existing {
+                self.record_jump();
+                self.panes.set_focus(pane_path);
+                let _ = self.select(idx);
+                if let TabView::CodeWorktree(view) = &mut self.tabs_mut().active_mut().view {
+                    view.update_data(data);
+                }
+                self.ensure_tab_visible(idx);
+                self.size_visible_groups();
+            } else {
+                self.record_jump();
+                let tab = Tab::code_worktree(data);
+                let idx = self.tabs_mut().push(tab);
+                self.tabs_mut().select(idx);
+                self.mark_tab_widths_stale();
+                self.ensure_tab_visible(idx);
+                self.size_visible_groups();
+            }
         }
 
         if !needs_discovery {

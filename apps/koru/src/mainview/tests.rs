@@ -11602,6 +11602,7 @@ fn ctrl_shift_e_in_project_session_switches_to_code_and_selects_session() {
         model: None,
         created_at_ms: 10,
         origin: Default::default(),
+        raw_working: false,
     }]);
 
     // Collapse the project row in Code mode before switching away to Documents.

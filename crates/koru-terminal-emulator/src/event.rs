@@ -17,11 +17,24 @@ pub enum BlockedAction {
     ProcessExit,
 }
 
+/// Terminal progress state reported through ConEmu/Windows Terminal `OSC 9;4`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TerminalProgress {
+    /// `OSC 9;4;0` — work completed / progress cleared.
+    Clear,
+    /// `OSC 9;4;1` or `OSC 9;4;3` — active determinate or indeterminate work.
+    Active,
+    /// `OSC 9;4;2` or `OSC 9;4;4` — error or paused awaiting attention.
+    Attention,
+}
+
 /// Bounded, host-neutral effects produced while parsing terminal output.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EmulatorEvent {
     TitleChanged(Option<String>),
     Bell,
+    /// Progress state emitted via `OSC 9;4;<state>[;<progress>]`.
+    ProgressChanged(TerminalProgress),
     /// A terminal protocol response which the session runtime writes to its PTY.
     PtyWrite(Vec<u8>),
     CursorBlinkingChanged,
@@ -47,7 +60,7 @@ impl Listener {
         self.lock().drain(..).collect()
     }
 
-    fn push(&self, event: EmulatorEvent) {
+    pub(crate) fn push(&self, event: EmulatorEvent) {
         let mut events = self.lock();
         if events.len() < MAX_EVENTS_PER_BATCH.saturating_sub(1) {
             events.push_back(event);

@@ -137,6 +137,9 @@ fn every_raw_command_has_a_stable_tag_and_round_trips() {
         RawCommand::PasteText {
             text: "one bulk paste".into(),
         },
+        RawCommand::PasteAttachment {
+            attachment_id: super::attachment_id(),
+        },
         RawCommand::Interrupt,
         RawCommand::Resize {
             size: GridSize::new(120, 40).unwrap(),
@@ -155,6 +158,13 @@ fn every_raw_command_has_a_stable_tag_and_round_trips() {
     assert_eq!(
         RawCommand::SetFocus { focused: true }.minimum_protocol_version(),
         2
+    );
+    assert_eq!(
+        RawCommand::PasteAttachment {
+            attachment_id: super::attachment_id(),
+        }
+        .minimum_protocol_version(),
+        PASTE_ATTACHMENT_PROTOCOL_VERSION
     );
     assert_eq!(RawCommand::Interrupt.minimum_protocol_version(), 1);
     assert_eq!(

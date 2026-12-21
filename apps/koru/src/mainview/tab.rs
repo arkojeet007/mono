@@ -532,14 +532,16 @@ impl TabView {
         }
     }
 
-    /// What a chat tab's mark says about its chat (koru-ai D83): a ring in
-    /// place of the mark while it works, a dot on it when it needs the
-    /// person or holds something unseen. `None` on every other tab.
+    /// What a chat or session tab's mark says about its live state (koru-ai D83):
+    /// a ring in place of the mark while it works, a question mark when it needs
+    /// the person, a done mark when background work completes, or a dot on an
+    /// unread chat. `None` restores the tab's provider logo / default icon.
     pub fn status_mark(&self) -> Option<koru_shell_chrome::status_mark::StatusMark> {
         match self {
             Self::AiChat(a) => a.status_mark(),
             // A Bot tab's mark is its conversation's: working, needs you.
             Self::Bot(b) => b.conversation().and_then(AiChatView::status_mark),
+            Self::Session(s) => s.status_mark(),
             _ => None,
         }
     }

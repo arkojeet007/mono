@@ -178,6 +178,7 @@ impl FakeSessions {
             handover: HandoverState::Idle,
             model: None,
             origin: SessionOrigin::Manual,
+            raw_working: false,
             capabilities: CapabilitySet::default(),
             created_at_ms: 1,
         }

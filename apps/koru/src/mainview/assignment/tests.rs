@@ -881,3 +881,85 @@ fn ctrl_shift_a_assigns_document_paragraph_title_and_selected_task() {
         },
     );
 }
+
+#[test]
+fn assignment_composer_shows_text_cursor_only_over_input_and_arrow_elsewhere() {
+    use koru_workspace_host::View;
+    use winit::window::CursorIcon;
+
+    let (mut view, mut workspace) = super::super::harness::on_document();
+    super::super::harness::fill(&view, &mut workspace.ws, 60);
+    View::adopt(&mut view, &workspace.ws);
+
+    let document = view
+        .tabs()
+        .active_tab()
+        .document
+        .unwrap_or_else(DocumentId::new);
+    assert!(view.begin_assignment(document, NodeId::new(), "Rail design".into(), None, false));
+    view.assignments.listing = None;
+    view.assignments.bots = vec![Bot {
+        id: BotId::mint(),
+        name: "Designer".into(),
+        avatar: 1,
+    }];
+    view.assignment_action(Action::Choose(0));
+    view.draw_assignment(&mut vello::Scene::new(), vello::kurbo::Affine::IDENTITY);
+
+    let modal = view.assignments.modal.as_ref().expect("composer open");
+    assert_eq!(modal.page, Page::Compose);
+    let bounds = modal.bounds.expect("composer bounds");
+    let hits = modal.hits.clone();
+    assert!(
+        hits.iter().any(|(a, _)| *a == Action::Input),
+        "input hit is present"
+    );
+    assert!(
+        hits.iter().any(|(a, _)| *a == Action::Submit),
+        "submit hit is present"
+    );
+    assert!(
+        hits.iter().any(|(a, _)| *a == Action::Cancel),
+        "cancel hit is present"
+    );
+
+    for (action, rect) in &hits {
+        let (x, y) = rect.centre();
+        View::mouse_move(&mut view, x, y);
+        let expected = if *action == Action::Input {
+            CursorIcon::Text
+        } else {
+            koru_ui::cursor::PRESS
+        };
+        assert_eq!(
+            View::cursor_icon(&view),
+            expected,
+            "{action:?} must have {expected:?}"
+        );
+    }
+
+    // Panel margin / non-interactive chrome never borrows the document's I-beam.
+    View::mouse_move(&mut view, bounds.x + 2.0, bounds.y + 2.0);
+    assert_eq!(View::cursor_icon(&view), koru_ui::cursor::IDLE);
+
+    // Outside the panel while the modal owns input: also IDLE, never the document underneath.
+    let viewport_h = view.viewport.1;
+    View::mouse_move(&mut view, 4.0, viewport_h - 4.0);
+    assert_eq!(View::cursor_icon(&view), koru_ui::cursor::IDLE);
+
+    // Pin the underlying document leak: once the composer closes, the same point
+    // over the document rows under the panel answers `CursorIcon::Text`.
+    let (submit_x, submit_y) = hits
+        .iter()
+        .find(|(a, _)| *a == Action::Submit)
+        .unwrap()
+        .1
+        .centre();
+    view.assignments.modal = None;
+    View::mouse_move(&mut view, submit_x, submit_y);
+    assert_eq!(
+        View::cursor_icon(&view),
+        CursorIcon::Text,
+        "document underneath must be text so the test proves the modal blocked it"
+    );
+}

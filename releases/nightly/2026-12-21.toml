@@ -1,0 +1,46 @@
+title = "Standalone and floating Bots, Global Bots, chat file menus, and step-by-step worktree creation"
+
+summary = [
+  "Open Bots in its own standalone window, review waiting work across Bots and Rooms in one ordered Inbox, create Rooms from the Bots list, and make any Bot Global across workspaces in a profile.",
+  "On Windows, float the workspace Bots bubble or individual Bots and Rooms above other apps, with Koru Bots taskbar actions and pinning.",
+  "Sent chat messages now render command and skill chips, project-relative file and folder paths open an action menu on click, chat copy is more reliable, and mini-apps are now turned off by default.",
+  "Git worktree creation shows step-by-step progress, project tabs include their worktree name, raw terminals support image paste and live working/done indicators, and Claude/ChatGPT document views add an Open in Koru button.",
+]
+
+body = """
+All app changes in this nightly are on desktop (Windows, macOS, and Linux), with Windows-only floating bubbles and taskbar integration noted in their own section below.
+
+## Bots, Rooms, and Inbox
+
+- **Standalone Bots window**: Right-click **Bots** on the sidebar rail (or open `…` beside **Bots**) and choose **Open as standalone app** to keep Bots in its own window while leaving the main window free or hidden in the notification area. Drag or double-click the divider to collapse the list to an avatar rail, resize the details panel independently, keep separate drafts per window while live updates sync across windows, and choose **Dock to rail** (or close the window) to return Bots to the rail.
+- **Unified Bots list, thread search, and Rooms**: Filter **Bots** by **All**, **Bots**, or **Rooms**, toggle **Only unread**, or start typing to search by name. Expand up to three recent threads directly beneath a Bot or choose **Show all** to search and filter older threads (**All**, **Assigned**, **Routines**). Create a **Room** from **+ → New room** with two to eight Bots, choose who leads and answers first, manage members from the header, and restore or permanently delete Rooms from **Trash → Rooms**.
+- **Inbox queue, Routine priorities, and history**: Review waiting questions, approvals, failed starts, paused Rooms, and Routine results in one ordered **Inbox** across Bots and Rooms, with per-Bot filter chips, inline review from a Bot's composer count, and assignment chats kept beside their page across workspace switches. Assign **High**, **Normal**, or **Low** importance to Routines (in settings or directly on a card) to control queue order, and browse **Handled** and **Cleared** outcomes by local day under **View history**.
+- **Global (profile-wide) Bots**: Turn on **Available in every workspace in this profile** under **Bot settings → Access** to mark a Bot **Global**, making it available for chats, Rooms, assignments, and profile-wide waiting-work summaries while keeping each task scoped to its requesting workspace and enforcing page-edit limits.
+- **Unified quiet Bot timeline pills**: Consecutive quiet Bot messages, routine runs, and completed assigned threads between conversation messages now fold into one centered pill (showing up to three Bot faces and a concise summary) that expands into a filterable chronological card (**All**, **Messages**, **Routines**, **Assigned**). Active runs, failed items, and **Needs you** cards always stay visible outside the fold.
+
+## Floating Bots and taskbar integration (Windows)
+
+- **Workspace Bots bubble**: Right-click **Bots** on the rail and choose **Open as floating chat** for an always-available desktop bubble showing up to four recently active Bots (or a chosen Bot face via **Change avatar**), animating while a Bot works, with an unread dot and waiting-card badge.
+- **Individual Bot and Room bubbles**: Drag a Bot out of the Bots list onto the desktop—or right-click an active Bot or Room and choose **Open as floating chat**—to float it in its own bubble with its own chat window, **Keep on top** pin, saved position per workspace, and **Hide until activity**. A Global Bot's bubble follows you across workspaces in the same profile.
+- **Koru Bots taskbar actions**: On Windows, the standalone Bots window appears on the taskbar as **Koru Bots** with the workspace bubble's avatar, offering **Show floating chat**, **Open workspace**, and **Pin to taskbar** from its taskbar menu.
+
+## Chat, copy, and mini-apps
+
+- **Command and skill chips in sent messages**: Sent messages now display command and skill tokens as inline chips with their icons matching the composer instead of raw link syntax, and recall them intact when pressing **Up**.
+- **Clickable project-relative file and folder references**: Finished assistant replies in a chat with a working folder now turn existing project-relative file and folder paths into clickable references. Click a file to **Open file** in Koru, **Open in default app** (scripts and executables reveal instead of running), **Reveal in Explorer** / **Reveal in Finder** / **Show in folder**, or **Copy path**; click a folder to **Open in terminal**, reveal it, or **Copy path**.
+- **More reliable chat copy**: Copying selected text from an unfinalized or tool-interrupted reply now copies the displayed passage accurately rather than earlier pre-tool text. Koru also retries brief clipboard locks (especially helpful on Windows) and only shows **Copied** when the clipboard write actually succeeds.
+- **Mini-apps off by default**: Mini-apps are now disabled by default (opt-in via `KORU_ENABLE_MINI_APPS`), eliminating unexpected "mini-app request was interrupted" banners on ordinary chats, hiding rail pins, and withholding mini-app tools from the AI and MCP servers unless explicitly enabled.
+
+## Projects, worktrees, and terminals
+
+- **Step-by-step worktree creation**: Creating a Git worktree now replaces the form with a live progress view showing each step: checking the name, fetching a remote base, checking out files with a progress bar and file count, and saving the worktree. On failure, Koru deletes the newly created branch and offers **Back to form** and **Retry**.
+- **Worktree-titled tabs**: Agent and terminal tabs inside a project now appear as `<worktree> / <tab>` (or `<project> / <tab>` in the main checkout) in the tab strip and quick switcher, with the folder path in the tooltip.
+- **Live session working and done status**: Raw terminals and coding-agent sessions now track active work accurately and show a green **Done** checkmark on tabs and **Projects** sidebar rows when background work finishes until you switch back.
+- **Image paste in raw terminals**: Pasting a clipboard image or copied image file into a raw terminal saves it through the host and inserts its path via bracketed paste without submitting Enter.
+- **Terminal text sizing, sidebar chats, and Back/Forward history**: Terminal text now scales with **Settings → App text size** (while keeping per-terminal zoom independent), closed project chats remain listed in the **Projects** sidebar until deleted, and terminal and worktree tabs now participate in **Back** / **Forward** navigation history (reopening still-running closed terminals on Back).
+- **Modal cursor and Bot file preview fixes**: Assignment and delegation modals now keep the pointer cursor instead of leaking the document's I-beam cursor through the backdrop, and opening file previews from Bot-owned conversations now connects cleanly.
+
+## Document view in Claude and ChatGPT
+
+- **Open in Koru button**: The embedded Koru document view inside Claude and ChatGPT now includes an **Open in Koru** button that saves any unsaved edits first and opens the document directly in the Koru desktop app.
+"""

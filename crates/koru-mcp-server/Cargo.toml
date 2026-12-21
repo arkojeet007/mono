@@ -27,6 +27,7 @@ loro.workspace = true
 # The revision a tool answers, in Loro's encoding with its peers in order.
 postcard.workspace = true
 koru-channel = { path = "../koru-channel" }
+koru-features = { path = "../koru-features" }
 koru-history = { path = "../koru-history" }
 koru-api-client = { path = "../koru-api-client" }
 koru-ai-core = { path = "../koru-ai-core", features = ["schema"] }
@@ -50,6 +51,7 @@ emojis.workspace = true
 
 [dev-dependencies]
 # Native semantics exercise the real Store over memory-only SQLite.
+koru-features = { path = "../koru-features", features = ["testing"] }
 koru-store-sqlite = { path = "../koru-store-sqlite" }
 rmcp = { version = "=3.9.0", features = ["client", "transport-io"] }
 # The golden cases, run through this crate's own task wrapper (ADR-249). The

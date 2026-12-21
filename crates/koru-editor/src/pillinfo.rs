@@ -113,6 +113,27 @@ pub fn info_for(ws: &WorkspaceDoc, attr: &Attr) -> PillInfo {
             entity: None,
         };
     }
+    // **A command in the chat's composer** (picked under `/`), drawn with the
+    // same tool/wrench pill as a skill rather than falling through to
+    // `PillKind::Document`.
+    if attr.role == koru_core::attributes::ROLE_COMMAND {
+        let name = match &attr.value {
+            AttrValue::Text(name) => name.as_str(),
+            _ => "",
+        };
+        return PillInfo {
+            kind: PillKind::Skill,
+            label: attr
+                .label
+                .clone()
+                .filter(|label| !label.is_empty())
+                .unwrap_or_else(|| format!("/{name}")),
+            dangling: false,
+            trashed: false,
+            url: None,
+            entity: None,
+        };
+    }
     if let Some(thread) = koru_core::attributes::assignment_thread(attr) {
         return PillInfo {
             kind: PillKind::Assignment(0.into(), koru_draw::pill::AssignmentMark::None),
@@ -411,6 +432,25 @@ mod tests {
             AttrValue::Text("review-pr".into()),
         );
         assert_eq!(info_for(&ws(), &bare).label, "$review-pr");
+    }
+
+    #[test]
+    fn a_command_uses_the_skill_pill_and_falls_back_to_slash_name() {
+        let labelled = Attr::labelled(
+            koru_core::attributes::ROLE_COMMAND,
+            AttrValue::Text("draft-technical".into()),
+            "draft-technical".to_owned(),
+        );
+        let info = info_for(&ws(), &labelled);
+        assert_eq!(info.kind, PillKind::Skill);
+        assert_eq!(info.label, "draft-technical");
+        let bare = Attr::new(
+            koru_core::attributes::ROLE_COMMAND,
+            AttrValue::Text("draft-technical".into()),
+        );
+        let bare_info = info_for(&ws(), &bare);
+        assert_eq!(bare_info.kind, PillKind::Skill);
+        assert_eq!(bare_info.label, "/draft-technical");
     }
 
     /// A Bot mentioned in the chat's composer is its own kind, captioned

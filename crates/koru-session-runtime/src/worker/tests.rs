@@ -1061,3 +1061,131 @@ fn current_commands_survive_agent_event_tail_eviction() {
     );
     harness.owner.shutdown();
 }
+
+#[test]
+fn raw_title_and_osc_progress_drive_working_then_completed_until_attach() {
+    let mut harness = harness();
+    let handle = harness.owner.handle();
+    let attached = handle.attach(viewport(1, 0, 6), 10).unwrap();
+    handle.detach(attached.lease.token).unwrap();
+
+    // Claude-style Braille spinner title marks the raw session working.
+    harness
+        .feeder
+        .send(b"\x1b]0;\xE2\xA0\x82 Claude Code\x07".to_vec());
+    eventually(|| handle.summary().raw_working);
+
+    // Switching to an idle asterisk title completes immediately and marks Done
+    // (AttentionReason::Completed) while detached.
+    harness
+        .feeder
+        .send(b"\x1b]0;\xE2\x9C\xB3 Claude Code\x07".to_vec());
+    eventually(|| {
+        let s = handle.summary();
+        !s.raw_working && s.attention.reason == Some(AttentionReason::Completed)
+    });
+
+    // Subsequent prompt redraw bytes must not overwrite Completed with BackgroundOutput.
+    harness.feeder.send(b"> ".to_vec());
+    eventually(|| handle.summary().attention.unread_count >= 2);
+    let summary = handle.summary();
+    assert!(!summary.raw_working);
+    assert_eq!(summary.attention.reason, Some(AttentionReason::Completed));
+
+    // Clicking / attaching clears Completed back to Idle.
+    let reattached = handle.attach(viewport(2, 0, 6), 20).unwrap();
+    let summary = handle.summary();
+    assert!(!summary.raw_working);
+    assert_eq!(summary.attention, AttentionState::default());
+
+    // OSC 9;4;3 -> OSC 9;4;0 works while attached (Idle on finish, not Completed).
+    harness.feeder.send(b"\x1b]9;4;3\x07".to_vec());
+    eventually(|| handle.summary().raw_working);
+    harness.feeder.send(b"\x1b]9;4;0\x07".to_vec());
+    eventually(|| !handle.summary().raw_working);
+    assert_eq!(handle.summary().attention, AttentionState::default());
+
+    handle.detach(reattached.lease.token).unwrap();
+    harness.owner.shutdown();
+}
+
+#[test]
+fn paste_attachment_writes_bracketed_path_without_newline_and_clears_pending() {
+    struct StaticPath(PathBuf);
+    impl AttachmentPathResolver for StaticPath {
+        fn resolve(
+            &self,
+            _session_id: SessionId,
+            _attachment_id: AttachmentId,
+        ) -> Result<PathBuf, ErrorCode> {
+            Ok(self.0.clone())
+        }
+    }
+
+    let path = PathBuf::from(r"\\?\C:\Users\tester\attachments\clip.png");
+    let mut harness = harness_with(
+        AttachmentDeliveryPolicy::Unsupported,
+        CapabilitySet::default(),
+        Arc::new(StaticPath(path)),
+    );
+    let handle = harness.owner.handle();
+    let attached = handle.attach(viewport(1, 0, 6), 10).unwrap();
+    // Enable bracketed paste mode as Claude Code / Codex / modern shells do.
+    harness.feeder.send(b"\x1b[?2004h".to_vec());
+    eventually(|| {
+        handle
+            .snapshot(
+                ViewportGeneration::new(2).unwrap(),
+                RowRange {
+                    first: koru_session_protocol::RowIndex(0),
+                    count: 1,
+                },
+                20,
+            )
+            .unwrap()
+            .modes
+            .bracketed_paste
+    });
+
+    let attachment_id = AttachmentId::mint();
+    let attachment = Attachment {
+        id: attachment_id,
+        session_id: handle.id(),
+        kind: AttachmentKind::Image,
+        source: AttachmentSource::Clipboard,
+        media_type: "image/png".into(),
+        byte_count: 128,
+        dimensions: None,
+        status: AttachmentStatus::Pending,
+        delivery_mode: DeliveryMode::Unsupported,
+        delivery: DeliveryState::Pending,
+        turn_id: None,
+        preview_available: true,
+        created_at_ms: 10,
+    };
+    handle
+        .add_attachment(attached.lease.token, attachment)
+        .unwrap();
+    assert_eq!(handle.summary().pending_attachment_count, 1);
+
+    command(
+        &handle,
+        attached.lease.token,
+        RawCommand::PasteAttachment { attachment_id },
+    );
+
+    let expected = b"\x1b[200~C:\\Users\\tester\\attachments\\clip.png\x1b[201~";
+    eventually(|| {
+        let written = &harness.capture.0.lock().unwrap().bytes;
+        written.windows(expected.len()).any(|w| w == expected)
+    });
+    let written = harness.capture.0.lock().unwrap().bytes.clone();
+    assert!(
+        !written.ends_with(b"\r"),
+        "pasting an attachment must not submit a newline"
+    );
+    assert_eq!(handle.summary().pending_attachment_count, 0);
+    assert!(handle.attachments().is_empty());
+
+    harness.owner.shutdown();
+}

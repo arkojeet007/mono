@@ -63,6 +63,7 @@ fn sample_session(
         handover: HandoverState::Idle,
         model: None,
         origin,
+        raw_working: false,
         capabilities: CapabilitySet::default(),
         created_at_ms: 10,
     }
@@ -1924,6 +1925,7 @@ fn worktree_overview_empty_and_sessions_actions_and_state_mapping() {
         handover: Default::default(),
         model: None,
         origin: Default::default(),
+        raw_working: false,
         created_at_ms: 100,
     };
     assert_eq!(session_state_of(&summary), WorktreeSessionState::Idle);
@@ -1931,6 +1933,21 @@ fn worktree_overview_empty_and_sessions_actions_and_state_mapping() {
     assert_eq!(session_state_of(&summary), WorktreeSessionState::Working);
     summary.managed = Some(ManagedState::WaitingForApproval);
     assert_eq!(session_state_of(&summary), WorktreeSessionState::NeedsYou);
+
+    // Raw PTY session states: BackgroundOutput alone is not Working, raw_working
+    // drives Working, Completed drives Done, and clearing attention returns to Idle.
+    summary.managed = None;
+    summary.attention.reason = Some(koru_session_protocol::AttentionReason::BackgroundOutput);
+    summary.attention.unread_count = 3;
+    assert_eq!(session_state_of(&summary), WorktreeSessionState::Idle);
+    summary.raw_working = true;
+    assert_eq!(session_state_of(&summary), WorktreeSessionState::Working);
+    summary.raw_working = false;
+    summary.attention.reason = Some(koru_session_protocol::AttentionReason::Completed);
+    assert_eq!(session_state_of(&summary), WorktreeSessionState::Done);
+    summary.attention = AttentionState::default();
+    assert_eq!(session_state_of(&summary), WorktreeSessionState::Idle);
+
     summary.process = ProcessState::Exited { code: Some(0) };
     assert_eq!(session_state_of(&summary), WorktreeSessionState::Ended);
 

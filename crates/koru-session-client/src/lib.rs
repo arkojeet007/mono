@@ -1525,6 +1525,12 @@ impl SessionClient {
     }
 
     pub fn command(&self, command: SessionCommand) -> Result<(), ClientError> {
+        if command.action.minimum_protocol_version() > self.host.agreement.version {
+            return Err(ClientError::Session(SessionFailure {
+                code: ErrorCode::ProtocolIncompatible,
+                message: "host protocol version does not support this raw command".into(),
+            }));
+        }
         expect_ok(self.request(Request::Command { command })?)
     }
 

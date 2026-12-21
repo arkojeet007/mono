@@ -8,19 +8,73 @@
 //! me the option to open and copy"): a finished reply's absolute path — the
 //! whole of an inline code span, or a bare one in a sentence — is projected
 //! into the same link a citation is, so its card shows the path with *Open*
-//! and *Copy*. A Windows drive or share path, `~/…`, `file://…`, and a Unix
-//! path under a root a file lives in (`/home`, `/Users`, `/tmp`, …) count;
-//! `/api/v1` in a sentence does not. Code blocks are left alone, and nothing
-//! is linked while a reply is still arriving.
+//! and *Copy*. When the chat works in a folder, existing project-relative
+//! paths (inline code spans, bare paths, relative Markdown link targets, and
+//! relative Codex citations) resolve against that folder as well. A Windows
+//! drive or share path, `~/…`, `file://…`, and a Unix path under a root a
+//! file lives in (`/home`, `/Users`, `/tmp`, …) count; `/api/v1` in a
+//! sentence does not. Code blocks are left alone, and nothing is linked while
+//! a reply is still arriving.
 
-use std::{borrow::Cow, path::PathBuf};
+use std::{
+    borrow::Cow,
+    path::{Path, PathBuf},
+};
 
 const MARKER: &str = ":codex-file-citation{";
 const LINK_PREFIX: &str = "koru-file-citation:";
 
+#[cfg(test)]
+thread_local! {
+    static TEST_EXISTING_PATHS: std::cell::RefCell<Option<std::collections::HashSet<PathBuf>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_test_existing_paths(paths: Option<Vec<PathBuf>>) {
+    TEST_EXISTING_PATHS.with(|slot| {
+        *slot.borrow_mut() = paths.map(|items| items.into_iter().collect());
+    });
+}
+
+fn path_exists(path: &Path) -> bool {
+    #[cfg(test)]
+    {
+        TEST_EXISTING_PATHS.with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .is_some_and(|known| known.contains(path))
+        })
+    }
+    #[cfg(not(test))]
+    {
+        path.exists()
+    }
+}
+
 pub(crate) fn project(markdown: &str, streaming: bool) -> Cow<'_, str> {
+    project_in(markdown, streaming, None)
+}
+
+pub(crate) fn project_in<'a>(
+    markdown: &'a str,
+    streaming: bool,
+    working_folder: Option<&Path>,
+) -> Cow<'a, str> {
+    project_in_with(markdown, streaming, working_folder, path_exists)
+}
+
+pub(crate) fn project_in_with<'a>(
+    markdown: &'a str,
+    streaming: bool,
+    working_folder: Option<&Path>,
+    exists: impl Fn(&Path) -> bool,
+) -> Cow<'a, str> {
     let citations = markdown.contains(":codex-") || (streaming && markdown.contains(":cod"));
-    let paths = !streaming && (markdown.contains('/') || markdown.contains('\\'));
+    let paths = !streaming
+        && (markdown.contains('/')
+            || markdown.contains('\\')
+            || (working_folder.is_some() && (markdown.contains('`') || markdown.contains("]("))));
     if !citations && !paths {
         return Cow::Borrowed(markdown);
     }
@@ -38,18 +92,24 @@ pub(crate) fn project(markdown: &str, streaming: bool) -> Cow<'_, str> {
         } else if fenced {
             result.push_str(line);
         } else {
-            project_line(line, streaming, &mut result);
+            project_line(line, streaming, working_folder, &exists, &mut result);
         }
         rest = next;
     }
     Cow::Owned(result)
 }
 
-fn project_line(line: &str, streaming: bool, result: &mut String) {
+fn project_line(
+    line: &str,
+    streaming: bool,
+    working_folder: Option<&Path>,
+    exists: &impl Fn(&Path) -> bool,
+    result: &mut String,
+) {
     let mut rest = line;
     while let Some(tick) = rest.find('`') {
         let (before, after) = rest.split_at(tick);
-        project_prose(before, streaming, result);
+        project_prose(before, streaming, working_folder, exists, result);
         let ticks = after.bytes().take_while(|byte| *byte == b'`').count();
         let fence = &after[..ticks];
         let inside = &after[ticks..];
@@ -59,7 +119,12 @@ fn project_line(line: &str, streaming: bool, result: &mut String) {
             return;
         };
         let content = &inside[..close];
-        match (!streaming).then(|| local_path(content.trim())).flatten() {
+        let after_span = &inside[close + ticks..];
+        let in_link_label = inside_link_label(result, after_span);
+        let resolved = (!streaming && !in_link_label)
+            .then(|| resolve_code_span_path(content.trim(), working_folder, exists))
+            .flatten();
+        match resolved {
             // A span that is a path, and only a path: the same code, now a
             // link to the file.
             Some(path) => {
@@ -77,9 +142,72 @@ fn project_line(line: &str, streaming: bool, result: &mut String) {
                 result.push_str(fence);
             }
         }
-        rest = &inside[close + ticks..];
+        rest = after_span;
     }
-    project_prose(rest, streaming, result);
+    project_prose(rest, streaming, working_folder, exists, result);
+}
+
+/// Whether the current position in the output line is inside a Markdown link
+/// label `[...](...)`, so an inline code span there is not wrapped in a nested
+/// link.
+fn inside_link_label(emitted: &str, upcoming: &str) -> bool {
+    let current_line = emitted.rsplit('\n').next().unwrap_or(emitted);
+    let has_open_bracket = find_unclosed_open_bracket(current_line).is_some();
+    if !has_open_bracket {
+        return false;
+    }
+    // Look ahead on the same line for `](` before another `[`.
+    let bytes = upcoming.as_bytes();
+    let mut at = 0;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'\n' | b'[' => return false,
+            b'\\' => at = (at + 2).min(bytes.len()),
+            b']' if bytes.get(at + 1) == Some(&b'(') => return true,
+            _ => at += 1,
+        }
+    }
+    false
+}
+
+/// Position of the latest unclosed, unescaped `[` on `line`, if any.
+fn find_unclosed_open_bracket(line: &str) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let mut depth = 0usize;
+    let mut last_open = None;
+    let mut at = 0;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'\\' => at = (at + 2).min(bytes.len()),
+            b'[' => {
+                depth += 1;
+                last_open = Some(at);
+                at += 1;
+            }
+            b']' => {
+                if depth > 0 {
+                    depth -= 1;
+                    if depth == 0 {
+                        last_open = None;
+                    }
+                }
+                at += 1;
+            }
+            _ => at += 1,
+        }
+    }
+    (depth > 0).then_some(last_open).flatten()
+}
+
+/// Whether the latest unclosed `[` on the current line of `emitted` starts an
+/// image (`![alt](...)`) rather than a link.
+fn unclosed_bracket_is_image(emitted: &str) -> bool {
+    let current_line = emitted.rsplit('\n').next().unwrap_or(emitted);
+    let Some(open) = find_unclosed_open_bracket(current_line) else {
+        return false;
+    };
+    let bytes = current_line.as_bytes();
+    open > 0 && bytes[open - 1] == b'!' && (open < 2 || bytes[open - 2] != b'\\')
 }
 
 /// Where a run of exactly `ticks` backticks starts in `text`.
@@ -100,8 +228,15 @@ fn closing_ticks(text: &str, ticks: usize) -> Option<usize> {
     None
 }
 
-/// Prose with every bare local path in it made a link.
-fn link_paths(text: &str, streaming: bool, result: &mut String) {
+/// Prose with every bare local path and relative Markdown link target made a
+/// local file link.
+fn link_paths(
+    text: &str,
+    streaming: bool,
+    working_folder: Option<&Path>,
+    exists: &impl Fn(&Path) -> bool,
+    result: &mut String,
+) {
     if streaming {
         result.push_str(text);
         return;
@@ -109,8 +244,35 @@ fn link_paths(text: &str, streaming: bool, result: &mut String) {
     let mut copied = 0;
     let mut at = 0;
     while at < text.len() {
+        // Rewrite `[label](relative/path)` destinations when they resolve to an
+        // existing file under `working_folder` (leaving images `![...](...)`,
+        // URLs, and absolute paths untouched).
+        if let Some(root) = working_folder
+            && text[at..].starts_with("](")
+            && let Some((dest_len, raw_dest)) = markdown_link_destination(&text[at + 2..])
+        {
+            result.push_str(&text[copied..at]);
+            let is_image = unclosed_bracket_is_image(result);
+            let resolved = (!is_image)
+                .then(|| resolve_markdown_link_target(raw_dest, root, exists))
+                .flatten();
+            if let Some(path) = resolved {
+                result.push_str("](");
+                result.push_str(&encode_path(&path));
+                result.push(')');
+                at += 2 + dest_len;
+                copied = at;
+                continue;
+            }
+            // Leave the link untouched and skip past its destination so the
+            // bare-path scanner does not re-link inside `](...)`.
+            result.push_str(&text[at..at + 2 + dest_len]);
+            at += 2 + dest_len;
+            copied = at;
+            continue;
+        }
         let starts = text.is_char_boundary(at) && path_may_start(text, at);
-        if starts && let Some((len, path)) = bare_path(&text[at..]) {
+        if starts && let Some((len, path)) = bare_path(&text[at..], working_folder, exists) {
             result.push_str(&text[copied..at]);
             result.push('[');
             result.push_str(&escape_path_label(&text[at..at + len]));
@@ -124,6 +286,74 @@ fn link_paths(text: &str, streaming: bool, result: &mut String) {
         at += text[at..].chars().next().map_or(1, char::len_utf8);
     }
     result.push_str(&text[copied..]);
+}
+
+/// Extract the raw destination inside `(...)` starting right after `](`,
+/// returning `(consumed_len_including_closing_paren, destination_slice)`.
+fn markdown_link_destination(after_open: &str) -> Option<(usize, &str)> {
+    let bytes = after_open.as_bytes();
+    if bytes.is_empty() {
+        return None;
+    }
+    if bytes[0] == b'<' {
+        let mut at = 1;
+        while at < bytes.len() {
+            match bytes[at] {
+                b'\n' => return None,
+                b'\\' => at = (at + 2).min(bytes.len()),
+                b'>' => {
+                    let close = after_open[at + 1..].find(')')?;
+                    if after_open[at + 1..at + 1 + close]
+                        .bytes()
+                        .all(|b| b.is_ascii_whitespace())
+                    {
+                        return Some((at + 1 + close + 1, &after_open[1..at]));
+                    }
+                    return None;
+                }
+                _ => at += 1,
+            }
+        }
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut at = 0;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'\n' | b' ' | b'\t' => return None,
+            b'\\' => at = (at + 2).min(bytes.len()),
+            b'(' => {
+                depth += 1;
+                at += 1;
+            }
+            b')' => {
+                if depth == 0 {
+                    return Some((at + 1, &after_open[..at]));
+                }
+                depth -= 1;
+                at += 1;
+            }
+            _ => at += 1,
+        }
+    }
+    None
+}
+
+fn resolve_markdown_link_target(
+    raw_dest: &str,
+    working_folder: &Path,
+    exists: &impl Fn(&Path) -> bool,
+) -> Option<String> {
+    let trimmed = raw_dest.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let decoded = if trimmed.contains('%') {
+        Cow::Owned(percent_decoded(trimmed)?)
+    } else {
+        Cow::Borrowed(trimmed)
+    };
+    resolve_relative_path(decoded.as_ref(), working_folder, exists, true)
 }
 
 /// A path starts at the start of the text, after a space, or after an
@@ -140,15 +370,168 @@ fn path_may_start(text: &str, at: usize) -> bool {
 
 /// The bare path at the start of `text`: its length as written, and the
 /// path it names.
-fn bare_path(text: &str) -> Option<(usize, String)> {
+fn bare_path(
+    text: &str,
+    working_folder: Option<&Path>,
+    exists: &impl Fn(&Path) -> bool,
+) -> Option<(usize, String)> {
     let end = text
         .find(|c: char| {
             c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '|' | '`' | ')' | ']' | '*')
         })
         .unwrap_or(text.len());
     let token = text[..end].trim_end_matches(['.', ',', ';', ':', '!', '?']);
-    let path = local_path(token)?;
+    let path = local_path(token).or_else(|| {
+        working_folder.and_then(|root| resolve_relative_path(token, root, exists, false))
+    })?;
     Some((token.len(), path))
+}
+
+fn resolve_code_span_path(
+    text: &str,
+    working_folder: Option<&Path>,
+    exists: &impl Fn(&Path) -> bool,
+) -> Option<String> {
+    local_path(text)
+        .or_else(|| working_folder.and_then(|root| resolve_relative_path(text, root, exists, true)))
+}
+
+/// Strip an optional trailing line/column locator (`#L10`, `#L10-L20`, `:10`,
+/// `:10:4`, `:10-20`) so the underlying file path can be resolved on disk while
+/// the visible link keeps the exact text the assistant wrote.
+fn strip_line_locator(text: &str) -> &str {
+    if let Some((head, fragment)) = text.rsplit_once('#')
+        && !head.is_empty()
+        && is_line_fragment(fragment)
+    {
+        return head;
+    }
+    if let Some((head, suffix)) = text.rsplit_once(':')
+        && !head.is_empty()
+        && is_line_suffix(suffix)
+    {
+        if let Some((head2, line)) = head.rsplit_once(':')
+            && !head2.is_empty()
+            && line.bytes().all(|b| b.is_ascii_digit())
+            && !line.is_empty()
+        {
+            return head2;
+        }
+        return head;
+    }
+    text
+}
+
+fn is_line_fragment(fragment: &str) -> bool {
+    let rest = match fragment
+        .strip_prefix('L')
+        .or_else(|| fragment.strip_prefix('l'))
+    {
+        Some(rest) if !rest.is_empty() => rest,
+        _ => return false,
+    };
+    let mut parts = rest.split('-');
+    let Some(first) = parts.next() else {
+        return false;
+    };
+    if !is_line_col_digits(first) {
+        return false;
+    }
+    match parts.next() {
+        None => true,
+        Some(second) if parts.next().is_none() => {
+            let second = second
+                .strip_prefix('L')
+                .or_else(|| second.strip_prefix('l'))
+                .unwrap_or(second);
+            is_line_col_digits(second)
+        }
+        _ => false,
+    }
+}
+
+fn is_line_col_digits(part: &str) -> bool {
+    if part.is_empty() {
+        return false;
+    }
+    if let Some((line, col)) = part.split_once(['C', 'c']) {
+        !line.is_empty()
+            && !col.is_empty()
+            && line.bytes().all(|b| b.is_ascii_digit())
+            && col.bytes().all(|b| b.is_ascii_digit())
+    } else {
+        part.bytes().all(|b| b.is_ascii_digit())
+    }
+}
+
+fn is_line_suffix(suffix: &str) -> bool {
+    if suffix.is_empty() {
+        return false;
+    }
+    if let Some((start, end)) = suffix.split_once('-') {
+        !start.is_empty()
+            && !end.is_empty()
+            && start.bytes().all(|b| b.is_ascii_digit())
+            && end.bytes().all(|b| b.is_ascii_digit())
+    } else {
+        suffix.bytes().all(|b| b.is_ascii_digit())
+    }
+}
+
+/// Resolve a project-relative path under `working_folder` if it exists there.
+///
+/// Rejects URLs, absolute paths, and `..` traversal. Single-segment names
+/// (without `/` or `\`) are accepted only when `allow_single_segment` is true
+/// (inline code spans and explicit Markdown links) and the name contains a `.`
+/// (e.g. `README.md`, `Cargo.toml`) so plain identifiers like `target` or
+/// `docs` do not turn into spurious links.
+fn resolve_relative_path(
+    text: &str,
+    working_folder: &Path,
+    exists: &impl Fn(&Path) -> bool,
+    allow_single_segment: bool,
+) -> Option<String> {
+    if text.is_empty()
+        || text.contains(char::is_control)
+        || text.contains('\n')
+        || text.contains("://")
+        || text.starts_with('#')
+        || text.starts_with('/')
+        || text.starts_with('\\')
+        || text.starts_with("~/")
+        || text.starts_with("mailto:")
+        || text.starts_with("koru:")
+        || text.starts_with(LINK_PREFIX)
+        || is_absolute_path(text)
+    {
+        return None;
+    }
+    let clean = strip_line_locator(text);
+    if clean.is_empty() || clean.contains(['*', '?', '<', '>', '|', '"']) || clean.contains(':') {
+        return None;
+    }
+    let has_separator = clean.contains('/') || clean.contains('\\');
+    if !has_separator {
+        if !allow_single_segment || !clean.contains('.') || clean.chars().all(|c| c == '.') {
+            return None;
+        }
+    }
+    let mut candidate = working_folder.to_path_buf();
+    let mut segments = 0usize;
+    for part in clean.split(['/', '\\']) {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if part == ".." {
+            return None;
+        }
+        candidate.push(part);
+        segments += 1;
+    }
+    if segments == 0 {
+        return None;
+    }
+    exists(&candidate).then(|| candidate.to_string_lossy().into_owned())
 }
 
 /// The roots a Unix file lives under, so a route such as `/api/v1` in a
@@ -163,6 +546,10 @@ fn local_path(text: &str) -> Option<String> {
     if text.is_empty() || text.contains(char::is_control) || text.contains('\n') {
         return None;
     }
+    if let Some(path) = file_uri_to_local_path(text) {
+        return Some(path);
+    }
+    let text = strip_line_locator(text);
     let bytes = text.as_bytes();
     // A drive: `C:\…` or `C:/…`, with something after the root.
     if bytes.len() > 3
@@ -188,16 +575,6 @@ fn local_path(text: &str) -> Option<String> {
                 .into_owned(),
         );
     }
-    if let Some(rest) = text.strip_prefix("file://") {
-        let rest = rest.strip_prefix("localhost").unwrap_or(rest);
-        let decoded = percent_decoded(rest)?;
-        // `file:///C:/…` names a drive.
-        let path = match decoded.as_bytes() {
-            [b'/', drive, b':', ..] if drive.is_ascii_alphabetic() => decoded[1..].to_owned(),
-            _ => decoded,
-        };
-        return (is_absolute_path(&path) && path.len() > 1).then_some(path);
-    }
     if let Some(rest) = text.strip_prefix('/') {
         let mut segments = rest.split('/');
         let first = segments.next()?;
@@ -205,6 +582,25 @@ fn local_path(text: &str) -> Option<String> {
             .then(|| text.to_owned());
     }
     None
+}
+
+fn file_uri_to_local_path(text: &str) -> Option<String> {
+    let rest = text.strip_prefix("file://")?;
+    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+    if !rest.starts_with('/') {
+        return None;
+    }
+    let rest = rest.split('#').next().unwrap_or(rest);
+    let decoded = percent_decoded(rest)?;
+    if decoded.contains(char::is_control) || decoded.contains('\n') {
+        return None;
+    }
+    // `file:///C:/…` names a drive.
+    let path = match decoded.as_bytes() {
+        [b'/', drive, b':', ..] if drive.is_ascii_alphabetic() => decoded[1..].to_owned(),
+        _ => decoded,
+    };
+    (is_absolute_path(&path) && path.len() > 1).then_some(path)
 }
 
 fn percent_decoded(text: &str) -> Option<String> {
@@ -237,10 +633,16 @@ fn escape_path_label(path: &str) -> String {
     out
 }
 
-fn project_prose(line: &str, streaming: bool, result: &mut String) {
+fn project_prose(
+    line: &str,
+    streaming: bool,
+    working_folder: Option<&Path>,
+    exists: &impl Fn(&Path) -> bool,
+    result: &mut String,
+) {
     let mut rest = line;
     while let Some(start) = rest.find(MARKER) {
-        link_paths(&rest[..start], streaming, result);
+        link_paths(&rest[..start], streaming, working_folder, exists, result);
         let directive = &rest[start + MARKER.len()..];
         let Some(end) = directive_end(directive) else {
             if !streaming {
@@ -268,7 +670,13 @@ fn project_prose(line: &str, streaming: bool, result: &mut String) {
         let title = format!("{kind}: {label}{locator}");
         if streaming {
             result.push_str(&title);
-        } else if let Some(path) = path.as_deref().filter(|path| is_absolute_path(path)) {
+        } else if let Some(path) = path.as_deref().and_then(|path| {
+            if is_absolute_path(path) {
+                Some(path.to_owned())
+            } else {
+                working_folder.and_then(|root| resolve_relative_path(path, root, exists, true))
+            }
+        }) {
             result.push('[');
             result.push_str(&escape_label(&title));
             result.push_str("](");
@@ -295,7 +703,7 @@ fn project_prose(line: &str, streaming: bool, result: &mut String) {
         result.push_str(&rest[..start]);
         return;
     }
-    link_paths(rest, streaming, result);
+    link_paths(rest, streaming, working_folder, exists, result);
 }
 
 fn attribute(input: &str, name: &str) -> Option<String> {
@@ -378,17 +786,19 @@ fn encode_path(path: &str) -> String {
 }
 
 pub(crate) fn path_from_link(url: &str) -> Option<PathBuf> {
-    let hex = url.strip_prefix(LINK_PREFIX)?;
-    if hex.len() % 2 != 0 || hex.len() > 32_768 {
-        return None;
+    if let Some(hex) = url.strip_prefix(LINK_PREFIX) {
+        if hex.len() % 2 != 0 || hex.len() > 32_768 {
+            return None;
+        }
+        let bytes = hex
+            .as_bytes()
+            .chunks_exact(2)
+            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
+            .collect::<Option<Vec<_>>>()?;
+        let path = String::from_utf8(bytes).ok()?;
+        return is_absolute_path(&path).then(|| PathBuf::from(path));
     }
-    let bytes = hex
-        .as_bytes()
-        .chunks_exact(2)
-        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
-        .collect::<Option<Vec<_>>>()?;
-    let path = String::from_utf8(bytes).ok()?;
-    is_absolute_path(&path).then(|| PathBuf::from(path))
+    file_uri_to_local_path(url).map(PathBuf::from)
 }
 
 fn is_absolute_path(path: &str) -> bool {
@@ -546,5 +956,120 @@ mod tests {
             path_from_link(url),
             Some(PathBuf::from("/home/ada/report.txt"))
         );
+    }
+
+    #[test]
+    fn project_relative_code_spans_bare_paths_and_links_resolve_under_working_folder() {
+        let root = if cfg!(windows) {
+            Path::new(r"C:\work\koru-mono")
+        } else {
+            Path::new("/work/koru-mono")
+        };
+        let draft = root
+            .join("docs")
+            .join("features")
+            .join("object-links")
+            .join("TECHNICAL.rev1.md");
+        let readme = root.join("README.md");
+        let lib_rs = root
+            .join("crates")
+            .join("koru-ai-ui")
+            .join("src")
+            .join("lib.rs");
+        let known = [draft.clone(), readme.clone(), lib_rs.clone()];
+        let exists = |path: &Path| known.iter().any(|candidate| candidate == path);
+
+        // Inline code path (with trailing period outside backticks).
+        let source = "The technical draft is ready for your review: `docs/features/object-links/TECHNICAL.rev1.md`.";
+        let shown = project_in_with(source, false, Some(root), exists);
+        assert_eq!(link_of(&shown), Some(draft.clone()));
+        let blocks = koru_import_markdown::parse(&shown);
+        let koru_import_markdown::Block::Text(block) = &blocks[0] else {
+            panic!()
+        };
+        assert_eq!(
+            block.text,
+            "The technical draft is ready for your review: docs/features/object-links/TECHNICAL.rev1.md."
+        );
+        assert_eq!(block.links.len(), 1);
+
+        // Inline code with line/column locator keeps the displayed text and links the file.
+        let ranged = project_in_with(
+            "See `crates/koru-ai-ui/src/lib.rs:3849:12` and `README.md#L10-L20`.",
+            false,
+            Some(root),
+            exists,
+        );
+        let blocks = koru_import_markdown::parse(&ranged);
+        let koru_import_markdown::Block::Text(block) = &blocks[0] else {
+            panic!()
+        };
+        assert_eq!(block.links.len(), 2);
+        assert_eq!(path_from_link(&block.links[0].url), Some(lib_rs.clone()));
+        assert_eq!(path_from_link(&block.links[1].url), Some(readme.clone()));
+
+        // Bare relative path in prose strips trailing punctuation.
+        let bare = project_in_with(
+            "Review docs/features/object-links/TECHNICAL.rev1.md. Thanks!",
+            false,
+            Some(root),
+            exists,
+        );
+        assert_eq!(link_of(&bare), Some(draft.clone()));
+
+        // Markdown link with relative destination (both plain and inline-code labels).
+        let md_link = project_in_with(
+            "Open [TECHNICAL.rev1.md](docs/features/object-links/TECHNICAL.rev1.md) or [`lib.rs`](crates/koru-ai-ui/src/lib.rs#L10).",
+            false,
+            Some(root),
+            exists,
+        );
+        let blocks = koru_import_markdown::parse(&md_link);
+        let koru_import_markdown::Block::Text(block) = &blocks[0] else {
+            panic!()
+        };
+        assert_eq!(block.links.len(), 2);
+        assert_eq!(path_from_link(&block.links[0].url), Some(draft.clone()));
+        assert_eq!(path_from_link(&block.links[1].url), Some(lib_rs.clone()));
+        assert!(
+            !md_link.contains("[["),
+            "code span inside a link label must not double-wrap: {md_link}"
+        );
+
+        // Traversal, missing files, images, fenced code, and streaming stay untouched.
+        for untouched in [
+            "Missing `docs/does-not-exist.md` and `../outside.md`",
+            "Image ![draft](docs/features/object-links/TECHNICAL.rev1.md)",
+            "```md\ndocs/features/object-links/TECHNICAL.rev1.md\n```",
+            "Identifier `docs` without extension",
+        ] {
+            assert_eq!(
+                project_in_with(untouched, false, Some(root), exists),
+                untouched,
+                "{untouched}"
+            );
+        }
+        assert_eq!(
+            project_in_with(source, true, Some(root), exists),
+            source,
+            "streaming never links relative paths"
+        );
+    }
+
+    #[test]
+    fn file_uris_resolve_in_path_from_link_and_reject_remote_hosts() {
+        assert_eq!(
+            path_from_link("file:///C:/work/koru/TECHNICAL.rev1.md#L10-L20"),
+            Some(PathBuf::from("C:/work/koru/TECHNICAL.rev1.md"))
+        );
+        assert_eq!(
+            path_from_link("file:///home/ada/My%20Doc.md"),
+            Some(PathBuf::from("/home/ada/My Doc.md"))
+        );
+        assert_eq!(
+            address_for_card("file:///C:/work/koru/TECHNICAL.rev1.md#L10"),
+            "C:/work/koru/TECHNICAL.rev1.md"
+        );
+        assert_eq!(path_from_link("file://server/share/doc.md"), None);
     }
 }

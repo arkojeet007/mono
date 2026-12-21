@@ -276,6 +276,9 @@ impl MainView {
         self.explore.pins_menu_needed = false;
     }
     pub(super) fn refresh_mini_app_pins(&mut self) {
+        if !koru_features::mini_apps() {
+            return;
+        }
         if !self.mini_app_pins.refresh_pending && self.pin_scope().is_some() {
             let scope = self.pin_scope();
             let epoch = self.mini_app_pins.epoch;
@@ -291,6 +294,16 @@ impl MainView {
         })
     }
     pub(super) fn maintain_mini_app_pins(&mut self) -> bool {
+        if !koru_features::mini_apps() {
+            let had_visible = !self.explore.mini_app_pins.is_empty()
+                || self.mini_app_pins.menu.is_some()
+                || self.mini_app_pins.scope.is_some()
+                || self.explore.pins_menu_needed;
+            if had_visible {
+                self.invalidate_mini_app_pin_scope();
+            }
+            return had_visible;
+        }
         let scope = self.pin_scope();
         let mut changed = false;
         if self.mini_app_pins.scope != scope {
@@ -512,6 +525,9 @@ impl MainView {
         true
     }
     pub(super) fn open_mini_app_pin(&mut self, id: PinId) -> bool {
+        if !koru_features::mini_apps() {
+            return false;
+        }
         let version = self
             .explore
             .mini_app_pins
@@ -539,6 +555,9 @@ impl MainView {
         self.mini_app_pins.highlight = id;
     }
     pub(super) fn open_mini_app_pins(&mut self, highlight: Option<PinId>) -> bool {
+        if !koru_features::mini_apps() {
+            return false;
+        }
         self.refresh_mini_app_pins();
         if self.explore.mini_app_pins.is_empty() && self.mini_app_pins.failed_rail.is_none() {
             return false;

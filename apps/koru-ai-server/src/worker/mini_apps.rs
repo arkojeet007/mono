@@ -187,6 +187,9 @@ impl WorkerState {
         host: Option<HostContext>,
         refinement: Option<mini_apps::RefinementContext>,
     ) -> Vec<AiToolDefinition> {
+        if !koru_features::mini_apps() {
+            return Vec::new();
+        }
         let managed = managed_tools_available(provider, self.managed_mini_apps);
         let supported = managed
             || matches!(

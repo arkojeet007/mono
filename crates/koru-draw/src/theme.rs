@@ -2899,14 +2899,14 @@ pub mod role {
         };
         TextStyle::new(app_metrics(m), MEDIUM)
     }
-    /// Fixed-grid terminal cells. It follows application density but remains
-    /// regular weight; SGR owns the four typed face combinations.
+    /// Fixed-grid terminal cells. Follows application density and the chosen
+    /// app text size, while remaining regular weight; SGR owns bold/italic.
     pub fn terminal() -> TextStyle {
         let m = match density() {
             Density::Compact => text_metrics::SM,
             Density::Normal | Density::Comfortable => text_metrics::UI_BODY,
         };
-        TextStyle::new(m, FontWeight::Regular)
+        TextStyle::new(app_metrics(m), FontWeight::Regular)
     }
     /// The document body. Compact 14/21, Normal 16/24, Comfortable 18/27.
     pub fn body() -> TextStyle {

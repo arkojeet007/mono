@@ -66,6 +66,7 @@ fn summary(id: SessionId, process: ProcessState) -> SessionSummary {
         handover: Default::default(),
         model: None,
         origin: Default::default(),
+        raw_working: false,
         created_at_ms: 1,
     }
 }

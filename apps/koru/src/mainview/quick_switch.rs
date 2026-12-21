@@ -310,6 +310,7 @@ impl QuickSwitch {
                 let (word, color) = match status {
                     StatusMark::Spinner { color, .. } => ("Running", color),
                     StatusMark::Question(color) => ("Needs you", color),
+                    StatusMark::Done(color) => ("Done", color),
                     StatusMark::Dot(color) => ("New", color),
                 };
                 let text = engine.simple_layout(word, theme::role::hint());

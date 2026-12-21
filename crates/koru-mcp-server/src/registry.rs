@@ -980,7 +980,7 @@ pub fn koru_ai_tool_catalog() -> Vec<WorkspaceTool> {
         .into_iter()
         .filter(|tool| spec(&tool.name).is_some_and(|entry| is_eligible(entry, &selection)))
         .collect();
-    if selection.families.contains(HandlerFamily::MiniApp) {
+    if koru_features::mini_apps() && selection.families.contains(HandlerFamily::MiniApp) {
         for definition in koru_ai_core::mini_apps::definitions() {
             if spec(&definition.name).is_some_and(|entry| is_eligible(entry, &selection))
                 && !tools

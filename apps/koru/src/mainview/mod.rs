@@ -2173,7 +2173,7 @@ impl MainView {
                 let mut chat = Box::new(ChatSurface::new_at(
                     koru_workspace_host::cli::root_from_args(),
                 ));
-                chat.offer_mini_apps(true);
+                chat.offer_mini_apps(koru_features::mini_apps());
                 // Koru has a Settings tab: the picker's + opens *Agent
                 // providers*.
                 chat.offer_agent_settings(true);
@@ -7604,7 +7604,9 @@ impl MainView {
         relabeled |= self.refresh_bot_tabs();
         let mut changed =
             relabeled || status_structural || step_changed || elsewhere || mini_apps_changed;
-        if !self.explore.showing_chats() {
+        let showing_chats = self.explore.showing_chats();
+        let showing_code = self.explore.showing_code();
+        if !showing_chats && !showing_code {
             return (changed, status_frame_tick);
         }
         self.explore.start_chats(crate::search::gateway_root());
@@ -7616,13 +7618,19 @@ impl MainView {
         if list_changed {
             surface.refresh();
         }
-        changed |= surface.poll();
+        let polled = surface.poll();
+        changed |= polled;
         // A chat this view deleted is gone from every tab that showed it:
         // a tab over a deleted chat would answer its next message with an
         // error about something the person already chose to remove.
+        let mut deleted_any = false;
         for chat in self.explore.chats_mut().take_deleted_chats() {
             changed |= self.close_ai_chat_tabs(chat);
             chat_status::forget(chat);
+            deleted_any = true;
+        }
+        if showing_code && (polled || deleted_any || list_changed || status_structural) {
+            changed |= self.sync_code_surfaces();
         }
         (changed, status_frame_tick)
     }
@@ -13613,13 +13621,15 @@ impl View for MainView {
         }
         let handled = MainView::key(self, ws, key, text, mods);
         self.service_launchers();
+        let attachment_opened = self.open_pending_ai_attachment();
+        let terminal_opened = self.open_pending_terminal();
+        self.reveal_paths_from_chat();
         let before = ws.version();
         let acted = self.drain_trash_all(ws);
         if ws.version() != before {
             self.adopt_siblings(ws);
         }
-        if handled || acted {}
-        handled || acted
+        handled || acted || attachment_opened || terminal_opened
     }
 
     fn mouse_down(&mut self, ws: &mut WorkspaceDoc, x: f32, y: f32, ctrl: bool) -> bool {
@@ -13672,13 +13682,14 @@ impl View for MainView {
         let handled = self.page_press(ws, x, y, ctrl) || MainView::mouse_down(self, ws, x, y, ctrl);
         self.service_launchers();
         let attachment_opened = self.open_pending_ai_attachment();
+        let terminal_opened = self.open_pending_terminal();
+        self.reveal_paths_from_chat();
         let before = ws.version();
         let acted = self.drain_trash_all(ws);
         if ws.version() != before {
             self.adopt_siblings(ws);
         }
-        if handled || acted {}
-        handled || acted || attachment_opened
+        handled || acted || attachment_opened || terminal_opened
     }
 
     fn mouse_up(&mut self, ws: &mut WorkspaceDoc) -> bool {
@@ -14710,13 +14721,14 @@ impl View for MainView {
         {
             return support.cursor_icon();
         }
-        // The delegation modal owns the pointer while it stands — `mouse_move`
-        // answers it before `move_to` and `search`, so theirs is stale — and it
-        // draws a scrim, so the tab underneath must not be asked. Without this
-        // the cursor fell through to the document and the row behind the
-        // *Cancel* / *Delegate* pair made the pointer an I-beam.
-        if let Some(modal) = &self.delegation {
-            return modal.cursor();
+        // Every modal surface behind `delegation_open` (the assignment
+        // composer, the artifact popup, and the delegation modal) owns the
+        // pointer while it stands — `mouse_move` answers it before `move_to`
+        // and `search`, so theirs is stale — and the tab underneath must not
+        // be asked. Without this the cursor fell through to the document and
+        // the rows behind the controls made the pointer an I-beam.
+        if let Some(cursor) = self.delegation_cursor() {
+            return cursor;
         }
         // The recording modal's own table: text over a field, press over a
         // control, and never the document's cursor leaking through the scrim.
@@ -18745,9 +18757,11 @@ impl View for MainView {
             self.workspaces_poll_due
                 .map(|at| (at, "view:workspaces_poll")),
             self.run_pill_deadline().map(|at| (at, "view:run_pill")),
-            // **Only while an answer is owed** to a Chats view that is
-            // showing: an idle list is never a reason to wake.
-            (self.explore.showing_chats() && self.explore.chats_awaiting()).then(|| {
+            // **Only while an answer is owed** to a Chats or Projects view
+            // that is showing: an idle list is never a reason to wake.
+            ((self.explore.showing_chats() || self.explore.showing_code())
+                && self.explore.chats_awaiting())
+            .then(|| {
                 (
                     Instant::now() + std::time::Duration::from_millis(50),
                     "view:explore_chats",

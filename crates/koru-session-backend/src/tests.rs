@@ -502,7 +502,10 @@ fn v10_managed_and_presented_capabilities_are_explicit() {
     // routed through the backend's off-thread two-lane worker.
     // **v28 is the worktree creation's progress**: one more read behind the
     // same capability, asked while a creation runs.
-    assert_eq!(offer.versions.max, 28);
+    // **v29 is `RawCommand::PasteAttachment`**: raw terminal Ctrl+V image paste
+    // delivers an ingested attachment's rooted path into the PTY without
+    // exposing storage paths on the wire.
+    assert_eq!(offer.versions.max, 29);
     assert!(
         offer
             .capabilities

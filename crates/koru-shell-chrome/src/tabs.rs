@@ -676,20 +676,22 @@ fn draw_tab(
             y + m.baseline - (m.ascent - m.descent) * 0.5
         })
     });
-    // A working chat's ring, and a waiting chat's question mark, take the
-    // icon's slot; the icon comes back when the work ends or the question
-    // is answered (koru-ai D83).
+    // A working session/chat's ring, waiting question mark, or completed done
+    // mark takes the icon's slot; the provider/default icon returns when work
+    // is viewed or idle (koru-ai D83).
     let icon_slot = Rect::new(icon_x, pill.y, crate::PAGE_ICON_SLOT, pill.h);
     let replaced = matches!(
         tab.status,
         Some(
             crate::status_mark::StatusMark::Spinner { .. }
                 | crate::status_mark::StatusMark::Question(_)
+                | crate::status_mark::StatusMark::Done(_)
         )
     );
     if let Some(
         mark @ (crate::status_mark::StatusMark::Spinner { .. }
-        | crate::status_mark::StatusMark::Question(_)),
+        | crate::status_mark::StatusMark::Question(_)
+        | crate::status_mark::StatusMark::Done(_)),
     ) = tab.status
     {
         crate::status_mark::draw(scene, root, engine, icon_slot, mark);

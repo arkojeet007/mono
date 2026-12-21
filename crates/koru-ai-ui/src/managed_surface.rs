@@ -1180,6 +1180,7 @@ impl ChatSurface {
                         MessageState::Interrupted
                     },
                     markdown: live.text.clone(),
+                    working_folder: None,
                     display: shown.to_owned(),
                     links: vec![],
                     wrap_width: bot_presentation::wrap_width(ChatRole::Assistant, width, true),

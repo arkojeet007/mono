@@ -1667,13 +1667,11 @@ fn attach<S: BackendSink>(
             events,
         );
     }
+    let current = active.as_ref().expect("active session was installed");
     if !context.attachment_worker.load(attachments::Target {
         session_id,
-        lease: active
-            .as_ref()
-            .expect("active session was installed")
-            .lease
-            .token,
+        lease: current.lease.token,
+        raw: matches!(current.mode, SessionMode::RawPty),
     }) {
         send(context.sink, BackendEvent::Backpressure);
     }
@@ -1770,6 +1768,7 @@ fn route_pending_input<S: BackendSink>(
     let target = attachments::Target {
         session_id: current.session_id,
         lease: current.lease.token,
+        raw: matches!(current.mode, SessionMode::RawPty),
     };
     let queued = match intent {
         PendingInputIntent::AcquireClipboardImage => worker.clipboard_image(target),
@@ -1803,6 +1802,7 @@ fn route_clipboard<S: BackendSink>(
             worker.terminal_paste(attachments::Target {
                 session_id: current.session_id,
                 lease: current.lease.token,
+                raw: matches!(current.mode, SessionMode::RawPty),
             })
         }
     };

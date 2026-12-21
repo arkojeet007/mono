@@ -7619,6 +7619,12 @@ pub struct KoruMcp {
 }
 impl KoruMcp {
     fn mini_app_call(&self, name: &str, arguments: Value) -> CallToolResult {
+        if !koru_features::mini_apps() {
+            return CallToolResult::structured_error(json!({
+                "code": "mini_app_unavailable",
+                "message": "Mini-apps are disabled in this build.",
+            }));
+        }
         if let Some(refusal) = self.toolsets.refusal(name) {
             return refusal;
         }
@@ -8390,11 +8396,13 @@ impl ServerHandler for KoruMcp {
     ) -> Result<rmcp::model::ListToolsResult, ErrorData> {
         let cursor = request.and_then(|request| request.cursor);
         let mut tools = self.tool_router.list_all();
-        tools.extend(
-            mini_apps::tools()
-                .into_iter()
-                .filter(|tool| self.toolsets.refusal(&tool.name).is_none()),
-        );
+        if koru_features::mini_apps() {
+            tools.extend(
+                mini_apps::tools()
+                    .into_iter()
+                    .filter(|tool| self.toolsets.refusal(&tool.name).is_none()),
+            );
+        }
         // The view tools, each listed while the tool it is listed with is.
         // Kept in the router's order, by name, so the pages stay the same
         // pages.

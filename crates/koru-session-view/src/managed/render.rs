@@ -51,6 +51,7 @@ struct ManagedStyleEpoch {
     font: theme::FontChoice,
     scale_bits: u32,
     width_bits: u32,
+    app_text_size_bits: u32,
 }
 
 impl ManagedStyleEpoch {
@@ -61,6 +62,7 @@ impl ManagedStyleEpoch {
             font: theme::ui_font(),
             scale_bits: scale.to_bits(),
             width_bits: width.to_bits(),
+            app_text_size_bits: theme::app_text_size().to_bits(),
         }
     }
 }

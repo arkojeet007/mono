@@ -64,6 +64,7 @@ fn session(id: SessionId, parent: Option<SessionId>, process: ProcessState) -> S
         handover: Default::default(),
         model: None,
         origin: Default::default(),
+        raw_working: false,
         created_at_ms: 0,
     }
 }

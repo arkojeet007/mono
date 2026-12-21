@@ -119,11 +119,47 @@ fn local_reference_tile_keeps_its_path_for_open_and_save() {
         created_at: koru_ai_core::Timestamp::from_millis(1),
     };
     assert_eq!(Tile::of(&sent), pending);
-    let request = AttachmentOpenRequest::from_tile(ChatId::new(), &pending);
+    let request = AttachmentOpenRequest::from_tile(ChatId::new(), &pending, false);
     assert_eq!(
         request.reference_path.as_deref(),
         Some(std::path::Path::new("C:/Reports/Quarterly review.pdf"))
     );
+    assert!(!request.owned);
+}
+
+#[test]
+fn opening_a_pasted_text_tile_carries_owned_scope_for_bot_chats() {
+    let chat = ChatId::new();
+    let tile = Tile::of(&ChatAttachment {
+        id: ChatAttachmentId::new(),
+        message_id: None,
+        ordinal: None,
+        kind: AttachmentKind::File,
+        source: AttachmentSource::Clipboard,
+        file_name: "Pasted text.txt".into(),
+        media_type: "text/plain".into(),
+        byte_count: 42,
+        dimensions: None,
+        origin: None,
+        reference_path: None,
+        created_at: koru_ai_core::Timestamp::from_millis(1),
+    });
+
+    let mut ordinary = ChatSurface::new();
+    assert!(ordinary.open_tile(chat, &tile));
+    let req = ordinary
+        .take_attachment_open_request()
+        .expect("ordinary open request");
+    assert_eq!(req.preview, AttachmentPreview::Text);
+    assert!(!req.owned);
+
+    let mut owned = ChatSurface::new_owned_at(None);
+    assert!(owned.open_tile(chat, &tile));
+    let req = owned
+        .take_attachment_open_request()
+        .expect("owned open request");
+    assert_eq!(req.preview, AttachmentPreview::Text);
+    assert!(req.owned);
 }
 
 fn surface_with_agent_chat() -> (ChatSurface, ChatId, std::sync::mpsc::Receiver<Command>) {

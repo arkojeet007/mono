@@ -402,6 +402,9 @@ impl MainView {
                         .unwrap_or_default();
                     changed |= view.set_status(status, still);
                     turning |= status.animating(still);
+                } else if let super::tab::TabView::Session(sess) = &mut tab.view {
+                    changed |= sess.set_reduced_motion(still);
+                    turning |= sess.status_animating(still);
                 }
             }
         }
@@ -454,6 +457,10 @@ impl MainView {
             let active = group.active();
             for (index, tab) in group.tabs().iter().enumerate() {
                 if parked_assignment(&tab.view, index == active) {
+                    continue;
+                }
+                if let super::tab::TabView::Session(sess) = &tab.view {
+                    turning |= sess.status_animating(self.reduced_motion);
                     continue;
                 }
                 let Some(view) = tab.view.chat_view() else {

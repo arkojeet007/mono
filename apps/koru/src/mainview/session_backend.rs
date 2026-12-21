@@ -429,6 +429,7 @@ impl MainView {
         };
         let tab = Tab::session(view, &label);
         let id = tab.id;
+        self.record_jump();
         match split {
             Some(side) => self.split_with(tab, side),
             None => {
@@ -515,6 +516,13 @@ impl MainView {
     }
 
     fn open_session_tab(&mut self, session: SessionId, watching: bool) -> bool {
+        // Standing still is not a jump (matching `open_ai_chat_tab_at`).
+        if matches!(
+            &self.tabs().active_tab().view,
+            TabView::Session(view) if view.session == Some(session)
+        ) {
+            return true;
+        }
         let showing = self.session_tab_for(session).and_then(|tab_id| {
             self.panes.iter_groups().find_map(|(path, group)| {
                 group
@@ -525,12 +533,17 @@ impl MainView {
             })
         });
         if let Some((path, index)) = showing {
-            // Focus, never duplicate: one window holds one controller, and a
-            // second tab on the same session would be two claims on it.
+            // Record the jump *before* changing pane focus so cross-pane
+            // jumps remember the tab we came from, and focus never duplicates
+            // a session tab.
+            self.record_jump();
             self.panes.set_focus(path);
-            self.select(index);
+            let _ = self.select(index);
+            self.ensure_tab_visible(index);
+            let _ = self.settle_session_tabs();
             return true;
         }
+        self.record_jump();
         // Owned before the mutable builder borrow: the label and the stable
         // profile key both come from the catalog summary when it is known, so
         // a navigator-opened tab carries the key its later capture needs.
@@ -904,7 +917,7 @@ impl MainView {
     /// gives it up, and a non-session active tab means the window holds none.
     /// Edge-triggered on the active tab's identity, so a failed attach is
     /// presented once rather than retried every pass.
-    fn settle_session_tabs(&mut self) -> bool {
+    pub(super) fn settle_session_tabs(&mut self) -> bool {
         // The active flag on every session surface — R2's inactive-tab rule.
         // Each group's own active tab is the flag's answer for the surfaces
         // in that group.
@@ -1393,6 +1406,11 @@ impl MainView {
                                 }
                                 if view.surface.managed_state != summary.managed {
                                     view.surface.managed_state = summary.managed;
+                                    changed = true;
+                                }
+                                let next_state =
+                                    crate::code::worktree_view::session_state_of(summary);
+                                if view.set_session_state(next_state) {
                                     changed = true;
                                 }
                             }
@@ -2017,6 +2035,7 @@ impl MainView {
             view.session = Some(session_id);
         }
         view.resume_fallback = None;
+        let cleared_done = view.clear_done_state();
         if raw {
             // The surface arms its own sized-snapshot wait and answers the
             // grid the first acceptable snapshot must arrive at; the backend
@@ -2031,7 +2050,7 @@ impl MainView {
                     .resumed_external_sessions
                     .insert(session_id, (profile, external_id));
             }
-            return false;
+            return cleared_done;
         }
         view.surface.clear_raw_switch();
         view.surface.session = Some(session_id);

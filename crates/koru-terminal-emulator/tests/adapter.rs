@@ -391,3 +391,42 @@ fn invalid_sizes_and_ranges_fail_before_touching_the_grid() {
         Err(EmulatorError::EmptyRange)
     );
 }
+
+#[test]
+fn osc_9_4_progress_sequences_parse_across_bel_st_and_split_reads() {
+    use koru_terminal_emulator::TerminalProgress;
+
+    let mut term = emulator(12, 3);
+    // Indeterminate progress terminated by BEL.
+    let active = term.parse(b"\x1b]9;4;3\x07");
+    assert_eq!(
+        active.events,
+        vec![EmulatorEvent::ProgressChanged(TerminalProgress::Active)]
+    );
+
+    // Determinate progress split byte-by-byte and terminated by ST (ESC \).
+    let st_seq = b"\x1b]9;4;1;42\x1b\\";
+    let events: Vec<_> = st_seq
+        .chunks(1)
+        .flat_map(|chunk| term.parse(chunk).events)
+        .collect();
+    assert_eq!(
+        events,
+        vec![EmulatorEvent::ProgressChanged(TerminalProgress::Active)]
+    );
+
+    // Attention (paused/error) and clear.
+    assert_eq!(
+        term.parse(b"\x1b]9;4;4;10\x07").events,
+        vec![EmulatorEvent::ProgressChanged(TerminalProgress::Attention)]
+    );
+    assert_eq!(
+        term.parse(b"\x1b]9;4;0\x1b\\").events,
+        vec![EmulatorEvent::ProgressChanged(TerminalProgress::Clear)]
+    );
+
+    // Non-progress OSC 9 notifications and malformed sequences are ignored.
+    assert!(term.parse(b"\x1b]9;hello\x07").events.is_empty());
+    assert!(term.parse(b"\x1b]9;4;9\x07").events.is_empty());
+    assert!(term.parse(b"\x1b]9;4;1;bad\x07").events.is_empty());
+}

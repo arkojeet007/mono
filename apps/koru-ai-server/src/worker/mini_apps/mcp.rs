@@ -100,6 +100,10 @@ impl WorkerState {
         request: koru_ai_wire::MiniAppToolRequest,
         reply: SyncSender<ApiResult<koru_ai_wire::MiniAppToolResponse>>,
     ) {
+        if !koru_features::mini_apps() {
+            let _ = reply.send(Err(unavailable()));
+            return;
+        }
         let admitted = (|| {
             authorize(&context, AiScope::Chat)?;
             let owned = owner(&self.mini_apps, &request);

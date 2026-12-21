@@ -4214,6 +4214,11 @@
             "default": null,
             "description": "The project this session was placed in, if any. Absent from a peer\nthat predates projects, which is why it defaults rather than being\nrequired; absent for a session nobody placed, which the tree draws\nunder its virtual Unassigned bucket rather than a persisted project."
           },
+          "raw_working": {
+            "default": false,
+            "description": "Whether a raw PTY session is currently performing active work (derived\nfrom terminal progress/title signals or recent output before quiescence).\n`false` for managed sessions (which report state via `managed`) and for\nhosts that predate this field.",
+            "type": "boolean"
+          },
           "working_directory": {
             "type": [
               "string",
@@ -5949,6 +5954,11 @@
             ],
             "default": null,
             "description": "The project this session was placed in, if any. Absent from a peer\nthat predates projects, which is why it defaults rather than being\nrequired; absent for a session nobody placed, which the tree draws\nunder its virtual Unassigned bucket rather than a persisted project."
+          },
+          "raw_working": {
+            "default": false,
+            "description": "Whether a raw PTY session is currently performing active work (derived\nfrom terminal progress/title signals or recent output before quiescence).\n`false` for managed sessions (which report state via `managed`) and for\nhosts that predate this field.",
+            "type": "boolean"
           },
           "working_directory": {
             "type": [
@@ -7771,6 +7781,11 @@
   },
   "RawCommand": {
     "$defs": {
+      "AttachmentId": {
+        "format": "uuid",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "type": "string"
+      },
       "GridSize": {
         "properties": {
           "columns": {
@@ -8198,6 +8213,23 @@
         "required": [
           "kind",
           "text"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "Protocol v28. Paste an already-ingested attachment's local path into a\nraw PTY via bracketed paste (without submitting a newline), keeping\nstorage paths off the wire.",
+        "properties": {
+          "attachment_id": {
+            "$ref": "#/$defs/AttachmentId"
+          },
+          "kind": {
+            "const": "paste_attachment",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "attachment_id"
         ],
         "type": "object"
       },
@@ -8748,6 +8780,11 @@
             ],
             "default": null,
             "description": "The project this session was placed in, if any. Absent from a peer\nthat predates projects, which is why it defaults rather than being\nrequired; absent for a session nobody placed, which the tree draws\nunder its virtual Unassigned bucket rather than a persisted project."
+          },
+          "raw_working": {
+            "default": false,
+            "description": "Whether a raw PTY session is currently performing active work (derived\nfrom terminal progress/title signals or recent output before quiescence).\n`false` for managed sessions (which report state via `managed`) and for\nhosts that predate this field.",
+            "type": "boolean"
           },
           "working_directory": {
             "type": [
@@ -9395,6 +9432,11 @@
             ],
             "default": null,
             "description": "The project this session was placed in, if any. Absent from a peer\nthat predates projects, which is why it defaults rather than being\nrequired; absent for a session nobody placed, which the tree draws\nunder its virtual Unassigned bucket rather than a persisted project."
+          },
+          "raw_working": {
+            "default": false,
+            "description": "Whether a raw PTY session is currently performing active work (derived\nfrom terminal progress/title signals or recent output before quiescence).\n`false` for managed sessions (which report state via `managed`) and for\nhosts that predate this field.",
+            "type": "boolean"
           },
           "working_directory": {
             "type": [
@@ -12962,6 +13004,11 @@
   },
   "SessionCommand": {
     "$defs": {
+      "AttachmentId": {
+        "format": "uuid",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "type": "string"
+      },
       "ControllerLeaseToken": {
         "format": "uuid",
         "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
@@ -13151,6 +13198,23 @@
             "required": [
               "kind",
               "text"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Protocol v28. Paste an already-ingested attachment's local path into a\nraw PTY via bracketed paste (without submitting a newline), keeping\nstorage paths off the wire.",
+            "properties": {
+              "attachment_id": {
+                "$ref": "#/$defs/AttachmentId"
+              },
+              "kind": {
+                "const": "paste_attachment",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "attachment_id"
             ],
             "type": "object"
           },
@@ -15806,6 +15870,11 @@
         "default": null,
         "description": "The project this session was placed in, if any. Absent from a peer\nthat predates projects, which is why it defaults rather than being\nrequired; absent for a session nobody placed, which the tree draws\nunder its virtual Unassigned bucket rather than a persisted project."
       },
+      "raw_working": {
+        "default": false,
+        "description": "Whether a raw PTY session is currently performing active work (derived\nfrom terminal progress/title signals or recent output before quiescence).\n`false` for managed sessions (which report state via `managed`) and for\nhosts that predate this field.",
+        "type": "boolean"
+      },
       "working_directory": {
         "type": [
           "string",
@@ -17681,6 +17750,11 @@
             ],
             "default": null,
             "description": "The project this session was placed in, if any. Absent from a peer\nthat predates projects, which is why it defaults rather than being\nrequired; absent for a session nobody placed, which the tree draws\nunder its virtual Unassigned bucket rather than a persisted project."
+          },
+          "raw_working": {
+            "default": false,
+            "description": "Whether a raw PTY session is currently performing active work (derived\nfrom terminal progress/title signals or recent output before quiescence).\n`false` for managed sessions (which report state via `managed`) and for\nhosts that predate this field.",
+            "type": "boolean"
           },
           "working_directory": {
             "type": [

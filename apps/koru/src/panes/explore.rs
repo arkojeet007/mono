@@ -932,9 +932,10 @@ pub struct ExploreView {
     /// Provider id (`"agent-claude"`, `"agent-codex"`, `"terminal"`, …) per Code
     /// session child row, rendered in the trailing 20×18 brand badge.
     code_session_providers: HashMap<NodeId, String>,
-    /// Open Koru AI chat child rows under worktrees -> their `ChatId`.
+    /// Koru AI chat child rows under worktrees/projects -> their `ChatId`.
     code_chat_session_ids: HashMap<NodeId, koru_chats_ui::ChatId>,
-    /// Open AI chats grouped by normalized worktree path (pushed from `MainView`).
+    /// Project/worktree AI chats (open or closed) grouped by normalized folder
+    /// path (pushed from `MainView`).
     code_worktree_open_chats: HashMap<String, Vec<CodeWorktreeChatEntry>>,
     /// Cached ended/resumable session counts keyed by normalized worktree path.
     code_worktree_ended_counts: HashMap<String, usize>,
@@ -1405,6 +1406,11 @@ impl ExploreView {
         self.mode == NavigatorMode::Chats
     }
 
+    /// Whether the Code / Projects view is what is showing.
+    pub fn showing_code(&self) -> bool {
+        self.mode == NavigatorMode::Code
+    }
+
     /// Whether the Chats view owes an answer — the one reason the container
     /// keeps a wake clock for it.
     pub fn chats_awaiting(&self) -> bool {
@@ -1720,8 +1726,9 @@ impl ExploreView {
         self.mode == NavigatorMode::Code
     }
 
-    /// Push open worktree AI chats and cached ended session counts so the Code
-    /// tree can show live chat sessions under each worktree and collapsed badges.
+    /// Push project/worktree AI chats (open or closed) and cached ended session
+    /// counts so the Code tree can show chat rows under each worktree/project
+    /// and collapsed badges.
     pub fn set_code_worktree_sessions_summary(
         &mut self,
         open_chats: HashMap<String, Vec<CodeWorktreeChatEntry>>,
@@ -2766,7 +2773,7 @@ impl ExploreView {
         NodeId::from_uuid(uuid::Uuid::nil())
     }
 
-    fn code_worktree_node(project: ProjectId, path: &str) -> NodeId {
+    pub fn code_worktree_node(project: ProjectId, path: &str) -> NodeId {
         let norm =
             koru_git::normalize_path_for_compare(path, koru_git::platform_case_insensitive());
         let mut hasher = blake3::Hasher::new();
@@ -3320,15 +3327,30 @@ impl ExploreView {
             });
 
         let lang = crate::format::lang();
+        let ci = koru_git::platform_case_insensitive();
         let open_folds = self.quick_opens_folds();
         for proj in projection.projects {
             let node = NodeId::from_uuid(proj.project.id.as_uuid());
             let expanded = open_folds || !self.agent_collapsed.contains(&node);
+            let local_chats = if !matches!(
+                &proj.body,
+                crate::code::projection::ProjectedProjectBody::Worktrees(_)
+            ) {
+                proj.project
+                    .root_directory
+                    .as_deref()
+                    .map(|root| koru_git::normalize_path_for_compare(root, ci))
+                    .and_then(|norm| self.code_worktree_open_chats.get(&norm))
+                    .cloned()
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
             let has_children = match &proj.body {
                 crate::code::projection::ProjectedProjectBody::Worktrees(wts) => !wts.is_empty(),
                 crate::code::projection::ProjectedProjectBody::GitUnavailable { .. } => true,
                 crate::code::projection::ProjectedProjectBody::LocalFolder(sessions) => {
-                    !sessions.is_empty()
+                    !sessions.is_empty() || !local_chats.is_empty()
                 }
             };
             self.rows.push(Row {
@@ -3506,6 +3528,27 @@ impl ExploreView {
                         file_state: FileState::Present,
                         note: None,
                     });
+                    for chat in local_chats {
+                        let row = NodeId::from_uuid(chat.chat_id.as_uuid());
+                        self.code_chat_session_ids.insert(row, chat.chat_id);
+                        self.code_session_states.insert(row, chat.state);
+                        self.code_session_providers.insert(row, chat.provider_id);
+                        if chat.state == crate::code::worktree_view::WorktreeSessionState::Working {
+                            self.agent_runs_working.insert(row);
+                        }
+                        self.rows.push(Row {
+                            node: row,
+                            depth: 1,
+                            label: chat.title,
+                            kind: Kind::Task,
+                            mime: None,
+                            icon: None,
+                            has_children: false,
+                            expanded: true,
+                            file_state: FileState::Present,
+                            note: None,
+                        });
+                    }
                     for session in sessions {
                         let row = NodeId::from_uuid(session.id.as_uuid());
                         let st = crate::code::worktree_view::session_state_of(&session);
@@ -3514,6 +3557,9 @@ impl ExploreView {
                         self.agent_session_ids.insert(row, session.id);
                         self.code_session_states.insert(row, st);
                         self.code_session_providers.insert(row, pid);
+                        if st == crate::code::worktree_view::WorktreeSessionState::Working {
+                            self.agent_runs_working.insert(row);
+                        }
                         self.rows.push(Row {
                             node: row,
                             depth: 1,
@@ -3529,6 +3575,27 @@ impl ExploreView {
                     }
                 }
                 crate::code::projection::ProjectedProjectBody::LocalFolder(sessions) => {
+                    for chat in local_chats {
+                        let row = NodeId::from_uuid(chat.chat_id.as_uuid());
+                        self.code_chat_session_ids.insert(row, chat.chat_id);
+                        self.code_session_states.insert(row, chat.state);
+                        self.code_session_providers.insert(row, chat.provider_id);
+                        if chat.state == crate::code::worktree_view::WorktreeSessionState::Working {
+                            self.agent_runs_working.insert(row);
+                        }
+                        self.rows.push(Row {
+                            node: row,
+                            depth: 1,
+                            label: chat.title,
+                            kind: Kind::Task,
+                            mime: None,
+                            icon: None,
+                            has_children: false,
+                            expanded: true,
+                            file_state: FileState::Present,
+                            note: None,
+                        });
+                    }
                     for session in sessions {
                         let row = NodeId::from_uuid(session.id.as_uuid());
                         let st = crate::code::worktree_view::session_state_of(&session);
@@ -3537,6 +3604,9 @@ impl ExploreView {
                         self.agent_session_ids.insert(row, session.id);
                         self.code_session_states.insert(row, st);
                         self.code_session_providers.insert(row, pid);
+                        if st == crate::code::worktree_view::WorktreeSessionState::Working {
+                            self.agent_runs_working.insert(row);
+                        }
                         self.rows.push(Row {
                             node: row,
                             depth: 1,

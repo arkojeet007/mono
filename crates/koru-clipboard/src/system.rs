@@ -5,13 +5,45 @@ use std::path::PathBuf;
 
 use crate::{Backend, Error, ErrorCode, RawFormat, RawPayload, RgbaBitmap};
 
+const OCCUPIED_RETRIES: usize = 6;
+const OCCUPIED_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(15);
+
+fn retry_occupied<T>(
+    mut op: impl FnMut() -> Result<T, arboard::Error>,
+) -> Result<T, arboard::Error> {
+    retry_occupied_with(
+        OCCUPIED_RETRIES,
+        || std::thread::sleep(OCCUPIED_RETRY_DELAY),
+        &mut op,
+    )
+}
+
+fn retry_occupied_with<T>(
+    retries: usize,
+    mut wait: impl FnMut(),
+    mut op: impl FnMut() -> Result<T, arboard::Error>,
+) -> Result<T, arboard::Error> {
+    let mut attempt = 0;
+    loop {
+        match op() {
+            Err(arboard::Error::ClipboardOccupied) if attempt < retries => {
+                attempt += 1;
+                wait();
+            }
+            other => return other,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemBackend;
 
 impl Backend for SystemBackend {
     fn text(&self) -> Result<Option<String>, Error> {
-        let mut clipboard = arboard::Clipboard::new().map_err(|_| unavailable())?;
-        match clipboard.get_text() {
+        match retry_occupied(|| {
+            let mut clipboard = arboard::Clipboard::new()?;
+            clipboard.get_text()
+        }) {
             Ok(text) => Ok(Some(text)),
             Err(arboard::Error::ContentNotAvailable) => Ok(None),
             Err(_) => Err(unavailable()),
@@ -19,8 +51,10 @@ impl Backend for SystemBackend {
     }
 
     fn bitmap(&self) -> Result<Option<RgbaBitmap>, Error> {
-        let mut clipboard = arboard::Clipboard::new().map_err(|_| unavailable())?;
-        match clipboard.get_image() {
+        match retry_occupied(|| {
+            let mut clipboard = arboard::Clipboard::new()?;
+            clipboard.get_image()
+        }) {
             Ok(image) => Ok(Some(RgbaBitmap {
                 width: image.width,
                 height: image.height,
@@ -44,9 +78,11 @@ impl Backend for SystemBackend {
     }
 
     fn set_text(&self, text: &str) -> Result<(), Error> {
-        arboard::Clipboard::new()
-            .and_then(|mut clipboard| clipboard.set_text(text.to_owned()))
-            .map_err(|_| unavailable())
+        retry_occupied(|| {
+            let mut clipboard = arboard::Clipboard::new()?;
+            clipboard.set_text(text.to_owned())
+        })
+        .map_err(|_| unavailable())
     }
 
     fn set_text_and_html(&self, plain: &str, html: &str) -> Result<(), Error> {
@@ -54,19 +90,81 @@ impl Backend for SystemBackend {
     }
 
     fn set_bitmap(&self, bitmap: &RgbaBitmap) -> Result<(), Error> {
-        let image = arboard::ImageData {
-            width: bitmap.width,
-            height: bitmap.height,
-            bytes: Cow::Borrowed(&bitmap.bytes),
-        };
-        arboard::Clipboard::new()
-            .and_then(|mut clipboard| clipboard.set_image(image))
-            .map_err(|_| unavailable())
+        retry_occupied(|| {
+            let image = arboard::ImageData {
+                width: bitmap.width,
+                height: bitmap.height,
+                bytes: Cow::Borrowed(&bitmap.bytes),
+            };
+            let mut clipboard = arboard::Clipboard::new()?;
+            clipboard.set_image(image)
+        })
+        .map_err(|_| unavailable())
     }
 }
 
 fn unavailable() -> Error {
     Error::new(ErrorCode::Unavailable)
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::*;
+
+    #[test]
+    fn retries_transient_clipboard_occupied_until_success() {
+        let mut calls = 0;
+        let mut waits = 0;
+        let result = retry_occupied_with(
+            3,
+            || waits += 1,
+            || {
+                calls += 1;
+                if calls < 3 {
+                    Err(arboard::Error::ClipboardOccupied)
+                } else {
+                    Ok("copied")
+                }
+            },
+        );
+        assert_eq!(result.unwrap(), "copied");
+        assert_eq!(calls, 3);
+        assert_eq!(waits, 2);
+    }
+
+    #[test]
+    fn stops_after_retry_budget_on_persistent_occupation() {
+        let mut calls = 0;
+        let mut waits = 0;
+        let result: Result<(), _> = retry_occupied_with(
+            2,
+            || waits += 1,
+            || {
+                calls += 1;
+                Err(arboard::Error::ClipboardOccupied)
+            },
+        );
+        assert!(matches!(result, Err(arboard::Error::ClipboardOccupied)));
+        assert_eq!(calls, 3);
+        assert_eq!(waits, 2);
+    }
+
+    #[test]
+    fn does_not_retry_non_occupied_errors() {
+        let mut calls = 0;
+        let mut waits = 0;
+        let result: Result<String, _> = retry_occupied_with(
+            3,
+            || waits += 1,
+            || {
+                calls += 1;
+                Err(arboard::Error::ContentNotAvailable)
+            },
+        );
+        assert!(matches!(result, Err(arboard::Error::ContentNotAvailable)));
+        assert_eq!(calls, 1);
+        assert_eq!(waits, 0);
+    }
 }
 
 #[cfg(target_os = "windows")]

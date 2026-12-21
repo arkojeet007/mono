@@ -27,14 +27,16 @@ first five from 2026-10-08, canvases and Socials from 2026-10-10, agent views
 from 2026-10-16. **Cloud sync, agent sessions, Tasks and Koru AI ship on by
 default**. Cloud sync defaults on in every build (maintainers, 2026-11-07).
 Explore's Agents and Artifacts views were on from 2026-11-15 and are hidden
-again after the A2UI merge (maintainers, 2026-11-20); saved mini apps stay
-reachable, since their discovery runs with Koru AI on as well. Agent views,
-reminders, canvases and Socials are **hidden** until switched on. Nothing was deleted, and the flags are **UI only**:
-every background worker (reminders, sync, the delegate runner, the session
-host) starts exactly as it does with the flag on. **The one exception is the
-Socials publisher**, which Koru Agent starts only while `ENABLE_SOCIALS` is on
-(maintainers, 2026-10-10): nothing publishes from a build that hides Socials. The
-decision record is ADR-450.
+again after the A2UI merge (maintainers, 2026-11-20). Mini-apps are gated off
+by default behind `ENABLE_MINI_APPS`. Agent views, reminders, canvases, Socials
+and mini-apps are **hidden** until switched on. Nothing was deleted, and the
+flags are mostly **UI only**: every background worker (reminders, sync, the
+delegate runner, the session host) starts exactly as it does with the flag on.
+**Two exceptions**: Koru Agent starts the Socials publisher only while
+`ENABLE_SOCIALS` is on (maintainers, 2026-10-10), and mini-app tool
+advertisement/execution in `koru-ai-server` and `koru-mcp-server` is disabled
+while `ENABLE_MINI_APPS` is off so no chat or external MCP client sees or uses
+mini-apps. The decision record is ADR-450.
 
 | Flag (Rust) | Env var | Default | Shows |
 | --- | --- | --- | --- |
@@ -47,13 +49,14 @@ decision record is ADR-450.
 | `ENABLE_REMINDERS` | `KORU_ENABLE_REMINDERS` | off | The reminders UI. The reminder worker still runs, so an existing reminder can still notify |
 | `ENABLE_CANVAS` | `KORU_ENABLE_CANVAS` | off | Canvases: the Canvases view, its `+` flyout, canvas tabs, canvas search results and canvases in the Manage tab's document counts. With agents off as well, a shown canvas is cards and images only |
 | `ENABLE_SOCIALS` | `KORU_ENABLE_SOCIALS` | off | Socials: the Socials view, its `+` row, *New social post* and the Socials tab — **and the publisher in Koru Agent**, which starts only with the flag on; off, a scheduled post waits |
+| `ENABLE_MINI_APPS` | `KORU_ENABLE_MINI_APPS` | off | Mini-apps: offering mini-app tools in chat, opening or refining native mini-app tabs, reopening saved mini-app artifacts, rail pins, and exposing mini-app tools in `koru-ai-server` and `koru-mcp-server` |
 
 ## How the answer is reached
 
 All of it is in one leaf crate, [`crates/koru-features`](../../crates/koru-features/src/lib.rs):
 `koru_features::features()` (a `&'static Features` latched in a `OnceLock`) and
 one accessor per flag — `cloud_sync()`, `agents()`, `agent_views()`, `code()`,
-`tasks()`, `ai()`, `reminders()`, `canvas()`, `socials()`. Five answer for
+`tasks()`, `ai()`, `reminders()`, `canvas()`, `socials()`, `mini_apps()`. Five answer for
 a rule over the flags: `agent_views()` is `agents && agent_views`;
 `code()` is `agents && code`;
 `delegate()` controls **Re-run** and requires `ai() && agent_views()`.
@@ -86,7 +89,7 @@ settings or automatically enable sync for every Profile or workspace.
 
 ## Baking a surface into a release
 
-`koru-release` forwards each of the nine variables that is set to its
+`koru-release` forwards each of the ten variables that is set to its
 `cargo build` invocations, normalised by koru-env's rule (on becomes `1`,
 off becomes `0`); an unset one is removed and takes the default above. Set
 them in the packager's environment or in `.env.production`, which the release
@@ -314,6 +317,22 @@ agents hidden a canvas is **cards and images**
   publishes from a build that hides Socials. A post already scheduled on this
   device waits in the publisher's journal and goes out when a build that shows
   Socials runs again.
+
+### `ENABLE_MINI_APPS` off
+
+- **AI chat**: `offer_mini_apps(false)` on every chat tab and side pane, so no
+  turn requests a mini-app host capability, no refinement target is tracked, and
+  no mini-app status banners (such as *The mini-app request was interrupted…*)
+  appear.
+- **Native tabs & saved artifacts**: creation/refinement handoffs are refused,
+  and saved mini-app artifacts do not open (ordinary Markdown run results still
+  open as usual).
+- **Explore rail**: pinned mini-apps and the mini-app pins overflow menu are
+  hidden, and the pin worker does not start or query the gateway.
+- **AI server & MCP**: `koru-ai-server` withholds mini-app tools and managed
+  mini-app bridge capabilities silently, and `koru-mcp-server` omits mini-app
+  tools from `tools/list`, `koru_ai_tool_catalog()`, and toolset notes and
+  refuses direct mini-app calls.
 
 ## Hidden for now: constants, not flags
 

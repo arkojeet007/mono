@@ -17,6 +17,7 @@ fn rebuild(surface: &mut ChatSurface, id: MessageBlockId, markdown: &str, width:
         role: ChatRole::Assistant,
         state: MessageState::Complete,
         markdown: markdown.into(),
+        working_folder: None,
         display: markdown.into(),
         links: Vec::new(),
         wrap_width: width,

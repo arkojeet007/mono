@@ -1521,6 +1521,7 @@ pub(crate) fn summary(managed: ManagedState, active_turn: Option<AgentTurnId>) -
         handover: Default::default(),
         model: None,
         origin: Default::default(),
+        raw_working: false,
         created_at_ms: 0,
     }
 }

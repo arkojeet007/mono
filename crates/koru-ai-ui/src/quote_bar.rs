@@ -127,7 +127,14 @@ impl ChatSurface {
         let close = Self::quote_close_rect(bar);
         let text_x = bar.x + INSET + ICON + 8.0;
         let text_w = (close.x - 8.0 - text_x).max(1.0);
-        let words = self.engine.elided(&quoted.line(), role::meta(), text_w);
+        let untitled = koru_i18n::t(self.lang, koru_i18n::Key::AiDocumentLinkUntitled);
+        let unnamed = koru_i18n::t(self.lang, koru_i18n::Key::BotsMentionKind);
+        let (line, _) = crate::doc_links::titled(
+            &crate::doc_links::mentions_named(&quoted.line(), &self.mention_names, unnamed),
+            &self.document_titles,
+            untitled,
+        );
+        let words = self.engine.elided(&line, role::meta(), text_w);
         let layout = self.engine.simple_layout(&words, role::meta());
         let (_, ty) = scene::centre_in(&layout, bar);
         scene::draw_layout(canvas, root, &layout, text_x, ty, Some(p.text_dim));

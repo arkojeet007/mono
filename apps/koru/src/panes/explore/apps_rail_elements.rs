@@ -112,17 +112,20 @@ impl ExploreView {
         Rail {
             workspaces,
             views,
-            pins: self
-                .mini_app_pins
-                .iter()
-                .map(|pin| Item {
-                    hit: apps_rail::Hit::Pin(pin.id),
-                    name: pin.title.clone(),
-                    contents: Contents::Glyph(icons::SPARKLE),
-                    selected: false,
-                    dimmed: false,
-                })
-                .collect(),
+            pins: if koru_features::mini_apps() {
+                self.mini_app_pins
+                    .iter()
+                    .map(|pin| Item {
+                        hit: apps_rail::Hit::Pin(pin.id),
+                        name: pin.title.clone(),
+                        contents: Contents::Glyph(icons::SPARKLE),
+                        selected: false,
+                        dimmed: false,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            },
             foot: vec![Item {
                 hit: apps_rail::Hit::Profile,
                 name: profile

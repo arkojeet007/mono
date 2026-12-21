@@ -41,6 +41,10 @@ pub enum StatusMark {
     /// a question, an approval, a permission. Like the ring it takes the
     /// tab icon's place, because it is what the person can act on.
     Question(Color),
+    /// A checkmark in a ring: work in a background session finished and waits
+    /// to be viewed. Takes the tab icon's place until the user clicks the tab,
+    /// at which point the default icon returns.
+    Done(Color),
     /// A dot: something arrived unseen.
     Dot(Color),
 }
@@ -80,6 +84,19 @@ pub fn draw(
         }
         StatusMark::Question(color) => {
             let glyph = engine.icon_layout(icons::QUESTION, theme::CAPTION_ICON);
+            scene::draw_layout(
+                scene,
+                root,
+                &glyph,
+                cx - glyph.width() * 0.5,
+                cy - glyph.height() * 0.5,
+                Some(color),
+            );
+        }
+        StatusMark::Done(color) => {
+            let r = (slot.w.min(slot.h) * 0.5 - 1.0).clamp(2.0, 6.0);
+            scene::stroke(scene, root, color, 1.4, &scene::circle(cx, cy, r));
+            let glyph = engine.icon_layout(icons::CHECK, (r * 1.35).max(8.0));
             scene::draw_layout(
                 scene,
                 root,
@@ -173,5 +190,6 @@ mod tests {
         );
         assert!(!StatusMark::Dot(c).animating());
         assert!(!StatusMark::Question(c).animating());
+        assert!(!StatusMark::Done(c).animating());
     }
 }

@@ -343,3 +343,42 @@ fn code_is_hidden_on_stable_while_agents_chats_and_bots_stay() {
         }
     });
 }
+
+/// **Mini-apps with `ENABLE_MINI_APPS` off**: even with Koru AI on, no chat
+/// pane or chat tab offers mini-apps, rail pins and the pin overflow menu stay
+/// hidden, and mini-app pin/artifact doors refuse without disturbing chat.
+#[test]
+fn mini_apps_stay_hidden_and_disabled_when_flag_is_off() {
+    let without_mini_apps = Features {
+        mini_apps: false,
+        ..Features::ALL_ON
+    };
+    testing::with(without_mini_apps, || {
+        let (mut v, _workspace) = on_document();
+        assert!(v.toggle_ai());
+        assert!(v.open_ai_chat_tab());
+        assert!(!v.open_pending_mini_apps());
+
+        let pin = koru_settings::pins::Pin {
+            id: koru_settings::pins::PinId(42),
+            family: "fam".into(),
+            version: uuid::Uuid::new_v4().to_string(),
+            title: "Pinned mini app".into(),
+        };
+        v.explore.replace_mini_app_pins(vec![pin.clone()]);
+        v.explore.pins_menu_needed = true;
+        let rail = v.explore.rail_model_at(800.0);
+        assert!(
+            rail.pins.is_empty(),
+            "pinned mini-apps and pin overflow stay hidden from the rail"
+        );
+        assert!(!v.open_mini_app_pin(pin.id));
+        assert!(!v.open_mini_app_pins(Some(pin.id)));
+        assert!(v.mini_app_pins.menu.is_none());
+
+        assert!(v.maintain_mini_app_pins());
+        assert!(v.explore.mini_app_pins.is_empty());
+        assert!(!v.explore.pins_menu_needed);
+        assert!(!v.maintain_mini_app_pins());
+    });
+}

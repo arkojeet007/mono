@@ -384,6 +384,8 @@ impl PartialEq for Tile {
 
 /// A sent file the host should preview in this window. The source path is
 /// present only for a byte-free local reference; copied files come from AI.
+/// `owned` is true for Bot-owned conversations whose attachments require a
+/// first-party `bots.manage` connection to read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AttachmentOpenRequest {
     pub chat: ChatId,
@@ -391,6 +393,7 @@ pub struct AttachmentOpenRequest {
     pub name: String,
     pub reference_path: Option<PathBuf>,
     pub preview: AttachmentPreview,
+    pub owned: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -415,10 +418,11 @@ impl AttachmentOpenRequest {
             name,
             reference_path: Some(path),
             preview,
+            owned: false,
         }
     }
 
-    fn from_tile(chat: ChatId, tile: &Tile) -> Self {
+    fn from_tile(chat: ChatId, tile: &Tile, owned: bool) -> Self {
         let preview = match allowed_type(&tile.name).map(|allowed| allowed.family) {
             Some(AttachmentFamily::Text | AttachmentFamily::SourceCode) => AttachmentPreview::Text,
             _ => AttachmentPreview::Unsupported,
@@ -429,6 +433,7 @@ impl AttachmentOpenRequest {
             name: tile.name.clone(),
             reference_path: tile.reference_path.as_deref().map(PathBuf::from),
             preview,
+            owned,
         }
     }
 }
@@ -2293,7 +2298,9 @@ impl ChatSurface {
             AttachmentKind::Image => self.open_picture(chat, tile, None),
             AttachmentKind::File if picture_name(&tile.name) => self.open_picture(chat, tile, None),
             AttachmentKind::File => {
-                self.attachment_open_request = Some(AttachmentOpenRequest::from_tile(chat, tile));
+                let owned = self.scopes == crate::reader::Scopes::Owned;
+                self.attachment_open_request =
+                    Some(AttachmentOpenRequest::from_tile(chat, tile, owned));
                 true
             }
             AttachmentKind::Folder => false,

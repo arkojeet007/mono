@@ -46,6 +46,8 @@ const CHIP_MARK_SIZE: f32 = 14.0;
 pub enum WorktreeSessionState {
     NeedsYou,
     Working,
+    /// Work finished in a background session and has not been viewed yet.
+    Done,
     #[default]
     Idle,
     Ended,
@@ -70,11 +72,19 @@ pub fn session_state_of(summary: &koru_session_protocol::SessionSummary) -> Work
     }
     if matches!(summary.managed, Some(ManagedState::Running))
         || summary.process == ProcessState::Starting
-        || summary.attention.reason == Some(AttentionReason::BackgroundOutput)
+        || summary.raw_working
     {
         return WorktreeSessionState::Working;
     }
+    if summary.attention.reason == Some(AttentionReason::Completed) {
+        return WorktreeSessionState::Done;
+    }
     WorktreeSessionState::Idle
+}
+
+/// Semantic accent color for completed background sessions (`Done`).
+pub fn done_state_color() -> vello::peniko::Color {
+    theme::accent_tone("green").map_or(theme::p().accent, |tone| tone.swatch)
 }
 
 /// Derive `(provider_id, provider_label)` compatible with `draw_agent_mark`
@@ -758,6 +768,12 @@ impl WorktreeOverviewView {
             .iter()
             .filter(|s| s.state == WorktreeSessionState::Working)
             .count();
+        let done = self
+            .data
+            .running
+            .iter()
+            .filter(|s| s.state == WorktreeSessionState::Done)
+            .count();
         let idle = self
             .data
             .running
@@ -789,6 +805,17 @@ impl WorktreeOverviewView {
                 WorktreeSessionState::Working,
                 &format!("{working} working"),
                 p.text_dim,
+            );
+        }
+        if done > 0 {
+            sx = self.draw_summary_stat(
+                scene_out,
+                root,
+                sx,
+                strip_r,
+                WorktreeSessionState::Done,
+                &format!("{done} done"),
+                done_state_color(),
             );
         }
         if idle > 0 {
@@ -1078,6 +1105,7 @@ impl WorktreeOverviewView {
         let (status_text, status_color) = match state {
             WorktreeSessionState::NeedsYou => ("Needs you", p.notice_fg),
             WorktreeSessionState::Working => ("Working", p.text_dim),
+            WorktreeSessionState::Done => ("Done", done_state_color()),
             WorktreeSessionState::Idle => ("Idle", p.text_dim),
             WorktreeSessionState::Ended => ("Ended", p.text_dim),
         };
@@ -1124,6 +1152,7 @@ impl WorktreeOverviewView {
 /// Draw the 14×14 state glyph shared by the Worktree Overview and Code sidebar:
 /// - `NeedsYou`: pause mark in `notice_fg`
 /// - `Working`: open ring (`CIRCLE_NOTCH`) in `accent`
+/// - `Done`: check mark inside a circle in green
 /// - `Idle`: stroked empty circle in `text_dim`
 /// - `Ended`: dashed stroked circle in `text_dim`
 pub fn draw_session_state_icon(
@@ -1159,6 +1188,20 @@ pub fn draw_session_state_icon(
                 slot.x + (slot.w - ico.width()) * 0.5,
                 scene::centre_y_in(&ico, slot),
                 Some(p.accent),
+            );
+        }
+        WorktreeSessionState::Done => {
+            let color = done_state_color();
+            let circle = Circle::new((cx as f64, cy as f64), r);
+            scene::stroke(scene_out, root, color, 1.3, &circle);
+            let ico = engine.icon_layout(icons::CHECK, (slot.h * 0.56).max(8.0));
+            scene::draw_layout(
+                scene_out,
+                root,
+                &ico,
+                slot.x + (slot.w - ico.width()) * 0.5,
+                scene::centre_y_in(&ico, slot),
+                Some(color),
             );
         }
         WorktreeSessionState::Idle => {

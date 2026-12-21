@@ -23,7 +23,14 @@ pub const NEW_CHAT_TITLE: &str = "New chat";
 /// Ordinary chats and Bot conversations use the same first meaningful line.
 pub fn title_from_message(markdown: &str) -> Option<String> {
     const AUTO_TITLE_CHARS: usize = 48;
-    let line = markdown
+    let rendered;
+    let source = if markdown.contains("[[") {
+        rendered = crate::prompt_links::render_prompt_text(markdown);
+        rendered.as_str()
+    } else {
+        markdown
+    };
+    let line = source
         .lines()
         .map(|line| {
             line.trim()

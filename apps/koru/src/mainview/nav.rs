@@ -81,6 +81,19 @@ pub(super) struct Spot {
     /// one. `doc` and `row` carry the tab's own id, as on a run stop, and
     /// `scroll` is the conversation's.
     pub chat: Option<koru_ai_ui::ChatId>,
+    /// **The terminal / agent session this stop was on**, or `None` for
+    /// anything else.
+    ///
+    /// A session tab has no document root, so without this arm `here()`
+    /// returned `None` on every terminal: leaving terminal A for terminal B
+    /// recorded nothing, and pressing Back jumped past terminals to whatever
+    /// non-terminal stop came before them. `doc` and `row` carry the tab's own
+    /// id here, matching `run` and `chat`.
+    pub session: Option<koru_session_protocol::SessionId>,
+    /// **The Projects worktree overview this stop was on**, or `None` for
+    /// anything else, identified by `(ProjectId, ExploreView::code_worktree_node)`
+    /// so `Spot` stays `Copy`.
+    pub code_worktree: Option<(koru_session_protocol::ProjectId, NodeId)>,
     /// The document's root — which document this is.
     pub doc: NodeId,
     /// The row inside it the caret was on.
@@ -136,6 +149,8 @@ impl MainView {
                 tasks: None,
                 run: None,
                 chat: None,
+                session: None,
+                code_worktree: None,
                 doc: stand_in,
                 row: stand_in,
                 caret: 0,
@@ -162,6 +177,8 @@ impl MainView {
                 tasks: Some(page.target()),
                 run: None,
                 chat: None,
+                session: None,
+                code_worktree: None,
                 doc: stand_in,
                 row: stand_in,
                 caret: 0,
@@ -186,6 +203,8 @@ impl MainView {
                 tasks: None,
                 run: Some(run),
                 chat: None,
+                session: None,
+                code_worktree: None,
                 doc: stand_in,
                 row: stand_in,
                 caret: 0,
@@ -206,6 +225,8 @@ impl MainView {
                 tasks: Some(crate::panes::explore::rail::RailTarget::Reminders),
                 run: None,
                 chat: None,
+                session: None,
+                code_worktree: None,
                 doc: stand_in,
                 row: stand_in,
                 caret: 0,
@@ -228,11 +249,64 @@ impl MainView {
                 tasks: None,
                 run: None,
                 chat: Some(chat),
+                session: None,
+                code_worktree: None,
                 doc: stand_in,
                 row: stand_in,
                 caret: 0,
                 selection: None,
                 scroll: view.conversation_scroll(),
+            });
+        }
+        // **A terminal / agent session tab is a place**, identified by its live
+        // `SessionId`. A tab that has not received a session id yet (still
+        // launching or agent unavailable) names none and is skipped, matching
+        // `Run` and unmade `AiChat` tabs.
+        if let TabView::Session(view) = &tab.view {
+            let session = view.session?;
+            let stand_in = NodeId::from_uuid(uuid::Uuid::from_u64_pair(0, tab.id));
+            return Some(Spot {
+                utility: None,
+                profile: route.map(|route| route.0),
+                workspace: route.map(|route| route.1),
+                document: None,
+                tab: tab.id,
+                tasks: None,
+                run: None,
+                chat: None,
+                session: Some(session),
+                code_worktree: None,
+                doc: stand_in,
+                row: stand_in,
+                caret: 0,
+                selection: None,
+                scroll: 0.0,
+            });
+        }
+        // **A Projects worktree overview tab is a place**, identified by its
+        // project and deterministic worktree node id.
+        if let TabView::CodeWorktree(view) = &tab.view {
+            let wt_node = crate::panes::explore::ExploreView::code_worktree_node(
+                view.project_id(),
+                view.worktree_path(),
+            );
+            let stand_in = NodeId::from_uuid(uuid::Uuid::from_u64_pair(0, tab.id));
+            return Some(Spot {
+                utility: None,
+                profile: route.map(|route| route.0),
+                workspace: route.map(|route| route.1),
+                document: None,
+                tab: tab.id,
+                tasks: None,
+                run: None,
+                chat: None,
+                session: None,
+                code_worktree: Some((view.project_id(), wt_node)),
+                doc: stand_in,
+                row: stand_in,
+                caret: 0,
+                selection: None,
+                scroll: tab.view.scroll(),
             });
         }
         let doc = tab.view.root()?;
@@ -258,6 +332,8 @@ impl MainView {
             tasks: None,
             run: None,
             chat: None,
+            session: None,
+            code_worktree: None,
             doc,
             row: leaf.body().focused_id().unwrap_or(doc),
             caret,
@@ -398,6 +474,23 @@ impl MainView {
             }
             self.restoring = true;
             let opened = self.restore_chat_spot(chat, spot.tab, spot.scroll);
+            self.restoring = false;
+            return opened;
+        }
+        // **A terminal / agent session stop is answered here**: focus the tab
+        // still showing it, else reopen/reattach if the session is still alive
+        // in the catalog; exited or gone sessions are skipped cleanly.
+        if let Some(session) = spot.session {
+            self.restoring = true;
+            let opened = self.restore_session_spot(session, spot.tab);
+            self.restoring = false;
+            return opened;
+        }
+        // **A Projects worktree overview stop is answered here**: focus the tab
+        // still showing it, else reopen it while the worktree still exists.
+        if let Some((project, wt_node)) = spot.code_worktree {
+            self.restoring = true;
+            let opened = self.restore_code_worktree_spot(project, wt_node, spot.tab, spot.scroll);
             self.restoring = false;
             return opened;
         }
@@ -571,6 +664,112 @@ impl MainView {
         if let Some(view) = self.tabs_mut().active_view().chat_view_mut() {
             view.restore_conversation_scroll(scroll);
         }
+        true
+    }
+
+    /// Back/Forward on a terminal or agent session: bring forward the tab
+    /// still showing it (in any split pane), or reopen/reattach if its tab was
+    /// closed while the session is still alive. Exited or missing sessions
+    /// return `false` so `step_history` walks past them cleanly.
+    fn restore_session_spot(
+        &mut self,
+        session: koru_session_protocol::SessionId,
+        tab: u64,
+    ) -> bool {
+        let on_session = |candidate: &super::tab::Tab| matches!(&candidate.view, TabView::Session(view) if view.session == Some(session));
+        let find = |want: &dyn Fn(&super::tab::Tab) -> bool| {
+            self.panes.iter_groups().find_map(|(path, group)| {
+                group
+                    .tabs()
+                    .iter()
+                    .position(want)
+                    .map(|index| (path, index))
+            })
+        };
+        let found = find(&|candidate| candidate.id == tab && on_session(candidate))
+            .or_else(|| find(&on_session));
+        if let Some((path, index)) = found {
+            self.panes.set_focus(path);
+            let _ = self.select(index);
+            self.ensure_tab_visible(index);
+            let _ = self.settle_session_tabs();
+            return true;
+        }
+        let Some(summary) = self.explore.agent_session(session) else {
+            return false;
+        };
+        if matches!(
+            summary.process,
+            koru_session_protocol::ProcessState::Exited { .. }
+                | koru_session_protocol::ProcessState::Failed { .. }
+        ) {
+            return false;
+        }
+        if self.explore.session_belongs_to_a_run(session) {
+            self.open_session_tab_watching(session)
+        } else {
+            self.open_session_tab_for_existing(session)
+        }
+    }
+
+    /// Back/Forward on a Projects worktree overview: focus an open tab on that
+    /// worktree, or reopen it if the worktree still exists in the project.
+    fn restore_code_worktree_spot(
+        &mut self,
+        project: koru_session_protocol::ProjectId,
+        wt_node: NodeId,
+        tab: u64,
+        scroll: f32,
+    ) -> bool {
+        let on_worktree = |candidate: &super::tab::Tab| {
+            matches!(
+                &candidate.view,
+                TabView::CodeWorktree(view)
+                    if view.project_id() == project
+                        && crate::panes::explore::ExploreView::code_worktree_node(
+                            view.project_id(),
+                            view.worktree_path(),
+                        ) == wt_node
+            )
+        };
+        let find = |want: &dyn Fn(&super::tab::Tab) -> bool| {
+            self.panes.iter_groups().find_map(|(path, group)| {
+                group
+                    .tabs()
+                    .iter()
+                    .position(want)
+                    .map(|index| (path, index))
+            })
+        };
+        let found = find(&|candidate| candidate.id == tab && on_worktree(candidate))
+            .or_else(|| find(&on_worktree));
+        if let Some((path, index)) = found {
+            self.panes.set_focus(path);
+            let _ = self.select(index);
+            self.ensure_tab_visible(index);
+            return true;
+        }
+        let path = self.code.worktrees.get(&project).and_then(|outcome| {
+            let koru_session_protocol::WorktreeListOutcome::Worktrees { worktrees, .. } = outcome
+            else {
+                return None;
+            };
+            worktrees
+                .iter()
+                .find(|wt| {
+                    !wt.missing
+                        && crate::panes::explore::ExploreView::code_worktree_node(project, &wt.path)
+                            == wt_node
+                })
+                .map(|wt| wt.path.clone())
+        });
+        let Some(path) = path else {
+            return false;
+        };
+        if !self.open_worktree_row(project, path) {
+            return false;
+        }
+        self.tabs_mut().active_view().set_scroll(scroll);
         true
     }
 
@@ -815,5 +1014,178 @@ mod tests {
         assert_eq!(got.scroll, want.scroll);
         assert_eq!(got.caret, want.caret);
         assert_eq!(got.row, want.row);
+    }
+
+    fn running_session_summary(
+        id: koru_session_protocol::SessionId,
+        name: &str,
+        project_id: Option<koru_session_protocol::ProjectId>,
+        working_directory: Option<&str>,
+    ) -> koru_session_protocol::SessionSummary {
+        use koru_session_protocol::{
+            AttentionState, BuiltInProfileKey, CapabilitySet, ControllerState, ProcessState,
+            SessionMode, SessionProfileKey, SessionSummary,
+        };
+        SessionSummary {
+            id,
+            parent_session_id: None,
+            display_name: name.to_owned(),
+            profile: SessionProfileKey::BuiltIn("claude".parse::<BuiltInProfileKey>().unwrap()),
+            mode: SessionMode::RawPty,
+            project_id,
+            working_directory: working_directory.map(str::to_owned),
+            created_at_ms: 1,
+            process: ProcessState::Running,
+            controller: ControllerState::Detached,
+            attention: AttentionState::default(),
+            raw_working: false,
+            managed: None,
+            active_turn_id: None,
+            capabilities: CapabilitySet::default(),
+            pending_attachment_count: 0,
+            handover: Default::default(),
+            model: None,
+            origin: Default::default(),
+        }
+    }
+
+    fn session_in_front(v: &MainView) -> Option<koru_session_protocol::SessionId> {
+        match &v.tabs().active_tab().view {
+            TabView::Session(view) => view.session,
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn back_and_forward_walk_terminals_worktrees_and_documents() {
+        use koru_session_protocol::{
+            ProjectId, ProjectSummary, SessionId, WorktreeHead, WorktreeListOutcome,
+            WorktreeSummary,
+        };
+
+        let (mut v, mut w) = container();
+        v.install_test_session_backend();
+        let page = a_document(&mut w.ws, "Brief");
+        v.open_node(&w.ws, page);
+
+        let project_id = ProjectId::mint();
+        let wt_path = "D:/work/koru-mono/main";
+        let term_a = SessionId::mint();
+        let term_b = SessionId::mint();
+        v.explore.set_agent_projects(vec![ProjectSummary {
+            id: project_id,
+            name: "koru-mono".into(),
+            root_directory: Some(wt_path.into()),
+            workspace_scope: None,
+            created_at_ms: 1,
+        }]);
+        v.code.worktrees.insert(
+            project_id,
+            WorktreeListOutcome::Worktrees {
+                worktrees: vec![WorktreeSummary {
+                    path: wt_path.into(),
+                    name: "main".into(),
+                    home: true,
+                    locked: false,
+                    missing: false,
+                    head: WorktreeHead::Branch {
+                        name: "main".into(),
+                    },
+                    koru: None,
+                }],
+                branches: vec!["main".into()],
+                default_base: Some("main".into()),
+            },
+        );
+        v.explore.set_agent_sessions(vec![
+            running_session_summary(term_a, "Claude A", Some(project_id), Some(wt_path)),
+            running_session_summary(term_b, "Claude B", Some(project_id), Some(wt_path)),
+        ]);
+
+        // Document -> Terminal A -> Worktree Overview -> Terminal B
+        assert!(v.open_session_tab_for_existing(term_a));
+        assert_eq!(session_in_front(&v), Some(term_a));
+        // Clicking the already-active terminal is standing still.
+        let depth = v.history.len();
+        assert!(v.open_session_tab_for_existing(term_a));
+        assert_eq!(v.history.len(), depth);
+
+        assert!(v.open_worktree_row(project_id, wt_path.into()));
+        assert!(matches!(
+            v.tabs().active_tab().view,
+            TabView::CodeWorktree(_)
+        ));
+        assert!(v.open_session_tab_for_existing(term_b));
+        assert_eq!(session_in_front(&v), Some(term_b));
+
+        // Walk Back across Terminal B -> Worktree Overview -> Terminal A -> Document.
+        assert!(v.navigate_history(&w.ws, -1));
+        assert!(matches!(
+            v.tabs().active_tab().view,
+            TabView::CodeWorktree(_)
+        ));
+        assert!(v.navigate_history(&w.ws, -1));
+        assert_eq!(session_in_front(&v), Some(term_a));
+        assert!(v.navigate_history(&w.ws, -1));
+        assert_eq!(v.document_root(), Some(page));
+
+        // Walk Forward all the way back to Terminal B.
+        assert!(v.navigate_history(&w.ws, 1));
+        assert_eq!(session_in_front(&v), Some(term_a));
+        assert!(v.navigate_history(&w.ws, 1));
+        assert!(matches!(
+            v.tabs().active_tab().view,
+            TabView::CodeWorktree(_)
+        ));
+        assert!(v.navigate_history(&w.ws, 1));
+        assert_eq!(session_in_front(&v), Some(term_b));
+        assert!(!v.navigate_history(&w.ws, 1));
+
+        // Jumping directly from Terminal B to already-open Terminal A via Projects
+        // row click records Terminal B so Back returns straight to Terminal B.
+        assert!(v.open_session_tab_for_existing(term_a));
+        assert_eq!(session_in_front(&v), Some(term_a));
+        assert!(v.navigate_history(&w.ws, -1));
+        assert_eq!(session_in_front(&v), Some(term_b));
+    }
+
+    #[test]
+    fn back_reopens_closed_running_terminal_and_skips_exited_terminal() {
+        use koru_session_protocol::{ProcessState, SessionId};
+
+        let (mut v, mut w) = container();
+        v.install_test_session_backend();
+        let page = a_document(&mut w.ws, "Brief");
+        v.open_node(&w.ws, page);
+
+        let term_a = SessionId::mint();
+        let term_b = SessionId::mint();
+        let summary_a = running_session_summary(term_a, "Claude A", None, None);
+        let summary_b = running_session_summary(term_b, "Claude B", None, None);
+        v.explore
+            .set_agent_sessions(vec![summary_a.clone(), summary_b.clone()]);
+
+        assert!(v.open_session_tab_for_existing(term_a));
+        let tab_a_idx = v.tabs().active();
+        assert!(v.open_session_tab_for_existing(term_b));
+        assert_eq!(session_in_front(&v), Some(term_b));
+
+        // Close Terminal A's tab while the session is still running: Back reopens it.
+        assert!(v.close(tab_a_idx));
+        assert!(v.navigate_history(&w.ws, -1));
+        assert_eq!(session_in_front(&v), Some(term_a));
+
+        // Go forward to Terminal B, close Terminal A's tab, and mark Terminal A exited:
+        // Back skips the exited session and lands on the document before it.
+        let reopened_a_idx = v.tabs().active();
+        assert!(v.navigate_history(&w.ws, 1));
+        assert_eq!(session_in_front(&v), Some(term_b));
+        assert!(v.close(reopened_a_idx));
+        let mut exited_a = summary_a;
+        exited_a.process = ProcessState::Exited { code: Some(0) };
+        v.explore.set_agent_sessions(vec![exited_a, summary_b]);
+
+        assert!(v.navigate_history(&w.ws, -1));
+        assert_eq!(v.document_root(), Some(page));
     }
 }

@@ -34,6 +34,7 @@ koru-export-markdown = { path = "../../crates/koru-export-markdown" }
 koru-link = { path = "../../crates/koru-link" }
 koru-mcp-server = { path = "../../crates/koru-mcp-server" }
 koru-env = { path = "../../crates/koru-env" }
+koru-features = { path = "../../crates/koru-features" }
 koru-ipc = { path = "../../crates/koru-ipc" }
 koru-session-protocol = { path = "../../crates/koru-session-protocol" }
 koru-import-markdown = { path = "../../crates/koru-import-markdown" }
@@ -50,6 +51,7 @@ zip.workspace = true
 
 [dev-dependencies]
 koru-ai-sqlite = { path = "../../crates/koru-ai-sqlite", features = ["fixtures"] }
+koru-features = { path = "../../crates/koru-features", features = ["testing"] }
 # Reading every change's commit message, for the attribution sweep.
 loro.workspace = true
 koru-log = { path = "../../crates/koru-log" }

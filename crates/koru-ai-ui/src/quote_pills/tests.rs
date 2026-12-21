@@ -546,3 +546,111 @@ fn shift_down_past_the_foot_scrolls_the_selection_into_view() {
         "the selection's end is in view: {bottom} in {area:?}"
     );
 }
+
+#[test]
+fn copying_selection_in_tool_cut_unfinalized_reply_uses_display_not_full_markdown() {
+    let mut surface = ChatSurface::new();
+    surface.lang = koru_i18n::Lang::En;
+    surface.set_viewport(Rect::new(0.0, 0.0, 700.0, 520.0));
+    let mut transcript = transcript();
+    let message_id = MessageId::new();
+    let commentary = "Earlier commentary from before the tool call ran in the background.\n\n";
+    let answer = "Saved in: `docs/features/object-links/TECHNICAL.rev2.md` (ready).";
+    let markdown = format!("{commentary}{answer}");
+    let offset = commentary.len();
+    transcript.messages.push(koru_ai_core::Message {
+        id: message_id,
+        chat_id: transcript.chat.id,
+        ordinal: 0,
+        role: ChatRole::Assistant,
+        state: MessageState::Interrupted,
+        markdown,
+        origin_message_id: None,
+        provider: None,
+        requested_model: None,
+        resolved_model: None,
+        error_class: None,
+        created_at: koru_ai_core::Timestamp::from_millis(1),
+        completed_at: Some(koru_ai_core::Timestamp::from_millis(2)),
+    });
+    transcript.tool_activities.push(koru_ai_core::ToolActivity {
+        id: koru_ai_core::ToolInvocationId::new(),
+        attempt_id: koru_ai_core::InferenceAttemptId::new(),
+        chat_id: transcript.chat.id,
+        assistant_message_id: message_id,
+        tool_name: "agent.read".into(),
+        read_only: true,
+        status: koru_ai_core::ToolActivityStatus::Complete,
+        approval: koru_ai_core::ToolApproval::NotRequired,
+        proposed_at: koru_ai_core::Timestamp::from_millis(1),
+        started_at: Some(koru_ai_core::Timestamp::from_millis(1)),
+        completed_at: Some(koru_ai_core::Timestamp::from_millis(2)),
+        result_bytes: None,
+        error_code: None,
+        target_workspace_id: None,
+        target_document_id: None,
+        error_message: None,
+        agent_label: Some("Read TECHNICAL.rev1.md".into()),
+        agent_summary: None,
+        agent_input: None,
+        agent_output: None,
+        text_offset: Some(offset as u32),
+        display_target: None,
+        live: None,
+        parent: None,
+    });
+    // Interrupted/pending replies have no finalized blocks; layout renders `display`.
+    assert!(transcript.blocks.is_empty());
+    surface.transcript = Some(transcript);
+    surface.validated_ready = true;
+    draw(&mut surface);
+
+    let target = "docs/features/object-links/TECHNICAL.rev2.md";
+    let start = answer.find(target).unwrap();
+    let end = start + target.len();
+    surface.focus = Focus::None;
+    surface.composer.set_focused(false);
+    surface.response_selection = Some(ResponseSelection {
+        anchor: ResponsePosition {
+            message: 0,
+            block: None,
+            byte: start,
+            affinity: Affinity::Downstream,
+        },
+        focus: ResponsePosition {
+            message: 0,
+            block: None,
+            byte: end,
+            affinity: Affinity::Upstream,
+        },
+        dragging: false,
+        pressed_link: None,
+    });
+    assert_eq!(surface.selected_response_text().as_deref(), Some(target));
+
+    crate::tests::COPIED.with(|copied| copied.borrow_mut().clear());
+    assert!(surface.key(
+        &Key::Character("c".into()),
+        Some("\u{3}"),
+        koru_keys::PRIMARY
+    ));
+    crate::tests::COPIED.with(|copied| assert_eq!(*copied.borrow(), [target]));
+    assert_eq!(surface.copy_feedback.label(), Some("Copied"));
+}
+
+#[test]
+fn copy_feedback_is_not_shown_when_clipboard_write_fails() {
+    let mut surface = reply_surface();
+    selected(&mut surface, 0, 4);
+    crate::tests::COPIED.with(|copied| copied.borrow_mut().clear());
+    crate::tests::CLIPBOARD_FAIL.with(|fail| fail.set(true));
+    let handled = surface.key(
+        &Key::Character("c".into()),
+        Some("\u{3}"),
+        koru_keys::PRIMARY,
+    );
+    crate::tests::CLIPBOARD_FAIL.with(|fail| fail.set(false));
+    assert!(handled);
+    crate::tests::COPIED.with(|copied| assert!(copied.borrow().is_empty()));
+    assert_eq!(surface.copy_feedback.label(), None);
+}

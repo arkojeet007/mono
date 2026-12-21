@@ -345,8 +345,9 @@ fn leaving_escape_and_a_scroll_let_the_card_go() {
 }
 
 /// **A file's path in a reply is a link** (Steven, 2026-11-25): its card
-/// says the path with Copy and Open, a picture opens in the chat's viewer
-/// and any other file in the host's preview.
+/// says the path with Copy and Open, a picture opens directly in the chat's
+/// viewer, and clicking any other file opens the file-reference menu (*Open
+/// file*, *Open in default app*, *Reveal in Explorer/Finder*, *Copy path*).
 #[test]
 fn a_path_in_a_reply_opens_a_picture_in_the_viewer_and_a_file_in_the_preview() {
     let picture = r"D:\agents\scout\post.png";
@@ -354,6 +355,7 @@ fn a_path_in_a_reply_opens_a_picture_in_the_viewer_and_a_file_in_the_preview() {
     let mut surface = surface_with(&format!(
         "The image: `{picture}`\n\nThe notes are at {notes} too."
     ));
+    surface.offer_reveal_paths(true);
     let picture_url = surface_url(&surface, picture);
     let (x, y) = point_on(&surface, &picture_url);
     let link = surface.conversation_link_at(x, y).unwrap();
@@ -368,12 +370,32 @@ fn a_path_in_a_reply_opens_a_picture_in_the_viewer_and_a_file_in_the_preview() {
         surface.attachment_work.viewer_paths,
         vec![Some(std::path::PathBuf::from(picture))]
     );
+    assert!(surface.file_link_menu.is_none());
     assert!(surface.take_attachment_open_request().is_none());
 
     let notes_url = surface_url(&surface, notes);
     let (x, y) = point_on(&surface, &notes_url);
     assert!(surface.mouse_down(x, y));
     surface.mouse_up();
+    let menu = surface
+        .file_link_menu
+        .as_ref()
+        .expect("clicking a non-image file opens its options menu");
+    let actions: Vec<_> = menu.menu.items().iter().map(|item| item.action).collect();
+    assert_eq!(
+        actions,
+        vec![
+            FileLinkAction::OpenFile,
+            FileLinkAction::OpenInDefaultApp,
+            FileLinkAction::Reveal,
+            FileLinkAction::CopyPath,
+        ]
+    );
+    assert!(surface.take_attachment_open_request().is_none());
+
+    // Choosing Open file asks the host to open the file in Koru.
+    assert!(surface.activate_file_link_menu_item(0));
+    assert!(surface.file_link_menu.is_none());
     assert_eq!(
         surface
             .take_attachment_open_request()
@@ -381,6 +403,153 @@ fn a_path_in_a_reply_opens_a_picture_in_the_viewer_and_a_file_in_the_preview() {
         Some(std::path::PathBuf::from(notes))
     );
     assert!(opened().is_empty(), "a file is not the browser's");
+}
+
+#[test]
+fn project_relative_file_reference_links_and_offers_open_default_app_reveal_and_copy() {
+    let root = if cfg!(windows) {
+        std::path::PathBuf::from(r"C:\work\koru-mono")
+    } else {
+        std::path::PathBuf::from("/work/koru-mono")
+    };
+    let draft = root
+        .join("docs")
+        .join("features")
+        .join("object-links")
+        .join("TECHNICAL.rev1.md");
+    let script = root.join("scripts").join("build.bat");
+    let folder = root.join("docs");
+    crate::file_citations::set_test_existing_paths(Some(vec![
+        draft.clone(),
+        script.clone(),
+        folder.clone(),
+    ]));
+    set_test_existing_dirs(Some(vec![folder.clone()]));
+
+    let markdown = "The technical draft is ready for your review: `docs/features/object-links/TECHNICAL.rev1.md`. Script: `scripts/build.bat`. Folder: `docs/features/..` and `docs/`.";
+    let mut surface = surface_with(markdown);
+    surface.offer_reveal_paths(true);
+    surface
+        .transcript
+        .as_mut()
+        .unwrap()
+        .chat
+        .agent_working_folder = Some(root.to_string_lossy().into_owned());
+    let width = surface.conversation_rect().w;
+    surface.rebuild_messages(width);
+
+    let draft_str = draft.to_string_lossy().into_owned();
+    let draft_url = surface_url(&surface, &draft_str);
+    let (x, y) = point_on(&surface, &draft_url);
+
+    // 1. Clicking opens the menu and draws cleanly.
+    assert!(surface.mouse_down(x, y));
+    surface.mouse_up();
+    assert!(surface.file_link_menu.is_some());
+    surface.draw(&mut Scene::new(), Affine::IDENTITY);
+
+    // 2. Open in default app opens safe markdown via desktop opener.
+    let before_desktop =
+        crate::tool_output::open_path::OPENED_DESKTOP_PATHS.with(|paths| paths.borrow().len());
+    assert!(surface.file_link_menu_key(&WinitKey::Named(NamedKey::ArrowDown)) == Some(true));
+    assert!(surface.file_link_menu_key(&WinitKey::Named(NamedKey::Enter)) == Some(true));
+    assert!(surface.file_link_menu.is_none());
+    crate::tool_output::open_path::OPENED_DESKTOP_PATHS.with(|paths| {
+        let paths = paths.borrow();
+        assert_eq!(paths.len(), before_desktop + 1);
+        assert_eq!(paths.last(), Some(&draft));
+    });
+
+    // 3. Reveal in Explorer/Finder queues the host reveal request.
+    assert!(surface.mouse_down(x, y));
+    surface.mouse_up();
+    assert!(surface.activate_file_link_menu_item(2));
+    assert_eq!(surface.take_reveal_path_request(), Some(draft.clone()));
+
+    // 4. Copy path puts the resolved path on the clipboard with feedback.
+    let before_copied = copied().len();
+    assert!(surface.mouse_down(x, y));
+    surface.mouse_up();
+    assert!(surface.activate_file_link_menu_item(3));
+    assert_eq!(copied().len(), before_copied + 1);
+    assert_eq!(
+        copied().last().map(String::as_str),
+        Some(draft_str.as_str())
+    );
+    assert_eq!(surface.copy_feedback.label(), Some("Path copied"));
+
+    // 5. Open in default app on a script (.bat) safely reveals instead of executing.
+    let script_str = script.to_string_lossy().into_owned();
+    let script_url = surface_url(&surface, &script_str);
+    let (sx, sy) = point_on(&surface, &script_url);
+    let before_desktop =
+        crate::tool_output::open_path::OPENED_DESKTOP_PATHS.with(|paths| paths.borrow().len());
+    assert!(surface.mouse_down(sx, sy));
+    surface.mouse_up();
+    assert!(surface.activate_file_link_menu_item(1));
+    assert_eq!(surface.take_reveal_path_request(), Some(script.clone()));
+    crate::tool_output::open_path::OPENED_DESKTOP_PATHS.with(|paths| {
+        assert_eq!(
+            paths.borrow().len(),
+            before_desktop,
+            "a script must never be executed by default app"
+        );
+    });
+
+    // 6. Folder reference offers Open in terminal, Reveal, Copy path (no Open file).
+    let folder_str = folder.to_string_lossy().into_owned();
+    let folder_url = surface_url(&surface, &folder_str);
+    let (fx, fy) = point_on(&surface, &folder_url);
+    assert!(surface.mouse_down(fx, fy));
+    surface.mouse_up();
+    let folder_actions: Vec<_> = surface
+        .file_link_menu
+        .as_ref()
+        .unwrap()
+        .menu
+        .items()
+        .iter()
+        .map(|item| item.action)
+        .collect();
+    assert_eq!(
+        folder_actions,
+        vec![
+            FileLinkAction::OpenInTerminal,
+            FileLinkAction::Reveal,
+            FileLinkAction::CopyPath,
+        ]
+    );
+    assert!(surface.key(
+        &WinitKey::Named(NamedKey::Escape),
+        None,
+        ModifiersState::empty()
+    ));
+    assert!(surface.file_link_menu.is_none());
+
+    // 7. When the host does not offer reveal, the Reveal row is hidden.
+    surface.offer_reveal_paths(false);
+    assert!(surface.mouse_down(x, y));
+    surface.mouse_up();
+    let actions_without_reveal: Vec<_> = surface
+        .file_link_menu
+        .as_ref()
+        .unwrap()
+        .menu
+        .items()
+        .iter()
+        .map(|item| item.action)
+        .collect();
+    assert_eq!(
+        actions_without_reveal,
+        vec![
+            FileLinkAction::OpenFile,
+            FileLinkAction::OpenInDefaultApp,
+            FileLinkAction::CopyPath,
+        ]
+    );
+
+    crate::file_citations::set_test_existing_paths(None);
+    set_test_existing_dirs(None);
 }
 
 /// The link a reply drew for `path`.

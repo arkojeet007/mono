@@ -8,10 +8,11 @@ use koru_session_protocol::{
     RenderUpdate, RowIndex, RowRange, SequencedSessionEvent, SessionEvent, SessionId, StreamGap,
     StreamSequence, ViewportRequest,
 };
-use koru_terminal_emulator::{EmulatorEvent, EmulatorUpdate, MAX_PAGE_ROWS};
+use koru_terminal_emulator::{EmulatorEvent, EmulatorUpdate, MAX_PAGE_ROWS, TerminalProgress};
 
 use crate::stream::PushError;
 
+use super::activity::ActivityTransition;
 use super::{RawOutputUpdate, SessionEventUpdate, State};
 
 pub(super) fn apply_emulator_update(
@@ -21,18 +22,56 @@ pub(super) fn apply_emulator_update(
     update: EmulatorUpdate,
     force_snapshot: bool,
     stats: &SessionStats,
-) {
+) -> Option<Instant> {
+    let now = Instant::now();
     let mut attention_changed = false;
+    let mut activity_transition = ActivityTransition::Unchanged;
     for event in update.events {
         match event {
-            EmulatorEvent::TitleChanged(title) => publish_event_locked(
-                state,
-                session_id,
-                SessionEvent::TitleChanged {
-                    title: title.unwrap_or_default(),
-                },
-                stats,
-            ),
+            EmulatorEvent::TitleChanged(title) => {
+                if !force_snapshot {
+                    let next = state
+                        .raw_terminal_mut()
+                        .expect("emulator updates require a raw terminal")
+                        .activity
+                        .on_title(title.as_deref(), now);
+                    activity_transition = combine_transition(activity_transition, next);
+                }
+                publish_event_locked(
+                    state,
+                    session_id,
+                    SessionEvent::TitleChanged {
+                        title: title.unwrap_or_default(),
+                    },
+                    stats,
+                );
+            }
+            EmulatorEvent::ProgressChanged(progress) => {
+                if !force_snapshot {
+                    let next = state
+                        .raw_terminal_mut()
+                        .expect("emulator updates require a raw terminal")
+                        .activity
+                        .on_progress(progress, now);
+                    activity_transition = combine_transition(activity_transition, next);
+                }
+                if progress == TerminalProgress::Attention {
+                    state.summary.attention = AttentionState {
+                        unread_count: state.summary.attention.unread_count.saturating_add(1),
+                        requires_user: true,
+                        reason: Some(AttentionReason::InputRequired),
+                    };
+                    attention_changed = true;
+                    publish_event_locked(
+                        state,
+                        session_id,
+                        SessionEvent::AttentionChanged {
+                            attention: state.summary.attention.clone(),
+                        },
+                        stats,
+                    );
+                }
+            }
             EmulatorEvent::Bell => {
                 state.summary.attention = AttentionState {
                     unread_count: state.summary.attention.unread_count.saturating_add(1),
@@ -57,6 +96,58 @@ pub(super) fn apply_emulator_update(
         }
     }
 
+    if !force_snapshot {
+        let next = state
+            .raw_terminal_mut()
+            .expect("emulator updates require a raw terminal")
+            .activity
+            .on_output(update.damaged_rows.len(), now);
+        activity_transition = combine_transition(activity_transition, next);
+    }
+
+    let (working_now, activity_deadline) = {
+        let terminal = state
+            .raw_terminal()
+            .expect("emulator updates require a raw terminal");
+        (terminal.activity.is_working(), terminal.activity.deadline())
+    };
+    let detached = state
+        .controller
+        .as_ref()
+        .and_then(|controller| controller.render.as_ref())
+        .is_none_or(|render| !render.queue.is_alive());
+    let was_working = state.summary.raw_working;
+    state.summary.raw_working = working_now;
+    let completed = (was_working && !working_now)
+        || (activity_transition == ActivityTransition::Completed && !working_now);
+    let started = !was_working && working_now;
+    if completed {
+        if detached {
+            state.summary.attention.unread_count = state.summary.attention.unread_count.max(1);
+            if !state.summary.attention.requires_user {
+                state.summary.attention.reason = Some(AttentionReason::Completed);
+            }
+        }
+        attention_changed = true;
+        publish_event_locked(
+            state,
+            session_id,
+            SessionEvent::AttentionChanged {
+                attention: state.summary.attention.clone(),
+            },
+            stats,
+        );
+    } else if started {
+        publish_event_locked(
+            state,
+            session_id,
+            SessionEvent::AttentionChanged {
+                attention: state.summary.attention.clone(),
+            },
+            stats,
+        );
+    }
+
     if update.retention_rebased {
         let terminal = state
             .raw_terminal_mut()
@@ -68,18 +159,18 @@ pub(super) fn apply_emulator_update(
     }
     let Some(mut controller) = state.controller.take() else {
         mark_background_attention(state, session_id, stats);
-        return;
+        return activity_deadline;
     };
     let Some(mut render) = controller.render.take() else {
         state.controller = Some(controller);
         mark_background_attention(state, session_id, stats);
-        return;
+        return activity_deadline;
     };
     if !render.queue.is_alive() {
         controller.render = None;
         state.controller = Some(controller);
         mark_background_attention(state, session_id, stats);
-        return;
+        return activity_deadline;
     }
 
     let following_tail = render.request.rows == old_visible;
@@ -123,12 +214,12 @@ pub(super) fn apply_emulator_update(
         }
         controller.render = Some(render);
         state.controller = Some(controller);
-        return;
+        return activity_deadline;
     }
     if render.gapped {
         controller.render = Some(render);
         state.controller = Some(controller);
-        return;
+        return activity_deadline;
     }
 
     let viewport = effective_range(
@@ -207,12 +298,13 @@ pub(super) fn apply_emulator_update(
                 controller.render = None;
                 state.controller = Some(controller);
                 stats.add(Counter::DroppedSubscribers, 1);
-                return;
+                return activity_deadline;
             }
         }
     }
     controller.render = Some(render);
     state.controller = Some(controller);
+    activity_deadline
 }
 
 pub(super) fn snapshot(
@@ -389,11 +481,22 @@ pub(super) fn publish_output(
     });
 }
 
+fn combine_transition(
+    previous: ActivityTransition,
+    next: ActivityTransition,
+) -> ActivityTransition {
+    match next {
+        ActivityTransition::Unchanged => previous,
+        other => other,
+    }
+}
+
 fn mark_background_attention(state: &mut State, session_id: SessionId, stats: &SessionStats) {
-    let changed = state.summary.attention.reason != Some(AttentionReason::BackgroundOutput);
     state.summary.attention.unread_count = state.summary.attention.unread_count.saturating_add(1);
-    state.summary.attention.reason = Some(AttentionReason::BackgroundOutput);
-    if changed {
+    // Preserve stronger attention reasons (`Bell`, `InputRequired`, `Completed`)
+    // rather than downgrading them to generic background output.
+    if state.summary.attention.reason.is_none() {
+        state.summary.attention.reason = Some(AttentionReason::BackgroundOutput);
         publish_event_locked(
             state,
             session_id,

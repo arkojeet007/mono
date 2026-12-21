@@ -76,3 +76,35 @@ fn a_named_family_replaces_the_stack_the_font_choice_would_give() {
         "choosing a family is a style change, so the rows are laid out again"
     );
 }
+
+#[test]
+fn terminal_metrics_follow_app_text_size_and_keep_terminal_zoom_independent() {
+    let mut engine = koru_draw::text::TextEngine::new();
+    let base_epoch = StyleEpoch {
+        dark: true,
+        density: Density::Normal,
+        font: FontChoice::JetBrainsMono,
+        custom_stack: None,
+        scale_bits: 1.0f32.to_bits(),
+        zoom_bits: 1.0f32.to_bits(),
+        app_text_size_bits: 14.0f32.to_bits(),
+    };
+    let larger_epoch = StyleEpoch {
+        app_text_size_bits: 16.0f32.to_bits(),
+        ..base_epoch
+    };
+    let zoomed_epoch = StyleEpoch {
+        zoom_bits: 1.25f32.to_bits(),
+        ..larger_epoch
+    };
+
+    assert_ne!(base_epoch, larger_epoch);
+    let base = TerminalStyle::capture_epoch(&mut engine, base_epoch);
+    let larger = TerminalStyle::capture_epoch(&mut engine, larger_epoch);
+    let zoomed = TerminalStyle::capture_epoch(&mut engine, zoomed_epoch);
+
+    assert_eq!(base.metrics, TextMetrics::new(14.0, 20.0));
+    assert_eq!(larger.metrics, TextMetrics::new(16.0, 23.0));
+    assert!(larger.cell_width > base.cell_width);
+    assert_eq!(zoomed.metrics, TextMetrics::new(20.0, 28.75));
+}

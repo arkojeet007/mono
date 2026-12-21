@@ -651,6 +651,7 @@ fn running(profile: usize, folder: &str) -> koru_session_protocol::SessionSummar
         handover: Default::default(),
         model: None,
         origin: Default::default(),
+        raw_working: false,
         created_at_ms: 1,
     }
 }

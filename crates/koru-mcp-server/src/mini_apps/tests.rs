@@ -240,3 +240,35 @@ fn mini_app_mcp_wrappers_require_capability_and_bound_arguments_before_backend()
         );
     }
 }
+
+#[test]
+fn mini_app_mcp_tools_and_catalog_stay_hidden_when_feature_flag_is_off() {
+    let disabled = koru_features::Features {
+        mini_apps: false,
+        ..koru_features::Features::ALL_ON
+    };
+    koru_features::testing::with(disabled, || {
+        let catalog = crate::registry::koru_ai_tool_catalog();
+        for name in NAMES {
+            assert!(
+                !catalog.iter().any(|tool| tool.name == *name),
+                "mini-app tool {name} must stay out of koru_ai_tool_catalog when disabled"
+            );
+        }
+
+        let fake = Arc::new(Fake(std::sync::atomic::AtomicUsize::new(0)));
+        let server = KoruMcp::new(fake.clone(), RequestContext::local());
+        let mut envelope: Value = serde_json::from_str(koru_ai_core::mini_apps::FIXTURE).unwrap();
+        envelope["capability"] = koru_ai_core::mini_apps::Capability::mint().0.into();
+        let refused = server.mini_app_call(koru_ai_core::mini_apps::CREATE_TOOL, envelope);
+        assert_eq!(refused.is_error, Some(true));
+        assert_eq!(fake.0.load(std::sync::atomic::Ordering::Relaxed), 0);
+
+        let note = Toolsets::bot_defaults().note().unwrap_or_default();
+        assert!(
+            !note.contains("mini-apps"),
+            "toolsets note must not mention mini-apps when disabled: {note}"
+        );
+        assert_eq!(Toolsets::all().note(), None);
+    });
+}

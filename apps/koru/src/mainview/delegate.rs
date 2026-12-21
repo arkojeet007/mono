@@ -698,6 +698,20 @@ impl MainView {
             || self.assignment_slot.artifact_popup()
     }
 
+    /// **The pointer's shape over any modal surface behind `delegation_open`.**
+    /// Kept beside `delegation_open` and `delegation_mouse_move` so every
+    /// surface that intercepts the pointer also owns its cursor instead of
+    /// letting the document underneath answer `CursorIcon::Text`.
+    pub(crate) fn delegation_cursor(&self) -> Option<winit::window::CursorIcon> {
+        if self.assignment_slot.artifact_popup() {
+            return Some(koru_ui::cursor::IDLE);
+        }
+        if self.assignments.open() {
+            return Some(self.assignment_cursor());
+        }
+        self.delegation.as_ref().map(Delegation::cursor)
+    }
+
     /// Keys, while the surface stands. It is a blocker, so **every** key is
     /// answered here and nothing reaches the document underneath.
     pub(crate) fn delegation_key(

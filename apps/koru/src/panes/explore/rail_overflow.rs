@@ -53,11 +53,13 @@ mod tests;
 impl ExploreView {
     pub(crate) fn view_projection(&self, height: f32) -> ViewProjection {
         let rail = self.rail_model();
+        let has_pins =
+            koru_features::mini_apps() && (!rail.pins.is_empty() || self.pins_menu_needed);
         project(
             &self.rail_modes(),
             self.mode,
             rail.view_capacity(height)
-                .saturating_sub(usize::from(!rail.pins.is_empty() || self.pins_menu_needed))
+                .saturating_sub(usize::from(has_pins))
                 .max(1),
         )
     }
@@ -86,7 +88,7 @@ impl ExploreView {
             });
         }
         let available = capacity.saturating_sub(rail.views.len());
-        if !rail.pins.is_empty() || self.pins_menu_needed {
+        if koru_features::mini_apps() && (!rail.pins.is_empty() || self.pins_menu_needed) {
             rail.pins.truncate(available.saturating_sub(1));
             rail.pins.push(Item {
                 hit: apps_rail::Hit::PinOverflow,

@@ -92,6 +92,7 @@ pub(super) const RECORDS: &[Entry] = &[
                     &[
                         labelled("Spinner", Key::UiLabOptionSpinner),
                         labelled("Question", Key::UiLabOptionQuestion),
+                        labelled("Done", Key::UiLabOptionDone),
                         labelled("Dot", Key::UiLabOptionDot),
                     ],
                 )],

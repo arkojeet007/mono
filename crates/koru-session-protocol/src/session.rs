@@ -163,6 +163,12 @@ pub struct SessionSummary {
     /// chat is its view.
     #[serde(default)]
     pub origin: crate::SessionOrigin,
+    /// Whether a raw PTY session is currently performing active work (derived
+    /// from terminal progress/title signals or recent output before quiescence).
+    /// `false` for managed sessions (which report state via `managed`) and for
+    /// hosts that predate this field.
+    #[serde(default)]
+    pub raw_working: bool,
     pub created_at_ms: i64,
 }
 
