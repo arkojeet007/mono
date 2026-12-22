@@ -466,6 +466,10 @@ jobs:
           Write-Host "Running cargo test for $($packages.Count) packages in shard ${{ matrix.shard }}/${{ matrix.total }}"
           cargo test @pkgArgs --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($packages -contains 'koru') {
+            cargo test --locked -p koru --bin koru --features cloud-bot-preview
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
       - name: Windows setup and repository script regressions
         if: matrix.toolchain == 'pinned' && matrix.shard == 2
         run: python -m unittest discover -s scripts/checks -p 'test_*.py'

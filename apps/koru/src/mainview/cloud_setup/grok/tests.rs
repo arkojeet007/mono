@@ -40,7 +40,10 @@ fn pod_choice_binds_the_visible_identity_without_granting_tools() {
     assert!(paged.activate_option(6));
     assert_eq!(paged.picker_page(), Some(1));
     assert!(paged.activate_option(1) && paged.confirm_enabled());
-    assert_eq!(page_ids[paged.review_destination().unwrap()], Uuid::from_u128(7));
+    assert_eq!(
+        page_ids[paged.review_destination().unwrap()],
+        Uuid::from_u128(7)
+    );
     let desktop = MoveModes::Desktop;
     let desktop_dialog = || {
         review_move(
