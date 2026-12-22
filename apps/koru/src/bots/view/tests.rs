@@ -181,6 +181,8 @@ impl Fixture {
     fn asked(&self) -> u64 {
         loop {
             match self.commands.try_recv().expect("a request was sent") {
+                #[cfg(all(windows, feature = "cloud-bot-preview"))]
+                Command::Profile { .. } => continue,
                 Command::Read { seq, bot } => {
                     assert_eq!(bot, self.bot.id, "about this tab's Bot");
                     return seq;
@@ -193,6 +195,7 @@ impl Fixture {
                 | Command::Seen { .. }
                 | Command::CreateRoutine { .. }
                 | Command::RoutineStartup { .. }
+                | Command::RoutineImportanceSupport { .. }
                 | Command::NativeRoutineControl { .. }
                 | Command::RoutineControl { .. }
                 | Command::ReadRoutines { .. }
@@ -200,6 +203,7 @@ impl Fixture {
                 | Command::RoutineLabel { .. }
                 | Command::Write { .. }
                 | Command::Label { .. }
+                | Command::TabAppearances { .. }
                 | Command::Activity { .. }
                 | Command::TeamPause { .. }
                 | Command::SetTeamPause { .. }
@@ -1434,7 +1438,7 @@ fn threads_open_only_listed_conversations_and_leave_main_in_place() {
     let mut f = listed(&[(other, koru_ai_core::bots::BotChatPurpose::Additional)]);
     let mut panel = Surface::default();
     panel.update(
-        f.view.context_threads(1),
+        f.view.context_activity(1),
         Rect::new(0., 0., 360., 480.),
         false,
     );
@@ -2243,6 +2247,7 @@ fn only_live_scope_offers_can_change_access_and_late_replies_never_revert_anothe
         };
         Update {
             features,
+            instruction_pages: None,
             problem: None,
             revision: None,
             wake: None,

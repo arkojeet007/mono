@@ -45,17 +45,47 @@ impl Database {
         let thread_id = id(thread.clone())?;
         let reply_to: Option<String> = tx.query_row("SELECT m.id FROM messages m JOIN obligations o ON o.message=m.id JOIN delivery_obligations x ON x.obligation=o.id JOIN deliveries d ON d.id=x.delivery WHERE d.turn=?1 AND d.state='accepted' AND m.thread=?2 ORDER BY m.sequence LIMIT 1",
             params![request.turn.id.to_string(),thread], |r| r.get(0)).optional()?;
+        let follow_ups = room::follow_ups(&tx, request.turn, thread_id)?;
+        let mut reply = serde_json::json!({"kind":"reply","thread":thread_id});
+        if !follow_ups.is_empty() {
+            reply["follow_ups"] = serde_json::json!(follow_ups);
+        }
         let content = Content {
             body: request.body.clone(),
             attachments: vec![],
-            references: vec![serde_json::json!({"kind":"reply","thread":thread_id})],
+            references: vec![reply],
             in_reply_to: reply_to.map(id).transpose()?,
             // Each ask's return address is checked against its own deadline.
             // A batch's earliest deadline must not expire another recipient.
             deadline_ms: None,
             reply_to: ReplyTo::Thread,
         };
-        tx.execute("INSERT INTO messages(id,thread,sequence,sender,kind,payload,state,accepted_at_ms) VALUES (?1,?2,?3,?4,'words',?5,'published',?6)",params![message.to_string(),thread,next_sequence(&tx,thread_id)?,bot,encode(&content)?,now])?;
+        let mut payload = encode(&content)?;
+        if !follow_ups.is_empty() {
+            let workspace: String = tx.query_row(
+                "SELECT workspace_id FROM room_floor WHERE thread=?1",
+                [&thread],
+                |r| r.get(0),
+            )?;
+            payload = crate::reach::directed(
+                &tx,
+                payload,
+                Some(id(workspace)?),
+                &follow_ups.keys().copied().collect::<Vec<_>>(),
+            )?;
+        }
+        tx.execute("INSERT INTO messages(id,thread,sequence,sender,kind,payload,state,accepted_at_ms) VALUES (?1,?2,?3,?4,'words',?5,'published',?6)",params![message.to_string(),thread,next_sequence(&tx,thread_id)?,bot,payload,now])?;
+        for asker in follow_ups.keys() {
+            collaboration::enqueue_recipient(
+                &tx,
+                thread_id,
+                message,
+                *asker,
+                false,
+                now,
+                collaboration::Order::Handoff,
+            )?;
+        }
         for output in &outputs {
             crate::operations::outputs::attach(&tx, message, output)?;
         }
@@ -298,8 +328,8 @@ fn stop_room(
     let active = tx
         .query_row(
             "SELECT id,bot,worker_incarnation,session,generation FROM turns
-         WHERE thread=?1 AND state IN ('running','needs_you','parked')",
-            [thread],
+         WHERE thread=?1 AND id=?2 AND state IN ('running','needs_you','parked')",
+            params![thread, target.to_string()],
             |r| {
                 Ok((
                     r.get::<_, String>(0)?,
@@ -319,7 +349,8 @@ fn stop_room(
         None if allow_queue => {
             let paused_or_recovery: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM room_floor rf JOIN obligations o ON o.thread=rf.thread
-                 WHERE rf.thread=?1 AND o.id=?2 AND (rf.paused_reason='hop_limit' OR o.state='delivered'))",
+                 WHERE rf.thread=?1 AND o.id=?2 AND (rf.paused_reason='hop_limit' OR o.state='delivered')
+                 AND NOT EXISTS(SELECT 1 FROM turns WHERE thread=?1 AND state IN ('running','needs_you','parked')))",
                 params![thread,target.to_string()],|r|r.get(0))?;
             if !paused_or_recovery {
                 return Err(Error::StaleTurn);

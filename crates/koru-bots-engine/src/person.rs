@@ -69,6 +69,11 @@ pub enum Command {
         thread: Uuid,
         bot: Uuid,
     },
+    RemoveRoomMember {
+        id: Uuid,
+        thread: Uuid,
+        bot: Uuid,
+    },
     SetRoomLead {
         id: Uuid,
         thread: Uuid,
@@ -798,6 +803,44 @@ fn owner(connection: &rusqlite::Connection, who: &Person, bot: Uuid) -> Result<(
     }
 }
 impl Request {
+    /// A cloud placement names the Bot's main chat. An empty additional
+    /// conversation stays in the owner's journal and gets its own history.
+    #[cfg(any(test, all(windows, feature = "cloud-bot-preview")))]
+    pub(crate) fn check_placed_conversation(
+        &self,
+        db: &Database,
+        placed: Uuid,
+        owner: Uuid,
+        main: Uuid,
+        provider: &str,
+    ) -> Result<(), Error> {
+        let Command::Change {
+            action: Change::Conversation { bot, .. },
+            ..
+        } = &self.command
+        else {
+            return Err(Error::NotAllowed);
+        };
+        if *bot != placed
+            || owner.is_nil()
+            || self.owner != owner.to_string()
+            || self.sender != format!("person:{owner}")
+        {
+            return Err(Error::Unauthenticated);
+        }
+        let who = Person {
+            owner: self.owner.clone(),
+            sender: self.sender.clone(),
+        };
+        let current = read::bot(&db.connection, &who, *bot)?;
+        if current.main_thread != main
+            || current.definition.configuration.provider.as_str() != provider
+        {
+            return Err(Error::NotAllowed);
+        }
+        Ok(())
+    }
+
     /// Only the owner can select a model for an active cloud main chat.
     /// The normal change path still checks membership, revision and receipts.
     #[cfg(any(test, all(windows, feature = "cloud-bot-preview")))]
@@ -915,6 +958,7 @@ impl Request {
                     | Command::Assign { .. }
                     | Command::AddParticipant { .. }
                     | Command::SetRoomLead { .. }
+                    | Command::RemoveRoomMember { .. }
                     | Command::Change {
                         action: Change::CreateRoom { .. } | Change::SetScope { .. },
                         ..
@@ -966,6 +1010,15 @@ pub fn handle(
             id,
             thread,
             messages::room::Change::AddParticipant(bot),
+            now,
+            profile,
+        )?),
+        Command::RemoveRoomMember { id, thread, bot } => value(messages::room::change(
+            db,
+            &who,
+            id,
+            thread,
+            messages::room::Change::RemoveRoomMember(bot),
             now,
             profile,
         )?),

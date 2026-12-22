@@ -405,6 +405,53 @@ fn no_invitation_or_prose_can_delegate_without_person_confirmation() {
 }
 
 #[test]
+fn removing_a_member_requires_a_different_lead_and_keeps_history_and_sibling_work() {
+    let mut f = Fixture::new(3);
+    let (a, b) = (f.bots[0].0, f.bots[1].0);
+    let thread = f.submit(f.assignment(2));
+    let remove = |id| Command::RemoveRoomMember { id, thread, bot: a };
+    assert_eq!(
+        f.action(remove(Uuid::new_v4())).err(),
+        Some(Error::NeedsLead)
+    );
+    let d = f.claim(a, thread);
+    f.action(Command::SetRoomLead {
+        id: Uuid::new_v4(),
+        thread,
+        bot: b,
+    })
+    .unwrap();
+    assert_eq!(
+        f.action(remove(Uuid::new_v4())).err(),
+        Some(Error::TurnRunning)
+    );
+    f.publish(&d);
+    let msg = f.follow(thread, a, vec![a, b]).unwrap();
+    let request = Uuid::new_v4();
+    f.action(remove(request)).unwrap();
+    f.action(remove(request)).unwrap();
+    assert_eq!(f.follow(thread, b, vec![a]).err(), Some(Error::NotAllowed));
+    assert!(f.follow(thread, b, vec![]).is_ok());
+    let next = f.claim(b, thread);
+    assert!(next.work.iter().any(|m| m.id == msg));
+    assert!(next.context.iter().any(|m| m.sender == a.to_string()));
+    f.publish(&next);
+    f.action(Command::AddParticipant {
+        id: Uuid::new_v4(),
+        thread,
+        bot: a,
+    })
+    .unwrap();
+    assert_eq!(
+        f.count(
+            "SELECT json_array_length(CAST(removed_participants_json AS TEXT)) FROM room_floor"
+        ),
+        0
+    );
+    assert!(f.follow(thread, b, vec![a]).is_ok());
+}
+
+#[test]
 fn deleted_lead_refuses_unaddressed_followup_even_when_another_member_spoke_last() {
     let mut f = Fixture::new(3);
     let (a, b, c) = (f.bots[0].0, f.bots[1].0, f.bots[2].0);

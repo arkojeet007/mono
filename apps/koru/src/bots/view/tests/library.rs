@@ -50,6 +50,30 @@ fn focus(f: &mut Fixture, wanted: Key) {
 }
 
 #[test]
+fn activity_heading_and_empty_state_align_with_the_section_selector() {
+    use crate::bots::view::context_library::Surface;
+    let f = ready(unpaused(), vec![]);
+    let mut panel = Surface::default();
+    for (width, inset) in [(352.4, 16.), (320., 16.), (252., 12.)] {
+        let data = f.view.context_activity(7).unwrap();
+        panel.update(Some(data), Rect::new(20., 0., width, 540.), false);
+        panel
+            .with_frame(|frame| {
+                let selector = frame.rect_of("Bot context sections").unwrap();
+                assert!((selector.x - (20. + inset)).abs() < 0.5);
+                for name in ["Chat profile face", "Recent heading", "Threads notice"] {
+                    let rect = frame.rect_of(name).unwrap();
+                    assert!(
+                        (rect.x - selector.x).abs() < 0.5,
+                        "{name} at {width}: {rect:?}"
+                    );
+                }
+            })
+            .unwrap();
+    }
+}
+
+#[test]
 fn context_library_all_locales_have_bounded_rows_and_readonly_lifecycle() {
     use crate::bots::view::context_library::{Action, BODY, Surface};
     for lang in Lang::ALL {

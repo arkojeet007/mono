@@ -310,6 +310,16 @@ impl AcpRoute {
         self.dialect == AcpDialect::Claude
     }
 
+    /// Muse scans skills under an inherited Codex home when opening an
+    /// ACP session. An account-specific skills junction can fail that entire
+    /// session. Let Muse use its normal discovery outside the parent account.
+    pub(super) fn session_unset(&self) -> Vec<OsString> {
+        match self.dialect {
+            AcpDialect::Muse => vec!["CODEX_HOME".into()],
+            _ => Vec::new(),
+        }
+    }
+
     pub(super) fn enforce_environment(&mut self) {
         let mandatory: &[(&str, &str)] = match self.dialect {
             AcpDialect::Grok => &[

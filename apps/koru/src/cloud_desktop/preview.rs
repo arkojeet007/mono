@@ -30,9 +30,9 @@ use winit::event_loop::EventLoopProxy;
 
 type Target = (Route, blake3::Hash);
 type Picture = Arc<Mutex<Option<ImageBrush>>>;
-// A pending clear is distinct from a mailbox with no change. Each reader
-// owns a different mailbox, so an old disconnect cannot erase a new frame.
-type Mailbox = Arc<Mutex<Option<Option<ImageBrush>>>>;
+// Each reader can only publish new frames. Keep the last one through viewer
+// takeover and reconnects until select() changes the route or ticket.
+type Mailbox = Picture;
 
 #[derive(Default)]
 pub(crate) struct Preview {
@@ -61,10 +61,8 @@ impl Preview {
         let Some(update) = reader.mailbox.lock().unwrap().take() else {
             return false;
         };
-        let mut picture = self.picture.lock().unwrap();
-        let changed = update.is_some() || picture.is_some();
-        *picture = update;
-        changed
+        *self.picture.lock().unwrap() = Some(update);
+        true
     }
 
     pub(crate) fn revision(&self) -> Option<blake3::Hash> {
@@ -86,7 +84,6 @@ impl Preview {
     pub(crate) fn show(&mut self, visible: bool, wake: Option<EventLoopProxy<Wake>>) {
         if !visible {
             self.reader = None;
-            self.picture.lock().unwrap().take();
             return;
         }
         let (Some(target), Some(wake), None) = (self.target, wake, &self.reader) else {
@@ -107,10 +104,6 @@ impl Preview {
                     }
                     let _ = watch(target.0, &key, &active, &stop, &pending, &wake);
                     active.lock().unwrap().take();
-                    *pending.lock().unwrap() = Some(None);
-                    if wake.send_event(Wake::Store).is_err() {
-                        break;
-                    }
                     // A standalone viewer owns the guest until it closes.
                     if stop.recv_timeout(Duration::from_secs(4))
                         != Err(mpsc::RecvTimeoutError::Timeout)
@@ -219,7 +212,7 @@ fn watch(
             if stop.try_recv() != Err(mpsc::TryRecvError::Empty) {
                 break;
             }
-            *pending.lock().unwrap() = Some(Some(image));
+            *pending.lock().unwrap() = Some(image);
             if wake.send_event(Wake::Store).is_err() {
                 break;
             }

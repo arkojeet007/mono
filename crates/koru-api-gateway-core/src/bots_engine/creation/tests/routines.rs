@@ -94,6 +94,11 @@ fn importance_and_history_share_workspace_checks_including_replays() {
         recurrence: RoutineRecurrenceRule::zoned("0 9 * * *".parse().unwrap(), "UTC").unwrap(),
         run: Default::default(),
     };
+    assert!(matches!(
+        f.gateway
+            .routine_command(&owner, C::ImportanceSupport { bot: bot.id }),
+        Ok(R::ImportanceSupport { supported: true })
+    ));
     let R::Created { item, .. } = f.gateway.routine_command(&owner, command.clone()).unwrap()
     else {
         panic!()
@@ -135,7 +140,13 @@ fn importance_and_history_share_workspace_checks_including_replays() {
         matches!(f.gateway.routine_command(&owner,days.clone()),Ok(R::HistoryDays{month}) if !month.any)
     );
     f.store.moved.store(true, Ordering::Relaxed);
-    for command in [command, set, handled, days] {
+    for command in [
+        command,
+        set,
+        handled,
+        days,
+        C::ImportanceSupport { bot: bot.id },
+    ] {
         assert!(matches!(
             f.gateway.routine_command(&owner, command),
             Err(Error::NotAllowed)

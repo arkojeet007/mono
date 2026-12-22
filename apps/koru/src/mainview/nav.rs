@@ -18,6 +18,7 @@ use koru_editor::Editing;
 
 #[derive(Copy, Clone, PartialEq, Debug)]
 pub(super) enum UtilitySpot {
+    Inbox,
     Welcome,
     Settings(koru_settings_ui::PageId),
 }
@@ -135,6 +136,7 @@ impl MainView {
         // Utility pages have no document root, but are real destinations.
         let utility = match &tab.view {
             TabView::Welcome(_) => Some(UtilitySpot::Welcome),
+            TabView::BotQueue(_) => Some(UtilitySpot::Inbox),
             TabView::Settings(view) => Some(UtilitySpot::Settings(view.page())),
             _ => None,
         };
@@ -395,7 +397,8 @@ impl MainView {
                         tab.id == spot.tab
                             && matches!(
                                 (utility, &tab.view),
-                                (UtilitySpot::Welcome, TabView::Welcome(_))
+                                (UtilitySpot::Inbox, TabView::BotQueue(_))
+                                    | (UtilitySpot::Welcome, TabView::Welcome(_))
                                     | (UtilitySpot::Settings(_), TabView::Settings(_))
                             )
                     })
@@ -406,6 +409,10 @@ impl MainView {
                 self.select(index);
             } else {
                 match utility {
+                    UtilitySpot::Inbox => {
+                        self.restoring = false;
+                        return self.open_queue(Default::default());
+                    }
                     UtilitySpot::Welcome => {
                         self.open_welcome_tab();
                     }
@@ -844,6 +851,12 @@ impl MainView {
     pub(super) fn step_history(&mut self, ws: &WorkspaceDoc, delta: i32) -> bool {
         if delta == 0 {
             return false;
+        }
+        if delta < 0
+            && let TabView::BotQueue(page) = self.active_view()
+            && page.back_from_inbox_card()
+        {
+            return true;
         }
         // Going back from the newest place means the place we are standing has
         // to be in the list first, or there is nothing to come *forward* to.

@@ -23,7 +23,7 @@ pub(super) fn digests(groups: &[Group], include: impl Fn(GroupId) -> bool) -> Di
         .collect()
 }
 
-pub(super) fn summarize(bot: GroupId, marks: impl IntoIterator<Item = Mark>) -> Group {
+pub(crate) fn summarize(bot: GroupId, marks: impl IntoIterator<Item = Mark>) -> Group {
     Group::summarize(
         bot,
         marks,

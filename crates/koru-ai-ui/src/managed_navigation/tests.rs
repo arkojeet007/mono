@@ -2,6 +2,74 @@
 use super::*;
 
 #[test]
+fn room_failure_names_the_member_before_the_next_reply_without_retry_controls() {
+    let (mut view, _, _) = surface();
+    let state = view.managed.as_mut().unwrap();
+    let host = state.snapshot.conversation.label.bot_id.as_uuid();
+    let other = Uuid::new_v4();
+    state.snapshot.room = Some(crate::managed_surface::tests::fixture_room(&[host, other]));
+    let id = Uuid::new_v4();
+    let mut note = managed::tests::message(1, id);
+    note.kind = "setup_note".into();
+    note.sender = other.to_string();
+    note.content.body.clear();
+    note.content.references = vec![serde_json::json!({
+        "notice":"session_setup_failed", "turn":Uuid::new_v4(), "reason":"provider"
+    })];
+    state.ingest(note);
+    let reply = Uuid::new_v4();
+    let mut next = managed::tests::message(2, reply);
+    next.sender = host.to_string();
+    state.ingest(next);
+    view.rebuild_managed_navigation(400.);
+    let rows = &view.managed.as_ref().unwrap().navigation.rows;
+    assert_eq!(
+        rows.iter().map(|row| row.id).collect::<Vec<_>>(),
+        [id, reply]
+    );
+    let row = &rows[0];
+    assert_eq!(row.before, Some(MessageId::from_uuid(reply)));
+    assert_eq!(row.heading, "Specialist 1");
+    assert_eq!(row.body, "The provider reported an error");
+    assert!(row.height > 0. && row.action.is_none());
+    assert!(rows[1].body.starts_with("Lead · "));
+    assert_eq!(rows[1].targets[0].name, "Specialist 0");
+    let mut speaker_x = Vec::new();
+    for row in rows {
+        let tree = row.compact_tree(
+            &mut view.engine,
+            &view.bot_faces,
+            400.,
+            &crate::CardLinkPaint::default(),
+        );
+        let frame = questions::elements::layout(
+            &tree,
+            Rect::new(0., 0., 400., row.height),
+            koru_draw::el::FrameCx::root(),
+        );
+        speaker_x.push(frame.rect_of("Room speaker").unwrap().x);
+    }
+    assert_eq!(speaker_x[0], speaker_x[1]);
+    assert!(speaker_x[0] < 20.);
+    view.place_managed_navigation(None, 0.);
+    view.conversation_hit_rect = Rect::new(0., 0., 400., 440.);
+    let details = view.attention_card_semantics().unwrap().details;
+    assert!(details.contains("Specialist 1 · The provider reported an error\nSpecialist 0 · Lead"));
+    view.managed
+        .as_mut()
+        .unwrap()
+        .snapshot
+        .room
+        .as_mut()
+        .unwrap()
+        .lead_bot = Some(other);
+    view.rebuild_managed_navigation(400.);
+    let rows = &view.navigation().rows;
+    assert_eq!(rows[0].body, "Lead · The provider reported an error");
+    assert!(!rows[1].body.contains("Lead"));
+}
+
+#[test]
 fn room_transcript_keeps_host_guest_and_permanently_removed_faces_distinct() {
     let (mut view, _, _) = surface();
     let state = view.managed.as_mut().unwrap();

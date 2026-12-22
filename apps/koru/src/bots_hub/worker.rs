@@ -257,6 +257,18 @@ pub(super) fn room_pages(
 }
 
 impl Reader for Gateway {
+    fn instruction_pages(
+        &mut self,
+        scope: Scope,
+    ) -> Result<std::collections::HashSet<Uuid>, Problem> {
+        self.with(|client| {
+            Ok(instruction_pages(
+                scope,
+                &link::roster(client, scope.workspace, false)?,
+            ))
+        })
+    }
+
     fn signal(&mut self) -> Result<Clock, Problem> {
         self.with(|client| {
             let status = client.assignment_gateway_status()?;

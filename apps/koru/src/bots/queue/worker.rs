@@ -17,7 +17,10 @@ pub(super) enum Write {
         done: r::Command,
     },
     Clear {
-        clear: r::Command,
+        clear: Clear,
+        scope: Scope,
+        include_global: bool,
+        batch: Arc<std::sync::OnceLock<Vec<(Uuid, Uuid)>>>,
         pause: Option<r::Command>,
     },
 }
@@ -134,10 +137,6 @@ impl Pending {
                     request
                 }
                 (
-                    r::Command::SetImportance { routine, level, .. },
-                    r::Response::ImportanceSet { request, item, .. },
-                ) if item.schedule_id.as_uuid() == *routine && item.importance == *level => request,
-                (
                     r::Command::SkipReview { occurrence, .. },
                     r::Response::SkippedReview { request, item, .. },
                 ) if item.occurrence == *occurrence => {
@@ -192,13 +191,60 @@ impl Pending {
                 }
                 self.id
             }
-            Write::Clear { clear, pause } => {
+            Write::Clear {
+                clear,
+                scope,
+                include_global,
+                batch,
+                pause,
+            } => {
                 if !self.first_done.load(std::sync::atomic::Ordering::Acquire) {
-                    let r::Response::ClearedReviews { request, .. } = api.routine(clear)? else {
-                        return Err(Fault::Refused);
-                    };
-                    if request != self.id {
-                        return Err(Fault::Refused);
+                    let bot = BotId::from_uuid(clear.bot);
+                    match clear.boundary {
+                        Boundary::Sequence(sequence) => {
+                            let cmd = r::Command::ClearReviews {
+                                id: self.id,
+                                bot,
+                                routine: clear.routine,
+                                through_ms: None,
+                                through_sequence: Some(sequence),
+                            };
+                            let r::Response::ClearedReviews { request, .. } = api.routine(&cmd)?
+                            else {
+                                return Err(Fault::Refused);
+                            };
+                            if request != self.id {
+                                return Err(Fault::Refused);
+                            }
+                        }
+                        Boundary::Cards(digest) => {
+                            if batch.get().is_none() {
+                                let ids = clear.capture(api, *scope, *include_global, digest)?;
+                                let _ = batch.set(ids);
+                            }
+                            for &(id, occurrence) in batch.get().ok_or(Fault::Refused)? {
+                                let cmd = r::Command::SkipReview {
+                                    id,
+                                    bot,
+                                    occurrence,
+                                    done: false,
+                                };
+                                let r::Response::SkippedReview { request, item, .. } =
+                                    api.routine(&cmd)?
+                                else {
+                                    return Err(Fault::Refused);
+                                };
+                                if request != id
+                                    || item.occurrence != occurrence
+                                    || !matches!(
+                                        item.review.as_deref(),
+                                        Some("skipped" | "handled")
+                                    )
+                                {
+                                    return Err(Fault::Refused);
+                                }
+                            }
+                        }
                     }
                     self.first_done
                         .store(true, std::sync::atomic::Ordering::Release);
@@ -222,7 +268,71 @@ impl Pending {
     }
 }
 
+impl Clear {
+    // Older Pods have no sequence boundary. Verify the entire frozen group
+    // before the first write. Retain exact IDs for retries even after a
+    // partial success, so a new result can never be swept into the clear.
+    fn capture(
+        &self,
+        api: &impl Service,
+        scope: Scope,
+        include_global: bool,
+        digest: blake3::Hash,
+    ) -> Result<Vec<(Uuid, Uuid)>> {
+        let mut cursor = None;
+        let mut marks = std::collections::BTreeSet::new();
+        let mut batch = vec![];
+        loop {
+            let ask = WaitingCards {
+                workspace: scope.workspace,
+                include_global,
+                filter: Some(Filter::Bot(self.bot)),
+                start: None,
+                cursor,
+            };
+            let r::Response::WaitingCards { page } = api.routine(&r::Command::WaitingCards(ask))?
+            else {
+                return Err(Fault::Refused);
+            };
+            if cursor.is_some_and(|c| c.stamp != page.stamp)
+                || !progress(page.stamp, cursor, page.next)
+            {
+                return Err(Fault::Stale);
+            }
+            for card in page.cards {
+                let a = card.address;
+                if a.bot != Some(self.bot) || !marks.insert(Mark::Card(a.order.id)) {
+                    return Err(Fault::Stale);
+                }
+                if let CardId::Result(id) = a.order.id
+                    && self
+                        .routine
+                        .is_none_or(|routine| a.routine == Some(routine))
+                {
+                    if a.result_sequence.is_some()
+                        || id != card.item.occurrence
+                        || a.routine != Some(card.item.routine)
+                    {
+                        return Err(Fault::Stale);
+                    }
+                    batch.push((Uuid::new_v4(), id));
+                }
+            }
+            cursor = page.next;
+            if cursor.is_none() {
+                break;
+            }
+        }
+        let group = crate::bots_hub::summarize_group(Some(self.bot), marks);
+        if batch.len() as u64 != self.count || group.cards_digest != digest.to_hex().as_str() {
+            return Err(Fault::Stale);
+        }
+        Ok(batch)
+    }
+}
+
 pub(super) struct Read {
+    pub query: String,
     pub epoch: u64,
     pub scope: Scope,
     pub snapshot: Arc<Snapshot>,
@@ -247,6 +357,92 @@ pub(super) struct Answer {
     pub ended: bool,
     pub more: bool,
     pub gone: bool,
+}
+
+// Waiting collapses a routine's results into one row. Questions from
+// that same routine are still individual cards.
+#[derive(Default)]
+struct Matches {
+    results: HashSet<Uuid>,
+    cards: HashSet<CardId>,
+}
+
+impl Matches {
+    fn contains(&self, a: Address) -> bool {
+        self.cards.contains(&a.order.id)
+            || (a.order.to_read && a.routine.is_some_and(|id| self.results.contains(&id)))
+    }
+}
+
+fn matches_query(row: &Row, snapshot: &Snapshot, query: &str) -> bool {
+    let contains = |s: &str| s.to_lowercase().contains(query);
+    let a = row.first;
+    query.is_empty()
+        || contains(&row.title)
+        || (matches!(a.order.id, CardId::Question(_)) && contains(&row.preview))
+        || if a.room {
+            snapshot
+                .rooms
+                .iter()
+                .any(|r| r.thread == a.thread && contains(&r.title))
+        } else {
+            snapshot
+                .bots
+                .iter()
+                .any(|b| Some(b.id.as_uuid()) == a.bot && contains(&b.config.name))
+        }
+}
+
+fn include(count: &mut Count, row: &Row) {
+    if row.first.order.to_read {
+        count.to_read += row.count;
+    } else {
+        count.to_answer += row.count;
+    }
+}
+
+impl QueueView {
+    // The Hub normally has the whole list. Project it immediately, without
+    // clearing the header or waiting for a Pod round trip on each click.
+    pub(super) fn refresh_selection(&mut self) {
+        self.invalidate_read();
+        self.deadline = Some(Instant::now());
+        if self.root.is_some() || self.seek.is_some() {
+            return;
+        }
+        let Some(snapshot) = &self.snapshot else {
+            return;
+        };
+        let Some(base) = snapshot.waiting.as_ref().filter(|r| r.next.is_none()) else {
+            return;
+        };
+        let query = self.search.borrow().raw_text().trim().to_lowercase();
+        let same_revision = self.rows.as_ref().is_some_and(|r| r.stamp == base.stamp);
+        let mut rows = base.clone();
+        rows.total = Count::default();
+        rows.rows.retain(|row| {
+            let a = row.first;
+            let selected = match self.filter {
+                None => true,
+                Some(Filter::ListedBot(id)) => !a.room && a.bot == Some(id),
+                Some(Filter::Room(id)) => a.room && a.thread == id,
+                Some(Filter::Routine(id)) => a.routine == Some(id),
+                Some(Filter::Chats(id)) => a.bot == Some(id) && a.routine.is_none(),
+                Some(Filter::Bot(id)) => a.bot == Some(id),
+            };
+            if selected && matches_query(row, snapshot, &query) {
+                include(&mut rows.total, row);
+                true
+            } else {
+                false
+            }
+        });
+        self.rows = Some(rows);
+        self.more = false;
+        if same_revision && self.session.borrow().drafts.is_empty() {
+            self.dirty = false;
+        }
+    }
 }
 
 impl Read {
@@ -289,7 +485,9 @@ impl Read {
         api: &impl Service,
         filter: Option<Filter>,
         catalog: bool,
-    ) -> Result<(Rows, bool)> {
+    ) -> Result<(Rows, bool, Matches)> {
+        let search = !self.query.is_empty() && !catalog && filter == self.filter;
+        let mut matches = Matches::default();
         let mut cursor = None;
         let mut result: Option<Rows> = None;
         let mut index = 0;
@@ -316,7 +514,7 @@ impl Read {
             cursor = page.next;
             let out = result.get_or_insert_with(|| Rows {
                 stamp: page.stamp,
-                total: page.total,
+                total: if search { Count::default() } else { page.total },
                 groups: page.groups,
                 listed: page.listed,
                 routines: Vec::new(),
@@ -324,6 +522,19 @@ impl Read {
                 next: None,
             });
             for row in page.rows {
+                if search {
+                    if !matches_query(&row, &self.snapshot, &self.query) {
+                        continue;
+                    }
+                    include(&mut out.total, &row);
+                    if self.seek.is_some() {
+                        if let (true, Some(id)) = (row.first.order.to_read, row.first.routine) {
+                            matches.results.insert(id);
+                        } else {
+                            matches.cards.insert(row.first.order.id);
+                        }
+                    }
+                }
                 if index >= self.first {
                     if out.rows.len() < self.size.min(600) {
                         out.rows.push(row);
@@ -342,12 +553,12 @@ impl Read {
             if cursor.is_none() {
                 break;
             }
-            if !catalog && out.rows.len() >= self.size.min(600) {
+            if !catalog && !search && out.rows.len() >= self.size.min(600) {
                 more = true;
                 break;
             }
         }
-        Ok((result.unwrap(), more))
+        Ok((result.unwrap(), more, matches))
     }
 
     pub(super) fn result_text(api: &impl Service, address: Address) -> Result<String> {
@@ -444,7 +655,7 @@ impl Read {
             });
         }
         let base = self.root.map(Filter::Bot);
-        let (base_rows, base_more) = self.rows(api, base, self.root.is_some())?;
+        let (base_rows, base_more, base_matches) = self.rows(api, base, self.root.is_some())?;
         let chips = chips(&base_rows, self.root, &self.snapshot);
         let filter = self.filter.or(base);
         let mut catalog = if let Some(bot) = self.menu.filter(|b| Some(*b) != self.root) {
@@ -452,8 +663,8 @@ impl Read {
         } else {
             base_rows.routines.clone()
         };
-        let (rows, more) = if filter == base {
-            (base_rows, base_more)
+        let (rows, more, matches) = if filter == base {
+            (base_rows, base_more, base_matches)
         } else {
             self.rows(api, filter, false)?
         };
@@ -489,11 +700,10 @@ impl Read {
                 let start = if cursor.is_none() { seek.start } else { None };
                 let page = self.cards(api, filter, start, cursor)?;
                 answer.gone |= page.gone;
-                if let Some(card) = page
-                    .cards
-                    .into_iter()
-                    .find(|card| !self.seen.contains(&card.address.order.id))
-                {
+                if let Some(card) = page.cards.into_iter().find(|card| {
+                    !self.seen.contains(&card.address.order.id)
+                        && (self.query.is_empty() || matches.contains(card.address))
+                }) {
                     answer.found = Some(self.open(api, card)?);
                     break;
                 }

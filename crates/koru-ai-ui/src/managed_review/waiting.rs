@@ -2,9 +2,8 @@
 //! FC72. The queue supplies display text and the precise opening key.
 //! No service, session, draft body or navigation state crosses this boundary.
 use koru_draw::{
-    el::{Action, El, Key, Look, Ring, Role, StateRecipe, col, icon, row, text},
-    icons,
-    theme::{IconSize, Ink, Line, Metric, Radius, Space, Surface, roles},
+    el::{Action, El, Key, Look, Ring, Role, StateRecipe, col, row, text},
+    theme::{Ink, Line, Metric, Radius, Space, Surface, roles},
 };
 
 static STATES: StateRecipe = StateRecipe {
@@ -19,8 +18,14 @@ static STATES: StateRecipe = StateRecipe {
     focus: Some(Ring::Line(Line::Focus)),
 };
 
-/// A single semantic button. The host delegates a context press on its
-/// key only if the exact row has a menu. The avatar is decorative.
+static ROW_FOCUS: StateRecipe = StateRecipe {
+    hover: Look::NONE,
+    pressed: Look::NONE,
+    ..STATES
+};
+
+/// Both targets light one plate. The menu stays a sibling button so
+/// activating its key never opens the item.
 pub fn waiting_row(
     key: Key,
     avatar: El,
@@ -29,6 +34,7 @@ pub fn waiting_row(
     state: &str,
     rtl: bool,
     draft: bool,
+    menu: Option<(Key, El)>,
 ) -> El {
     let details = col("Waiting item")
         .fill()
@@ -46,32 +52,37 @@ pub fn waiting_row(
         .ink(if draft { Ink::Secondary } else { Ink::Accent })
         .truncate()
         .max_w(Metric::new("WAITING_STATE_MAX", 122.));
-    let caret = icon(
-        if rtl {
-            icons::CARET_LEFT
-        } else {
-            icons::CARET_RIGHT
-        },
-        IconSize::S,
-    )
-    .decorative();
-    let mut parts = vec![avatar, details, action, caret];
+    let mut parts = vec![avatar, details, action];
     if rtl {
         parts.reverse();
     }
-    row("Waiting row")
+    let button = row("Waiting row")
         .id(key)
         .min_h(Metric::new("WAITING_ROW_MIN", 56.))
         .pad_x(Space::S2)
         .gap(Space::S2_5)
         .items_center()
         .radius(Radius::M)
-        .states(&STATES)
+        .states(if menu.is_some() { &ROW_FOCUS } else { &STATES })
         .hit()
         .focusable()
         .action(Action::Click)
         .action(Action::Focus)
         .semantics(Role::Button)
         .name_text(format!("{title} · {source} · {state}"))
+        .children(parts);
+    let Some((menu_key, more)) = menu else {
+        return button;
+    };
+    let mut parts = vec![button.fill(), more];
+    if rtl {
+        parts.reverse();
+    }
+    row("Waiting result")
+        .items_center()
+        .activity([key, menu_key])
+        .hit_as(key)
+        .radius(Radius::M)
+        .states(&STATES)
         .children(parts)
 }

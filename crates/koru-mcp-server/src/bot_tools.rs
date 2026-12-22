@@ -608,7 +608,8 @@ pub fn definitions(caller: CallerKind) -> Vec<WorkspaceTool> {
             "type":"object", "properties":{
                 "request_id":{"type":"string","format":"uuid"},
                 "to":{"type":"string","format":"uuid"},
-                "body":{"type":"string","minLength":1}
+                "body":{"type":"string","minLength":1},
+                "follow_up":{"type":"string","minLength":1,"description":"Optional task for the asking Bot to complete in this Room when the recipient answers."}
             }, "required":["request_id","to","body"], "additionalProperties":false
         }),
     );

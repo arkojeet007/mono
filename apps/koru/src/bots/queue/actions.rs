@@ -73,24 +73,24 @@ impl Clear {
             .groups
             .iter()
             .find(|g| g.bot == Some(bot))?;
+        if group.count.to_read == 0 {
+            return None;
+        }
+        let boundary = match group.through_sequence {
+            Some(sequence) => Boundary::Sequence(sequence),
+            None => Boundary::Cards(blake3::Hash::from_hex(&group.cards_digest).ok()?),
+        };
         Some(Self {
             bot,
             routine: None,
-            sequence: group.through_sequence?,
+            boundary,
             count: group.count.to_read,
             pause: None,
         })
     }
-    fn request(self, opening: u64) -> Pending {
+    pub(super) fn request(self, opening: u64, scope: Scope, include_global: bool) -> Pending {
         let id = Uuid::new_v4();
         let bot = BotId::from_uuid(self.bot);
-        let clear = R::ClearReviews {
-            id,
-            bot,
-            routine: self.routine,
-            through_ms: None,
-            through_sequence: Some(self.sequence),
-        };
         let pause = self
             .pause
             .zip(self.routine)
@@ -105,7 +105,13 @@ impl Clear {
             id,
             opening,
             card: None,
-            command: Write::Clear { clear, pause },
+            command: Write::Clear {
+                clear: self,
+                scope,
+                include_global,
+                batch: Default::default(),
+                pause,
+            },
             settles: false,
             read: false,
             first_done: Default::default(),
@@ -137,8 +143,8 @@ impl QueueView {
     }
 
     pub(super) fn input_changed(&mut self, index: usize) {
-        if self.directory.is_some() {
-            self.search_directory();
+        if self.current.is_none() {
+            self.search_inbox();
             return;
         }
         let mut draft = self.draft();
@@ -184,11 +190,7 @@ impl QueueView {
     }
 
     pub(crate) fn at_inbox_root(&self) -> bool {
-        self.current.is_none()
-            && self.directory.is_none()
-            && self.history.is_none()
-            && self.seek.is_none()
-            && self.filter.is_none()
+        self.current.is_none() && self.history.is_none() && self.seek.is_none()
     }
 
     pub(crate) fn inbox_place(&self) -> Option<InboxPlace> {
@@ -204,16 +206,13 @@ impl QueueView {
                 InboxPlace::History
             });
         }
-        if let Some(d) = &self.directory {
-            return Some(InboxPlace::Directory(d.tab));
-        }
         if self.current.is_some() || self.seek.is_some() {
             return Some(InboxPlace::Card(
                 self.filter,
                 self.seek.map_or_else(|| self.id(), |s| s.start),
             ));
         }
-        self.filter.map(InboxPlace::Filter)
+        None
     }
 
     pub(crate) fn resume_inbox(&mut self, place: InboxPlace) -> bool {
@@ -225,12 +224,11 @@ impl QueueView {
             return false;
         }
         match place {
-            InboxPlace::Directory(tab) => self.change_tab(Some(tab)),
             InboxPlace::History => self.view_history(),
+            InboxPlace::Calendar if self.history.is_none() => self.pick_inbox_date(),
             InboxPlace::Calendar => self.navigate(history::Move::Calendar),
             InboxPlace::Entry(id) => self.navigate(history::Move::Read(id)),
-            InboxPlace::Filter(f) => self.activate(Action::Filter(Some(f))),
-            InboxPlace::Card(filter, id) if self.history.is_none() && self.directory.is_none() => {
+            InboxPlace::Card(filter, id) if self.history.is_none() => {
                 self.entrance = Some((
                     id.map_or(Action::Start, Action::View),
                     self.filter,
@@ -246,14 +244,20 @@ impl QueueView {
         }
     }
 
+    /// Cards opened from the list stay in the same workspace tab. Handle
+    /// Back here before the workspace walks to a different tab.
+    pub(crate) fn back_from_inbox_card(&mut self) -> bool {
+        self.entrance.is_some()
+            && (self.current.is_some() || self.seek.is_some())
+            && self.back_in_inbox()
+    }
+
     pub(crate) fn back_in_inbox(&mut self) -> bool {
         if self.menu.is_some() {
             self.activate(Action::Cancel)
         } else if self.history.is_some() {
             self.activate(Action::History(history::Move::Back))
-        } else if self.directory.is_some() {
-            self.activate(Action::Tab(None))
-        } else if self.current.is_some() || self.filter.is_some() || self.seek.is_some() {
+        } else if self.current.is_some() || self.seek.is_some() {
             self.activate(Action::Back)
         } else {
             false
@@ -263,7 +267,7 @@ impl QueueView {
     pub(super) fn back(&mut self) {
         self.end_composition();
         self.previous_cards.clear();
-        if self.attached.is_some() {
+        if self.attached.is_some() || self.returns_to_chat() {
             self.target = Some(Target::Return);
             self.opening += 1;
         }
@@ -271,17 +275,17 @@ impl QueueView {
             self.entrance.take().unwrap_or((Action::Start, None, 0, 0.));
         self.focus = Some(focus);
         self.transition = None;
+        self.transition_toast = None;
         self.notice = None;
         self.anchor = None;
         self.current = None;
-        self.inputs.clear();
+        self.inputs = vec![self.search.clone()];
         self.menu = None;
         self.seek = None;
         self.filter = filter;
-        self.rows = None;
         self.first = first;
         self.scroll = scroll;
-        self.invalidate_read();
+        self.refresh_selection();
     }
 
     fn next(&mut self, start: Option<CardId>) {
@@ -291,6 +295,7 @@ impl QueueView {
         }
         self.ended = false;
         self.transition = None;
+        self.transition_toast = None;
         self.anchor = None;
         self.first = 0;
         self.seek = Some(Seek { start });
@@ -299,6 +304,40 @@ impl QueueView {
         if self.visible {
             self.deadline = Some(Instant::now());
         }
+    }
+
+    fn advance_after_clear(&mut self, clear: Clear) {
+        // A clear can finish after Back, or while reviewing an unrelated
+        // question. Only advance the pass that included these results.
+        if self.attached.is_some() || self.history.is_some() {
+            return;
+        }
+        if let Some(opened) = &self.current {
+            let a = opened.card.address;
+            if !a.order.to_read
+                || a.bot != Some(clear.bot)
+                || clear.routine.is_some_and(|id| a.routine != Some(id))
+            {
+                return;
+            }
+            self.settled(opened.id());
+            // The next read can take a round trip to the Pod. Retire the
+            // cleared card now so it cannot offer "Already answered" or Next.
+            self.current = None;
+            self.inputs.clear();
+        } else if self.root != Some(clear.bot) && self.filter != Some(Filter::ListedBot(clear.bot))
+        {
+            return;
+        }
+        // Finish any remaining work for this Bot first. The normal end
+        // of a filtered pass then picks the next card or returns to All.
+        if clear.routine.is_none() {
+            self.root = None;
+            self.filter = Some(Filter::ListedBot(clear.bot));
+            self.entrance = None;
+        }
+        self.rows = None;
+        self.next(None);
     }
 
     pub(super) fn request_action(&self, action: Action) -> Option<Pending> {
@@ -342,24 +381,6 @@ impl QueueView {
                     routine,
                     revision,
                     enabled,
-                })
-            }
-            (_, Action::SetImportance(level))
-                if self.supports_importance() && self.menu == Some(Menu::Importance) =>
-            {
-                let routine = address.routine?;
-                if self
-                    .catalog
-                    .iter()
-                    .any(|r| r.share.routine == routine && r.deleted)
-                {
-                    return None;
-                }
-                Write::Routine(R::SetImportance {
-                    id,
-                    bot: bot?,
-                    routine,
-                    level,
                 })
             }
             (CardId::Question(question), Action::Decide(_) | Action::Reply) => {
@@ -498,7 +519,7 @@ impl QueueView {
             command,
             opening: self.opening,
             card: Some(opened.id()),
-            settles: !matches!(action, Action::SetImportance(_) | Action::SetEnabled { .. }),
+            settles: !matches!(action, Action::SetEnabled { .. }),
             read: matches!(opened.id(), CardId::Result(_)),
             first_done: Default::default(),
         })
@@ -522,9 +543,16 @@ impl QueueView {
             self.deadline = Some(Instant::now());
         }
         self.notice = None;
-        self.menu = None;
+        if self.menu.is_some() {
+            self.dismiss_menu();
+        }
         self.reset_controls();
         true
+    }
+
+    pub(super) fn submit_clear(&mut self, clear: Clear) -> bool {
+        let include_global = self.stamp().is_some_and(|s| s.membership.is_some());
+        self.submit(clear.request(self.opening, self.scope, include_global))
     }
 
     pub(super) fn receipt(&mut self, scope: Scope, pending: Pending, result: Result<(), Fault>) {
@@ -542,7 +570,6 @@ impl QueueView {
         if !matches!(result, Err(Fault::Problem(Problem::Offline))) {
             session.borrow_mut().retries.remove(&pending.card);
         }
-        let importance = matches!(pending.command, Write::Routine(R::SetImportance { .. }));
         let schedule = matches!(pending.command, Write::Routine(R::Enable { .. }));
         match result {
             Ok(()) if schedule => {
@@ -554,19 +581,6 @@ impl QueueView {
             }
             Err(Fault::Stale) if schedule && same => self.notice = Some(Key::BotsRoutineErrChanged),
             Err(Fault::Refused) if schedule && same => self.notice = Some(Key::BotsRoutineErrOther),
-            Ok(()) if importance => {
-                // A replayed receipt may predate another window's change.
-                // Only the new stamped read can supply the current level.
-                if same {
-                    self.focus = Some(Action::Importance);
-                    self.scroll = self.menu_scroll;
-                    self.first = 0;
-                    self.invalidate_read();
-                }
-            }
-            Err(Fault::Refused) if importance && same => {
-                self.notice = Some(Key::ImportanceRejected)
-            }
             Ok(()) => {
                 if let Some(id) = pending.card.filter(|_| pending.settles) {
                     let mut s = session.borrow_mut();
@@ -600,6 +614,9 @@ impl QueueView {
                         }
                     }
                 } else if same {
+                    if let Write::Clear { clear, .. } = &pending.command {
+                        self.advance_after_clear(*clear);
+                    }
                     self.notice = Some(if pending.card.is_some() {
                         Key::QueueStarted
                     } else {
@@ -639,6 +656,13 @@ impl QueueView {
                     .find(|r| r.first.order.id == id)
                     .map(|r| r.first)
             })
+    }
+
+    pub(super) fn dismiss_menu(&mut self) {
+        self.menu = None;
+        self.frozen = None;
+        self.focus = self.return_to.take();
+        self.scroll = self.menu_scroll;
     }
 
     fn menu(&mut self, menu: Menu) {
@@ -685,8 +709,7 @@ impl QueueView {
         if self.history.is_some() {
             match action {
                 Action::History(m)
-                    if self.problem.is_none()
-                        || matches!(m, history::Move::Back | history::Move::Return) =>
+                    if self.problem.is_none() || matches!(m, history::Move::Back) =>
                 {
                     return self.navigate(m);
                 }
@@ -703,22 +726,12 @@ impl QueueView {
             return false;
         }
         match action {
-            Action::Tab(tab) => return self.change_tab(tab),
             Action::Conversation(id) => return self.open_directory_row(id),
             Action::MoreThreads => return self.more_threads(),
             Action::Return => self.target = Some(Target::Return),
-            Action::ViewHistory => return self.view_history(),
+            Action::ViewHistory => return self.pick_inbox_date(),
             Action::RunDetails if self.current.as_ref().is_some_and(|c| c.run.is_some()) => {
                 self.menu(Menu::RunDetails);
-            }
-            Action::Importance
-                if self.supports_importance()
-                    && self
-                        .current
-                        .as_ref()
-                        .is_some_and(|o| !o.settled && o.card.address.routine.is_some()) =>
-            {
-                self.menu(Menu::Importance);
             }
             Action::View(id) => {
                 let Some(row) = self
@@ -781,6 +794,17 @@ impl QueueView {
                 self.next(None);
             }
             Action::Back => self.back(),
+            Action::ClearSearch => {
+                if self.current.is_some()
+                    || self.root.is_some()
+                    || self.search.borrow().raw_text().is_empty()
+                {
+                    return false;
+                }
+                self.reset_search();
+                self.search_inbox();
+                self.focus = Some(Action::Input(0));
+            }
             Action::Input(i) => self.focus = Some(Action::Input(i)),
             Action::Option(i, n) => {
                 let mut draft = self.draft();
@@ -817,7 +841,11 @@ impl QueueView {
                 };
                 self.target = Some(Target::Thread(
                     bot.clone().into(),
-                    ChatId::from_uuid(address.thread),
+                    if self.shared_review() {
+                        bot.main_chat
+                    } else {
+                        ChatId::from_uuid(address.thread)
+                    },
                 ));
             }
             Action::OpenDocument(id) => self.target = Some(Target::Document(id)),
@@ -830,7 +858,7 @@ impl QueueView {
                     return false;
                 };
                 self.target = Some(if action == Action::Edit(id) {
-                    Target::Edit(BotId::from_uuid(info.bot), id, info.share.name.clone())
+                    Target::Edit(BotId::from_uuid(info.bot), id)
                 } else {
                     Target::Metrics(id)
                 });
@@ -838,12 +866,32 @@ impl QueueView {
                     self.activate(Action::Cancel);
                 }
             }
-            Action::Clear(clear) => self.menu(Menu::Confirm(clear)),
+            Action::Clear(clear) => {
+                if clear.pause.is_none()
+                    && koru_ai_ui::skips_result_clear_confirmation(self.scope.profile)
+                {
+                    return self.submit_clear(clear);
+                }
+                self.remember_clear = false;
+                self.menu(Menu::Confirm(clear));
+            }
+            Action::RememberClear => {
+                if !matches!(self.menu, Some(Menu::Confirm(Clear { pause: None, .. }))) {
+                    return false;
+                }
+                self.remember_clear = !self.remember_clear;
+                self.reset_controls();
+            }
             Action::Confirm => {
                 let Some(Menu::Confirm(clear)) = self.menu else {
                     return false;
                 };
-                return self.submit(clear.request(self.opening));
+                let remember = self.remember_clear && clear.pause.is_none();
+                let submitted = self.submit_clear(clear);
+                if submitted && remember && self.pending.is_some() {
+                    koru_ai_ui::remember_result_clear_confirmation(self.scope.profile);
+                }
+                return submitted;
             }
             Action::Retry(expected) => {
                 let pending = {
@@ -902,42 +950,49 @@ impl QueueView {
             Action::More(id) => self.menu(Menu::Row(id)),
             Action::Overflow => self.menu(Menu::Chips),
             Action::Cancel => {
-                self.menu = None;
-                self.frozen = None;
-                self.focus = self.return_to.take();
-                self.scroll = self.menu_scroll;
+                self.dismiss_menu();
                 self.reset_controls();
             }
             Action::Filter(filter) => {
                 self.end_composition();
                 let through = matches!(self.menu, Some(Menu::Bot(_))) || self.current.is_some();
-                self.previous_cards.clear();
                 // Narrow an Inbox pass without changing the entry point.
                 // Back and the chip row still belong to the workspace.
                 let filter = match (self.root, self.menu, filter) {
                     (None, Some(Menu::Bot(bot)), None) => Some(Filter::ListedBot(bot)),
+                    _ if !through && self.filter == filter => None,
                     _ => filter,
                 };
+                if self.current.is_some() && matches!(self.menu, Some(Menu::Bot(_))) {
+                    if self.filter == filter {
+                        return self.activate(Action::Cancel);
+                    }
+                    // Retire the popup, then reuse the ordinary next-card
+                    // transition so no loading page flashes between results.
+                    self.frame = self.menu_underlay.take();
+                }
+                self.previous_cards.clear();
                 if !through {
                     self.entrance = None;
                 }
                 self.filter = filter;
-                self.rows = None;
                 self.menu = None;
                 self.frozen = None;
                 self.transition = None;
+                self.transition_toast = None;
                 self.notice = None;
                 self.anchor = None;
                 self.first = 0;
                 self.scroll = 0.;
                 self.size = 200;
                 self.seen.clear();
-                self.current = None;
-                self.inputs.clear();
+                if self.current.is_none() {
+                    self.inputs = vec![self.search.clone()];
+                }
                 self.ended = false;
-                self.focus = Some(Action::Filter(filter));
+                self.focus = Some(action);
                 self.seek = through.then_some(Seek { start: None });
-                self.invalidate_read();
+                self.refresh_selection();
             }
             Action::Earlier | Action::MoreRows => {
                 self.capture_anchor();

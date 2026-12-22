@@ -253,7 +253,7 @@ pub(super) const RECORDS: &[Entry] = &[
                         literal("CloudSync"),
                         literal("Artifacts"),
                         literal("Routines"),
-                        literal("Threads"),
+                        literal("BotActivity"),
                         literal("BotProfile"),
                     ],
                 )],

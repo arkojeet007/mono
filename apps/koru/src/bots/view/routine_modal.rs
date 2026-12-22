@@ -26,6 +26,7 @@ pub(crate) struct Fields {
 pub(crate) struct Choice {
     id: Uuid,
     level: Importance,
+    refresh_detail: bool,
 }
 
 /// A definition has a revision. A level has a separate receipt and no
@@ -35,6 +36,7 @@ pub(crate) struct Edit {
     pub baseline: Importance,
     pub saved: Option<Fields>,
     submitted: Option<Fields>,
+    after_level: Option<Fields>,
     fields_error: Option<Words>,
     outstanding: Option<Choice>,
     retry: Option<Choice>,
@@ -57,19 +59,25 @@ impl Edit {
         self.level_error = None;
         self.error = None;
         self.submitted = (self.saved.as_ref() != Some(&fields)).then_some(fields);
+        self.after_level = None;
         self.outstanding = None;
         if self.baseline != level || self.retry.is_some() {
             if supported {
-                let choice = self
+                let id = self
                     .retry
                     .filter(|r| r.level == level)
-                    .unwrap_or_else(|| Choice {
-                        id: Uuid::new_v4(),
-                        level,
-                    });
+                    .map(|r| r.id)
+                    .unwrap_or_else(Uuid::new_v4);
+                self.after_level = self.submitted.take();
+                let choice = Choice {
+                    id,
+                    level,
+                    refresh_detail: self.after_level.is_none(),
+                };
                 self.outstanding = Some(choice);
                 self.retry = Some(choice);
             } else {
+                self.submitted = None;
                 self.level_error = Some(Words::ImportanceRejected);
             }
         }
@@ -79,6 +87,13 @@ impl Edit {
     pub fn fields_refused(&mut self, words: Words) {
         self.submitted = None;
         self.fields_error = Some(words);
+    }
+
+    /// The owner confirmed priority. Send the rest of this Save once.
+    pub fn next_fields(&mut self) -> Option<Fields> {
+        let fields = self.after_level.take()?;
+        self.submitted = Some(fields.clone());
+        Some(fields)
     }
 
     pub fn finish(
@@ -207,6 +222,32 @@ impl Creation {
 }
 
 impl BotView {
+    pub(crate) fn routine_importance_support(
+        &self,
+        bot: BotId,
+    ) -> Option<std::sync::mpsc::Receiver<bool>> {
+        let (reply, rx) = std::sync::mpsc::sync_channel(1);
+        self.link
+            .as_ref()?
+            .send(Command::RoutineImportanceSupport { bot, reply })
+            .then_some(rx)
+    }
+
+    /// Drive the editor's owner without activating its conversation, opening
+    /// any panel or reading the Bot's other conversations and routines.
+    pub(crate) fn editor_pass(&mut self, root: Option<std::path::PathBuf>) -> bool {
+        if !self.started_link {
+            self.started_link = true;
+            self.link = crate::bots::link::BotsLink::start(root.clone());
+        }
+        let asked = !self.asked && !self.in_flight && self.ask();
+        let answered = self.poll();
+        let routine = self.routines_pass();
+        let catalog = self.routine_catalog_open && self.catalog.pass(root);
+        self.routine_catalog_changed |= catalog;
+        asked || answered || routine || catalog
+    }
+
     pub(crate) fn can_create_routine(&self) -> bool {
         self.settings.bot().is_some_and(|b| {
             b.lifecycle == koru_ai_core::bots::BotLifecycle::Active && b.open_operation.is_none()
@@ -301,15 +342,19 @@ impl BotView {
                     // A level-only save carries no EditRoutine reply to
                     // refresh the open detail. Re-read even on replay, as
                     // another window may have chosen a newer level.
-                    if self.routines.expanded == Some(item.schedule_id) {
+                    if choice.refresh_detail && self.routines.expanded == Some(item.schedule_id) {
                         self.routines.detail_refresh(false);
                     }
                     Ok(())
                 }
                 Err(Refusal {
-                    failure: Failure::Refused(_),
+                    failure: Failure::Refused(code),
                     ..
-                }) => Err(Words::ImportanceRejected),
+                }) => Err(if code == "invalid_request" {
+                    Words::ImportanceRejected
+                } else {
+                    refusal_words(&code)
+                }),
                 _ => Err(Words::ImportanceFailed),
             };
             self.routine_creation.level_answer = Some((request, answer));

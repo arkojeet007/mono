@@ -124,6 +124,23 @@ fn canvases_are_one_flat_list_and_documents_does_not_show_them() {
     assert_eq!(labels(&view), ["Brief", "Notes"]);
 }
 
+#[test]
+fn documents_keep_same_named_pages_and_children_of_hidden_bot_instructions() {
+    let instructions = entry("Instructions", KIND_DOCUMENT, None);
+    let own = entry("Instructions", KIND_DOCUMENT, None);
+    let child = entry("Research", KIND_DOCUMENT, Some(instructions.id));
+    let hidden = std::sync::Arc::new([instructions.id.as_uuid()].into_iter().collect());
+    let mut view = ExploreView::new();
+    let rows = [instructions, child, own];
+    view.rebuild_from_entries(&rows);
+    assert!(view.set_bot_instruction_pages(Some(hidden)));
+    assert_eq!(labels(&view), ["Research", "Instructions"]);
+    assert_eq!(view.rows[0].depth, 0);
+    assert_eq!(view.manifest_entries, rows);
+    assert!(view.set_bot_instruction_pages(None));
+    assert_eq!(labels(&view), ["Instructions", "Research", "Instructions"]);
+}
+
 /// A trip through Canvases leaves the document tree's folds exactly as they
 /// were — the section prunes nothing it does not own.
 #[test]

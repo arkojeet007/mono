@@ -738,6 +738,50 @@ impl ChatSurface {
             .find(|m| m.role == ChatRole::Assistant && m.state == MessageState::Pending)
             .and_then(|m| m.id);
         let mut tiles = Vec::new();
+        if state.snapshot.room.is_some() {
+            for note in state.messages.values().filter(|m| m.kind == "setup_note") {
+                let Some(reference) = note
+                    .content
+                    .references
+                    .first()
+                    .filter(|r| r["notice"] == "session_setup_failed")
+                else {
+                    continue;
+                };
+                let Some((name, _)) = room::speaker(&state.snapshot, note, lang) else {
+                    continue;
+                };
+                // An unresolved handoff already has actionable footer controls.
+                if state.snapshot.turns.iter().any(|turn| {
+                    turn.state == "needs_you" && reference["turn"] == turn.id.to_string()
+                }) {
+                    continue;
+                }
+                let reason = match reference["reason"].as_str() {
+                    Some("provider") => Words::AiFailureProvider,
+                    Some("run_ended" | "provider_exited") => Words::BotsEngineRunEnded,
+                    Some("authentication_required") => Words::BotsEngineAuthRequired,
+                    Some("memory_in_trash") => Words::BotsEngineMemoryInTrash,
+                    Some("unsupported") => Words::BotsEngineAgentUnsupported,
+                    Some("configuration") => Words::AiFailureConfiguration,
+                    Some("model_unavailable") => Words::AiFailureModelUnavailable,
+                    _ => Words::BotsEngineCouldNotStart,
+                };
+                let before = next_visible_after(note.sequence).or_else(|| {
+                    live_reply_id.filter(|_| {
+                        last_published_visible_seq.is_none_or(|last| note.sequence > last)
+                    })
+                });
+                push(
+                    note.id,
+                    name,
+                    t(lang, reason).to_owned(),
+                    String::new(),
+                    None,
+                    before,
+                );
+            }
+        }
         if !observer && state.navigation.pending.is_none() {
             let mut shown = std::collections::HashSet::new();
             for note in state
@@ -1001,6 +1045,11 @@ impl ChatSurface {
                     owner_name: name,
                     chat: state.thread(),
                 });
+                // Keep the identity separate from the muted speaker metadata.
+                if room::is_lead(&state.snapshot, sender) {
+                    let lead = t(lang, Words::RoomPaneLead);
+                    row.body = format!("{lead} · {}", row.body);
+                }
             }
         }
         rows.extend(exchange::rows(
@@ -1050,7 +1099,13 @@ impl ChatSurface {
                     ) => 1,
                     _ => 2,
                 },
-                sequences.get(&row.id).copied().unwrap_or(0),
+                // A failure and the next speaker share the same message anchor.
+                // Preserve their order so the speaker stays beside the reply.
+                sequences
+                    .get(&row.id)
+                    .copied()
+                    .or_else(|| messages.get(&row.id).map(|m| m.sequence))
+                    .unwrap_or(0),
             )
         });
         timeline::collapse_entries(

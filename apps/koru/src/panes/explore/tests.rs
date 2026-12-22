@@ -267,6 +267,32 @@ fn bots_heading_stays_aligned_with_files_when_the_roster_loads() {
         .with_input_frame(v.above_footer(a), v.rows_top(a), |_, frame| {
             check(frame.node(inbox::TITLE).unwrap());
         });
+
+    let home = koru_store_core::ids::WorkspaceId::new();
+    let bot = crate::bots::tests::bot(koru_ai_core::bots::BotId::mint(), home, "Claudio", false);
+    v.bots
+        .inbox_fixture(home, vec![], vec![], vec![bot.clone()], 0);
+    let mut chat = crate::bots::BotView::opened(v.bots.row(bot.id).unwrap());
+    v.bots
+        .thread_fixture(&mut chat, &bot, koru_ai_core::ChatId::new());
+    for part in ["thread-toggle", "thread-all"] {
+        let key = v
+            .bots
+            .thread_keys()
+            .into_iter()
+            .find(|k| k.part == part)
+            .unwrap();
+        assert!(v.bots.press_key(key));
+    }
+    v.bots
+        .with_input_frame(v.above_footer(a), v.rows_top(a), |_, frame| {
+            let node = frame
+                .nodes
+                .iter()
+                .find(|n| n.key.is_some_and(|k| k.part == "thread-heading"))
+                .unwrap();
+            assert_eq!(node.rect.centre().1, files.centre().1);
+        });
 }
 
 /// **The actions menu is a menu's width, under its `…`** (the review's note):

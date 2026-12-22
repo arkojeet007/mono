@@ -5,12 +5,6 @@ use super::*;
 
 impl Chats {
     pub(super) fn set_section(&mut self, section: Option<Section>) {
-        let section = match section {
-            Some(Section::Threads) if self.active_bot().is_some_and(|v| v.ranked_threads()) => {
-                Some(Section::Routines)
-            }
-            _ => section,
-        };
         if section.is_none() {
             self.panel_entered = None;
         } else if self.compact
@@ -26,12 +20,16 @@ impl Chats {
         }
         if let Some(view) = self.active_bot() {
             view.set_chat_context_visible(section.is_some());
-            if section == Some(Section::Threads) {
+            let activity = section == Some(Section::BotActivity);
+            if activity && !view.ranked_threads() {
                 view.conversation_list_moved();
             }
             view.show_context_library(section == Some(Section::Artifacts));
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            view.show_profile(section == Some(Section::BotProfile));
             let bot = view.bot();
-            view.routines.show(bot, section == Some(Section::Routines));
+            view.routines
+                .show(bot, activity || section == Some(Section::Routines));
         }
         if section.is_none() && self.focus == Focus::Pane {
             self.focus_on(Focus::Chat);
@@ -47,7 +45,9 @@ impl Chats {
         };
         let visit = self.visit;
         let mut data = self.active_bot().and_then(|view| match section {
-            Section::Threads => view.context_threads(visit),
+            Section::BotActivity => view.context_activity(visit),
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            Section::BotProfile => view.context_profile(visit),
             Section::Routines => {
                 let mut data = view.context_subject(visit)?;
                 data.section = Section::Routines;
@@ -61,6 +61,7 @@ impl Chats {
         });
         if let (Some(data), Some(chat)) = (&mut data, self.active) {
             data.current = chat;
+            crate::mainview::bot_context::describe_bot(data, &self.roster, None);
         }
         self.panel
             .update(data, self.panel.area, self.panel.floating)
@@ -69,7 +70,12 @@ impl Chats {
     pub(super) fn pane_action(&mut self, action: library::Action) -> bool {
         use library::Action;
         match action {
-            Action::Escape => {
+            Action::Search => {
+                self.focus_on(Focus::Pane);
+                self.panel.focus = Some(library::SEARCH);
+                true
+            }
+            Action::Escape | Action::Close => {
                 self.set_section(None);
                 self.layout();
                 true
@@ -79,6 +85,19 @@ impl Chats {
                 self.layout();
                 self.focus_on(Focus::Pane);
                 true
+            }
+            Action::Settings(bot, _) | Action::EditRole(bot)
+                if self
+                    .panel
+                    .data
+                    .as_ref()
+                    .is_some_and(|d| d.bot == bot && d.section == Section::BotProfile) =>
+            {
+                let target = match action {
+                    Action::Settings(_, page) => MenuAction::BotSettingsPage(page),
+                    _ => MenuAction::EditBotRole,
+                };
+                self.forward(Forward::BotAction(bot, target))
             }
             Action::ChatMenu => {
                 let at = self
@@ -91,8 +110,53 @@ impl Chats {
                     .unwrap_or(self.pointer);
                 self.current_menu(at)
             }
+            Action::Routine(context_routines::Action::Menu(schedule)) => {
+                let Some(chat) = self.active else {
+                    return false;
+                };
+                let Some(view) = self
+                    .active_bot()
+                    .filter(|v| v.routines.expanded == Some(schedule))
+                else {
+                    return false;
+                };
+                let bot = view.bot();
+                let deletable = view.routines.deletable(schedule);
+                let at = self
+                    .panel
+                    .with_frame(|f| {
+                        f.node(context_routines::menu_key(schedule))
+                            .map(|n| (n.rect.x + n.rect.w, n.rect.y + n.rect.h))
+                    })
+                    .flatten()
+                    .unwrap_or(self.pointer);
+                let mut items = super::super::context_menu::routine_detail_items();
+                if !deletable {
+                    items.retain(|i| !matches!(i, MenuAction::RoutineDelete | MenuAction::Divider));
+                }
+                let mut popup = ContextMenu::aligned(
+                    &mut self.engine,
+                    MenuSubject::Routine { schedule },
+                    at,
+                    items,
+                    koru_ui::menu::Anchor::ButtonRight,
+                );
+                let enabled = vec![true; popup.items().len()];
+                popup.step(&enabled, 1);
+                self.menu = Some(Menu {
+                    popup,
+                    parent: None,
+                    bot,
+                    chat: Some(chat),
+                    from_list: false,
+                });
+                true
+            }
             Action::Routine(context_routines::Action::Metrics(id)) => {
                 self.handle_chat_request(ChatRequest::Metrics(id))
+            }
+            Action::Thread(chat) if self.active_bot().is_some_and(|v| v.activity_room(chat)) => {
+                self.open_room(chat) || self.forward(Forward::Room(chat))
             }
             Action::Open(page) => self.page(page.document.as_uuid()),
             Action::Routine(action) => self
@@ -117,7 +181,7 @@ impl Chats {
             .map(MenuAction::Inbox)
             .collect();
         if bot.is_none() && self.roster.listed_room(chat).is_some() {
-            items = super::super::bot_roster::room_menu_items(&self.roster, chat, true);
+            items = super::super::bot_roster::room_menu_items(&self.roster, chat, true, from_list);
         } else if let Some(bot) = bot {
             if from_list {
                 items = super::super::bot_roster::bot_menu_items(&mut self.roster, bot);
@@ -129,6 +193,13 @@ impl Chats {
             } else if self.roster.float_action(bot) == Some(Words::SmallChatFloat) {
                 items.push(MenuAction::FloatChat(Words::SmallChatFloat));
             }
+        }
+        if !from_list && bot.is_some() && self.roster.listed_room(chat).is_none() {
+            items.extend([
+                MenuAction::Divider,
+                MenuAction::BotSettings,
+                MenuAction::BotDownloadDiagnostics,
+            ]);
         }
         let subject = if bot.is_none() {
             MenuSubject::RoomChat { chat, visit: None }
@@ -151,17 +222,9 @@ impl Chats {
         let Some(chat) = self.active else {
             return false;
         };
-        let mut items: Vec<_> = self
-            .roster
-            .header_thread_picker(bot, chat)
-            .into_iter()
-            .map(MenuAction::ThreadPick)
-            .collect();
+        let items = super::super::context_menu::thread_items(self.roster.thread_picker(bot, chat));
         if items.is_empty() {
             return false;
-        }
-        if !self.compact {
-            items.push(MenuAction::ThreadDetails);
         }
         let mut popup = ContextMenu::new(
             &mut self.engine,
@@ -202,12 +265,15 @@ impl Chats {
         }
         .map_or(self.pointer, |r| (r.x, r.y + r.h));
         let items = if key == roster::inbox::FILTER {
+            if !roster::inbox::SHOW_STATUS_FILTER {
+                return false;
+            }
             vec![MenuAction::ChatStatus(self.roster.only_unread())]
         } else if key == roster::inbox::ADD {
             super::super::bot_roster::chat_create_items(self.roster.offers_room())
         } else {
             let mut items = vec![
-                MenuAction::ChatList(Words::InboxSearch),
+                MenuAction::ChatList(Words::BotChatSearch),
                 MenuAction::BotArchived(self.roster.archived_open()),
             ];
             if !self.compact {
@@ -237,6 +303,37 @@ impl Chats {
     }
 
     pub(super) fn menu_requests(&mut self) -> bool {
+        if let Some(menu) = self.roster.take_thread_menu() {
+            let bot = menu.bot;
+            let at = menu.pointer.unwrap_or_else(|| {
+                self.roster
+                    .with_input_frame(self.list, self.list.y, |_, frame| {
+                        frame
+                            .node(menu.button)
+                            .map(|n| (n.rect.x, n.rect.y + n.rect.h))
+                    })
+                    .unwrap_or(self.pointer)
+            });
+            let mut popup = ContextMenu::new(
+                &mut self.engine,
+                MenuSubject::BotRoster { bot: Some(bot) },
+                at,
+                menu.items
+                    .into_iter()
+                    .map(|(k, word)| MenuAction::ThreadCommand(k, word))
+                    .collect(),
+            );
+            let enabled = vec![true; popup.items().len()];
+            popup.step(&enabled, 1);
+            self.menu = Some(Menu {
+                popup,
+                parent: None,
+                bot: Some(bot),
+                chat: None,
+                from_list: true,
+            });
+            return true;
+        }
         if self.roster.take_filter_menu() {
             return self.list_menu(roster::inbox::FILTER);
         }
@@ -294,6 +391,29 @@ impl Chats {
         true
     }
 
+    pub(super) fn choose_routine_pencil(&mut self, index: usize) -> bool {
+        let Some(menu) = self.menu.as_ref() else {
+            return false;
+        };
+        let Some(MenuAction::ThreadPick(pick)) = menu.popup.items().get(index) else {
+            return false;
+        };
+        let (Some(bot), Some(chat)) = (menu.bot, menu.chat) else {
+            return false;
+        };
+        if self.active != Some(chat) {
+            return false;
+        }
+        let Some(thread) = self.roster.picked_routine_thread(bot, chat, *pick) else {
+            return false;
+        };
+        let Some(row) = self.roster.row(bot).cloned() else {
+            return false;
+        };
+        self.menu = None;
+        self.forward(Forward::EditThreadRoutine(row, thread))
+    }
+
     pub(super) fn choose(&mut self, index: Option<usize>) -> bool {
         if index == Some(0) && self.open_filter_choices() {
             return true;
@@ -304,6 +424,26 @@ impl Chats {
         let Some(action) = index.and_then(|i| menu.popup.items().get(i)).copied() else {
             return true;
         };
+        if let MenuSubject::Routine { schedule } = menu.popup.subject {
+            if self.active != menu.chat
+                || !self
+                    .active_bot()
+                    .is_some_and(|v| v.bot() == menu.bot && v.routines.expanded == Some(schedule))
+            {
+                return false;
+            }
+            let routine = match action {
+                MenuAction::ViewMetrics => context_routines::Action::Metrics(schedule),
+                MenuAction::RoutineAccess => context_routines::Action::AccessPage(schedule, true),
+                MenuAction::RoutineDelete => context_routines::Action::Delete(schedule),
+                _ => return false,
+            };
+            return self.pane_action(library::Action::Routine(routine));
+        }
+        if let MenuAction::ThreadCommand(key, _) = action {
+            self.roster.choose_thread_command(key);
+            return true;
+        }
         let Some(id) = menu.chat else {
             return match action {
                 MenuAction::BotArchived(_) => self.roster.toggle_archived(),
@@ -315,9 +455,7 @@ impl Chats {
                 MenuAction::ChatList(Words::RoomNew) => {
                     self.roster.press_key(roster::inbox::NEW_ROOM)
                 }
-                MenuAction::ChatList(Words::InboxSearch) => {
-                    self.roster.press_key(roster::inbox::SEARCH)
-                }
+                MenuAction::ChatList(Words::BotChatSearch) => self.open_search(),
                 _ => false,
             };
         };
@@ -335,6 +473,13 @@ impl Chats {
         }
         if !menu.from_list && self.active != Some(id) {
             return true;
+        }
+        if let MenuAction::ChatList(word) = action {
+            let pin = menu
+                .bot
+                .map(roster::pins::Pin::Bot)
+                .unwrap_or(roster::pins::Pin::Room(id));
+            return self.roster.change_pin(pin, word);
         }
         if let MenuAction::Room(action) = action {
             use roster::inbox::RoomAction;
@@ -377,6 +522,18 @@ impl Chats {
                     }
                     return true;
                 }
+                MenuAction::BotViewAllThreads if !row.archived => {
+                    if self.roster.view_all_threads(row.id) {
+                        self.expand_avatar_rail();
+                        self.requests();
+                        if self.compact && !self.split_chat() {
+                            return self.back_to_list();
+                        }
+                        self.focus_on(Focus::List);
+                        self.layout();
+                    }
+                    return true;
+                }
                 MenuAction::BotNewConversation if !row.archived => {
                     if self
                         .active_bot()
@@ -392,6 +549,7 @@ impl Chats {
                 }
                 MenuAction::BotSettings
                 | MenuAction::BotMetrics
+                | MenuAction::BotDownloadDiagnostics
                 | MenuAction::PauseBot
                 | MenuAction::ResumeBot
                 | MenuAction::ArchiveBot
@@ -412,6 +570,14 @@ impl Chats {
                 self.layout();
             }
             return true;
+        }
+        if matches!(
+            action,
+            MenuAction::BotSettings | MenuAction::BotDownloadDiagnostics
+        ) && !room
+            && let Some(bot) = menu.bot
+        {
+            return self.forward(Forward::BotAction(bot, action));
         }
         if action == MenuAction::ThreadDetails {
             return self.toggle_details();

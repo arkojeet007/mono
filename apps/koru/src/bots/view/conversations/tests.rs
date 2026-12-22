@@ -229,6 +229,19 @@ fn new_conversation_asks_the_owner_and_names_what_it_made() {
     // The conversation's hold, in its own words (S14).
     assert_eq!(list.create_refused(), Some(Words::BotsErrTrashed));
     assert_eq!(list.take_made(), None);
+
+    let Some(Command::Write { request, .. }) = list.create() else {
+        panic!("a write");
+    };
+    list.wrote(
+        request,
+        &Err(Failure::Refused("cloud_threads_unavailable".into())),
+    );
+    assert_eq!(
+        list.create_refused(),
+        Some(Words::BotsCloudThreadsUnavailable)
+    );
+    assert_eq!(list.take_made(), None);
 }
 
 /// ***New conversation* Koru AI did not answer is never said as not made**:

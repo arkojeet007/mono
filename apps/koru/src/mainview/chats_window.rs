@@ -7,6 +7,7 @@ mod compact;
 mod creation;
 mod interaction;
 mod panel;
+mod search;
 #[cfg(test)]
 mod tests;
 mod voice;
@@ -22,8 +23,6 @@ use crate::{
         BotView, BotsRoster,
         queue::{self, QueueView},
         roster::{self, RosterBot},
-        routine_note::NoteSource,
-        routines::control::TimingSeed,
         view::{OpenRequest, context_library as library, context_routines},
     },
     bots_hub::Scope,
@@ -79,7 +78,8 @@ enum Forward {
     Routine(RosterBot),
     Abandon(BotRequestId, String),
     Pause,
-    Timing(RosterBot, TimingSeed),
+    EditRoutine(RosterBot, ScheduleId),
+    EditThreadRoutine(RosterBot, ChatId),
     Delete(RosterBot, ScheduleId, String),
 }
 
@@ -105,10 +105,7 @@ impl MainView {
         }
         match request {
             Forward::Workspace => true,
-            Forward::Dock => {
-                self.sync_standalone_chats(false);
-                self.show_navigator(crate::panes::explore::NavigatorMode::Bots)
-            }
+            Forward::Dock => self.show_navigator(crate::panes::explore::NavigatorMode::Bots),
             Forward::BotAction(bot, action) => self.choose_bot_roster_action(Some(bot), action),
             Forward::Request(request) => self.handle_chat_request(request),
             Forward::AllThreads => self.open_queue(Default::default()),
@@ -129,10 +126,11 @@ impl MainView {
             Forward::Abandon(id, name) => {
                 self.ask_abandon_creation(name, super::trash::AbandonFrom::Roster(id))
             }
-            Forward::Timing(row, seed) => {
-                let id = row.id;
-                self.open_bot_tab(row)
-                    && self.begin_routine_timing(id, self.tabs().active_tab().id, seed)
+            Forward::EditThreadRoutine(row, thread) => {
+                self.request_thread_routine_editor(row, thread)
+            }
+            Forward::EditRoutine(row, schedule) => {
+                self.request_routine_editor_with_row(row.id, schedule, Some(row))
             }
             Forward::Delete(row, schedule, name) => {
                 let id = row.id;
@@ -251,6 +249,7 @@ pub(crate) struct Chats {
     roster: BotsRoster,
     active: Option<ChatId>,
     origin: Option<ChatId>,
+    from_inbox: bool,
     visits: HashMap<ChatId, Visit>,
     visit: u64,
     queue: Option<Box<QueueView>>,
@@ -261,6 +260,7 @@ pub(crate) struct Chats {
     section: Option<Section>,
     panel_entered: Option<Instant>,
     menu: Option<Menu>,
+    search: Option<search::Search>,
     list_tip: koru_ui::Tooltip,
     focus: Focus,
     room_chip: bool,
@@ -344,6 +344,7 @@ impl Chats {
             roster: BotsRoster::default(),
             active: None,
             origin: None,
+            from_inbox: false,
             visits: HashMap::new(),
             visit: 0,
             queue: None,
@@ -354,6 +355,7 @@ impl Chats {
             section: None,
             panel_entered: None,
             menu: None,
+            search: None,
             list_tip: Default::default(),
             focus: Focus::List,
             room_chip: false,
@@ -388,6 +390,7 @@ impl Chats {
         }
         self.cancel_recording();
         self.picker = None;
+        self.search = None;
         self.creation = Default::default();
         // Settle pending draft chips as retryable in their original scope.
         // A receipt that arrives after this point cannot enter a new scope.
@@ -468,6 +471,7 @@ impl Chats {
     }
 
     fn leave(&mut self) {
+        self.from_inbox = false;
         self.header_press = None;
         self.pending_thread = None;
         self.list_tip.clear();
@@ -543,6 +547,10 @@ impl Chats {
         self.selected = None;
         self.opening_room = None;
         if self.active != Some(chat) {
+            // The standalone pane belongs to this window. Tear down the
+            // old Bot's readers and controls, then bind the same section
+            // to the new Bot before laying out the conversation.
+            let section = self.section.filter(|_| !self.compact);
             self.leave();
             self.active = Some(chat);
             self.in_queue = false;
@@ -550,6 +558,9 @@ impl Chats {
                 queue.visibility(self.scope, false);
             }
             self.sync_selection();
+            if section.is_some() && self.active_bot().is_some() {
+                self.set_section(section);
+            }
             self.layout();
         }
         if let Some(Visit::Small(v)) = self.visits.get_mut(&chat) {
@@ -561,7 +572,11 @@ impl Chats {
             Self::sync_room_names(view, room);
             view.activate();
         }
-        self.focus_on(Focus::Chat);
+        self.focus_on(if self.panel.floating {
+            Focus::Pane
+        } else {
+            Focus::Chat
+        });
         true
     }
     fn open_room(&mut self, chat: ChatId) -> bool {
@@ -688,8 +703,8 @@ impl Chats {
 
     fn sync_selection(&mut self) -> bool {
         let chat = self.active;
-        // The roster consumes the exact Room thread as the pin under Unread.
-        // No participant is selected as the current Bot for a Room.
+        // A Room row and its originating Bot directory can both be visible.
+        // The Room lead owns the conversation independently of that directory.
         let bot = self
             .active_bot()
             .and_then(|b| b.bot())
@@ -736,7 +751,9 @@ impl Chats {
         }
         if let Some(id) = self.active_chat().and_then(|chat| chat.queue_bot()) {
             let pill = self.pill.pill(id.as_uuid());
+            let profile = self.scope.map(|s| s.profile);
             let chat = self.active_chat().unwrap();
+            chat.set_review_profile(profile);
             let changed = chat.set_queue_pill(Some(pill));
             if let Some(request) = chat.take_queue_request() {
                 return self.show_queue(queue::Open::pill(id.as_uuid(), request));
@@ -762,18 +779,32 @@ impl Chats {
                 true
             }
             Some(queue::Target::Room(chat)) => {
-                self.open_room(chat) || self.forward(Forward::Room(chat))
+                let moved = self.open_room(chat) || self.forward(Forward::Room(chat));
+                self.from_inbox = moved && self.active == Some(chat);
+                moved
             }
-            Some(queue::Target::Thread(row, chat)) => self.open(row, chat),
+            Some(queue::Target::Quote(row, passage)) => {
+                let chat = row.main_chat;
+                let opened = self.open(row, chat);
+                self.from_inbox = opened && self.active == Some(chat);
+                self.from_inbox
+                    && match self.small_mut() {
+                        Some(small) => small.view.insert_result_quote(&passage),
+                        None => self
+                            .active_chat()
+                            .is_some_and(|s| s.insert_result_quote(&passage)),
+                    }
+            }
+            Some(queue::Target::Thread(row, chat)) => {
+                let moved = self.open(row, chat);
+                self.from_inbox = moved && self.active == Some(chat);
+                moved
+            }
             Some(queue::Target::Metrics(id)) => {
                 self.handle_chat_request(ChatRequest::Metrics(ScheduleId::from_uuid(id)))
             }
-            Some(queue::Target::Edit(bot, id, name)) => {
-                self.handle_chat_request(ChatRequest::Note {
-                    bot,
-                    source: NoteSource::Instructions(ScheduleId::from_uuid(id)),
-                    name,
-                })
+            Some(queue::Target::Edit(bot, id)) => {
+                self.handle_chat_request(ChatRequest::EditRoutine(bot, ScheduleId::from_uuid(id)))
             }
             Some(queue::Target::Document(id)) => self.page(id),
             None => false,
@@ -798,13 +829,17 @@ impl Chats {
                 }
             }
         }
-        let view = if self.on_list() || self.small().is_some_and(|s| !s.room) {
+        let directory = self.active.and_then(|id| self.roster.room_directory(id));
+        let view = if self.on_list() || self.small().is_some_and(|s| !s.room || directory.is_some())
+        {
             let Some(view) = self.lane.as_mut() else {
                 return false;
             };
             view
-        } else if let Some(Visit::Bot(view)) =
-            self.active.and_then(|chat| self.visits.get_mut(&chat))
+        } else if let Some(Visit::Bot(view)) = directory
+            .map(|(_, reader)| reader)
+            .or(self.active)
+            .and_then(|chat| self.visits.get_mut(&chat))
         {
             view
         } else {
@@ -821,7 +856,7 @@ impl Chats {
             }
         }
         let (mut changed, request) = self.roster.sync_threads(view);
-        if self.compact
+        if (self.compact || directory.is_some())
             && let Some(target) = view.take_open_request()
         {
             return self.handle_chat_request(ChatRequest::Bot(target));
@@ -858,11 +893,6 @@ impl Chats {
             .and_then(|_| view.bot())
             .and_then(|id| self.roster.row(id))
             .cloned();
-        if self.section == Some(Section::Threads) && view.ranked_threads() {
-            self.set_section(Some(Section::Routines));
-            self.layout();
-            changed = true;
-        }
         changed
             | match request {
                 Some(Request::Open(chat)) => row.is_some_and(|row| self.open(row, chat)),
@@ -994,7 +1024,7 @@ impl Chats {
             .and_then(|v| v.take_routine_timing_request().zip(v.bot()))
             && let Some(row) = self.roster.row(bot).cloned()
         {
-            return self.forward(Forward::Timing(row, seed));
+            return self.forward(Forward::EditRoutine(row, seed.schedule));
         }
         if let Some(((schedule, name), bot)) = self
             .active_bot()
@@ -1072,7 +1102,14 @@ impl Chats {
         let routines_changed = self
             .small_mut()
             .is_some_and(|s| !s.room && s.view.surface_mut().take_routines_changed());
-        if (self.on_list() || self.small().is_some_and(|s| !s.room))
+        let directory = self.active.and_then(|id| self.roster.room_directory(id));
+        if !self.roster.writes_blocked()
+            && let Some((_, reader)) = directory
+            && let Some(Visit::Bot(view)) = self.visits.get_mut(&reader)
+        {
+            changed |= view.directory_pass(crate::search::gateway_root());
+        }
+        if (self.on_list() || self.small().is_some_and(|s| !s.room || directory.is_some()))
             && let Some(lane) = self.lane.as_mut()
         {
             if lane
@@ -1125,6 +1162,9 @@ impl Chats {
                 .and_then(Visit::conversation),
         );
         changed |= self.sync_panel();
+        if let Some(search) = &mut self.search {
+            changed |= search.refresh(&self.roster, changed);
+        }
         self.deadline = Some(now + Duration::from_millis(400));
         changed
     }
@@ -1151,6 +1191,15 @@ impl ChatHost for Chats {
         view.conversation_mut()
     }
     fn handle_chat_request(&mut self, request: ChatRequest) -> bool {
+        if let ChatRequest::EditRoutine(bot, schedule) = &request
+            && let Some(row) = self
+                .roster
+                .row(*bot)
+                .cloned()
+                .or_else(|| self.queue.as_ref()?.bot_row(*bot))
+        {
+            return self.forward(Forward::EditRoutine(row, *schedule));
+        }
         if let ChatRequest::Bot(target) = &request {
             let (bot, chat) = match target {
                 OpenRequest::Conversation(t) if t.result.is_none() => (t.bot, Some(t.chat)),

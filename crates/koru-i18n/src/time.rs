@@ -556,6 +556,24 @@ pub fn date_long(lang: Lang, parts: DateTimeParts) -> String {
     localize_digits(lang, &text)
 }
 
+/// A localized "Today" label with the caller's civil day and month.
+pub fn date_today(lang: Lang, parts: DateTimeParts) -> String {
+    let today = t(lang, Key::A11yTaskBucketToday);
+    let (day, month) = (parts.day, parts.month);
+    let m = usize::from(month.clamp(1, 12)) - 1;
+    let label = match lang {
+        Lang::En => format!("{today}, {day} {}", MONTHS_EN[m]),
+        Lang::Es => format!("{today}, {day} de {}", MONTHS_ES[m]),
+        Lang::PtBr => format!("{today}, {day} de {}", MONTHS_PT_BR[m]),
+        Lang::De => format!("{today}, {day}. {}", MONTHS_DE[m]),
+        Lang::Fr => format!("{today}, {day} {}", MONTHS_FR[m]),
+        Lang::Ar => format!("{today}، {day} {}", MONTHS_AR[m]),
+        Lang::ZhHans => format!("{today}，{month}月{day}日"),
+        Lang::Ja => format!("{today}（{month}月{day}日）"),
+    };
+    localize_digits(lang, &label)
+}
+
 /// Calendar heading without a day.
 pub fn month_title(lang: Lang, year: i32, month: u32) -> String {
     let m = month.clamp(1, 12) as usize - 1;
@@ -789,6 +807,30 @@ mod tests {
         assert_eq!(weekday_of(2026, 1, 1), 3, "1 Jan 2026 is a Thursday");
         assert_eq!(weekday_of(2000, 12, 31), 6, "31 Dec 2000 was a Sunday");
         assert_eq!(weekday_of(2025, 10, 20), 0, "20 Oct 2025 was a Monday");
+    }
+
+    #[test]
+    fn today_header_uses_the_supplied_civil_day_in_each_language() {
+        let date = DateTimeParts {
+            year: 2026,
+            month: 12,
+            day: 22,
+            hour: 0,
+            minute: 0,
+            second: 0,
+        };
+        for (lang, expected) in [
+            (Lang::En, "Today, 22 December"),
+            (Lang::Es, "Hoy, 22 de diciembre"),
+            (Lang::PtBr, "Hoje, 22 de dezembro"),
+            (Lang::De, "Heute, 22. Dezember"),
+            (Lang::Fr, "Aujourd’hui, 22 décembre"),
+            (Lang::Ar, "اليوم، ٢٢ ديسمبر"),
+            (Lang::ZhHans, "今天，12月22日"),
+            (Lang::Ja, "今日（12月22日）"),
+        ] {
+            assert_eq!(date_today(lang, date), expected);
+        }
     }
 
     #[test]

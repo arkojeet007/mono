@@ -180,6 +180,13 @@ impl Service {
 }
 
 impl Reader for Service {
+    fn instruction_pages(
+        &mut self,
+        scope: Scope,
+    ) -> Result<std::collections::HashSet<Uuid>, Problem> {
+        Ok(instruction_pages(scope, &self.bots))
+    }
+
     fn signal(&mut self) -> Result<Clock, Problem> {
         self.signals += 1;
         self.problem.map_or(Ok(self.clock), Err)
@@ -350,6 +357,22 @@ impl Fixture {
         assert_eq!(self.book().held(), Some(self.service.marks.len()));
         listener
     }
+}
+
+#[test]
+fn documents_read_role_ids_without_loading_the_inbox_or_chats() {
+    let mut f = Fixture::new(1);
+    let reader = f.join(f.scope, Interest::Instructions);
+    f.step();
+    let update = reader.take().unwrap();
+    assert!(update.snapshot.is_none());
+    assert!(update.instruction_pages.unwrap().is_empty());
+    assert!(f.service.summaries.is_empty());
+    f.step();
+    assert!(reader.take().is_none());
+    f.changed();
+    assert!(reader.take().unwrap().instruction_pages.is_some());
+    assert!(f.service.summaries.is_empty());
 }
 
 #[test]
@@ -1405,7 +1428,7 @@ impl Listener {
             vec![shared]
         };
         for icon in &icons {
-            icon.assert_split(1, false);
+            icon.assert_split(1);
         }
         let snapshot = icons[0].snapshot_fixture().clone();
         assert_eq!(f.service.summaries.len(), 1);
@@ -1416,9 +1439,9 @@ impl Listener {
             for icon in &mut icons {
                 icon.collect_fixture(true, false);
             }
-            icons[0].assert_split(u64::from(split), false);
+            icons[0].assert_split(u64::from(split));
             if split {
-                icons[1].assert_split(0, false);
+                icons[1].assert_split(0);
             }
             assert_eq!(f.shown().total.to_answer, u64::from(split));
             assert_eq!(f.service.summaries.len(), 2);
@@ -1538,9 +1561,9 @@ fn personal_archive_and_removal_drop_only_the_missing_icon_and_count_its_room_on
         let mut f = Fixture::new(2);
         f.service.marks.push(pause(B, 3));
         let mut icons = f.icons(2);
-        icons[0].assert_split(0, false);
-        icons[1].assert_split(2, true);
-        icons[2].assert_split(1, false);
+        icons[0].assert_split(0);
+        icons[1].assert_split(2);
+        icons[2].assert_split(1);
         icons[0].hide_fixture(0);
         f.step();
         if archived {
@@ -1558,8 +1581,8 @@ fn personal_archive_and_removal_drop_only_the_missing_icon_and_count_its_room_on
             matches!(icons[2].take_float_command(),Some(FloatCommand::Item{id,action:ItemAction::Forget,..}) if Some(id)==B)
         );
         icons[0].sync_floating_items(&[A.unwrap()]);
-        icons[0].assert_split(1, false);
-        icons[1].assert_split(2, true);
+        icons[0].assert_split(1);
+        icons[1].assert_split(2);
         assert!(icons[1].take_float_command().is_none());
         f.step();
         icons[0].collect_fixture(false, false);
@@ -1768,8 +1791,8 @@ fn personal_side_reply_after_restart_goes_only_to_the_speaker() {
     f.service.marks = vec![reply(side, 6)];
     f.sole_return(&mut icons, 1);
     icons[1].assert_reply_dot(side, 6);
-    icons[0].assert_split(0, false);
-    icons[2].assert_split(0, false);
+    icons[0].assert_split(0);
+    icons[2].assert_split(0);
 }
 
 #[test]
@@ -1839,12 +1862,12 @@ fn profile_item_scope_changes_reach_both_windows_without_a_second_reader() {
         item.collect_fixture(true, false);
         assert_eq!(item.floating_item_scope(), Some((home, global)));
         item.set_profile_item(global.then_some(home));
-        item.assert_split(2, true);
+        item.assert_split(2);
         for list in [&mut icons[0], &mut other] {
             list.collect_fixture(true, false);
             assert_eq!(list.profile_item_home(id), global.then_some(home));
             list.sync_floating_items(&[id]);
-            list.assert_split(0, false);
+            list.assert_split(0);
         }
         assert_eq!(f.service.summaries.len(), before + 1);
         assert!(f.service.requests.is_empty());
@@ -1900,7 +1923,7 @@ fn profile_item_hidden_switch_retires_a_late_wake_and_arms_the_new_workspace_qui
     f.service.marks.push(result(3));
     f.changed();
     item.collect_fixture(true, true);
-    item.assert_split(2, true);
+    item.assert_split(2);
     f.step();
     assert_eq!(f.book().held(), None);
     assert!(item.set_pane_context(vec![], koru_core::ProfileId::new(), vec![], Some(b)));

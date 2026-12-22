@@ -96,6 +96,26 @@ impl ChatSurface {
             })
     }
 
+    pub(crate) fn side_actions_fit(&self, message: &MessageLayout, width: f32) -> bool {
+        if !message.bot_prose
+            || message.role != ChatRole::Assistant
+            || !message.state.is_terminal()
+            || message.folded_empty_answer()
+        {
+            return false;
+        }
+        let Some(id) = message.id else { return false };
+        // Allow Copy, Reply, Forward and Save even if Save is unavailable.
+        // Measuring every card must not scan the managed message history.
+        let slots = 4
+            + usize::from(self.managed.is_none())
+            + usize::from(self.bot_work_replies.contains(&id));
+        let gap = Space::S0_5.px(Profile::Desktop);
+        let required = Space::S1_5.px(Profile::Desktop) + slots as f32 * (ACTION_H + gap) - gap;
+        let area = Rect::new(0., 0., width, 0.);
+        message_card(area, 0., 0., message).w + required <= width
+    }
+
     pub(crate) fn reply_action_rect(
         &self,
         message: &MessageLayout,
@@ -104,11 +124,10 @@ impl ChatSurface {
     ) -> Rect {
         let rect = action_rect(card, index);
         // The person's own card sits on the right, so its actions sit to its
-        // left; an external-agent card sits on the left, so its actions sit
-        // to its right.
-        if message.role == ChatRole::User {
+        // left. External agents and Bot replies have space to their right.
+        if message.role == ChatRole::User || message.side_actions {
             let gap = Space::S0_5.px(Profile::Desktop);
-            let x = if message.is_external_sender() {
+            let x = if message.side_actions || message.is_external_sender() {
                 card.x + card.w + Space::S1_5.px(Profile::Desktop) + index as f32 * (ACTION_H + gap)
             } else {
                 let count = self.reply_actions(message).count();
@@ -273,10 +292,19 @@ impl ChatSurface {
         let (index, action, _) = self.reply_action_hit(x, y)?;
         let message = &self.message_layouts[index];
         let id = message.id?;
+        // Quoting or forwarding an assistant's prose must not turn a
+        // displayed name into an addressed recipient in the next message.
+        let text = || {
+            if message.role == ChatRole::Assistant && message.markdown.contains("[[koru://bot/") {
+                koru_ai_core::render_prompt_text(&message.markdown)
+            } else {
+                message.markdown.clone()
+            }
+        };
         Some(match action {
-            ReplyAction::Copy => ResponseAction::Copy(message.markdown.clone()),
-            ReplyAction::Reply => ResponseAction::Reply(message.markdown.clone()),
-            ReplyAction::Forward => ResponseAction::Forward(message.markdown.clone()),
+            ReplyAction::Copy => ResponseAction::Copy(text()),
+            ReplyAction::Reply => ResponseAction::Reply(text()),
+            ReplyAction::Forward => ResponseAction::Forward(text()),
             ReplyAction::Branch => ResponseAction::Branch(id),
             ReplyAction::Store => ResponseAction::Store(id),
             ReplyAction::Link => ResponseAction::Link(message.blocks.first()?.id),

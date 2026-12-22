@@ -16,6 +16,7 @@
 
 use koru_draw::geometry::Rect;
 use koru_draw::icons;
+use koru_draw::text::TextEngine;
 use koru_draw::{scene, theme, theme::role};
 use koru_ui::{Anchor, Menu, MenuItem};
 use parley::editing::Cursor;
@@ -245,7 +246,12 @@ impl ChatSurface {
         else {
             return false;
         };
-        if !self.composer.insert_quote(&passage) {
+        self.insert_result_quote(&passage)
+    }
+
+    /// Insert a selection from a result in this conversation's draft.
+    pub fn insert_result_quote(&mut self, passage: &str) -> bool {
+        if !self.composer.insert_quote(passage) {
             return false;
         }
         self.response_selection = None;
@@ -346,18 +352,34 @@ impl ChatSurface {
         } else {
             (self.selection_start(), self.conversation_hit_rect)
         };
-        let Some((left, top, bottom)) = start else {
+        let Some(start) = start else {
             return;
         };
-        let label_text = koru_i18n::t(self.lang, koru_i18n::Key::AiAddToChat);
-        let label = self.engine.simple_layout(label_text, role::meta());
+        self.add_pill
+            .paint(canvas, root, &mut self.engine, self.lang, start, area);
+    }
+}
+
+impl AddPill {
+    pub(crate) fn paint(
+        &mut self,
+        canvas: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        lang: koru_i18n::Lang,
+        (left, top, bottom): (f32, f32, f32),
+        area: Rect,
+    ) {
+        self.shown = true;
+        let label_text = koru_i18n::t(lang, koru_i18n::Key::AiAddToChat);
+        let label = engine.simple_layout(label_text, role::meta());
         let hint = koru_keys::show_hint(
             koru_keys::ShortcutId::AddSelectionToChat,
             koru_keys::Section::Menu,
         );
         let cap = hint
             .as_deref()
-            .map(|hint| self.engine.simple_layout(hint, role::hint()));
+            .map(|hint| engine.simple_layout(hint, role::hint()));
         let cap_w = cap
             .as_ref()
             .map_or(0.0, |cap| cap.width() + CAP_PAD_X * 2.0);
@@ -376,7 +398,7 @@ impl ChatSurface {
             return;
         }
         let rect = Rect::new(x, y, w, ADD_H);
-        self.add_pill.rect = Some(rect);
+        self.rect = Some(rect);
         let _record = koru_draw::inspect::scope(
             "Add to chat",
             "part",
@@ -394,7 +416,7 @@ impl ChatSurface {
             rect.h,
             &scene::Panel::popover(ADD_H * 0.5),
         );
-        if self.add_pill.hovered {
+        if self.hovered {
             scene::fill(
                 canvas,
                 root,
@@ -429,7 +451,9 @@ impl ChatSurface {
             );
         }
     }
+}
 
+impl ChatSurface {
     // ----- the reply's menu and the document pill -------------------------
 
     pub(crate) fn response_menu_mouse_move(

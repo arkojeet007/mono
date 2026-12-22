@@ -50,7 +50,9 @@ const ROWS: &str = "
              AND x.state IN ('queued','running') AND x.stopped=0
              AND NOT EXISTS(SELECT 1 FROM turns n WHERE n.thread=x.thread
                    AND n.bot=x.bot AND n.generation>x.generation))),
-     a.entity_kind,a.workspace_id,a.document_id,a.node_id,substr(a.title_snapshot,1,120)
+     a.entity_kind,a.workspace_id,a.document_id,a.node_id,substr(a.title_snapshot,1,120),
+     CASE WHEN ?6 AND ?4 IS NULL AND NOT v.room
+          THEN (SELECT b.name FROM bots b WHERE b.id=t.bot AND b.owner=?1) END
  FROM visible v JOIN threads t ON t.id=v.id
  LEFT JOIN thread_assignments a ON a.thread=t.id AND a.owner=?1 AND
     (a.workspace_id=json_extract(?2,'$[0]') OR a.workspace_id IN (SELECT value FROM json_each(?2,'$[1]')))
@@ -91,18 +93,34 @@ fn rows(
         scope.workspace,
         who.sender,
         bot.map(|b| b.to_string()),
-        filter
+        filter,
+        !search.is_empty()
     ])?;
     let mut items = Vec::new();
     while let Some(row) = matches.next()? {
         let thread = id(row.get(0)?)?;
+        let kind: String = row.get(2)?;
         let title = read::display_title(c, thread, row.get(3)?)?;
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        let title = if kind == "routine"
+            && let Some(bot) = row.get::<_, Option<String>>(1)?.map(id).transpose()?
+            && let Some(name) = scope.routine_title(bot, thread)
+        {
+            name.to_owned()
+        } else {
+            title
+        };
         let title = if title.is_empty() {
             koru_ai_core::NEW_CHAT_TITLE.into()
         } else {
             title
         };
-        if !search.is_empty() && !title.to_lowercase().contains(search) {
+        if !search.is_empty()
+            && !title.to_lowercase().contains(search)
+            && !row
+                .get::<_, Option<String>>(12)?
+                .is_some_and(|name| name.to_lowercase().contains(search))
+        {
             continue;
         }
         let room: bool = row.get(4)?;
@@ -125,7 +143,7 @@ fn rows(
                 _ => bot,
             },
             room,
-            kind: row.get(2)?,
+            kind,
             title,
             state,
             activity_ms,

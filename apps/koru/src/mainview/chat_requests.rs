@@ -45,6 +45,7 @@ pub(crate) enum ChatRequest {
     AgentSettings,
     Bot(OpenRequest),
     Metrics(ScheduleId),
+    EditRoutine(BotId, ScheduleId),
     Note {
         bot: BotId,
         source: NoteSource,
@@ -57,24 +58,14 @@ pub(crate) enum ChatRequest {
 }
 
 impl ChatRequest {
-    /// A result card and the Routine pane open the same note.
-    fn instructions(bot: BotId, schedule: ScheduleId, name: String) -> Self {
-        Self::Note {
-            bot,
-            source: NoteSource::Instructions(schedule),
-            name,
-        }
-    }
-
     fn take_card_action(chat: &mut ChatSurface) -> Option<Self> {
         if let Some(id) = chat.take_routine_metrics_request() {
             return Some(Self::Metrics(ScheduleId::from_uuid(id)));
         }
-        let (bot, routine, name) = chat.take_routine_edit_request()?;
-        Some(Self::instructions(
+        let (bot, routine, _) = chat.take_routine_edit_request()?;
+        Some(Self::EditRoutine(
             BotId::from_uuid(bot),
             ScheduleId::from_uuid(routine),
-            name,
         ))
     }
 
@@ -181,12 +172,7 @@ pub(crate) trait ChatHost {
 
     fn open_routine_notes(&mut self) {
         if let Some(view) = self.active_bot()
-            && let Some(((schedule, name), bot)) = view.take_routine_note_request().zip(view.bot())
-        {
-            self.handle_chat_request(ChatRequest::instructions(bot, schedule, name));
-        }
-        if let Some(view) = self.active_bot()
-            && let Some((name, bot)) = view.take_seen_list_request().zip(view.bot())
+            && let Some((name, bot)) = view.take_seen_list_request().zip(view.context_bot())
         {
             self.handle_chat_request(ChatRequest::Note {
                 bot,
@@ -251,6 +237,7 @@ impl ChatHost for MainView {
             }
             ChatRequest::Bot(request) => self.open_bot_request(request),
             ChatRequest::Metrics(schedule) => self.open_metrics(MetricsScope::Routine(schedule)),
+            ChatRequest::EditRoutine(bot, schedule) => self.request_routine_editor(bot, schedule),
             ChatRequest::Note { bot, source, name } => self.open_routine_note(bot, source, &name),
             ChatRequest::RestoreMemory {
                 workspace,

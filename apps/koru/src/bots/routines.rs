@@ -64,6 +64,7 @@ pub(crate) struct Routines {
     pub stale: bool,
     pub revision: u64,
     pub expanded: Option<koru_delegate_core::ScheduleId>,
+    pub(crate) showing_access: bool,
     visible: bool,
     seq: u64,
     epoch: u64,
@@ -78,6 +79,16 @@ pub(crate) struct Routines {
     pub(crate) seen: seen::Seen,
 }
 impl Routines {
+    /// An Inbox card already identifies the exact routine. Its editor needs
+    /// one revisioned detail read, independent of the context pane's list.
+    pub(crate) fn show_editor(&mut self, bot: BotId, schedule: koru_delegate_core::ScheduleId) {
+        self.show(Some(bot), true);
+        self.owed = false;
+        self.showing_access = false;
+        self.expanded = Some(schedule);
+        self.detail.select(Some(bot), Some(schedule), true);
+    }
+
     fn changed(&mut self) {
         self.revision = self.revision.wrapping_add(1);
     }
@@ -300,6 +311,21 @@ impl Routines {
         self.changed();
         true
     }
+    pub(crate) fn set_access_page(
+        &mut self,
+        schedule: koru_delegate_core::ScheduleId,
+        open: bool,
+    ) -> bool {
+        if self.expanded != Some(schedule) || !self.visible || self.showing_access == open {
+            return false;
+        }
+        if !open && !self.control_busy() {
+            self.cancel_access();
+        }
+        self.showing_access = open;
+        self.changed();
+        true
+    }
     pub fn toggle(&mut self, schedule: koru_delegate_core::ScheduleId) -> bool {
         if self
             .held
@@ -308,6 +334,7 @@ impl Routines {
         {
             return false;
         }
+        self.showing_access = false;
         self.expanded = if self.expanded == Some(schedule) {
             None
         } else {

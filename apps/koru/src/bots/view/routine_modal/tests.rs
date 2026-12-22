@@ -35,8 +35,9 @@ fn title_only_edit_does_not_echo_an_old_level_or_repeat_a_confirmed_half() {
 
     let (definition, choice) = save.begin(fields("Third"), Importance::Low, true);
     let id = choice.unwrap().id;
-    assert!(definition);
-    assert_eq!(save.finish(None, true, Some((id, Ok(())))), None);
+    assert!(!definition);
+    assert_eq!(save.finish(None, false, Some((id, Ok(())))), Some(Ok(())));
+    assert!(save.next_fields().is_some());
     assert_eq!(
         save.finish(
             Some(TimingAnswer::Problem(Words::BotsRoutineErrPending)),
@@ -54,10 +55,10 @@ fn title_only_edit_does_not_echo_an_old_level_or_repeat_a_confirmed_half() {
 }
 
 #[test]
-fn failed_level_retries_it_alone_with_its_original_receipt_until_confirmed() {
+fn failed_level_holds_definition_until_its_original_receipt_is_confirmed() {
     let mut save = Edit::default();
     let (definition, choice) = save.begin(fields("New"), Importance::High, true);
-    assert!(definition);
+    assert!(!definition);
     let id = choice.unwrap().id;
     assert_eq!(
         save.finish(
@@ -75,13 +76,35 @@ fn failed_level_retries_it_alone_with_its_original_receipt_until_confirmed() {
     assert!(!definition);
     assert_eq!(retry.unwrap().id, id);
     assert_eq!(save.finish(None, false, Some((id, Ok(())))), Some(Ok(())));
+    assert!(save.next_fields().is_some());
+    assert_eq!(
+        save.finish(Some(TimingAnswer::Applied), false, None),
+        Some(Ok(()))
+    );
     assert_eq!(save.baseline, Importance::High);
-    let (definition, choice) = save.begin(fields("New"), Importance::Low, false);
+    let (definition, choice) = save.begin(fields("Changed timing"), Importance::Low, false);
     assert!(!definition && choice.is_none());
     assert_eq!(
         save.finish(None, false, None),
         Some(Err(Words::ImportanceRejected))
     );
+}
+
+#[test]
+fn priority_picker_waits_for_the_runtime_that_owns_the_routine() {
+    let mut host = form::Host::new(BotId::from_uuid(Uuid::new_v4()), 1, "Scout".into(), false);
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    host.importance_check = Some(rx);
+    assert!(!host.poll_importance_support());
+    assert!(!host.supported);
+    tx.send(false).unwrap();
+    assert!(!host.poll_importance_support());
+    assert!(!host.supported);
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    host.importance_check = Some(rx);
+    tx.send(true).unwrap();
+    assert!(host.poll_importance_support());
+    assert!(host.supported);
 }
 
 #[test]

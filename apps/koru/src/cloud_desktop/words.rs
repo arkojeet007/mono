@@ -55,7 +55,6 @@ words! {
     TOOLS => ["Tools from this PC","Herramientas de este PC","Ferramentas deste PC","Tools auf diesem PC","Outils de ce PC","أدوات هذا الجهاز","此电脑上的工具","この PC のツール"],
     NONE => ["None selected","Ninguna","Nenhuma","Keine Auswahl","Aucun","لا شيء","未选择","選択なし"],
     CLOUD => ["Move to cloud","Mover a la nube","Mover para a nuvem","In die Cloud","Vers le cloud","نقل إلى السحابة","移至云端","クラウドへ移動"],
-    LOCAL => ["Move local","Mover aquí","Mover para cá","Hierher verschieben","Déplacer ici","نقل إلى هنا","移回本机","この端末に戻す"],
     LOCATION => ["Bot location","Ubicación del bot","Local do bot","Bot-Standort","Emplacement du bot","موقع البوت","机器人位置","ボットの場所"],
     CHECK => ["Checking connection…","Comprobando conexión…","Verificando conexão…","Prüfe Verbindung…","Vérification…","جارٍ التحقق…","正在检查连接…","接続を確認中…"],
     DISCONNECTED => ["Connection interrupted","Conexión interrumpida","Conexão interrompida","Verbindung unterbrochen","Connexion interrompue","انقطع الاتصال","连接中断","接続が切れました"],

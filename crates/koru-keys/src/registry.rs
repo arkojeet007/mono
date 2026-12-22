@@ -397,6 +397,8 @@ pub enum ShortcutId {
     /// and tables, so in a message there never is, and the key falls
     /// through to the chat.
     CycleAgentMode,
+    /// Open the find bar in the active chat, including a Bot or Room.
+    FindInChat,
     /// **Jump to the newest message** (koru-ai D77): the transcript scrolled
     /// to its end, following a streaming reply from there, as the ↓ above
     /// the composer does. In the composer `Ctrl+End` is the editor's *caret
@@ -1235,6 +1237,12 @@ pub const REGISTRY: &[Shortcut] = &[
         )
     },
     s(
+        ShortcutId::FindInChat,
+        Layer::Chat,
+        "Find in chat",
+        Chord::new(On::Letter('f'), PRIMARY),
+    ),
+    s(
         ShortcutId::JumpToLatest,
         Layer::Chat,
         "Jump to latest",
@@ -1347,6 +1355,7 @@ impl ShortcutId {
             // The delegation modal's chord: starting Delegate follows the
             // agent views as well as Koru AI.
             Self::Delegate => koru_features::delegate(),
+            Self::FindInChat => koru_features::ai() || koru_features::bots(),
             Self::ToggleAiPane
             | Self::CycleAgentMode
             | Self::JumpToLatest

@@ -19,6 +19,8 @@ pub(crate) const EXTERNAL_HEADER_GAP: f32 = 4.0;
 
 pub(crate) struct MessageLayout {
     pub bot_prose: bool,
+    /// Measured once so hover, drawing and transcript height agree.
+    pub side_actions: bool,
     pub id: Option<MessageId>,
     pub top: f32,
     pub role: ChatRole,
@@ -344,6 +346,7 @@ pub(crate) fn reconcile_with_faces(
         };
         output.push(MessageLayout {
             bot_prose: false,
+            side_actions: false,
             id: Some(input.id),
             top: 0.0,
             role: input.role,

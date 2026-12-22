@@ -756,7 +756,9 @@ impl MainView {
                     } => {
                         self.view_added_task(document, node, target);
                     }
-                    super::ToastPayload::None | super::ToastPayload::BotChatInTrash { .. } => {}
+                    super::ToastPayload::None
+                    | super::ToastPayload::SavedDiagnostics(_)
+                    | super::ToastPayload::BotChatInTrash { .. } => {}
                 }
                 self.toast = None;
                 let _ = ws;

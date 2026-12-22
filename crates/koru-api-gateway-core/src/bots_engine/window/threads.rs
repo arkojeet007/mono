@@ -247,6 +247,17 @@ impl Gateway {
                     replayed: result.replayed,
                 }
             }
+            wire::Command::RemoveRoomMember { id, thread, bot } => {
+                let result: Receipt<()> = convert(execute(Command::RemoveRoomMember {
+                    id,
+                    thread: thread.as_uuid(),
+                    bot: bot.as_uuid(),
+                })?)?;
+                wire::Response::Changed {
+                    request: id,
+                    replayed: result.replayed,
+                }
+            }
             wire::Command::SetRoomLead { id, thread, bot } => {
                 let result: Receipt<()> = convert(execute(Command::SetRoomLead {
                     id,

@@ -5,8 +5,9 @@ use crate::bot_presentation::tests::bot_surface;
 use crate::reader::Reader;
 
 #[test]
-fn bot_details_shares_the_bottom_action_row_and_its_tooltip_hit_target() {
+fn bot_details_shares_the_side_actions_and_its_tooltip_hit_target() {
     let (mut surface, reply, _) = bot_surface();
+    surface.set_viewport(Rect::new(0.0, 0.0, 1220.0, 720.0));
     let area = surface.conversation_rect();
     surface.rebuild_messages(area.w);
     let index = surface
@@ -39,11 +40,19 @@ fn bot_details_shares_the_bottom_action_row_and_its_tooltip_hit_target() {
         .enumerate()
         .map(|(slot, _)| surface.reply_action_rect(message, card, slot))
         .collect();
-    assert!(rects[0].y >= card.y + message.padding_y() + message_content_height(message));
+    assert!(message.side_actions);
+    assert!(rects[0].x > card.x + card.w);
+    assert!(rects.last().unwrap().x + ACTION_H <= area.x + area.w);
+    assert_eq!(rects[0].y + ACTION_H, card.y + card.h);
+    let gutter = (card.x + card.w + 1., rects[0].y + 1.);
     assert_eq!(
-        rects[0].x + (ACTION_H - theme::CAPTION_ICON) * 0.5,
-        card.x + message.padding_x(),
-        "copy glyph aligns optically with the prose above"
+        surface.response_message_hover_at(gutter.0, gutter.1, Some(index)),
+        Some(index)
+    );
+    assert!(
+        surface
+            .response_action_hover_at(gutter.0, gutter.1)
+            .is_none()
     );
     for (slot, action) in actions.iter().enumerate() {
         let at = rects[slot];
@@ -68,6 +77,59 @@ fn bot_details_shares_the_bottom_action_row_and_its_tooltip_hit_target() {
     surface.focus_work(work_view::WorkHit::Header(reply));
     assert!(surface.key(&Key::Named(NamedKey::Enter), None, ModifiersState::empty()));
     assert!(surface.bot_work_open());
+}
+
+#[test]
+fn copying_quoting_or_forwarding_a_reply_does_not_address_its_mentions() {
+    let (mut surface, reply, _) = bot_surface();
+    let area = surface.conversation_rect();
+    surface.rebuild_messages(area.w);
+    let index = surface
+        .message_layouts
+        .iter()
+        .position(|m| m.id == Some(reply))
+        .unwrap();
+    surface.response_message_hover = Some(index);
+    surface.message_layouts[index].markdown = format!(
+        "Hi [[{}]]",
+        koru_link::bot_link(uuid::Uuid::new_v4(), "Tres")
+    );
+    let message = &surface.message_layouts[index];
+    let card = message_card(
+        area,
+        area.y + message.top,
+        surface.shown_message_height(message),
+        message,
+    );
+    for slot in 0..3 {
+        let at = surface.reply_action_rect(message, card, slot);
+        let action = surface.response_action_at(at.x + 1., at.y + 1.).unwrap();
+        match action {
+            ResponseAction::Copy(text)
+            | ResponseAction::Reply(text)
+            | ResponseAction::Forward(text) => {
+                assert_eq!(text, "Hi @Tres");
+            }
+            _ => panic!("expected a text action"),
+        }
+    }
+}
+
+#[test]
+fn narrow_bot_reply_keeps_a_reachable_row_below_the_bubble() {
+    let (mut surface, reply, _) = bot_surface();
+    let area = Rect::new(0., 0., 280., 640.);
+    surface.rebuild_messages(area.w);
+    let message = surface
+        .message_layouts
+        .iter()
+        .find(|m| m.id == Some(reply))
+        .unwrap();
+    assert!(!message.side_actions);
+    let card = message_card(area, 0., surface.shown_message_height(message), message);
+    let copy = surface.reply_action_rect(message, card, 0);
+    assert!(copy.y >= message.padding_y() + message_content_height(message));
+    assert!(copy.x + ACTION_H <= area.w);
 }
 
 #[test]

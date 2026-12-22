@@ -38,6 +38,32 @@ pub(crate) mod artifacts;
 pub(crate) mod catalog;
 pub(crate) mod creation;
 pub(crate) mod faces;
+
+struct TabIndicator(bool, koru_draw::theme::Ink);
+impl koru_draw::el::Leaf for TabIndicator {
+    fn measure(&self, _: Option<f32>) -> (f32, f32) {
+        (0., koru_draw::theme::BORDER_W as f32 * 2.)
+    }
+    fn paint(
+        &self,
+        scene: &mut vello::Scene,
+        root: vello::kurbo::Affine,
+        _: &mut koru_draw::text::TextEngine,
+        at: koru_draw::geometry::Rect,
+        cx: &koru_draw::el::FrameCx,
+        _: koru_draw::el::ElState,
+    ) {
+        if self.0 {
+            use koru_draw::scene;
+            scene::fill(
+                scene,
+                root,
+                self.1.of(cx.palette()),
+                &scene::rect(at.x, at.y, at.w, at.h),
+            );
+        }
+    }
+}
 pub(crate) mod first_bot;
 pub(crate) mod labels;
 pub(crate) mod library;

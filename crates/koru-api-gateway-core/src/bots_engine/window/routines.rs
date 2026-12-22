@@ -158,6 +158,28 @@ impl Gateway {
         }
         let owner = self.authority.owner().map_err(authority_error)?;
         match command {
+            wire::Command::ImportanceSupport { bot } => {
+                // Probe the actual owner (possibly an older Pod). A nil ID
+                // cannot identify a write, so its receipt cannot exist or expire.
+                let answer = self.routine_read::<Option<Receipt<native::Changed>>>(
+                    owner,
+                    Query::RoutineReceipt {
+                        id: Uuid::nil(),
+                        action: native::Change::SetImportance {
+                            bot: bot.as_uuid(),
+                            routine: Uuid::nil(),
+                            level: Default::default(),
+                        },
+                    },
+                );
+                let supported = match answer {
+                    Ok(None) => true,
+                    Err(Error::InvalidRequest) => false,
+                    Err(err) => return Err(err),
+                    Ok(Some(_)) => return Err(Error::EngineUnavailable),
+                };
+                Ok(wire::Response::ImportanceSupport { supported })
+            }
             wire::Command::SetImportance {
                 id,
                 bot,

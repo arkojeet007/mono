@@ -77,6 +77,67 @@ fn restricted_months_share_pointer_keyboard_and_accessibility_targets() {
     );
 }
 
+#[test]
+fn marked_month_keeps_today_and_the_committed_day_visible_as_focus_moves() {
+    use koru_draw::el::{FrameCx, Key, TextCache};
+    let selected = day(2026, 12, 20);
+    let cursor = day(2026, 12, 21);
+    let today = day(2026, 12, 22);
+    let key = |d: NaiveDate| Key::model(d.day() as u128, "day");
+    let mut engine = TextEngine::new();
+    let mut cache = TextCache::default();
+    for selection in [selected, today] {
+        let grid = DateGrid::bare(cursor)
+            .with_options(Options {
+                days: Some([selected, cursor, today].into_iter().collect()),
+                ..Default::default()
+            })
+            .with_day_markers(selection, today);
+        let tree = grid.elements(
+            koru_i18n::Lang::En,
+            Some(Control::Day(cursor)),
+            None,
+            |control| {
+                let Control::Day(d) = control else {
+                    unreachable!()
+                };
+                key(d)
+            },
+        );
+        let frame = tree.layout(
+            &mut engine,
+            &mut cache,
+            Rect::new(0., 0., 280., 400.),
+            FrameCx::root(),
+        );
+        assert_eq!(frame.nodes.iter().filter(|n| n.name == "Week").count(), 5);
+        assert_eq!(
+            frame
+                .nodes
+                .iter()
+                .filter(|n| n.name == "Calendar cell")
+                .count(),
+            31
+        );
+        assert_eq!(
+            frame
+                .nodes
+                .iter()
+                .filter(|n| n.selected == Some(true))
+                .count(),
+            1
+        );
+        assert_eq!(frame.node(key(selection)).unwrap().selected, Some(true));
+        assert_eq!(frame.node(key(cursor)).unwrap().selected, Some(false));
+        assert!(frame.node(key(day(2026, 12, 19))).is_none());
+        let dot = frame.rect_of("Today indicator").unwrap();
+        let date = frame.node(key(today)).unwrap().rect;
+        assert_eq!((dot.w, dot.h), (4., 4.));
+        assert!((dot.x + dot.w / 2. - date.x - date.w / 2.).abs() < 1.);
+        assert!(dot.y >= date.y + date.h / 2. && dot.y + dot.h <= date.y + date.h);
+    }
+}
+
 /// Centre of the cell the renderer draws `day` in, measured from the top of
 /// the grid. Both come from [`cell_rect`], which is the point: the round-trip
 /// below cannot pass by two copies of the arithmetic agreeing with each other.

@@ -162,6 +162,30 @@ fn tab_list_keeps_between_bot_requests_reachable_without_person_membership() {
 }
 
 #[test]
+fn direct_activity_counts_an_unanswered_message_and_ignores_room_updates() {
+    let mut f = Fixture::new();
+    let home = f.bot.definition.access.workspace.as_uuid();
+    f.send(f.bot.main_thread);
+    let room = conversation(&mut f, 10).id;
+    let c = &f.db.connection;
+    c.execute(
+        "INSERT INTO room_floor(thread,owner,workspace_id,updated_at_ms) VALUES(?1,?2,?3,10)",
+        rusqlite::params![room.to_string(), f.who.owner, home.to_string()],
+    )
+    .unwrap();
+    // Room changes also invalidate each member's main thread.
+    c.execute(
+        "UPDATE threads SET updated_at_ms=20 WHERE id=?1",
+        [f.bot.main_thread.to_string()],
+    )
+    .unwrap();
+    let summaries =
+        crate::person::summary::page(c, &f.who, &local_workspace(home), &[f.bot.id.to_string()])
+            .unwrap();
+    assert_eq!(summaries[&f.bot.id].active_at_ms, 3);
+}
+
+#[test]
 fn workspace_membership_limits_roster_summaries_activity_and_trash() {
     let mut f = Fixture::new();
     let home = f.bot.definition.access.workspace.as_uuid();

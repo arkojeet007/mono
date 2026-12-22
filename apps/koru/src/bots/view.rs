@@ -298,6 +298,8 @@ pub(crate) struct BotView {
     /// The face the roster lists for this Bot, for the tab strip until the
     /// Bot is read (`know_face`).
     listed_face: Option<u8>,
+    restored_thread: Option<String>,
+    restored_main: bool,
     /// The message block a link or a search hit named, shown once the
     /// conversation is bound.
     pending_block: Option<koru_ai_ui::MessageBlockId>,
@@ -318,6 +320,8 @@ pub(crate) struct BotView {
     /// The conversation has been started: its reader dials the AI service.
     started_chat: bool,
     link: Option<BotsLink>,
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    profile_read: Option<Box<super::link::profile::Read>>,
     started_link: bool,
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
     cloud_read_ok: bool,
@@ -369,6 +373,7 @@ pub(crate) struct BotView {
     manage_providers: bool,
     context_library_visible: bool,
     context_instance: u64,
+    pub(crate) room_panel: Option<Box<context_library::room::Panel>>,
     /// **The conversation list, opened from the header while the tab is
     /// compact**: it takes the conversation's place until a row is chosen
     /// or it is closed.
@@ -492,7 +497,7 @@ pub(crate) struct BotView {
     /// answers says — a rename saved, a pause or a resume the owner took, a
     /// read that shows either — for the window to hand the roster. Taken
     /// once (`take_roster_news`).
-    roster_news: Option<Bot>,
+    roster_news: Option<Box<Bot>>,
     /// **Where this create tab's creation stands, as its own answer just
     /// said** — stopped unfinished, still being made, or ended — for the
     /// window to hand the roster's Unfinished group at once. Taken once
@@ -560,6 +565,8 @@ impl BotView {
             opening: Opening::Asking,
             label_name: None,
             listed_face: None,
+            restored_thread: None,
+            restored_main: false,
             pending_block: None,
             pending_routine_result: None,
             pending_conversation_open: None,
@@ -573,6 +580,8 @@ impl BotView {
             conversation: None,
             started_chat: false,
             link: None,
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            profile_read: Default::default(),
             started_link: false,
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             cloud_read_ok: false,
@@ -604,6 +613,7 @@ impl BotView {
             manage_providers: false,
             context_library_visible: false,
             context_instance: context_library::mint_instance(),
+            room_panel: None,
             list_open: false,
             chat_menu: None,
             chat_context_request: None,
@@ -709,7 +719,7 @@ impl BotView {
     /// again, so neither waits for the roster to be shown again (the first
     /// window run's finding 4).
     pub(crate) fn take_roster_news(&mut self) -> Option<Bot> {
-        self.roster_news.take()
+        self.roster_news.take().map(|bot| *bot)
     }
 
     /// Note `bot` as roster news when its identity or pause is not what the
@@ -722,7 +732,7 @@ impl BotView {
                 || facts.paused != bot.paused
         });
         if moved {
-            self.roster_news = Some(bot.clone());
+            self.roster_news = Some(Box::new(bot.clone()));
         }
     }
 
@@ -906,12 +916,59 @@ impl BotView {
         self.pending_block
     }
 
-    /// **A Bot tab put back from the session**: it knows which Bot and which
-    /// conversation, and nothing else until it is shown and the Bot service
-    /// answers. Its conversation is not started before then — never as an
-    /// ordinary chat in its place.
+    /// A saved Bot and chat ID, ready to receive their tab-strip appearance.
+    /// The conversation starts when the tab is first shown.
     pub(crate) fn restored(bot: BotId, chat: ChatId) -> Self {
         Self::blank(Some(bot), chat)
+    }
+
+    pub(crate) fn restore_appearance(
+        &mut self,
+        saved: &koru_workspace_host::settings::BotTabAppearance,
+    ) {
+        if self.bot.map(|bot| bot.as_uuid()) == Some(saved.bot) {
+            self.know_name(&saved.name);
+            self.know_face(saved.avatar);
+            if self.restored_thread.is_none() {
+                self.restored_thread.clone_from(&saved.thread);
+                self.restored_main = saved.thread.is_none();
+            }
+        }
+    }
+
+    pub(crate) fn tab_appearance(&self) -> Option<koru_workspace_host::settings::BotTabAppearance> {
+        let (avatar, name) = self.tab_face()?;
+        // A roster may have supplied the avatar before the metadata read
+        // identified this chat. Don't save an unknown thread as its Bot's main.
+        if self.facts.is_none() && !self.restored_main && self.restored_thread.is_none() {
+            return None;
+        }
+        let thread = if self.is_non_main_conversation() {
+            let label = self.label();
+            // Opening a secondary chat can bind its Bot before the first
+            // transcript or listing arrives. Keep that provisional Bot
+            // name out of the saved conversation title.
+            if label == name
+                && self.restored_thread.is_none()
+                && self.room_panel().is_none()
+                && self
+                    .conversation
+                    .as_ref()
+                    .and_then(|view| view.managed_tab_title())
+                    .is_none()
+            {
+                return None;
+            }
+            Some(label)
+        } else {
+            None
+        };
+        Some(koru_workspace_host::settings::BotTabAppearance {
+            bot: self.bot?.as_uuid(),
+            name: name.to_owned(),
+            avatar,
+            thread,
+        })
     }
 
     /// A tab over a link a test holds the other end of.
@@ -1133,13 +1190,18 @@ impl BotView {
         }
         self.facts
             .as_ref()
-            .is_some_and(|facts| facts.main_chat != self.chat)
+            .map_or(self.restored_thread.is_some(), |facts| {
+                facts.main_chat != self.chat
+            })
     }
 
     /// What the tab strip calls it: the Bot's name for its main chat, or a
     /// short participant / conversation label for a non-main conversation tab
     /// (e.g. `"CTO, Mina"`, `"CTO, Mina, you"`).
     pub(crate) fn label(&self) -> String {
+        if let Some(room) = self.room_panel() {
+            return room.title.clone();
+        }
         if let Some(label) = self.create_label() {
             return label;
         }
@@ -1170,7 +1232,7 @@ impl BotView {
                 return title.to_owned();
             }
         }
-        base
+        self.restored_thread.clone().unwrap_or(base)
     }
 
     /// Full title shown in the tab's hover tooltip (wrapped at max 400 px).
@@ -1245,7 +1307,8 @@ impl BotView {
 
     fn bind_facts(&mut self, facts: BotFacts, refresh_accounts: bool) {
         self.conversations.set_bot(facts.id);
-        self.artifacts.set_bot(facts.id);
+        self.artifacts
+            .set_bot(self.context_bot().unwrap_or(facts.id));
         self.lifecycle.set_bot(facts.id);
         self.lifecycle_awaits_read = false;
         // A conversation's Trash is offered only while the Bot is active:
@@ -1351,6 +1414,10 @@ impl BotView {
             // The agents and their readiness may have moved too.
             self.catalog.shown();
             self.library.owe_read();
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            if let Some(read) = &mut self.profile_read {
+                read.invalidate();
+            }
         }
         let lifecycle = self.lifecycle_pass(std::time::Instant::now());
         if self.settings.take_read_owed() {
@@ -1386,6 +1453,10 @@ impl BotView {
             && self.routines.bot_changed();
         let routines = self.routines_pass() || bot_changed;
         let artifacts = self.artifacts_pass();
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        let profile = self.profile_pass();
+        #[cfg(not(all(windows, feature = "cloud-bot-preview")))]
+        let profile = false;
 
         // Whether the tab draws the conversation's empty transcript (O155).
         let setup = self.setup_pass();
@@ -1399,6 +1470,7 @@ impl BotView {
             || catalog
             || library
             || routines
+            || profile
             || artifacts
     }
 
@@ -2190,27 +2262,41 @@ impl BotView {
         }
         self.setup_shown().hash(&mut h);
         self.chat_context_visible.hash(&mut h);
+        if let Some(room) = self.room_panel() {
+            room.title.hash(&mut h);
+            for participant in &room.info.participants {
+                (
+                    participant.bot_id,
+                    participant.avatar,
+                    &participant.name,
+                    participant.deleted,
+                )
+                    .hash(&mut h);
+            }
+        }
         self.caption_buttons.hash(&mut h);
         self.list_covers().hash(&mut h);
-        (self.conversations.load() as u8).hash(&mut h);
-        self.conversations.has_more().hash(&mut h);
-        self.conversations.creating().hash(&mut h);
         self.conversations
             .create_refused()
             .map(|w| w as usize)
             .hash(&mut h);
         self.list_notice().map(|w| w as usize).hash(&mut h);
-        self.conversations.listed().len().hash(&mut h);
-        for chat in self.conversations.listed() {
-            chat.id.as_uuid().hash(&mut h);
-            chat.title.hash(&mut h);
-            (self.conversations.surface.status(chat.id) as u8).hash(&mut h);
+        if self.list_covers() {
+            (self.conversations.load() as u8).hash(&mut h);
+            self.conversations.has_more().hash(&mut h);
+            self.conversations.creating().hash(&mut h);
+            self.conversations.listed().len().hash(&mut h);
+            for chat in self.conversations.listed() {
+                chat.id.as_uuid().hash(&mut h);
+                chat.title.hash(&mut h);
+                (self.conversations.surface.status(chat.id) as u8).hash(&mut h);
+            }
+            self.conversations
+                .surface
+                .focused_chat()
+                .map(|id| id.as_uuid())
+                .hash(&mut h);
         }
-        self.conversations
-            .surface
-            .focused_chat()
-            .map(|id| id.as_uuid())
-            .hash(&mut h);
         BotChromeKey {
             area: [
                 area.x.to_bits(),
@@ -3091,7 +3177,14 @@ impl View for BotView {
         // asked about only while the tab is shown, which is the only time the
         // window asks this. The list's page on its way too (S8).
         let read = in_flight.or_else(|| {
-            (self.conversations.awaiting()
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            let profile_pending = self
+                .profile_read
+                .as_ref()
+                .is_some_and(|read| read.pending());
+            #[cfg(not(all(windows, feature = "cloud-bot-preview")))]
+            let profile_pending = false;
+            (profile_pending || self.conversations.awaiting()
                 || self.routine_creation.busy || self.routine_creation.level_pending.is_some()
                 || self.trash_awaiting()
                 || (!self.stale

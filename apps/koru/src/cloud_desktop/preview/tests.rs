@@ -21,15 +21,17 @@ fn only_current_reader_can_wake_a_visible_card() {
         width: 1,
         height: 1,
     });
-    *mailbox.lock().unwrap() = Some(Some(image.clone()));
+    *mailbox.lock().unwrap() = Some(image.clone());
     assert!(card.refresh());
     assert!(!card.refresh());
     assert!(card.picture.lock().unwrap().is_some());
     card.show(false, None);
     assert!(stop.try_recv().is_ok());
-    *mailbox.lock().unwrap() = Some(Some(image));
+    *mailbox.lock().unwrap() = Some(image);
     assert!(!card.refresh());
-    assert!(card.picture.lock().unwrap().is_none());
+    assert!(!card.select(routes.preview(bot)));
+    assert!(card.picture.lock().unwrap().is_some());
     assert!(card.select(None));
+    assert!(card.picture.lock().unwrap().is_none());
     assert!(card.revision().is_none());
 }

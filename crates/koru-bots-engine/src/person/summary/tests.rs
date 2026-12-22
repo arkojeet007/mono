@@ -24,6 +24,45 @@ fn read(f: &Fixture) -> BotSummary {
 }
 
 #[test]
+fn generated_instructions_require_a_completed_creation_and_a_current_role_match() {
+    let f = Fixture::new();
+    let doc = Uuid::new_v4();
+    let c = &f.db.connection;
+    c.execute(
+        "UPDATE bots SET role_page=?1 WHERE id=?2",
+        params![doc.to_string(), f.bot.to_string()],
+    )
+    .unwrap();
+    assert_eq!(read(&f).generated_instructions, None);
+    let receipt = |phase: &str, candidate: Uuid| {
+        serde_json::to_vec(&serde_json::json!({
+            "phase": phase, "seed": {"candidate": candidate}
+        }))
+        .unwrap()
+    };
+    c.execute(
+        "INSERT INTO creations(request,owner,bot,digest,terminal,record) VALUES (?1,?2,?3,zeroblob(32),1,?4)",
+        params![Uuid::new_v4().to_string(), f.who.owner, f.bot.to_string(), receipt("abandoned", doc)],
+    ).unwrap();
+    assert_eq!(read(&f).generated_instructions, None);
+    c.execute(
+        "UPDATE creations SET record=?1 WHERE bot=?2",
+        params![receipt("completed", doc), f.bot.to_string()],
+    )
+    .unwrap();
+    assert_eq!(
+        read(&f).generated_instructions.map(|id| id.as_uuid()),
+        Some(doc)
+    );
+    c.execute(
+        "UPDATE bots SET role_page=?1 WHERE id=?2",
+        params![Uuid::new_v4().to_string(), f.bot.to_string()],
+    )
+    .unwrap();
+    assert_eq!(read(&f).generated_instructions, None);
+}
+
+#[test]
 fn questions_and_approvals_agree_with_current_tab_attention() {
     use koru_session_protocol as p;
     for (blocking, delivery, approval, expected) in [

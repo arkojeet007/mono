@@ -63,6 +63,31 @@ fn fail(view: &mut ChatSurface, state: &str) -> wire::ActiveTurn {
 /// session when possible (the engine automatically falls back to a fresh
 /// provider session if resume fails), without asking the person to choose.
 #[test]
+fn a_room_exposes_the_failed_speaker_even_when_the_lead_succeeded() {
+    let (mut view, jobs, _) = surface();
+    let turn = fail(&mut view, "needs_you");
+    let other = uuid::Uuid::new_v4();
+    let state = view.managed.as_mut().unwrap();
+    state.snapshot.room = Some(crate::managed_surface::tests::fixture_room(&[
+        turn.bot, other,
+    ]));
+    state.snapshot.turns[0].bot = other;
+    assert_eq!(view.room_failure_name(), Some("Specialist 1"));
+    assert_eq!(
+        view.footer_link_kinds(),
+        FailureAction::ALL.map(FooterLink::Failure).to_vec()
+    );
+    assert!(view.run_failure_action(FailureAction::Retry));
+    assert!(
+        matches!(jobs.try_recv().unwrap(),Command::Engine{command:C::Retry{turn:id,..},..} if id == turn.id)
+    );
+    assert!(view.run_failure_action(FailureAction::Stop));
+    assert!(
+        matches!(jobs.try_recv().unwrap(),Command::Engine{command:C::StopRoom{target,..},..} if target == turn.id)
+    );
+}
+
+#[test]
 fn a_failed_start_offers_retry_and_stop() {
     let (mut view, commands, _) = surface();
     assert!(view.failed_start().is_none());

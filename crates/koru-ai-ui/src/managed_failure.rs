@@ -89,20 +89,44 @@ impl ChatSurface {
         })
     }
 
-    /// The conversation's Bot's newest turn when it ended in a `setup_failure`
-    /// and waits for the person, together with the serialized failure reason.
-    fn latest_setup_failure(&self) -> Option<(wire::Turn, Option<&str>)> {
-        let state = self.managed.as_ref()?;
-        let bot = state.snapshot.conversation.label.bot_id.as_uuid();
-        let turn = state
-            .snapshot
-            .turns
+    // The engine reports the latest turn per speaker. Generations are
+    // local to one Bot, and any member can hold the Room's queue.
+    fn blocked_turn(&self) -> Option<&wire::ActiveTurn> {
+        let snapshot = &self.managed.as_ref()?.snapshot;
+        let turn = if let Some(room) = &snapshot.room {
+            snapshot
+                .turns
+                .iter()
+                .filter(|turn| {
+                    room.participants
+                        .iter()
+                        .any(|p| p.bot_id == turn.bot && !p.deleted)
+                        && turn.state == "needs_you"
+                        && turn.details.get("setup_failure").is_some()
+                })
+                .max_by_key(|turn| (turn.created_at_ms, turn.id))?
+        } else {
+            let bot = snapshot.conversation.label.bot_id.as_uuid();
+            snapshot
+                .turns
+                .iter()
+                .filter(|turn| turn.bot == bot)
+                .max_by_key(|turn| turn.generation)?
+        };
+        (turn.state == "needs_you" && turn.details.get("setup_failure").is_some()).then_some(turn)
+    }
+
+    pub(super) fn room_failure_name(&self) -> Option<&str> {
+        let room = self.room_info()?;
+        let turn = self.blocked_turn()?;
+        room.participants
             .iter()
-            .filter(|turn| turn.bot == bot)
-            .max_by_key(|turn| turn.generation)?;
-        if turn.state != "needs_you" || turn.details.get("setup_failure").is_none() {
-            return None;
-        }
+            .find(|p| p.bot_id == turn.bot)
+            .map(|p| p.name.as_str())
+    }
+
+    fn latest_setup_failure(&self) -> Option<(wire::Turn, Option<&str>)> {
+        let turn = self.blocked_turn()?;
         Some((
             wire::Turn {
                 id: turn.id,

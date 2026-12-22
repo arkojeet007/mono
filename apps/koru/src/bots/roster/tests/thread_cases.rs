@@ -45,6 +45,16 @@ fn activate(r: &mut BotsRoster, name: &str) {
     assert!(r.press_key(key), "{name}");
 }
 
+fn command(r: &mut BotsRoster, part: &str) -> Key {
+    r.take_thread_menu()
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|(key, _)| key.part == part)
+        .unwrap()
+        .0
+}
+
 fn ranked_page(b: &Bot, stamp: Stamp, ids: &[ChatId], assigned: ChatId) -> BotChatPage {
     let mut result = page(
         b.id,
@@ -115,6 +125,11 @@ impl BotsRoster {
         self.sync_threads(view);
         let assigned = *ids.last().unwrap();
         let mut supplied = ranked_page(b, stamp, ids, assigned);
+        for chat in &mut supplied.chats {
+            if let Some(row) = &mut chat.activity {
+                row.room = self.listed_room(chat.chat.id).is_some();
+            }
+        }
         supplied
             .chats
             .last_mut()
@@ -160,6 +175,70 @@ fn host(b: &Bot, other: &Bot) -> (BotsRoster, BotView) {
 }
 
 #[test]
+fn ranked_activity_uses_the_sidebar_directory_and_routes_rooms_separately() {
+    use crate::bots::view::{
+        context_library::{Action, Surface},
+        list::conversation_key,
+    };
+    let _theme = crate::tests::lock_theme();
+    let home = WorkspaceId::new();
+    let b = bot(BotId::mint(), home, "Scout", false);
+    let other = bot(BotId::mint(), home, "Growth", false);
+    let (mut r, mut v) = host(&b, &other);
+    let stamp = access(&mut r, 1, 2);
+    r.sync_threads(&mut v);
+    let chat = ChatId::new();
+    let room = ChatId::new();
+    let mut page = ranked_page(&b, stamp, &[b.main_chat, chat, room], chat);
+    let activity = page.chats[2].activity.as_mut().unwrap();
+    activity.room = true;
+    activity.activity_ms = 99999;
+    v.listed_for_test(page);
+    r.sync_threads(&mut v);
+    let data = v.context_activity(1).unwrap();
+    assert_eq!(
+        data.threads.iter().map(|r| r.chat).collect::<Vec<_>>(),
+        [room, chat]
+    );
+    assert!(data.pages.is_empty());
+    let mut panel = Surface::default();
+    panel.update(Some(data), Rect::new(0., 0., 360., 540.), false);
+    assert_eq!(
+        panel.action(conversation_key(room)),
+        Some(Action::Thread(room))
+    );
+    assert!(v.activity_room(room));
+    assert!(!v.perform_context_library(Action::Thread(room)));
+    assert!(v.perform_context_library(Action::Thread(chat)));
+}
+
+#[test]
+fn advancing_the_queue_keeps_the_chat_title_until_the_new_list_arrives() {
+    let _theme = crate::tests::lock_theme();
+    let home = WorkspaceId::new();
+    let b = bot(BotId::mint(), home, "Scout", false);
+    let other = bot(BotId::mint(), home, "Growth", false);
+    let (mut r, _) = host(&b, &other);
+    let chat = ChatId::new();
+    let mut v = BotView::opened_on(r.row(b.id).unwrap(), chat, None);
+    v.know_bot_for_test(b.clone());
+    r.set_current_conversation(Some((b.id, chat)));
+    let stamp = access(&mut r, 1, 1);
+    r.sync_threads(&mut v);
+    v.listed_for_test(ranked_page(&b, stamp, &[b.main_chat, chat], chat));
+    let stamp = access(&mut r, 2, 0);
+    r.sync_threads(&mut v);
+    let list = v.thread_list();
+    assert!(list.listed().is_empty());
+    assert_eq!(list.chip_title(chat).as_deref(), Some("Weekly research"));
+    assert_eq!(list.chip_title(b.main_chat), None);
+    let mut next = ranked_page(&b, stamp, &[b.main_chat, chat], chat);
+    next.chats[1].chat.title = "Renamed".into();
+    v.listed_for_test(next);
+    assert_eq!(v.thread_list().chip_title(chat).as_deref(), Some("Renamed"));
+}
+
+#[test]
 fn find_an_assignment_outside_the_three_run_its_menu_and_follow_a_second_window() {
     let _theme = crate::tests::lock_theme();
     let home = WorkspaceId::new();
@@ -181,7 +260,12 @@ fn find_an_assignment_outside_the_three_run_its_menu_and_follow_a_second_window(
         r.sync_threads(v);
         assert!(controls(r, lane::ROW).is_empty());
         assert!(controls(r, "thread-all").is_empty());
-        let pick = r.thread_picker(b.id, b.main_chat)[0];
+        let picks = r.thread_picker(b.id, b.main_chat);
+        assert_eq!(picks[0].key.part, lane::NEW);
+        assert_eq!(picks[1].label(), "Main chat");
+        assert_eq!(picks[1].selected, Some(true));
+        assert_eq!(picks.last().unwrap().label(), "Browse all 4 threads");
+        let pick = picks[2];
         assert!(r.choose_thread(pick));
         assert_eq!(r.sync_threads(v).1, Some(lane::Request::Open(ids[1])));
         assert!(controls(r, lane::ROW).is_empty());
@@ -200,6 +284,10 @@ fn find_an_assignment_outside_the_three_run_its_menu_and_follow_a_second_window(
         );
         activate(r, "thread-all");
         assert_eq!(r.focus(), Some(control(r, lane::SEARCH)));
+        let frame = frame_of(r);
+        let search = frame.node(control(r, lane::SEARCH)).unwrap().rect;
+        let list = frame.rect_of("Bot threads").unwrap();
+        assert!(search.y - list.y >= 1., "focus stroke clipped at the top");
         let mut engine = TextEngine::new();
         assert!(r.search_key(
             &mut engine,
@@ -248,32 +336,36 @@ fn find_an_assignment_outside_the_three_run_its_menu_and_follow_a_second_window(
         assert!(
             matches!(frame.node(row).unwrap().label.as_ref(),Some(Name::Text(label)) if label.contains("Current page title") && label.contains(t(Lang::En,Words::AssignmentNeedsYou)))
         );
-        assert!(r.thread_menu(row));
-        assert!(r.focus().is_some_and(|k| k.part == "thread-here"));
-        activate(r, "thread-origin");
+        assert!(r.thread_menu(row, None));
+        assert!(r.focus().is_some_and(|k| k.part == "thread-menu"));
+        assert!(frame_of(r).rect_of("Thread actions").is_none());
+        let target = command(r, "thread-origin");
+        assert!(r.choose_thread_command(target));
         let (_, target) = r.sync_threads(v);
         assert!(
             matches!(target,Some(lane::Request::Origin(target)) if target.document.as_uuid()==Uuid::from_u128(42) && target.node.unwrap().as_uuid()==Uuid::from_u128(43))
         );
         assert_eq!(r.focus(), Some(row));
-        assert!(r.thread_menu(row));
-        activate(r, "thread-tab");
+        assert!(r.thread_menu(row, None));
+        let key = command(r, "thread-tab");
+        assert!(r.choose_thread_command(key));
         assert_eq!(r.sync_threads(v).1, Some(lane::Request::Tab(assignment)));
-        assert!(r.thread_menu(row));
-        activate(r, "thread-rename");
+        assert!(r.thread_menu(row, None));
+        let key = command(r, "thread-rename");
+        assert!(r.choose_thread_command(key));
         assert!(
             r.thread_value(control(r, lane::RENAME))
                 .is_some_and(|s| s == "Weekly research")
         );
         assert!(r.key(Press::Escape));
         assert_eq!(r.focus(), Some(row));
-        assert!(r.thread_menu(row));
+        assert!(r.thread_menu(row, None));
     }
     for (r, v) in &mut pair {
-        let stale = control(r, "thread-trash");
+        let stale = command(r, "thread-trash");
         let next = access(r, 2, 0);
         r.sync_threads(v);
-        assert!(!r.press_key(stale));
+        assert!(!r.choose_thread_command(stale));
         assert!(r.progress_label().is_none());
         v.listed_for_test(ranked_page(&b, next, &[assignment], assignment));
         r.sync_threads(v);
@@ -321,6 +413,95 @@ fn queue_activity_keeps_a_second_line_in_all_four_states() {
 }
 
 #[test]
+fn nested_rooms_keep_the_bot_directory_and_its_rows() {
+    let _theme = crate::tests::lock_theme();
+    let home = WorkspaceId::new();
+    let member = bot(BotId::mint(), home, "Scout", false);
+    let lead = bot(BotId::mint(), home, "Growth", false);
+    for expand in [false, true] {
+        let room = ChatId::new();
+        let (mut roster, mut reader) = host(&member, &lead);
+        let stamp = access(&mut roster, 1, 2);
+        roster.sync_threads(&mut reader);
+        let mut page = ranked_page(&member, stamp, &[member.main_chat, room], room);
+        page.chats[1].activity.as_mut().unwrap().room = true;
+        reader.listed_for_test(page);
+        roster.sync_threads(&mut reader);
+        activate(&mut roster, "thread-toggle");
+        if expand {
+            activate(&mut roster, "thread-all");
+        }
+        let rows = controls(&roster, lane::ROW);
+        assert_eq!(rows.len(), 1);
+        assert!(roster.press_key(rows[0]));
+        assert_eq!(
+            roster.sync_threads(&mut reader).1,
+            Some(lane::Request::Room(room))
+        );
+        roster.set_current_conversation(Some((lead.id, room)));
+        assert_eq!(roster.current_thread(member.id), Some(room));
+        assert_eq!(
+            roster.room_directory(room),
+            Some((member.id, member.main_chat))
+        );
+        roster.sync_threads(&mut reader);
+        assert_eq!(controls(&roster, lane::ROW), rows);
+        assert_eq!(roster.lane_expanded(), expand);
+        roster.set_current_conversation(Some((lead.id, lead.main_chat)));
+        assert!(roster.room_directory(room).is_none());
+    }
+}
+
+#[test]
+fn view_all_opens_the_chosen_bot_directory_even_without_expanding_recents() {
+    let _theme = crate::tests::lock_theme();
+    let home = WorkspaceId::new();
+    let b = bot(BotId::mint(), home, "Scout", false);
+    let other = bot(BotId::mint(), home, "Growth", false);
+    let (mut r, mut view) = host(&b, &other);
+    r.thread_fixture(&mut view, &b, ChatId::new());
+    assert!(r.view_all_threads(b.id));
+    assert!(r.lane_expanded());
+    assert!(r.take_wants_open().is_none());
+    activate(&mut r, "thread-back");
+    assert!(!r.lane_expanded());
+    assert!(r.view_all_threads(other.id));
+    let target = r.take_wants_open().unwrap();
+    assert_eq!(target.id, other.id);
+    let mut next = BotView::opened(&target);
+    r.thread_fixture(&mut next, &other, ChatId::new());
+    assert!(r.lane_expanded());
+    assert!(r.thread_options(other.id).is_some());
+    assert!(r.thread_options(b.id).is_none());
+}
+
+#[test]
+fn thread_context_menu_preserves_pointer_in_inline_and_expanded_lists() {
+    let _theme = crate::tests::lock_theme();
+    let home = WorkspaceId::new();
+    let bot_a = bot(BotId::mint(), home, "Scout", false);
+    let bot_b = bot(BotId::mint(), home, "Growth", false);
+    let (mut roster, mut view) = host(&bot_a, &bot_b);
+    roster.thread_fixture(&mut view, &bot_a, ChatId::new());
+    for opener in ["thread-toggle", "thread-all"] {
+        activate(&mut roster, opener);
+        let row = control(&roster, lane::ROW);
+        let button = control(&roster, "thread-menu");
+        let (x, y) = frame_of(&roster).node(row).unwrap().rect.centre();
+        assert!(roster.context_menu(area(), top(), x, y));
+        let menu = roster.take_thread_menu().unwrap();
+        assert_eq!(menu.pointer, Some((x, y)));
+        assert_eq!(menu.button, button);
+        assert!(roster.keyboard_menu(area(), top()));
+        let keyboard = roster.take_thread_menu().unwrap();
+        assert_eq!((keyboard.pointer, keyboard.button), (None, button));
+        assert!(roster.press_key(button));
+        let pressed = roster.take_thread_menu().unwrap();
+        assert_eq!((pressed.pointer, pressed.button), (None, button));
+    }
+}
+
+#[test]
 fn row_controls_follow_hover_and_double_click_toggles_inline_threads() {
     let _theme = crate::tests::lock_theme();
     let home = WorkspaceId::new();
@@ -329,12 +510,12 @@ fn row_controls_follow_hover_and_double_click_toggles_inline_threads() {
     let (mut r, mut view) = host(&b, &other);
     r.thread_fixture(&mut view, &b, ChatId::new());
     let toggle = control(&r, "thread-toggle");
-    let new = control(&r, "thread-new");
+    assert!(controls(&r, "thread-new").is_empty());
     let initial = frame_of(&r);
-    assert!(!initial.contains(toggle) && !initial.contains(new));
+    assert!(!initial.contains(toggle));
     let (x, y) = initial.node(row_key(b.id)).unwrap().rect.centre();
     r.mouse_move(area(), top(), x, y);
-    for key in [toggle, new] {
+    for key in [toggle, more_key(b.id)] {
         let (cx, cy) = frame_of(&r).node(key).unwrap().rect.centre();
         r.mouse_move(area(), top(), cx, cy);
         assert_eq!(frame_of(&r).hit_at(cx, cy), Some(key));
@@ -362,6 +543,98 @@ fn row_controls_follow_hover_and_double_click_toggles_inline_threads() {
     let mut next = BotView::opened(&target);
     r.thread_fixture(&mut next, &other, ChatId::new());
     assert_eq!(controls(&r, lane::ROW).len(), 1);
+    assert!(
+        frame_of(&r)
+            .nodes
+            .iter()
+            .any(|n| n.name == "Recent thread kind")
+    );
+}
+
+#[test]
+fn picker_icons_distinguish_same_named_threads_and_routines_without_reordering() {
+    use crate::mainview::context_menu::MenuAction;
+    use koru_draw::icons;
+    let _theme = crate::tests::lock_theme();
+    let home = WorkspaceId::new();
+    let b = bot(BotId::mint(), home, "Scout", false);
+    let other = bot(BotId::mint(), home, "Growth", false);
+    let (mut roster, mut view) = host(&b, &other);
+    let stamp = access(&mut roster, 1, 0);
+    roster.sync_threads(&mut view);
+    let ids = [
+        b.main_chat,
+        ChatId::new(),
+        ChatId::new(),
+        ChatId::new(),
+        ChatId::new(),
+    ];
+    let mut page = ranked_page(&b, stamp, &ids, ChatId::new());
+    for (i, item) in page.chats.iter_mut().enumerate().skip(1) {
+        item.chat.title = "Morning brief".into();
+        let row = item.activity.as_mut().unwrap();
+        row.title = item.chat.title.clone();
+        if i == 2 || i == 4 {
+            row.kind = "routine".into();
+        }
+    }
+    view.listed_for_test(page);
+    roster.sync_threads(&mut view);
+    let picks = roster.thread_picker(b.id, ids[4]);
+    let icons: Vec<_> = picks
+        .iter()
+        .map(|p| MenuAction::ThreadPick(*p).icon().unwrap())
+        .collect();
+    assert_eq!(
+        icons,
+        [
+            icons::PLUS,
+            icons::CHAT_CIRCLE,
+            icons::CHAT_CIRCLE,
+            icons::ARROWS_CLOCKWISE,
+            icons::ARROWS_CLOCKWISE,
+            icons::CHATS_CIRCLE,
+        ]
+    );
+    assert_eq!(picks[4].selected, Some(true));
+    assert_eq!(picks[2].label(), picks[3].label());
+    assert_ne!(
+        MenuAction::ThreadPick(picks[2]).label(),
+        MenuAction::ThreadPick(picks[3]).label()
+    );
+    assert!(roster.choose_thread(picks[3]));
+    assert_eq!(
+        roster.sync_threads(&mut view).1,
+        Some(lane::Request::Open(ids[2]))
+    );
+}
+
+#[test]
+fn picker_keeps_an_older_active_thread_and_can_return_to_main() {
+    let _theme = crate::tests::lock_theme();
+    let home = WorkspaceId::new();
+    let b = bot(BotId::mint(), home, "Scout", false);
+    let other = bot(BotId::mint(), home, "Growth", false);
+    let (mut roster, mut view) = host(&b, &other);
+    let stamp = access(&mut roster, 1, 0);
+    roster.sync_threads(&mut view);
+    let ids: Vec<_> = std::iter::once(b.main_chat)
+        .chain((0..18).map(|_| ChatId::new()))
+        .collect();
+    view.listed_for_test(ranked_page(&b, stamp, &ids, ids[18]));
+    roster.sync_threads(&mut view);
+    let picks = roster.thread_picker(b.id, ids[18]);
+    let chats: Vec<_> = picks.iter().filter(|p| p.selected.is_some()).collect();
+    assert_eq!(chats.len(), 4);
+    assert_eq!(chats[0].label(), "Main chat");
+    assert_eq!(chats[3].label(), "Weekly research");
+    assert_eq!(chats[3].selected, Some(true));
+    assert_eq!(picks.last().unwrap().label(), "Browse all 18 threads");
+    assert!(roster.choose_thread(*chats[0]));
+    assert_eq!(
+        roster.sync_threads(&mut view).1,
+        Some(lane::Request::Open(b.main_chat))
+    );
 }
 
 #[test]
@@ -379,12 +652,11 @@ fn main_conversation_stays_on_the_bot_row_even_with_a_custom_title() {
     roster.sync_threads(&mut view);
     activate(&mut roster, "thread-toggle");
     assert!(controls(&roster, lane::ROW).is_empty());
-    assert!(
-        roster
-            .thread_picker(b.id, b.main_chat)
-            .iter()
-            .all(|pick| pick.selected.is_none())
-    );
+    let picks = roster.thread_picker(b.id, b.main_chat);
+    assert_eq!(picks.iter().filter(|p| p.selected.is_some()).count(), 1);
+    assert_eq!(picks.last().unwrap().label(), "Main chat");
+    assert_eq!(picks.last().unwrap().selected, Some(true));
+    assert!(!picks.iter().any(|p| p.key.part == lane::ALL));
     activate(&mut roster, "thread-all");
     assert!(controls(&roster, lane::ROW).is_empty());
 }

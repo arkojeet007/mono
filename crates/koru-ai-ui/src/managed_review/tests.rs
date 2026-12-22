@@ -1246,8 +1246,14 @@ fn saving_from_the_card_opens_the_name_prompt_at_its_save_icon() {
         .iter()
         .find(|(part, _, _)| *part == Part::Save)
         .unwrap();
-    assert!(view.review_action(Part::Save));
-    let (panel, _, _) = view.save_popover();
+    let (x, y) = icon.centre();
+    assert!(view.mouse_down(x, y));
+    assert!(view.destination_open.is_some());
+    view.draw(&mut Scene::new(), Affine::IDENTITY);
+    let (panel, field, _) = view.save_popover();
+    let (x, y) = field.centre();
+    assert!(view.mouse_down(x, y));
+    assert_eq!(view.focus, Focus::SaveName);
     assert!(
         panel.y + panel.h <= icon.y,
         "above the icon, clear of the composer"
@@ -1396,6 +1402,7 @@ fn the_review_is_a_page_spaced_as_the_canvas_draws_it() {
         close(ok.x, composer.x),
         "the decisions start at the column's"
     );
+    assert!(close(footer.x, composer.x) && close(footer.w, composer.w));
     assert!(close(ok.y, footer.y + 16.0), "16 under the rule");
     assert!(
         close(ok.y + ok.h, panel.y + panel.h),
@@ -1988,7 +1995,10 @@ fn the_count_shows_one_routine_and_clears_it_after_a_confirmation() {
     );
 
     // One Routine's cards, read on their own.
+    let position = view.review_position();
     assert!(view.review_action(Part::Show(1)));
+    assert_eq!(view.review_position(), position);
+    assert!(view.review_count_menu());
     assert!(!view.review.menu);
     let Command::RoutineReview {
         request,
@@ -2150,6 +2160,54 @@ fn clear_all_leaves_the_questions_and_says_so() {
     else {
         panic!("every Routine's results are cleared through the newest")
     };
+}
+
+#[test]
+fn remember_clear_in_chat_keeps_the_review_boundary_and_preserves_pause_confirmation() {
+    let (mut view, commands, _) = surface();
+    let profile = Uuid::new_v4();
+    view.set_review_profile(Some(profile));
+    let first = item();
+    queued(
+        &mut view,
+        &first,
+        2,
+        vec![share(first.routine, "News", 1, 1, 44)],
+    );
+    let _ = commands.try_iter().count();
+    view.review.filter = Some(first.routine);
+    assert!(view.review_action(Part::ClearThese));
+    assert!(view.review_action(Part::RememberClear));
+    assert!(view.review_action(Part::CancelClear));
+    assert!(!skips_result_clear_confirmation(profile));
+    assert!(view.review_action(Part::ClearThese));
+    assert!(!view.review.remember_clear);
+    assert!(view.review_action(Part::RememberClear));
+    assert!(view.review_action(Part::ConfirmClear));
+    assert!(skips_result_clear_confirmation(profile));
+    assert!(
+        matches!(commands.try_recv(), Ok(Command::RoutineReview { command: wire::Command::ClearReviews { routine: Some(id), through_ms: Some(44), .. }, .. }) if id == first.routine)
+    );
+
+    let (mut other, commands, _) = surface();
+    other.set_review_profile(Some(profile));
+    queued(
+        &mut other,
+        &first,
+        2,
+        vec![share(first.routine, "News", 1, 1, 44)],
+    );
+    let _ = commands.try_iter().count();
+    other.review.filter = Some(first.routine);
+    assert!(other.review_parts().contains(&Part::AskPause));
+    assert!(other.review_action(Part::AskPause));
+    assert!(commands.try_recv().is_err());
+    assert!(other.review_action(Part::CancelClear));
+    assert!(other.review_action(Part::ClearThese));
+    assert!(other.review.confirm.is_none());
+    assert!(
+        matches!(commands.try_recv(), Ok(Command::RoutineReview { command: wire::Command::ClearReviews { routine: Some(id), through_ms: Some(44), .. }, .. }) if id == first.routine)
+    );
 }
 
 /// Escape lets the menu go first, then the confirmation, then the card.
@@ -2664,7 +2722,7 @@ fn the_result_line_says_the_next_run_and_edit_opens_the_routine() {
         .iter()
         .find(|(part, _, _)| *part == Part::EditRoutine)
         .map(|(_, at, _)| *at)
-        .expect("Edit is on the result's line");
+        .expect("Edit sits beside the title");
     let metrics = view
         .review
         .targets
@@ -2681,8 +2739,8 @@ fn the_result_line_says_the_next_run_and_edit_opens_the_routine() {
     assert_eq!(view.take_routine_metrics_request(), None);
     let words = view.review.words_at.unwrap();
     assert!(
-        (edit.x + edit.w - (words.x + words.w)).abs() < 8.0,
-        "the next run and Edit end the line, at the column's edge"
+        edit.x + edit.w < words.x + words.w - 8.0,
+        "the icons stay beside the short title"
     );
     assert_eq!(
         view.review_press(edit.x + edit.w / 2.0, edit.y + edit.h / 2.0),
@@ -2803,6 +2861,41 @@ fn ok_moves_on_previous_goes_back_and_the_card_shuts_when_nothing_waits() {
     assert!(view.review.done.is_empty(), "what it settled goes with it");
     assert_eq!(view.review_label(), None, "nothing counts any more");
     assert!(view.review_send_ready());
+}
+
+#[test]
+fn routine_picker_leaves_room_for_its_shadow_and_aligns_compact_targets() {
+    let (mut view, _commands, _) = surface();
+    let first = item();
+    queued(
+        &mut view,
+        &first,
+        3,
+        vec![share(first.routine, "Ask me a random question", 3, 0, 40)],
+    );
+    for width in [270., 334., 900.] {
+        view.viewport = Rect::new(60., 0., width, 600.);
+        view.composer_hit_rect = Rect::new(72., 500., width - 24., 80.);
+        view.draw_review(&mut Scene::new(), Affine::IDENTITY);
+        assert!(view.review_action(Part::Count));
+        view.draw_review(&mut Scene::new(), Affine::IDENTITY);
+        let menu = view.review_menu_at().unwrap();
+        assert!(menu.x >= view.viewport.x + 16.);
+        assert!(menu.x + menu.w <= view.viewport.x + width - 16.);
+        assert!(menu.w <= 248. && menu.h <= 110., "{menu:?}");
+        for part in [Part::Show(0), Part::Show(1), Part::ClearAll] {
+            let (_, row, _) = view
+                .review
+                .targets
+                .iter()
+                .find(|(p, _, _)| *p == part)
+                .unwrap();
+            assert_eq!(row.h, 30.);
+            assert_eq!(row.x - menu.x, 6.);
+            assert_eq!(row.w, menu.w - 12.);
+        }
+        view.dismiss_review_menu();
+    }
 }
 
 /// **The menu widens to its longest Routine name** (Steven, 2026-11-26:

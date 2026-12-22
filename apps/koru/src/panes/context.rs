@@ -61,7 +61,7 @@ pub enum Section {
     Artifacts,
     /// Host-composed owner overview, never a document section.
     Routines,
-    Threads,
+    BotActivity,
     BotProfile,
 }
 
@@ -106,7 +106,7 @@ impl Section {
             | Self::History
             | Self::Artifacts
             | Self::Routines
-            | Self::Threads
+            | Self::BotActivity
             | Self::BotProfile => true,
         }
     }
@@ -131,7 +131,7 @@ impl Section {
             Self::CloudSync => "Cloud sync",
             Self::Artifacts => "Artifacts",
             Self::Routines => "Routines",
-            Self::Threads => "Threads",
+            Self::BotActivity => "Activity",
             Self::BotProfile => "Profile",
         }
     }
@@ -146,7 +146,7 @@ impl Section {
             Self::CloudSync => icons::CLOUD,
             Self::Artifacts => icons::LIST_CHECKS,
             Self::Routines => icons::CLOCK,
-            Self::Threads => icons::CHAT_CIRCLE,
+            Self::BotActivity => icons::CHAT_CIRCLE,
             Self::BotProfile => icons::ROBOT,
         }
     }
@@ -173,7 +173,7 @@ impl Section {
             // there is one, and this stands only until then.
             Self::CloudSync => "No Cloud pass has run for this document yet.",
             Self::Artifacts => "",
-            Self::Routines | Self::Threads | Self::BotProfile => "",
+            Self::Routines | Self::BotActivity | Self::BotProfile => "",
         }
     }
 }

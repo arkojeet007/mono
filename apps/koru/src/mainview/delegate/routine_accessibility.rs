@@ -23,10 +23,7 @@ impl MainView {
             &[&host.name],
         );
         if host.editing {
-            title = koru_i18n::fill(
-                koru_i18n::t(cx.lang, koru_i18n::Key::BotsRoutineEditTitle),
-                &[&modal.schedule_name.value()],
-            );
+            title = koru_i18n::t(cx.lang, koru_i18n::Key::RoutineEditorHeading).into();
         }
         if let Some(error) = host.save.error {
             title.push_str(". ");
@@ -67,7 +64,11 @@ impl MainView {
                             host.instance + control_id(control.hit),
                             ControlPart::ROOT,
                         ),
-                        if control.value.is_some() {
+                        if control.hit == Hit::RoutineEnabled {
+                            Role::Switch
+                        } else if matches!(control.hit, Hit::Importance(_)) {
+                            Role::RadioButton
+                        } else if control.value.is_some() {
                             Role::TextInput
                         } else {
                             Role::Button
@@ -89,7 +90,11 @@ impl MainView {
                         node = node.with_value(value);
                     }
                     if let Some(selected) = control.selected {
-                        node = node.with_selected(selected);
+                        node = if matches!(control.hit, Hit::RoutineEnabled | Hit::Importance(_)) {
+                            node.with_toggled(selected)
+                        } else {
+                            node.with_selected(selected)
+                        };
                     }
                     node
                 })
@@ -199,8 +204,13 @@ impl MainView {
         );
         let host = modal.routine_creation.as_ref().unwrap();
         rev.str(&format!(
-            "{}:{:?}:{:?}",
-            host.supported, host.importance, host.save.error
+            "{}:{}:{:?}:{:?}:{}:{:?}",
+            host.supported,
+            host.priority_open,
+            host.importance,
+            host.save.error,
+            host.switching,
+            modal.routine.as_ref().map(|r| r.on)
         ));
         rev.str(&modal.schedule_name.value())
             .str(&modal.objective.value())

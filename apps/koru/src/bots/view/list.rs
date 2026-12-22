@@ -64,13 +64,23 @@ pub(crate) fn conversation_key(chat: ChatId) -> Key {
 impl BotView {
     pub(crate) fn thread_anchor(&self) -> (f32, f32) {
         self.with_frame(|_, frame| {
-            frame
-                .node(CONVERSATIONS_BUTTON)
-                .map_or((0., 0.), |node| (node.rect.x, node.rect.y + node.rect.h))
+            frame.node(CONVERSATIONS_BUTTON).map_or((0., 0.), |node| {
+                (node.rect.centre().0, node.rect.y + node.rect.h + 5.)
+            })
         })
     }
     pub(super) fn name_chip(&self) -> El {
         use koru_draw::{el::leaf, theme::Metric};
+        if let Some(room) = self.room_panel() {
+            return koru_chats_ui::inbox::name_chip(
+                CONVERSATIONS_BUTTON,
+                room.face(22),
+                &room.title,
+                format!("{} · {}", t(self.lang, Words::QueueRoom), room.title),
+                self.chat_context_visible,
+                self.lang.is_rtl(),
+            );
+        }
         let facts = self.facts.as_ref().expect("settled Bot");
         let face = leaf(
             "Bot face",
@@ -81,15 +91,7 @@ impl BotView {
             ),
         )
         .decorative();
-        let mut name = self.marked_name(&facts.name);
-        if let Some(title) = self.conversations.title_of(self.chat)
-            && !title.trim().is_empty()
-            && title != koru_ai_core::NEW_CHAT_TITLE
-            && title != t(self.lang, Words::BotsMainConversation)
-            && title != name
-        {
-            name = format!("{name} · {title}");
-        }
+        let name = self.marked_name(&facts.name);
         let label = koru_i18n::fill(t(self.lang, Words::BotsConversationsA11y), &[&name]);
         koru_chats_ui::inbox::name_chip(
             CONVERSATIONS_BUTTON,
@@ -354,6 +356,8 @@ impl BotView {
             && bound != self.chat
         {
             self.chat = bound;
+            self.restored_thread = None;
+            self.restored_main = false;
             self.conversation_roster_dirty = true;
             self.conversations.owe_read();
             changed = true;
@@ -482,6 +486,8 @@ impl BotView {
         }
         self.chat_in_trash = false;
         self.chat = chat;
+        self.restored_thread = None;
+        self.restored_main = false;
         if let Some(facts) = self.facts.clone() {
             self.know(facts);
         }

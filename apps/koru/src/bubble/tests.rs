@@ -132,12 +132,12 @@ impl Bubble {
             self.painted = self.snapshot.clone();
         }
     }
-    pub(crate) fn assert_split(&self, count: u64, read_only: bool) {
+    pub(crate) fn assert_split(&self, count: u64) {
         let number =
             koru_i18n::time::LocaleFormat::for_system(Some(crate::format::lang().tag()), None)
                 .whole_number_input(count as u32);
         assert_eq!(self.icon.count, (count > 0).then_some(number));
-        assert_eq!(self.icon.read_only_badge, read_only);
+        assert!(!self.icon.stale);
         if self.item.is_some() {
             assert_eq!(self.icon.faces.len(), 1);
         }

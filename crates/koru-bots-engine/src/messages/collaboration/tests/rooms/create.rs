@@ -13,6 +13,150 @@ fn create(workspace: Uuid, bots: Vec<Uuid>, lead: Uuid) -> Command {
     }
 }
 
+#[cfg(all(windows, feature = "cloud-bot-preview"))]
+#[test]
+fn cloud_room_claims_bind_each_member_to_its_own_main_chat_without_owner_access() {
+    use crate::bot_worker::runtime::preview::peers::room_packet;
+    use crate::carrier::{owner_conversation, room_conversation};
+    let mut f = Fixture::new(0);
+    let owner = Uuid::new_v4();
+    f.person.owner = owner.to_string();
+    f.person.sender = format!("person:{owner}");
+    for _ in 0..3 {
+        f.add();
+    }
+    let (a, b) = (f.bots[0], f.bots[1]);
+    let created = f
+        .action(create(f.workspace.as_uuid(), vec![a.0, b.0], a.0))
+        .unwrap();
+    let thread: person::Thread = serde_json::from_value(created["answer"].clone()).unwrap();
+    assert_eq!(
+        room_conversation(&f.db, f.bots[2].0, thread.id).unwrap(),
+        None
+    );
+    for (bot, main) in [a, b] {
+        assert_eq!(owner_conversation(&f.db, bot, thread.id).unwrap(), None);
+        assert_eq!(
+            room_conversation(&f.db, bot, thread.id).unwrap(),
+            Some((owner, main))
+        );
+        f.follow(thread.id, a.0, if bot == a.0 { vec![] } else { vec![bot] })
+            .unwrap();
+        let delivery = f.claim(bot, thread.id);
+        let packet = room_packet(&delivery, bot, owner, thread.id).unwrap();
+        assert_eq!(packet["peer"], true);
+        assert!(
+            packet["text"]
+                .as_str()
+                .unwrap()
+                .ends_with("Another request")
+        );
+        f.publish(&delivery);
+    }
+}
+
+#[cfg(all(windows, feature = "cloud-bot-preview"))]
+#[test]
+fn cloud_room_handoff_reaches_the_named_member_once_and_stays_in_the_room() {
+    exercise_cloud_room_handoff(false);
+    exercise_cloud_room_handoff(true);
+}
+
+#[cfg(all(windows, feature = "cloud-bot-preview"))]
+fn exercise_cloud_room_handoff(follow_up: bool) {
+    use crate::bot_worker::runtime::preview::peers::{self, SendRequest, room_packet};
+    use std::sync::{Arc, Mutex};
+    let mut f = Fixture::new(0);
+    let owner = Uuid::new_v4();
+    f.person.owner = owner.to_string();
+    f.person.sender = format!("person:{owner}");
+    f.add();
+    f.add();
+    let (a, b) = (f.bots[0].0, f.bots[1].0);
+    let created = f
+        .action(create(f.workspace.as_uuid(), vec![a, b], a))
+        .unwrap();
+    let thread: person::Thread = serde_json::from_value(created["answer"].clone()).unwrap();
+    let room = thread.id;
+    let body = if follow_up {
+        "Can you ask Fixture to tell you a joke and you rank it from 1 to 10 in how funny it is?"
+            .to_owned()
+    } else {
+        format!(
+            "[[koru://bot/{a}#Lead]] send a message to Fixture, asking them to introduce themselves."
+        )
+    };
+    f.action(Command::Send {
+        workspace: None,
+        from_card: None,
+        envelope: Envelope {
+            id: Uuid::new_v4(),
+            thread: Some(room),
+            to: a,
+            mentions: if follow_up { vec![] } else { vec![a] },
+            body,
+            in_reply_to: None,
+            attachments: vec![],
+            references: vec![],
+            deadline_ms: None,
+            reply_to: ReplyTo::Thread,
+        },
+    })
+    .unwrap();
+    let (worker, secret) = f.session(room, a);
+    let session = f.db.session_head(worker, room).unwrap().unwrap();
+    let d =
+        f.db.claim_session_messages(worker, session, Resume::Rebuilt, 65536, 4)
+            .unwrap()
+            .unwrap();
+    f.db.delivery_accepted(d.turn, d.id).unwrap();
+    room_packet(&d, a, owner, room).unwrap();
+    let request = SendRequest::room(&d, a, owner).unwrap();
+    let fixture = Arc::new(Mutex::new(f));
+    let door = fixture.clone();
+    let call: peers::Call = Arc::new(move |bytes| {
+        let cmd: Value = serde_json::from_slice(bytes).unwrap();
+        Some(
+            door.lock()
+                .unwrap()
+                .invoke(
+                    worker,
+                    &secret,
+                    cmd["name"].as_str().unwrap(),
+                    &cmd["arguments"],
+                )
+                .unwrap(),
+        )
+    });
+    assert!(request.handoff(&call, a, room).0);
+    assert!(request.handoff(&call, a, room).0);
+    let mut f = fixture.lock().unwrap();
+    f.publish(&d);
+    let next = f.claim(b, room);
+    assert_eq!(next.work.len(), 1);
+    assert_eq!(next.work[0].sender, a.to_string());
+    let packet = room_packet(&next, b, owner, room).unwrap();
+    assert!(packet["text"].as_str().unwrap().ends_with(if follow_up {
+        "@Fixture, tell you a joke"
+    } else {
+        "@Fixture, introduce themselves."
+    }));
+    assert!(SendRequest::room(&next, b, owner).is_none());
+    f.publish(&next);
+    if follow_up {
+        let returned = f.claim(a, room);
+        let packet = room_packet(&returned, a, owner, room).unwrap();
+        let text = packet["text"].as_str().unwrap();
+        assert!(
+            text.contains("Synthetic answer")
+                && text.ends_with("rank it from 1 to 10 in how funny it is")
+        );
+        assert!(SendRequest::room(&returned, a, owner).is_none());
+        f.publish(&returned);
+    }
+    assert_eq!(f.count("SELECT count(*) FROM inbox"), 0);
+}
+
 #[test]
 fn mixed_room_inbox_stops_startup_and_claim_even_for_the_ordinary_first_recipient() {
     let mut f = Fixture::new(2);

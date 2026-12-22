@@ -167,6 +167,8 @@ pub(super) fn authorize_result(
 
 pub(super) struct Scope<'a> {
     c: &'a Connection,
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    pods: BTreeMap<Uuid, &'a crate::cloud_inbox::Placed>,
     who: &'a Person,
     pub(super) workspace: String,
     pub(super) stamp: Stamp,
@@ -190,10 +192,33 @@ impl<'a> Scope<'a> {
         {
             return Err(Error::InvalidRequest);
         }
+        let workspace = access.bind(workspace.as_uuid())?;
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        let pods = {
+            let mut pods = BTreeMap::new();
+            if !db.cloud_inbox.is_empty() && who.sender == format!("person:{}", who.owner) {
+                let mut active = db.connection.prepare_cached(&format!(
+                    "{VISIBLE} SELECT a.id, t.id FROM active a JOIN threads t ON t.bot=a.id AND t.kind='main'"
+                ))?;
+                let mut rows = active.query(params![who.owner, workspace, who.sender])?;
+                while let Some(row) = rows.next()? {
+                    let bot = id(row.get(0)?)?;
+                    if let Some(pod) = db.cloud_inbox.get(&bot)
+                        && pod.route.owner.to_string() == who.owner
+                        && pod.route.thread == id(row.get(1)?)?
+                    {
+                        pods.insert(bot, pod);
+                    }
+                }
+            }
+            pods
+        };
         Ok(Self {
             c: &db.connection,
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            pods,
             who,
-            workspace: access.bind(workspace.as_uuid())?,
+            workspace,
             stamp: Stamp {
                 engine_boot: access.boot,
                 membership,
@@ -229,6 +254,15 @@ impl<'a> Scope<'a> {
             }
             Filter::Room(thread) => {
                 self.allowed("SELECT 1 FROM visible WHERE room AND id=?4", thread)
+            }
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            Filter::Routine(routine)
+                if self
+                    .pods
+                    .values()
+                    .any(|p| p.known_routines.contains(&routine)) =>
+            {
+                Ok(())
             }
             Filter::Routine(routine) => self.allowed(
                 "SELECT 1 FROM routines r JOIN visible v ON v.id=r.thread WHERE r.id=?4",
@@ -267,6 +301,15 @@ impl<'a> Scope<'a> {
                 )? {
                     return Err(Error::NotAllowed);
                 }
+                Ok(())
+            }
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            CardId::Result(run)
+                if self
+                    .pods
+                    .values()
+                    .any(|p| p.gone.contains(&run) || p.results.items.contains_key(&run)) =>
+            {
                 Ok(())
             }
             CardId::Result(run) => self.allowed(
@@ -329,6 +372,10 @@ impl<'a> Scope<'a> {
                 at_ms: row.get(6)?,
                 id: card,
             };
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            if order.to_read && bot.is_some_and(|id| self.pods.contains_key(&id)) {
+                continue;
+            }
             items.push(Address {
                 order,
                 thread,
@@ -338,8 +385,39 @@ impl<'a> Scope<'a> {
                 result_sequence: if order.to_read { row.get(7)? } else { None },
             });
         }
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        for (&bot, pod) in &self.pods {
+            for item in pod.results.items.values() {
+                if match filter {
+                    None => true,
+                    Some(Filter::Bot(b) | Filter::ListedBot(b)) => b == bot,
+                    Some(Filter::Routine(r)) => r == item.routine,
+                    Some(Filter::Room(_) | Filter::Chats(_)) => false,
+                } {
+                    items.push(pod.results.routines[&item.routine].address(bot, item));
+                }
+            }
+        }
         items.sort_unstable_by_key(|a| a.order);
         Ok(items)
+    }
+
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    pub(super) fn routine_title(&self, bot: Uuid, thread: Uuid) -> Option<&str> {
+        self.pods
+            .get(&bot)?
+            .titles
+            .get(&thread)
+            .map(|(_, name)| name.as_str())
+    }
+
+    fn result(&self, address: Address) -> Option<&review::Item> {
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        if let CardId::Result(id) = address.order.id {
+            return self.pods.get(&address.bot?)?.results.items.get(&id);
+        }
+        let _ = address;
+        None
     }
 
     fn groups(
@@ -413,7 +491,22 @@ struct RoutineTotals {
 }
 
 impl RoutineTotals {
-    fn details(&self, c: &Connection, routine: Uuid) -> Result<RoutineCount, Error> {
+    fn details(
+        &self,
+        scope: &Scope<'_>,
+        routine: Uuid,
+        _bot: Option<Uuid>,
+    ) -> Result<RoutineCount, Error> {
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        if let Some(bot) = _bot
+            && let Some(meta) = scope
+                .pods
+                .get(&bot)
+                .and_then(|p| p.results.routines.get(&routine))
+        {
+            return Ok(meta.count(bot, self.count.to_read, self.count.to_answer));
+        }
+        let c = scope.c;
         let mut query = c.prepare_cached(
             "SELECT bot,name,revision,enabled,deleted_at_ms IS NOT NULL,
                CASE WHEN enabled=1 THEN next_due_ms END FROM routines WHERE id=?1",
@@ -438,7 +531,16 @@ impl RoutineTotals {
     }
 }
 
-fn row(c: &Connection, first: Address, count: u64) -> Result<Row, Error> {
+fn row(scope: &Scope<'_>, first: Address, count: u64) -> Result<Row, Error> {
+    if let Some(item) = scope.result(first) {
+        return Ok(Row {
+            first,
+            count,
+            title: item.name.chars().take(128).collect(),
+            preview: item.preview.chars().take(180).collect(),
+        });
+    }
+    let c = scope.c;
     let (sql, key) = match first.order.id {
         CardId::Question(id) => (
             "SELECT substr(COALESCE(r.name,th.title),1,128),
@@ -575,12 +677,12 @@ pub(super) fn waiting<'access>(
             continue;
         }
         if page.rows.len() < 200 {
-            let item = row(scope.c, first, count)?;
+            let item = row(&scope, first, count)?;
             bytes += super::encode(&item)?.len() + 1;
             if let Some(id) = first.routine
                 && included.insert(id)
             {
-                let details = routines[&id].details(scope.c, id)?;
+                let details = routines[&id].details(&scope, id, first.bot)?;
                 bytes += super::encode(&details)?.len() + 1;
                 if bytes <= limits::MAX_PAYLOAD_BYTES {
                     page.routines.push(details);
@@ -705,7 +807,10 @@ fn card_page(scope: Scope<'_>, request: WaitingCards) -> Result<Cards<review::It
         if page.cards.len() == limits::MAX_REVIEW_PAGE_ENTRIES {
             break;
         }
-        let item = review::queue_item(scope.c, who, &address)?;
+        let item = match scope.result(address) {
+            Some(item) => item.clone(),
+            None => review::queue_item(scope.c, who, &address)?,
+        };
         let card = Card { address, item };
         let next = (begin + offset + 1 < addresses.len()).then_some(Cursor {
             stamp: scope.stamp,

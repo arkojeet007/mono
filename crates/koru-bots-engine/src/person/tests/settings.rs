@@ -3,6 +3,73 @@ use super::*;
 use crate::configuration::{self, ConversationSettings};
 
 #[test]
+fn placed_conversation_requires_matching_owner_main_and_provider() {
+    let mut f = Fixture::new();
+    let bot = f.bot.id;
+    let main = f.bot.main_thread;
+    let owner = Uuid::parse_str(&f.who.owner).unwrap();
+    f.who.sender = format!("person:{owner}");
+    let provider = saved(&f, main).configuration.provider;
+    let kind = provider.as_str();
+    let mut req = Request {
+        profile: None,
+        owner: f.who.owner.clone(),
+        sender: f.who.sender.clone(),
+        command: Command::Change {
+            id: Uuid::new_v4(),
+            action: Change::Conversation {
+                bot,
+                title: String::new(),
+            },
+        },
+    };
+    req.check_placed_conversation(&f.db, bot, owner, main, kind)
+        .unwrap();
+    assert!(
+        req.check_placed_conversation(&f.db, bot, owner, main, "another")
+            .is_err()
+    );
+    assert!(
+        req.check_placed_conversation(&f.db, bot, owner, Uuid::new_v4(), kind)
+            .is_err()
+    );
+    assert!(
+        req.check_placed_conversation(&f.db, bot, Uuid::new_v4(), main, kind)
+            .is_err()
+    );
+    assert!(
+        req.check_placed_conversation(&f.db, Uuid::new_v4(), owner, main, kind)
+            .is_err()
+    );
+    req.sender = "other".into();
+    assert!(
+        req.check_placed_conversation(&f.db, bot, owner, main, kind)
+            .is_err()
+    );
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    {
+        use crate::carrier::owner_conversation;
+        let thread = side(&mut f).id;
+        assert_eq!(
+            owner_conversation(&f.db, bot, thread).unwrap(),
+            Some((owner, main))
+        );
+        assert_eq!(owner_conversation(&f.db, bot, main).unwrap(), None);
+        assert_eq!(
+            owner_conversation(&f.db, Uuid::new_v4(), thread).unwrap(),
+            None
+        );
+        f.db.connection
+            .execute(
+                "INSERT INTO participants(thread,participant,kind) VALUES (?1,'other','person')",
+                [thread.to_string()],
+            )
+            .unwrap();
+        assert_eq!(owner_conversation(&f.db, bot, thread).unwrap(), None);
+    }
+}
+
+#[test]
 fn placed_model_is_scoped_to_the_signed_in_owner_provider_and_main_chat() {
     let f = Fixture::new();
     let bot = f.bot.id;

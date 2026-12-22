@@ -4,22 +4,33 @@
 //! in order of activity ([`BotsRoster::apply_order`]).
 //! Read markers remain in the Chats navigator's shared SeenBook.
 
+use super::pins::Pin;
 use super::*;
 use koru_ai_core::ChatId;
 use std::collections::HashSet;
 
 #[derive(Default)]
 pub(super) struct Navigation {
-    pub control: Option<BotId>,
     pub menu: Option<(Option<BotId>, Option<(f32, f32)>)>,
     pub drag: Option<Drag>,
     pub unread: HashSet<BotId>,
-    // The local Routine snapshot is frozen for the duration of a cloud move.
+    // Use the same groups as the Inbox, even when a Bot's last result
+    // was just handled. Per-Bot polls are a fallback for older gateways.
+    pub(super) results: std::collections::HashMap<BotId, bool>,
     cloud_queues: std::collections::HashMap<BotId, bool>,
     pub current: Option<ChatId>,
+    /// A nested Room opens in the center while this Bot's directory stays in the sidebar.
+    pub(super) thread_room: Option<ThreadRoom>,
     pub pending_threads: Option<(BotId, threads::RowIntent)>,
     floating: Vec<uuid::Uuid>,
     float_request: Option<FloatRequest>,
+}
+
+pub(super) struct ThreadRoom {
+    pub room: ChatId,
+    pub bot: BotId,
+    pub reader: ChatId,
+    pub previous: Option<ChatId>,
 }
 
 enum FloatRequest {
@@ -28,9 +39,9 @@ enum FloatRequest {
 }
 
 pub(super) struct Drag {
-    bot: BotId,
+    source: Pin,
     start: (f32, f32),
-    original: Vec<BotId>,
+    drop: Option<(Pin, bool)>,
     armed: bool,
 }
 
@@ -38,71 +49,18 @@ pub(crate) fn more_key(bot: BotId) -> Key {
     Key::model(bot.as_uuid().as_u128(), "bot-more")
 }
 
-pub(super) fn control_key(bot: BotId) -> Key {
-    Key::model(bot.as_uuid().as_u128(), "bot-control")
-}
-
 pub(super) fn face_key(bot: BotId) -> Key {
     Key::model(bot.as_uuid().as_u128(), "bot-avatar")
 }
 
 impl BotsRoster {
-    pub(super) fn placement(&self, bot: BotId) -> Option<koru_ai_ui::bot_move::Badge> {
+    pub(crate) fn placement(&self, bot: BotId) -> Option<koru_ai_ui::bot_move::Badge> {
         self.face_state
             .borrow()
             .moves
             .iter()
             .find(|m| m.0 == bot)
             .map(|m| m.1)
-    }
-
-    pub(super) fn desktop(&self, bot: BotId) -> bool {
-        self.placement(bot) == Some(koru_ai_ui::bot_move::Badge::Desktop)
-    }
-
-    pub(super) fn control_button(&self, bot: BotId) -> El {
-        let button = koru_draw::el::boxed("Take control")
-            .id(control_key(bot))
-            .w(metrics::NAV_ROW_MIN)
-            .h(metrics::NAV_ROW_MIN)
-            .items_center()
-            .focusable()
-            .action(Action::Click)
-            .action(Action::Focus)
-            .semantics(Role::Button)
-            .name_text("Take control".to_owned())
-            .radius(Radius::S);
-        // Keep one lane and keyboard stop. The dot and monitor share its
-        // center, even as the pointer crosses from the row onto the button.
-        if self.hover != Some(bot)
-            && self.hover_archived != Some(control_key(bot))
-            && self.focus != Some(control_key(bot))
-        {
-            return if self.has_unread(bot) {
-                button.child(self.unread_mark())
-            } else {
-                button
-            };
-        }
-        button
-            .hit()
-            .states(&BOT_ROW_STATES)
-            .child(koru_draw::el::spacer())
-            .child(
-                icon(icons::DESKTOP, IconSize::S)
-                    .decorative()
-                    .named("Bot desktop icon")
-                    .ink(Ink::Secondary),
-            )
-            .child(koru_draw::el::spacer())
-    }
-
-    #[cfg(any(test, all(windows, feature = "cloud-bot-preview")))]
-    pub(crate) fn take_control(&mut self) -> Option<BotId> {
-        self.navigation
-            .control
-            .take()
-            .filter(|&bot| self.has(bot) && self.desktop(bot))
     }
 
     pub(crate) fn set_floating(&mut self, ids: &[uuid::Uuid]) -> bool {
@@ -229,11 +187,33 @@ impl BotsRoster {
             .current
             .filter(|_| self.selected == Some(bot))
     }
+    pub(crate) fn room_directory(&self, room: ChatId) -> Option<(BotId, ChatId)> {
+        let origin = self.navigation.thread_room.as_ref()?;
+        ((origin.room == room || origin.previous == Some(room))
+            && self
+                .row(origin.bot)
+                .is_some_and(|row| !row.archived && self.visible_bot(row)))
+        .then_some((origin.bot, origin.reader))
+    }
+    pub(crate) fn release_room_directory(&mut self) {
+        self.navigation.thread_room = None;
+    }
     pub(crate) fn set_current_conversation(&mut self, current: Option<(BotId, ChatId)>) -> bool {
         let chat = current.map(|(_, chat)| chat);
-        let bot = current
-            .filter(|(_, chat)| !self.rooms().iter().any(|r| r.thread == chat.as_uuid()))
-            .map(|(bot, _)| bot);
+        let origin = chat.and_then(|chat| self.room_directory(chat));
+        if let Some(source) = self.navigation.thread_room.as_mut()
+            && Some(source.room) == chat
+        {
+            source.previous = None;
+        }
+        if origin.is_none() && chat != self.navigation.current {
+            self.navigation.thread_room = None;
+        }
+        let bot = origin.map(|(bot, _)| bot).or_else(|| {
+            current
+                .filter(|(_, chat)| !self.rooms().iter().any(|r| r.thread == chat.as_uuid()))
+                .map(|(bot, _)| bot)
+        });
         let changed = self.navigation.current != chat || self.selected != bot;
         self.navigation.current = chat;
         if self.selected != bot {
@@ -272,7 +252,7 @@ impl BotsRoster {
         let Some(key) = self.with_input_frame(area, top, |_, frame| frame.hit_at(x, y)) else {
             return false;
         };
-        if self.thread_menu(key) || self.room_menu(key, (x, y)) {
+        if self.thread_menu(key, Some((x, y))) || self.room_menu(key, (x, y)) {
             return true;
         }
         let bot = self
@@ -283,7 +263,6 @@ impl BotsRoster {
             .find(|bot| {
                 key == row_key(*bot)
                     || key == more_key(*bot)
-                    || key == control_key(*bot)
                     || key == archived_key(*bot)
                     || self.thread_control_owner(key) == Some(*bot)
             });
@@ -303,38 +282,69 @@ impl BotsRoster {
             .drag
             .as_ref()
             .filter(|drag| drag.armed)
-            .map(|drag| drag.bot)
+            .and_then(|drag| match drag.source {
+                Pin::Bot(b) => Some(b),
+                Pin::Room(_) => None,
+            })
     }
 
-    /// **The row's ⋯, for the keyboard only** (2026-11-24: "We can remove
-    /// the ... menu from the bots since we have right menu"). The pointer
-    /// raises the menu with a right-click, so the lane neither shows the ⋯
-    /// on hover nor takes a press; Tab still stops on it, and it shows
-    /// while it holds the focus, so the menu is reachable without a mouse.
-    /// The *Runs on this computer* mark is off for now (2026-11-24).
-    pub(super) fn more_button(&self, bot: BotId) -> El {
-        let shown = self.focus == Some(more_key(bot));
-        let button = koru_draw::el::boxed("Bot actions")
-            .id(more_key(bot))
-            .w(metrics::TRAILING_LANE_W)
+    pub(super) fn row_action(
+        &self,
+        key: Key,
+        label: Words,
+        glyph: Option<char>,
+        selected: bool,
+    ) -> El {
+        let mut button = row("Bot row action")
+            .id(key)
+            .w(metrics::NAV_ROW_MIN)
             .h(metrics::NAV_ROW_MIN)
+            .items_center()
             .focusable()
             .action(Action::Click)
             .action(Action::Focus)
             .semantics(Role::Button)
-            .name(Words::A11yMoreActions)
+            .name(label)
             .radius(Radius::S);
-        if shown {
-            button
+        if let Some(glyph) = glyph {
+            button = button
                 .hit()
                 .states(&BOT_ROW_STATES)
-                .child(icon(icons::DOTS_THREE, IconSize::S).decorative())
+                .selected(selected)
+                .child(koru_draw::el::spacer())
+                .child(icon(glyph, IconSize::S).decorative().ink(if selected {
+                    Ink::Accent
+                } else {
+                    Ink::Secondary
+                }))
+                .child(koru_draw::el::spacer());
+        }
+        button
+    }
+
+    pub(super) fn more_button(&self, bot: BotId) -> El {
+        let shown = self.focus == Some(more_key(bot)) || self.hover == Some(bot);
+        let button = self.row_action(
+            more_key(bot),
+            Words::A11yMoreActions,
+            shown.then_some(icons::DOTS_THREE),
+            false,
+        );
+        if !shown && self.pins().contains(&Pin::Bot(bot)) {
+            button
+                .child(koru_draw::el::spacer())
+                .child(
+                    icon(icons::PUSH_PIN, IconSize::S)
+                        .decorative()
+                        .ink(Ink::Secondary),
+                )
+                .child(koru_draw::el::spacer())
         } else {
             button
         }
     }
 
-    pub(super) fn unread_mark(&self) -> El {
+    pub(crate) fn unread_mark(&self) -> El {
         koru_draw::el::leaf(
             "Bot unread conversations",
             MarkLeaf(ChatStatus::Unread, false),
@@ -353,17 +363,27 @@ impl BotsRoster {
     pub(super) fn begin_drag(&mut self, bot: BotId, area: Rect, top: f32, x: f32, y: f32) {
         let _ = (area, top);
         if self.bots.iter().any(|row| row.id == bot) {
-            self.navigation.drag = Some(Drag {
-                bot,
-                start: (x, y),
-                original: self.bots.iter().map(|row| row.id).collect(),
-                armed: false,
-            });
+            self.start_pin_drag(Pin::Bot(bot), x, y);
         } else {
             self.ask_open(bot);
         }
     }
 
+    pub(super) fn start_pin_drag(&mut self, source: Pin, x: f32, y: f32) {
+        self.navigation.drag = Some(Drag {
+            source,
+            start: (x, y),
+            drop: None,
+            armed: false,
+        });
+    }
+    pub(super) fn pin_drop(&self) -> Option<(Key, bool)> {
+        self.navigation
+            .drag
+            .as_ref()?
+            .drop
+            .map(|(p, after)| (p.key(), after))
+    }
     pub(super) fn move_drag(&mut self, area: Rect, top: f32, x: f32, y: f32) -> bool {
         let Some(drag) = self.navigation.drag.as_mut() else {
             return false;
@@ -372,17 +392,23 @@ impl BotsRoster {
             return false;
         }
         drag.armed = true;
-        // **The list is in order of activity** (Steven, 2026-11-25: "Sort
-        // bots by latest activity to the top"), so a drag no longer moves a
-        // row in it: the Bot is on its way to a pane, and the list stands.
-        let original = drag.original.clone();
-        let _ = (area, top);
-        self.bots.sort_by_key(|row| {
-            original
-                .iter()
-                .position(|id| *id == row.id)
-                .unwrap_or(usize::MAX)
-        });
+        let source = drag.source;
+        drag.drop = None;
+        if x >= area.x
+            && x <= area.x + area.w
+            && y >= top
+            && y <= area.y + area.h
+            && self.pins().contains(&source)
+        {
+            let pins = self.visible_pins();
+            let target = self.with_input_frame(area, top, |_, frame| {
+                pins.into_iter().find_map(|p| {
+                    let r = frame.node(p.key())?.rect;
+                    (y >= r.y && y < r.y + r.h && p != source).then_some((p, y > r.y + r.h / 2.))
+                })
+            });
+            self.navigation.drag.as_mut().unwrap().drop = target;
+        }
         true
     }
 
@@ -391,22 +417,22 @@ impl BotsRoster {
             return false;
         };
         if !drag.armed {
-            self.ask_open(drag.bot);
+            match drag.source {
+                Pin::Bot(bot) => {
+                    self.ask_open(bot);
+                }
+                Pin::Room(_) => {
+                    self.press_chat(drag.source.key());
+                }
+            }
+        } else if let Some((target, after)) = drag.drop {
+            self.save_pins(self.reordered(drag.source, target, after));
         }
         true
     }
 
     pub(crate) fn cancel_drag(&mut self) -> bool {
-        let Some(drag) = self.navigation.drag.take() else {
-            return false;
-        };
-        self.bots.sort_by_key(|row| {
-            drag.original
-                .iter()
-                .position(|id| *id == row.id)
-                .unwrap_or(usize::MAX)
-        });
-        true
+        self.navigation.drag.take().is_some()
     }
 
     /// **The most recently active Bot first** (Steven, 2026-11-25: "Sort
@@ -430,6 +456,7 @@ impl BotsRoster {
         self.navigation.float_request = None;
         self.navigation.unread.clear();
         self.navigation.cloud_queues.clear();
+        self.navigation.results.clear();
         self.navigation.current = None;
         self.navigation.pending_threads = None;
     }
@@ -439,16 +466,18 @@ impl BotsRoster {
             .drag
             .as_ref()
             .filter(|drag| drag.armed)
-            .map(|drag| row_key(drag.bot))
+            .map(|drag| drag.source.key())
     }
 
     pub(crate) fn has_unread(&self, bot: BotId) -> bool {
         self.row(bot).is_some_and(|row| {
-            summary::needs_attention(
-                row,
-                self.navigation.unread.contains(&bot),
-                self.navigation.cloud_queues.get(&bot).copied(),
-            )
+            let results = self
+                .navigation
+                .results
+                .get(&bot)
+                .copied()
+                .or_else(|| self.navigation.cloud_queues.get(&bot).copied());
+            summary::needs_attention(row, self.navigation.unread.contains(&bot), results)
         })
     }
 

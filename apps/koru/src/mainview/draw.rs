@@ -1029,9 +1029,14 @@ impl MainView {
             if matches!(
                 menu.subject,
                 super::context_menu::MenuSubject::Forward { .. }
+                    | super::context_menu::MenuSubject::BotChat { .. }
             ) {
                 for (index, item) in menu.items().iter().enumerate() {
-                    let super::context_menu::MenuAction::ForwardToBot(bot) = item else {
+                    use crate::bots::view::context_library::room::Command::{Inspect, Invite};
+                    let (super::context_menu::MenuAction::ForwardToBot(bot)
+                    | super::context_menu::MenuAction::RoomPanel(Inspect(bot) | Invite(bot))) =
+                        item
+                    else {
                         continue;
                     };
                     let Some(at) = menu.lead_rect(self.viewport, index) else {

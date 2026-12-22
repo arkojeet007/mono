@@ -31,11 +31,16 @@ pub(crate) struct Host {
     pub bot: BotId,
     pub tab: u64,
     pub name: String,
+    pub avatar: Option<u8>,
     pub uncertain: bool,
     /// Editing an existing Routine (its timing dialog's target is set):
     /// the form saves instead of creating.
     pub editing: bool,
+    pub priority_open: bool,
+    pub switching: bool,
+    pub open_note_after_save: bool,
     pub supported: bool,
+    pub importance_check: Option<std::sync::mpsc::Receiver<bool>>,
     pub importance: super::Importance,
     pub save: super::Edit,
     /// **The models the Routine may run as** (Steven, 2026-11-26: "The user
@@ -103,9 +108,14 @@ impl Host {
             bot,
             tab,
             name,
+            avatar: None,
             uncertain,
             editing: false,
+            priority_open: false,
+            switching: false,
+            open_note_after_save: false,
             supported: false,
+            importance_check: None,
             importance: Default::default(),
             save: Default::default(),
             models: Vec::new(),
@@ -117,11 +127,27 @@ impl Host {
         }
     }
 
+    pub(crate) fn poll_importance_support(&mut self) -> bool {
+        let Some(check) = &self.importance_check else {
+            return false;
+        };
+        let supported = match check.try_recv() {
+            Ok(supported) => supported,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => false,
+        };
+        self.importance_check = None;
+        self.set_support(supported)
+    }
+
     pub(crate) fn set_support(&mut self, supported: bool) -> bool {
         if supported == self.supported {
             return false;
         }
         self.supported = supported;
+        if !supported {
+            self.priority_open = false;
+        }
         // A removed and later restored choice has fresh accessible ids.
         self.instance = NEXT_INSTANCE.fetch_add(INSTANCE_STRIDE, Ordering::Relaxed);
         true
@@ -216,7 +242,12 @@ impl Host {
     pub(crate) fn run_controls(&self) -> Vec<Hit> {
         let mut controls = Vec::new();
         if self.supported {
-            controls.extend(koru_ai_ui::importance::LEVELS.map(Hit::Importance));
+            if self.editing {
+                controls.push(Hit::PriorityPicker);
+            }
+            if !self.editing || self.priority_open {
+                controls.extend(koru_ai_ui::importance::LEVELS.map(Hit::Importance));
+            }
         }
         if !self.shows_run_picker() {
             return controls;
@@ -231,6 +262,16 @@ impl Host {
             controls.extend((0..=efforts.len()).map(Hit::RunEffort));
         }
         controls
+    }
+
+    pub(crate) fn settings_changed(&self, modal: &Delegation) -> bool {
+        self.save.baseline != self.importance
+            || self.save.failed()
+            || self.save.saved.as_ref().is_some_and(|saved| {
+                saved.name.as_str() != modal.schedule_name.value().trim()
+                    || modal.repeat.rule().as_ref() != Some(&saved.recurrence)
+                    || saved.run.clone().unwrap_or_default() != self.run()
+            })
     }
 }
 /// How a line of the form's own words reads.
@@ -254,6 +295,7 @@ impl Style {
     }
 }
 enum Paint {
+    Control(Hit),
     Choice(Hit, bool),
     Field(Hit, Words, bool),
     Objective,
@@ -264,7 +306,7 @@ impl Paint {
     fn hit(&self) -> Option<Hit> {
         match self {
             Self::Field(hit, ..) | Self::Button(hit, ..) | Self::Chip(hit, ..) => Some(*hit),
-            Self::Choice(hit, _) => Some(*hit),
+            Self::Choice(hit, _) | Self::Control(hit) => Some(*hit),
             Self::Objective => Some(Hit::Objective),
         }
     }
@@ -273,6 +315,14 @@ struct Form {
     tree: El,
     frame: Frame,
     paint: Vec<(Key, Paint)>,
+    priority: Option<PriorityMenu>,
+}
+
+struct PriorityMenu {
+    shell: koru_ui::popover::PopoverShell,
+    tree: El,
+    frame: Frame,
+    options: Vec<Control>,
 }
 pub(crate) fn control_key(hit: Hit) -> Key {
     let id = match hit {
@@ -295,6 +345,9 @@ pub(crate) fn control_key(hit: Hit) -> Key {
         Hit::Retry => 16,
         Hit::ScheduleCustom => 17,
         Hit::RunPicker => 18,
+        Hit::EditInstructions => 19,
+        Hit::PriorityPicker => 27,
+        Hit::RoutineEnabled => 28,
         Hit::RunModel(index) => 100 + (index as u128).min(299),
         Hit::RunEffort(index) => 400 + (index as u128).min(99),
         Hit::Importance(level) => 500 + level as u128,
@@ -316,6 +369,9 @@ pub(crate) fn published(
     viewport: (f32, f32),
 ) -> Vec<Control> {
     let form = form(engine, modal, viewport);
+    if let Some(menu) = form.priority {
+        return menu.options;
+    }
     let mut controls: Vec<_> = form
         .paint
         .iter()
@@ -390,7 +446,7 @@ pub(crate) fn published(
 fn content(engine: &mut TextEngine, modal: &Delegation, width: f32) -> (El, Vec<(Key, Paint)>) {
     let host = modal.routine_creation.as_ref().unwrap();
     let lang = crate::format::lang();
-    let controls = modal.controls();
+    let controls = modal.form_controls();
     let mut tree = el::col("Routine form contents")
         .pad(Space::S4)
         .gap(Space::S2);
@@ -469,24 +525,93 @@ fn content(engine: &mut TextEngine, modal: &Delegation, width: f32) -> (El, Vec<
         rows
     };
 
-    let title = if host.editing {
-        fill(
-            t(lang, Words::BotsRoutineEditTitle),
-            &[&modal.schedule_name.value()],
-        )
+    if host.editing {
+        let mut heading = el::row("Edit routine header").items_center().gap(Space::S2);
+        if let Some(avatar) = host.avatar {
+            heading = heading.child(
+                el::leaf(
+                    "Routine bot avatar",
+                    crate::bots::faces::FaceLeaf::still(
+                        avatar,
+                        &host.name,
+                        theme::Metric::new("Routine editor avatar", 20.),
+                    ),
+                )
+                .decorative(),
+            );
+        }
+        let close = control(
+            Hit::Close,
+            el::row("Close routine editor")
+                .w(metrics::BUTTON_MIN)
+                .h(metrics::BUTTON_MIN)
+                .items_center()
+                .radius(theme::Radius::M)
+                .child(el::spacer())
+                .child(el::icon(koru_draw::icons::WINDOW_CLOSE, theme::IconSize::S).decorative())
+                .child(el::spacer()),
+            t(lang, Words::DelegateClose).into(),
+        );
+        let on = modal.routine.as_ref().is_some_and(|r| r.on);
+        let enabled_label = t(lang, Words::ReminderDeliveryEnabled);
+        let mut switch_parts = vec![
+            el::text(enabled_label)
+                .role(roles::META)
+                .ink(theme::Ink::Secondary),
+            el::leaf(
+                "Routine enabled switch",
+                crate::bots::view::controls::ToggleLeaf {
+                    on,
+                    enabled: controls.contains(&Hit::RoutineEnabled),
+                    pending: host.switching,
+                    focused: modal.focused() == Some(Hit::RoutineEnabled),
+                    rtl: lang.is_rtl(),
+                },
+            )
+            .decorative(),
+        ];
+        if lang.is_rtl() {
+            switch_parts.reverse();
+        }
+        let toggle = control(
+            Hit::RoutineEnabled,
+            el::row("Routine enabled")
+                .items_center()
+                .gap(Space::S2)
+                .children(switch_parts),
+            enabled_label.into(),
+        );
+        tree = tree.child(
+            heading
+                .child(
+                    words(
+                        &mut paint,
+                        t(lang, Words::RoutineEditorHeading).into(),
+                        Style::Title,
+                    )
+                    .fill(),
+                )
+                .child(toggle)
+                .child(close),
+        );
+        paint.push((
+            control_key(Hit::RoutineEnabled),
+            Paint::Choice(Hit::RoutineEnabled, on),
+        ));
+        paint.push((control_key(Hit::Close), Paint::Control(Hit::Close)));
     } else {
-        fill(t(lang, Words::BotsRoutineCreateTitle), &[&host.name])
-    };
-    tree = tree.child(
-        el::col("Routine form heading")
-            .gap(Space::S0_5)
-            .child(words(&mut paint, title, Style::Title))
-            .child(words(
-                &mut paint,
-                fill(t(lang, Words::BotsRoutineCreateSubtitle), &[&host.name]),
-                Style::Subtitle,
-            )),
-    );
+        let title = fill(t(lang, Words::BotsRoutineCreateTitle), &[&host.name]);
+        tree = tree.child(
+            el::col("Routine form heading")
+                .gap(Space::S0_5)
+                .child(words(&mut paint, title, Style::Title))
+                .child(words(
+                    &mut paint,
+                    fill(t(lang, Words::BotsRoutineCreateSubtitle), &[&host.name]),
+                    Style::Subtitle,
+                )),
+        );
+    }
     if let Phase::Editing {
         problem: Some(problem),
     } = modal.phase
@@ -580,6 +705,69 @@ fn content(engine: &mut TextEngine, modal: &Delegation, width: f32) -> (El, Vec<
                         ));
                         paint.push((control_key(hit), Paint::Field(hit, placeholder, invalid)));
                         if hit == Hit::ScheduleName {
+                            if host.editing {
+                                let edit = t(
+                                    lang,
+                                    if host.settings_changed(modal) {
+                                        Words::RoutineSaveEditInstructions
+                                    } else {
+                                        Words::RoutineEditInstructions
+                                    },
+                                )
+                                .to_owned();
+                                tree = tree.child(words(
+                                    &mut paint,
+                                    t(lang, Words::BotsRoutineInstructions).into(),
+                                    Style::Label,
+                                ));
+                                let preview = modal.objective.value();
+                                let mut chars = preview.trim().chars();
+                                let mut excerpt: String = chars.by_ref().take(160).collect();
+                                if chars.next().is_some() {
+                                    excerpt.push('…');
+                                }
+                                let visible = if host.settings_changed(modal) {
+                                    edit.clone()
+                                } else {
+                                    t(lang, Words::BotsRoutineEdit).into()
+                                };
+                                let mut parts = vec![
+                                    el::icon(koru_draw::icons::DOCUMENT, theme::IconSize::M)
+                                        .decorative(),
+                                    words(&mut paint, excerpt, Style::Label).fill(),
+                                    el::icon(koru_draw::icons::PENCIL, theme::IconSize::S)
+                                        .decorative()
+                                        .ink(theme::Ink::Secondary),
+                                    el::text(visible).role(roles::UI).ink(theme::Ink::Secondary),
+                                ];
+                                if lang.is_rtl() {
+                                    parts.reverse();
+                                }
+                                tree = tree.child(control(
+                                    Hit::EditInstructions,
+                                    el::row("Routine instructions document")
+                                        .items_center()
+                                        .gap(Space::S2)
+                                        .pad(Space::S3)
+                                        .radius(theme::Radius::M)
+                                        .bg(
+                                            if modal.hover == Some(Hit::EditInstructions)
+                                                || modal.focused() == Some(Hit::EditInstructions)
+                                            {
+                                                theme::Surface::Hover
+                                            } else {
+                                                theme::Surface::Selected
+                                            },
+                                        )
+                                        .children(parts),
+                                    edit,
+                                ));
+                                paint.push((
+                                    control_key(Hit::EditInstructions),
+                                    Paint::Control(Hit::EditInstructions),
+                                ));
+                                continue;
+                            }
                             let task = fill(t(lang, Words::BotsRoutineCreateTask), &[&host.name]);
                             tree = tree.child(words(&mut paint, task.clone(), Style::Label));
                             tree = tree.child(control(
@@ -636,13 +824,66 @@ fn content(engine: &mut TextEngine, modal: &Delegation, width: f32) -> (El, Vec<
     if let Some(summary) = summary.filter(|_| modal.repeat.advanced_valid) {
         tree = tree.child(words(&mut paint, summary, Style::Hint));
     }
+    let selector = |hit, label: String, open, paint: &mut Vec<(Key, Paint)>| {
+        let mut parts = vec![
+            el::text(label.clone()).role(roles::UI).truncate().fill(),
+            el::icon(
+                if open {
+                    koru_draw::icons::CARET_UP
+                } else {
+                    koru_draw::icons::CARET_DOWN
+                },
+                theme::IconSize::S,
+            )
+            .decorative(),
+        ];
+        if lang.is_rtl() {
+            parts.reverse();
+        }
+        paint.push((control_key(hit), Paint::Control(hit)));
+        control(
+            hit,
+            el::row("Routine field selector")
+                .items_center()
+                .gap(Space::S2)
+                .pad_x(Space::S3)
+                .h(metrics::BUTTON_MIN)
+                .radius(theme::Radius::M)
+                .bg(if open || modal.hover == Some(hit) {
+                    theme::Surface::Hover
+                } else {
+                    theme::Surface::Raised
+                })
+                .children(parts),
+            label,
+        )
+    };
     if host.supported {
         tree = tree.child(words(
             &mut paint,
-            t(lang, Words::ImportancePrompt).into(),
+            t(
+                lang,
+                if host.editing {
+                    Words::QueueResultPriority
+                } else {
+                    Words::ImportancePrompt
+                },
+            )
+            .into(),
             Style::Label,
         ));
-        for level in koru_ai_ui::importance::LEVELS {
+        if host.editing {
+            tree = tree.child(selector(
+                Hit::PriorityPicker,
+                koru_ai_ui::importance::label(lang, host.importance),
+                host.priority_open,
+                &mut paint,
+            ));
+        }
+        for level in koru_ai_ui::importance::LEVELS
+            .into_iter()
+            .filter(|_| !host.editing)
+        {
             let hit = Hit::Importance(level);
             let selected = host.importance == level;
             let (option, label) = koru_ai_ui::importance::option(
@@ -651,7 +892,7 @@ fn content(engine: &mut TextEngine, modal: &Delegation, width: f32) -> (El, Vec<
                 selected,
                 modal.focused() == Some(hit),
                 modal.hover == Some(hit),
-                false,
+                host.editing,
             );
             tree = tree.child(control(hit, option, label));
             paint.push((control_key(hit), Paint::Choice(hit, selected)));
@@ -669,7 +910,7 @@ fn content(engine: &mut TextEngine, modal: &Delegation, width: f32) -> (El, Vec<
         use koru_ai_ui::agent_catalog::config::effort;
         tree = tree.child(words(
             &mut paint,
-            t(lang, Words::DelegateModelLabel).into(),
+            t(lang, Words::RoutineModelEffort).into(),
             Style::Label,
         ));
         let name = host
@@ -678,13 +919,14 @@ fn content(engine: &mut TextEngine, modal: &Delegation, width: f32) -> (El, Vec<
             .map(|m| m.label.as_str())
             .unwrap_or_else(|| t(lang, Words::AiModelAgentDefault));
         let label = if host.efforts().is_empty() {
-            format!("{name}  ▾")
+            name.to_owned()
         } else {
-            format!("{name} · {}  ▾", effort::word(lang, host.run_effort))
+            format!("{name} · {}", effort::word(lang, host.run_effort))
         };
-        tree = tree.child(chips(
-            engine,
-            vec![(Hit::RunPicker, label, host.picker.is_some())],
+        tree = tree.child(selector(
+            Hit::RunPicker,
+            label,
+            host.picker.is_some(),
             &mut paint,
         ));
     }
@@ -706,12 +948,16 @@ fn content(engine: &mut TextEngine, modal: &Delegation, width: f32) -> (El, Vec<
     };
     let cancel_w = button_w(engine, &cancel, ActionStyle::Ghost);
     let submit_w = button_w(engine, &submit, ActionStyle::Primary);
-    let note = words(
-        &mut paint,
-        t(lang, Words::BotsRoutineQueueNote).into(),
-        Style::Hint,
-    )
-    .fill();
+    let note = if host.editing {
+        el::spacer()
+    } else {
+        words(
+            &mut paint,
+            t(lang, Words::BotsRoutineQueueNote).into(),
+            Style::Hint,
+        )
+        .fill()
+    };
     tree = tree.child(
         el::row("Routine form footer")
             .gap(Space::S2)
@@ -782,7 +1028,81 @@ fn form(engine: &mut TextEngine, modal: &Delegation, viewport: (f32, f32)) -> Fo
             .child(contents),
     );
     let frame = tree.layout(engine, &mut cache, rect, FrameCx::root());
-    Form { tree, frame, paint }
+    let priority = host
+        .priority_open
+        .then(|| {
+            let anchor = frame.node(control_key(Hit::PriorityPicker))?.rect;
+            let lang = crate::format::lang();
+            let mut choices = el::col("Routine priority menu")
+                .semantics(Role::Menu)
+                .pad(Space::S1);
+            let mut options = Vec::new();
+            for level in koru_ai_ui::importance::LEVELS {
+                let hit = Hit::Importance(level);
+                let selected = level == host.importance;
+                let (option, label) = koru_ai_ui::importance::option(
+                    lang,
+                    level,
+                    selected,
+                    modal.focused() == Some(hit),
+                    modal.hover == Some(hit),
+                    true,
+                );
+                choices = choices.child(
+                    option
+                        .id(control_key(hit))
+                        .hit()
+                        .focusable()
+                        .semantics(Role::MenuItem)
+                        .name_text(label.clone()),
+                );
+                options.push(Control {
+                    hit,
+                    label,
+                    enabled: true,
+                    bounds: None,
+                    selected: Some(selected),
+                    value: None,
+                });
+            }
+            let measured = choices.layout(
+                engine,
+                &mut cache,
+                Rect::new(0., 0., anchor.w, 100_000.),
+                FrameCx::root(),
+            );
+            let height = options
+                .iter()
+                .filter_map(|item| measured.node(control_key(item.hit)))
+                .map(|node| node.rect.y + node.rect.h)
+                .fold(0., f32::max)
+                + Space::S1.px(theme::Profile::default());
+            use koru_ui::popover::{PopoverAlign, PopoverShell};
+            let shell = PopoverShell::anchored(
+                anchor,
+                Rect::new(0., 0., viewport.0, viewport.1),
+                anchor.w,
+                height,
+                PopoverAlign::Start,
+            );
+            let frame = choices.layout(engine, &mut cache, shell.rect, FrameCx::root());
+            for item in &mut options {
+                item.bounds = frame.node(control_key(item.hit)).map(|node| node.rect);
+            }
+            Some(PriorityMenu {
+                shell,
+                tree: choices,
+                frame,
+                options,
+            })
+        })
+        .flatten();
+    Form {
+        tree,
+        frame,
+        paint,
+        priority,
+    }
 }
 pub(crate) fn panel(engine: &mut TextEngine, modal: &Delegation, viewport: (f32, f32)) -> Rect {
     form(engine, modal, viewport).frame.node(ROOT).unwrap().rect
@@ -793,6 +1113,18 @@ pub(crate) fn layout(
     viewport: (f32, f32),
 ) -> Vec<(Hit, Rect)> {
     let form = form(engine, modal, viewport);
+    if let Some(menu) = form.priority {
+        let mut hits: Vec<_> = menu
+            .options
+            .into_iter()
+            .filter_map(|o| Some((o.hit, o.bounds?)))
+            .collect();
+        hits.push((
+            Hit::PriorityPicker,
+            Rect::new(0., 0., viewport.0, viewport.1),
+        ));
+        return hits;
+    }
     let controls = modal.controls();
     form.paint
         .iter()
@@ -816,6 +1148,13 @@ pub(crate) fn scroll_by(
     viewport: (f32, f32),
     delta: f32,
 ) {
+    if modal
+        .routine_creation
+        .as_ref()
+        .is_some_and(|host| host.priority_open)
+    {
+        return;
+    }
     let form = form(engine, modal, viewport);
     let node = form.frame.node(BODY).unwrap();
     let max = node
@@ -847,7 +1186,7 @@ pub(crate) fn draw(
 ) {
     let form = form(engine, modal, viewport);
     let focus = modal.focused();
-    let controls = modal.controls();
+    let controls = modal.form_controls();
     form.frame.paint_with_host(
         &form.tree,
         canvas,
@@ -875,7 +1214,7 @@ pub(crate) fn draw(
                 return;
             };
             match part {
-                Paint::Choice(..) => {}
+                Paint::Choice(..) | Paint::Control(..) => {}
                 Paint::Field(hit, placeholder, invalid) => {
                     let field = match hit {
                         Hit::ScheduleName => &mut modal.schedule_name,
@@ -948,4 +1287,8 @@ pub(crate) fn draw(
             }
         },
     );
+    if let Some(menu) = form.priority {
+        menu.shell.draw(canvas, root);
+        menu.frame.paint(&menu.tree, canvas, root, engine);
+    }
 }

@@ -71,6 +71,9 @@ pub(crate) enum Hit {
     ScheduleZoned,
     ScheduleZone,
     RunPicker,
+    EditInstructions,
+    PriorityPicker,
+    RoutineEnabled,
     /// **A Routine's model** (2026-11-26): 0 is the agent's default, then
     /// the models its form offers.
     RunModel(usize),
@@ -127,6 +130,8 @@ pub(crate) enum Phase {
 /// What the container should do about a gesture.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum Outcome {
+    ToggleRoutine,
+    EditInstructions,
     CreateRoutine {
         name: String,
         objective: String,
@@ -654,8 +659,9 @@ impl Delegation {
     /// empty only when this machine has none, and the modal says so in its own
     /// sentence rather than by dimming a button with no explanation.
     pub(crate) fn ready(&self) -> bool {
-        if self.routine_creation.is_some() {
-            return !self.objective.value().trim().is_empty()
+        if let Some(host) = &self.routine_creation {
+            return !host.switching
+                && !self.objective.value().trim().is_empty()
                 && self.repeat.rule().is_some()
                 && koru_delegate_schedule::ScheduleName::new(self.schedule_name.value()).is_ok();
         }
@@ -678,12 +684,31 @@ impl Delegation {
     /// on a dimmed project or on a *Delegate* that would refuse — the same
     /// shape onboarding uses, and for the same reason.
     pub(crate) fn controls(&self) -> Vec<Hit> {
+        if self
+            .routine_creation
+            .as_ref()
+            .is_some_and(|host| host.priority_open)
+        {
+            return koru_ai_ui::importance::LEVELS.map(Hit::Importance).to_vec();
+        }
+        self.form_controls()
+    }
+
+    pub(crate) fn form_controls(&self) -> Vec<Hit> {
         match self.phase {
             Phase::Editing { .. } if self.routine_creation.is_some() => {
                 let mut controls = Vec::new();
                 let host = self.routine_creation.as_ref().unwrap();
                 if !host.uncertain {
-                    controls.extend([Hit::ScheduleName, Hit::Objective]);
+                    controls.push(Hit::ScheduleName);
+                    if host.editing && !host.switching {
+                        controls.push(Hit::RoutineEnabled);
+                    }
+                    if !host.editing {
+                        controls.push(Hit::Objective);
+                    } else if self.ready() {
+                        controls.push(Hit::EditInstructions);
+                    }
                     self.schedule_controls(&mut controls);
                     // The design's form keeps to the device's own time (no
                     // time basis), and its cron field stands in for the
@@ -705,6 +730,9 @@ impl Delegation {
                     controls.push(Hit::Submit);
                 }
                 controls.push(Hit::Cancel);
+                if host.editing {
+                    controls.push(Hit::Close);
+                }
                 controls
             }
             Phase::Editing { .. } if self.routine.is_some() => {
@@ -823,6 +851,13 @@ impl Delegation {
         // the surface never unmakes a run — the container turns a late answer
         // into a toast instead of losing it.
         if matches!(key, Key::Named(NamedKey::Escape)) {
+            if self
+                .routine_creation
+                .as_ref()
+                .is_some_and(|host| host.priority_open)
+            {
+                return self.activate_with_engine(engine, Hit::PriorityPicker);
+            }
             return Outcome::Close;
         }
         // **Ctrl+Enter delegates**, from anywhere in the surface — including
@@ -830,6 +865,13 @@ impl Delegation {
         // other multi-line field in the product. `koru_keys::ShortcutId::Delegate`
         // is the registry's name for it.
         if matches!(key, Key::Named(NamedKey::Enter)) && koru_keys::is_chord(mods) {
+            if self
+                .routine_creation
+                .as_ref()
+                .is_some_and(|host| host.priority_open)
+            {
+                return Outcome::Keep;
+            }
             if self.focused() == Some(Hit::ScheduleAdvanced) {
                 self.repeat.settle_advanced(engine);
             }
@@ -1110,6 +1152,39 @@ impl Delegation {
                 }
                 Outcome::Keep
             }
+            Hit::EditInstructions => {
+                let Some(host) = self.routine_creation.as_ref().filter(|h| h.editing) else {
+                    return Outcome::Ignored;
+                };
+                if !self.ready() {
+                    return Outcome::Keep;
+                }
+                if !host.settings_changed(self) {
+                    return Outcome::EditInstructions;
+                }
+                self.routine_creation.as_mut().unwrap().open_note_after_save = true;
+                self.submit()
+            }
+            Hit::PriorityPicker => {
+                if let Some(host) = self.routine_creation.as_mut() {
+                    host.priority_open = !host.priority_open;
+                    let focus = if host.priority_open {
+                        Hit::Importance(host.importance)
+                    } else {
+                        hit
+                    };
+                    self.focus_on(focus);
+                }
+                Outcome::Keep
+            }
+            Hit::RoutineEnabled => {
+                self.focus_on(hit);
+                if self.controls().contains(&hit) {
+                    Outcome::ToggleRoutine
+                } else {
+                    Outcome::Keep
+                }
+            }
             Hit::RunModel(index) => {
                 self.focus_on(hit);
                 if let Some(host) = self.routine_creation.as_mut() {
@@ -1123,6 +1198,10 @@ impl Delegation {
                     && host.supported
                 {
                     host.importance = level;
+                    if host.editing {
+                        host.priority_open = false;
+                        self.focus_on(Hit::PriorityPicker);
+                    }
                 }
                 Outcome::Keep
             }
@@ -1137,7 +1216,12 @@ impl Delegation {
                 self.focus_on(hit);
                 Outcome::Keep
             }
-            Hit::Submit => self.submit(),
+            Hit::Submit => {
+                if let Some(host) = self.routine_creation.as_mut() {
+                    host.open_note_after_save = false;
+                }
+                self.submit()
+            }
             Hit::Retry => {
                 if !matches!(self.phase, Phase::Refused { .. }) {
                     return Outcome::Ignored;
@@ -1191,6 +1275,13 @@ impl Delegation {
     /// Try to hand the work over. A refusal here is about this surface's own
     /// state and never about the world — the world's answer arrives later.
     fn submit(&mut self) -> Outcome {
+        if self
+            .routine_creation
+            .as_ref()
+            .is_some_and(|host| host.switching)
+        {
+            return Outcome::Keep;
+        }
         if !matches!(self.phase, Phase::Editing { .. }) {
             return Outcome::Ignored;
         }

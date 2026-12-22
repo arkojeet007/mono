@@ -30,22 +30,16 @@ fn changing_importance_keeps_the_card_and_draft_and_replaces_late_page_two() {
     let old = pending.run(&api).unwrap();
     v.select(api.items.last().unwrap().clone());
     type_answer(&mut v, "Still composing");
-    assert!(v.activate(Action::Importance));
     for lang in Lang::ALL {
         v.set_viewport(345., 625.);
         render(&mut v, lang);
+        assert!(
+            !v.controls()
+                .iter()
+                .any(|(_, label, _, _)| label == t(lang, Key::ImportanceNormal))
+        );
     }
-    let choice = v
-        .request_action(Action::SetImportance(Level::High))
-        .unwrap();
-    assert!(!choice.settles);
-    assert!(
-        matches!(&choice.command,Write::Routine(R::SetImportance{routine,id,level:Level::High,..})
-        if *routine==uuid(91) && *id==choice.id)
-    );
-    v.menu = None;
-    v.pending = Some(choice.clone());
-    v.receive(Reply::Receipt(v.scope, choice, Ok(())));
+    // Another surface can still reorder this routine while the card is open.
     api.version = stamp(2);
     api.items.last_mut().unwrap().card.address.order.level = Level::High;
     api.items.rotate_right(1);
@@ -261,6 +255,106 @@ fn counts(v: &QueueView) -> (u64, u64) {
     (c.answered + c.done + c.replied, c.cleared)
 }
 #[test]
+fn live_date_opens_a_calendar_with_waiting_cards_and_cancel_preserves_them() {
+    let _theme = crate::tests::lock_theme();
+    let mut v = view(6);
+    enabled(&mut v);
+    let api = Archive::new();
+    let pending = total(v.rows.as_ref().unwrap().total);
+    assert!(pending > 0);
+    render(&mut v, Lang::En);
+    assert!(v.frame.as_ref().unwrap().rect_of("Inbox date").is_some());
+    assert!(v.activate(Action::ViewHistory));
+    assert!(v.history.as_ref().unwrap().calendar.is_some());
+    api.run(&mut v);
+    render(&mut v, Lang::En);
+    assert!(
+        v.frame
+            .as_ref()
+            .unwrap()
+            .rect_of("Inbox calendar")
+            .is_some()
+    );
+    assert!(api.pages.borrow().is_empty());
+    assert!(v.back_in_inbox());
+    assert!(v.at_inbox_root());
+    assert_eq!(total(v.rows.as_ref().unwrap().total), pending);
+    assert!(v.activate(Action::ViewHistory));
+    api.run(&mut v);
+    let day = v.history.as_ref().unwrap().today;
+    assert!(v.navigate(Move::Pick(Control::Day(day))));
+    assert!(v.at_inbox_root());
+    assert_eq!(total(v.rows.as_ref().unwrap().total), pending);
+    render(&mut v, Lang::En);
+    assert!(v.frame.as_ref().unwrap().rect_of("Inbox date").is_some());
+    assert!(
+        v.controls()
+            .iter()
+            .any(|(_, name, _, enabled)| *enabled && name.starts_with("Today, "))
+    );
+}
+
+#[test]
+fn calendar_offers_go_to_today_by_selected_date_and_displayed_month() {
+    use winit::keyboard::{Key as Input, ModifiersState, NamedKey};
+    let _theme = crate::tests::lock_theme();
+    let mut api = Archive::new();
+    api.add(day(12, 15), 1, 0);
+    api.add(day(11, 19), 1, 0);
+    let mut doc = koru_core::WorkspaceDoc::create(koru_core::WorkspaceId::new(), "Queue").unwrap();
+    for lang in [Lang::En, Lang::Ar] {
+        let mut v = open(&api);
+        assert!(v.navigate(Move::Calendar));
+        render(&mut v, lang);
+        let target = Action::History(Move::Today);
+        assert!(!v.controls.iter().any(|(_, a)| *a == target));
+        // Navigating within today's month doesn't change the selected Inbox day.
+        v.calendar_focus(day(12, 15));
+        render(&mut v, lang);
+        assert!(!v.controls.iter().any(|(_, a)| *a == target));
+        assert!(v.navigate(Move::Pick(Control::Previous)));
+        api.run(&mut v);
+        render(&mut v, lang);
+        let (key, _, rect, _) = v
+            .controls()
+            .into_iter()
+            .find(|(_, label, _, _)| label == koru_i18n::t(lang, koru_i18n::Key::QueueGoToToday))
+            .unwrap();
+        let footer = v
+            .frame
+            .as_ref()
+            .unwrap()
+            .rect_of("Calendar footer")
+            .unwrap();
+        assert!(rect.w < footer.w / 2.);
+        assert_eq!(
+            rect.x + rect.w / 2. < footer.x + footer.w / 2.,
+            lang.is_rtl()
+        );
+        assert!(v.accessible_action(key, accesskit::Action::Focus));
+        assert!(v.key(
+            &mut doc,
+            &Input::Named(NamedKey::Enter),
+            None,
+            ModifiersState::empty()
+        ));
+        assert!(v.at_inbox_root());
+
+        let mut v = open(&api);
+        v.navigate(Move::Calendar);
+        assert!(v.navigate(Move::Pick(Control::Day(day(12, 15)))));
+        api.run(&mut v);
+        v.navigate(Move::Calendar);
+        api.run(&mut v);
+        // The link remains useful on another date in today's month.
+        render(&mut v, lang);
+        assert!(v.controls.iter().any(|(_, a)| *a == target));
+        assert!(v.navigate(Move::Pick(Control::Day(day(12, 16)))));
+        assert!(v.at_inbox_root());
+    }
+}
+
+#[test]
 fn history_is_read_only_counts_are_independent_and_left_days_are_discarded() {
     let _theme = crate::tests::lock_theme();
     let mut api = Archive::new();
@@ -331,10 +425,8 @@ fn history_is_read_only_counts_are_independent_and_left_days_are_discarded() {
         .ask(v.scope, v.epoch, api.version, &v.zone);
     let epoch = v.epoch;
     v.navigate(Move::Today);
-    api.run(&mut v);
     v.receive(Reply::History(v.scope, epoch, api.version, late.run(&api)));
-    assert_eq!(counts(&v), (6, 3));
-    assert!(v.history.as_ref().unwrap().cleared.page.is_none());
+    assert!(v.at_inbox_root());
     assert_eq!(v.session.borrow().answered, 17);
 }
 #[test]
@@ -377,7 +469,8 @@ fn empty_history_is_distinct_from_a_failed_read_and_from_an_empty_today() {
             .iter()
             .any(|(_, s, _, _)| s == "No history yet")
     );
-    assert!(!v.navigate(Move::Calendar));
+    assert!(v.navigate(Move::Calendar));
+    assert!(v.navigate(Move::Back));
     v.receive(Reply::History(
         v.scope,
         v.epoch,

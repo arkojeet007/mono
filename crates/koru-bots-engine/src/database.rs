@@ -111,6 +111,8 @@ pub(crate) const SCHEMA: Schema = Schema {
 /// Owned by the engine actor. No connection is shared with a Bot worker.
 pub struct Database {
     pub(crate) connection: Connection,
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    pub(crate) cloud_inbox: crate::cloud_inbox::Inbox,
     assign_summary_rev: Arc<AtomicU64>,
     metrics_dirty: Arc<std::sync::atomic::AtomicU8>,
 }
@@ -206,6 +208,8 @@ impl Database {
         }))?;
         Ok(Self {
             connection,
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            cloud_inbox: Default::default(),
             assign_summary_rev,
             metrics_dirty,
         })
@@ -218,6 +222,11 @@ impl Database {
 
     pub fn assign_summary_rev(&self) -> u64 {
         self.assign_summary_rev.load(Ordering::Relaxed)
+    }
+
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    pub(crate) fn invalidate_inbox(&self) {
+        self.assign_summary_rev.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn status(&self) -> Result<Status, Error> {

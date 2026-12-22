@@ -64,12 +64,10 @@ pub struct RoomAvatar {
 }
 impl RoomAvatar {
     pub fn new(room: &RoomThread, size: u16) -> Option<Self> {
-        let mut ordered: Vec<_> = room
-            .room
-            .participants
-            .iter()
-            .filter(|p| !p.deleted)
-            .collect();
+        Self::from_info(&room.room, size)
+    }
+    pub fn from_info(room: &koru_ai_core::bots::references::RoomInfo, size: u16) -> Option<Self> {
+        let mut ordered: Vec<_> = room.participants.iter().filter(|p| !p.deleted).collect();
         ordered.sort_unstable_by_key(|p| p.bot_id);
         let members: Vec<_> = ordered
             .into_iter()
@@ -223,6 +221,26 @@ pub struct ThreadRow<'a> {
 }
 
 impl ThreadRow<'_> {
+    /// Compact recents and the full directory identify conversations identically.
+    pub fn glyph(activity: Option<&koru_ai_core::bots::threads::Row>) -> char {
+        let Some(r) = activity else {
+            return icons::CHAT_CIRCLE;
+        };
+        if r.room {
+            icons::CHATS_CIRCLE
+        } else if let Some(origin) = &r.origin {
+            if origin.entity_kind == "task" {
+                icons::CHECK_SQUARE
+            } else {
+                icons::FILE
+            }
+        } else if r.kind == "routine" {
+            icons::CLOCK
+        } else {
+            icons::CHAT_CIRCLE
+        }
+    }
+
     pub fn element(self, avatar: Option<El>, menu: Option<El>) -> El {
         use koru_ai_core::bots::threads::State;
         use koru_i18n::{Key as Words, fill, t, time::LocaleFormat};
@@ -234,21 +252,15 @@ impl ThreadRow<'_> {
             Some(State::Quiet) if self.unread => (t(l, Words::ChatsStatusUnread), Ink::Accent),
             _ => ("", Ink::Secondary),
         };
-        let mut glyph = icons::CHAT_CIRCLE;
+        let glyph = Self::glyph(r);
         let mut parts: Vec<String> = vec![];
         if let Some(who) = self.source {
             parts.push(who.into());
         }
         if let Some(r) = r {
             if r.room {
-                glyph = icons::CHATS_CIRCLE;
                 parts.push(t(l, Words::QueueRoom).into());
             } else if let Some(origin) = &r.origin {
-                glyph = if origin.entity_kind == "task" {
-                    icons::CHECK_SQUARE
-                } else {
-                    icons::FILE
-                };
                 parts.push(
                     r.page_name
                         .as_deref()
@@ -257,7 +269,6 @@ impl ThreadRow<'_> {
                         .to_owned(),
                 );
             } else if r.kind == "routine" {
-                glyph = icons::CLOCK;
                 parts.push(t(l, Words::BotsRoutine).into());
             } else if self.source.is_some() && r.kind == "main" {
                 parts.push(t(l, Words::ThreadMain).into());
@@ -294,7 +305,10 @@ impl ThreadRow<'_> {
                 .weight(FontWeight::SemiBold)
                 .truncate(),
         );
-        if !detail.is_empty() {
+        // Inside one Bot's thread list the glyph identifies the kind. Keep the
+        // full description in the accessible name even on the single-line row.
+        let bot_scoped = self.source.is_none();
+        if !bot_scoped && !detail.is_empty() {
             labels = labels.child(
                 text(detail)
                     .named("Thread activity")
@@ -323,8 +337,12 @@ impl ThreadRow<'_> {
         }
         row("Thread row")
             .id(self.key)
-            .min_h(Metric::new("THREAD_ROW_MIN", 44.))
-            .pad_x(Space::S1)
+            .min_h(if bot_scoped {
+                koru_draw::theme::metrics::NAV_ROW_MIN
+            } else {
+                Metric::new("THREAD_ROW_MIN", 44.)
+            })
+            .pad_x(if bot_scoped { Space::S2 } else { Space::S1 })
             .pad_y(Space::S1)
             .gap(Space::S1)
             .items_center()

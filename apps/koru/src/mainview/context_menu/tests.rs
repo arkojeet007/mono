@@ -9,6 +9,18 @@ use koru_draw::theme;
 use koru_ui::menu::{MAX_W, MIN_W, PAD, ROW_PAD_X, measure_width};
 
 #[test]
+fn room_actions_share_the_chat_menu_padding() {
+    use crate::bots::view::context_library::room::Command;
+    use koru_ui::MenuItem;
+    let find = MenuAction::Inbox(koru_chats_ui::inbox::ChatCommand::Find);
+    for cmd in [Command::Overview, Command::Add, Command::Rename] {
+        let item = MenuAction::RoomPanel(cmd);
+        assert!(item.padded_action() && find.padded_action());
+        assert_eq!(item.height(), find.height());
+    }
+}
+
+#[test]
 fn chat_menus_use_one_bubble_icon_and_distinguish_search_and_pop_out() {
     use koru_draw::icons;
     use koru_i18n::Key;
@@ -129,6 +141,7 @@ fn bot_actions_group_settings_and_metrics_and_isolate_move_to_trash() {
             [
                 BotSettings,
                 BotMetrics,
+                BotDownloadDiagnostics,
                 Divider,
                 run,
                 archive,

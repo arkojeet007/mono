@@ -257,8 +257,8 @@ batch's counts.
 | app crates baselined | 5 |
 | app source files | 423 |
 | app files baselined | 24 |
-| app modules classified | 324 |
-| app modules excluded | 179 |
+| app modules classified | 325 |
+| app modules excluded | 180 |
 | records: app crates | 68 |
 | native files: Android | 30 |
 | native files: iOS | 10 |
@@ -280,7 +280,7 @@ batch's counts.
 | kind: app-local | 63 |
 | kind: native adapter | 36 |
 | token values listed | 177 |
-| symbols | 2545 |
+| symbols | 2546 |
 | symbols with typed recipes | 27 |
 | inspector identities | 54 |
 | inspector identity registration sites | 58 |
@@ -291,14 +291,14 @@ batch's counts.
 | disposition: boundary | 25 |
 | symbol story: available | 26 |
 | symbol story: no story yet | 460 |
-| symbol story: nonvisual | 1759 |
+| symbol story: nonvisual | 1760 |
 | symbol story: platform-only | 134 |
 | symbol story: boundary | 166 |
 | A2UI: component | 11 |
 | A2UI: host-styled | 1 |
 | A2UI: declarable values | 9 |
 | A2UI: host only | 31 |
-| A2UI: not supported | 2493 |
+| A2UI: not supported | 2494 |
 <!-- counts:end -->
 
 Platform cells, by platform and availability: each record says one thing

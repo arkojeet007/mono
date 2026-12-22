@@ -175,7 +175,7 @@ impl State {
         let blocks = opened
             .messages
             .iter()
-            .map(|m| (m.sequence, render_blocks(m)))
+            .map(|m| (m.sequence, render_blocks(m, opened.snapshot.room.as_ref())))
             .collect();
         Self {
             notice: None,
@@ -719,8 +719,10 @@ impl State {
         }) {
             return false;
         }
-        self.blocks
-            .insert(message.sequence, render_blocks(&message));
+        self.blocks.insert(
+            message.sequence,
+            render_blocks(&message, self.snapshot.room.as_ref()),
+        );
         if message.published_reply && is_visible_message(&message) {
             self.newest_reply_position = self.newest_reply_position.max(Some(message.sequence));
         }
@@ -748,12 +750,56 @@ pub(crate) fn is_visible_message(m: &wire::Message) -> bool {
             }))
 }
 
-fn render_blocks(message: &wire::Message) -> Vec<koru_ai_core::MessageBlock> {
+fn render_blocks(
+    message: &wire::Message,
+    room: Option<&koru_ai_core::bots::references::RoomInfo>,
+) -> Vec<koru_ai_core::MessageBlock> {
     if message.kind != "words"
         || message.sender == "engine"
         || message.sender.starts_with("person:")
     {
         return vec![];
     }
-    koru_ai_core::finalize_markdown(MessageId::from_uuid(message.id), &message.content.body)
+    let body = &message.content.body;
+    let projected = room.and_then(|room| handoff_mention(message, room));
+    koru_ai_core::finalize_markdown(
+        MessageId::from_uuid(message.id),
+        projected.as_deref().unwrap_or(body),
+    )
+}
+
+/// The carrier saves a readable address and the recipient's stable id
+/// separately. Rejoin those for display, including messages already saved.
+fn handoff_mention(
+    message: &wire::Message,
+    room: &koru_ai_core::bots::references::RoomInfo,
+) -> Option<String> {
+    let body = message.content.body.strip_prefix('@')?;
+    let handoff = message.content.references.first()?;
+    if handoff.get("kind")?.as_str()? != "room_handoff" {
+        return None;
+    }
+    let to = Uuid::parse_str(handoff.get("to")?.as_str()?).ok()?;
+    let member = room.participants.iter().find(|p| p.bot_id == to)?;
+    let name = member.name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    // Display names can contain commas. The carrier's address has the same
+    // number, even when the person typed the name with different casing.
+    let end = body.match_indices(", ").nth(name.matches(", ").count())?.0;
+    if body[..end].to_lowercase() != name.to_lowercase() {
+        return None;
+    }
+    let request = &body[end + 2..];
+    let mut label = String::new();
+    for ch in name.chars() {
+        if ch.is_ascii_punctuation() {
+            label.push('\\');
+        }
+        label.push(ch);
+    }
+    let lead = crate::doc_links::BOT_CHIP_LEAD;
+    let url = koru_link::bot_link(to, name);
+    Some(format!("[{lead}{label}]({url}), {request}"))
 }

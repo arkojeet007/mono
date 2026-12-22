@@ -498,6 +498,7 @@ impl Database {
     /// have established that every previous worker incarnation is gone.
     pub fn recover_interrupted_turns(&mut self) -> Result<usize, Error> {
         let tx = self.connection.transaction()?;
+        floor::recover_failed_members(&tx)?;
         // No dispatch was granted. Interrupted work may still ask again,
         // but a completed task must not leave a runnable intent behind.
         let refusal = crate::operations::Outcome::Refused {

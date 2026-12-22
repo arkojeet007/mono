@@ -21,6 +21,9 @@ pub enum Command {
     Marks(koru_ai_core::bots::queue::Marks),
     Handled(koru_ai_core::bots::queue::Handled),
     HistoryDays(koru_ai_core::bots::queue::HistoryDays),
+    ImportanceSupport {
+        bot: BotId,
+    },
     SetImportance {
         id: Uuid,
         bot: BotId,
@@ -230,6 +233,9 @@ pub enum Response {
         request: Uuid,
         item: koru_ai_core::bots::BotRoutineListItem,
         replayed: bool,
+    },
+    ImportanceSupport {
+        supported: bool,
     },
     Handled {
         page: koru_ai_core::bots::queue::HistoryPage<crate::bot_threads::Question>,

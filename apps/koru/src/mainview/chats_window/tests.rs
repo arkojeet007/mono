@@ -23,7 +23,7 @@ use koru_workspace::Workspace;
 use koru_workspace_host::accessibility::{Scope as Publication, ViewSlot, WindowSlot};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
-fn launch() -> (MainView, Workspace, Chats, RosterBot) {
+pub(super) fn launch() -> (MainView, Workspace, Chats, RosterBot) {
     let (mut main, workspace) = container();
     let id = workspace.ws.id().unwrap();
     let home = koru_store_core::ids::WorkspaceId::from_uuid(id.as_uuid());
@@ -44,7 +44,7 @@ fn launch() -> (MainView, Workspace, Chats, RosterBot) {
         .inbox_fixture(home, vec![], vec![], vec![bot], 4);
     (main, workspace, view, row)
 }
-fn type_words(view: &mut impl View, w: &mut Workspace, words: &str) {
+pub(super) fn type_words(view: &mut impl View, w: &mut Workspace, words: &str) {
     for c in words.chars() {
         let s = c.to_string();
         assert!(view.key(
@@ -55,14 +55,14 @@ fn type_words(view: &mut impl View, w: &mut Workspace, words: &str) {
         ));
     }
 }
-fn text(view: &mut Chats) -> String {
+pub(super) fn text(view: &mut Chats) -> String {
     view.active_bot()
         .unwrap()
         .conversation_mut()
         .unwrap()
         .composer_text()
 }
-fn render(view: &mut Chats, w: &Workspace) {
+pub(super) fn render(view: &mut Chats, w: &Workspace) {
     view.draw(
         &mut vello::Scene::new(),
         w,
@@ -123,8 +123,8 @@ fn peer_thread_list_opens_here_or_passes_the_exact_conversation_to_main() {
         panic!()
     };
     view.roster.thread_fixture(active, &bot, assigned);
-    view.set_section(Some(Section::Threads));
-    assert_eq!(view.section, Some(Section::Routines));
+    view.set_section(Some(Section::BotActivity));
+    assert_eq!(view.section, Some(Section::BotActivity));
     view.set_section(None);
     view.layout();
     render(&mut view, &w);
@@ -139,7 +139,15 @@ fn peer_thread_list_opens_here_or_passes_the_exact_conversation_to_main() {
     let press = |v: &mut Chats, name: &str| assert!(v.roster.press_key(key(v, name)));
     press(&mut view, "thread-toggle");
     press(&mut view, "thread-menu");
-    press(&mut view, "thread-tab");
+    assert!(view.requests());
+    let popup = &view.menu.as_ref().unwrap().popup;
+    let tab = popup
+        .items()
+        .iter()
+        .position(|a| matches!(a, MenuAction::ThreadCommand(k, _) if k.part == "thread-tab"))
+        .unwrap();
+    assert!(view.choose(Some(tab)));
+    assert!(view.menu.is_none());
     assert!(view.requests());
     assert_eq!(view.active, Some(row.main_chat));
     assert!(main.receive_chat_window(view.take_container_request().unwrap().payload));
@@ -273,44 +281,17 @@ fn dictation_belongs_to_the_origin_even_after_switching_and_rejects_old_generati
 }
 
 #[test]
-fn status_flyout_tracks_unread_and_keeps_creation_separate() {
+fn standalone_header_skips_status_and_keeps_creation_available() {
     let _theme = crate::tests::lock_theme();
-    let (_, mut w, mut view, _) = launch();
+    let (_, w, mut view, _) = launch();
     view.set_viewport(980., 540.);
     render(&mut view, &w);
     view.focus_on(Focus::List);
-    let key = |view: &mut Chats, w: &mut Workspace, k| {
-        view.key(&mut w.ws, &Key::Named(k), None, ModifiersState::empty())
-    };
-    assert!(view.roster.focus_chat_control(roster::inbox::FILTER));
-    assert!(key(&mut view, &mut w, NamedKey::Enter));
-    let menu = &view.menu.as_ref().unwrap().popup;
-    assert_eq!(menu.items(), &[MenuAction::ChatStatus(false)]);
-    let parent = menu.item_rect(view.viewport, 0);
-    let (x, y) = parent.centre();
-    assert!(view.mouse_move(x, y));
-    render(&mut view, &w);
-    let choices = &view.menu.as_ref().unwrap().popup;
-    assert_eq!(choices.hover, Some(0));
-    let unread = choices.item_rect(view.viewport, 1);
-    assert!(unread.x >= parent.x + parent.w);
-    let (x, y) = unread.centre();
-    assert!(view.mouse_down(&mut w.ws, x, y, false));
-    assert!(view.roster.only_unread());
-    assert!(view.menu.is_none());
-    assert!(key(&mut view, &mut w, NamedKey::Enter));
-    assert!(key(&mut view, &mut w, NamedKey::ArrowRight));
-    assert_eq!(view.menu.as_ref().unwrap().popup.hover, Some(1));
-    assert!(key(&mut view, &mut w, NamedKey::Escape));
-    assert_eq!(
-        view.menu.as_ref().unwrap().popup.items(),
-        &[MenuAction::ChatStatus(true)]
-    );
-    assert!(key(&mut view, &mut w, NamedKey::ArrowRight));
-    assert!(key(&mut view, &mut w, NamedKey::ArrowUp));
-    assert!(key(&mut view, &mut w, NamedKey::Enter));
-    assert!(!view.roster.only_unread());
-    assert!(view.menu.is_none());
+    assert!(!view.roster.focus_chat_control(roster::inbox::FILTER));
+    assert!(!view.list_menu(roster::inbox::FILTER));
+    assert!(view.menu.is_none() && !view.roster.only_unread());
+    assert!(view.roster.focus_chat_control(roster::inbox::ADD));
+    assert!(view.list_menu(roster::inbox::ADD));
 }
 
 #[cfg(all(windows, feature = "cloud-bot-preview"))]
@@ -488,16 +469,8 @@ fn new_room_owns_keyboard_ime_and_accessibility_until_dismissed() {
     assert!(!view.accessibility_action(&mut w.ws, field, accesskit::Action::Click, None));
 }
 
-#[test]
-fn keyboard_menu_can_route_exact_room_and_stale_actions_cannot_move_a_new_window() {
-    let _theme = crate::tests::lock_theme();
-    let (_, mut w, mut view, row) = launch();
-    let id = ChatId::new();
-    // A successful creation may arrive before its directory row.
-    view.opening_room = Some(id);
-    assert!(!view.requests());
-    assert_eq!(view.opening_room, Some(id));
-    let mut room = RoomThread {
+fn room_fixture(row: &RosterBot, id: ChatId) -> RoomThread {
+    RoomThread {
         thread: id.as_uuid(),
         bot: Some(row.id.as_uuid()),
         settings_revision: Some(1),
@@ -523,7 +496,19 @@ fn keyboard_menu_can_route_exact_room_and_stale_actions_cannot_move_a_new_window
                 deleted: false,
             }],
         },
-    };
+    }
+}
+
+#[test]
+fn keyboard_menu_can_route_exact_room_and_stale_actions_cannot_move_a_new_window() {
+    let _theme = crate::tests::lock_theme();
+    let (_, mut w, mut view, row) = launch();
+    let id = ChatId::new();
+    // A successful creation may arrive before its directory row.
+    view.opening_room = Some(id);
+    assert!(!view.requests());
+    assert_eq!(view.opening_room, Some(id));
+    let mut room = room_fixture(&row, id);
     view.roster.inbox_fixture(
         row.home,
         vec![room.clone()],
@@ -748,13 +733,64 @@ fn standalone_title_row_is_shared_by_the_roster_and_conversation() {
 }
 
 #[test]
+fn standalone_switch_keeps_open_context_bound_to_the_new_bot() {
+    let _theme = crate::tests::lock_theme();
+    let (_, mut w, mut view, row) = launch();
+    let first = crate::bots::tests::bot(row.id, row.home, "Atlas", false);
+    let second = crate::bots::tests::bot(BotId::mint(), row.home, "Dos", false);
+    view.roster.inbox_fixture(
+        row.home,
+        vec![],
+        vec![],
+        vec![first.clone(), second.clone()],
+        0,
+    );
+    for bot in [&second, &first] {
+        assert!(view.open(RosterBot::from(bot.clone()), bot.main_chat));
+        view.active_bot().unwrap().know_bot_for_test(bot.clone());
+    }
+    for (width, section, bot) in [
+        (1280., Section::Routines, &second),
+        (800., Section::Artifacts, &first),
+    ] {
+        view.set_viewport(width, 614.);
+        view.set_section(Some(section));
+        view.layout();
+        render(&mut view, &w);
+        let old = view.panel.data.as_ref().unwrap().bot;
+        assert_ne!(old, bot.id);
+        let (x, y) = view
+            .roster
+            .with_input_frame(view.list, view.list.y, |_, frame| {
+                frame.node(roster::row_key(bot.id)).unwrap().rect.centre()
+            });
+        view.mouse_move(x, y);
+        assert!(view.mouse_down(&mut w.ws, x, y, false));
+        view.mouse_up(&mut w.ws);
+        view.requests();
+        assert_eq!(view.active, Some(bot.main_chat));
+        assert_eq!(view.section, Some(section));
+        let panel = view.panel.data.as_ref().unwrap();
+        assert_eq!(panel.section, section);
+        assert_eq!(panel.bot, bot.id);
+        assert_eq!(panel.current, bot.main_chat);
+    }
+    view.set_section(None);
+    view.open(RosterBot::from(second.clone()), second.main_chat);
+    assert!(view.section.is_none());
+    view.set_section(Some(Section::Routines));
+    view.show_queue(Default::default());
+    assert!(view.section.is_none() && view.panel.data.is_none());
+}
+
+#[test]
 fn standalone_dividers_resize_independently_and_toggle_the_avatar_rail() {
     use winit::window::CursorIcon;
     let _theme = crate::tests::lock_theme();
     let (_, mut workspace, mut view, row) = launch();
     assert!(view.open(row.clone(), row.main_chat));
     view.set_viewport(1280., 600.);
-    view.set_section(Some(Section::Threads));
+    view.set_section(Some(Section::BotActivity));
     view.layout();
     render(&mut view, &workspace);
     let original = (view.list.w, view.panel.area.w);
@@ -841,7 +877,14 @@ fn standalone_rail_keeps_inbox_clickable_and_show_all_expands_beside_the_draft()
     let Visit::Bot(active) = view.visits.get_mut(&row.main_chat).unwrap() else {
         panic!()
     };
-    view.roster.thread_fixture(active, &bot, ChatId::new());
+    let ids = [
+        bot.main_chat,
+        ChatId::new(),
+        ChatId::new(),
+        ChatId::new(),
+        ChatId::new(),
+    ];
+    view.roster.compact_threads_fixture(active, &bot, &ids, 2);
     render(&mut view, &w);
     assert!(view.thread_menu(row.id, (view.body.x + 20., 48.)));
     let all = view.menu.as_ref().unwrap().popup.items().iter().position(|item| {
@@ -1000,7 +1043,10 @@ fn floating_context_toggles_over_the_chat_and_keeps_the_draft() {
     assert!(chat.panel.floating);
     assert_eq!(chat.body, body);
     assert_eq!(chat.panel.data.as_ref().unwrap().bot, row.id);
-    assert_eq!(chat.section, Some(Section::Routines));
+    assert_eq!(chat.section, Some(Section::BotActivity));
+    assert!(chat.panel.keys().contains(&library::ACTIVITY_SECTION));
+    assert!(chat.pane_action(library::Action::Section(Section::Routines)));
+    assert_eq!(chat.panel.data.as_ref().unwrap().section, Section::Routines);
     assert!(chat.panel.area.y >= body.y + button.y + button.h);
     assert!(chat.panel.area.x > body.x);
     assert!(chat.panel.area.x + chat.panel.area.w <= body.x + body.w);
@@ -1110,7 +1156,13 @@ fn rail_header_picks_a_thread_in_place_and_expands_only_for_show_all() {
     chat.roster
         .inbox_fixture(row.home, vec![], vec![], vec![bot.clone()], 0);
     chat.set_viewport(600., 614.);
-    let ids = [row.main_chat, ChatId::new(), ChatId::new()];
+    let ids = [
+        row.main_chat,
+        ChatId::new(),
+        ChatId::new(),
+        ChatId::new(),
+        ChatId::new(),
+    ];
     chat.roster
         .compact_threads_fixture(chat.lane.as_mut().unwrap(), &bot, &ids, 2);
     assert!(chat.mouse_double_click(&w.ws, chat.list.w, 100.));
@@ -1244,7 +1296,7 @@ fn widening_the_list_opens_a_chat_and_preserves_the_split_in_inbox() {
 }
 
 #[test]
-fn wide_inbox_back_steps_out_of_details_and_stops_at_the_split() {
+fn wide_inbox_filter_keeps_the_split_and_adds_no_history_step() {
     let _theme = crate::tests::lock_theme();
     let (mut w, mut v, row) = compact_fixture();
     assert!(v.show_queue(queue::Open {
@@ -1253,15 +1305,9 @@ fn wide_inbox_back_steps_out_of_details_and_stops_at_the_split() {
     }));
     v.set_viewport(950., 614.);
     render(&mut v, &w);
-    let (x, y) = v.button_bounds(compact::Button::Back).unwrap().centre();
-    assert!(v.mouse_down(&mut w.ws, x, y, false));
-    v.mouse_up(&mut w.ws);
-    render(&mut v, &w);
     assert!(v.in_queue && v.body.w > 0. && v.list.w > 0.);
     assert!(v.button_bounds(compact::Button::Back).is_none());
-    assert!(v.navigate_history(&w.ws, 1));
-    assert!(v.button_bounds(compact::Button::Back).is_some());
-    assert!(v.navigate_history(&w.ws, -1));
+    assert!(!v.navigate_history(&w.ws, 1));
     assert!(v.key(
         &mut w.ws,
         &Key::Named(NamedKey::Escape),
@@ -1390,10 +1436,11 @@ fn split_floating_chats_heading_drags_beside_a_chat_or_inbox_and_keeps_buttons_l
         }
         render(&mut chat, &w);
         assert!(chat.split_chat());
-        let [title, filter, add, more] =
+        let [title, add, more] =
             chat.roster
                 .with_input_frame(chat.list, chat.list.y, |_, frame| {
-                    [TITLE, FILTER, ADD, OPTIONS].map(|key| frame.node(key).unwrap().rect)
+                    assert!(frame.node(FILTER).is_none());
+                    [TITLE, ADD, OPTIONS].map(|key| frame.node(key).unwrap().rect)
                 });
         let (_, y) = title.centre();
         for x in [title.x + 4., title.x + title.w - 4.] {
@@ -1403,7 +1450,7 @@ fn split_floating_chats_heading_drags_beside_a_chat_or_inbox_and_keeps_buttons_l
             chat.mouse_up(&mut w.ws);
             assert!(chat.menu.is_none());
         }
-        for button in [filter, add, more] {
+        for button in [add, more] {
             let (x, y) = button.centre();
             assert!(chat.mouse_down(&mut w.ws, x, y, false));
             assert!(chat.take_window_request().is_none());
@@ -1529,8 +1576,6 @@ fn compact_new_room_owns_focus_waits_for_its_row_and_keeps_drafts_separate() {
         render(v, w);
     };
     press(&mut v, &mut w, NamedKey::F6);
-    let toolbar = v.accessibility_focus(v.slot).unwrap();
-    press(&mut v, &mut w, NamedKey::Tab);
     assert_eq!(v.compact_focus, Some(compact::Button::Create));
     let new_room = v.accessibility_focus(v.slot).unwrap();
     press(&mut v, &mut w, NamedKey::Enter);
@@ -1538,7 +1583,7 @@ fn compact_new_room_owns_focus_waits_for_its_row_and_keeps_drafts_separate() {
     press(&mut v, &mut w, NamedKey::Enter);
     assert!(v.ime_target().is_some());
     assert_eq!(v.nodes(v.slot).len(), 1);
-    assert!(!v.perform(toolbar, Action::Click, None));
+    assert!(!v.perform(new_room, Action::Click, None));
     type_words(&mut v, &mut w, "discard");
     render(&mut v, &w);
     let discarded = v.accessibility_focus(v.slot).unwrap();
@@ -1657,7 +1702,8 @@ fn compact_list_stays_pinned_opens_needs_you_and_retires_the_toolbar() {
         None,
         ModifiersState::empty()
     ));
-    assert_eq!(v.compact_focus, Some(Button::Unread));
+    assert!(!v.buttons().contains(&Button::Unread));
+    assert_eq!(v.compact_focus, Some(Button::Create));
     let former = v.accessibility_focus(v.slot).unwrap();
     assert!(v.nodes(v.slot).iter().any(|n| n.occurrence == former));
     assert!(v.roster.press_key(roster::ALL_THREADS));
@@ -1822,15 +1868,20 @@ fn compact_back_shows_three_and_surfaces_a_reply_beyond_the_three() {
     );
     assert!(v.requests());
     let items = v.menu.as_ref().unwrap().popup.items();
-    assert!(matches!(items[0], MenuAction::ThreadPick(pick) if pick.selected == Some(false)));
+    assert!(
+        matches!(items[0], MenuAction::ThreadPick(pick) if pick.key.part == roster::threads::NEW)
+    );
+    assert_eq!(items[1], MenuAction::Divider);
+    assert!(matches!(items[2], MenuAction::ThreadPick(pick) if pick.selected == Some(true)));
+    assert_eq!(items.last(), Some(&MenuAction::ThreadDetails));
     assert_eq!(
         items
             .iter()
             .filter(|item| matches!(item, MenuAction::ThreadPick(pick) if pick.selected.is_some()))
             .count(),
-        3
+        4
     );
-    assert!(v.choose(Some(0)));
+    assert!(v.choose(Some(3)));
     assert!(v.requests());
     assert_eq!(v.active, Some(ids[1]));
     assert!(v.thread_menu(row.id, (40., 46.)));
@@ -1861,6 +1912,97 @@ fn compact_back_shows_three_and_surfaces_a_reply_beyond_the_three() {
         ..v.scope.unwrap()
     })));
     assert!(v.on_list() && v.lane.is_none() && v.roster.thread_keys().is_empty());
+}
+
+#[test]
+fn compact_nested_room_keeps_the_members_own_sidebar() {
+    let _theme = crate::tests::lock_theme();
+    let (workspace, mut view, row) = compact_fixture();
+    let mut member = crate::bots::tests::bot(row.id, row.home, &row.name, false);
+    member.main_chat = row.main_chat;
+    let lead = crate::bots::tests::bot(BotId::mint(), row.home, "Lead", false);
+    let chat = ChatId::new();
+    let mut room = room_fixture(&RosterBot::from(lead.clone()), chat);
+    room.room.participants.push(ReferenceParticipant {
+        bot_id: member.id.as_uuid(),
+        name: row.name.clone(),
+        avatar: Some(row.avatar),
+        active: true,
+        deleted: false,
+    });
+    view.roster.inbox_fixture(
+        row.home,
+        vec![room],
+        vec![],
+        vec![member.clone(), lead.clone()],
+        0,
+    );
+    view.set_viewport(960., 614.);
+    assert!(view.open(row.clone(), row.main_chat));
+    render(&mut view, &workspace);
+    view.roster.compact_threads_fixture(
+        view.lane.as_mut().unwrap(),
+        &member,
+        &[row.main_chat, chat],
+        1,
+    );
+    assert!(view.roster.view_all_threads(row.id));
+    let target = view
+        .roster
+        .thread_keys()
+        .into_iter()
+        .find(|key| key.part == roster::threads::ROW)
+        .unwrap();
+    assert!(view.roster.press_key(target));
+    assert!(view.thread_requests());
+    assert_eq!(view.active, Some(chat));
+    assert!(
+        view.small()
+            .is_some_and(|open| open.room && open.bot.id == lead.id)
+    );
+    assert_eq!(
+        view.lane.as_ref().and_then(|lane| lane.bot()),
+        Some(member.id)
+    );
+    assert_eq!(view.roster.current_thread(member.id), Some(chat));
+    assert!(view.roster.lane_expanded());
+    assert!(view.roster.thread_keys().contains(&target));
+}
+
+#[test]
+fn view_all_threads_reveals_the_bots_sidebar_from_another_navigator() {
+    let _theme = crate::tests::lock_theme();
+    let (mut main, _, _, row) = launch();
+    main.explore.show_documents();
+    assert!(main.choose_bot_roster_action(Some(row.id), MenuAction::BotViewAllThreads));
+    assert!(main.explore.showing_bots());
+    assert!(
+        matches!(&main.tabs().active_tab().view, TabView::Bot(view) if view.bot() == Some(row.id))
+    );
+}
+
+#[test]
+fn compact_row_menu_opens_the_bot_sidebar() {
+    let _theme = crate::tests::lock_theme();
+    let (w, mut view, row) = compact_fixture();
+    view.set_viewport(400., 614.);
+    render(&mut view, &w);
+    assert!(view.roster.press_key(roster::more_key(row.id)));
+    assert!(view.requests());
+    let index = view
+        .menu
+        .as_ref()
+        .unwrap()
+        .popup
+        .items()
+        .iter()
+        .position(|action| *action == MenuAction::BotViewAllThreads)
+        .unwrap();
+    assert!(view.choose(Some(index)));
+    view.requests();
+    assert!(view.on_list());
+    assert!(view.roster.lane_expanded());
+    assert_eq!(view.lane.as_ref().and_then(|v| v.bot()), Some(row.id));
 }
 
 #[test]
@@ -1932,19 +2074,6 @@ fn compact_all_threads_finds_the_same_assignment_after_it_leaves_in_progress() {
             .unwrap()
             .occurrence
     };
-    let needs = tab(&v, Words::AssignmentNeedsYou);
-    let busy = tab(&v, Words::ThreadProgress);
-    let all = tab(&v, Words::QueueAll);
-    let order = v
-        .nodes(v.slot)
-        .into_iter()
-        .map(|n| n.occurrence)
-        .filter(|n| [needs, busy, all].contains(n))
-        .collect::<Vec<_>>();
-    assert_eq!(order, [needs, busy, all]);
-    assert!(named(&v, &thread.title).is_empty());
-    assert!(v.perform(busy, Action::Click, None));
-    render(&mut v, &w);
     let old = named(&v, &thread.title);
     assert_eq!(old.len(), 1);
     thread.state = State::Quiet;
@@ -1955,12 +2084,11 @@ fn compact_all_threads_finds_the_same_assignment_after_it_leaves_in_progress() {
     render(&mut v, &w);
     assert!(named(&v, &thread.title).is_empty());
     assert!(!v.perform(old[0], Action::Click, None));
-    assert!(v.perform(tab(&v, Words::QueueAll), Action::Click, None));
     v.queue.as_mut().unwrap().compact_all_fixture(&thread, "");
     render(&mut v, &w);
     assert_eq!(named(&v, "Planning room").len(), 1, "one Room");
     let room = named(&v, "Planning room")[0];
-    let search = tab(&v, Words::ThreadSearch);
+    let search = tab(&v, Words::QueueSearch);
     assert!(v.perform(
         search,
         Action::SetValue,
@@ -1987,6 +2115,13 @@ fn compact_all_threads_finds_the_same_assignment_after_it_leaves_in_progress() {
             .any(|(_, label, _, _)| label.contains("Current page title"))
     );
     assert!(!v.perform(room, Action::Click, None));
+    assert!(v.navigate_history(&w.ws, -1));
+    render(&mut v, &w);
+    assert!(v.in_queue && v.active.is_none());
+    assert_eq!(named(&v, "Weekly research").len(), 1);
+    assert!(named(&v, "Planning room").is_empty());
+    assert!(v.navigate_history(&w.ws, 1));
+    assert_eq!(v.active, Some(assigned));
 }
 
 #[test]
@@ -2087,17 +2222,18 @@ fn compact_card_and_chat_escape_separately_with_a_draft_and_old_controls_retire(
 }
 
 #[test]
-fn standalone_hides_its_rail_slot_until_docked_or_closed() {
+fn standalone_keeps_the_bots_rail_slot_shortcut_and_sidebar_selection() {
     use crate::panes::explore::NavigatorMode;
     let _theme = crate::tests::lock_theme();
     let (mut main, _, mut peer, _) = launch();
     let before = main.explore.rail_modes();
     assert!(before.contains(&NavigatorMode::Bots));
     main.explore.show_bots();
-    assert!(main.sync_standalone_chats(true));
+    let shortcut = main.explore.rail_shortcut(NavigatorMode::Bots);
     assert!(!main.sync_standalone_chats(true));
-    assert!(!main.explore.showing_bots());
-    assert!(!main.explore.rail_modes().contains(&NavigatorMode::Bots));
+    assert!(main.explore.showing_bots());
+    assert_eq!(main.explore.rail_modes(), before);
+    assert_eq!(main.explore.rail_shortcut(NavigatorMode::Bots), shortcut);
     peer.set_viewport(1100., 700.);
     assert!(peer.list_menu(roster::inbox::OPTIONS));
     let dock = peer
@@ -2115,11 +2251,11 @@ fn standalone_hides_its_rail_slot_until_docked_or_closed() {
     assert!(main.receive_chat_window(request.payload));
     assert!(main.explore.showing_bots());
     assert_eq!(main.explore.rail_modes(), before);
-    assert!(main.sync_standalone_chats(true));
-    assert!(main.explore.rail_shortcut(NavigatorMode::Bots).is_none());
+    assert!(!main.sync_standalone_chats(true));
+    assert_eq!(main.explore.rail_shortcut(NavigatorMode::Bots), shortcut);
     let rail = koru_draw::geometry::Rect::new(0., 0., 48., 1800.);
     assert_eq!(main.explore.nudge_rail_view(rail, 1, true), Some(0));
-    assert!(main.sync_standalone_chats(false));
+    assert!(!main.sync_standalone_chats(false));
     let mut reordered = before;
     reordered.swap(0, 1);
     assert_eq!(main.explore.rail_modes(), reordered);
@@ -2211,6 +2347,31 @@ fn personal_window_keeps_drafts_independent_and_its_close_addresses_one_bot() {
 }
 
 #[test]
+fn diagnostics_download_from_the_companion_menu_forwards_the_selected_bot() {
+    let _theme = crate::tests::lock_theme();
+    let (workspace, mut view, row) = compact_fixture();
+    view.set_viewport(400., 614.);
+    render(&mut view, &workspace);
+    assert!(view.roster.press_key(roster::more_key(row.id)));
+    assert!(view.requests());
+    let action = view
+        .menu
+        .as_ref()
+        .unwrap()
+        .popup
+        .items()
+        .iter()
+        .position(|item| *item == MenuAction::BotDownloadDiagnostics)
+        .unwrap();
+    assert!(view.choose(Some(action)));
+    let request = view.take_container_request().unwrap();
+    let (_, forwarded) = *request.payload.downcast::<(Scope, Forward)>().unwrap();
+    assert!(
+        matches!(forwarded, Forward::BotAction(bot, MenuAction::BotDownloadDiagnostics) if bot == row.id)
+    );
+}
+
+#[test]
 fn personal_menu_floats_from_chat_and_the_list_starts_a_thread_without_a_dock() {
     use koru_workspace_host::{FloatCommand, ItemAction};
     let _theme = crate::tests::lock_theme();
@@ -2218,6 +2379,14 @@ fn personal_menu_floats_from_chat_and_the_list_starts_a_thread_without_a_dock() 
     assert!(v.open(row.clone(), row.main_chat));
     render(&mut v, &w);
     assert!(v.current_menu((24., 45.)));
+    assert!(
+        v.menu
+            .as_ref()
+            .unwrap()
+            .popup
+            .items()
+            .contains(&MenuAction::BotSettings)
+    );
     let action = |v: &Chats, word| {
         v.menu
             .as_ref()
@@ -2245,9 +2414,13 @@ fn personal_menu_floats_from_chat_and_the_list_starts_a_thread_without_a_dock() 
     assert!(action(&v, Words::FloatBotBack).is_none());
     assert!(action(&v, Words::SmallChatFloat).is_none());
     let items = v.menu.as_ref().unwrap().popup.items();
-    assert_eq!(items[0], MenuAction::BotNewConversation);
+    assert_eq!(items[0], MenuAction::ChatList(Words::ChatsPin));
+    assert_eq!(items[1], MenuAction::Divider);
+    assert_eq!(items[2], MenuAction::BotNewConversation);
+    assert!(items.contains(&MenuAction::BotViewAllThreads));
+    assert!(items.contains(&MenuAction::BotDownloadDiagnostics));
     assert!(!items.contains(&MenuAction::Inbox(koru_chats_ui::inbox::ChatCommand::Find)));
-    assert!(v.choose(Some(0)));
+    assert!(v.choose(Some(2)));
     assert_eq!(v.active, Some(row.main_chat));
     assert_eq!(v.pending_thread, Some(row.id));
     assert!(v.back_to_list());
@@ -2258,13 +2431,14 @@ fn personal_menu_floats_from_chat_and_the_list_starts_a_thread_without_a_dock() 
     assert!(v.roster.press_key(roster::more_key(row.id)));
     assert!(v.requests());
     let items = v.menu.as_ref().unwrap().popup.items();
-    assert_eq!(items[0], MenuAction::BotNewConversation);
-    assert_eq!(items[1], MenuAction::FloatChat(Words::SmallChatFloat));
+    assert_eq!(items[0], MenuAction::ChatList(Words::ChatsPin));
+    assert_eq!(items[2], MenuAction::BotNewConversation);
+    assert_eq!(items[3], MenuAction::FloatChat(Words::SmallChatFloat));
     assert_eq!(
-        items[1].label(),
+        items[3].label(),
         MenuAction::FloatChat(Words::FloatChatOpen).label()
     );
-    assert!(v.choose(Some(1)));
+    assert!(v.choose(Some(3)));
     assert!(
         matches!(v.take_float_command(),Some(FloatCommand::Item{id,action:ItemAction::Pin(None),..}) if id==row.id.as_uuid())
     );

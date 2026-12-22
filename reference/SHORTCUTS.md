@@ -138,6 +138,7 @@ Chords are shown as this platform writes them.
 | | |
 | --- | --- |
 | `Shift+Tab` | Next approval mode |
+| `Ctrl+F` | Find in chat |
 | `Ctrl+End` | Jump to latest |
 | `Ctrl+Shift+↑` | Previous chat |
 | `Ctrl+Shift+↓` | Next chat |

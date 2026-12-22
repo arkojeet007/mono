@@ -11,6 +11,7 @@ mod assignment;
 mod card;
 pub use card::ReviewBody;
 mod controls;
+pub use controls::{Arrow as ReviewArrow, RunFacts as ReviewRunFacts, Spec as ReviewSpec};
 mod run_details;
 pub(crate) mod waiting;
 
@@ -23,6 +24,112 @@ pub struct QueuePill {
     pub routines: Vec<wire::RoutineShare>,
     pub more: bool,
 }
+struct CountControl(String, f32);
+
+impl koru_draw::el::Leaf for CountControl {
+    fn measure(&self, _: Option<f32>) -> (f32, f32) {
+        (self.1, ActionButton::H)
+    }
+
+    fn paint(
+        &self,
+        scene: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        rect: Rect,
+        _: &koru_draw::el::FrameCx,
+        state: koru_draw::el::ElState,
+    ) {
+        draw_count(
+            scene,
+            root,
+            engine,
+            rect,
+            &self.0,
+            state.hovered,
+            state.focused,
+            1.,
+        );
+    }
+}
+
+impl QueuePill {
+    /// The expanded pill for a review hosted outside the conversation.
+    pub fn control(engine: &mut TextEngine, label: String) -> koru_draw::el::El {
+        let width = count_width(engine, &label);
+        koru_draw::el::leaf("Routine review pill", CountControl(label, width)).semantic()
+    }
+}
+
+fn count_width(engine: &mut TextEngine, label: &str) -> f32 {
+    ActionButton::new(label, ActionStyle::Primary, Some(icons::CARET_DOWN)).width(engine)
+        + 2.0 * Space::S1.px(Profile::Desktop)
+}
+
+fn draw_count(
+    canvas: &mut Scene,
+    root: Affine,
+    engine: &mut TextEngine,
+    rect: Rect,
+    label: &str,
+    hovered: bool,
+    focused: bool,
+    turn: f32,
+) {
+    let p = theme::p();
+    let radius = rect.h * 0.5;
+    let shape = scene::rrect(rect.x, rect.y, rect.w, rect.h, radius);
+    let _scope = koru_draw::inspect::scope(
+        "Routine review pill",
+        "button",
+        root,
+        scene::rect(rect.x, rect.y, rect.w, rect.h),
+        |record| record.property("radius", "h / 2", "fully round"),
+    );
+    scene::fill(canvas, root, p.accent, &shape);
+    if hovered {
+        scene::fill(canvas, root, p.hover_tint, &shape);
+    }
+    if focused {
+        scene::stroke(
+            canvas,
+            root,
+            p.accent,
+            theme::BORDER_W,
+            &scene::rrect(
+                rect.x - 2.0,
+                rect.y - 2.0,
+                rect.w + 4.0,
+                rect.h + 4.0,
+                radius + 2.0,
+            ),
+        );
+    }
+    let text = engine.simple_layout(label, role::row());
+    let caret = engine
+        .icon_layout(icons::CARET_DOWN, ActionButton::ICON_SIZE)
+        .width();
+    let content = text.width() + ActionButton::GAP + caret;
+    let x = rect.x + (rect.w - content) * 0.5;
+    scene::draw_layout(
+        canvas,
+        root,
+        &text,
+        x,
+        koru_ui::text_field::baseline_centred_y(&text, rect.y, rect.h),
+        Some(p.on_accent),
+    );
+    paint_turning_caret(
+        canvas,
+        root,
+        engine,
+        Rect::new(x + text.width() + ActionButton::GAP, rect.y, caret, rect.h),
+        ActionButton::ICON_SIZE,
+        turn,
+        p.on_accent,
+    );
+}
+
 pub enum QueueRequest {
     Open { routine: Option<Uuid>, direct: bool },
     Menu,
@@ -50,6 +157,7 @@ enum MenuAnchor {
 
 #[derive(Default)]
 pub(crate) struct State {
+    profile: Option<Uuid>,
     pill: Option<QueuePill>,
     pill_token: Uuid,
     frozen: Option<QueuePill>,
@@ -129,6 +237,7 @@ pub(crate) struct State {
     menu_at: Option<Rect>,
     /// A clear waiting on the person's word: every Routine's, or one's.
     confirm: Option<Option<Uuid>>,
+    remember_clear: bool,
     /// The Routine to pause once its clear lands, at its revision.
     pause_after: Option<(Uuid, u32)>,
     /// A drag of the card's top edge: where it started, and the card's
@@ -167,6 +276,7 @@ pub(crate) struct State {
 const MENU_ROUTINES: usize = 8;
 
 thread_local! {
+    static SKIP_CLEAR_PROMPT: std::cell::RefCell<std::collections::HashSet<Uuid>> = Default::default();
     /// **The height the person dragged the card to** (Steven, 2026-11-25:
     /// "Allow me to grow the card vertically", "Remember the last high
     /// position"; 2026-11-27: "Remember the height of the card the user
@@ -181,6 +291,15 @@ thread_local! {
     /// fits a short one, and comes back when the window does. Per thread,
     /// so the UI's own and each test's apart.
     static REMEMBERED_HEIGHT: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
+}
+
+/// The local Profile's confirmation preference, shared by its Room, Bot and Inbox windows.
+pub fn skips_result_clear_confirmation(profile: Uuid) -> bool {
+    SKIP_CLEAR_PROMPT.with_borrow(|profiles| profiles.contains(&profile))
+}
+
+pub fn remember_result_clear_confirmation(profile: Uuid) {
+    SKIP_CLEAR_PROMPT.with_borrow_mut(|profiles| profiles.insert(profile));
 }
 
 /// The height the person last dragged a card to on this thread.
@@ -224,7 +343,7 @@ const LINK_SLOP: f32 = 4.0;
 /// One control of the review card, named rather than numbered: the header's
 /// arrows and close, and the footer's actions.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Part {
+pub enum Part {
     Previous,
     Next,
     #[default]
@@ -262,6 +381,8 @@ pub(crate) enum Part {
     ClearThese,
     /// The confirmation's *Clear*.
     ConfirmClear,
+    RememberClear,
+    AskPause,
     /// The confirmation's *Clear and pause the routine*.
     ConfirmPause,
     /// The confirmation's *Cancel*.
@@ -330,6 +451,8 @@ impl Part {
             Self::ShowEvery => "review-show-every",
             Self::ClearThese => "review-clear-these",
             Self::ConfirmClear => "review-clear-confirm",
+            Self::RememberClear => "review-remember-clear",
+            Self::AskPause => "review-ask-pause",
             Self::ConfirmPause => "review-clear-pause",
             Self::CancelClear => "review-clear-cancel",
             Self::Expand => "review-expand",
@@ -361,6 +484,8 @@ impl Part {
             Self::ShowEvery => 14,
             Self::ClearThese => 15,
             Self::ConfirmClear => 16,
+            Self::RememberClear => 27,
+            Self::AskPause => 28,
             Self::ConfirmPause => 17,
             Self::CancelClear => 18,
             Self::Expand => 19,
@@ -1215,10 +1340,16 @@ impl ChatSurface {
             return true;
         }
         self.review.filter = routine;
-        self.review.items.clear();
+        // The first page replaces the items on arrival. Keep the pager
+        // and the displayed result in place while the new filter loads.
+        if !self.review.open {
+            self.review.items.clear();
+        }
         self.review.next = None;
         self.review.advance = false;
-        self.review.selected = None;
+        if let Some(selected) = self.review.selected.take() {
+            self.review.shown = Some(selected);
+        }
         self.review.open = true;
         self.open_with_keys_in_composer();
         self.review.token = Uuid::new_v4();
@@ -1294,7 +1425,11 @@ impl ChatSurface {
             .review
             .frozen
             .as_ref()
-            .is_some_and(|p| p.more || p.routines.len() > MENU_ROUTINES)
+            // Only the Inbox can freeze a set of individual result IDs
+            // when the Bot has no main-chat sequence for a bulk clear.
+            .is_some_and(|p| {
+                p.more || p.routines.len() > MENU_ROUTINES || (p.results > 0 && p.through.is_none())
+            })
         {
             self.review.queue = Some(QueueRequest::Menu);
             return true;
@@ -1367,6 +1502,7 @@ impl ChatSurface {
                 .collect();
             return controls::Menu::new(&controls::MenuSpec {
                 id,
+                show_heading: true,
                 heading: t(self.lang, Words::BotsReviewCountMenu),
                 rows,
                 clear: None,
@@ -1405,6 +1541,7 @@ impl ChatSurface {
             pill.map_or_else(|| routines.iter().map(|s| s.results).sum(), |p| p.results);
         controls::Menu::new(&controls::MenuSpec {
             id,
+            show_heading: false,
             heading: t(self.lang, Words::BotsReviewShow),
             rows,
             clear: (results > 0).then(|| {
@@ -1737,6 +1874,18 @@ impl ChatSurface {
             (true, None) => !self.review.items.is_empty(),
         }
     }
+    /// Use the active Store Profile for review preferences when the surrounding
+    /// chat does not open a store-backed session of its own.
+    pub fn set_review_profile(&mut self, profile: Option<Uuid>) {
+        self.review.profile = profile;
+    }
+
+    fn review_clear_profile(&self) -> Option<Uuid> {
+        self.review
+            .profile
+            .or_else(|| self.profile.map(|id| id.as_uuid()))
+    }
+
     /// The footer's labelled actions: *Show more* reads on, *Retry* repeats
     /// a failed request, *Skip* dismisses a waiting result.
     fn review_actions(&self) -> Vec<(Part, String, bool)> {
@@ -1746,6 +1895,16 @@ impl ChatSurface {
         let mut actions = vec![];
         if let Some(routine) = self.review.confirm {
             let results: u64 = self.clear_shares(routine).map(|s| s.results).sum();
+            if self
+                .review_clear_profile()
+                .is_some_and(|id| !skips_result_clear_confirmation(id))
+            {
+                actions.push((
+                    Part::RememberClear,
+                    t(self.lang, Words::QueueRememberClear).into(),
+                    self.review.remember_clear,
+                ));
+            }
             actions.push((
                 Part::ConfirmClear,
                 koru_i18n::fill(
@@ -1896,6 +2055,20 @@ impl ChatSurface {
                     false,
                 ),
             );
+        }
+        if self
+            .review_clear_profile()
+            .is_some_and(skips_result_clear_confirmation)
+            && self.review.filter.is_some_and(|r| {
+                self.clear_shares(Some(r))
+                    .any(|s| s.enabled && s.revision > 0 && s.results > 0)
+            })
+        {
+            actions.push((
+                Part::AskPause,
+                t(self.lang, Words::BotsReviewClearAndPause).into(),
+                false,
+            ));
         }
         actions
     }
@@ -2564,7 +2737,10 @@ impl ChatSurface {
                 };
                 return self.show_only(Some(routine));
             }
-            Part::ClearAll | Part::ClearThese => {
+            Part::ClearAll | Part::ClearThese | Part::AskPause => {
+                if self.review.pending.is_some() {
+                    return false;
+                }
                 self.review.menu = false;
                 self.review.menu_at = None;
                 self.review.open = true;
@@ -2573,9 +2749,23 @@ impl ChatSurface {
                 } else {
                     self.review.filter
                 });
+                self.review.remember_clear = false;
+                if part != Part::AskPause
+                    && self
+                        .review_clear_profile()
+                        .is_some_and(skips_result_clear_confirmation)
+                {
+                    let sent = self.clear_reviews(bot, false);
+                    self.review.confirm = None;
+                    return sent;
+                }
                 self.review.scroll = 0.0;
                 self.review.cursor = Part::ConfirmClear;
                 self.focus = Focus::RoutineReview;
+                return true;
+            }
+            Part::RememberClear if self.review.confirm.is_some() => {
+                self.review.remember_clear = !self.review.remember_clear;
                 return true;
             }
             Part::CancelClear => {
@@ -2592,7 +2782,15 @@ impl ChatSurface {
                 if self.review.pending.is_some() {
                     return false;
                 }
-                return self.clear_reviews(bot, part == Part::ConfirmPause);
+                let submitted = self.clear_reviews(bot, part == Part::ConfirmPause);
+                if submitted
+                    && part == Part::ConfirmClear
+                    && self.review.remember_clear
+                    && let Some(profile) = self.review_clear_profile()
+                {
+                    remember_result_clear_confirmation(profile);
+                }
+                return submitted;
             }
             _ => {}
         }
@@ -2804,6 +3002,8 @@ impl ChatSurface {
             | Part::ClearAll
             | Part::ShowEvery
             | Part::ClearThese
+            | Part::RememberClear
+            | Part::AskPause
             | Part::ConfirmClear
             | Part::ConfirmPause
             | Part::CancelClear
@@ -2994,18 +3194,7 @@ impl ChatSurface {
         };
         let _panel =
             scene::floating_panel_scope(canvas, root, panel.x, panel.y, panel.w, panel.h, &style);
-        if full {
-            // The rule over the footer runs side to side, as the header's.
-            if let Some(footer) = footer {
-                let rule = scene::rect(
-                    panel.x,
-                    footer.y,
-                    panel.w,
-                    koru_draw::theme::BORDER_W as f32,
-                );
-                scene::fill(canvas, root, koru_draw::theme::p().panel_border, &rule);
-            }
-        } else {
+        if !full {
             // The top edge's grip: where the card is dragged taller.
             let grip_w = Space::S6.px(Profile::Desktop);
             let grip = scene::rrect(
@@ -3095,7 +3284,7 @@ impl ChatSurface {
             self.review.menu = false;
             return;
         };
-        let gap = Space::S1.px(Profile::Desktop);
+        let gap = Space::S1_5.px(Profile::Desktop);
         let top = self.viewport.y + gap;
         let bottom = self.viewport.y + self.viewport.h - gap;
         let (anchor, min_x, max_x, prefer_above) = match self.review.menu_anchor {
@@ -3129,12 +3318,17 @@ impl ChatSurface {
                 };
                 (
                     pill,
-                    self.viewport.x + gap,
-                    self.viewport.x + self.viewport.w - gap,
+                    self.viewport.x,
+                    self.viewport.x + self.viewport.w,
                     true,
                 )
             }
         };
+        // Leave room for the shadow at both edges of a narrow chat.
+        let inset = Space::S4
+            .px(Profile::Desktop)
+            .min((max_x - min_x).max(0.) * 0.1);
+        let (min_x, max_x) = (min_x + inset, max_x - inset);
         let room = (max_x - min_x).max(1.0);
         let menu = self.review_menu(thread.as_uuid());
         let w = menu.width(&mut self.engine, room);
@@ -3539,9 +3733,7 @@ impl ChatSurface {
     /// The pill's width: the compact action's content and air, and the
     /// extra its round ends need.
     pub(crate) fn review_control_width(&mut self, label: &str) -> f32 {
-        ActionButton::new(label, ActionStyle::Primary, Some(icons::CARET_DOWN))
-            .width(&mut self.engine)
-            + 2.0 * Space::S1.px(Profile::Desktop)
+        count_width(&mut self.engine, label)
     }
     /// **The review pill**: fully round, in the accent, its count and a
     /// chevron that turns up while the card is open and back as it closes.
@@ -3551,58 +3743,15 @@ impl ChatSurface {
         };
         self.review_chevron
             .set(self.review.open, std::time::Instant::now());
-        let p = theme::p();
-        let radius = rect.h * 0.5;
-        let shape = scene::rrect(rect.x, rect.y, rect.w, rect.h, radius);
-        let _scope = koru_draw::inspect::scope(
-            "Routine review pill",
-            "button",
-            root,
-            scene::rect(rect.x, rect.y, rect.w, rect.h),
-            |record| record.property("radius", "h / 2", "fully round"),
-        );
-        scene::fill(canvas, root, p.accent, &shape);
-        if rect.contains(self.pointer.0, self.pointer.1) {
-            scene::fill(canvas, root, p.hover_tint, &shape);
-        }
-        if self.focus == Focus::RoutineReview {
-            scene::stroke(
-                canvas,
-                root,
-                p.accent,
-                theme::BORDER_W,
-                &scene::rrect(
-                    rect.x - 2.0,
-                    rect.y - 2.0,
-                    rect.w + 4.0,
-                    rect.h + 4.0,
-                    radius + 2.0,
-                ),
-            );
-        }
-        let text = self.engine.simple_layout(&label, role::row());
-        let caret = self
-            .engine
-            .icon_layout(icons::CARET_DOWN, ActionButton::ICON_SIZE)
-            .width();
-        let content = text.width() + ActionButton::GAP + caret;
-        let x = rect.x + (rect.w - content) * 0.5;
-        scene::draw_layout(
-            canvas,
-            root,
-            &text,
-            x,
-            koru_ui::text_field::baseline_centred_y(&text, rect.y, rect.h),
-            Some(p.on_accent),
-        );
-        paint_turning_caret(
+        draw_count(
             canvas,
             root,
             &mut self.engine,
-            Rect::new(x + text.width() + ActionButton::GAP, rect.y, caret, rect.h),
-            ActionButton::ICON_SIZE,
+            rect,
+            &label,
+            rect.contains(self.pointer.0, self.pointer.1),
+            self.focus == Focus::RoutineReview,
             self.review_chevron.progress(),
-            p.on_accent,
         );
     }
     pub(crate) fn review_scroll(&mut self, delta: MouseScrollDelta) -> Option<bool> {

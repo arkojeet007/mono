@@ -26,7 +26,7 @@ impl Pill {
     }
     fn width(&self, e: &mut TextEngine) -> f32 {
         let width = |e: &mut TextEngine, s: &str| e.simple_layout(s, theme::role::meta()).width();
-        (self.leading() + width(e, &self.title) + GAP + width(e, &self.count) + PAD).ceil()
+        (self.leading() + width(e, &self.title) + GAP + width(e, &self.count) + PAD + 12.).ceil()
     }
 }
 impl Leaf for Pill {
@@ -45,15 +45,25 @@ impl Leaf for Pill {
         let p = cx.palette();
         let shape = scene::rrect(at.x, at.y, at.w, at.h, at.h / 2.);
         if self.selected {
-            scene::fill(scene, root, p.text, &shape);
+            scene::fill(scene, root, p.accent.with_alpha(0.09), &shape);
         }
         if state.hovered {
             scene::fill(scene, root, p.hover_tint, &shape);
         }
         if state.focused && koru_draw::focus::shown() {
             scene::stroke(scene, root, p.focus_ring, theme::BORDER_W * 2., &shape);
-        } else if !self.selected {
-            scene::stroke(scene, root, p.panel_border, theme::BORDER_W, &shape);
+        } else {
+            scene::stroke(
+                scene,
+                root,
+                if self.selected {
+                    p.accent
+                } else {
+                    p.panel_border
+                },
+                theme::BORDER_W,
+                &shape,
+            );
         }
         let x = |offset: f32, w: f32| {
             if self.rtl {
@@ -69,9 +79,10 @@ impl Leaf for Pill {
         } else if let Some(face) = self.face {
             koru_draw::face::Face::new(face, &self.title).draw_in(scene, root, engine, slot, p);
         }
-        let ink = if self.selected { p.panel_bg } else { p.text };
+        let ink = if self.selected { p.accent } else { p.text };
+        let trailing = if self.selected { PAD + 12. } else { PAD + 6. };
         let count = engine.simple_layout(&self.count, theme::role::meta());
-        let available = at.w - self.leading() - PAD - GAP - count.width();
+        let available = at.w - self.leading() - trailing - GAP - count.width();
         let words = engine.elided(&self.title, theme::role::meta(), available.max(0.));
         let name = engine.simple_layout(&words, theme::role::meta());
         if name.width() <= available {
@@ -93,16 +104,63 @@ impl Leaf for Pill {
             scene,
             root,
             &count,
-            x(at.w - PAD - count.width(), count.width()),
+            x(at.w - trailing - count.width(), count.width()),
             scene::centre_y_in(&count, at),
             Some(dim),
         );
+        if self.selected {
+            let close = engine.simple_layout("×", theme::role::ui());
+            scene::draw_layout(
+                scene,
+                root,
+                &close,
+                x(at.w - 16., close.width()),
+                scene::centre_y_in(&close, at),
+                Some(ink),
+            );
+        }
         scene.pop_layer();
     }
 }
 
 impl Page<'_> {
-    pub(super) fn chips(&mut self, count: u64) -> El {
+    pub(super) fn overflow_choice(&mut self, chip: &Chip) -> El {
+        let name = Self::chip_label(self.lang, chip).replace(['\r', '\n'], " ");
+        let count = number(self.lang, chip.count);
+        let mark = match chip.filter {
+            Filter::Room(id) => self.small_avatar(id, true, &name, None),
+            Filter::ListedBot(id) | Filter::Bot(id) => {
+                self.small_avatar(id, false, &name, chip.avatar)
+            }
+            Filter::Routine(_) | Filter::Chats(_) => {
+                let symbol = if matches!(chip.filter, Filter::Routine(_)) {
+                    icons::CLOCK
+                } else {
+                    icons::CHATS_CIRCLE
+                };
+                icon(symbol, IconSize::M)
+                    .decorative()
+                    .ink(Ink::Secondary)
+                    .w(quiet::SMALL_FACE)
+                    .h(quiet::SMALL_FACE)
+            }
+        };
+        self.nav_action(
+            Action::Filter(Some(chip.filter)),
+            format!("{name} · {count}"),
+            vec![
+                mark,
+                text(name).role(roles::ROW).truncate().fill(),
+                note(count),
+            ],
+        )
+        .gap(Space::S2)
+        .pad_x(Space::S2)
+        .pad_y(Space::S1)
+        .min_h(Metric::new("QUEUE_CHOICE", 32.))
+    }
+
+    pub(super) fn chips(&mut self, review: Option<(El, f32)>) -> El {
         let l = self.lang;
         let v = self.view;
         let active = match (v.root, v.filter) {
@@ -114,39 +172,13 @@ impl Page<'_> {
                 .or(v.filter),
             _ => v.filter,
         };
-        let chips: Vec<_> = v
-            .chips
-            .iter()
-            .filter(|c| c.count != 0 || Some(c.filter) == active)
-            .collect();
+        let chips: Vec<_> = v.chips.iter().filter(|c| c.count != 0).collect();
         let selected = chips.iter().position(|c| Some(c.filter) == active);
-        let all_label = if v.root.is_none() {
-            QueueAllBots
-        } else {
-            QueueAll
-        };
-        let mut choices = vec![(
-            None,
-            Pill {
-                title: t(l, all_label).into(),
-                count: number(l, count),
-                face: None,
-                faces: None,
-                selected: active.is_none(),
-                rtl: l.is_rtl(),
-            },
-        )];
-        let mut available = self.width - GAP;
+        let mut choices = Vec::new();
+        let mut available = self.width + GAP;
         let mut widths = Vec::new();
         let mut shown = 0;
         crate::input_engine::with(|engine| {
-            let first = choices[0].1.width(engine).min(if chips.is_empty() {
-                available.max(0.)
-            } else {
-                self.width * 0.48
-            });
-            widths.push(first);
-            available -= first;
             for (i, c) in chips.iter().enumerate() {
                 let faces = match c.filter {
                     Filter::Room(id) => self.room_faces(id, 20),
@@ -155,7 +187,7 @@ impl Page<'_> {
                 let title = if faces.is_some() {
                     c.label.clone()
                 } else {
-                    self.chip_label(c)
+                    Self::chip_label(self.lang, c)
                 };
                 let pill = Pill {
                     title: title.replace(['\r', '\n'], " "),
@@ -179,27 +211,26 @@ impl Page<'_> {
         let overflow = shown < chips.len();
         let more = if overflow { 36. } else { 0. };
         if overflow {
-            let budget = self.width - widths[0] - 2. * GAP - more;
-            while shown > 0 && widths[1..=shown].iter().map(|w| w + GAP).sum::<f32>() > budget {
+            let budget = self.width - GAP - more;
+            while shown > 0 && widths[..shown].iter().map(|w| w + GAP).sum::<f32>() > budget {
                 shown -= 1;
             }
             if budget >= 82. {
                 shown = shown.max(1);
             }
-            if shown > 0
-                && let Some(i) = selected
-                && i >= shown
-            {
-                choices.swap(shown, i + 1);
-                widths.swap(shown, i + 1);
-            }
             if shown > 0 {
-                let left = budget - widths[1..shown].iter().sum::<f32>() - shown as f32 * GAP;
-                widths[shown] = widths[shown].min(left);
+                if let Some(i) = selected.filter(|&i| i >= shown) {
+                    choices.swap(shown - 1, i);
+                    widths.swap(shown - 1, i);
+                }
+                let left =
+                    budget - widths[..shown - 1].iter().sum::<f32>() - (shown - 1) as f32 * GAP;
+                widths[shown - 1] = widths[shown - 1].min(left);
             }
         }
+        let used = widths[..shown].iter().sum::<f32>() + shown as f32 * GAP + more;
         let mut parts = Vec::new();
-        for ((filter, pill), width) in choices.into_iter().zip(widths).take(shown + 1) {
+        for ((filter, pill), width) in choices.into_iter().zip(widths).take(shown) {
             let label = format!("{} · {}", pill.title, pill.count);
             let selected = pill.selected;
             parts.push(
@@ -224,12 +255,22 @@ impl Page<'_> {
             );
         }
         parts.push(spacer());
-        if l.is_rtl() {
-            parts.reverse();
+        let mut below = None;
+        if let Some((button, width)) = review {
+            if used + width + 2. * GAP <= self.width || shown == 0 && !overflow {
+                parts.push(button);
+            } else {
+                below = Some(across(l, "Review selection", vec![spacer(), button]));
+            }
         }
-        row("Queue filters")
-            .gap(Space::S1_5)
-            .items_center()
-            .children(parts)
+        let filters = across(l, "Queue filters", parts).gap(Space::S1_5);
+        if let Some(button) = below {
+            col("Queue controls")
+                .gap(Space::S2)
+                .child(filters)
+                .child(button)
+        } else {
+            filters
+        }
     }
 }

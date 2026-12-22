@@ -31,32 +31,6 @@ const DEVICE_WIDTH: Metric = Metric::new("BOT_DEVICE_WIDTH", 274.);
 const PREVIEW: Metric = Metric::new("BOT_SETTINGS_AVATAR", 88.);
 const SWATCH: Metric = Metric::new("BOT_SETTINGS_SWATCH", 32.);
 
-struct TabIndicator(bool);
-impl koru_draw::el::Leaf for TabIndicator {
-    fn measure(&self, _width: Option<f32>) -> (f32, f32) {
-        (0., koru_draw::theme::BORDER_W as f32 * 2.)
-    }
-    fn paint(
-        &self,
-        scene: &mut vello::Scene,
-        root: vello::kurbo::Affine,
-        _engine: &mut TextEngine,
-        at: Rect,
-        cx: &koru_draw::el::FrameCx,
-        _state: koru_draw::el::ElState,
-    ) {
-        if self.0 {
-            use koru_draw::scene;
-            scene::fill(
-                scene,
-                root,
-                Ink::Primary.of(cx.palette()),
-                &scene::rect(at.x, at.y, at.w, at.h),
-            );
-        }
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Page {
     General,
@@ -117,6 +91,12 @@ fn section(key: Key, label: Words) -> El {
         .name(label)
 }
 impl BotView {
+    pub(crate) fn select_settings_page(&mut self, page: Page) {
+        if let Some((_, key, _, _)) = TABS.iter().find(|(p, ..)| *p == page) {
+            self.perform_page_action(*key);
+        }
+    }
+
     pub(crate) fn take_manage_providers(&mut self) -> bool {
         std::mem::take(&mut self.manage_providers)
     }
@@ -244,7 +224,13 @@ impl BotView {
                 .selected(selected)
                 .states(&super::super::actions::ICON_STATES)
                 .child(body)
-                .child(leaf("Active tab underline", TabIndicator(selected)).decorative());
+                .child(
+                    leaf(
+                        "Active tab underline",
+                        crate::bots::TabIndicator(selected, Ink::Primary),
+                    )
+                    .decorative(),
+                );
             if compact {
                 item = item.fill();
             }

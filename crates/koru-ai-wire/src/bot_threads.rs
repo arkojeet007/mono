@@ -73,6 +73,11 @@ pub enum Command {
         thread: ChatId,
         bot: BotId,
     },
+    RemoveRoomMember {
+        id: Uuid,
+        thread: ChatId,
+        bot: BotId,
+    },
     SetRoomLead {
         id: Uuid,
         thread: ChatId,

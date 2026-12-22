@@ -145,6 +145,7 @@ mod file_citations;
 mod footer;
 mod layout_cache;
 mod link_card;
+pub use link_card::reveal_label_key;
 mod link_preview;
 mod live_markdown;
 mod managed;
@@ -153,7 +154,11 @@ mod managed_failure;
 mod managed_navigation;
 mod managed_questions;
 mod managed_review;
-pub use managed_review::{QueuePill, QueueRequest, ReviewBody, waiting::waiting_row};
+pub use managed_review::{
+    Part as ReviewPart, QueuePill, QueueRequest, ReviewArrow, ReviewBody, ReviewRunFacts,
+    ReviewSpec, remember_result_clear_confirmation, skips_result_clear_confirmation,
+    waiting::waiting_row,
+};
 pub mod importance;
 mod managed_save;
 mod managed_surface;
@@ -3264,9 +3269,15 @@ impl ChatSurface {
         &mut self,
         width: f32,
     ) -> Option<(Layout<Brush>, Vec<(FooterLink, Layout<Brush>, f32, f32)>)> {
-        let line = self.footer_line()?.to_owned();
-        let links: Vec<(FooterLink, Layout<Brush>)> = self
-            .footer_link_kinds()
+        let line = self.footer_line()?;
+        let kinds = self.footer_link_kinds();
+        let line = match self.room_failure_name() {
+            Some(name) if kinds.iter().any(|k| matches!(k, FooterLink::Failure(_))) => {
+                format!("{name} · {line}")
+            }
+            _ => line.to_owned(),
+        };
+        let links: Vec<(FooterLink, Layout<Brush>)> = kinds
             .into_iter()
             .map(|kind| {
                 let words = match kind {
@@ -3587,6 +3598,22 @@ impl ChatSurface {
         if self.showing_setup() {
             return self.setup_mouse_down(x, y);
         }
+        if let Some(message) = self.destination_open {
+            let (panel, field, save) = self.save_popover();
+            if save.contains(x, y) {
+                return self.start_export(message);
+            }
+            if field.contains(x, y) {
+                self.focus = Focus::SaveName;
+                self.save_name.click(&mut self.engine, field, x, y);
+                return true;
+            }
+            if !panel.contains(x, y) {
+                self.destination_open = None;
+                self.focus = Focus::Composer;
+            }
+            return true;
+        }
         // The composer and every control on it are hit where they are now:
         // centred under an empty chat's greeting, or at the bottom.
         self.composer_rect();
@@ -3642,7 +3669,6 @@ impl ChatSurface {
         if !self.chat_model_open
             && !self.tool_mode_open
             && !self.tool_access_open
-            && self.destination_open.is_none()
             && let Some(handled) = self.review_press(x, y)
         {
             return handled;
@@ -3689,22 +3715,6 @@ impl ChatSurface {
                 };
                 self.conversation_scroll =
                     self.conversation_scroll.clamp(0.0, scrollbar.max_scroll);
-            }
-            return true;
-        }
-        if let Some(message) = self.destination_open {
-            let (panel, field, save) = self.save_popover();
-            if save.contains(x, y) {
-                return self.start_export(message);
-            }
-            if field.contains(x, y) {
-                self.focus = Focus::SaveName;
-                self.save_name.click(&mut self.engine, field, x, y);
-                return true;
-            }
-            if !panel.contains(x, y) {
-                self.destination_open = None;
-                self.focus = Focus::Composer;
             }
             return true;
         }
@@ -4773,6 +4783,16 @@ impl ChatSurface {
             self.draw_setup(canvas, root);
         } else {
             self.draw_chat(canvas, root, host, caret_on);
+            // Replies can sit under the composer or on a review card. Both
+            // overlays belong above the complete chat, including the card.
+            self.draw_destination_picker(canvas, root);
+            self.copy_feedback.draw(
+                canvas,
+                root,
+                &mut self.engine,
+                self.viewport,
+                Instant::now(),
+            );
         }
         if let Some(confirm) = &self.confirm {
             confirm.draw(
@@ -10205,6 +10225,7 @@ impl ChatSurface {
             let markdown = format_usage_report(report);
             messages.push(MessageLayout {
                 bot_prose: false,
+                side_actions: false,
                 id: None,
                 top: 0.0,
                 role: ChatRole::Assistant,
@@ -10296,6 +10317,7 @@ impl ChatSurface {
             // Under the running reply's id, so its work is placed above it.
             messages.push(live.unwrap_or_else(|| MessageLayout {
                 bot_prose: bot,
+                side_actions: false,
                 id: running,
                 top: 0.0,
                 role: ChatRole::Assistant,
@@ -10340,6 +10362,9 @@ impl ChatSurface {
             (anchor_id, focus_id)
         });
         self.diagrams.sync(&mut messages);
+        for message in &mut messages {
+            message.side_actions = self.side_actions_fit(message, width);
+        }
         self.message_layouts = messages;
         self.ensure_bot_activity(width);
         self.rebuild_managed_cards(width);
@@ -10437,6 +10462,7 @@ impl ChatSurface {
         let links = doc_links::with_web_links(&display, links);
         MessageLayout {
             bot_prose: self.bot_chat_flow(),
+            side_actions: false,
             id: None,
             top: 0.0,
             role: ChatRole::User,
@@ -11062,11 +11088,13 @@ impl ChatSurface {
                             );
                         }
                         if message.role == ChatRole::User {
-                            draw_user_document_icons(
+                            draw_inline_object_icons(
                                 canvas,
                                 root,
                                 &mut self.engine,
-                                message,
+                                &message.display,
+                                &message.layout,
+                                &message.links,
                                 card.x + message.padding_x(),
                                 text_y,
                                 &self.bot_faces,
@@ -11297,6 +11325,20 @@ impl ChatSurface {
                                     block_y,
                                 );
                             }
+                            if block.text.starts_with(doc_links::BOT_CHIP_LEAD) {
+                                draw_inline_object_icons(
+                                    canvas,
+                                    root,
+                                    &mut self.engine,
+                                    &block.text,
+                                    &block.layout,
+                                    &block.links,
+                                    card.x + message.padding_x(),
+                                    block_y,
+                                    &self.bot_faces,
+                                    false,
+                                );
+                            }
                         }
                         block_y += block.height() + block.gap_after();
                     }
@@ -11455,14 +11497,6 @@ impl ChatSurface {
             koru_ui::scrollbar::draw(canvas, root, scrollbar, active);
         }
         self.draw_jump_button(canvas, root);
-        self.draw_destination_picker(canvas, root);
-        self.copy_feedback.draw(
-            canvas,
-            root,
-            &mut self.engine,
-            self.viewport,
-            Instant::now(),
-        );
     }
 
     fn source_link_at(&self, x: f32, y: f32) -> Option<String> {
@@ -11695,17 +11729,28 @@ impl ChatSurface {
             let h = self.shown_message_height(message);
             let card_y = area.y - self.conversation_scroll + message.top;
             let card = message_card(area, card_y, h, message);
-            // The person's own card, and its actions to its left.
-            if message.role == ChatRole::User && message.id.is_some() {
-                let on_actions = self
-                    .reply_actions(message)
-                    .enumerate()
-                    .any(|(slot, _)| self.reply_action_rect(message, card, slot).contains(x, y));
-                if on_actions || card.contains(x, y) {
+            if message.id.is_none() {
+                continue;
+            }
+            if message.role == ChatRole::User || message.side_actions {
+                if card.contains(x, y) {
                     return Some(index);
                 }
+                if y >= card.y + card.h - ACTION_H && y <= card.y + card.h {
+                    let count = self.reply_actions(message).count();
+                    if count > 0 {
+                        // Keep the controls visible while crossing the gutter
+                        // or a gap between icons. Only buttons take clicks.
+                        let first = self.reply_action_rect(message, card, 0);
+                        let last = self.reply_action_rect(message, card, count - 1);
+                        if x >= first.x.min(card.x) && x <= (last.x + last.w).max(card.x + card.w) {
+                            return Some(index);
+                        }
+                    }
+                }
+                continue;
             }
-            if message.role == ChatRole::Assistant && message.id.is_some() {
+            if message.role == ChatRole::Assistant {
                 let actions = message
                     .state
                     .is_terminal()
@@ -13655,11 +13700,13 @@ pub(crate) fn draw_link_icons_with(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_user_document_icons(
+fn draw_inline_object_icons(
     canvas: &mut Scene,
     root: Affine,
     engine: &mut TextEngine,
-    message: &MessageLayout,
+    text: &str,
+    layout: &Layout<Brush>,
+    links: &[koru_markdown::LinkSpan],
     ox: f32,
     oy: f32,
     faces: &HashMap<uuid::Uuid, u8>,
@@ -13672,7 +13719,7 @@ fn draw_user_document_icons(
     } else {
         theme::p().document.fg
     };
-    for link in &message.links {
+    for link in links {
         enum UserChipIcon {
             Bot(uuid::Uuid, String),
             Skill,
@@ -13691,15 +13738,15 @@ fn draw_user_document_icons(
             UserChipIcon::Skill | UserChipIcon::Document => doc_links::CHIP_LEAD,
         };
         let end = link.range.start + lead.len();
-        if message.display.get(link.range.start..end) != Some(lead) {
+        if text.get(link.range.start..end) != Some(lead) {
             continue;
         }
         let selection = Selection::new(
-            Cursor::from_byte_index(&message.layout, link.range.start, Affinity::Downstream),
-            Cursor::from_byte_index(&message.layout, end, Affinity::Upstream),
+            Cursor::from_byte_index(layout, link.range.start, Affinity::Downstream),
+            Cursor::from_byte_index(layout, end, Affinity::Upstream),
         );
         let mut drawn = false;
-        selection.geometry_with(&message.layout, |box_, _| {
+        selection.geometry_with(layout, |box_, _| {
             if drawn {
                 return;
             }

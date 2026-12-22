@@ -75,6 +75,14 @@ pub(crate) struct ChatLabels {
     link: Option<BotsLink>,
     started: bool,
     work: Work,
+    missing_appearances: Vec<(BotId, ChatId)>,
+    appearance_read: Option<(
+        crate::bots_hub::Scope,
+        std::sync::mpsc::Receiver<super::link::TabAppearances>,
+    )>,
+    appearance_retry: Option<std::time::Instant>,
+    appearance_backoff: std::time::Duration,
+    appearance_vouching: super::link::Vouching,
 }
 
 impl ChatLabels {
@@ -164,7 +172,87 @@ impl ChatLabels {
     /// Whether an answer is owed: the one reason the window keeps a wake
     /// clock for this read.
     pub(crate) fn awaiting(&self) -> bool {
-        !self.asking.is_empty()
+        !self.asking.is_empty() || self.appearance_read.is_some()
+    }
+
+    pub(crate) fn restore_tabs(&mut self, tabs: Vec<(BotId, ChatId)>) {
+        self.missing_appearances = tabs;
+        self.appearance_read = None;
+        self.appearance_retry = None;
+        self.appearance_backoff = std::time::Duration::ZERO;
+        self.appearance_vouching.reset();
+    }
+
+    pub(crate) fn appearance_retry(&self) -> Option<std::time::Instant> {
+        self.appearance_retry
+    }
+
+    fn delay_appearances(&mut self, now: std::time::Instant) {
+        use std::time::Duration;
+        self.appearance_backoff =
+            (self.appearance_backoff * 2).clamp(Duration::from_secs(1), Duration::from_secs(30));
+        self.appearance_retry = Some(now + self.appearance_backoff);
+    }
+
+    pub(crate) fn restored_appearances(
+        &mut self,
+        scope: Option<crate::bots_hub::Scope>,
+        now: std::time::Instant,
+    ) -> Vec<(ChatId, koru_workspace_host::settings::BotTabAppearance)> {
+        if let Some((requested, receiver)) = &self.appearance_read {
+            if Some(*requested) != scope {
+                self.appearance_read = None;
+            } else {
+                let result = match receiver.try_recv() {
+                    Ok(result) => result,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => return Vec::new(),
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        super::link::TabAppearances {
+                            failure: Some(Failure::Unanswered),
+                            ..Default::default()
+                        }
+                    }
+                };
+                self.appearance_read = None;
+                if let Some(error) = &result.failure
+                    && matches!(
+                        self.appearance_vouching.read_failed(error, now),
+                        super::link::Reread::Again | super::link::Reread::Unvouched
+                    )
+                {
+                    self.missing_appearances
+                        .retain(|(_, chat)| !result.rows.iter().any(|(id, _)| id == chat));
+                    if !self.missing_appearances.is_empty() {
+                        self.delay_appearances(now);
+                    }
+                } else {
+                    self.missing_appearances.clear();
+                }
+                return result.rows;
+            }
+        }
+        if scope.is_none() {
+            self.appearance_retry = None;
+            return Vec::new();
+        }
+        if !self.missing_appearances.is_empty()
+            && self.appearance_retry.is_none_or(|at| now >= at)
+            && let Some(scope) = scope
+            && let Some(link) = &self.link
+        {
+            let (reply, receiver) = std::sync::mpsc::sync_channel(1);
+            if link.send(Command::TabAppearances {
+                workspace: scope.workspace,
+                tabs: self.missing_appearances.clone(),
+                reply,
+            }) {
+                self.appearance_retry = None;
+                self.appearance_read = Some((scope, receiver));
+            } else {
+                self.delay_appearances(now);
+            }
+        }
+        Vec::new()
     }
 
     /// Fold what the link answered, and say what each read found. Never

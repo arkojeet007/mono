@@ -176,7 +176,16 @@ impl ChatSurface {
         true
     }
 
-    pub fn set_bot_faces(&mut self, faces: std::collections::HashMap<uuid::Uuid, u8>) -> bool {
+    pub fn set_bot_faces(&mut self, mut faces: std::collections::HashMap<uuid::Uuid, u8>) -> bool {
+        // The Room carries its own identities, even in a detached window or
+        // when the sidebar roster has no individual Bot rows.
+        if let Some(room) = self.room_info() {
+            faces.extend(
+                room.participants
+                    .iter()
+                    .filter_map(|p| Some((p.bot_id, p.avatar?))),
+            );
+        }
         if self.bot_faces == faces {
             return false;
         }

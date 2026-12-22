@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Routine content in the existing context frame. No second surface or reader.
 //!
-//! **The list, then one Routine's page** (Steven's design, 2026-11-24): a
-//! count with *+ Add*, then each Routine as its name, when it runs in words
-//! and its switch; a name opens its page — *All routines*, its name, timing
-//! and task, *Edit* and *Run now*, and its runs, each opening its card.
+//! Each routine opens its schedule, run and edit actions, and history.
+//! Its title menu holds metrics, access and deletion.
 //! The switch shows the state the owner last confirmed and nothing else: a
 //! control on its way is said in words beside it and cannot be pressed.
 use super::{BotView, context_library::Surface, controls::ToggleLeaf};
@@ -16,7 +14,7 @@ use koru_ai_core::{
 use koru_delegate_core::ScheduleId;
 use koru_delegate_schedule::ScheduleState;
 use koru_draw::{
-    el::{El, Key, Role, col, leaf, row, spacer, text},
+    el::{El, Key, Role, col, leaf, row, text},
     text::TextEngine,
     theme::{Ink, Space, roles},
 };
@@ -41,7 +39,6 @@ pub(crate) fn toggle_key(schedule: ScheduleId) -> Key {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum RoutineAsk {
     Delete,
-    Note,
     /// One of the Bot's seen lists, to open as a note.
     Seen,
 }
@@ -55,16 +52,8 @@ pub(crate) fn seen_key(list: &str) -> Key {
     }
     Key::model(hash, "seen-list")
 }
-pub(crate) fn metrics_key(schedule: ScheduleId) -> Key {
-    Key::model(schedule.as_uuid().as_u128(), "routine-metrics")
-}
-/// A Routine's *Instructions*, on its page: opens them as a note.
-pub(crate) fn instructions_key(schedule: ScheduleId) -> Key {
-    Key::model(schedule.as_uuid().as_u128(), "routine-instructions")
-}
-/// A Routine's *Delete*, on its page (2026-11-24).
-pub(crate) fn delete_key(schedule: ScheduleId) -> Key {
-    Key::model(schedule.as_uuid().as_u128(), "routine-delete")
+pub(crate) fn menu_key(schedule: ScheduleId) -> Key {
+    Key::model(schedule.as_uuid().as_u128(), "routine-menu")
 }
 pub(crate) fn test_key(schedule: ScheduleId) -> Key {
     Key::model(schedule.as_uuid().as_u128(), "routine-test")
@@ -91,6 +80,7 @@ pub(crate) struct Data {
     stale: bool,
     notice: Option<Words>,
     expanded: Option<ScheduleId>,
+    showing_access: bool,
     detail: crate::bots::routines::detail::Data,
     controls: control::Data,
     activity: Activity,
@@ -113,6 +103,8 @@ pub(crate) enum Action {
     Refresh,
     RefreshDetail,
     Details(ScheduleId),
+    Menu(ScheduleId),
+    AccessPage(ScheduleId, bool),
     Open(ChatId),
     Review(uuid::Uuid),
     /// The row's switch.
@@ -120,8 +112,6 @@ pub(crate) enum Action {
     Test(ScheduleId),
     /// *Delete* on its page: the window asks first.
     Delete(ScheduleId),
-    /// *Instructions* on its page: the window opens them as a note.
-    Instructions(ScheduleId),
     Metrics(ScheduleId),
     /// Open the conversation whose Run waits for a decision.
     Decide(ChatId),
@@ -194,7 +184,7 @@ impl Data {
     fn item_keys(&self, item: &BotRoutineListItem, enabled_only: bool) -> Vec<Key> {
         let mut keys = Vec::new();
         let id = item.schedule_id;
-        if self.expanded.is_some_and(|selected| selected != id) {
+        if self.showing_access || self.expanded.is_some_and(|selected| selected != id) {
             return keys;
         }
         if self.expanded.is_none()
@@ -203,21 +193,14 @@ impl Data {
         {
             keys.push(toggle_key(id));
         }
+        if self.expanded == Some(id) {
+            keys.push(menu_key(id));
+        }
         if self.expanded == Some(id)
             && switchable(item).is_some()
             && (!enabled_only || self.test_enabled(item))
         {
             keys.push(test_key(id));
-        }
-        if self.expanded == Some(id) && switchable(item).is_some() {
-            keys.push(instructions_key(id));
-            keys.push(metrics_key(id));
-        }
-        if self.expanded == Some(id)
-            && switchable(item).is_some()
-            && (!enabled_only || self.controllable())
-        {
-            keys.push(delete_key(id));
         }
         if self.deciding(item).is_some() && (!enabled_only || (!self.loading && !self.stale)) {
             keys.push(decide_key(id));
@@ -258,6 +241,7 @@ impl Data {
             stale: state.stale,
             notice: state.notice,
             expanded: state.expanded,
+            showing_access: state.showing_access && state.expanded.is_some(),
             detail: state.detail.data(),
             controls: state.controls_data(),
             activity: Activity::default(),
@@ -277,7 +261,7 @@ impl Data {
     fn seen_keys(&self) -> impl Iterator<Item = Key> + '_ {
         self.seen
             .iter()
-            .filter(|_| self.expanded.is_some())
+            .filter(|_| self.expanded.is_some() && !self.showing_access)
             .map(|(name, _)| seen_key(name))
     }
     /// With what the window knows of the Bot's conversations at work, and
@@ -291,7 +275,21 @@ impl Data {
         self.creatable = allowed;
         self
     }
+    pub(super) fn overview(&self) -> bool {
+        self.expanded.is_none()
+    }
+    pub(super) fn searchable(&self) -> bool {
+        self.overview() && self.page.as_ref().is_some_and(|page| page.items.len() > 3)
+    }
+    fn matches_query(&self, item: &BotRoutineListItem, query: &str, lang: Lang) -> bool {
+        self.expanded.is_some()
+            || query.is_empty()
+            || self.name_of(item, lang).to_lowercase().contains(query)
+    }
     pub fn keys(&self) -> Vec<Key> {
+        self.matching_keys("", Lang::En)
+    }
+    pub(super) fn matching_keys(&self, query: &str, lang: Lang) -> Vec<Key> {
         let mut keys = Vec::new();
         if self.expanded.is_some() {
             keys.push(BACK);
@@ -303,7 +301,9 @@ impl Data {
         }
         if let Some(page) = &self.page {
             for item in by_next_run(page) {
-                keys.extend(self.item_keys(item, true));
+                if self.matches_query(item, query, lang) {
+                    keys.extend(self.item_keys(item, true));
+                }
             }
         }
         keys.extend(detail::keys(self, true));
@@ -324,7 +324,11 @@ impl Data {
             return Some(Action::Add);
         }
         if key == BACK {
-            return Some(Action::All);
+            return if self.showing_access {
+                Some(Action::AccessPage(self.expanded?, false))
+            } else {
+                Some(Action::All)
+            };
         }
         if key == REFRESH {
             return Some(Action::Refresh);
@@ -343,14 +347,8 @@ impl Data {
             if key == test_key(id) {
                 return Some(Action::Test(id));
             }
-            if key == delete_key(id) {
-                return Some(Action::Delete(id));
-            }
-            if key == metrics_key(id) {
-                return Some(Action::Metrics(id));
-            }
-            if key == instructions_key(id) {
-                return Some(Action::Instructions(id));
+            if key == menu_key(id) {
+                return Some(Action::Menu(id));
             }
             if key == decide_key(id) {
                 let chat = self.deciding(item)?;
@@ -385,40 +383,43 @@ impl Data {
         self.stale || self.notice.is_some()
     }
     pub fn content(&self, surface: &Surface, engine: &mut TextEngine, lang: Lang) -> El {
-        let mut content = col("Routine overview").gap(Space::S2).pad(Space::S3);
+        let mut content = col("Routine overview").gap(Space::S3).pad_y(Space::S4);
         content = content.child(if self.expanded.is_some() {
-            row("All routines").child(link(BACK, t(lang, Words::BotsRoutineAllBack), false))
+            row("Back to routines").child(
+                link(
+                    BACK,
+                    t(
+                        lang,
+                        if self.showing_access {
+                            Words::Back
+                        } else {
+                            Words::BotsRoutineAllBack
+                        },
+                    ),
+                    false,
+                )
+                .ink(Ink::Secondary),
+            )
         } else {
             let count = self.page.as_ref().map_or(0, |page| page.items.len());
-            row("Routine list heading")
-                .items_center()
+            let label = if count == 1 {
+                t(lang, Words::BotsRoutinesCountOne).to_owned()
+            } else {
+                fill(t(lang, Words::BotsRoutinesCount), &[&count.to_string()])
+            };
+            super::context_library::list_heading("Routine list heading", "Routines count", &label)
                 .pad_start(Space::S2)
-                .child(
-                    text(
-                        if count == 1 {
-                            t(lang, Words::BotsRoutinesCountOne).to_owned()
-                        } else {
-                            fill(t(lang, Words::BotsRoutinesCount), &[&count.to_string()])
-                        }
-                        .to_uppercase(),
-                    )
-                    .name_text(if count == 1 {
-                        t(lang, Words::BotsRoutinesCountOne).to_owned()
-                    } else {
-                        fill(t(lang, Words::BotsRoutinesCount), &[&count.to_string()])
-                    })
-                    .named("Routines count")
-                    .role(roles::META)
-                    .ink(Ink::Secondary)
-                    .emphasis(true)
-                    .fill(),
-                )
                 .child(link(
                     ADD,
                     t(lang, Words::BotsRoutineAddShort),
                     !self.creatable,
                 ))
         });
+        if self.overview()
+            && let Some(field) = surface.search_field(lang)
+        {
+            content = content.child(field);
+        }
         if self.controls.native_retry {
             content = content.child(
                 row("Unconfirmed Routine command")
@@ -459,17 +460,29 @@ impl Data {
                 content = content.child(line(t(lang, Words::BotsRoutinesEmpty)));
                 content = content.child(line(t(lang, Words::BotsRoutineCreateHint)));
             }
+            let query = surface.query();
+            let mut matched = false;
             for item in by_next_run(page) {
+                if !self.matches_query(item, &query, lang) {
+                    continue;
+                }
+                matched = true;
                 if self.expanded == Some(item.schedule_id) {
                     content = content.child(self.page_of(item, surface, engine, lang));
                 } else if self.expanded.is_none() {
                     content = content.child(self.group(item, surface, engine, lang));
                 }
             }
+            if !query.is_empty() && !matched && !page.items.is_empty() {
+                content = content.child(line(fill(
+                    t(lang, Words::UiLabNoResults),
+                    &[&surface.search_value()],
+                )));
+            }
         }
         // **What the Routines have already reported** (2026-11-25): each
         // seen list, with how many items it holds; a name opens it.
-        if self.expanded.is_some() && !self.seen.is_empty() {
+        if self.expanded.is_some() && !self.showing_access && !self.seen.is_empty() {
             let heading = t(lang, Words::BotsSeenLists);
             content = content.child(
                 row("Seen lists heading")
@@ -656,7 +669,7 @@ impl Data {
         let name = self.name_of(item, lang);
         // One line, cut with an ellipsis (2026-11-24: "Don't let the routine
         // title wrap"); its page says it whole.
-        let mut words = col("Routine words").fill().gap(Space::S0_5).child(
+        let mut words = col("Routine words").fill().gap(Space::S1).child(
             text(name.clone())
                 .named("Routine name")
                 .name_text(name.clone())
@@ -680,7 +693,7 @@ impl Data {
         let mut head = row("Routine heading")
             .gap(Space::S2)
             .pad_x(Space::S2)
-            .pad_y(Space::S1_5)
+            .pad_y(Space::S2_5)
             .radius(koru_draw::theme::Radius::M)
             .items_center()
             .id(details_key(id))
@@ -766,8 +779,7 @@ impl Data {
         self.status_lines(item, surface, engine, lang, &name, group)
     }
 
-    /// **One Routine's page**: its name, when it runs, its task, *Edit* and
-    /// *Run now*, then its runs.
+    /// The selected routine's schedule, actions and run history.
     fn page_of(
         &self,
         item: &BotRoutineListItem,
@@ -777,84 +789,106 @@ impl Data {
     ) -> El {
         let id = item.schedule_id;
         let name = self.name_of(item, lang);
+        let title = text(name.clone())
+            .named("Routine name")
+            .semantics(Role::Heading)
+            .name_text(name.clone())
+            .role(roles::POPOVER_HEADING)
+            .emphasis(true)
+            .fill()
+            .wrap();
+        let mut heading = row("Routine detail heading")
+            .items_center()
+            .gap(Space::S2)
+            .child(title);
+        if !self.showing_access {
+            heading = heading.child(
+                row("Routine options")
+                    .id(menu_key(id))
+                    .radius(koru_draw::theme::Radius::M)
+                    .items_center()
+                    .pad(Space::S1)
+                    .states(&LINK_STATES)
+                    .hit()
+                    .focusable()
+                    .semantics(Role::Button)
+                    .name_text(t(lang, Words::A11yMoreActions))
+                    .child(
+                        koru_draw::el::icon(
+                            koru_draw::icons::DOTS_THREE,
+                            koru_draw::theme::IconSize::M,
+                        )
+                        .decorative(),
+                    ),
+            );
+        }
         let mut page = col("Routine")
             .id(Key::model(id.as_uuid().as_u128(), "routine-group"))
             .semantics(Role::Group)
             .name_text(name.clone())
-            .gap(Space::S1)
-            .child(
-                text(name.clone())
-                    .named("Routine name")
-                    .semantics(Role::Heading)
-                    .name_text(name.clone())
-                    .role(roles::ROW)
-                    .emphasis(true)
-                    .wrap(),
-            );
-        if let Some(timing) = timing_words(item, lang) {
-            page = page.child(
-                text(timing.clone())
-                    .name_text(timing)
-                    .named("Routine timing")
-                    .role(roles::META)
-                    .ink(Ink::Secondary)
-                    .wrap(),
-            );
+            .gap(Space::S2)
+            .child(heading);
+        if self.showing_access {
+            return page.child(detail::content(self, surface, engine, lang));
         }
-        // **The instructions are a note, not this page's text** (2026-11-24:
-        // "Don't display the context of the routine in the context pane").
-        // The link opens them in a tab, to read and edit.
-        if switchable(item).is_some() {
-            let metrics = t(lang, Words::MetricsView);
-            page = page.child(row("Routine metrics").child(
-                link(metrics_key(id), metrics, false).name_text(format!("{metrics}: {name}")),
-            ));
-            let label = t(lang, Words::BotsRoutineInstructions);
-            page = page.child(row("Routine instructions").pad_top(Space::S1).child(
-                link(instructions_key(id), label, false).name_text(format!("{label}: {name}")),
-            ));
+        let schedule = self
+            .detail
+            .held
+            .as_ref()
+            .filter(|d| d.schedule_id == id && !self.detail.stale && !self.detail.loading)
+            .and_then(|d| match &d.live {
+                RoutineDetailLive::Current { recurrence, .. } => Some(rule_words(recurrence, lang)),
+                _ => None,
+            })
+            .or_else(|| timing_words(item, lang));
+        let timing = [schedule, detail::next(self, item, lang)]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+        if !timing.is_empty() {
+            page = page.child(line(timing).named("Routine timing"));
         }
         page = self.status_lines(item, surface, engine, lang, &name, page);
-        let mut actions = row("Routine actions").gap(Space::S2);
-        // *Delete* stands apart, at the start, in the destructive ink
-        // (2026-11-24: "Add support for deleting routines").
-        if switchable(item).is_some() {
-            let label = t(lang, Words::BotsRoutineDelete).to_owned();
-            actions = actions.child(
-                surface
-                    .button_styled(
-                        engine,
-                        delete_key(id),
-                        label.clone(),
-                        !self.controllable(),
-                        Some(koru_ui::button::ActionStyle::Destructive),
-                    )
-                    .name_text(format!("{label}: {name}")),
-            );
-        }
-        actions = actions.child(spacer());
-        actions = actions.child(surface.button(
+        let (edit_width, edit) = detail::button(
+            surface,
             engine,
             detail::EDIT_TIMING,
-            t(lang, Words::BotsRoutineEdit).into(),
+            t(lang, Words::RoutineEditorHeading),
+            koru_draw::icons::PENCIL,
             !self.timing,
-        ));
-        if switchable(item).is_some() {
-            let label = match self.controls.doing(id) {
-                Some(control::Doing::Testing) => t(lang, Words::BotsRoutineTestStarting).into(),
-                _ => t(lang, Words::BotsRoutineRunNow).to_owned(),
-            };
-            actions = actions.child(
-                surface
-                    .button(
-                        engine,
-                        test_key(id),
-                        label.clone(),
-                        !self.test_enabled(item),
-                    )
-                    .name_text(format!("{label}: {name}")),
+        );
+        let actions = if switchable(item).is_some() {
+            let label = t(
+                lang,
+                if self.controls.doing(id) == Some(control::Doing::Testing) {
+                    Words::BotsRoutineTestStarting
+                } else {
+                    Words::BotsRoutineRunNow
+                },
             );
-        }
+            let (run_width, run) = detail::button(
+                surface,
+                engine,
+                test_key(id),
+                label,
+                koru_draw::icons::PLAY,
+                !self.test_enabled(item),
+            );
+            let run = run.name_text(format!("{label}: {name}"));
+            let profile = koru_draw::theme::Profile::Desktop;
+            let width = surface.area.w - 2. * surface.horizontal_inset().px(profile);
+            if run_width + edit_width + Space::S2.px(profile) > width {
+                col("Routine actions")
+                    .gap(Space::S1)
+                    .child(row("Run action").child(run))
+                    .child(row("Edit action").child(edit))
+            } else {
+                row("Routine actions").gap(Space::S2).child(run).child(edit)
+            }
+        } else {
+            row("Routine actions").child(edit)
+        };
         page.child(actions.pad_y(Space::S1))
             .child(detail::content(self, surface, engine, lang))
     }
@@ -870,10 +904,14 @@ fn timing_words(item: &BotRoutineListItem, lang: Lang) -> Option<String> {
     else {
         return None;
     };
-    Some(crate::schedule_words::format_parts(
+    Some(rule_words(rule, lang))
+}
+
+fn rule_words(rule: &koru_recurrence::RecurrenceRule, lang: Lang) -> String {
+    crate::schedule_words::format_parts(
         rule.cron().parts(),
         &koru_i18n::time::LocaleFormat::for_system(Some(lang.tag()), None),
-    ))
+    )
 }
 
 /// A row or link that acts: lit under the pointer, ringed under the keyboard.
@@ -939,6 +977,23 @@ pub(crate) fn date(lang: Lang, ms: i64) -> String {
 /// first, soonest at the top; a paused one, or one whose next run is not
 /// known, after them in the order the service listed it. Drawn and walked by
 /// the keyboard in this one order.
+pub(super) fn upcoming(state: &Routines, lang: Lang) -> Vec<(String, String)> {
+    let Some(page) = &state.held else {
+        return vec![];
+    };
+    let data = Data::from_state(state);
+    by_next_run(page)
+        .into_iter()
+        .filter_map(|item| {
+            Some((
+                data.name_of(item, lang),
+                crate::format::absolute_local(lang, next_at(item)?),
+            ))
+        })
+        .take(3)
+        .collect()
+}
+
 fn by_next_run(page: &BotRoutineListPage) -> Vec<&BotRoutineListItem> {
     let mut items: Vec<_> = page.items.iter().collect();
     items.sort_by_key(|item| next_at(item).map_or((true, i64::MAX), |at| (false, at)));
@@ -1008,7 +1063,10 @@ impl BotView {
         )
     }
     /// Send one owner control, or say that nothing was sent.
-    fn send_routine_control(&mut self, command: Option<crate::bots::link::Command>) -> bool {
+    pub(crate) fn send_routine_control(
+        &mut self,
+        command: Option<crate::bots::link::Command>,
+    ) -> bool {
         let Some(command) = command else {
             return false;
         };
@@ -1056,14 +1114,8 @@ impl BotView {
                 let command = self.routines.test_routine(schedule);
                 self.send_routine_control(command)
             }
-            Action::Metrics(_) => false, // Handled by the window.
-            Action::Instructions(schedule) => {
-                let Some(name) = self.routines.name(schedule) else {
-                    return false;
-                };
-                self.routine_request = Some(Box::new((RoutineAsk::Note, Some(schedule), name)));
-                true
-            }
+            Action::AccessPage(schedule, open) => self.routines.set_access_page(schedule, open),
+            Action::Menu(_) | Action::Metrics(_) => false, // Handled by the window.
             Action::Delete(schedule) => {
                 let Some(name) = self
                     .routines
@@ -1127,12 +1179,6 @@ impl BotView {
         } else {
             None
         }
-    }
-    /// The Routine whose *Instructions* were asked for, and its name, taken
-    /// once: the window opens them as a note.
-    pub(crate) fn take_routine_note_request(&mut self) -> Option<(ScheduleId, String)> {
-        let (schedule, name) = self.take_routine_request(RoutineAsk::Note)?;
-        Some((schedule?, name))
     }
     /// The Routine whose *Delete* was pressed, and its name, taken once:
     /// the window asks first.

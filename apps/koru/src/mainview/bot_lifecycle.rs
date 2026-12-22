@@ -50,6 +50,30 @@ impl MainView {
         })
     }
 
+    /// A Room can be inspecting another member's schedules. Discard a pending
+    /// edit if that member has left or the person switched away.
+    pub(super) fn routine_context_tab_mut(&mut self, tab: u64, bot: BotId) -> Option<&mut BotView> {
+        if let Some(editor) = self
+            .queue
+            .editor
+            .as_mut()
+            .filter(|e| e.tab == tab && e.view.bot() == Some(bot))
+        {
+            return Some(&mut editor.view);
+        }
+        self.panes.iter_groups_mut().find_map(|(_, group)| {
+            group
+                .tabs_mut()
+                .iter_mut()
+                .find_map(|open| match &mut open.view {
+                    TabView::Bot(view) if open.id == tab && view.context_bot() == Some(bot) => {
+                        Some(view)
+                    }
+                    _ => None,
+                })
+        })
+    }
+
     /// The tab that asked, mutably ([`Self::asking_bot_tab`]).
     pub(super) fn asking_bot_tab_mut(&mut self, tab: u64, bot: BotId) -> Option<&mut BotView> {
         self.panes.iter_groups_mut().find_map(|(_, group)| {
@@ -137,10 +161,12 @@ impl MainView {
         if view.take_chat_context() {
             let chat = view.chat_id();
             let at = to_window(view.thread_anchor());
+            if view.room_panel().is_some() {
+                return self.room_notch(at);
+            }
             let picks = self.explore.bots_mut().thread_picker(bot, chat);
             if !picks.is_empty() {
-                let mut items: Vec<_> = picks.into_iter().map(MenuAction::ThreadPick).collect();
-                items.push(MenuAction::ThreadDetails);
+                let items = super::context_menu::thread_items(picks);
                 return self.open_subject_menu_hung(
                     MenuSubject::BotChat { bot, tab, chat },
                     items,
@@ -345,7 +371,7 @@ impl MainView {
                 }
             }
             ConfirmSubject::DeleteRoutine { bot, tab, schedule } => {
-                match self.asking_bot_tab_mut(*tab, *bot) {
+                match self.routine_context_tab_mut(*tab, *bot) {
                     Some(view) => {
                         view.delete_routine(*schedule);
                     }

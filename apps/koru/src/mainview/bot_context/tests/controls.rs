@@ -156,6 +156,28 @@ fn next_line(at_ms: i64) -> String {
 }
 
 #[test]
+fn routine_search_filters_rendered_and_actionable_rows_together() {
+    use crate::bots::view::context_library::SEARCH;
+    use winit::keyboard::{Key, ModifiersState, NamedKey};
+    let (mut v, _w) = on_document();
+    let bot = bot();
+    let items: Vec<_> = (0..12).map(|i| paused(&format!("Digest {i}"))).collect();
+    let hidden = details_key(items[0].schedule_id);
+    let found = details_key(items[11].schedule_id);
+    setup(&mut v, &bot, listing(&bot, items));
+    assert_eq!(label(&v, SEARCH).as_deref(), Some("Search routines"));
+    assert!(v.bot_context_action(SEARCH));
+    let mods = ModifiersState::empty();
+    assert!(v.bot_context_key(&Key::Character("11".into()), Some("11"), mods));
+    assert!(says(&v, "Digest 11") && !says(&v, "Digest 0"));
+    assert!(!v.bot_context.keys().contains(&hidden));
+    assert!(v.bot_context.action(hidden).is_none());
+    assert!(v.bot_context.action(found).is_some());
+    assert!(v.bot_context_key(&Key::Named(NamedKey::Escape), None, mods));
+    assert!(says(&v, "Digest 0") && v.bot_context.action(hidden).is_some());
+}
+
+#[test]
 fn routine_control_list_shows_each_routines_next_time_and_true_state() {
     let (mut v, _w) = on_document();
     let bot = bot();
@@ -357,10 +379,19 @@ fn routine_control_zone_line_for_an_owner_and_a_non_owner() {
             }
         }
         detail_answer(&mut v, &tx, &bot, seq, id, Ok(detail));
-        assert!(says(&v, line), "{line}: {}", lines(&v));
-        // Only the owning computer knows the exact next time of a floating
-        // rule; the viewer's zone is never put in its place.
-        assert_eq!(says(&v, &next_line(at)), owned);
+        let timing = lines(&v);
+        assert_eq!(timing.contains("Next: Owner local"), !owned, "{timing}");
+        assert!(v.bot_context_action(EDIT_TIMING));
+        assert_eq!(
+            v.delegation
+                .as_ref()
+                .unwrap()
+                .routine
+                .as_ref()
+                .unwrap()
+                .zone,
+            line
+        );
     }
 }
 
@@ -378,6 +409,11 @@ fn routine_control_access_edit_is_unavailable_while_on_and_says_why() {
     let listed = listing(&bot, vec![on, off]);
     let (commands, tx) = setup(&mut v, &bot, listed.clone());
     select_detail(&mut v, &commands, &tx, &bot, on_id);
+    assert!(v.bot_context_action(crate::bots::view::context_routines::menu_key(on_id)));
+    assert!(v.run_menu_action_for_test(
+        crate::mainview::MenuSubject::Routine { schedule: on_id },
+        crate::mainview::MenuAction::RoutineAccess
+    ));
     // On: the control is there, cannot be pressed, and the reason is said.
     assert_eq!(disabled(&v, CHANGE_ACCESS), Some(true));
     assert!(!v.bot_context_action(CHANGE_ACCESS));
@@ -393,6 +429,8 @@ fn routine_control_access_edit_is_unavailable_while_on_and_says_why() {
     ));
     assert!(lines(&v).contains("Access at setup"));
 
+    // Back from access returns to this routine; back again opens the list.
+    assert!(v.bot_context_action(crate::bots::view::context_routines::BACK));
     // Paused: the choices open on what the Routine has.
     assert!(v.bot_context_action(crate::bots::view::context_routines::BACK));
     assert!(v.bot_context_action(details_key(id)));
@@ -405,6 +443,10 @@ fn routine_control_access_edit_is_unavailable_while_on_and_says_why() {
         id,
         Ok(detail_page(&bot, &listed, id)),
     );
+    assert!(v.run_menu_action_for_test(
+        crate::mainview::MenuSubject::Routine { schedule: id },
+        crate::mainview::MenuAction::RoutineAccess
+    ));
     assert_eq!(disabled(&v, CHANGE_ACCESS), Some(false));
     assert!(!says(&v, "Pause this Routine to change its access."));
     assert!(v.bot_context_action(CHANGE_ACCESS));
@@ -501,6 +543,22 @@ fn routine_level_form_accessibility_and_an_independent_retry() {
     let host = modal.routine_creation.as_mut().unwrap();
     assert_eq!(host.importance, Level::Low);
     assert!(host.set_support(true));
+    assert!(modal.controls().contains(&Hit::PriorityPicker));
+    assert!(!modal.controls().contains(&Hit::Importance(Level::High)));
+    modal.activate_with_engine(&mut v.engine, Hit::PriorityPicker);
+    assert_eq!(modal.focused(), Some(Hit::Importance(Level::Low)));
+    assert!(!modal.controls().contains(&Hit::Submit));
+    assert_eq!(
+        modal.key(
+            &mut v.engine,
+            &InputKey::Named(NamedKey::Escape),
+            None,
+            ModifiersState::empty()
+        ),
+        crate::mainview::delegate::modal::Outcome::Keep,
+    );
+    assert_eq!(modal.focused(), Some(Hit::PriorityPicker));
+    modal.activate_with_engine(&mut v.engine, Hit::PriorityPicker);
     let options =
         crate::bots::view::routine_modal::form::published(&mut v.engine, modal, v.viewport);
     let low = options
@@ -508,7 +566,9 @@ fn routine_level_form_accessibility_and_an_independent_retry() {
         .find(|o| o.hit == Hit::Importance(Level::Low))
         .unwrap();
     assert_eq!(low.selected, Some(true));
-    assert!(low.label.contains("Last in your queue"));
+    assert!(low.bounds.is_some());
+    assert_eq!(options.len(), 3);
+    assert!(low.label.contains("Low"));
     assert!(modal.controls().contains(&Hit::Importance(Level::High)));
     modal.activate_with_engine(&mut v.engine, Hit::Importance(Level::High));
     modal.schedule_name.set_text(&mut v.engine, "New morning");
@@ -534,13 +594,9 @@ fn routine_level_form_accessibility_and_an_independent_retry() {
             _ => {}
         }
     }
-    reply(
-        &mut v,
-        &tx,
-        &bot,
-        definition.unwrap(),
-        id,
-        Ok(confirmed(id, BotRoutineControlAction::Edit, true)),
+    assert!(
+        definition.is_none(),
+        "the definition waits for priority confirmation"
     );
     assert!(!v.maintain_routine_timing());
     tx.send(Answer::CreatedRoutine {
@@ -566,7 +622,7 @@ fn routine_level_form_accessibility_and_an_independent_retry() {
     let mut retry = None;
     for cmd in commands.try_iter() {
         match cmd {
-            Command::RoutineControl { .. } => panic!("the confirmed definition was repeated"),
+            Command::RoutineControl { .. } => panic!("the owner has not confirmed priority"),
             Command::CreateRoutine { request, .. } => retry = Some(request),
             _ => {}
         }
@@ -584,6 +640,22 @@ fn routine_level_form_accessibility_and_an_independent_retry() {
     })
     .unwrap();
     held(&mut v).shown_pass(None);
+    assert!(v.maintain_routine_timing());
+    let seq = commands
+        .try_iter()
+        .find_map(|cmd| match cmd {
+            Command::RoutineControl { seq, .. } => Some(seq),
+            _ => None,
+        })
+        .expect("save definition after the owner confirms priority");
+    reply(
+        &mut v,
+        &tx,
+        &bot,
+        seq,
+        id,
+        Ok(confirmed(id, BotRoutineControlAction::Edit, true)),
+    );
     assert!(v.maintain_routine_timing());
     assert!(v.delegation.is_none());
 }
@@ -965,14 +1037,14 @@ fn routines_follow_the_design() {
     assert!(!says(&v, "Look for posts that mention Koru."));
     for line in [
         "← All routines",
-        "Instructions: Mentions of Koru",
-        "Edit",
+        "More actions",
+        "Edit routine",
         "Run now: Mentions of Koru",
         "Runs",
     ] {
         assert!(says(&v, line), "{line}: {}", lines(&v));
     }
-    // Edit: the Routine form, prefilled, saving the task too.
+    // Edit previews the current instructions. A settings save preserves them.
     assert!(v.bot_context_action(EDIT_TIMING));
     let modal = v.delegation.as_mut().expect("the Edit dialog");
     assert!(
@@ -983,22 +1055,21 @@ fn routines_follow_the_design() {
     );
     assert_eq!(modal.objective.value(), "Look for posts that mention Koru.");
     let ring = modal.controls();
-    assert!(ring.contains(&Hit::Objective) && ring.contains(&Hit::Submit));
+    assert!(ring.contains(&Hit::EditInstructions) && ring.contains(&Hit::Submit));
+    assert!(!ring.contains(&Hit::Objective));
     assert!(
         !ring
             .iter()
             .any(|hit| matches!(hit, Hit::ScheduleAdvanced | Hit::ScheduleZoned))
     );
-    modal
-        .objective
-        .set_text(&mut v.engine, "Look for posts and draft replies.");
+    modal.schedule_name.set_text(&mut v.engine, "Koru mentions");
     let outcome = modal.activate_with_engine(&mut v.engine, Hit::Submit);
     let modal::Outcome::SaveRoutineTiming { objective, .. } = &outcome else {
         panic!("Save is the Routine's edit")
     };
     assert_eq!(
         objective.as_deref(),
-        Some("Look for posts and draft replies.")
+        Some("Look for posts that mention Koru.")
     );
     v.delegation = None;
     // New routine: no suggestions; *Advanced* after Monthly.
@@ -1075,24 +1146,27 @@ fn routines_follow_the_design() {
 /// the list confirmed.
 #[test]
 fn delete_on_a_routines_page_asks_then_sends_one_delete() {
-    use crate::bots::view::context_routines::delete_key;
+    use crate::bots::view::context_routines::menu_key;
     let (mut v, _w) = on_document();
     let bot = bot();
     let row = routine("Morning reading", true, RoutineNextObservation::Inactive {});
     let id = row.schedule_id;
     let (commands, _tx) = setup(&mut v, &bot, listing(&bot, vec![row]));
     assert!(
-        !v.bot_context.keys().contains(&delete_key(id)),
+        !v.bot_context.keys().contains(&menu_key(id)),
         "on its page only"
     );
     assert!(v.bot_context_action(details_key(id)));
-    assert_eq!(disabled(&v, delete_key(id)), Some(false));
+    assert!(v.bot_context_action(menu_key(id)));
+    let menu = v.menu.as_ref().unwrap();
     assert_eq!(
-        label(&v, delete_key(id)).as_deref(),
-        Some("Delete: Morning reading")
+        menu.items(),
+        crate::mainview::context_menu::routine_detail_items().as_slice()
     );
-
-    assert!(v.bot_context_action(delete_key(id)));
+    assert!(v.run_menu_action_for_test(
+        crate::mainview::MenuSubject::Routine { schedule: id },
+        crate::mainview::MenuAction::RoutineDelete
+    ));
     let (confirm, subject) = v.confirm.as_ref().expect("asks first");
     assert_eq!(confirm.title(), "Delete “Morning reading”?");
     assert!(
@@ -1106,7 +1180,10 @@ fn delete_on_a_routines_page_asks_then_sends_one_delete() {
         "a no sends nothing"
     );
 
-    assert!(v.bot_context_action(delete_key(id)));
+    assert!(v.run_menu_action_for_test(
+        crate::mainview::MenuSubject::Routine { schedule: id },
+        crate::mainview::MenuAction::RoutineDelete
+    ));
     assert!(v.settle_confirm(true));
     let sent: Vec<_> = commands
         .try_iter()
@@ -1128,28 +1205,186 @@ fn delete_on_a_routines_page_asks_then_sends_one_delete() {
     assert!(says(&v, "Deleting…"));
 }
 
-/// **A Routine's instructions are a note** (2026-11-24): its page shows an
-/// *Instructions* link, never the text; the link opens the note in a tab,
-/// once; the note reads the Routine, saves itself a moment after typing
-/// stops, at the revision read, and a Bot's edit first is not overwritten.
+#[test]
+fn inbox_editor_loads_the_routine_without_opening_its_bot_chat() {
+    use crate::mainview::delegate::Hit;
+    use koru_api_client::bot_routines as wire;
+    let (mut v, _w) = on_document();
+    let bot = bot();
+    let row = routine("Read the news", true, RoutineNextObservation::Inactive {});
+    let id = row.schedule_id;
+    let listed = listing(&bot, vec![row]);
+    assert!(v.open_queue(Default::default()));
+    let tab = v.tabs().active_tab().id;
+    let scope = v.bots_scope(v.current_workspace().unwrap()).unwrap();
+    let (link, commands, answers) = BotsLink::test_pair();
+    let mut owner = BotView::with_link(bot.id, bot.main_chat, link);
+    owner.know_bot_for_test(bot.clone());
+    assert!(v.start_card_editor(owner, bot.id, id, tab, scope));
+    assert!(v.delegation.is_none());
+    let seq = commands
+        .try_iter()
+        .find_map(|command| match command {
+            Command::ReadRoutineDetail {
+                seq,
+                bot: target,
+                schedule,
+                ..
+            } if target == bot.id && schedule == id => Some(seq),
+            _ => None,
+        })
+        .expect("reads the requested routine directly");
+    let mut detail = detail_page(&bot, &listed, id);
+    detail.objective = Some("Read the news".into());
+    detail_answer_to(&answers, &bot, seq, id, detail);
+    assert!(v.sync_queue());
+    assert_eq!(v.tabs().active_tab().id, tab);
+    assert!(matches!(v.tabs().active_tab().view, TabView::BotQueue(_)));
+    let modal = v.delegation.as_ref().expect("editor over the Inbox");
+    assert_eq!(modal.schedule_name.value(), "Read the news");
+    assert!(modal.routine_creation.as_ref().unwrap().editing);
+    let switch =
+        crate::bots::view::routine_modal::form::published(&mut v.engine, modal, v.viewport)
+            .into_iter()
+            .find(|control| control.hit == Hit::RoutineEnabled)
+            .unwrap();
+    assert_eq!(switch.selected, Some(true));
+    let at = switch.bounds.unwrap();
+    assert!(v.delegation_mouse_down(at.x + at.w / 2., at.y + at.h / 2.));
+    let (seq, request) = commands
+        .try_iter()
+        .find_map(|command| match command {
+            Command::NativeRoutineControl {
+                seq,
+                command:
+                    wire::Command::Enable {
+                        id: request,
+                        routine,
+                        enabled: false,
+                        ..
+                    },
+                ..
+            } if routine == id.as_uuid() => Some((seq, request)),
+            _ => None,
+        })
+        .expect("directly loaded routine can be paused");
+    let modal = v.delegation.as_ref().unwrap();
+    assert!(modal.routine.as_ref().unwrap().on);
+    assert!(!modal.controls().contains(&Hit::Submit));
+    let BotResponse::RoutineControl { control } =
+        confirmed(id, BotRoutineControlAction::Pause, false)
+    else {
+        unreachable!()
+    };
+    answers
+        .send(Answer::NativeRoutineControl {
+            seq,
+            bot: bot.id,
+            schedule: id,
+            result: Ok(wire::Response::Enabled {
+                request,
+                control,
+                first_enabled: false,
+                replayed: false,
+            }),
+        })
+        .unwrap();
+    v.sync_queue();
+    v.maintain_routine_timing();
+    let modal = v.delegation.as_ref().unwrap();
+    assert!(!modal.routine.as_ref().unwrap().on);
+    assert!(modal.controls().contains(&Hit::Submit));
+    assert!(v.delegation_key(
+        &InputKey::Named(NamedKey::Escape),
+        None,
+        ModifiersState::empty()
+    ));
+    v.sync_queue();
+    assert!(v.queue.editor.is_none());
+    assert_eq!(v.tabs().active_tab().id, tab);
+}
+
+/// Edited settings are confirmed by the owner before the instructions
+/// page opens, so following the link never silently discards the draft.
+#[test]
+fn dirty_editor_waits_for_save_before_opening_instructions() {
+    use crate::mainview::delegate::Hit;
+    let (mut v, _w) = on_document();
+    let bot = bot();
+    let row = routine("Morning reading", true, RoutineNextObservation::Inactive {});
+    let id = row.schedule_id;
+    let listed = listing(&bot, vec![row]);
+    let (commands, tx) = setup(&mut v, &bot, listed.clone());
+    assert!(v.bot_context_action(details_key(id)));
+    let (seq, ..) = detail_request(&mut v, &commands);
+    let mut detail = detail_page(&bot, &listed, id);
+    detail.objective = Some("Read the morning papers.".into());
+    detail_answer(&mut v, &tx, &bot, seq, id, Ok(detail));
+    assert!(v.bot_context_action(EDIT_TIMING));
+    let tabs = v.tabs().len();
+    let modal = v.delegation.as_mut().unwrap();
+    modal
+        .schedule_name
+        .set_text(&mut v.engine, "Evening reading");
+    modal.focus = modal
+        .controls()
+        .iter()
+        .position(|hit| *hit == Hit::EditInstructions)
+        .unwrap();
+    assert!(v.delegation_key(
+        &InputKey::Named(NamedKey::Enter),
+        None,
+        ModifiersState::empty()
+    ));
+    assert_eq!(v.tabs().len(), tabs);
+    let (seq, schedule, command) = control(&commands).expect("saves the renamed routine");
+    assert_eq!(schedule, id);
+    assert!(matches!(command, BotCommand::EditRoutine { .. }));
+    reply(
+        &mut v,
+        &tx,
+        &bot,
+        seq,
+        id,
+        Ok(confirmed(id, BotRoutineControlAction::Edit, true)),
+    );
+    assert!(v.maintain_routine_timing());
+    assert!(v.delegation.is_none());
+    assert_eq!(v.tabs().len(), tabs + 1);
+    assert_eq!(v.tabs().active_tab().label, "Evening reading");
+}
+
+/// **A Routine's instructions are a note**: the editor opens that note in
+/// one tab and it autosaves at the revision read.
 #[test]
 fn instructions_open_as_a_note_that_saves_itself() {
     use crate::bots::routine_note::{NoteState, RoutineNoteView};
-    use crate::bots::view::context_routines::instructions_key;
     use std::time::{Duration, Instant};
     let (mut v, mut w) = on_document();
     let bot = bot();
     let row = routine("Morning reading", true, RoutineNextObservation::Inactive {});
     let id = row.schedule_id;
     let listed = listing(&bot, vec![row]);
-    let (_commands, _tx) = setup(&mut v, &bot, listed.clone());
+    let (commands, tx) = setup(&mut v, &bot, listed.clone());
     assert!(v.bot_context_action(details_key(id)));
-    assert_eq!(
-        label(&v, instructions_key(id)).as_deref(),
-        Some("Instructions: Morning reading")
-    );
+    let (seq, ..) = detail_request(&mut v, &commands);
+    let mut detail = detail_page(&bot, &listed, id);
+    detail.objective = Some("Read the morning papers.".into());
+    detail_answer(&mut v, &tx, &bot, seq, id, Ok(detail));
     let tabs = v.tabs().len();
-    assert!(v.bot_context_action(instructions_key(id)));
+    assert!(v.bot_context_action(EDIT_TIMING));
+    assert_eq!(v.tabs().len(), tabs);
+    let modal = v.delegation.as_mut().expect("routine settings open first");
+    modal.focus = modal
+        .controls()
+        .iter()
+        .position(|hit| *hit == crate::mainview::delegate::Hit::EditInstructions)
+        .unwrap();
+    assert!(v.delegation_key(
+        &InputKey::Named(NamedKey::Enter),
+        None,
+        ModifiersState::empty()
+    ));
     assert_eq!(v.tabs().len(), tabs + 1, "a tab of its own");
     assert!(matches!(&v.tabs().active_tab().view,
         TabView::RoutineNote(note)
@@ -1333,6 +1568,109 @@ fn markdown_instructions_round_trip_without_spurious_save_until_edited() {
         commands.try_iter().next().is_none(),
         "closing untouched Markdown note must not trigger EditRoutine"
     );
+}
+
+#[test]
+fn routine_title_edits_keep_the_schedule_and_markdown_and_use_the_acknowledged_name() {
+    use crate::bots::routine_note::{NoteSource, RoutineNoteView};
+    use std::time::{Duration, Instant};
+    use winit::keyboard::{Key, ModifiersState, NamedKey};
+
+    let (_v, mut w) = on_document();
+    let bot = bot();
+    let row = routine("Morning", true, RoutineNextObservation::Inactive {});
+    let id = row.schedule_id;
+    let listed = listing(&bot, vec![row]);
+    let (link, commands, answers) = crate::bots::link::BotsLink::test_pair();
+    let mut note = RoutineNoteView::with_link(bot.id, NoteSource::Instructions(id), "Old", link);
+    note.set_viewport(800., 600.);
+    let now = Instant::now();
+    note.background(now);
+    let Command::ReadRoutineDetail { seq, .. } = commands.try_recv().unwrap() else {
+        panic!()
+    };
+    let mut detail = detail_page(&bot, &listed, id);
+    detail.objective = Some("* Keep original list markers".into());
+    detail_answer_to(&answers, &bot, seq, id, detail);
+    note.background(now);
+    assert_eq!(note.title(), "Morning");
+    let body = note.text();
+
+    let mut edit = |note: &mut RoutineNoteView, name: &str, end: NamedKey| {
+        let ws = &mut w.ws;
+        assert!(note.mouse_down(ws, 220., 30., false));
+        note.mouse_up(ws);
+        assert!(note.key(
+            ws,
+            &Key::Character("a".into()),
+            None,
+            ModifiersState::CONTROL
+        ));
+        assert!(note.key(
+            ws,
+            &Key::Character(name.into()),
+            Some(name),
+            ModifiersState::empty()
+        ));
+        assert!(note.key(ws, &Key::Named(end), None, ModifiersState::empty()));
+    };
+    edit(&mut note, "Discard", NamedKey::Escape);
+    assert_eq!(note.title(), "Morning");
+    assert!(commands.try_recv().is_err());
+    edit(&mut note, "  News  ", NamedKey::Enter);
+    assert_eq!(note.title(), "News");
+    let check = |old: &str, new: &str, revision| {
+        let Command::RoutineControl { seq, command, .. } = commands.try_recv().unwrap() else {
+            panic!()
+        };
+        let BotCommand::EditRoutine {
+            schedule_id,
+            expected_name,
+            name,
+            expected_definition_revision,
+            objective,
+            recurrence,
+            ..
+        } = *command
+        else {
+            panic!()
+        };
+        assert_eq!(schedule_id, id);
+        assert_eq!(expected_definition_revision, revision);
+        assert_eq!((expected_name.as_str(), name.as_str()), (old, new));
+        assert_eq!(objective, None);
+        assert_eq!(
+            recurrence,
+            koru_recurrence::RecurrenceRule::floating(
+                koru_recurrence::CronExpression::parse("0 9 * * *").unwrap()
+            )
+        );
+        seq
+    };
+    let seq = check("Morning", "News", 2);
+    edit(&mut note, "Daily news", NamedKey::Enter);
+    assert!(commands.try_recv().is_err());
+    answers
+        .send(Answer::RoutineControl {
+            seq,
+            bot: bot.id,
+            schedule: id,
+            result: Ok(BotResponse::RoutineControl {
+                control: BotRoutineControl {
+                    importance: Default::default(),
+                    schedule_id: id,
+                    action: koru_ai_core::bots::BotRoutineControlAction::Edit,
+                    outcome: RoutineControlOutcome::Applied,
+                    definition_revision: 3,
+                    state: state(true),
+                    next: RoutineNextObservation::Inactive {},
+                },
+            }),
+        })
+        .unwrap();
+    note.background(Instant::now() + Duration::from_secs(2));
+    check("News", "Daily news", 3);
+    assert_eq!(note.text(), body);
 }
 
 /// Answer a note's detail read with `detail`.
@@ -1619,7 +1957,7 @@ fn new_routine_sends_the_model_and_effort_chosen() {
 }
 
 /// **A Routine's row answers a right-click** (Steven, 2026-11-26: "Allow
-/// me to right click and run"): its menu offers Run now, its Instructions
+/// me to right click and run"): its menu offers Run now, Edit routine
 /// and Delete, and Run now runs it once.
 #[test]
 fn a_routine_row_right_clicked_offers_run_now_and_runs_it() {
@@ -1643,7 +1981,7 @@ fn a_routine_row_right_clicked_offers_run_now_and_runs_it() {
         menu.items().to_vec(),
         vec![
             MenuAction::RoutineRunNow,
-            MenuAction::RoutineInstructions,
+            MenuAction::RoutineEdit,
             MenuAction::Divider,
             MenuAction::RoutineDelete,
         ]

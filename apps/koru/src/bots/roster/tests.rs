@@ -675,7 +675,7 @@ fn the_keyboard_walks_only_bots_and_their_menus() {
 }
 
 #[test]
-fn desktop_button_is_square_and_centers_its_icon_with_or_without_unread() {
+fn desktop_rows_show_the_same_two_aligned_actions_as_local_bots() {
     let mut f = fixture();
     let bot = f.bot("Desktop");
     let id = bot.id;
@@ -685,7 +685,6 @@ fn desktop_button_is_square_and_centers_its_icon_with_or_without_unread() {
         koru_ai_ui::bot_move::Badge::Desktop,
         std::time::Instant::now(),
     )]);
-    let slot = frame_of(&f.roster).node(control_key(id)).unwrap().rect;
     for unread in [false, true] {
         f.roster
             .set_unread(unread.then_some(id).into_iter().collect());
@@ -695,9 +694,8 @@ fn desktop_button_is_square_and_centers_its_icon_with_or_without_unread() {
         assert_eq!(
             idle.nodes
                 .iter()
-                .find(|n| n.name == "Bot unread conversations")
-                .map(|n| n.rect.centre()),
-            unread.then_some(slot.centre())
+                .any(|n| n.name == "Bot unread conversations"),
+            unread
         );
         let (x, y) = idle.node(row_key(id)).unwrap().rect.centre();
         f.roster.mouse_move(area(), top(), x, y);
@@ -708,67 +706,39 @@ fn desktop_button_is_square_and_centers_its_icon_with_or_without_unread() {
                 .iter()
                 .any(|n| n.name == "Bot unread conversations")
         );
-        let button = frame.node(control_key(id)).unwrap().rect;
-        assert_eq!(button.centre(), slot.centre());
-        let icon = frame
-            .nodes
-            .iter()
-            .find(|n| n.name == "Bot desktop icon")
+        let button = frame.node(more_key(id)).unwrap().rect;
+        let toggle = frame
+            .node(Key::model(id.as_uuid().as_u128(), "bot-expand-threads"))
             .unwrap()
             .rect;
         assert_eq!((button.w, button.h), (24., 24.));
-        assert_eq!(button.centre(), icon.centre());
+        assert_eq!((toggle.w, toggle.h), (button.w, button.h));
+        assert_eq!(button.centre().1, toggle.centre().1);
         assert_eq!(
             button.centre().1,
             frame.node(row_key(id)).unwrap().rect.centre().1
         );
+        assert!(!frame.nodes.iter().any(|n| n.name == "Bot desktop icon"));
     }
 }
 
-/// A press on a row asks for that Bot, through the frame's own targets; a
-/// press on the band beneath the rows is the roster's and asks for nothing.
 #[test]
-fn desktop_control_has_its_own_hit_target_and_tracks_changes_in_mode() {
+fn cloud_badges_still_explain_placement_on_the_avatar() {
     use koru_ai_ui::bot_move::Badge;
     let mut f = fixture();
     let bot = f.bot("Desktop");
-    f.shown_with(vec![bot.clone()]);
     let id = bot.id;
-    let now = std::time::Instant::now();
-    assert!(frame_of(&f.roster).node(control_key(id)).is_none());
+    f.shown_with(vec![bot]);
     for (mode, label) in [
         (Badge::Ready, "Cloud · Light"),
         (Badge::Desktop, "Cloud · Desktop"),
     ] {
-        f.roster.set_move_badges(vec![(id, mode, now)]);
+        f.roster
+            .set_move_badges(vec![(id, mode, std::time::Instant::now())]);
         let frame = frame_of(&f.roster);
         let (x, y) = frame.node(face_key(id)).unwrap().rect.centre();
         assert_eq!(f.roster.rail_tooltip(area(), top(), x, y).unwrap().2, label);
-        assert_eq!(
-            frame.node(control_key(id)).is_some(),
-            mode == Badge::Desktop
-        );
     }
-    let (x, y) = frame_of(&f.roster)
-        .node(control_key(id))
-        .unwrap()
-        .rect
-        .centre();
-    f.roster.mouse_move(area(), top(), x, y);
-    f.roster.mouse_move(area(), top(), x, y);
-    assert_eq!(
-        f.roster.rail_tooltip(area(), top(), x, y).unwrap().2,
-        "Take control"
-    );
-    assert!(f.roster.mouse_down(area(), top(), x, y));
-    f.roster.mouse_up();
-    assert_eq!(f.roster.take_control(), Some(id));
-    assert!(f.roster.take_wants_open().is_none());
-    assert!(f.roster.press_key(control_key(id)));
-    f.roster
-        .set_move_badges(vec![(id, Badge::Disconnected, now)]);
-    assert!(f.roster.take_control().is_none());
-    assert!(frame_of(&f.roster).node(control_key(id)).is_none());
 }
 
 #[test]
@@ -817,6 +787,25 @@ fn dragging_within_the_list_leaves_its_order_and_opens_nothing() {
     f.roster.mouse_up();
     assert!(f.roster.take_wants_open().is_none());
     assert_eq!(f.ids(), vec![a.id, b.id, c.id]);
+}
+
+#[test]
+fn dragging_a_pin_reorders_without_opening_a_chat() {
+    use super::pins::Pin;
+    let mut f = fixture();
+    let (a, b) = (f.bot("A"), f.bot("B"));
+    let (first, second) = (Pin::Bot(a.id), Pin::Bot(b.id));
+    f.shown_with(vec![a, b]);
+    assert!(f.roster.change_pin(first, Words::ChatsPin));
+    assert!(f.roster.change_pin(second, Words::ChatsPin));
+    let frame = frame_of(&f.roster);
+    let (x, y) = frame.node(second.key()).unwrap().rect.centre();
+    let target = frame.node(first.key()).unwrap().rect;
+    f.roster.mouse_down(area(), top(), x, y);
+    f.roster.mouse_move(area(), top(), x, target.y + 3.);
+    f.roster.mouse_up();
+    assert_eq!(f.roster.visible_pins(), [second, first]);
+    assert!(f.roster.take_wants_open().is_none());
 }
 
 /// **A right-click on a Bot's row raises its ⋯ menu where the pointer is**
@@ -1067,14 +1056,15 @@ fn search_close_lives_inside_the_field_without_covering_text() {
 }
 
 #[test]
-fn status_menu_keeps_category_and_search_when_switching_read_state() {
+fn hidden_status_menu_cannot_filter_the_roster_or_change_search() {
     let mut roster = BotsRoster::default();
     roster.inbox_fixture(WorkspaceId::new(), vec![], vec![], vec![], 0);
     assert!(roster.press_key(inbox::BOTS));
     roster.inbox.filters.search("Atlas");
     let original = roster.inbox.filters.clone();
-    assert!(roster.press_key(inbox::FILTER));
-    assert!(roster.take_filter_menu());
+    assert!(!roster.keyboard_stops().contains(&inbox::FILTER));
+    assert!(!roster.press_key(inbox::FILTER));
+    assert!(!roster.take_filter_menu());
     assert!(!roster.take_add_menu());
     assert_eq!(roster.inbox.filters, original);
     assert!(roster.set_unread_filter(true));
@@ -2732,11 +2722,46 @@ impl BotsRoster {
 }
 
 #[test]
+fn inbox_results_override_frozen_counts_and_preserve_unread_chat() {
+    use koru_ai_core::bots::queue::{CardId, Mark};
+    let home = WorkspaceId::new();
+    let cloud = bot(BotId::mint(), home, "Cloud", false);
+    let id = cloud.id;
+    let mut roster = BotsRoster::default();
+    for pending in [true, false] {
+        let mut source = BotsRoster::default();
+        source.inbox_fixture(home, vec![], vec![], vec![cloud.clone()], 0);
+        let mut snapshot = source.snapshot.take().unwrap();
+        let queue = std::sync::Arc::get_mut(&mut snapshot)
+            .unwrap()
+            .waiting
+            .as_mut()
+            .unwrap();
+        let marks = pending.then(|| Mark::Card(CardId::Result(uuid::Uuid::new_v4())));
+        let group = crate::bots_hub::summarize_group(Some(id.as_uuid()), marks);
+        queue.total = group.count;
+        queue.groups.push(group);
+        roster.set_workspace(Some(home));
+        roster.receive_snapshot(Update {
+            snapshot: Some(snapshot),
+            ..Default::default()
+        });
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        roster.update_cloud_queue(id, !pending);
+        assert_eq!(roster.has_unread(id), pending);
+        assert_eq!(roster.waiting_count(), Some(u64::from(pending)));
+    }
+    roster.set_unread([id].into());
+    assert!(roster.has_unread(id));
+}
+
+#[test]
 fn unread_keeps_the_open_bot_but_does_not_turn_waiting_cards_into_unread() {
     let _theme = crate::tests::lock_theme();
     let home = WorkspaceId::new();
     let mut focused = bot(BotId::mint(), home, "Quiet", false);
     focused.summary = Some(koru_ai_core::bots::BotSummary {
+        generated_instructions: None,
         scope: Default::default(),
         open_requests: 2,
         pending_results: 0,
@@ -2796,12 +2821,13 @@ fn zero_waiting_still_has_one_queue_row_and_only_unread_never_hides_it() {
         assert!(frame.node(inbox::SEARCH).is_none());
         assert!(frame.node(inbox::FIELD).is_none());
         assert!(frame.node(inbox::NEW_ROOM).is_none());
-        let filter = frame.node(inbox::FILTER).unwrap().rect;
+        assert!(frame.node(inbox::FILTER).is_none());
+        let add = frame.node(inbox::ADD).unwrap().rect;
         let all = frame.node(inbox::ALL).unwrap().rect;
         let bots = frame.node(inbox::BOTS).unwrap().rect;
         assert_eq!(all.x, frame.node(inbox::TITLE).unwrap().rect.x);
         assert_eq!(all.x, frame.rect_of("Threads avatar").unwrap().x);
-        assert!(filter.y + filter.h <= all.y);
+        assert!(add.y + add.h <= all.y);
         assert!(
             all.w > 30. && all.w < bots.w && all.h == 30.,
             "{all:?} {bots:?}"
@@ -2811,7 +2837,7 @@ fn zero_waiting_still_has_one_queue_row_and_only_unread_never_hides_it() {
     });
     for (key, words) in [
         (inbox::ADD, Words::ChatsNew),
-        (inbox::FILTER, Words::A11yTaskFilters),
+        (inbox::OPTIONS, Words::A11yMoreActions),
     ] {
         let (x, y) = roster.with_input_frame(area(), top(), |_, frame| {
             frame.node(key).unwrap().rect.centre()
@@ -2882,7 +2908,6 @@ fn paused_and_empty_names_stay_visible_beside_the_face_in_both_directions() {
                     inbox::ROOMS,
                     inbox::ADD,
                     inbox::OPTIONS,
-                    inbox::FILTER,
                 ] {
                     let r = frame.node(k).unwrap().rect;
                     assert!(
@@ -2906,7 +2931,12 @@ fn bot_row_has_thread_controls_and_stale_float_actions_do_not_repin() {
     f.roster.mouse_move(area(), top(), x, y);
     let frame = frame_of(&f.roster);
     assert!(frame.nodes.iter().all(|n| n.name != "Float Bot"));
-    for part in ["bot-expand-threads", "bot-start-thread"] {
+    assert!(
+        frame
+            .node(Key::model(id.as_uuid().as_u128(), "bot-start-thread"))
+            .is_none()
+    );
+    for part in ["bot-expand-threads", "bot-more"] {
         let key = Key::model(id.as_uuid().as_u128(), part);
         let (ax, ay) = frame.node(key).unwrap().rect.centre();
         assert_eq!(frame.hit_at(ax, ay), Some(key));

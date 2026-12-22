@@ -3,13 +3,32 @@
 //! Navigator actions use the same settings and archive confirmation as a Bot tab.
 use super::*;
 use crate::bots::roster::inbox;
+use crate::bots::roster::pins::Pin;
 use koru_ai_core::bots::BotId;
 use koru_chats_ui::inbox::ChatCommand;
+
+fn prepend_pin_actions(
+    items: &mut Vec<MenuAction>,
+    roster: &crate::bots::roster::BotsRoster,
+    pin: Pin,
+) {
+    let actions = roster.pin_actions(pin);
+    if !actions.is_empty() {
+        items.splice(
+            0..0,
+            actions
+                .into_iter()
+                .map(MenuAction::ChatList)
+                .chain([MenuAction::Divider]),
+        );
+    }
+}
 
 pub(super) fn room_menu_items(
     roster: &crate::bots::roster::BotsRoster,
     chat: koru_ai_core::ChatId,
     detached: bool,
+    from_list: bool,
 ) -> Vec<MenuAction> {
     let mut items = Vec::new();
     if roster
@@ -29,6 +48,13 @@ pub(super) fn room_menu_items(
         items.push(MenuAction::Divider);
     }
     items.extend(actions.into_iter().map(MenuAction::Room));
+    if from_list
+        && roster
+            .listed_room(chat)
+            .is_some_and(|room| room.lifecycle == "active")
+    {
+        prepend_pin_actions(&mut items, roster, Pin::Room(chat));
+    }
     items
 }
 
@@ -53,10 +79,20 @@ pub(super) fn bot_menu_items(
             items.splice(0..0, [MenuAction::ShowBotBubble(key), MenuAction::Divider]);
         }
     } else if !row.archived {
-        items.splice(0..0, [MenuAction::BotNewConversation, MenuAction::Divider]);
+        items.splice(
+            0..0,
+            [
+                MenuAction::BotNewConversation,
+                MenuAction::BotViewAllThreads,
+                MenuAction::Divider,
+            ],
+        );
         if let Some(word @ koru_i18n::Key::SmallChatFloat) = roster.float_action(bot) {
             items.insert(1, MenuAction::FloatChat(word));
         }
+    }
+    if !row.archived && roster.thread_options(bot).is_none() {
+        prepend_pin_actions(&mut items, roster, Pin::Bot(bot));
     }
     items
 }
@@ -116,7 +152,7 @@ impl MainView {
     }
     pub(super) fn open_inbox_menu(&mut self, subject: MenuSubject, at: (f32, f32)) -> bool {
         if let MenuSubject::RoomChat { chat, visit: None } = &subject {
-            let items = room_menu_items(self.explore.bots(), *chat, false);
+            let items = room_menu_items(self.explore.bots(), *chat, false, true);
             return !items.is_empty() && self.open_subject_menu(subject, items, at);
         }
         let mut items: Vec<_> = ChatCommand::menu(false)
@@ -134,6 +170,13 @@ impl MainView {
                 self.explore.bots().float_action(*bot)
         {
             items.push(MenuAction::FloatChat(word));
+        }
+        if matches!(subject, MenuSubject::BotChat { .. }) {
+            items.extend([
+                MenuAction::Divider,
+                MenuAction::BotSettings,
+                MenuAction::BotDownloadDiagnostics,
+            ]);
         }
         self.open_subject_menu(subject, items, at)
     }
@@ -158,6 +201,9 @@ impl MainView {
         bot: Option<BotId>,
         action: MenuAction,
     ) -> bool {
+        if let (Some(bot), MenuAction::ChatList(word)) = (bot, action) {
+            return self.explore.bots_mut().change_pin(Pin::Bot(bot), word);
+        }
         if let (None, MenuAction::ChatUnread { unread, .. }) = (bot, action) {
             return self.explore.bots_mut().set_unread_filter(unread);
         }
@@ -226,6 +272,28 @@ impl MainView {
                 _ => false,
             };
         };
+        if action == MenuAction::BotViewAllThreads {
+            if !self.explore.showing_bots() || !self.sidebar.is_open() {
+                self.show_navigator(crate::panes::explore::NavigatorMode::Bots);
+            }
+            if self.bots_rail_active() {
+                self.bots_rail = false;
+                self.commit_sidebar_width();
+            }
+            let current = match &self.tabs().active_tab().view {
+                TabView::Bot(view) => view.bot().map(|id| (id, view.chat_id())),
+                _ => None,
+            };
+            self.explore.bots_mut().set_current_conversation(current);
+            let requested = self.explore.bots_mut().view_all_threads(bot);
+            if requested {
+                self.open_requested_bot_chat();
+            }
+            return requested;
+        }
+        if action == MenuAction::BotDownloadDiagnostics {
+            return self.download_bot_diagnostics(bot);
+        }
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
         if action == MenuAction::ControlCloud {
             return self.chat_move_enabled(bot.as_uuid(), action)
@@ -264,6 +332,7 @@ impl MainView {
                     | MenuAction::MoveBotFolder
                     | MenuAction::SwitchBotModel
                     | MenuAction::BotSettings
+                    | MenuAction::BotSettingsPage(_)
                     | MenuAction::PauseBot
                     | MenuAction::ResumeBot
                     | MenuAction::BotNewConversation
@@ -336,8 +405,16 @@ impl MainView {
                     self.bot_roster_action = None;
                     changed = true;
                 }
-                Some(view) if action == MenuAction::BotSettings => {
+                Some(view)
+                    if matches!(
+                        action,
+                        MenuAction::BotSettings | MenuAction::BotSettingsPage(_)
+                    ) =>
+                {
                     view.set_settings_open(true);
+                    if let MenuAction::BotSettingsPage(page) = action {
+                        view.select_settings_page(page);
+                    }
                     self.bot_roster_action = None;
                     changed = true;
                 }
@@ -405,6 +482,23 @@ impl MainView {
                 _ => {}
             }
         }
+        if let Some(menu) = self.explore.bots_mut().take_thread_menu() {
+            let at = menu.pointer.unwrap_or_else(|| {
+                self.explore
+                    .chat_header_anchor(self.explore_area(), menu.button)
+            });
+            changed |= self.open_subject_menu_hung(
+                MenuSubject::BotRoster {
+                    bot: Some(menu.bot),
+                },
+                menu.items
+                    .into_iter()
+                    .map(|(key, word)| MenuAction::ThreadCommand(key, word))
+                    .collect(),
+                at,
+                MenuAnchor::Cursor,
+            );
+        }
         if let Some((chat, at)) = self.explore.bots_mut().take_room_menu()
             && self.room_can_find(chat, None)
         {
@@ -427,10 +521,6 @@ impl MainView {
                     .chat_header_anchor(self.explore_area(), inbox::ADD),
                 MenuAnchor::Cursor,
             );
-        }
-        #[cfg(all(windows, feature = "cloud-bot-preview"))]
-        if let Some(bot) = self.explore.bots_mut().take_control() {
-            changed |= self.choose_bot_roster_action(Some(bot), MenuAction::ControlCloud);
         }
         if let Some((bot, at)) = self.explore.bots_mut().take_menu() {
             let items = if let Some(bot) = bot {

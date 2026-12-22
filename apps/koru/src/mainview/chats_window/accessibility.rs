@@ -44,6 +44,9 @@ impl Chats {
     }
     pub(super) fn revision(&self) -> u64 {
         let mut r = Revision::new();
+        if let Some(s) = &self.search {
+            s.revise(&mut r);
+        }
         r.f32(self.viewport.0)
             .f32(self.viewport.1)
             .f32(self.list.w)
@@ -93,6 +96,7 @@ impl Chats {
             r.u64(data.instance)
                 .u64(data.revision)
                 .f32(self.panel.scroll)
+                .str(&self.panel.search_value())
                 .bool(data.loading);
             if let Some(s) = data.routines.as_ref() {
                 r.u64(s.revision);
@@ -104,6 +108,9 @@ impl Chats {
         r.finish()
     }
     pub(super) fn nodes(&self, view: ViewSlot) -> Vec<SemanticNode> {
+        if let Some(s) = &self.search {
+            return s.nodes(self.window, view).into_iter().collect();
+        }
         if let Some(dialog) = self.creation.dialog() {
             return new_bot::dialog_semantics(dialog, &self.cx(view))
                 .into_iter()
@@ -158,14 +165,31 @@ impl Chats {
                 .iter()
                 .enumerate()
                 .filter(|(_, action)| **action != MenuAction::Divider)
-                .map(|(i, action)| {
-                    SemanticNode::new(
+                .flat_map(|(i, action)| {
+                    let row = SemanticNode::new(
                         cx.instance(MENU, m.popup.row_instance(i), ControlPart::ROOT),
                         Role::MenuItem,
                     )
                     .with_label(action.label().into_owned())
                     .with_bounds(m.popup.item_rect(self.viewport, i))
-                    .with_actions([Action::Click, Action::Focus])
+                    .with_actions([Action::Click, Action::Focus]);
+                    let edit = matches!(action, MenuAction::ThreadPick(pick) if pick.routine)
+                        .then(|| m.popup.control_rect(self.viewport, i, 0))
+                        .flatten()
+                        .map(|rect| {
+                            SemanticNode::new(
+                                cx.instance(
+                                    MENU,
+                                    m.popup.control_instance(i, 0),
+                                    ControlPart::ROOT,
+                                ),
+                                Role::Button,
+                            )
+                            .with_label(t(crate::format::lang(), Words::RoutineEditorHeading))
+                            .with_bounds(rect)
+                            .with_actions([Action::Click, Action::Focus])
+                        });
+                    std::iter::once(row).chain(edit)
                 })
                 .collect();
         }
@@ -318,6 +342,9 @@ impl Chats {
         out
     }
     pub(super) fn focused_control(&self, view: ViewSlot) -> Option<Occurrence> {
+        if let Some(s) = &self.search {
+            return Some(s.focus(self.window, view));
+        }
         if let Some(dialog) = self.creation.dialog() {
             return Some(new_bot::occurrence_of(&self.cx(view), dialog.focus()));
         }
@@ -383,6 +410,9 @@ impl Chats {
         if target.window != self.window || target.view != self.slot {
             return false;
         }
+        if self.search.is_some() {
+            return self.search_action(target, action, data);
+        }
         if let Some(dialog) = self.creation.dialog_mut() {
             let Some(key) = new_bot::new_bot_key(target) else {
                 return false;
@@ -407,6 +437,16 @@ impl Chats {
             let Some(id) = instance_of(target, MENU) else {
                 return false;
             };
+            if let Some((i, 0)) = m.popup.control_of_instance(id) {
+                return match action {
+                    Action::Click => self.choose_routine_pencil(i),
+                    Action::Focus => {
+                        m.popup.hover = Some(i);
+                        true
+                    }
+                    _ => false,
+                };
+            }
             let Some(i) = (0..m.popup.items().len()).find(|i| m.popup.row_instance(*i) == id)
             else {
                 return false;

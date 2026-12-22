@@ -341,6 +341,114 @@ impl Room {
 }
 
 #[test]
+fn separate_mentions_and_everyone_can_fill_available_slots() {
+    for together in [false, true] {
+        for limit in [1, 2] {
+            let mut r = Room::new();
+            r.admission = Admission::new(limit);
+            let first = r.send(if together { &[B, A] } else { &[B] });
+            let second = if together { first } else { r.send(&[A]) };
+            let Some(Decision::Start { reservation: b, .. }) =
+                r.admission.next(&r.db, NOW as u64).unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(b.key.bot, B);
+            r.admission.bind_worker(B, r.speaker(B).incarnation);
+            let next = r.admission.next(&r.db, NOW as u64).unwrap();
+            let d = r.start_claim(b);
+            r.db.delivery_accepted(d.turn, d.id).unwrap();
+            assert_eq!(d.work[0].id, first);
+            if limit == 1 {
+                assert!(next.is_none());
+                assert_eq!(r.state(second, A), "owed");
+                assert!(r.admission.next(&r.db, NOW as u64).unwrap().is_none());
+                continue;
+            }
+            let Some(Decision::Start { reservation: a, .. }) = next else {
+                panic!()
+            };
+            assert_eq!(a.key.bot, A);
+            r.admission.bind_worker(A, r.speaker(A).incarnation);
+            let other = r.start_claim(a);
+            r.db.delivery_accepted(other.turn, other.id).unwrap();
+            assert_eq!(other.work[0].id, second);
+            assert_eq!(r.turn_state(d.turn), "running");
+            assert_eq!(r.turn_state(other.turn), "running");
+            assert!(r.admission.next(&r.db, NOW as u64).unwrap().is_none());
+            r.db.stop_room(&r.who, Uuid::new_v4(), ROOM, other.turn.id, NOW + 1)
+                .unwrap();
+            assert_eq!(r.state(second, A), "cancelled");
+            assert_eq!(r.state(first, B), "delivered");
+            r.publish(&d);
+        }
+    }
+}
+
+#[test]
+fn member_failure_is_visible_once_and_does_not_consume_other_work() {
+    for claimed in [false, true] {
+        let mut r = Room::new();
+        let message = r.send(&[A, B]);
+        let d = claimed.then(|| r.deliver(A, &[message]));
+        let later = r.send(&[A]);
+        let assignment = Uuid::new_v4();
+        for _ in 0..2 {
+            r.db.setup_failure(
+                r.speaker(A),
+                assignment,
+                ROOM,
+                d.as_ref().map(|d| d.turn.session),
+                SetupFailure::Provider,
+                NOW + 1,
+            )
+            .unwrap();
+        }
+        assert_eq!(r.state(message, A), "cancelled");
+        assert_eq!(r.state(later, A), "owed");
+        assert_eq!(r.state(message, B), "owed");
+        let count: i64 =
+            r.db.connection
+                .query_row(
+                    "SELECT COUNT(*) FROM messages WHERE kind='setup_note' AND sender=?1
+             AND json_extract(CAST(payload AS TEXT),'$.references[0].reason')='provider'",
+                    [A.to_string()],
+                    |row| row.get(0),
+                )
+                .unwrap();
+        assert_eq!(count, 1);
+        if let Some(d) = d {
+            assert_eq!(r.turn_state(d.turn), "stopped");
+            assert_eq!(
+                r.db.publish_reply(&Room::request(&d), NOW + 2).err(),
+                Some(Error::StaleTurn)
+            );
+        }
+        r.run(B, &[message]);
+        r.run(A, &[later]);
+    }
+}
+
+#[test]
+fn restart_releases_a_previous_builds_failed_delivery_without_retrying_it() {
+    let mut r = Room::new();
+    let m = r.send(&[A, B]);
+    let d = r.deliver(A, &[m]);
+    r.db.connection
+        .execute(
+            "UPDATE turns SET state='needs_you',
+        details=CAST(json_set(CAST(details AS TEXT),'$.setup_failure','provider') AS BLOB)
+        WHERE id=?1",
+            [d.turn.id.to_string()],
+        )
+        .unwrap();
+    r.db.recover_interrupted_turns().unwrap();
+    assert_eq!(r.state(m, A), "cancelled");
+    assert_eq!(r.turn_state(d.turn), "stopped");
+    r.run(B, &[m]);
+}
+
+#[test]
 fn mentioned_order_beats_id_and_cross_thread_fairness() {
     let mut r = Room::new();
     let other = Uuid::new_v4();
@@ -359,28 +467,31 @@ fn mentioned_order_beats_id_and_cross_thread_fairness() {
     );
     let m = r.send(&[B, A]);
     assert!(A < B);
+    let first = r.deliver(B, &[m]);
+    let second = r.deliver(A, &[m]);
+    assert!(r.claim(B).is_none());
     assert!(r.claim(A).is_none());
-    r.run(B, &[m]);
-    r.run(A, &[m]);
+    r.publish(&second);
+    assert_eq!(r.state(m, B), "delivered");
+    r.publish(&first);
     r.check(0, false);
 }
 
 #[test]
-fn unfiltered_prefix_and_paused_member_block_later_messages_and_steer() {
+fn each_member_keeps_its_own_order_and_never_steers_an_active_room_turn() {
     for paused in [false, true] {
         let mut r = Room::new();
         let m1 = r.send(&[A, B]);
-        let m2 = r.send(&[A]);
         r.pause(B, paused);
         let d = r.deliver(A, &[m1]);
-        assert!(r.head().is_none());
-        assert!(r.claim(B).is_none());
+        let m2 = r.send(&[A]);
+        assert_eq!(r.head(), (!paused).then_some(B));
+        assert!(r.claim(A).is_none());
         assert!(r.db.offer_steer(d.turn, 65536, NOW).unwrap().is_none());
         assert_eq!(r.state(m2, A), "owed");
         r.publish(&d);
         if paused {
-            assert!(r.head().is_none());
-            assert!(r.claim(A).is_none());
+            assert_eq!(r.head(), Some(A));
             assert!(r.claim(B).is_none());
             r.pause(B, false);
         }
@@ -395,7 +506,7 @@ fn revalidates_pauses_recipient_and_priority_after_candidate() {
     let mut r = Room::new();
     let h = r.handoff(A);
     assert_eq!(r.head(), Some(A));
-    let m = r.send(&[B, A]);
+    let m = r.send(&[B]);
     assert!(r.claim(A).is_none());
     assert_eq!(r.head(), Some(B));
     r.pause(B, true);
@@ -425,14 +536,14 @@ fn revalidates_pauses_recipient_and_priority_after_candidate() {
     );
     r.run(B, &[m]);
     let m2 = r.send(&[A]);
-    r.run(A, &[m, m2]);
+    r.run(A, &[m2]);
     r.check(0, false);
     r.run(A, &[h]);
     r.check(1, false);
 }
 
 #[test]
-fn blocked_head_does_not_survive_expiry_removal_or_deactivation() {
+fn paused_member_keeps_no_lock_on_other_recipients() {
     for change in ["UPDATE obligations SET state='cancelled' WHERE bot=?1",
                    "UPDATE obligations SET state='answered' WHERE bot=?1",
                    "UPDATE bots SET lifecycle='trashed' WHERE id=?1",
@@ -443,9 +554,11 @@ fn blocked_head_does_not_survive_expiry_removal_or_deactivation() {
         r.send(&[B]);
         let a=r.send(&[A]);
         r.pause(B,true);
-        assert!(r.head().is_none());
+        assert_eq!(r.head(),Some(A));
         r.db.connection.execute(change,[B.to_string()]).unwrap();
+        r.pause(B,false);
         r.run(A,&[a]);
+        assert!(r.head().is_none());
         r.check(0,false);
     }
     let mut r = Room::new();
@@ -766,7 +879,6 @@ fn stop_only_cancels_served_person_work_and_autonomous_recoveries() {
     let served = r.send(&[A]);
     let d = r.deliver(A, &[served]);
     let pending = r.send(&[A]);
-    r.fail(A, &d);
     let waiting = r.handoff(B);
     assert_eq!(
         r.db.stop_turn(&r.who, Uuid::new_v4(), d.turn, NOW + 1)

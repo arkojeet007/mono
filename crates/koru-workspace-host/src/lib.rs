@@ -3541,6 +3541,8 @@ pub enum PaneRequest {
     /// asks for, since the folder worth looking at after a failed delete is the
     /// trash, which no `WorkspaceId` names any more.
     RevealPath(PathBuf),
+    /// Ask the OS to open the file the user just saved, or its containing folder.
+    OpenSavedPath(PathBuf),
     /// Start a fresh Koru on this profile and end this process. For the one
     /// change a running shell cannot adopt: the Agent came back as a different
     /// device (*Start over as a new device*), and every view here holds the old
@@ -3699,6 +3701,7 @@ impl PaneRequest {
             Self::RefreshWorkspaceStats => "request.workspace_stats",
             Self::ArchiveWorkspace { .. } => "request.archive_workspace",
             Self::RevealPath(..) => "request.reveal_path",
+            Self::OpenSavedPath(..) => "request.open_saved_path",
             Self::Relaunch => "request.relaunch",
             Self::ExportWorkspace(..) => "request.export_workspace",
             Self::ExportDocuments { .. } => "request.export_documents",

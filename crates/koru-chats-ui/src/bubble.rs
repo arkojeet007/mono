@@ -47,7 +47,6 @@ pub struct Bubble {
     /// The window clones this leaf for animation without copying the names.
     pub faces: std::sync::Arc<[(u8, String)]>,
     pub room: Option<(Option<crate::inbox::RoomAvatar>, String)>,
-    pub read_only_badge: bool,
     pub pose: koru_draw::face::FacePose,
     pub unread: bool,
     pub stale: bool,
@@ -270,13 +269,7 @@ impl Leaf for Bubble {
             if self.count.is_none() {
                 panel.elevation = scene::Elevation::Flat;
             }
-            panel.fill = if self.stale {
-                p.text_dim
-            } else if self.read_only_badge {
-                p.panel_bg
-            } else {
-                p.accent
-            };
+            panel.fill = if self.stale { p.text_dim } else { p.accent };
             panel.border = Some(p.panel_bg);
             scene::floating_panel(scene, root, badge.x, badge.y, badge.w, badge.h, &panel);
             if let Some(count) = &self.count {
@@ -293,11 +286,7 @@ impl Leaf for Bubble {
                     &text,
                     -text.width() / 2.,
                     -text.height() / 2.,
-                    Some(if self.read_only_badge && !self.stale {
-                        p.text
-                    } else {
-                        p.on_accent
-                    }),
+                    Some(p.on_accent),
                 );
             }
         }

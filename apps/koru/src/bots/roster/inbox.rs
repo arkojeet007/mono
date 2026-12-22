@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Projection of the Hub snapshot. Selection, search and visibility are local
 //! to this window. Neither looking at a chat nor filtering touches a card.
+use super::pins::Pin;
 use super::*;
 use koru_ai_core::{ChatId, bots::references::RoomThread};
 use koru_chats_ui::inbox::{ChatRow, Filters, Kind, RoomAvatar, Visibility};
@@ -15,6 +16,9 @@ use koru_ui::{
 use std::{collections::HashSet, rc::Rc};
 use uuid::Uuid;
 use winit::keyboard::{Key as Input, ModifiersState, NamedKey};
+
+/// Keep the status picker off both toolbars while the thread menu is under review.
+pub(crate) const SHOW_STATUS_FILTER: bool = false;
 
 /// The three decreasing strokes of the Chats filter, shared by both toolbars.
 pub(crate) fn filter_glyph() -> El {
@@ -161,6 +165,12 @@ enum Item<'a> {
     Room(&'a RoomThread),
 }
 impl Item<'_> {
+    fn pin(&self) -> Pin {
+        match self {
+            Self::Bot(b) => Pin::Bot(b.id),
+            Self::Room(r) => Pin::Room(ChatId::from_uuid(r.thread)),
+        }
+    }
     fn recent(&self) -> i64 {
         match self {
             Self::Bot(b) => b.summary.as_ref().map_or(0, |s| s.active_at_ms),
@@ -286,6 +296,16 @@ impl BotsRoster {
             },
             RoomAction::Cancel | RoomAction::Trash(_) => return false,
         };
+        self.submit_room_change(command)
+    }
+
+    pub(crate) fn submit_room_change(
+        &mut self,
+        command: koru_api_client::bot_threads::Command,
+    ) -> bool {
+        if self.writes_blocked() || self.inbox.pending_change.is_some() {
+            return false;
+        }
         let (reply, rx) = std::sync::mpsc::sync_channel(1);
         if self.link.as_ref().is_some_and(|link| {
             link.send(Command::Room {
@@ -301,7 +321,11 @@ impl BotsRoster {
         true
     }
 
-    pub(super) fn poll_room_change(&mut self) -> bool {
+    pub(crate) fn room_change_pending(&self) -> bool {
+        self.inbox.pending_change.is_some()
+    }
+
+    pub(crate) fn poll_room_change(&mut self) -> bool {
         use std::sync::mpsc::TryRecvError;
         let Some(rx) = self.inbox.pending_change.as_ref() else {
             return false;
@@ -355,6 +379,10 @@ impl BotsRoster {
         self.inbox.open == Some(id) || self.navigation.current == Some(id)
     }
 
+    fn room_row_selected(&self, id: ChatId) -> bool {
+        self.room_open(id) && !(self.lane_shown() && self.room_directory(id).is_some())
+    }
+
     pub(crate) fn visible_room(&self, chat: ChatId) -> bool {
         self.listed_rooms().any(|r| {
             r.thread == chat.as_uuid()
@@ -384,7 +412,7 @@ impl BotsRoster {
         else {
             return false;
         };
-        if self.thread_menu(key) || self.room_menu(key, (r.x, r.y + r.h)) {
+        if self.thread_menu(key, None) || self.room_menu(key, (r.x, r.y + r.h)) {
             return true;
         }
         if matches!(key.part, ROW_PART | "bot-more") {
@@ -403,10 +431,18 @@ impl BotsRoster {
             return Some(created);
         }
         let chat = self.inbox.request.take()?;
-        self.visible_room(chat).then_some(chat)
+        if !self.visible_room(chat) {
+            return None;
+        }
+        self.navigation.thread_room = None;
+        Some(chat)
     }
 
-    fn room_title<'a>(&self, r: &'a RoomThread) -> &'a str {
+    pub(crate) fn room_unread(&self, id: ChatId) -> bool {
+        self.inbox.unread.contains(&id)
+    }
+
+    pub(crate) fn room_title<'a>(&self, r: &'a RoomThread) -> &'a str {
         if r.title.trim().is_empty() {
             t(self.lang, Words::QueueRoom)
         } else {
@@ -443,11 +479,25 @@ impl BotsRoster {
                 ),
             );
         }
-        if self.listed_rooms().next().is_some() {
-            out.items
-                .sort_by_key(|item| std::cmp::Reverse(item.recent()));
-        }
+        let pins = self.pins();
+        out.items.sort_by_key(|item| {
+            (
+                pins.iter()
+                    .position(|p| *p == item.pin())
+                    .unwrap_or(usize::MAX),
+                std::cmp::Reverse(item.recent()),
+            )
+        });
         out
+    }
+    pub(super) fn visible_pins(&self) -> Vec<Pin> {
+        let pins = self.pins();
+        self.selection()
+            .items
+            .iter()
+            .map(Item::pin)
+            .take_while(|p| pins.contains(p))
+            .collect()
     }
     pub(crate) fn visible_bot(&self, b: &RosterBot) -> bool {
         self.inbox.filters.visibility(
@@ -472,7 +522,10 @@ impl BotsRoster {
         }
         if self.snapshot.is_some() && !self.inbox.rail.get() {
             if self.has_chat_header() {
-                stops.extend([FILTER, ADD, OPTIONS]);
+                if SHOW_STATUS_FILTER {
+                    stops.push(FILTER);
+                }
+                stops.extend([ADD, OPTIONS]);
             }
             if self.compact || self.inbox.input.is_some() {
                 stops.push(FIELD);
@@ -487,9 +540,6 @@ impl BotsRoster {
                 Item::Bot(b) if self.inbox.rail.get() => stops.push(row_key(b.id)),
                 Item::Bot(b) => {
                     stops.push(row_key(b.id));
-                    if self.desktop(b.id) {
-                        stops.push(control_key(b.id));
-                    }
                     stops.push(more_key(b.id));
                     if Some(b.id) == self.selected {
                         stops.extend(self.thread_keys());
@@ -535,7 +585,7 @@ impl BotsRoster {
         }
         match key {
             ADD if self.has_chat_header() => self.inbox.add_menu = true,
-            FILTER if self.has_chat_header() => self.inbox.filter_menu = true,
+            FILTER if SHOW_STATUS_FILTER && self.has_chat_header() => self.inbox.filter_menu = true,
             OPTIONS if self.has_chat_header() => self.navigation.menu = Some((None, None)),
             NEW_ROOM => return self.begin_room(),
             ALL => self.inbox.filters.kind = Kind::All,
@@ -558,8 +608,8 @@ impl BotsRoster {
             _ => return false,
         }
         self.focus = Some(match key {
-            SHOW | UNREAD if self.compact => ALL,
-            SHOW | UNREAD => FILTER,
+            SHOW | UNREAD if SHOW_STATUS_FILTER && !self.compact => FILTER,
+            SHOW | UNREAD => ALL,
             SEARCH if self.inbox.input.is_some() || self.compact => FIELD,
             SEARCH => ALL,
             _ => key,
@@ -731,7 +781,6 @@ impl BotsRoster {
         let button = |key, words, glyph| self.header_button(key, words, glyph);
         let mut parts = vec![
             explore::pane_title(TITLE, t(self.lang, Words::BotsTitle)),
-            button(FILTER, Words::A11yTaskFilters, filter_glyph()).selected(self.only_unread()),
             button(
                 ADD,
                 Words::ChatsNew,
@@ -747,6 +796,12 @@ impl BotsRoster {
                     .ink(Ink::Secondary),
             ),
         ];
+        if SHOW_STATUS_FILTER {
+            parts.insert(
+                1,
+                button(FILTER, Words::A11yTaskFilters, filter_glyph()).selected(self.only_unread()),
+            );
+        }
         if self.lang.is_rtl() {
             parts.reverse();
         }
@@ -915,7 +970,7 @@ impl BotsRoster {
                         .items_center()
                         .states(&BOT_ROW_STATES)
                         .radius(Radius::L)
-                        .selected(self.room_open(id))
+                        .selected(self.room_row_selected(id))
                         .hit()
                         .focusable()
                         .action(Action::Click)
@@ -934,17 +989,57 @@ impl BotsRoster {
             name,
             preview,
             label,
-            selected: self.room_open(id),
+            selected: self.room_row_selected(id),
             stale: self.writes_blocked(),
             rtl: self.lang.is_rtl(),
         }
-        .element(avatar, unread.then(|| self.unread_mark()))
+        .element(
+            avatar,
+            unread.then(|| self.unread_mark()).into_iter().chain({
+                let key = Key::model(r.thread.as_u128(), "room-more");
+                if matches!(self.hover_archived,Some(h) if h==key || h==room_key(r.thread)) {
+                    Some(
+                        koru_draw::el::boxed("Room actions")
+                            .id(key)
+                            .w(metrics::TRAILING_LANE_W)
+                            .h(metrics::NAV_ROW_MIN)
+                            .radius(Radius::S)
+                            .hit()
+                            .semantics(Role::Button)
+                            .name(Words::A11yMoreActions)
+                            .action(Action::Click)
+                            .states(&BOT_ROW_STATES)
+                            .child(icon(icons::DOTS_THREE, IconSize::S).decorative()),
+                    )
+                } else if self.pins().contains(&Pin::Room(id)) {
+                    Some(
+                        icon(icons::PUSH_PIN, IconSize::S)
+                            .decorative()
+                            .ink(Ink::Secondary),
+                    )
+                } else {
+                    None
+                }
+            }),
+        )
     }
 
     pub(super) fn chat_rows(&self) -> Vec<El> {
         let visible = self.selection();
         let mut rows = Vec::new();
+        let pins = self.pins();
+        let mut pinned = false;
         for item in &visible.items {
+            let is_pin = pins.contains(&item.pin());
+            if pinned && !is_pin {
+                rows.push(
+                    col("Pinned conversations divider")
+                        .pad_x(Space::S2)
+                        .pad_y(Space::S1)
+                        .child(koru_draw::el::divider(koru_draw::theme::Line::Divider)),
+                );
+            }
+            pinned = is_pin;
             match item {
                 Item::Bot(b) => {
                     rows.push(self.bot_row(b));

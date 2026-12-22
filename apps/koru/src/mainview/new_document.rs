@@ -59,6 +59,7 @@ pub(super) enum Purpose {
     /// no title row to type into, so its name is asked for here and written
     /// as the page's override.
     RenamePage(koru_core::DocumentId),
+    RenameRoom(koru_ai_core::ChatId, u64),
 }
 
 pub(super) struct NewDocument {
@@ -116,7 +117,7 @@ impl NewDocument {
         Self::with_purpose(engine, Purpose::RenamePage(document), name)
     }
 
-    fn with_purpose(engine: &mut TextEngine, purpose: Purpose, seed: &str) -> Self {
+    pub(super) fn with_purpose(engine: &mut TextEngine, purpose: Purpose, seed: &str) -> Self {
         let mut input = TextField::new(engine, theme::role::body());
         if !seed.is_empty() {
             input.set_text(engine, seed);
@@ -178,6 +179,7 @@ impl NewDocument {
                         | Purpose::RenameAgentSession(_)
                         | Purpose::RenameWorktree(_)
                         | Purpose::RenamePage(_)
+                        | Purpose::RenameRoom(..)
                 ) && spec.label.trim().is_empty() =>
             {
                 Action::Keep
@@ -263,6 +265,7 @@ impl NewDocument {
                         Purpose::RenameAgentSession(_) => "rename session",
                         Purpose::RenameWorktree(_) => "rename worktree",
                         Purpose::RenamePage(_) => "rename note",
+                        Purpose::RenameRoom(..) => "rename room",
                     };
                     r.property(
                         "purpose",
@@ -325,6 +328,11 @@ impl NewDocument {
                     Purpose::RenamePage(_) => (
                         koru_i18n::t(lang, koru_i18n::Key::PageRenameTitle),
                         koru_i18n::t(lang, koru_i18n::Key::PageRenamePlaceholder),
+                        "Enter to save · Esc to cancel",
+                    ),
+                    Purpose::RenameRoom(..) => (
+                        koru_i18n::t(lang, koru_i18n::Key::ThreadRename),
+                        koru_i18n::t(lang, koru_i18n::Key::RoomTopic),
                         "Enter to save · Esc to cancel",
                     ),
                 };

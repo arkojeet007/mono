@@ -44,13 +44,13 @@ static ICON_STATES: StateRecipe = StateRecipe {
 };
 
 /// One header button: which part, whether it acts now, and its name.
-pub(super) struct Arrow<'a> {
+pub struct Arrow<'a> {
     pub part: Part,
     pub enabled: bool,
     pub name: &'a str,
 }
 
-pub(super) struct Spec<'a> {
+pub struct Spec<'a> {
     pub id: Uuid,
     /// The Routine's name; what the card holds while it shows no result.
     pub title: &'a str,
@@ -94,20 +94,20 @@ pub(super) struct Spec<'a> {
     pub open: &'a str,
     /// The footer's labelled actions, in focus order; `true` is primary.
     pub actions: &'a [(Part, String, bool)],
-    /// *Edit routine* at the footer's end: its label and accessible name.
+    /// Routine actions sit beside the title on a page and in the footer on a card.
     pub metrics: Option<&'a str>,
     pub edit: Option<(&'a str, &'a str)>,
     pub focused: Option<Part>,
     pub busy: bool,
     /// **The review as a page** (Steven, 2026-12-02, the canvas's *Full
     /// Page Card*): a bar with *Back to chat* and the pager, the Routine's
-    /// heading with *Edit routine* in its line, and a footer of decisions
+    /// heading with its action icons, and a footer of decisions
     /// in the reading column. `back` is *Back to chat*'s label.
     pub page: Option<&'a str>,
 }
 
 /// The header's run facts: see [`Spec::run`].
-pub(super) struct RunFacts<'a> {
+pub struct RunFacts<'a> {
     pub lang: koru_i18n::Lang,
     pub report: &'a koru_ai_core::bots::routines::RoutineRunReport,
     pub open: bool,
@@ -148,7 +148,8 @@ fn icon_button(key: Key, part: Part, name: &str, enabled: bool) -> El {
         Part::Next => icons::CARET_RIGHT,
         Part::Copy => icons::COPY,
         Part::Save => icons::FLOPPY_DISK,
-        Part::EditDraft => icons::PENCIL,
+        Part::EditDraft | Part::EditRoutine => icons::PENCIL,
+        Part::RoutineMetrics => icons::CHART_BAR,
         Part::Expand => icons::CORNERS_OUT,
         Part::Collapse => icons::WINDOW_RESTORE,
         _ => icons::WINDOW_CLOSE,
@@ -172,6 +173,25 @@ fn icon_button(key: Key, part: Part, name: &str, enabled: bool) -> El {
         .disabled(!enabled)
         .semantics(Role::Button)
         .name_text(name)
+}
+
+impl Spec<'_> {
+    /// Embed the Bot's review in a host element tree. Only enabled controls
+    /// participate in the host's action map and keyboard traversal.
+    pub fn elements(
+        &self,
+        engine: &mut TextEngine,
+        width: f32,
+        mut register: impl FnMut(Part, Key),
+    ) -> (El, Option<El>) {
+        let page = Chrome::new(engine, self, width);
+        for (part, key, enabled) in page.keys {
+            if enabled {
+                register(part, key);
+            }
+        }
+        (page.header, page.footer)
+    }
 }
 
 impl Chrome {
@@ -516,7 +536,7 @@ fn filter_row(
 /// - The bar: *Back to chat* at the start, the pager at the end — 8 above
 ///   and under its 28 px controls, 44 in all.
 /// - 32 down, the heading: the Bot's face, 12, then the Routine's name
-///   over its line — the Bot, when, next — and *Edit routine* after a dot.
+///   and actions above the Bot, time, usage and next run.
 /// - 32 more, where the result's words begin.
 fn page_header(
     engine: &mut TextEngine,
@@ -644,119 +664,150 @@ fn page_header(
             .h(Length::Runtime(FACE, "review face")),
         );
     }
-    let mut words = col("Routine review title").gap(Space::S0_5).child(
+    let mut actions = Vec::new();
+    for (part, name) in [
+        (Part::RoutineMetrics, spec.metrics),
+        (Part::EditRoutine, spec.edit.map(|(_, name)| name)),
+    ] {
+        if let Some(name) = name {
+            let id = key(spec.id, part);
+            keys.push((part, id, true));
+            actions.push(icon_button(id, part, name, true));
+        }
+    }
+    // Reserve the controls first. A short title keeps both icons next to it.
+    let gap = Space::S1_5.px(Profile::Desktop);
+    let tools_w = actions.len() as f32 * ICON_BUTTON.value;
+    let title_w = if actions.is_empty() {
+        words_w
+    } else {
+        (words_w - tools_w - gap).max(1.)
+    };
+    let mut title = vec![
         text(spec.title)
+            .named("Review routine name")
             .role(PAGE_TITLE)
             .ink(Ink::Primary)
             .truncate()
-            .w(Length::Runtime(words_w, "bounded review title")),
-    );
-    // The line: the Bot, when, next; then *Edit routine*, after a dot.
-    let links = spec
-        .metrics
-        .map(|label| (Part::RoutineMetrics, label, label))
-        .into_iter()
-        .chain(
-            spec.edit
-                .map(|(label, name)| (Part::EditRoutine, label, name)),
-        )
-        .map(|(part, label, name)| {
-            let edit_key = key(spec.id, part);
-            keys.push((part, edit_key, true));
-            let label_w = engine.simple_layout(label, crate::role::meta()).width();
-            let el = row(EDIT)
-                .pad_x(Space::S1)
-                .radius(Radius::S)
+            .max_w(Length::Runtime(title_w, "bounded review title")),
+    ];
+    if !actions.is_empty() {
+        if spec.rtl {
+            actions.reverse();
+        }
+        title.push(
+            row("Routine title actions")
                 .items_center()
-                .child(
-                    text(label)
-                        .role(roles::META)
-                        .ink(Ink::Secondary)
-                        .w(Length::Runtime(label_w, "measured edit routine")),
-                )
-                .states(&LINK_STATES)
-                .id(edit_key)
-                .hit()
-                .focusable()
-                .semantics(Role::Button)
-                .name_text(name);
-            (el, label_w)
-        })
-        .collect::<Vec<_>>();
-    let line = spec.subtitle.filter(|line| !line.is_empty());
-    // **The run's facts** after the line (2026-12-03), opening its details.
-    let run = spec.run.as_ref().and_then(|run| {
+                .children(actions),
+        );
+    }
+    if spec.rtl {
+        title.reverse();
+    }
+    let mut words = col("Routine review title")
+        .w(Length::Runtime(words_w, "review heading width"))
+        .gap(Space::S0_5)
+        .child(
+            row("Routine name and actions")
+                .gap(Space::S1_5)
+                .items_center()
+                .children(title),
+        );
+
+    if spec.rtl {
+        words = words.items_end();
+    }
+    // Keep the schedule next to the run. On narrow pages wrap whole groups
+    // so the usage button and its chevron always travel together.
+    let mut details = Vec::new();
+    let mut used = 0.;
+    let detail_row = |mut items: Vec<El>| {
+        if spec.rtl {
+            items.reverse();
+        }
+        row("Routine review line").items_center().children(items)
+    };
+    if let Some(line) = spec.subtitle.filter(|line| !line.is_empty()) {
+        used = engine
+            .simple_layout(line, crate::role::meta())
+            .width()
+            .min(words_w);
+        details.push(
+            text(line)
+                .role(roles::META)
+                .ink(Ink::Hint)
+                .truncate()
+                .w(Length::Runtime(used, "bounded review line")),
+        );
+    }
+    if let Some(next) = spec.next.filter(|next| !next.is_empty()) {
+        let clock = icon(icons::CLOCK_COUNTDOWN, IconSize::XS)
+            .decorative()
+            .ink(Ink::Hint);
+        let clock_w = IconSize::XS.px(Profile::Desktop) + gap;
+        let next_w = engine
+            .simple_layout(next, crate::role::meta())
+            .width()
+            .min((words_w - clock_w).max(1.));
+        let label = text(next)
+            .role(roles::META)
+            .ink(Ink::Hint)
+            .truncate()
+            .w(Length::Runtime(next_w, "measured next run"));
+        let schedule = row("Routine review schedule")
+            .items_center()
+            .gap(Space::S1_5)
+            .children(if spec.rtl {
+                [label, clock]
+            } else {
+                [clock, label]
+            });
+        if !details.is_empty() && used + Space::S3.px(Profile::Desktop) + clock_w + next_w > words_w
+        {
+            words = words.child(detail_row(std::mem::take(&mut details)));
+            used = 0.;
+        }
+        used += clock_w
+            + next_w
+            + if details.is_empty() {
+                0.
+            } else {
+                Space::S3.px(Profile::Desktop)
+            };
+        details.push(if details.is_empty() {
+            schedule
+        } else if spec.rtl {
+            schedule.pad_end(Space::S3)
+        } else {
+            schedule.pad_start(Space::S3)
+        });
+    }
+    if let Some((toggle, width)) = spec.run.as_ref().and_then(|run| {
         super::run_details::toggle(
             engine, spec.id, run.lang, run.report, run.open, run.turn, keys,
         )
-    });
-    let next = spec.next.filter(|next| !next.is_empty());
-    if line.is_some() || !links.is_empty() || run.is_some() || next.is_some() {
-        let dot = "\u{b7}";
-        let dot_w = engine.simple_layout(dot, crate::role::meta()).width();
-        let gap = Space::S1_5.px(Profile::Desktop);
-        // Each dot is followed by a control whose plate adds its own 4:
-        // 6 on either side of the dot, as the canvas spaces them.
-        let dot_el = || {
-            text(dot)
-                .role(roles::META)
-                .ink(Ink::Hint)
-                .pad_start(Space::S1_5)
-                .pad_end(Space::S0_5)
-        };
-        let dot_room = dot_w + gap + Space::S0_5.px(Profile::Desktop);
-        // The line's end: when it runs next, beside a clock, then *Edit
-        // routine* after a dot.
-        let mut end = row("Routine review schedule").items_center();
-        let mut end_w = 0.0;
-        if let Some(next) = next {
-            let next_w = engine.simple_layout(next, crate::role::meta()).width();
-            end = end
-                .gap(Space::S1_5)
-                .child(
-                    icon(icons::CLOCK_COUNTDOWN, IconSize::XS)
-                        .decorative()
-                        .ink(Ink::Hint),
-                )
-                .child(
-                    text(next)
+    }) {
+        if !details.is_empty() {
+            let dot = "·";
+            let separator = engine.simple_layout(dot, crate::role::meta()).width()
+                + gap
+                + Space::S0_5.px(Profile::Desktop);
+            if used + separator + width > words_w {
+                words = words.child(detail_row(std::mem::take(&mut details)));
+            } else {
+                details.push(
+                    text(dot)
                         .role(roles::META)
                         .ink(Ink::Hint)
-                        .w(Length::Runtime(next_w, "measured next run")),
+                        .pad_start(Space::S1_5)
+                        .pad_end(Space::S0_5),
                 );
-            end_w += IconSize::XS.px(Profile::Desktop) + gap + next_w;
-        }
-        for (el, w) in links {
-            if end_w > 0. {
-                end = end.child(dot_el());
-                end_w += dot_room;
             }
-            end = end.child(el);
-            end_w += w + 2.0 * edge;
         }
-        let run_w = run.as_ref().map_or(0.0, |(_, w)| dot_room + w);
-        let mut meta = row("Routine review line").items_center();
-        if let Some(line) = line {
-            let line_w = engine
-                .simple_layout(line, crate::role::meta())
-                .width()
-                .min((words_w - end_w - run_w - gap).max(0.0));
-            meta = meta.child(
-                text(line)
-                    .role(roles::META)
-                    .ink(Ink::Hint)
-                    .truncate()
-                    .w(Length::Runtime(line_w, "bounded review line")),
-            );
-        }
-        if let Some((el, _)) = run {
-            if line.is_some() {
-                meta = meta.child(dot_el());
-            }
-            meta = meta.child(el);
-        }
-        meta = meta.child(spacer()).child(end);
-        words = words.child(meta.w(Length::Runtime(words_w, "review line")));
+        details.push(toggle);
+    }
+    if !details.is_empty() {
+        words = words.child(detail_row(details));
     }
     heading = heading.child(words);
 
@@ -806,8 +857,10 @@ fn footer(
     let mut start_widths: Vec<f32> = vec![];
     let mut start_w = 0.0;
     for (part, label, primary) in spec.actions {
-        let ghost = !*primary && matches!(part, Part::Skip | Part::More);
-        let style = if *primary {
+        let remember = *part == Part::RememberClear;
+        let primary_style = *primary && !remember;
+        let ghost = remember || (!*primary && matches!(part, Part::Skip | Part::More));
+        let style = if primary_style {
             ActionStyle::Primary
         } else if ghost {
             ActionStyle::Ghost
@@ -816,7 +869,15 @@ fn footer(
         };
         // *Done* wears the Enter key that answers it from an empty
         // composer (Steven, 2026-11-25).
-        let glyph = (*part == Part::Ok).then_some(icons::KEY_RETURN);
+        let glyph = if remember {
+            Some(if *primary {
+                icons::CHECK_SQUARE
+            } else {
+                icons::SQUARE
+            })
+        } else {
+            (*part == Part::Ok).then_some(icons::KEY_RETURN)
+        };
         let measured = ActionButton::new(label, style, glyph)
             .width(engine)
             .min(available);
@@ -829,7 +890,7 @@ fn footer(
                     key,
                     label: label.clone(),
                     width: measured,
-                    primary: *primary,
+                    primary: primary_style,
                     ghost,
                     disabled: spec.busy,
                     focused: spec.focused == Some(*part),
@@ -882,7 +943,7 @@ fn footer(
             },
         ));
     }
-    // The page names *Edit routine* in its heading's line instead.
+    // Page actions are already beside the title.
     for (part, label, name) in spec
         .metrics
         .map(|label| (Part::RoutineMetrics, label, label))
@@ -969,18 +1030,22 @@ fn footer(
     }
     let has_documents = !spec.documents.is_empty();
     (!start.is_empty() || !end.is_empty() || has_documents).then(|| {
-        let line = |name, children: Vec<El>, lead: bool| {
+        let line = |name, mut children: Vec<El>, lead: bool| {
             let mut line = row(name).gap(Space::S2).items_center();
-            if lead {
+            if spec.rtl {
+                children.reverse();
+            }
+            if lead != spec.rtl {
                 line = line.child(spacer());
             }
             line.children(children)
         };
-        // The page's: 16 above the decisions, and the composer 12 under
-        // them, which is where the page ends.
+        // The divider occupies the first pixel of the space above the actions.
         let mut body = col("Routine review footer body").gap(Space::S2);
         body = if page {
-            body.pad_top(Space::S4)
+            body.pad_top(Space::Px(
+                Space::S4.px(Profile::Desktop) - koru_draw::theme::BORDER_W as f32,
+            ))
         } else {
             body.pad(Space::S3)
         };
@@ -1004,14 +1069,18 @@ fn footer(
                         .w(Length::Runtime(w, "measured review keys"))
                 })
             });
+            let mut buttons = start;
+            buttons.extend(hint);
+            buttons.push(spacer());
+            buttons.extend(end);
+            if spec.rtl {
+                buttons.reverse();
+            }
             body = body.child(
                 row("Routine review answers")
                     .gap(Space::S2)
                     .items_center()
-                    .children(start)
-                    .children(hint)
-                    .child(spacer())
-                    .children(end),
+                    .children(buttons),
             );
         } else {
             // **The decisions wrap** rather than squeezing their
@@ -1039,15 +1108,10 @@ fn footer(
                 body = body.child(line("Routine review tools", end, true));
             }
         }
-        // The card's footer is a strip of its own: a rule over it, the
-        // ground under it, the card's corners at its foot. The full
-        // view's rule is drawn side to side by the view.
-        let mut footer = col(FOOTER);
+        // Both hosts lay out this footer at the reading column's width.
+        let mut footer = col(FOOTER).child(divider(Line::Divider).named("Routine review divider"));
         if card {
-            footer = footer
-                .bg(Surface::Ground)
-                .radius_bottom(Radius::L)
-                .child(divider(Line::Divider));
+            footer = footer.bg(Surface::Ground).radius_bottom(Radius::L);
         }
         col("Routine review footer slot").child(footer.child(body))
     })
@@ -1415,6 +1479,7 @@ pub(super) fn body(
 /// Routine's, or one Routine's — each with how many wait, then *Clear all*.
 pub(super) struct MenuSpec<'a> {
     pub id: Uuid,
+    pub show_heading: bool,
     pub heading: &'a str,
     /// Each choice: its part, its label, how many, and whether it is the
     /// one shown now.
@@ -1425,7 +1490,11 @@ pub(super) struct MenuSpec<'a> {
 
 const MENU: &str = "Routine review menu";
 /// The menu's narrowest: it widens to its longest Routine name.
-pub(super) const MENU_W: f32 = 300.0;
+pub(super) const MENU_W: f32 = 248.0;
+const MENU_PAD: Space = Space::S1_5;
+const ROW_PAD: Space = Space::S2;
+const ROW_GAP: Space = Space::S1_5;
+const CHECK_SIZE: f32 = IconSize::S.px(Profile::Desktop);
 /// And its widest (2026-11-26: "Design doesn't look good"): past this a
 /// name ends in an ellipsis, its count still beside it.
 pub(super) const MENU_MAX_W: f32 = 440.0;
@@ -1443,9 +1512,9 @@ impl Menu {
         let mut keys = vec![];
         let item = |key: Key, children: Vec<El>, name: &str| {
             row("Routine review menu item")
-                .h(Metric::new("REVIEW_MENU_ITEM", 36.0))
-                .pad_x(Space::S2)
-                .gap(Space::S2)
+                .h(Metric::new("REVIEW_MENU_ITEM", 30.0))
+                .pad_x(ROW_PAD)
+                .gap(ROW_GAP)
                 .items_center()
                 .radius(Radius::M)
                 .children(children)
@@ -1463,15 +1532,16 @@ impl Menu {
                     .ink(Ink::Accent)
             } else {
                 row("Routine review menu tick")
-                    .w(Metric::new("REVIEW_MENU_TICK", 16.0))
-                    .h(Metric::new("REVIEW_MENU_TICK", 16.0))
+                    .w(Metric::new("REVIEW_MENU_TICK", CHECK_SIZE))
+                    .h(Metric::new("REVIEW_MENU_TICK", CHECK_SIZE))
             }
         };
         let mut menu = col(MENU)
-            .pad(Space::S1)
+            .pad(MENU_PAD)
             .semantics(Role::Menu)
-            .name_text(spec.heading)
-            .child(
+            .name_text(spec.heading);
+        if spec.show_heading {
+            menu = menu.child(
                 text(spec.heading)
                     .role(roles::META)
                     .ink(Ink::Secondary)
@@ -1479,6 +1549,7 @@ impl Menu {
                     .pad_x(Space::S2)
                     .pad_y(Space::S1),
             );
+        }
         for (part, label, count, checked) in &spec.rows {
             let key = key(spec.id, *part);
             keys.push((*part, key));
@@ -1501,7 +1572,11 @@ impl Menu {
         if let Some((part, label)) = &spec.clear {
             let key = key(spec.id, *part);
             keys.push((*part, key));
-            menu = menu.child(divider(Line::Divider)).child(item(
+            let rule = col("Clear results separator")
+                .pad_x(ROW_PAD)
+                .pad_y(Space::S0_5)
+                .child(divider(Line::Divider));
+            menu = menu.child(rule).child(item(
                 key,
                 vec![
                     tick(false),
@@ -1531,7 +1606,7 @@ impl Menu {
         let px = |space: Space| space.px(Profile::Desktop);
         // The tick, the gaps on either side of the name, the row's and the
         // menu's padding.
-        let chrome = 16.0 + px(Space::S2) * 2.0 + px(Space::S2) * 2.0 + px(Space::S1) * 2.0;
+        let chrome = CHECK_SIZE + 2.0 * (px(ROW_GAP) + px(ROW_PAD) + px(MENU_PAD));
         let widest = self
             .words
             .iter()

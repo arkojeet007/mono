@@ -429,7 +429,7 @@ pub(crate) struct FileLinkMenu {
     pub(crate) menu: Menu<FileLinkMenuItem>,
 }
 
-fn reveal_label_key() -> Key {
+pub fn reveal_label_key() -> Key {
     #[cfg(windows)]
     {
         Key::AiFileLinkRevealExplorer

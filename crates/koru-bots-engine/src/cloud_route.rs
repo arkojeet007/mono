@@ -38,7 +38,24 @@ pub(crate) fn guard_changes(
     let mut guard = |bot| -> Result<(), Error> {
         let p = placement(bot).map_err(|_| Error::EngineUnavailable)?;
         if let Some(ticket) = &p.ticket {
-            if ticket.chat_models
+            if matches!(
+                req.command,
+                Command::Change {
+                    action: Change::Conversation { .. },
+                    ..
+                }
+            ) {
+                req.check_placed_conversation(
+                    db,
+                    ticket.bot,
+                    ticket.owner,
+                    ticket.thread,
+                    &ticket.provider,
+                )?;
+                if !ticket.independent_chats() {
+                    return Err(Error::CloudThreadsUnavailable);
+                }
+            } else if ticket.chat_models
                 && matches!(
                     req.command,
                     Command::Change {
@@ -88,7 +105,49 @@ pub(crate) fn guard_changes(
     Ok(guards)
 }
 
-pub(crate) fn remote(req: &person::Request) -> Option<Result<person::Reply, Error>> {
+use koru_agent_accounts::cloud_routes::Route;
+
+/// Reconcile placements before showing the Inbox, including the first read
+/// after starting Koru and the first read after moving back to this device.
+pub(crate) fn reconcile(db: &mut crate::Database, req: &person::Request) -> Result<(), Error> {
+    use person::{Command, Query};
+    if !matches!(
+        req.command,
+        Command::Read {
+            query: Query::Waiting(_) | Query::WaitingCards(_) | Query::Marks(_)
+        }
+    ) {
+        return Ok(());
+    }
+    let mut bots = db
+        .cloud_inbox
+        .values()
+        .filter(|p| p.route.owner.to_string() == req.owner)
+        .map(|p| p.route.bot)
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut query = db.connection.prepare_cached(
+        "SELECT DISTINCT r.bot FROM routines r JOIN bots b ON b.id=r.bot
+         JOIN routine_occurrences o ON o.routine=r.id WHERE b.owner=?1 AND o.review='pending'",
+    )?;
+    for id in query.query_map([&req.owner], |row| row.get::<_, String>(0))? {
+        bots.insert(Uuid::parse_str(&id?).map_err(|_| Error::StorageUnavailable)?);
+    }
+    for bot in bots {
+        let guard = placement(bot).map_err(|_| Error::EngineUnavailable)?;
+        let route = guard.ticket.as_ref().map(|t| t.route());
+        if db.cloud_inbox.get(&bot).map(|p| p.route) != route {
+            db.cloud_inbox.remove(&bot);
+            if let Some(route) = route {
+                db.cloud_inbox
+                    .insert(bot, crate::cloud_inbox::Placed::new(route));
+            }
+            db.invalidate_inbox();
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn remote(req: &person::Request) -> Option<Result<(Route, person::Reply), Error>> {
     use crate::cloud_requests::{Destinations, metrics_routine, routine_bot};
     static ROUTES: std::sync::Mutex<Destinations> = std::sync::Mutex::new(Destinations::new());
     let metrics = metrics_routine(&req.command);
@@ -150,5 +209,5 @@ pub(crate) fn remote(req: &person::Request) -> Option<Result<person::Reply, Erro
     {
         routes.observe(ticket.owner, bot, &reply.0);
     }
-    Some(result)
+    Some(result.map(|reply| (ticket.route(), reply)))
 }

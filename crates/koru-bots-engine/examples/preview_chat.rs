@@ -64,6 +64,8 @@ fn run(bot_byte: u8, thread_byte: u8, label: &'static str, shared: bool, previou
     impl Port for Probe {
         fn context(&self, _: Uuid) -> Result<Context, Error> {
             Ok(Context {
+                launch: None,
+                limit: None,
                 role: None,
                 knowledge: vec![],
                 memory: None,
@@ -229,7 +231,7 @@ fn run(bot_byte: u8, thread_byte: u8, label: &'static str, shared: bool, previou
                 questions: false,
                 account: None,
             },
-            factory: preview::wrap(Arc::new(Deny), None, bot, thread, Ok(placement), None),
+            factory: preview::wrap(Arc::new(Deny), None, bot, thread, Ok(placement), None, None),
             port: port.clone(),
         })
         .unwrap();

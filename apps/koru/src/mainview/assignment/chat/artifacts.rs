@@ -383,7 +383,11 @@ impl MainView {
         self.request_artifact(thread, None)
     }
 
-    pub(super) fn request_artifact(&mut self, thread: Uuid, anchor: Option<Rect>) -> bool {
+    pub(in crate::mainview) fn request_artifact(
+        &mut self,
+        thread: Uuid,
+        anchor: Option<Rect>,
+    ) -> bool {
         let Some(summary) = self.assignment_summary(thread) else {
             return false;
         };

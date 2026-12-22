@@ -393,6 +393,43 @@ fn poll_backpressure_and_old_settings_snapshot_are_safe() {
 }
 
 #[test]
+fn room_handoff_projects_recipient_as_an_inline_bot_without_changing_saved_text() {
+    let to = Uuid::new_v4();
+    let mut room = crate::managed_surface::tests::fixture_room(&[to]);
+    room.participants[0].name = "Dos [QA]".into();
+    let mut m = message(1, Uuid::new_v4());
+    m.content.body = "@dos [QA], tell me a joke about @Tres".into();
+    m.content
+        .references
+        .push(serde_json::json!({"kind":"room_handoff","to":to}));
+    let mut initial = opened();
+    initial.snapshot.room = Some(room);
+    initial.messages = vec![m.clone()];
+    let mut state = State::new(&mut initial, Instant::now());
+    let transcript = state.transcript();
+    assert_eq!(transcript.messages[0].markdown, m.content.body);
+    let block = &transcript.blocks[0];
+    let drawn = crate::render_chat_block(
+        &mut koru_draw::text::TextEngine::new(),
+        block.id,
+        &block.markdown,
+        450.0,
+    );
+    assert_eq!(
+        drawn.text,
+        format!(
+            "{}Dos [QA], tell me a joke about @Tres",
+            crate::doc_links::BOT_CHIP_LEAD
+        )
+    );
+    assert_eq!(drawn.links.len(), 1);
+    assert_eq!(drawn.links[0].url, koru_link::bot_link(to, "Dos [QA]"));
+    m.content.references.clear();
+    assert!(state.ingest(m.clone()));
+    assert_eq!(state.transcript().blocks[0].markdown, m.content.body);
+}
+
+#[test]
 fn saved_markdown_blocks_keep_layout_keys_when_other_history_arrives() {
     let mut state = State::new(&mut opened(), Instant::now());
     let mut first = message(1, Uuid::new_v4());

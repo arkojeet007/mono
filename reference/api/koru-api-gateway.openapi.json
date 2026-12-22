@@ -9066,6 +9066,25 @@
               "bot": {
                 "$ref": "#/components/schemas/BotId"
               },
+              "kind": {
+                "enum": [
+                  "importance_support"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "bot"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "bot": {
+                "$ref": "#/components/schemas/BotId"
+              },
               "id": {
                 "format": "uuid",
                 "type": "string"
@@ -10539,6 +10558,24 @@
             "properties": {
               "kind": {
                 "enum": [
+                  "importance_support"
+                ],
+                "type": "string"
+              },
+              "supported": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "kind",
+              "supported"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "kind": {
+                "enum": [
                   "handled"
                 ],
                 "type": "string"
@@ -11316,6 +11353,20 @@
             "minimum": 0,
             "type": "integer"
           },
+          "generated_instructions": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DocumentId"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ],
+            "description": "The Bot's current instructions, only when this completed creation generated the page."
+          },
           "latest": {
             "anyOf": [
               {
@@ -11652,6 +11703,34 @@
               "kind": {
                 "enum": [
                   "add_participant"
+                ],
+                "type": "string"
+              },
+              "thread": {
+                "$ref": "#/components/schemas/ChatId"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "thread",
+              "bot"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "bot": {
+                "$ref": "#/components/schemas/BotId"
+              },
+              "id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "remove_room_member"
                 ],
                 "type": "string"
               },
@@ -16951,6 +17030,36 @@
               "kind": {
                 "enum": [
                   "add_participant"
+                ],
+                "type": "string"
+              },
+              "thread": {
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "id",
+              "thread",
+              "bot"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "bot": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "remove_room_member"
                 ],
                 "type": "string"
               },

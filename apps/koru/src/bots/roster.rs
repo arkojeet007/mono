@@ -77,11 +77,12 @@ mod allowance_strip;
 pub(crate) mod inbox;
 mod navigation;
 pub(crate) mod new_room;
+pub(crate) mod pins;
 mod summary;
 pub(crate) mod threads;
 pub(crate) use allowance_strip::AllowanceAction;
+use navigation::face_key;
 pub(crate) use navigation::more_key;
-use navigation::{control_key, face_key};
 
 /// The surface every key below that names no Bot belongs to.
 pub(crate) const SURFACE: &str = "bots";
@@ -528,6 +529,14 @@ impl BotsRoster {
         &self.bots
     }
 
+    pub(crate) fn search_stamp(&self) -> Option<koru_ai_core::bots::queue::Stamp> {
+        self.snapshot
+            .as_ref()?
+            .waiting
+            .as_ref()
+            .map(|rows| rows.stamp)
+    }
+
     #[cfg(windows)]
     pub(crate) fn icon_snapshot(&self) -> Option<&std::sync::Arc<crate::bots_hub::Snapshot>> {
         self.snapshot.as_ref()
@@ -782,6 +791,14 @@ impl BotsRoster {
                 .is_some_and(|old| std::sync::Arc::ptr_eq(old, &snapshot))
         {
             self.seq = self.seq.wrapping_add(1);
+            self.navigation.results.clear();
+            if let Some(queue) = &snapshot.waiting {
+                self.navigation
+                    .results
+                    .extend(queue.groups.iter().filter_map(|group| {
+                        Some((BotId::from_uuid(group.bot?), group.count.to_read != 0))
+                    }));
+            }
             self.take(Ok(snapshot.bots.clone()));
             self.take_creations(self.seq, Ok(snapshot.creations.clone()));
             if let Some(workspace) = self.workspace {
@@ -1865,14 +1882,6 @@ impl BotsRoster {
             self.wants_queue = true;
             return true;
         }
-        if key.part == "bot-control" {
-            self.navigation.control = self
-                .bots
-                .iter()
-                .map(|b| b.id)
-                .find(|&bot| control_key(bot) == key && self.desktop(bot));
-            return self.navigation.control.is_some();
-        }
         if let Some(bot) = self
             .bots
             .iter()
@@ -1942,6 +1951,21 @@ impl BotsRoster {
             return true;
         }
         if let Some(key) = hit
+            && let koru_draw::el::Object::Model(raw) = key.object
+        {
+            let id = uuid::Uuid::from_u128(raw);
+            if key.part == "room-more" {
+                return self.room_menu(inbox::room_key(id), (x, y));
+            }
+            if key.part == inbox::ROOM_PART {
+                let pin = pins::Pin::Room(koru_ai_core::ChatId::from_uuid(id));
+                if self.pins().contains(&pin) {
+                    self.start_pin_drag(pin, x, y);
+                    return true;
+                }
+            }
+        }
+        if let Some(key) = hit
             && self.press_chat(key)
         {
             if key == inbox::FIELD
@@ -1956,9 +1980,6 @@ impl BotsRoster {
         }
         if hit == Some(ALL_THREADS) {
             return self.press_key(ALL_THREADS);
-        }
-        if let Some(key) = hit.filter(|k| k.part == "bot-control") {
-            return self.press_key(key);
         }
         if let Some(bot) = self
             .bots
@@ -2044,8 +2065,8 @@ impl BotsRoster {
                     .filter(|k| {
                         inbox::PARTS.contains(k)
                             || k.part == inbox::ROOM_PART
+                            || k.part == "room-more"
                             || *k == ALL_THREADS
-                            || k.part == "bot-control"
                             || k.part.starts_with("thread-")
                     })
             });
@@ -2189,23 +2210,20 @@ impl BotsRoster {
         .id(face_key(bot.id));
         let mut tail = vec![];
         let nested = selected && self.lane_shown();
-        let show_control = self.desktop(bot.id) && self.focus != Some(more_key(bot.id));
-        if !show_control {
-            tail.push(self.more_button(bot.id));
-        }
         if allowance_exhausted.is_some() {
             tail.push(
                 koru_draw::el::leaf("Bot allowance paused dot", allowance_strip::AmberDotLeaf)
                     .decorative(),
             );
-        } else if self.has_unread(bot.id) && !show_control {
+        } else if self.has_unread(bot.id) && self.hover != Some(bot.id) {
             tail.push(self.unread_mark());
         }
-        tail.extend(self.bot_thread_buttons(bot.id, nested));
-        // Hover reveals the thread actions. Keep the desktop target under
-        // the pointer as those actions appear beside it.
-        if show_control {
-            tail.push(self.control_button(bot.id));
+        if let Some(toggle) = self.bot_thread_toggle(bot.id, nested) {
+            tail.push(toggle);
+        }
+        tail.push(self.more_button(bot.id));
+        if self.lang.is_rtl() {
+            tail.reverse();
         }
         let tail = row("Bot controls").items_center().children(tail);
         let primary = koru_chats_ui::inbox::ChatRow {
@@ -2279,19 +2297,8 @@ impl BotsRoster {
                 return Some((id, node.rect, label.clone()));
             }
             if !rail {
-                let bot = self
-                    .bots
-                    .iter()
-                    .find(|b| row_key(b.id) == key || control_key(b.id) == key)?
-                    .id;
+                let bot = self.bots.iter().find(|b| row_key(b.id) == key)?.id;
                 let tip_id = (bot.as_uuid().as_u128() as u64) | (1u64 << 62);
-                if key == control_key(bot) {
-                    return Some((
-                        tip_id ^ (1u64 << 60),
-                        frame.node(key)?.rect,
-                        "Take control".into(),
-                    ));
-                }
                 let rect = frame.node(face_key(bot))?.rect;
                 let mode = match self.placement(bot)? {
                     Badge::Desktop => "Cloud · Desktop",
@@ -2523,9 +2530,12 @@ impl BotsRoster {
         let mut root = col("Bots roster")
             .id(Key::surface(SURFACE, "roster"))
             .gap(Space::S0_5);
-        if self.has_chat_header() {
+        if self.has_chat_header() || self.lane_expanded() {
             // Keep the title, filters and avatars on the navigator's text inset.
-            root = root.pad_start(Space::S0_5).child(self.chat_header());
+            root = root.pad_start(Space::S0_5);
+        }
+        if self.has_chat_header() {
+            root = root.child(self.chat_header());
         }
         if let Some(notice) = self.notice() {
             root = root.child(Self::sentence("Bots notice", NOTICE, t(self.lang, notice)));
@@ -3210,6 +3220,9 @@ impl BotsRoster {
         let cx = FrameCx::root();
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.face_state.borrow().moves.hash(&mut h);
+        self.pins().hash(&mut h);
+        self.hover.hash(&mut h);
+        self.hover_archived.hash(&mut h);
         (self.lang as u8).hash(&mut h);
         (self.load as u8).hash(&mut h);
         self.notice().map(|key| key as usize).hash(&mut h);
@@ -3372,6 +3385,24 @@ impl BotsRoster {
         }
         let clamped = self.with_cached_layout(engine, area, top, |tree, frame, engine| {
             frame.paint(tree, scene, root, engine);
+            if let Some((key, after)) = self.pin_drop()
+                && let Some(node) = frame.node(key)
+            {
+                let r = node.rect;
+                let y = if after { r.y + r.h } else { r.y };
+                koru_draw::scene::fill(
+                    scene,
+                    root,
+                    node.cx.palette().accent,
+                    &koru_draw::scene::rect(r.x + 8., y - 1., (r.w - 16.).max(0.), 2.),
+                );
+                koru_draw::scene::fill(
+                    scene,
+                    root,
+                    node.cx.palette().accent,
+                    &koru_draw::scene::circle(r.x + 8., y, 3.),
+                );
+            }
             if self.inbox.input.is_some()
                 && let Some(r) = frame.rect_of("Search chats")
             {

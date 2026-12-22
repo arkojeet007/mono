@@ -285,12 +285,15 @@ impl DateStory {
     }
     fn tree(story: &WidgetStory, pointed: Pointed) -> (El, Vec<(DateControl, usize)>) {
         let days = Self::days();
-        let grid = DateGrid::bare(days[story.held.chosen.unwrap_or(3)]).with_options(Options {
-            earliest: Some(days[0]),
-            latest: Some(days[3]),
-            arrows: true,
-            days: Some(days.into_iter().collect()),
-        });
+        let selected = days[story.held.chosen.unwrap_or(3)];
+        let grid = DateGrid::bare(selected)
+            .with_options(Options {
+                earliest: Some(days[0]),
+                latest: Some(days[3]),
+                arrows: true,
+                days: Some(days.into_iter().collect()),
+            })
+            .with_day_markers(selected, days[3]);
         let mut controls = vec![];
         let mut tree = |focus, hot| {
             controls.clear();
@@ -431,7 +434,6 @@ impl Widget for BubbleStory {
                 Default::default()
             },
             room: None,
-            read_only_badge: state == 5,
             pose: if state == 3 {
                 koru_draw::face::FacePose::at(480, 3)
             } else {

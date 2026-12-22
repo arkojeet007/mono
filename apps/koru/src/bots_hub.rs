@@ -20,6 +20,7 @@ fn debug_enabled() -> bool {
 }
 
 mod marks;
+pub(crate) use marks::summarize as summarize_group;
 #[cfg(test)]
 mod tests;
 mod worker;
@@ -110,6 +111,7 @@ pub(crate) struct Update {
     pub features: Features,
     pub revision: Option<Stamp>,
     pub snapshot: Option<Arc<Snapshot>>,
+    pub instruction_pages: Option<Arc<std::collections::HashSet<Uuid>>>,
     pub problem: Option<Problem>,
     pub wake: Option<Wake>,
 }
@@ -118,6 +120,7 @@ pub(crate) struct Update {
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) enum Interest {
     Clock,
+    Instructions,
     List,
     Directory,
 }
@@ -226,8 +229,20 @@ enum Command {
     Leave(Scope, Id),
 }
 
+fn instruction_pages(scope: Scope, bots: &[Bot]) -> std::collections::HashSet<Uuid> {
+    bots.iter()
+        .filter(|bot| bot.home_workspace == scope.workspace)
+        .filter_map(|bot| bot.summary.as_ref()?.generated_instructions)
+        .map(|id| id.as_uuid())
+        .collect()
+}
+
 trait Reader {
     fn signal(&mut self) -> Result<Clock, Problem>;
+    fn instruction_pages(
+        &mut self,
+        scope: Scope,
+    ) -> Result<std::collections::HashSet<Uuid>, Problem>;
     fn summary(&mut self, scope: Scope, clock: Clock, directory: bool)
     -> Result<Snapshot, Problem>;
     fn marks(&mut self, ask: queue::Marks) -> Result<queue::MarksPage, Problem>;
@@ -239,6 +254,7 @@ struct Visit {
     parked: std::collections::HashSet<Id>,
     clock: Option<Clock>,
     snapshot: Option<Arc<Snapshot>>,
+    instruction_pages: Option<Arc<std::collections::HashSet<Uuid>>>,
     problem: Option<Problem>,
     dirty: bool,
     book: Book,
@@ -254,7 +270,7 @@ impl Visit {
             && self
                 .listeners
                 .values()
-                .any(|(interest, _)| *interest != Interest::Clock)
+                .any(|(interest, _)| matches!(interest, Interest::List | Interest::Directory))
     }
 
     fn publish(&self, id: Id, wake: Option<Wake>) {
@@ -279,7 +295,8 @@ impl Visit {
         *slot = Some(Update {
             features: self.clock.map(|c| c.features).unwrap_or_default(),
             revision: self.clock.and_then(|clock| clock.stamp),
-            snapshot: if *interest != Interest::Clock {
+            instruction_pages: self.instruction_pages.clone(),
+            snapshot: if matches!(interest, Interest::List | Interest::Directory) {
                 self.snapshot.clone()
             } else {
                 None
@@ -307,6 +324,7 @@ impl Visit {
         self.dirty = true;
         if matches!(problem, Problem::Denied | Problem::Update) {
             self.snapshot = None;
+            self.instruction_pages = None;
             self.clock = None;
             let woken = self.book.release();
             if changed || !woken.is_empty() {
@@ -346,7 +364,23 @@ impl Visit {
             hub_debug!(?scope, revision = ?clock.stamp,
                 listeners = self.listeners.len(), bots = snapshot.bots.len(),
                 elapsed_us = start.elapsed().as_micros() as u64, "read Bots snapshot");
+            self.instruction_pages = Some(Arc::new(instruction_pages(scope, &snapshot.bots)));
             self.snapshot = Some(Arc::new(snapshot));
+        } else if changed
+            && self
+                .listeners
+                .values()
+                .any(|(i, _)| *i == Interest::Instructions)
+        {
+            match reader.instruction_pages(scope) {
+                Ok(pages) => self.instruction_pages = Some(Arc::new(pages)),
+                Err(problem) => {
+                    self.fail(problem);
+                    return;
+                }
+            }
+        } else if changed {
+            self.instruction_pages = None;
         }
         self.clock = Some(clock);
         self.problem = (!clock.supports_queue).then_some(Problem::Older);
@@ -391,7 +425,9 @@ impl BotsHub {
                 if visit.clock.is_some() || visit.problem.is_some() {
                     visit.publish(id, None);
                 }
-                if (interest != Interest::Clock && visit.snapshot.is_none())
+                if (matches!(interest, Interest::List | Interest::Directory)
+                    && visit.snapshot.is_none())
+                    || (interest == Interest::Instructions && visit.instruction_pages.is_none())
                     || (interest == Interest::Directory
                         && visit
                             .clock

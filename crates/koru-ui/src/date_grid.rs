@@ -602,6 +602,34 @@ pub enum Control {
 pub struct Calendar {
     grid: DateGrid,
     options: Options,
+    markers: Option<DayMarkers>,
+}
+
+struct DayMarkers {
+    selected: NaiveDate,
+    today: NaiveDate,
+}
+
+struct TodayDot;
+
+impl koru_draw::el::Leaf for TodayDot {
+    fn measure(&self, _: Option<f32>) -> (f32, f32) {
+        (4., 4.)
+    }
+
+    fn paint(
+        &self,
+        scene: &mut Scene,
+        root: Affine,
+        _: &mut TextEngine,
+        at: Rect,
+        cx: &koru_draw::el::FrameCx,
+        _: koru_draw::el::ElState,
+    ) {
+        let circle =
+            vello::kurbo::Circle::new(((at.x + at.w / 2.) as f64, (at.y + at.h / 2.) as f64), 2.);
+        fill(scene, root, theme::Ink::Accent.of(cx.palette()), &circle);
+    }
 }
 
 impl DateGrid {
@@ -609,11 +637,19 @@ impl DateGrid {
         Calendar {
             grid: self,
             options,
+            markers: None,
         }
     }
 }
 
 impl Calendar {
+    /// Display the whole month, distinguishing the committed date and today
+    /// from the day currently reached by keyboard navigation.
+    pub fn with_day_markers(mut self, selected: NaiveDate, today: NaiveDate) -> Self {
+        self.markers = Some(DayMarkers { selected, today });
+        self
+    }
+
     pub fn enabled(&self, day: NaiveDate) -> bool {
         self.options.earliest.is_none_or(|d| day >= d)
             && self.options.latest.is_none_or(|d| day <= d)
@@ -718,6 +754,14 @@ impl Calendar {
         let day = self.grid.selected;
         let mut cell = |control: Control, label: String, glyph: String| {
             let enabled = self.target(control).is_some();
+            let is_today = self
+                .markers
+                .as_ref()
+                .is_some_and(|m| control == Control::Day(m.today));
+            let selected = self
+                .markers
+                .as_ref()
+                .is_some_and(|m| control == Control::Day(m.selected));
             let mut el = row("Calendar cell")
                 .h(size)
                 .items_center()
@@ -731,21 +775,33 @@ impl Calendar {
                     .action(Action::Click)
                     .action(Action::Focus)
                     .semantics(Role::Button)
-                    .name_text(label);
-                if focus == Some(control) {
+                    .name_text(if is_today {
+                        format!("{} · {label}", t(lang, A11yTaskBucketToday))
+                    } else {
+                        label
+                    });
+                if self.markers.is_some() && matches!(control, Control::Day(_)) {
+                    el = el.selected(selected);
+                }
+                if selected || (self.markers.is_none() && focus == Some(control)) {
                     el = el.bg(Surface::Selected);
-                } else if hot == Some(control) {
+                } else if hot == Some(control) || focus == Some(control) {
                     el = el.bg(Surface::Hover);
                 }
             }
             let content = text(glyph).role(roles::META);
-            el.child(spacer())
-                .child(if enabled {
-                    content
-                } else {
-                    content.ink(Ink::Hint)
-                })
-                .child(spacer())
+            let content = if is_today {
+                col("Today's date")
+                    .items_center()
+                    .child(row("Date marker spacing").h(Space::S1))
+                    .child(content.ink(Ink::Accent).weight(theme::FontWeight::SemiBold))
+                    .child(koru_draw::el::leaf("Today indicator", TodayDot).decorative())
+            } else if enabled {
+                content
+            } else {
+                content.ink(Ink::Hint)
+            };
+            el.child(spacer()).child(content).child(spacer())
         };
         let mut heading = Vec::new();
         if self.options.arrows {
@@ -811,14 +867,22 @@ impl Calendar {
             ));
         let locale = LocaleFormat::for_system(Some(lang.tag()), None);
         let first = dates::first_weekday_col(day);
-        for week in 0..6 {
+        let weeks = if self.markers.is_some() {
+            (first + dates::days_in_month(day)).div_ceil(7)
+        } else {
+            6
+        };
+        for week in 0..weeks {
             let fields = (0..7)
                 .map(|i| {
                     let empty = || row("Empty day").fill().h(size);
                     let Some(d) = day.with_day((week * 7 + i + 1u32).saturating_sub(first)) else {
                         return empty();
                     };
-                    if !self.enabled(d) && self.options.latest.is_none_or(|end| d <= end) {
+                    if self.markers.is_none()
+                        && !self.enabled(d)
+                        && self.options.latest.is_none_or(|end| d <= end)
+                    {
                         return empty();
                     }
                     cell(

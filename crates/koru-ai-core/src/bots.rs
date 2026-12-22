@@ -881,6 +881,9 @@ pub enum SendWorkspace {
 pub struct BotSummary {
     #[serde(default)]
     pub scope: BotScope,
+    /// The Bot's current instructions, only when this completed creation generated the page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generated_instructions: Option<DocumentId>,
     pub latest: Option<BotMainPreview>,
     pub pending_results: u64,
     pub open_requests: u64,

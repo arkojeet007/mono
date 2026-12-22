@@ -30,6 +30,12 @@ mod tests;
 #[path = "preview/peers.rs"]
 pub(crate) mod peers;
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Conversation {
+    Private(Uuid, Uuid),
+    Room(Uuid, Uuid),
+}
+
 struct Router {
     root: Option<std::path::PathBuf>,
     local: Arc<dyn ManagedProviderFactory>,
@@ -37,6 +43,7 @@ struct Router {
     thread: Uuid,
     // Hold the shared lock across resume fallback, submit and shutdown.
     placement: Result<Placement, ()>,
+    conversation: Option<Conversation>,
     call: Option<peers::Call>,
 }
 pub(crate) struct Placement {
@@ -48,6 +55,8 @@ pub(crate) struct Placement {
 pub(crate) struct Ticket {
     #[serde(default)]
     pub(crate) chat_models: bool,
+    #[serde(default)]
+    chat_threads: bool,
     #[serde(default)]
     light: bool,
     #[serde(default)]
@@ -69,6 +78,30 @@ fn legacy_provider() -> String {
 }
 
 impl Ticket {
+    // Native guests replay the supplied history on every turn. A persistent
+    // Grok guest must explicitly support switching the active conversation.
+    pub(crate) fn independent_chats(&self) -> bool {
+        self.remote
+            && self.chat_models
+            && (matches!(self.provider.as_str(), "claude" | "codex") || self.chat_threads)
+    }
+
+    fn owner_chat(&self, bot: Uuid, thread: Uuid, conversation: Option<Conversation>) -> bool {
+        self.bot == bot
+            && !thread.is_nil()
+            && (thread == self.thread
+                || self.independent_chats()
+                    && conversation == Some(Conversation::Private(self.owner, self.thread)))
+    }
+
+    fn room(&self, bot: Uuid, thread: Uuid, conversation: Option<Conversation>) -> bool {
+        self.remote
+            && self.bot == bot
+            && !thread.is_nil()
+            && thread != self.thread
+            && conversation == Some(Conversation::Room(self.owner, self.thread))
+    }
+
     fn decode(bot: Uuid, bytes: &[u8]) -> Result<Self, ()> {
         if bytes.len() > 2048 {
             return Err(());
@@ -80,6 +113,7 @@ impl Ticket {
             || ticket.thread.is_nil()
             || ticket.port == 0
             || ((ticket.light || ticket.chat_models) && !ticket.remote)
+            || (ticket.chat_threads && (!ticket.chat_models || ticket.provider != "grok"))
             || ticket.remote != ticket.key.starts_with("a3700001")
             || ticket.key.len() != 64
             || !ticket
@@ -136,6 +170,7 @@ pub(super) fn wrap(
     bot: Uuid,
     thread: Uuid,
     placement: Result<Placement, ()>,
+    conversation: Option<Conversation>,
     call: Option<peers::Call>,
 ) -> Arc<dyn ManagedProviderFactory> {
     Arc::new(Router {
@@ -144,6 +179,7 @@ pub(super) fn wrap(
         bot,
         thread,
         placement,
+        conversation,
         call,
     })
 }
@@ -210,8 +246,7 @@ impl ManagedProviderFactory for Router {
             .map_or("default", |m| m.as_str());
         if ticket.bot != self.bot
             || request.provider.as_str() != ticket.provider
-            // Side threads seed their own defaults. They use the pinned guest
-            // session model and must pass the peer-only projection below.
+            // Legacy tickets pin the main model and only allow peers elsewhere.
             || (ticket.thread == self.thread && !ticket.chat_models && ticket.model != model)
             || request
                 .delegation
@@ -221,17 +256,24 @@ impl ManagedProviderFactory for Router {
             return Err(failure());
         }
         // Never forward the launch request, account environment or delegation.
-        let permission = self.root.as_deref().and_then(|root| {
-            koru_agent_accounts::CloudChatPermission::new(
-                root,
-                ticket.owner,
-                ticket.bot,
-                ticket.thread,
-                &ticket.provider,
-            )
-        });
+        // A new conversation does not inherit Full access from Main chat.
+        let permission = self
+            .root
+            .as_deref()
+            .filter(|_| self.thread == ticket.thread)
+            .and_then(|root| {
+                koru_agent_accounts::CloudChatPermission::new(
+                    root,
+                    ticket.owner,
+                    ticket.bot,
+                    ticket.thread,
+                    &ticket.provider,
+                )
+            });
         Ok(ManagedProvider {
             control: Box::new(Guest {
+                owner_chat: ticket.owner_chat(self.bot, self.thread, self.conversation),
+                room: ticket.room(self.bot, self.thread, self.conversation),
                 full_access: Box::new(move || {
                     permission
                         .as_ref()
@@ -398,6 +440,8 @@ fn handshake(
 }
 
 struct Guest {
+    owner_chat: bool,
+    room: bool,
     chat_model: Option<String>,
     full_access: Box<dyn Fn() -> bool + Send + Sync>,
     socket: Option<TcpStream>,
@@ -601,6 +645,20 @@ pub(crate) fn project(
             && !message.truncated
             && let [reference] = message.content.references.as_slice()
         {
+            // New thread leaves an empty navigation link in Main chat.
+            if message.sender == sender
+                && message.content.in_reply_to.is_none()
+                && message.content.deadline_ms.is_none()
+                && let Some(side) = reference
+                    .get("thread")
+                    .and_then(|v| v.as_str())
+                    .and_then(|id| Uuid::parse_str(id).ok())
+                && !side.is_nil()
+                && side != thread
+                && *reference == json!({"thread": side})
+            {
+                continue;
+            }
             if message.sender == assistant
                 && matches!(
                     reference.get("notice").and_then(|v| v.as_str()),
@@ -780,7 +838,7 @@ impl AgentControl for Guest {
         if !input.attachments.is_empty() || d.work.iter().any(|m| !m.content.attachments.is_empty())
         {
             let owner = format!("person:{}", self.ticket.owner);
-            if self.thread != self.ticket.thread
+            if !self.owner_chat
                 || d.work.is_empty()
                 || d.work.iter().any(|m| m.sender != owner)
                 || d.uncertain
@@ -790,15 +848,30 @@ impl AgentControl for Guest {
             }
             return self.local_reply("Cloud chat can’t read attachments yet. Paste the text or link in a new message, or move this bot to your device to use the attachment.");
         }
-        let value = if let Some(packet) = peers::packet(d, self.bot, self.thread) {
+        let value = if self.room {
+            let packet = peers::room_packet(d, self.bot, self.ticket.owner, self.thread)
+                .ok_or_else(failure)?;
+            if self.call.is_some()
+                && let Some(request) = peers::SendRequest::room(d, self.bot, self.ticket.owner)
+            {
+                // Require the same live placement proof as private sends.
+                // The Room action itself stays inside the local turn boundary.
+                drop(authenticate(&self.ticket, b"worker").map_err(|_| failure())?);
+                self.outbound = Some(request);
+                return Ok(());
+            }
+            packet
+        } else if let Some(packet) = peers::packet(d, self.bot, self.thread) {
+            self.owner_chat = false;
             packet
         } else {
-            if self.thread != self.ticket.thread {
+            if !self.owner_chat {
                 return Err(failure());
             }
             let mut value =
                 project(d, self.bot, self.ticket.owner, self.thread).ok_or_else(failure)?;
-            if self.call.is_some()
+            if self.thread == self.ticket.thread
+                && self.call.is_some()
                 && let Some(request) = peers::SendRequest::parse(d)
             {
                 // A stale ticket cannot authorize a send. Release the probe
@@ -820,6 +893,9 @@ impl AgentControl for Guest {
             }
             // The guest scheduler and peer sessions keep the launch model.
             // Send the owner selection on every direct turn, including resets.
+            if self.ticket.chat_threads && self.thread != self.ticket.thread {
+                value["chat_thread"] = json!(self.thread);
+            }
             if let Some(model) = &self.chat_model {
                 value["chat_model"] = json!(model);
                 if value.to_string().len() > 65536 {
@@ -851,15 +927,24 @@ impl AgentControl for Guest {
                 return Ok(Some(AgentEvent::ToolStarted {
                     turn_id: turn,
                     tool_call_id,
-                    label: "message_bot".into(),
+                    label: if self.room {
+                        "handoff_in_room"
+                    } else {
+                        "message_bot"
+                    }
+                    .into(),
                     input: None,
                     parent: None,
                 }));
             }
             let request = self.outbound.take().ok_or_else(failure)?;
-            let (succeeded, answer) =
-                request.send(self.call.as_ref().ok_or_else(failure)?, self.bot);
-            self.local_reply(&answer)?;
+            let call = self.call.as_ref().ok_or_else(failure)?;
+            let (succeeded, answer) = if self.room {
+                request.handoff(call, self.bot, self.thread)
+            } else {
+                request.send(call, self.bot)
+            };
+            self.local_reply(answer)?;
             return Ok(Some(AgentEvent::ToolCompleted {
                 turn_id: turn,
                 tool_call_id,
@@ -910,7 +995,7 @@ impl AgentControl for Guest {
         let frame = serde_json::from_slice(&self.partial[..end]).map_err(|_| failure())?;
         let event = match frame {
             Frame::Approval { nonce, tool } => {
-                if self.thread != self.ticket.thread || self.partial.len() != end + 1 {
+                if !self.owner_chat || self.partial.len() != end + 1 {
                     return Err(failure());
                 }
                 let connected = self.ticket.treg

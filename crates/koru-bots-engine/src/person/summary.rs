@@ -19,10 +19,14 @@ pub(super) fn page(
          WHERE r.bot=b.id AND o.review='pending'),
         (SELECT count(*) FROM eligible e WHERE e.bot=b.id AND e.needs_you),
         (SELECT count(*) FROM eligible e WHERE e.bot=b.id AND e.failed_start),
-        (SELECT COALESCE(MAX(t.updated_at_ms),0) FROM threads t WHERE t.bot=b.id AND t.lifecycle<>'trashed'
-          AND {} AND NOT EXISTS(SELECT 1 FROM room_floor rf WHERE rf.thread=t.id
-            AND json_array_length(?2,'$[1]')>0 AND (rf.owner<>?1
-            OR rf.workspace_id NOT IN (SELECT value FROM json_each(?2,'$[1]'))))), b.scope
+        (SELECT COALESCE(MAX(COALESCE((SELECT msg.accepted_at_ms FROM messages msg
+            WHERE msg.thread=t.id AND msg.kind='words' AND msg.state IN ('accepted','published')
+            ORDER BY msg.sequence DESC LIMIT 1),t.created_at_ms)),0)
+          FROM threads t WHERE t.bot=b.id AND t.lifecycle<>'trashed'
+          AND {} AND NOT EXISTS(SELECT 1 FROM room_floor rf WHERE rf.thread=t.id)), b.scope,
+        (SELECT b.role_page FROM creations c WHERE c.bot=b.id AND c.owner=b.owner AND c.terminal=1
+         AND json_extract(CAST(c.record AS TEXT),'$.phase')='completed'
+         AND json_extract(CAST(c.record AS TEXT),'$.seed.candidate')=b.role_page)
         FROM bots b JOIN threads main ON main.bot=b.id AND main.kind='main'
         LEFT JOIN messages m ON m.id=(SELECT id FROM messages
           WHERE thread=main.id AND sender=b.id AND kind='words' AND state='published'
@@ -52,6 +56,7 @@ pub(super) fn page(
                     r.get::<_, u64>(6)?,
                     r.get::<_, i64>(7)?,
                     r.get::<_, String>(8)?,
+                    r.get::<_, Option<String>>(9)?,
                 ))
             },
         )?
@@ -66,10 +71,15 @@ pub(super) fn page(
                 failed_starts,
                 active_at_ms,
                 scope,
+                generated_instructions,
             ) = row?;
             Ok((
                 id(bot)?,
                 BotSummary {
+                    generated_instructions: generated_instructions
+                        .map(id)
+                        .transpose()?
+                        .map(koru_ai_core::DocumentId::from_uuid),
                     scope: match scope.as_str() {
                         "workspace" => koru_ai_core::bots::BotScope::Workspace,
                         "profile" => koru_ai_core::bots::BotScope::Profile,

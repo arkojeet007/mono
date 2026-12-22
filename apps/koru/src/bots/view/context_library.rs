@@ -1,16 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Floating Bot chat D15 supersedes the three-tab layout below. With
-//! `bots.threads`, Chats lists threads under their Bot and the panel has
-//! Routines and Artifacts. The Threads tab is for legacy services only.
-//!
-//! **The Bot panel: Threads, Routines and Artifacts** (Steven, 2026-11-24: "the
-//! routines tab and artifacts (not library)"). Artifacts lists what the Bot
-//! has made, newest first, each opening its page; the Library (Role,
-//! Knowledge, Memory) lives in the Bot's settings. BotView keeps the
-//! readers; this surface owns just layout and transient interaction in
-//! window coordinates.
+//! Shared Bot details for chats and Room members. Activity uses the same
+//! artifact and schedule readers as their dedicated sections. An older
+//! service also exposes its conversation list here.
 use super::{BotView, controls::ButtonLeaf};
+pub(crate) mod room;
 use crate::panes::context::Section;
 use koru_ai_core::bots::{BotId, BotLifecycle, BotPage};
 use koru_draw::el::{
@@ -21,30 +15,53 @@ use koru_draw::text::TextEngine;
 use koru_draw::theme::{Ink, Space, roles};
 use koru_i18n::{Key as Words, Lang, t};
 use koru_ui::button::ActionStyle;
+use koru_ui::{
+    el_leaves::TextInputLeaf,
+    text_input::{InputStyle, TextInput},
+};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use winit::keyboard::{Key as InputKey, ModifiersState, NamedKey};
 
 pub(crate) const SURFACE: &str = "bot-context-library";
+
+pub(super) fn list_heading(row_name: &'static str, text_name: &'static str, label: &str) -> El {
+    row(row_name)
+        .items_center()
+        .min_h(koru_draw::theme::Metric::new("BOT_CONTEXT_HEADING", 24.))
+        .child(
+            text(label.to_uppercase())
+                .named(text_name)
+                .name_text(label)
+                .role(roles::META)
+                .ink(Ink::Secondary)
+                .emphasis(true)
+                .fill(),
+        )
+}
 pub(crate) const BODY: Key = Key::surface(SURFACE, "body");
 pub(crate) const AVATAR: Key = Key::surface(SURFACE, "avatar");
 pub(crate) const BOT_NAME: Key = Key::surface(SURFACE, "bot-name");
+pub(crate) const BOT_STATUS: Key = Key::surface(SURFACE, "bot-status");
+const RETRY_THREADS: Key = Key::surface(SURFACE, "retry-threads");
 pub(crate) const CHAT_MENU: Key = Key::surface(SURFACE, "chat-menu");
 pub(crate) const RELOAD: Key = Key::surface(SURFACE, "reload");
-pub(crate) const THREADS_SECTION: Key = Key::surface(SURFACE, "section-threads");
+pub(crate) const ACTIVITY_SECTION: Key = Key::surface(SURFACE, "section-activity");
 pub(crate) const ARTIFACTS_SECTION: Key = Key::surface(SURFACE, "section-artifacts");
 pub(crate) const ROUTINES_SECTION: Key = Key::surface(SURFACE, "section-routines");
+pub(crate) const SEARCH: Key = Key::surface(SURFACE, "search");
 const SECTIONS: Key = Key::surface(SURFACE, "sections");
 #[cfg(all(windows, feature = "cloud-bot-preview"))]
 pub(crate) const PREVIEW: Key = Key::surface(SURFACE, "preview");
 #[cfg(all(windows, feature = "cloud-bot-preview"))]
 const CONTROL: Key = Key::surface(SURFACE, "take-control");
 pub(crate) const PROFILE_SECTION: Key = Key::surface(SURFACE, "section-profile");
-const SETTINGS: Key = Key::surface(SURFACE, "profile-settings");
+pub(crate) mod profile;
 pub(crate) const MOVE: Key = Key::surface(SURFACE, "profile-move");
 pub(crate) const SECTIONS_ORDER: &[Section] = &[
-    Section::Threads,
+    Section::BotActivity,
     Section::Routines,
     Section::Artifacts,
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
@@ -55,6 +72,11 @@ pub(crate) const SECTIONS_ORDER: &[Section] = &[
 pub(crate) struct Profile {
     pub workspace: Option<String>,
     pub model: String,
+    pub home: Option<koru_store_core::ids::WorkspaceId>,
+    pub instructions: Option<String>,
+    pub knowledge: Option<usize>,
+    pub memory: Option<BotPage>,
+    pub access: Option<koru_ai_core::bots::BotAccess>,
     pub location: (&'static str, &'static str),
     pub move_label: &'static str,
     pub placed: bool,
@@ -89,8 +111,16 @@ pub(crate) struct Page {
     pub kind: koru_ai_core::bots::BotArtifactKind,
 }
 #[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Recent {
+    pub chat: koru_ai_core::ChatId,
+    title: String,
+    status: koru_chats_ui::ChatStatus,
+    glyph: char,
+    when: String,
+}
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Data {
-    pub ranked: bool,
+    pub room: Option<Box<room::Panel>>,
     pub tab: u64,
     pub instance: u64,
     pub revision: u64,
@@ -99,7 +129,9 @@ pub(crate) struct Data {
     pub avatar: u8,
     pub lang: Lang,
     pub pages: Vec<Page>,
-    threads: Vec<(koru_ai_core::ChatId, String, koru_chats_ui::ChatStatus)>,
+    pub threads: Vec<Recent>,
+    thread_notice: Option<String>,
+    threads_loading: bool,
     pub current: koru_ai_core::ChatId,
     more: bool,
     retry: bool,
@@ -109,14 +141,21 @@ pub(crate) struct Data {
     pub routines: Option<super::context_routines::Data>,
     pub profile: Option<Profile>,
     pub pod_name: Option<String>,
+    pub upcoming: Vec<(String, String)>,
+    pub active_chats: Vec<(String, String)>,
+    pub status: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Action {
+    Room(room::Command),
+    Search,
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
     Control(BotId),
-    Settings(BotId),
+    Settings(BotId, super::region::Page),
+    EditRole(BotId),
     Move(BotId, bool),
     ChatMenu,
+    Close,
     Section(Section),
     Routine(super::context_routines::Action),
     Open(BotPage),
@@ -137,17 +176,25 @@ impl BotView {
         {
             return None;
         }
+        let room = self.room_panel();
+        let member = room.and_then(|r| r.selected_member());
         Some(Data {
-            ranked: self.ranked_threads(),
+            room: room.cloned().map(Box::new),
             tab,
             instance: self.context_instance,
             revision: bot.revision,
-            bot: bot.id,
-            name: self.marked_name(&bot.config.name),
-            avatar: bot.avatar(),
+            bot: self.context_bot()?,
+            name: member
+                .map(|m| m.name.clone())
+                .unwrap_or_else(|| self.marked_name(&bot.config.name)),
+            avatar: member
+                .map(|m| koru_ai_core::bots::bot_avatar(m.avatar))
+                .unwrap_or_else(|| bot.avatar()),
             lang: self.lang,
             pages: Vec::new(),
             threads: Vec::new(),
+            thread_notice: None,
+            threads_loading: false,
             current: self.chat,
             more: false,
             retry: false,
@@ -157,22 +204,10 @@ impl BotView {
             routines: None,
             profile: None,
             pod_name: None,
+            status: None,
+            upcoming: Vec::new(),
+            active_chats: Vec::new(),
         })
-    }
-    #[cfg(all(windows, feature = "cloud-bot-preview"))]
-    pub(crate) fn context_profile(&self, tab: u64) -> Option<Data> {
-        let mut data = self.context_subject(tab)?;
-        let bot = self.settings.bot()?;
-        data.section = Section::BotProfile;
-        data.profile = Some(Profile {
-            workspace: self.home_name(),
-            model: bot.config.model.requested_model.clone(),
-            location: ("", ""),
-            move_label: "",
-            placed: false,
-            enabled: false,
-        });
-        Some(data)
     }
     pub(crate) fn context_identity(
         &self,
@@ -181,7 +216,7 @@ impl BotView {
     ) -> Option<(u64, BotId, u64, u64, Section, Option<u64>)> {
         let subject = self.context_subject(tab)?;
         let (revision, section, routines_revision) = match section {
-            Section::Threads => (subject.revision, Section::Threads, None),
+            Section::BotActivity => (subject.revision, Section::BotActivity, None),
             Section::BotProfile => (subject.revision, Section::BotProfile, None),
             Section::Routines => (
                 subject.revision,
@@ -205,33 +240,62 @@ impl BotView {
             routines_revision,
         ))
     }
-    pub(crate) fn context_threads(&self, tab: u64) -> Option<Data> {
+    pub(crate) fn context_activity(&self, tab: u64) -> Option<Data> {
         let mut data = self.context_subject(tab)?;
-        data.section = Section::Threads;
+        data.section = Section::BotActivity;
+        data.upcoming = super::context_routines::upcoming(&self.routines, self.lang);
+        // A Room member must never inherit the lead's personal directory.
+        if data.room.is_some() {
+            return Some(data);
+        }
         let list = &self.conversations;
+        let now = chrono::Utc::now().timestamp_millis();
         data.threads = list
-            .titles()
+            .directory(self.settings.bot().map(|b| b.main_chat))
             .into_iter()
-            .zip(list.listed())
-            .map(|((id, mut title), chat)| {
-                if title == t(data.lang, Words::ChatsNew) && chat.created_at.millis() > 0 {
-                    let created =
-                        crate::format::absolute_local(data.lang, chat.created_at.millis());
-                    if !created.is_empty() {
-                        title.push_str(" · ");
-                        title.push_str(&created);
-                    }
+            .map(|(chat, title)| {
+                let activity = list.activity.get(&chat.id);
+                Recent {
+                    chat: chat.id,
+                    title,
+                    glyph: koru_chats_ui::inbox::ThreadRow::glyph(activity),
+                    status: list.surface.status(chat.id),
+                    when: activity
+                        .filter(|r| r.activity_ms > 0)
+                        .map(|r| koru_i18n::time::relative_narrow(data.lang, r.activity_ms, now))
+                        .unwrap_or_default(),
                 }
-                (id, title, list.surface.status(id))
             })
             .collect();
         data.more = list.has_more();
-        data.loading = list.load() == super::conversations::Load::Loading;
+        data.threads_loading = list.load() == super::conversations::Load::Loading;
         data.retry = list.load() == super::conversations::Load::Unavailable;
         if let Some(key) = list.notice() {
-            data.notices.push(t(data.lang, key).into());
+            data.thread_notice = Some(t(data.lang, key).into());
+        }
+        if data.threads.is_empty() && data.thread_notice.is_none() && !data.more {
+            data.thread_notice = Some(
+                t(
+                    data.lang,
+                    if data.threads_loading {
+                        Words::BotsConversationsLoading
+                    } else {
+                        Words::ThreadNone
+                    },
+                )
+                .into(),
+            );
         }
         Some(data)
+    }
+    pub(crate) fn activity_room(&self, chat: koru_ai_core::ChatId) -> bool {
+        self.room_panel().is_none()
+            && self
+                .conversations
+                .activity
+                .get(&chat)
+                .is_some_and(|r| r.room)
+            && self.conversations.listed().iter().any(|c| c.id == chat)
     }
     pub(crate) fn context_library_shown(&self) -> bool {
         self.context_library_visible
@@ -316,19 +380,38 @@ impl BotView {
         true
     }
     pub(crate) fn perform_context_library(&mut self, action: Action) -> bool {
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        if let Action::Open(page) = &action
+            && let Some(read) = &self.profile_read
+            && self
+                .context_bot()
+                .and_then(|bot| read.get(bot))
+                .and_then(|d| d.memory.as_ref())
+                == Some(page)
+        {
+            self.role_request = Some(page.clone());
+            return true;
+        }
         let Some(data) = self.context_library_data(0) else {
             return false;
         };
         match action {
-            Action::ChatMenu
+            Action::Room(_)
+            | Action::Search
+            | Action::ChatMenu
+            | Action::Close
             | Action::Section(_)
             | Action::Routine(_)
             | Action::Move(..)
-            | Action::Settings(_) => false,
+            | Action::EditRole(_)
+            | Action::Settings(..) => false,
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             Action::Control(_) => false,
             Action::Thread(chat) => {
-                if !self.conversations.listed().iter().any(|c| c.id == chat) {
+                if self.room_panel().is_some()
+                    || self.activity_room(chat)
+                    || !self.conversations.listed().iter().any(|c| c.id == chat)
+                {
                     return false;
                 }
                 self.request_conversation_open(chat)
@@ -389,6 +472,7 @@ pub(crate) struct Surface {
     pub scroll: f32,
     pub floating: bool,
     pub drag: Option<f32>,
+    search: Option<Rc<RefCell<TextInput>>>,
     cache: RefCell<TextCache>,
     cached_frame: RefCell<Option<CachedLayout>>,
     #[cfg(test)]
@@ -409,6 +493,7 @@ impl Default for Surface {
             scroll: 0.0,
             floating: false,
             drag: None,
+            search: None,
             cache: RefCell::default(),
             cached_frame: RefCell::new(None),
             #[cfg(test)]
@@ -421,6 +506,13 @@ impl Surface {
     pub(crate) fn update(&mut self, data: Option<Data>, area: Rect, floating: bool) -> bool {
         let switched = self.data.as_ref().map(|d| (d.tab, d.bot, d.instance))
             != data.as_ref().map(|d| (d.tab, d.bot, d.instance))
+            || self
+                .data
+                .as_ref()
+                .and_then(|d| d.room.as_ref().map(|r| r.selected))
+                != data
+                    .as_ref()
+                    .and_then(|d| d.room.as_ref().map(|r| r.selected))
             || self.data.as_ref().map(|d| d.section) != data.as_ref().map(|d| d.section);
         let revision = |d: &Data| (d.revision, d.routines.as_ref().map(|r| r.revision));
         let revised = self.data.as_ref().map(revision) != data.as_ref().map(revision)
@@ -430,6 +522,7 @@ impl Surface {
                 != data.as_ref().and_then(|d| d.profile.as_ref());
         let changed = self.data != data || self.area != area || self.floating != floating;
         if switched {
+            self.search = None;
             self.focus = None;
             self.hot = None;
             self.pressed = None;
@@ -442,6 +535,16 @@ impl Surface {
             self.drag = None;
             self.hot = None;
             self.occurrences.clear();
+        }
+        if self.search.is_none()
+            && data
+                .as_ref()
+                .and_then(|d| d.routines.as_ref())
+                .is_some_and(|r| r.searchable())
+        {
+            self.search = Some(Rc::new(RefCell::new(crate::input_engine::with(|engine| {
+                TextInput::new(engine, koru_draw::theme::role::row())
+            }))));
         }
         self.data = data;
         self.area = area;
@@ -483,39 +586,49 @@ impl Surface {
         let Some(data) = &self.data else {
             return Vec::new();
         };
-        let mut keys = vec![CHAT_MENU];
-        if !data.ranked {
-            keys.push(THREADS_SECTION);
+        let mut keys = Vec::new();
+        if let Some(room) = &data.room {
+            keys.extend(room.keys(self.area.w));
+            if room.selected.is_none() {
+                return keys;
+            }
         }
+        keys.push(CHAT_MENU);
+        if data.room.is_none() {
+            keys.push(room::CLOSE);
+        }
+        keys.push(ACTIVITY_SECTION);
         keys.extend([ROUTINES_SECTION, ARTIFACTS_SECTION]);
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
         keys.push(PROFILE_SECTION);
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
-        if data.profile.is_none() && self.preview.revision().is_some() {
+        if self.preview.revision().is_some() {
             keys.insert(0, CONTROL);
         }
         if let Some(profile) = &data.profile {
-            keys.push(SETTINGS);
+            keys.extend(profile::FIELDS);
             if profile.enabled {
                 keys.push(MOVE);
             }
             return keys;
         }
-        if data.section == Section::Threads {
+        if data.section == Section::BotActivity {
             keys.extend(
                 data.threads
                     .iter()
-                    .map(|(id, _, _)| super::list::conversation_key(*id)),
+                    .map(|item| super::list::conversation_key(item.chat)),
             );
             if data.retry {
-                keys.push(RELOAD);
-            } else if data.more && !data.loading {
+                keys.push(RETRY_THREADS);
+            } else if data.more && !data.threads_loading {
                 keys.push(super::list::MORE_CONVERSATIONS);
             }
-            return keys;
         }
         if let Some(routines) = &data.routines {
-            keys.extend(routines.keys());
+            if self.search_visible() {
+                keys.push(SEARCH);
+            }
+            keys.extend(routines.matching_keys(&self.query(), data.lang));
             return keys;
         }
         keys.extend(
@@ -535,15 +648,26 @@ impl Surface {
     }
     pub(crate) fn action(&self, key: Key) -> Option<Action> {
         let data = self.data.as_ref()?;
-        #[cfg(all(windows, feature = "cloud-bot-preview"))]
-        if key == CONTROL && data.profile.is_none() && self.preview.revision().is_some() {
-            return Some(Action::Control(data.bot));
-        }
         if key == CHAT_MENU {
             return Some(Action::ChatMenu);
         }
-        if key == THREADS_SECTION && !data.ranked {
-            return Some(Action::Section(Section::Threads));
+        if key == room::CLOSE && data.room.is_none() {
+            return Some(Action::Close);
+        }
+        if let Some(room) = &data.room {
+            if let Some(cmd) = room.action(key, self.area.w) {
+                return Some(Action::Room(cmd));
+            }
+            if room.selected.is_none() {
+                return None;
+            }
+        }
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        if key == CONTROL && self.preview.revision().is_some() {
+            return Some(Action::Control(data.bot));
+        }
+        if key == ACTIVITY_SECTION {
+            return Some(Action::Section(Section::BotActivity));
         }
         if key == ARTIFACTS_SECTION {
             return Some(Action::Section(Section::Artifacts));
@@ -557,25 +681,41 @@ impl Surface {
         }
         if let Some(profile) = &data.profile {
             return match key {
-                SETTINGS => Some(Action::Settings(data.bot)),
+                profile::EDIT => Some(Action::EditRole(data.bot)),
+                profile::MODEL => Some(Action::Settings(data.bot, super::region::Page::General)),
+                profile::MEMORY if profile.memory.is_some() => {
+                    profile.memory.clone().map(Action::Open)
+                }
+                profile::KNOWLEDGE | profile::MEMORY => {
+                    Some(Action::Settings(data.bot, super::region::Page::Library))
+                }
+                profile::ACCESS => Some(Action::Settings(data.bot, super::region::Page::Access)),
                 MOVE if profile.enabled => Some(Action::Move(data.bot, profile.placed)),
                 _ => None,
             };
         }
-        if data.section == Section::Threads {
-            if key == RELOAD && data.retry {
+        if data.section == Section::BotActivity {
+            if key == RETRY_THREADS && data.retry {
                 return Some(Action::RetryThreads);
             }
-            if key == super::list::MORE_CONVERSATIONS && data.more && !data.loading {
+            if key == super::list::MORE_CONVERSATIONS && data.more && !data.threads_loading {
                 return Some(Action::MoreThreads);
             }
-            return data
+            if let Some(item) = data
                 .threads
                 .iter()
-                .find(|(id, _, _)| super::list::conversation_key(*id) == key)
-                .map(|(id, _, _)| Action::Thread(*id));
+                .find(|item| super::list::conversation_key(item.chat) == key)
+            {
+                return Some(Action::Thread(item.chat));
+            }
         }
         if let Some(routines) = &data.routines {
+            if key == SEARCH && self.search_visible() {
+                return Some(Action::Search);
+            }
+            if self.search_visible() && !self.keys().contains(&key) {
+                return None;
+            }
             return routines.action(key).map(Action::Routine);
         }
         match key {
@@ -607,7 +747,7 @@ impl Surface {
         style: Option<ActionStyle>,
     ) -> El {
         let selected = self.data.as_ref().is_some_and(|data| match key {
-            THREADS_SECTION => data.section == Section::Threads,
+            ACTIVITY_SECTION => data.section == Section::BotActivity,
             ARTIFACTS_SECTION => data.section == Section::Artifacts,
             ROUTINES_SECTION => data.section == Section::Routines,
             _ => data.routines.as_ref().is_some_and(|r| r.selected(key)),
@@ -639,7 +779,7 @@ impl Surface {
     /// mark, its title, and what it is, where it came from and when.
     fn artifacts_content(&self, engine: &mut TextEngine, data: &Data) -> El {
         use koru_ai_core::bots::BotArtifactKind;
-        let mut content = col("Bot artifacts").pad(Space::S3).gap(Space::S1);
+        let mut content = col("Bot artifacts").pad_y(Space::S3).gap(Space::S1);
         for notice in &data.notices {
             content = content.child(
                 text(notice.clone())
@@ -721,8 +861,8 @@ impl Surface {
     }
     fn threads_content(&self, engine: &mut TextEngine, data: &Data) -> El {
         use koru_chats_ui::ChatStatus;
-        let mut content = col("Bot threads").pad(Space::S3).gap(Space::S1);
-        for notice in &data.notices {
+        let mut content = col("Bot threads").pad_y(Space::S3).gap(Space::S1);
+        if let Some(notice) = &data.thread_notice {
             content = content.child(
                 text(notice.clone())
                     .named("Threads notice")
@@ -731,7 +871,14 @@ impl Surface {
                     .wrap(),
             );
         }
-        for (chat, title, status) in &data.threads {
+        for Recent {
+            chat,
+            title,
+            status,
+            glyph,
+            when,
+        } in &data.threads
+        {
             let key = super::list::conversation_key(*chat);
             let mut line = row("Bot thread")
                 .pad_x(Space::S2)
@@ -746,16 +893,13 @@ impl Surface {
                 .semantics(Role::Button)
                 .selected(*chat == data.current)
                 .child(
-                    koru_draw::el::icon(
-                        koru_draw::icons::CHAT_CIRCLE,
-                        koru_draw::theme::IconSize::S,
-                    )
-                    .decorative()
-                    .ink(if *status == ChatStatus::Unread {
-                        Ink::Accent
-                    } else {
-                        Ink::Secondary
-                    }),
+                    koru_draw::el::icon(*glyph, koru_draw::theme::IconSize::M)
+                        .decorative()
+                        .ink(if *status == ChatStatus::Unread {
+                            Ink::Accent
+                        } else {
+                            Ink::Secondary
+                        }),
                 )
                 .child(
                     text(title.clone())
@@ -775,12 +919,16 @@ impl Surface {
                 name.push_str(" · ");
                 name.push_str(note);
                 line = line.child(text(note).role(roles::META).ink(Ink::Accent));
+            } else if !when.is_empty() {
+                name.push_str(" · ");
+                name.push_str(when);
+                line = line.child(text(when).role(roles::META).ink(Ink::Secondary));
             }
             content = content.child(line.name_text(name));
         }
         if data.retry || data.more {
             let (key, words) = if data.retry {
-                (RELOAD, Words::BotsRetry)
+                (RETRY_THREADS, Words::BotsRetry)
             } else {
                 (
                     super::list::MORE_CONVERSATIONS,
@@ -791,7 +939,7 @@ impl Surface {
                 engine,
                 key,
                 t(data.lang, words).into(),
-                data.loading,
+                data.threads_loading,
             )));
         }
         content
@@ -820,11 +968,20 @@ impl Surface {
         }
     }
 
-    fn profile(&self, data: &Data) -> El {
+    pub(super) fn horizontal_inset(&self) -> Space {
+        if self.area.w < 320. {
+            Space::S3
+        } else {
+            Space::S4
+        }
+    }
+
+    fn bot_header(&self, data: &Data) -> El {
         use koru_draw::{
             el::{Action, icon},
             theme::{IconSize, Metric, Radius},
         };
+        let narrow = self.area.w < 320.;
         let face = leaf(
             "Chat profile face",
             crate::bots::faces::FaceLeaf {
@@ -832,7 +989,11 @@ impl Surface {
                 ..crate::bots::faces::FaceLeaf::still(
                     data.avatar,
                     &data.name,
-                    Metric::new("CHAT_PROFILE_FACE", 42.),
+                    if narrow {
+                        Metric::new("CHAT_PROFILE_FACE_SMALL", 32.)
+                    } else {
+                        Metric::new("CHAT_PROFILE_FACE", 42.)
+                    },
                 )
             },
         )
@@ -842,7 +1003,6 @@ impl Surface {
             .id(BOT_NAME)
             .named("Chat profile name")
             .role(roles::POPOVER_HEADING)
-            .fill()
             .truncate();
         let menu = row("Chat menu")
             .id(CHAT_MENU)
@@ -861,101 +1021,149 @@ impl Surface {
                 t(data.lang, Words::A11yMoreActions)
             ))
             .child(icon(koru_draw::icons::DOTS_THREE, IconSize::M).decorative());
-        let parts = if data.lang.is_rtl() {
-            [menu, title, face]
-        } else {
-            [face, title, menu]
-        };
-        row("Chat profile")
+        let mut info = col("Bot identity").fill().gap(Space::S1).child(title);
+        if let Some(value) = &data.status {
+            info = info.child(
+                text(value)
+                    .id(BOT_STATUS)
+                    .name_text(value)
+                    .role(roles::META)
+                    .ink(Ink::Secondary)
+                    .truncate(),
+            );
+        }
+        let mut parts = vec![face, info];
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        if self.preview.revision().is_some() {
+            parts.push(
+                row("Open desktop")
+                    .id(CONTROL)
+                    .hit()
+                    .focusable()
+                    .radius(Radius::M)
+                    .states(&ROW_STATES)
+                    .semantics(Role::Button)
+                    .name_text(format!(
+                        "{} · {}",
+                        data.name,
+                        data.pod_name.as_deref().unwrap_or("Desktop")
+                    ))
+                    .child(
+                        leaf(
+                            "Desktop thumbnail",
+                            self.preview.leaf(if narrow { 48. } else { 64. }),
+                        )
+                        .decorative()
+                        .id(PREVIEW),
+                    ),
+            )
+        }
+        parts.push(menu);
+        if data.room.is_none() {
+            parts.push(room::close(data.lang));
+        }
+        if data.lang.is_rtl() {
+            parts.reverse();
+        }
+        row("Bot details")
             .items_center()
-            .pad_x(Space::S3)
-            .pad_top(Space::S2_5)
-            .gap(Space::S2)
+            .pad_x(self.horizontal_inset())
+            .pad_top(Space::S4)
+            .gap(if narrow { Space::S1 } else { Space::S2_5 })
             .children(parts)
     }
 
     fn build_layout(&self, engine: &mut TextEngine, data: &Data) -> (El, Frame) {
+        if let Some(room) = &data.room
+            && room.selected.is_none()
+        {
+            return self.room_overview(engine, data, room);
+        }
         let content = if let Some(profile) = &data.profile {
-            let mut content = col("Bot profile").pad(Space::S3).gap(Space::S2);
-            for (label, value) in [
-                (Words::CloudInventoryWorkspace, profile.workspace.as_deref()),
-                (Words::DelegateModelLabel, Some(profile.model.as_str())),
-            ] {
-                let Some(value) = value.filter(|s| !s.is_empty()) else {
-                    continue;
-                };
-                let caption = t(data.lang, label);
-                content = content.child(
-                    col("Profile field")
-                        .gap(Space::S1)
+            profile::content(data, profile)
+        } else if data.section == Section::BotActivity {
+            let mut activity = col("Bot activity").pad_y(Space::S4);
+            if data.room.is_none() || !data.active_chats.is_empty() {
+                activity = activity.child(list_heading(
+                    "Recent activity heading",
+                    "Recent heading",
+                    t(data.lang, Words::HomeRecent),
+                ));
+            }
+            if !data.threads.is_empty() || data.thread_notice.is_some() || data.more || data.retry {
+                activity = activity.child(self.threads_content(engine, data));
+            }
+            for (title, state) in &data.active_chats {
+                activity = activity.child(
+                    row("Active conversation")
+                        .items_center()
+                        .pad_top(Space::S3)
+                        .gap(Space::S2)
                         .child(
-                            text(caption)
-                                .name_text(caption)
-                                .role(roles::META)
-                                .ink(Ink::Secondary),
+                            koru_draw::el::icon(
+                                koru_draw::icons::CHATS_CIRCLE,
+                                koru_draw::theme::IconSize::S,
+                            )
+                            .decorative()
+                            .ink(Ink::Secondary),
                         )
-                        .child(
-                            text(value)
-                                .named("Profile detail")
-                                .name_text(value)
-                                .role(roles::ROW)
-                                .truncate(),
-                        ),
+                        .child(text(title).role(roles::ROW).fill().truncate())
+                        .child(text(state).role(roles::META).ink(Ink::Secondary)),
                 );
             }
-            content.child(row("Bot settings").child(self.button_styled(
-                engine,
-                SETTINGS,
-                t(data.lang, Words::BotsSettingsTitle).into(),
-                false,
-                Some(ActionStyle::Secondary),
-            )))
-        } else if data.section == Section::Threads {
-            self.threads_content(engine, data)
+            if !data.upcoming.is_empty() {
+                let mut next = col("Upcoming routines")
+                    .pad_top(Space::S3)
+                    .gap(Space::S2)
+                    .child(list_heading(
+                        "Upcoming activity heading",
+                        "Upcoming heading",
+                        t(data.lang, Words::A11yTaskBucketUpcoming),
+                    ));
+                for (title, when) in &data.upcoming {
+                    next = next.child(
+                        row("Upcoming routine")
+                            .gap(Space::S2)
+                            .items_center()
+                            .child(
+                                koru_draw::el::icon(
+                                    koru_draw::icons::ARROWS_CLOCKWISE,
+                                    koru_draw::theme::IconSize::S,
+                                )
+                                .decorative()
+                                .ink(Ink::Secondary),
+                            )
+                            .child(text(title).role(roles::ROW).fill().truncate())
+                            .child(text(when).role(roles::META).ink(Ink::Secondary)),
+                    );
+                }
+                activity = activity.child(next);
+            }
+            activity
         } else if let Some(routines) = &data.routines {
             routines.content(self, engine, data.lang)
         } else {
             self.artifacts_content(engine, data)
         };
-        if data.ranked {
-            self.sections(
-                engine,
-                data,
-                content,
-                [
-                    ROUTINES_SECTION,
-                    ARTIFACTS_SECTION,
-                    #[cfg(all(windows, feature = "cloud-bot-preview"))]
-                    PROFILE_SECTION,
-                ],
-                [
-                    Words::BotsRoutines,
-                    Words::ArtifactsTitle,
-                    #[cfg(all(windows, feature = "cloud-bot-preview"))]
-                    Words::SetupProfileLabel,
-                ],
-            )
-        } else {
-            self.sections(
-                engine,
-                data,
-                content,
-                [
-                    THREADS_SECTION,
-                    ROUTINES_SECTION,
-                    ARTIFACTS_SECTION,
-                    #[cfg(all(windows, feature = "cloud-bot-preview"))]
-                    PROFILE_SECTION,
-                ],
-                [
-                    Words::BotThreads,
-                    Words::BotsRoutines,
-                    Words::ArtifactsTitle,
-                    #[cfg(all(windows, feature = "cloud-bot-preview"))]
-                    Words::SetupProfileLabel,
-                ],
-            )
-        }
+        self.sections(
+            engine,
+            data,
+            content,
+            [
+                ACTIVITY_SECTION,
+                ROUTINES_SECTION,
+                ARTIFACTS_SECTION,
+                #[cfg(all(windows, feature = "cloud-bot-preview"))]
+                PROFILE_SECTION,
+            ],
+            [
+                Words::RunTabActivity,
+                Words::BotsRoutines,
+                Words::ArtifactsTitle,
+                #[cfg(all(windows, feature = "cloud-bot-preview"))]
+                Words::SetupProfileLabel,
+            ],
+        )
     }
     fn sections<const N: usize>(
         &self,
@@ -968,7 +1176,8 @@ impl Surface {
         let labels = words.map(|key| t(data.lang, key).to_owned());
         // Keep the full accessible names even where a translated label is
         // wider than its share of the track.
-        let width = self.area.w - 2. * Space::S3.px(koru_draw::theme::Profile::Desktop);
+        let inset = self.horizontal_inset();
+        let width = self.area.w - 2. * inset.px(koru_draw::theme::Profile::Desktop);
         let natural =
             koru_ui::segmented::Segmented::width(engine, &labels.each_ref().map(String::as_str));
         let visible = if natural > width {
@@ -983,10 +1192,10 @@ impl Surface {
             labels.clone()
         };
         let selected = match data.section {
-            Section::Threads => 0,
-            Section::Routines => usize::from(!data.ranked),
+            Section::BotActivity => 0,
+            Section::Routines => 1,
             Section::BotProfile => N - 1,
-            _ => usize::from(!data.ranked) + 1,
+            _ => 2,
         };
         let selector = leaf(
             "Bot context sections",
@@ -1002,43 +1211,6 @@ impl Surface {
         )
         .semantic()
         .id(SECTIONS);
-        let pod_label = data
-            .pod_name
-            .as_deref()
-            .filter(|_| data.profile.is_none())
-            .map(|name| {
-                text(name)
-                    .named("Bot Pod name")
-                    .name_text(name)
-                    .role(roles::META)
-                    .ink(Ink::Secondary)
-                    .truncate()
-            });
-        #[cfg(all(windows, feature = "cloud-bot-preview"))]
-        let computer = self
-            .preview
-            .revision()
-            .filter(|_| data.profile.is_none())
-            .map(|_| {
-                col("Bot computer")
-                    .pad_x(Space::S3)
-                    .pad_top(Space::S2_5)
-                    .gap(Space::S1)
-                    .child(
-                        leaf("Live desktop", self.preview.leaf(width.max(1.)))
-                            .decorative()
-                            .id(PREVIEW),
-                    )
-                    .child(row("Desktop connection").child(self.button_styled(
-                        engine,
-                        CONTROL,
-                        "Connect".into(),
-                        false,
-                        Some(ActionStyle::Secondary),
-                    )))
-            });
-        #[cfg(not(all(windows, feature = "cloud-bot-preview")))]
-        let computer: Option<El> = None;
         let tree = scroll_y("Bot context")
             .id(BODY)
             .offset(self.scroll)
@@ -1046,8 +1218,8 @@ impl Surface {
             .semantics(Role::Group)
             .name(if data.section == Section::BotProfile {
                 Words::SetupProfileLabel
-            } else if data.section == Section::Threads {
-                Words::BotThreads
+            } else if data.section == Section::BotActivity {
+                Words::RunTabActivity
             } else if data.section == Section::Routines {
                 Words::BotsRoutines
             } else {
@@ -1055,79 +1227,20 @@ impl Surface {
             })
             .child(
                 col("Bot context content")
-                    .child(self.profile(data))
-                    .children(computer)
-                    .children(pod_label.map(|label| {
-                        col("Bot Pod")
-                            .items_center()
-                            .pad_x(Space::S3)
-                            .pad_top(Space::S1)
-                            .child(label)
-                    }))
+                    .child(self.bot_header(data))
                     .child(
                         col("Bot context sections row")
-                            .pad_x(Space::S3)
-                            .pad_top(Space::S2_5)
+                            .pad_x(inset)
+                            .pad_y(Space::S3)
                             .child(selector),
                     )
-                    .child(content),
+                    .child(koru_draw::el::divider(koru_draw::theme::Line::Divider))
+                    .child(content.pad_x(inset)),
             );
-        let tree = if let Some(profile) = &data.profile {
-            let (place, status) = profile.location;
-            let place = data.pod_name.as_deref().unwrap_or(place);
-            let compact = self.area.w >= 310.;
-            let associated = row("Associated computer");
-            let footer = if compact {
-                row("Bot location").items_center()
-            } else {
-                col("Bot location")
-            }
-            .pad(Space::S3)
-            .gap(Space::S2)
-            .child(
-                (if compact {
-                    associated.fill()
-                } else {
-                    associated
-                })
-                .items_center()
-                .gap(Space::S2)
-                .child(
-                    koru_draw::el::icon(
-                        if profile.placed {
-                            koru_draw::icons::CLOUD
-                        } else {
-                            koru_draw::icons::DESKTOP
-                        },
-                        koru_draw::theme::IconSize::S,
-                    )
-                    .decorative()
-                    .ink(Ink::Secondary),
-                )
-                .child(
-                    col("Location and mode")
-                        .fill()
-                        .child(text(place).name_text(place).role(roles::ROW).truncate())
-                        .child(
-                            text(status)
-                                .name_text(status)
-                                .role(roles::META)
-                                .ink(Ink::Secondary)
-                                .truncate(),
-                        ),
-                ),
-            )
-            .child(
-                self.button_styled(
-                    engine,
-                    MOVE,
-                    profile.move_label.into(),
-                    !profile.enabled,
-                    Some(ActionStyle::Secondary),
-                )
-                .hug_w(),
-            );
-            col("Bot profile panel").child(tree.fill()).child(footer)
+        let tree = if let Some(room) = &data.room {
+            col("Room member context")
+                .child(self.switcher(data, room))
+                .child(tree.fill())
         } else {
             tree
         };
@@ -1273,7 +1386,8 @@ impl Surface {
     }
     pub(crate) fn focus_first(&mut self) -> bool {
         self.focus = self.data.as_ref().map(|data| match data.section {
-            Section::Threads => THREADS_SECTION,
+            _ if data.room.as_ref().is_some_and(|r| r.selected.is_none()) => CHAT_MENU,
+            Section::BotActivity => ACTIVITY_SECTION,
             Section::Routines => ROUTINES_SECTION,
             Section::BotProfile => PROFILE_SECTION,
             _ => ARTIFACTS_SECTION,
@@ -1298,6 +1412,99 @@ impl Surface {
             .flatten()
             .unwrap_or(0.0);
         self.scroll_by(delta);
+    }
+    fn search_visible(&self) -> bool {
+        self.search.is_some()
+            && self
+                .data
+                .as_ref()
+                .and_then(|d| d.routines.as_ref())
+                .is_some_and(|r| r.overview())
+    }
+    pub(crate) fn search_value(&self) -> String {
+        self.search
+            .as_ref()
+            .map(|s| s.borrow().value())
+            .unwrap_or_default()
+    }
+    pub(super) fn query(&self) -> String {
+        if self.search_visible() {
+            self.search_value().trim().to_lowercase()
+        } else {
+            String::new()
+        }
+    }
+    pub(super) fn search_field(&self, lang: Lang) -> Option<El> {
+        let input = self.search.as_ref()?.clone();
+        let focused = self.focus == Some(SEARCH);
+        let label = t(lang, Words::ThreadSearchRoutines);
+        Some(
+            leaf(
+                "Routine search",
+                TextInputLeaf {
+                    input,
+                    focused,
+                    style: InputStyle::form(focused),
+                    height: 32.,
+                    placeholder: label.into(),
+                },
+            )
+            .semantic()
+            .id(SEARCH)
+            .semantics(Role::TextInput)
+            .name_text(label.to_owned())
+            .hit()
+            .focusable(),
+        )
+    }
+    pub(crate) fn search_click(&self, x: f32, y: f32) {
+        if self.focus == Some(SEARCH)
+            && let Some(input) = &self.search
+            && let Some(rect) = self
+                .with_frame(|f| f.node(SEARCH).map(|n| n.rect))
+                .flatten()
+        {
+            crate::input_engine::with(|e| input.borrow_mut().click(e, rect, x, y));
+        }
+    }
+    pub(crate) fn search_key(
+        &mut self,
+        key: &InputKey,
+        text: Option<&str>,
+        mods: ModifiersState,
+    ) -> bool {
+        if self.focus != Some(SEARCH)
+            || matches!(
+                key,
+                InputKey::Named(NamedKey::Tab | NamedKey::ArrowDown | NamedKey::ArrowUp)
+            )
+        {
+            return false;
+        }
+        let Some(input) = &self.search else {
+            return false;
+        };
+        let before = input.borrow().value();
+        if matches!(key, InputKey::Named(NamedKey::Escape)) {
+            if before.is_empty() {
+                return false;
+            }
+            crate::input_engine::with(|e| input.borrow_mut().set_text(e, ""));
+        } else if !crate::input_engine::with(|e| {
+            matches!(
+                input.borrow_mut().key(e, key, text, mods),
+                koru_ui::text_field::Typed::Handled
+            )
+        }) {
+            return false;
+        }
+        if input.borrow().raw_text() != before {
+            self.scroll = 0.;
+            self.hot = None;
+            self.pressed = None;
+            *self.cached_frame.borrow_mut() = None;
+        }
+        true
     }
     pub(crate) fn key(&mut self, key: &InputKey, mods: ModifiersState) -> Option<Option<Action>> {
         self.focus?;

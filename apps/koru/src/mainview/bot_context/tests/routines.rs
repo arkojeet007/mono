@@ -404,7 +404,12 @@ fn routine_context_partial_states_do_not_invent_names_or_history() {
     assert!(!labels.contains("Morning reading"));
     assert!(!labels.contains(&id.to_string()));
     assert!(labels.contains("Routine setup"));
-    assert!(labels.contains("Access at setup"));
+    assert!(!labels.contains("Access at setup"));
+    assert!(v.run_menu_action_for_test(
+        crate::mainview::MenuSubject::Routine { schedule: id },
+        crate::mainview::MenuAction::RoutineAccess
+    ));
+    assert!(lines(&v).contains("Access at setup"));
     assert!(labels.contains(koru_i18n::t(
         koru_i18n::Lang::En,
         koru_i18n::Key::BotsRoutineNothingRan,
@@ -554,6 +559,42 @@ fn routine_context_ambiguous_failure_clears_prior_content() {
         assert!(held(&mut v).routines.held.is_none(), "{code}");
         assert!(!lines(&v).contains("Morning reading"));
     }
+}
+
+#[test]
+fn routine_history_groups_run_previews_and_keeps_their_opening_targets() {
+    let (mut v, _window) = on_document();
+    let bot = bot();
+    let p = page(&bot);
+    let id = p.items[0].schedule_id;
+    let (commands, tx) = setup(&mut v, &bot, p);
+    select_detail(&mut v, &commands, &tx, &bot, id);
+    let snapshot = std::rc::Rc::make_mut(held(&mut v).routines.detail.snapshot.as_mut().unwrap());
+    let now = chrono::Local::now();
+    let yesterday = now.checked_sub_days(chrono::Days::new(1)).unwrap();
+    let mut current = snapshot.occurrences[0].clone();
+    current.occurrence_ms = now.timestamp_millis();
+    current.reply = Some(uuid::Uuid::new_v4());
+    current.card = Some(uuid::Uuid::new_v4());
+    current.preview = koru_ai_core::bots::BotReplyPreview::new(
+        koru_ai_core::MessageId::from_uuid(current.reply.unwrap()),
+        "2026-12-22T16:30:00Z\n# Morning headlines",
+    );
+    let mut earlier = current.clone();
+    earlier.id = uuid::Uuid::new_v4();
+    earlier.occurrence_ms = yesterday.timestamp_millis();
+    earlier.message = None;
+    earlier.preview = None;
+    earlier.state = "missed".into();
+    snapshot.occurrences = vec![current.clone(), earlier.clone()];
+    v.sync_bot_context();
+    let shown = lines(&v);
+    assert!(shown.contains("Morning headlines") && !shown.contains("T16:30:00Z"));
+    assert!(shown.contains("Today") && shown.contains("Yesterday"));
+    assert!(
+        matches!(v.bot_context.action(occurrence_key(current.id)), Some(crate::bots::view::context_library::Action::Routine(crate::bots::view::context_routines::Action::Review(opened))) if opened == current.id)
+    );
+    assert!(v.bot_context.action(occurrence_key(earlier.id)).is_none());
 }
 
 #[test]

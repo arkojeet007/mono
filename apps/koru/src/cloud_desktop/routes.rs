@@ -373,6 +373,14 @@ impl Routes {
     pub(crate) const ACCOUNT_POD: &'static str = "Koru Pod · Full VM";
 
     pub(crate) fn location(&self, bot: Uuid) -> (&'static str, &'static str) {
+        self.location_label(bot, None)
+    }
+
+    pub(crate) fn location_label(
+        &self,
+        bot: Uuid,
+        compact: Option<koru_i18n::Lang>,
+    ) -> (&'static str, &'static str) {
         use super::words::{self, word};
         let Some(State::Active(stamp)) = self.bots.get(&bot) else {
             return (
@@ -400,6 +408,16 @@ impl Routes {
             word(&words::RECONNECTING)
         } else if self.disconnected(bot) {
             word(&words::DISCONNECTED)
+        } else if let Some(lang) = compact {
+            use koru_i18n::Key;
+            koru_i18n::t(
+                lang,
+                if stamp.light {
+                    Key::BotProfileLight
+                } else {
+                    Key::BotProfileDesktop
+                },
+            )
         } else if stamp.light {
             word(&words::RUNNING_LIGHT)
         } else {

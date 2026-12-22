@@ -8,8 +8,10 @@ use super::{
     tab::TabView,
 };
 
+mod rooms;
 #[cfg(test)]
 mod tests;
+use crate::bots::view::context_library::room;
 use crate::bots::view::context_library::{Action, Data, SECTIONS_ORDER};
 use crate::panes::context::Section;
 use koru_draw::el::Key;
@@ -18,7 +20,80 @@ use koru_draw::{scene, theme};
 use vello::{Scene, kurbo::Affine};
 use winit::keyboard::{Key as InputKey, ModifiersState};
 
+fn state_label(state: koru_ai_core::bots::BotActivityState, lang: koru_i18n::Lang) -> &'static str {
+    use koru_ai_core::bots::BotActivityState::*;
+    koru_i18n::t(
+        lang,
+        match state {
+            NeedsYou | CouldNotStart => koru_i18n::Key::AssignmentNeedsYou,
+            Running => koru_i18n::Key::AiAgentWorking,
+        },
+    )
+}
+
+fn activity_label(
+    roster: &crate::bots::BotsRoster,
+    bot: koru_ai_core::bots::BotId,
+    lang: koru_i18n::Lang,
+) -> Option<&'static str> {
+    roster
+        .activity()
+        .iter()
+        .filter(|e| e.bot_id == bot)
+        .min_by_key(|e| matches!(e.state, koru_ai_core::bots::BotActivityState::Running))
+        .map(|e| state_label(e.state, lang))
+}
+
+pub(super) fn describe_bot(
+    data: &mut Data,
+    roster: &crate::bots::BotsRoster,
+    location: Option<String>,
+) {
+    data.status = match (activity_label(roster, data.bot, data.lang), location) {
+        (Some(state), Some(place)) => Some(format!("{state} · {place}")),
+        (Some(state), None) => Some(state.to_owned()),
+        (None, place) => place,
+    };
+    if data.section == Section::BotActivity {
+        for entry in roster.activity().iter().filter(|e| e.bot_id == data.bot) {
+            if data.threads.iter().any(|r| r.chat == entry.chat_id) {
+                continue;
+            }
+            let title = data
+                .room
+                .as_ref()
+                .filter(|r| r.chat == entry.chat_id)
+                .map(|r| r.title.as_str())
+                .or_else(|| roster.known_title(entry.chat_id));
+            if let Some(title) = title {
+                data.active_chats.push((
+                    title.to_owned(),
+                    state_label(entry.state, data.lang).to_owned(),
+                ));
+                if data.active_chats.len() == 3 {
+                    break;
+                }
+            }
+        }
+    }
+}
+
 impl MainView {
+    fn bot_location(&self, _bot: koru_ai_core::bots::BotId, _lang: koru_i18n::Lang) -> String {
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        {
+            let routes = &self.cloud_watch.routes;
+            let id = _bot.as_uuid();
+            let (_, state) = routes.location(id);
+            match routes.pod_name(id, &self.account_state) {
+                Some(pod) if routes.preview(id).is_some() => pod.to_owned(),
+                Some(pod) => format!("{pod} · {state}"),
+                None => state.to_owned(),
+            }
+        }
+        #[cfg(not(all(windows, feature = "cloud-bot-preview")))]
+        koru_i18n::t(_lang, koru_i18n::Key::ScheduleNavigatorThisDevice).to_owned()
+    }
     fn active_context_library(&self) -> Option<Data> {
         let tab = self.tabs().active_tab();
         match &tab.view {
@@ -29,18 +104,22 @@ impl MainView {
                     let mut data = view.context_profile(tab.id)?;
                     let id = data.bot.as_uuid();
                     let profile = data.profile.as_mut()?;
-                    profile.location = self.cloud_watch.routes.location(id);
+                    profile.location = self.cloud_watch.routes.location_label(id, Some(data.lang));
+                    if let Some(home) = profile.home.and_then(|id| self.workspace_name(id)) {
+                        profile.workspace = Some(home);
+                    }
                     profile.placed = self.chat_connected(id);
                     profile.move_label = if profile.placed {
-                        words::LOCAL[data.lang as usize]
+                        koru_i18n::t(data.lang, koru_i18n::Key::BotProfileMove)
                     } else {
                         words::CLOUD[data.lang as usize]
                     };
-                    profile.enabled = self.chat_move_enabled(id, self.chat_move_action(id));
+                    profile.enabled = view.bot() == Some(data.bot)
+                        && self.chat_move_enabled(id, self.chat_move_action(id));
                     return Some(data);
                 }
-                let data = if self.context_view.section() == Section::Threads {
-                    view.context_threads(tab.id)
+                let data = if self.context_view.section() == Section::BotActivity {
+                    view.context_activity(tab.id)
                 } else if self.context_view.section() == Section::Routines {
                     let mut data = view.context_subject(tab.id)?;
                     data.section = Section::Routines;
@@ -63,8 +142,17 @@ impl MainView {
                     }
                     data.routines = Some(
                         crate::bots::view::context_routines::Data::from_state(&view.routines)
-                            .with_creation(view.can_create_routine())
-                            .knowing(activity, view.home_name()),
+                            .with_creation(
+                                view.bot() == Some(data.bot) && view.can_create_routine(),
+                            )
+                            .knowing(
+                                activity,
+                                if view.bot() == Some(data.bot) {
+                                    view.home_name()
+                                } else {
+                                    None
+                                },
+                            ),
                     );
                     Some(data)
                 } else {
@@ -81,11 +169,7 @@ impl MainView {
         matches!(&tab.view, TabView::Bot(view) if view.context_subject(tab.id).is_some())
     }
     pub(super) fn context_sections(&self) -> Vec<Section> {
-        if self.has_bot_context()
-            && matches!(&self.tabs().active_tab().view,TabView::Bot(view) if view.ranked_threads())
-        {
-            SECTIONS_ORDER[1..].to_vec()
-        } else if self.has_bot_context() {
+        if self.has_bot_context() {
             SECTIONS_ORDER.to_vec()
         } else if self.snapshot_target_agrees() {
             Section::visible()
@@ -137,16 +221,19 @@ impl MainView {
         self.toggle_context()
     }
     pub(super) fn sync_bot_context(&mut self) -> bool {
-        if self.context_view.section() == Section::Threads
-            && matches!(&self.tabs().active_tab().view, TabView::Bot(view) if view.ranked_threads())
-        {
-            self.context_view.select(Section::Routines);
-        }
-        let data = self.active_context_library();
+        let room_changed = self.sync_room_subject();
+        // Decide which readers to rebind before building their rows.
+        let tab = self.tabs().active_tab();
+        let data = match &tab.view {
+            TabView::Bot(view) => view.context_subject(tab.id),
+            _ => None,
+        };
         if data.is_some() {
             if !SECTIONS_ORDER.contains(&self.context_view.section()) {
                 self.context_document_section = self.context_view.section();
-                self.context_view.select(Section::Artifacts);
+                self.context_view.select(self.context_bot_section);
+            } else {
+                self.context_bot_section = self.context_view.section();
             }
         } else if !matches!(&self.tabs().active_tab().view, TabView::Bot(view) if view.bot().is_some())
             && SECTIONS_ORDER.contains(&self.context_view.section())
@@ -162,17 +249,29 @@ impl MainView {
             .filter(|_| visible)
             .map(|d| (d.tab, d.instance));
         let section = self.context_view.section();
-        let desired = data
-            .as_ref()
-            .filter(|_| visible)
-            .map(|d| (d.tab, d.instance, d.bot, section));
-        let current = self
-            .bot_context
-            .data
-            .as_ref()
-            .map(|d| (d.tab, d.instance, d.bot, d.section));
+        let desired = data.as_ref().filter(|_| visible).map(|d| {
+            (
+                d.tab,
+                d.instance,
+                d.bot,
+                section,
+                d.room.as_ref().map(|r| r.selected),
+            )
+        });
+        let current = self.bot_context.data.as_ref().map(|d| {
+            (
+                d.tab,
+                d.instance,
+                d.bot,
+                d.section,
+                d.room.as_ref().map(|r| r.selected),
+            )
+        });
         let active_shown = match &self.tabs().active_tab().view {
-            TabView::Bot(_) if matches!(section, Section::Threads | Section::BotProfile) => true,
+            TabView::Bot(view) if view.room_panel().is_some_and(|r| r.selected.is_none()) => true,
+            TabView::Bot(_) if matches!(section, Section::BotActivity | Section::BotProfile) => {
+                true
+            }
             TabView::Bot(view) if section == Section::Routines => view.routines.visible(),
             TabView::Bot(view) => view.context_library_shown(),
             _ => false,
@@ -183,16 +282,22 @@ impl MainView {
                     let visible = active.is_some()
                         && view.context_subject(tab.id).map(|d| (d.tab, d.instance)) == active;
                     view.set_chat_context_visible(visible);
-                    if visible && section == Section::Threads {
+                    let room = view.room_panel().is_some();
+                    let reading = visible && view.room_panel().is_none_or(|r| r.selected.is_some());
+                    let activity = section == Section::BotActivity;
+                    if visible && activity && !room && !view.ranked_threads() {
                         view.conversation_list_moved();
                     }
+                    let bot = view.context_bot();
+                    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+                    view.show_profile(reading && section == Section::BotProfile);
+                    view.bind_context_artifacts();
                     let changed =
-                        view.show_context_library(visible && section == Section::Artifacts);
-                    let bot = view.bot();
+                        view.show_context_library(reading && section == Section::Artifacts);
                     changed
                         | view
                             .routines
-                            .show(bot, visible && section == Section::Routines)
+                            .show(bot, reading && (section == Section::Routines || activity))
                 }
                 _ => false,
             });
@@ -220,7 +325,7 @@ impl MainView {
         } else {
             self.context_rect()
         };
-        let data = self.active_context_library().filter(|_| visible);
+        let data = visible.then(|| self.active_context_library()).flatten();
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
         let data = data.map(|mut d| {
             d.pod_name = self
@@ -230,15 +335,25 @@ impl MainView {
                 .map(str::to_owned);
             d
         });
+        let data = data.map(|mut d| {
+            if d.room.as_ref().is_some_and(|r| r.selected.is_none()) {
+                self.describe_room(&mut d);
+            } else {
+                let location = self.bot_location(d.bot, d.lang);
+                describe_bot(&mut d, self.explore.bots(), Some(location));
+            }
+            d
+        });
         // Resolve the pose during painting. The shared clock never changes
         // the context data, layout, scroll position or focused control.
         self.bot_context.live_face = data.as_ref().map(|d| self.explore.bots().live_face(d.bot));
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
         let preview_changed = self.bot_context.preview.select(
             data.as_ref()
+                .filter(|d| d.room.as_ref().is_none_or(|r| r.selected.is_some()))
                 .and_then(|d| self.cloud_watch.routes.preview(d.bot.as_uuid())),
         );
-        let changed = self.bot_context.update(data, area, floating);
+        let changed = self.bot_context.update(data, area, floating) || room_changed;
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
         let changed = changed || preview_changed;
         if self.bot_context.data.is_some()
@@ -389,7 +504,17 @@ impl MainView {
         self.apply_bot_context_action(action)
     }
     pub(super) fn apply_bot_context_action(&mut self, action: Action) -> bool {
-        if let Action::Settings(bot) | Action::Move(bot, _) = action {
+        if action == Action::Close {
+            return self.bot_context_current() && self.toggle_context();
+        }
+        if let Action::Room(command) = action {
+            return self.bot_context_current() && self.room_panel_command(command);
+        }
+        if action == Action::Search {
+            self.bot_context.focus = Some(crate::bots::view::context_library::SEARCH);
+            return true;
+        }
+        if let Action::Settings(bot, _) | Action::EditRole(bot) | Action::Move(bot, _) = action {
             if !self.bot_context_current()
                 || !self
                     .bot_context
@@ -399,12 +524,18 @@ impl MainView {
             {
                 return false;
             }
-            if let Action::Settings(_) = action {
-                return self.choose_bot_roster_action(Some(bot), super::MenuAction::BotSettings);
+            if let Action::Settings(_, page) = action {
+                return self
+                    .choose_bot_roster_action(Some(bot), super::MenuAction::BotSettingsPage(page));
+            }
+            if let Action::EditRole(_) = action {
+                return self.choose_bot_roster_action(Some(bot), super::MenuAction::EditBotRole);
             }
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             if let Action::Move(_, placed) = action {
-                if self.chat_connected(bot.as_uuid()) != placed {
+                if !matches!(&self.tabs().active_tab().view, TabView::Bot(v) if v.bot()==Some(bot))
+                    || self.chat_connected(bot.as_uuid()) != placed
+                {
                     return false;
                 }
                 return if placed {
@@ -422,6 +553,26 @@ impl MainView {
                 && self.cloud_watch.routes.can_view(bot.as_uuid())
                 && self.choose_bot_roster_action(Some(bot), super::MenuAction::ControlCloud);
         }
+        if let Action::Routine(crate::bots::view::context_routines::Action::Menu(id)) = action {
+            if !self.bot_context_current() {
+                return false;
+            }
+            let Some(rect) = self
+                .bot_context
+                .with_frame(|f| {
+                    f.node(crate::bots::view::context_routines::menu_key(id))
+                        .map(|n| n.rect)
+                })
+                .flatten()
+            else {
+                return false;
+            };
+            return self.open_subject_menu(
+                super::MenuSubject::Routine { schedule: id },
+                super::context_menu::routine_detail_items(),
+                (rect.x + rect.w, rect.y + rect.h),
+            );
+        }
         if action == Action::ChatMenu {
             use crate::bots::view::context_library::CHAT_MENU;
             let Some(rect) = self
@@ -438,6 +589,23 @@ impl MainView {
             let Some(bot) = view.bot() else {
                 return false;
             };
+            if let Some(room) = view.room_panel() {
+                if let Some(id) = room.selected {
+                    let mut items = super::bot_roster::bot_menu_items(self.explore.bots_mut(), id);
+                    let actions = self.member_actions(id);
+                    if !actions.is_empty() {
+                        items.push(super::MenuAction::Divider);
+                        items.extend(actions);
+                    }
+                    return !items.is_empty()
+                        && self.open_subject_menu(
+                            super::MenuSubject::BotRoster { bot: Some(id) },
+                            items,
+                            (rect.x, rect.y + rect.h),
+                        );
+                }
+                return self.room_notch((rect.x, rect.y + rect.h));
+            }
             return self.open_inbox_menu(
                 super::MenuSubject::BotChat {
                     bot,
@@ -460,6 +628,22 @@ impl MainView {
         if let Action::Routine(crate::bots::view::context_routines::Action::Metrics(id)) = &action {
             return self.handle_chat_request(ChatRequest::Metrics(*id));
         }
+        if let Action::Routine(crate::bots::view::context_routines::Action::Review(occurrence)) =
+            &action
+            && let TabView::Bot(view) = &self.tabs().active_tab().view
+            && let Some(bot) = view.room_panel().and_then(|r| r.selected)
+        {
+            if !self.bot_context_current() {
+                return false;
+            }
+            return self.review_room_member_result(bot, *occurrence);
+        }
+        if let Action::Thread(chat) = &action
+            && let TabView::Bot(view) = &self.tabs().active_tab().view
+            && view.activity_room(*chat)
+        {
+            return self.open_workspace_room(*chat);
+        }
         let dismiss = matches!(action, Action::Open(_) | Action::Thread(_));
         let changed = match self.active_view() {
             TabView::Bot(view) => match action {
@@ -473,16 +657,16 @@ impl MainView {
         // so it is where the keyboard returns when the dialog closes.
         let tab = self.tabs().active_tab().id;
         let timing = match self.active_view() {
-            TabView::Bot(view) => view.take_routine_timing_request().zip(view.bot()),
+            TabView::Bot(view) => view.take_routine_timing_request().zip(view.context_bot()),
             _ => None,
         };
         if let Some((seed, bot)) = timing {
-            self.begin_routine_timing(bot, tab, seed);
+            self.request_routine_editor(bot, seed.schedule);
         }
         self.open_routine_notes();
         // *Delete* asks first, in the window's one confirm.
         let delete = match self.active_view() {
-            TabView::Bot(view) => view.take_routine_delete_request().zip(view.bot()),
+            TabView::Bot(view) => view.take_routine_delete_request().zip(view.context_bot()),
             _ => None,
         };
         if let Some(((schedule, name), bot)) = delete {
@@ -541,6 +725,9 @@ impl MainView {
                 self.focus_bot_context();
             }
         }
+        if self.bot_context.search_key(key, text, mods) {
+            return true;
+        }
         let Some(action) = self.bot_context.key(key, mods) else {
             return self.bot_context.floating;
         };
@@ -578,6 +765,7 @@ impl MainView {
             .hit(x, y)
             .filter(|key| self.bot_context.action(*key).is_some());
         self.bot_context.focus = self.bot_context.pressed;
+        self.bot_context.search_click(x, y);
         true
     }
     pub(super) fn bot_context_release(&mut self) -> bool {
@@ -620,7 +808,16 @@ impl MainView {
             let TabView::Bot(view) = self.active_view() else {
                 return None;
             };
-            let words = view.run_tooltip(key)?;
+            let words = view
+                .room_panel()
+                .filter(|p| p.selected.is_some())
+                .and_then(|p| {
+                    p.members().find(|m| {
+                        room::member_key(koru_ai_core::bots::BotId::from_uuid(m.bot_id)) == key
+                    })
+                })
+                .map(|m| m.name.clone())
+                .or_else(|| view.run_tooltip(key))?;
             self.bot_context
                 .with_frame(|frame| {
                     let node = frame.node(key)?;
@@ -718,7 +915,8 @@ impl MainView {
             .f32(area.y)
             .f32(area.w)
             .f32(area.h)
-            .f32(self.bot_context.scroll);
+            .f32(self.bot_context.scroll)
+            .str(&self.bot_context.search_value());
         if let Some(data) = &self.bot_context.data {
             rev.u64(data.tab)
                 .u64(data.instance)
@@ -762,7 +960,7 @@ pub(super) fn panel_semantics(
         .with_frame(|frame| {
             let mut nodes: Vec<_> = frame.nodes.iter().filter(|node| node.focusable).collect();
             nodes.sort_by_key(|node| match node.key {
-                Some(crate::bots::view::context_library::THREADS_SECTION) => 0,
+                Some(crate::bots::view::context_library::ACTIVITY_SECTION) => 0,
                 Some(crate::bots::view::context_library::ROUTINES_SECTION) => 1,
                 Some(crate::bots::view::context_library::ARTIFACTS_SECTION) => 2,
                 Some(crate::bots::view::context_library::PROFILE_SECTION) => 3,
@@ -782,9 +980,12 @@ pub(super) fn panel_semantics(
                         .routines
                         .as_ref()
                         .and_then(|routines| routines.switch_state(key));
+                    let search = key == crate::bots::view::context_library::SEARCH;
                     let mut control = SemanticNode::new(
                         occurrence(key)?,
-                        if switch.is_some() {
+                        if search {
+                            Role::TextInput
+                        } else if switch.is_some() {
                             Role::Switch
                         } else {
                             Role::Button
@@ -792,7 +993,9 @@ pub(super) fn panel_semantics(
                     )
                     .with_label(label)
                     .disabled(node.disabled);
-                    if let Some(on) = switch {
+                    if search {
+                        control = control.with_value(panel.search_value());
+                    } else if let Some(on) = switch {
                         control = control.with_toggled(on);
                     } else if let Some(selected) = node.selected {
                         control = control.with_selected(selected);
@@ -813,10 +1016,12 @@ pub(super) fn panel_semantics(
         .unwrap_or_default();
     let mut label = koru_i18n::t(
         data.lang,
-        if data.section == Section::BotProfile {
+        if data.room.as_ref().is_some_and(|p| p.selected.is_none()) {
+            koru_i18n::Key::RoomDetails
+        } else if data.section == Section::BotProfile {
             koru_i18n::Key::SetupProfileLabel
-        } else if data.section == Section::Threads {
-            koru_i18n::Key::BotThreads
+        } else if data.section == Section::BotActivity {
+            koru_i18n::Key::RunTabActivity
         } else if data.section == Section::Routines {
             koru_i18n::Key::BotsRoutines
         } else {

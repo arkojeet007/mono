@@ -2,6 +2,17 @@
 
 use super::*;
 
+#[test]
+fn only_muse_sessions_drop_the_parent_codex_home() {
+    for (route, _) in routes() {
+        let unset = route.session_unset();
+        assert_eq!(
+            unset.iter().any(|key| key == "CODEX_HOME"),
+            route.dialect == crate::providers::acp::routes::AcpDialect::Muse
+        );
+    }
+}
+
 fn routes() -> Vec<(AcpRoute, &'static str)> {
     vec![
         (AcpRoute::claude_code(), "0.76.0"),

@@ -72,6 +72,7 @@ mod assign_observer;
 mod assignment;
 mod assignment_pills;
 mod bot_context;
+mod bot_diagnostics;
 mod bot_lifecycle;
 mod bot_metrics;
 mod bot_onboard;
@@ -598,6 +599,8 @@ pub(crate) enum ToastPayload {
     RestoreRuns(Vec<koru_delegate_core::RunId>),
     /// Reveal this path in the OS file manager (file or folder).
     Reveal(PathBuf),
+    /// The path returned by a successful diagnostics download.
+    SavedDiagnostics(PathBuf),
     /// Open/focus the first document produced by a content import.
     Open(koru_core::DocumentId),
     /// Switch Explore to Files and reveal the imported file there.
@@ -812,6 +815,7 @@ pub struct MainView {
     queue: bot_queue::QueueHost,
     bot_context: crate::bots::view::context_library::Surface,
     context_document_section: crate::panes::context::Section,
+    context_bot_section: crate::panes::context::Section,
     context_return_tab: Option<(u64, u64, Option<koru_draw::el::Key>)>,
     bot_context_release_owed: bool,
     /// Koru AI is its own full-height left pane. It is intentionally not a
@@ -1074,6 +1078,7 @@ pub struct MainView {
     file_paste: Option<file_paste::Offer>,
     files_reader: files_reader::FilesReader,
     file_images: file_images::FileImages,
+    bot_diagnostic_save: Option<file_preview::Save<PathBuf>>,
     pending_file_paste_draft: Option<(u64, Vec<std::path::PathBuf>)>,
     /// The transient chip at the foot of the content, and what its action means.
     /// The toast, and what its action button does (if anything).
@@ -2148,6 +2153,7 @@ impl MainView {
             queue: Default::default(),
             bot_context: Default::default(),
             context_document_section: Default::default(),
+            context_bot_section: crate::panes::context::Section::Artifacts,
             context_return_tab: None,
             bot_context_release_owed: false,
             ai_panel: Panel::new(480.0, false),
@@ -2273,6 +2279,7 @@ impl MainView {
             file_paste: None,
             files_reader: files_reader::FilesReader::default(),
             file_images: file_images::FileImages::default(),
+            bot_diagnostic_save: None,
             pending_file_paste_draft: None,
             toast: None,
             import_toast: None,
@@ -4265,6 +4272,15 @@ impl MainView {
                 }
                 true
             }
+            NewDocumentAction::CreateDocument(title)
+                if matches!(purpose, PromptPurpose::RenameRoom(..)) =>
+            {
+                self.new_document = None;
+                if let PromptPurpose::RenameRoom(chat, revision) = purpose {
+                    self.rename_active_room(chat, revision, title.trim().to_owned());
+                }
+                true
+            }
             NewDocumentAction::CreateDocument(title) => {
                 // **A document belongs to the workspace, not to the document in
                 // hand.** `create_document_after` inserts a node into the
@@ -5121,7 +5137,7 @@ impl MainView {
 
     fn item_is_enabled(&self, menu: &ContextMenu, action: MenuAction) -> bool {
         match &menu.subject {
-            // Delete as its page offers it; Run now and Instructions always,
+            // Delete as its page offers it; Run now and Edit routine always,
             // the Bot's tab answering for what it cannot do.
             MenuSubject::Routine { schedule } => match action {
                 MenuAction::RoutineDelete => matches!(
@@ -5301,6 +5317,14 @@ impl MainView {
             // the Bot is still being delivered: the owner would refuse them
             // (`bot_operation_pending`), and the tab says which change.
             MenuSubject::RoomChat { chat, visit } => {
+                if let MenuAction::ChatList(word) = action {
+                    return visit.is_none()
+                        && self
+                            .explore
+                            .bots()
+                            .pin_actions(crate::bots::roster::pins::Pin::Room(*chat))
+                            .contains(&word);
+                }
                 if let MenuAction::FloatChat(koru_i18n::Key::SmallChatFloat) = action {
                     return self.explore.bots().can_float_room(*chat);
                 }
@@ -5313,10 +5337,20 @@ impl MainView {
                 ) && self.room_can_find(*chat, *visit)
             }
             MenuSubject::BotChat { bot, tab, chat } => {
+                if let MenuAction::RoomPanel(command) = action {
+                    return self.tabs().active_tab().id == *tab
+                        && self.asking_bot_tab(*tab, *bot).is_some_and(|view| {
+                            view.chat_id() == *chat && view.room_panel().is_some()
+                        })
+                        && self.room_command_allowed(command);
+                }
                 (matches!(
                     action,
                     MenuAction::Inbox(koru_chats_ui::inbox::ChatCommand::Find)
                         | MenuAction::ThreadPick(_)
+                        | MenuAction::EditPickedRoutine(_)
+                        | MenuAction::BotSettings
+                        | MenuAction::BotDownloadDiagnostics
                         | MenuAction::ThreadDetails
                 ) || matches!(action,MenuAction::FloatChat(word) if self.explore.bots().float_action(*bot)==Some(word)))
                     && self.tabs().active_tab().id == *tab
@@ -5325,6 +5359,13 @@ impl MainView {
                     })
             }
             MenuSubject::BotRoster { bot } => match (bot, action) {
+                (Some(_), MenuAction::ThreadCommand(..)) => true,
+                (Some(id), MenuAction::ChatList(word)) => self
+                    .explore
+                    .bots()
+                    .pin_actions(crate::bots::roster::pins::Pin::Bot(*id))
+                    .contains(&word),
+                (Some(_), MenuAction::RoomPanel(command)) => self.room_command_allowed(command),
                 #[cfg(all(windows, feature = "cloud-bot-preview"))]
                 (Some(_), MenuAction::TestPodCheckout) => {
                     self.testing_bot_plans() && self.cloud_check.is_none()
@@ -5352,8 +5393,7 @@ impl MainView {
                     MenuAction::PauseBot
                     | MenuAction::ArchiveBot
                     | MenuAction::MoveBotFolder
-                    | MenuAction::SwitchBotModel
-                    | MenuAction::BotNewConversation,
+                    | MenuAction::SwitchBotModel,
                 ) if self.chat_connected(bot.as_uuid()) => false,
                 (None, MenuAction::ChatStatus(_) | MenuAction::ChatUnread { .. }) => {
                     self.explore.bots().has_chat_header()
@@ -5408,15 +5448,19 @@ impl MainView {
                     | MenuAction::EditBotRole
                     | MenuAction::MoveBotFolder
                     | MenuAction::SwitchBotModel
-                    | MenuAction::BotNewConversation,
+                    | MenuAction::BotNewConversation
+                    | MenuAction::BotViewAllThreads,
                 ) => self
                     .explore
                     .bots()
                     .row(*bot)
                     .is_some_and(|row| !row.archived),
-                (Some(bot), MenuAction::BotSettings | MenuAction::TrashBot) => {
-                    self.explore.bots().menu_row(*bot).is_some()
-                }
+                (
+                    Some(bot),
+                    MenuAction::BotSettings
+                    | MenuAction::BotDownloadDiagnostics
+                    | MenuAction::TrashBot,
+                ) => self.explore.bots().menu_row(*bot).is_some(),
                 (Some(bot), MenuAction::UnarchiveBot) => self.explore.bots().can_unarchive(*bot),
                 _ => false,
             },
@@ -5970,6 +6014,13 @@ impl MainView {
                 _ => false,
             },
             MenuSubject::RoomChat { chat, visit } => {
+                if let MenuAction::ChatList(word) = action {
+                    return visit.is_none()
+                        && self
+                            .explore
+                            .bots_mut()
+                            .change_pin(crate::bots::roster::pins::Pin::Room(chat), word);
+                }
                 if let MenuAction::FloatChat(koru_i18n::Key::SmallChatFloat) = action {
                     return self.explore.bots_mut().request_float_room(chat);
                 }
@@ -5994,9 +6045,20 @@ impl MainView {
                 ) && self.find_room(chat, visit)
             }
             MenuSubject::BotChat { bot, tab, chat } => {
+                if let MenuAction::RoomPanel(command) = action {
+                    return self.tabs().active_tab().id == tab
+                        && self.asking_bot_tab(tab, bot).is_some_and(|view| {
+                            view.chat_id() == chat && view.room_panel().is_some()
+                        })
+                        && self.room_panel_command(command);
+                }
                 if matches!(
                     action,
-                    MenuAction::ThreadPick(_) | MenuAction::ThreadDetails
+                    MenuAction::ThreadPick(_)
+                        | MenuAction::EditPickedRoutine(_)
+                        | MenuAction::ThreadDetails
+                        | MenuAction::BotSettings
+                        | MenuAction::BotDownloadDiagnostics
                 ) {
                     if self.tabs().active_tab().id != tab
                         || !self
@@ -6005,8 +6067,37 @@ impl MainView {
                     {
                         return false;
                     }
+                    if action == MenuAction::BotDownloadDiagnostics {
+                        return self.download_bot_diagnostics(bot);
+                    }
+                    if action == MenuAction::BotSettings {
+                        if let Some(view) = self.asking_bot_tab_mut(tab, bot) {
+                            view.set_settings_open(true);
+                            return true;
+                        }
+                        return false;
+                    }
+                    if let MenuAction::EditPickedRoutine(pick) = action {
+                        let roster = self.explore.bots();
+                        let Some(thread) = roster.picked_routine_thread(bot, chat, pick) else {
+                            return false;
+                        };
+                        let Some(row) = roster.menu_row(bot) else {
+                            return false;
+                        };
+                        self.menu = None;
+                        return self.request_thread_routine_editor(row, thread);
+                    }
                     if let MenuAction::ThreadPick(pick) = action {
-                        return self.explore.bots_mut().choose_thread(pick);
+                        let chosen = self.explore.bots_mut().choose_thread(pick);
+                        if chosen
+                            && pick.key.part == crate::bots::roster::threads::ALL
+                            && self.bots_rail_active()
+                        {
+                            self.bots_rail = false;
+                            self.commit_sidebar_width();
+                        }
+                        return chosen;
                     }
                     return self.toggle_chat_context();
                 }
@@ -6032,12 +6123,39 @@ impl MainView {
                             .is_some_and(|view| view.find_in_chat())
                     }
             }
-            MenuSubject::BotRoster { bot } => self.choose_bot_roster_action(bot, action),
+            MenuSubject::BotRoster { bot } => {
+                if let MenuAction::RoomPanel(command) = action {
+                    return self.room_panel_command(command);
+                }
+                if let MenuAction::ThreadCommand(key, _) = action {
+                    return self.explore.bots_mut().choose_thread_command(key);
+                }
+                self.choose_bot_roster_action(bot, action)
+            }
             MenuSubject::Routine { schedule } => {
                 use crate::bots::view::context_routines::Action as Routine;
+                if matches!(action, MenuAction::ViewMetrics | MenuAction::RoutineAccess)
+                    && (!self.bot_context_current()
+                        || !matches!(&self.tabs().active_tab().view, TabView::Bot(v) if v.routines.expanded == Some(schedule)))
+                {
+                    return false;
+                }
                 let routine = match action {
+                    MenuAction::ViewMetrics => Routine::Metrics(schedule),
+                    MenuAction::RoutineAccess => Routine::AccessPage(schedule, true),
                     MenuAction::RoutineRunNow => Routine::Test(schedule),
-                    MenuAction::RoutineInstructions => Routine::Instructions(schedule),
+                    MenuAction::RoutineEdit => {
+                        if !self.bot_context_current() {
+                            return false;
+                        }
+                        let TabView::Bot(view) = &self.tabs().active_tab().view else {
+                            return false;
+                        };
+                        let Some(bot) = view.context_bot() else {
+                            return false;
+                        };
+                        return self.request_routine_editor(bot, schedule);
+                    }
                     MenuAction::RoutineDelete => Routine::Delete(schedule),
                     _ => return false,
                 };
@@ -7345,6 +7463,11 @@ impl MainView {
             // first item — the mirror of Left backing out of one.
             Key::Named(NamedKey::ArrowRight) => {
                 if let Some(i) = menu.hover {
+                    if let Some(action @ MenuAction::EditPickedRoutine(_)) =
+                        context_menu::control_action(menu.items()[i], 0)
+                    {
+                        return self.run_menu_action(menu.subject, action);
+                    }
                     self.open_submenu(i);
                     if let Some((_, m)) = self.submenu.as_mut() {
                         let inner: Vec<bool> = m.items().iter().map(|a| a.selectable()).collect();
@@ -7434,15 +7557,35 @@ impl MainView {
         let moved = self.explore.bots_mut().set_scope(scope);
         let queue_changed = self.sync_queue();
         let navigation_changed = self.maintain_bot_roster_actions() || moved || queue_changed;
-        if !self.explore.showing_bots() {
+        let shown = self.explore.showing_bots();
+        if !shown && !self.explore.bots().room_change_pending() {
             return navigation_changed;
         }
-        self.explore.start_bots(crate::search::gateway_root());
-        let mut changed = self.explore.bots_mut().maintain();
-        if let Some(chat) = self.explore.bots_mut().take_changed_room()
-            && self.assignment_slot.opening_thread() == Some(chat)
-        {
-            changed |= self.close_assignment_chat();
+        // A Room tab can submit changes while another sidebar is showing.
+        let mut changed = if shown {
+            self.explore.start_bots(crate::search::gateway_root());
+            self.explore.bots_mut().maintain()
+        } else {
+            self.explore.bots_mut().poll_room_change()
+        };
+        if let Some(chat) = self.explore.bots_mut().take_changed_room() {
+            if self.assignment_slot.opening_thread() == Some(chat) {
+                self.close_assignment_chat();
+            }
+            self.each_tab_mut(|tab| {
+                if let TabView::Bot(view) = &mut tab.view
+                    && view.chat_id() == chat
+                    && let Some(c) = view.conversation_mut()
+                {
+                    c.dictation_surface_mut().refresh_room();
+                    return true;
+                }
+                false
+            });
+            changed = true;
+        }
+        if !shown {
+            return changed || navigation_changed;
         }
         if self.explore.bots_mut().take_queue() {
             changed |= self.open_queue(Default::default());
@@ -13294,6 +13437,8 @@ impl View for MainView {
         let pane = self.focused_view_rect();
         let mut target = if let TabView::BotQueue(page) = &self.tabs().active_tab().view {
             View::ime_target(page.as_ref())?
+        } else if let TabView::RoutineNote(note) = &self.tabs().active_tab().view {
+            View::ime_target(note.as_ref())?
         } else if let TabView::MiniApp(app) = &self.tabs().active_tab().view {
             View::ime_target(app.as_ref())?
         } else {
@@ -13341,6 +13486,11 @@ impl View for MainView {
                 for tab in group.iter_tabs_mut() {
                     let (view, doc) = tab.doc(ws);
                     match view {
+                        TabView::RoutineNote(note) => {
+                            if View::ime(note.as_mut(), doc, target, event) {
+                                return true;
+                            }
+                        }
                         TabView::MiniApp(app) => {
                             if View::ime(app.as_mut(), doc, target, event) {
                                 return true;
@@ -13373,6 +13523,7 @@ impl View for MainView {
         let (view, doc) = self.tabs_mut().active_mut().doc(ws);
         let before = doc.version();
         let handled = match view {
+            TabView::RoutineNote(note) => View::ime(note.as_mut(), doc, target, event),
             TabView::MiniApp(app) => View::ime(app.as_mut(), doc, target, event),
             TabView::Leaf(leaf) => leaf.native_ime(doc, event),
             TabView::Tasks(tasks) => tasks
@@ -13828,8 +13979,9 @@ impl View for MainView {
         if self.bot_context_current()
             && (self.bot_context.floating || self.bot_context.area.contains(x, y))
         {
-            // A Routine's row has its own menu (2026-11-26): Run now, its
-            // Instructions, Delete. Anywhere else in the panel, none.
+            if self.room_member_menu_at(x, y) {
+                return true;
+            }
             if let Some(schedule) = self.routine_row_at(x, y) {
                 self.menu = None;
                 self.submenu = None;
@@ -13838,7 +13990,7 @@ impl View for MainView {
                     MenuSubject::Routine { schedule },
                     vec![
                         MenuAction::RoutineRunNow,
-                        MenuAction::RoutineInstructions,
+                        MenuAction::RoutineEdit,
                         MenuAction::Divider,
                         MenuAction::RoutineDelete,
                     ],
@@ -17441,18 +17593,6 @@ impl View for MainView {
         self.dock.offer(dockable, &mut self.engine)
     }
 
-    fn sync_standalone_chats(&mut self, open: bool) -> bool {
-        if !self.explore.set_standalone_chats(open, self.rail_area()) {
-            return false;
-        }
-        if open && self.explore.showing_bots() {
-            self.explore.show_documents();
-            self.sync_sidebar_mode_width();
-        }
-        self.explore_stale = true;
-        true
-    }
-
     fn take_wants_dock(&mut self) -> bool {
         self.dock.take_pressed()
     }
@@ -18665,6 +18805,11 @@ impl View for MainView {
                 .and_then(file_preview::FilePreview::maintenance_deadline)
                 .into_iter()
                 .chain(self.file_images.save_deadline())
+                .chain(
+                    self.bot_diagnostic_save
+                        .as_ref()
+                        .map(|_| Instant::now() + std::time::Duration::from_millis(50)),
+                )
                 .min()
                 .map(|at| (at, "view:file_preview")),
             self.file_images
@@ -18767,9 +18912,10 @@ impl View for MainView {
                     "view:explore_chats",
                 )
             }),
-            // The same for the Bots roster: only while an answer is owed to
-            // a roster that is showing.
-            (self.explore.showing_bots() && self.explore.bots_awaiting()).then(|| {
+            // A Room tab can also be waiting for an explicit mutation.
+            (self.explore.showing_bots() && self.explore.bots_awaiting()
+                || self.explore.bots().room_change_pending())
+            .then(|| {
                 (
                     Instant::now() + std::time::Duration::from_millis(50),
                     "view:explore_bots",
@@ -18789,6 +18935,9 @@ impl View for MainView {
                     "view:bot_labels",
                 )
             }),
+            self.bot_labels
+                .appearance_retry()
+                .map(|at| (at, "view:bot_tab_appearance_retry")),
             // And while the Trash in front waits for the Bot owner (S14).
             self.bot_trash.awaiting().then(|| {
                 (
@@ -19242,7 +19391,8 @@ impl View for MainView {
             .viewer
             .as_mut()
             .is_some_and(|viewer| viewer.maintain(now))
-            | self.maintain_artifact_image_save();
+            | self.maintain_artifact_image_save()
+            | self.maintain_bot_diagnostic_save();
         let agent_settings_opened = self.open_agent_settings_from_chat();
         self.reveal_paths_from_chat();
         self.save_pictures_from_chat();
@@ -19375,12 +19525,25 @@ impl View for MainView {
         view_changed |= self.serve_chat_microphones();
         // A Routine's note saves by itself, in front or not: one left right
         // after typing still saves (2026-11-24).
+        let mut renamed = false;
         for (_, group) in self.panes.iter_groups_mut() {
-            for tab in group.tabs_mut().iter_mut() {
+            let active = group.active();
+            for (index, tab) in group.tabs_mut().iter_mut().enumerate() {
                 if let TabView::RoutineNote(note) = &mut tab.view {
+                    if index != active {
+                        view_changed |= note.finish_title();
+                    }
                     view_changed |= note.background(now);
+                    if tab.label != note.title() {
+                        tab.label = note.title().to_owned();
+                        renamed = true;
+                    }
                 }
             }
+        }
+        if renamed {
+            self.mark_tab_widths_stale();
+            view_changed = true;
         }
         view_changed |= self.maintain_routine_startup();
         if reminder_submitted || reminder_cancelled {

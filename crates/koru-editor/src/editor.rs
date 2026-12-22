@@ -4510,7 +4510,37 @@ pub trait Editing {
     /// typed trigger text, or — when the picker was opened by clicking a pill —
     /// that pill's anchor.
     fn commit_pill(&mut self, ws: &mut WorkspaceDoc, trigger: Trigger, spec: PillSpec) {
+        use crate::components::entity_picker::ROOM_EVERYONE;
+        // Resolve against the offered list at selection time. The draft keeps
+        // those exact recipients even if the Room gains another member.
+        let everyone = spec
+            .mention
+            .as_ref()
+            .is_some_and(|m| m.role == koru_core::attributes::ROLE_BOT && m.id == ROOM_EVERYONE);
+        let members = if everyone {
+            let Overlay::Entity(picker) = &self.view().overlay else {
+                return;
+            };
+            picker
+                .extras
+                .choices
+                .iter()
+                .filter(|c| c.id != ROOM_EVERYONE)
+                .map(|c| {
+                    Attr::labelled(
+                        koru_core::attributes::ROLE_BOT,
+                        AttrValue::Text(c.id.clone()),
+                        c.title.clone(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
         self.view_mut().overlay = Overlay::None;
+        if everyone && members.is_empty() {
+            return;
+        }
 
         // A rename changes the node's own display value rather than inserting
         // anything. Text-backed documents and blob-backed images store that
@@ -4598,12 +4628,20 @@ pub trait Editing {
             self.request_bot_assignment(ws, id, Some(mention.id.clone()));
             return;
         }
-        let attr = self.attr_for(ws, &spec);
+        let attr = (!everyone).then(|| self.attr_for(ws, &spec));
         ws.checkpoint();
         if end > start {
             let _ = ws.delete_text(id, start..end);
         }
-        let _ = ws.insert_pill(id, start, &attr);
+        let mut after = start;
+        for attr in attr.iter().chain(&members) {
+            if after > start {
+                let _ = ws.insert_text(id, after, " ");
+                after += 1;
+            }
+            let _ = ws.insert_pill(id, after, attr);
+            after += ANCHOR_LEN;
+        }
 
         // A pill is a word of its own, so leave a gap after it. Without one the
         // next thing typed runs straight into the pill, and a `/` there is not
@@ -4612,7 +4650,6 @@ pub trait Editing {
         //
         // Safe to sit next to: `PILL_KEY` is configured `ExpandType::None`, so
         // the anchor cannot absorb the space (see `configure_styles`).
-        let after = start + ANCHOR_LEN;
         let gap = ws
             .read(id)
             .ok()

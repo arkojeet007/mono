@@ -106,6 +106,28 @@ fn thread_labels_survive_truncation_and_announce_the_most_important_state_first(
                     if can_read { "Renamed" } else { "Snapshot" }
                 )
             );
+            let scoped = ThreadRow {
+                key,
+                lang,
+                title: &title,
+                activity: Some(&data),
+                source: None,
+                time: "12:34",
+                unread: true,
+                selected: true,
+            }
+            .element(None, None)
+            .layout(
+                &mut engine,
+                &mut cache,
+                Rect::new(0., 0., 204., 56.),
+                FrameCx::root(),
+            );
+            assert!(scoped.rect_of("Thread activity").is_none());
+            assert!(matches!(
+                &scoped.node(key).unwrap().label,
+                Some(Name::Text(label)) if label.contains(t(lang, status))
+            ));
         }
     }
 }

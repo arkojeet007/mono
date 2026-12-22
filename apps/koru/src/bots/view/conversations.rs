@@ -84,6 +84,8 @@ pub(crate) struct Conversations {
     asking: Option<Asking>,
     /// Every conversation listed so far, in the owner's order.
     listed: Vec<koru_ai_core::Chat>,
+    // Display only. A revision can invalidate every row while the open chat stays put.
+    refreshing_title: Option<(ChatId, String)>,
     main: Option<ChatId>,
     next: Option<BotChatCursor>,
     /// A read from the start is owed: shown after being hidden, or a
@@ -164,6 +166,7 @@ impl Default for Conversations {
             seq: 0,
             asking: None,
             listed: Vec::new(),
+            refreshing_title: None,
             main: None,
             next: None,
             dirty: false,
@@ -183,7 +186,7 @@ impl Conversations {
     /// The Bot's existing list reader changes its selection. Keep one
     /// command in flight even through fast typing. Its answer can release
     /// that slot but cannot populate a later selection.
-    pub(crate) fn select(&mut self, next: Option<(Stamp, threads::View)>) -> bool {
+    pub(crate) fn select(&mut self, next: Option<(Stamp, threads::View)>, active: ChatId) -> bool {
         if self.selection == next {
             return false;
         }
@@ -192,6 +195,16 @@ impl Conversations {
             .as_ref()
             .zip(next.as_ref())
             .is_some_and(|((_, a), (_, b))| a == b);
+        self.refreshing_title = match (&self.selection, &next) {
+            (Some((old, _)), Some((new, _)))
+                if same
+                    && old.membership == new.membership
+                    && old.engine_boot == new.engine_boot =>
+            {
+                self.chip_title(active).map(|title| (active, title))
+            }
+            _ => None,
+        };
         self.refill = if same {
             self.listed.len().max(self.refill)
         } else {
@@ -252,6 +265,15 @@ impl Conversations {
             .map(|listed| shown_title(self.lang, listed, self.main == Some(chat), &self.bot_name))
     }
 
+    pub(crate) fn chip_title(&self, chat: ChatId) -> Option<String> {
+        self.title_of(chat).or_else(|| {
+            self.refreshing_title
+                .as_ref()
+                .filter(|(id, _)| *id == chat)
+                .map(|(_, title)| title.clone())
+        })
+    }
+
     /// Every listed conversation with its shown title, for the window to
     /// hand the roster's activity rows.
     pub(crate) fn titles(&self) -> Vec<(ChatId, String)> {
@@ -259,6 +281,22 @@ impl Conversations {
             .iter()
             .map(|listed| (listed.id, self.row_title(listed)))
             .collect()
+    }
+
+    /// Same ordering and main-chat exclusion in the sidebar and Activity.
+    pub(crate) fn directory(&self, main: Option<ChatId>) -> Vec<(&koru_ai_core::Chat, String)> {
+        let mut rows: Vec<_> = self
+            .listed
+            .iter()
+            .filter(|chat| Some(chat.id) != main && Some(chat.id) != self.main)
+            .map(|chat| (chat, self.row_title(chat)))
+            .collect();
+        if self.ranked() {
+            rows.sort_by_key(|(chat, _)| {
+                std::cmp::Reverse(self.activity.get(&chat.id).map(|row| row.activity_ms))
+            });
+        }
+        rows
     }
 
     /// A conversation row's title in the current language.
@@ -322,6 +360,13 @@ impl Conversations {
         self.version = self.version.wrapping_add(1);
         self.activity.remove(&chat);
         self.listed.retain(|held| held.id != chat);
+        if self
+            .refreshing_title
+            .as_ref()
+            .is_some_and(|(id, _)| *id == chat)
+        {
+            self.refreshing_title = None;
+        }
         if self.main == Some(chat) {
             self.main = None;
         }
@@ -503,6 +548,7 @@ impl Conversations {
                     _ => false,
                 };
                 if !valid {
+                    self.refreshing_title = None;
                     self.load = Load::Unavailable;
                     return true;
                 }
@@ -535,12 +581,16 @@ impl Conversations {
                 self.next = page.next_cursor;
                 if self.refill <= self.listed.len() || !self.has_more() {
                     self.refill = 0;
+                    self.refreshing_title = None;
                 }
                 self.load = Load::Ready;
                 self.feed();
             }
             // What was listed stays; the sentence says it may be old.
-            Err(_) => self.load = Load::Unavailable,
+            Err(_) => {
+                self.refreshing_title = None;
+                self.load = Load::Unavailable;
+            }
         }
         true
     }
@@ -602,7 +652,11 @@ impl Conversations {
             }
             Err(Failure::Refused(code)) => {
                 self.unanswered = None;
-                self.create_refused = Some(crate::bots::settings::general_refusal_words(code));
+                self.create_refused = Some(if code == "cloud_threads_unavailable" {
+                    Words::BotsCloudThreadsUnavailable
+                } else {
+                    crate::bots::settings::general_refusal_words(code)
+                });
             }
         }
         true

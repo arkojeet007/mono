@@ -240,6 +240,7 @@ impl SmallChatView {
     }
     pub(crate) fn update(&mut self, header: Header, pill: Option<QueuePill>) {
         self.shell.update(header);
+        self.chat.set_review_profile(Some(self.scope.profile));
         self.chat
             .set_queue_pill(if self.shell.on_page() { None } else { pill });
     }
@@ -286,6 +287,14 @@ impl SmallChatView {
             self.queue.opening += 1;
             self.arm_receipts(Instant::now());
         }
+    }
+    pub(crate) fn insert_result_quote(&mut self, passage: &str) -> bool {
+        if self.shell.showing_card() {
+            self.enter(false);
+        }
+        self.shell.release_keyboard();
+        self.chat.set_host_keyboard(false);
+        self.chat.insert_result_quote(passage)
     }
     fn arm_receipts(&mut self, now: Instant) {
         self.queue.deadline = (self.queue.pending.is_some() || self.queue.copying.is_some())
@@ -593,11 +602,15 @@ impl View for SmallChatView {
             self.chat.mouse_up()
         }
     }
-    fn mouse_double_click(&mut self, _: &WorkspaceDoc, x: f32, y: f32) -> bool {
-        !self.shell.showing_card()
-            && self
-                .local(x, y)
-                .is_some_and(|(x, y)| self.chat.mouse_double_click(x, y))
+    fn mouse_double_click(&mut self, ws: &WorkspaceDoc, x: f32, y: f32) -> bool {
+        let Some((x, y)) = self.local(x, y) else {
+            return false;
+        };
+        if self.shell.showing_card() {
+            self.queue.mouse_double_click(ws, x, y)
+        } else {
+            self.chat.mouse_double_click(x, y)
+        }
     }
     fn context_menu(&mut self, ws: &mut WorkspaceDoc, x: f32, y: f32) -> bool {
         let Some((x, y)) = self.local(x, y) else {

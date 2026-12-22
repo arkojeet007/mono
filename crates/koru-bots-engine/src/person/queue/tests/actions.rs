@@ -6,7 +6,7 @@ use crate::{
     routines::Routine,
 };
 
-fn publish(f: &mut Fixture, routine: &Routine, start: i64, time: i64) -> Uuid {
+pub(super) fn publish(f: &mut Fixture, routine: &Routine, start: i64, time: i64) -> Uuid {
     let run = f
         .change(
             Change::RunNow {

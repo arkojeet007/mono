@@ -381,8 +381,6 @@ impl Bubble {
                 }
                 total
             });
-        self.icon.read_only_badge =
-            self.item.is_some() && waiting.is_some_and(|c| c.to_answer == 0 && c.to_read > 0);
         let waiting = waiting.map(|c| c.to_answer.saturating_add(c.to_read));
         let count = waiting.map(|n| {
             koru_i18n::time::LocaleFormat::for_system(Some(lang.tag()), None)

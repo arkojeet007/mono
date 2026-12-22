@@ -263,6 +263,84 @@ fn a_bot_tab_is_restored_as_a_bot_tab() {
     let _ = &mut w;
 }
 
+#[test]
+fn inactive_bot_tabs_restore_names_faces_and_exact_thread_titles() {
+    use crate::bots::{
+        labels::ChatLabels,
+        link::{BotsLink, Command},
+    };
+    use koru_workspace_host::settings::BotTabAppearance;
+
+    let (mut desktop, workspace) = container();
+    let bot = scout();
+    let thread = ChatId::new();
+    let title = "Plan: review, then ship";
+    let mut settings = Settings::default();
+    settings.tabs.push((TabRef::Welcome, 0.0));
+    for chat in [bot.main_chat, thread] {
+        settings.tabs.push((
+            TabRef::Bot {
+                bot: bot.id.as_uuid(),
+                chat: chat.as_uuid(),
+            },
+            0.0,
+        ));
+    }
+    let (link, commands, _answers) = BotsLink::test_pair();
+    *desktop.bot_labels_mut() = ChatLabels::with_link(link);
+    desktop.restore(&workspace, &settings);
+    desktop.refresh_bot_tabs();
+    let Command::TabAppearances { tabs, reply, .. } =
+        commands.try_recv().expect("one metadata request")
+    else {
+        panic!("expected a metadata-only read")
+    };
+    assert_eq!(tabs, [(bot.id, bot.main_chat), (bot.id, thread)]);
+    let appearance = |thread| BotTabAppearance {
+        bot: bot.id.as_uuid(),
+        avatar: 3,
+        name: "Scout".into(),
+        thread,
+    };
+    reply
+        .send(crate::bots::link::TabAppearances {
+            rows: vec![
+                (bot.main_chat, appearance(None)),
+                (thread, appearance(Some(title.to_owned()))),
+            ],
+            ..Default::default()
+        })
+        .unwrap();
+    desktop.refresh_bot_tabs();
+
+    let check = |desktop: &MainView| {
+        assert!(matches!(
+            desktop.tabs().active_tab().view,
+            TabView::Welcome(_)
+        ));
+        for (id, label) in [(bot.main_chat, "Scout"), (thread, title)] {
+            let tab = desktop
+                .tabs()
+                .iter()
+                .find(|tab| tab.view.chat_id() == Some(id))
+                .unwrap();
+            let TabView::Bot(view) = &tab.view else {
+                panic!("Bot tab")
+            };
+            assert_eq!(tab.label, label);
+            assert_eq!(view.tab_face(), Some((3, "Scout")));
+            assert!(view.conversation().is_none());
+            assert_eq!(view.work(), crate::bots::view::Work::default());
+        }
+    };
+    check(&desktop);
+    assert!(commands.try_recv().is_err());
+    desktop.capture_session(&mut settings);
+    let mut reopened = MainView::new();
+    reopened.restore(&workspace, &settings);
+    check(&reopened);
+}
+
 /// A build that hides Bots drops a saved Bot tab — it never comes back as
 /// an ordinary chat, or a blank one.
 #[test]

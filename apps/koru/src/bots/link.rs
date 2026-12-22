@@ -37,7 +37,27 @@ const ANSWER_CAPACITY: usize = 8;
 /// than adds, the only ones it holds.
 pub(crate) const SCOPES: &[&str] = &["ai.chat", "bots.manage"];
 
+#[cfg(all(windows, feature = "cloud-bot-preview"))]
+pub(crate) mod profile;
+
+#[derive(Default)]
+pub(crate) struct TabAppearances {
+    pub rows: Vec<(ChatId, koru_workspace_host::settings::BotTabAppearance)>,
+    pub failure: Option<Failure>,
+}
+
 pub(crate) enum Command {
+    /// One metadata read for an older saved strip that only stored IDs.
+    TabAppearances {
+        workspace: WorkspaceId,
+        tabs: Vec<(BotId, ChatId)>,
+        reply: SyncSender<TabAppearances>,
+    },
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    Profile {
+        bot: BotId,
+        reply: SyncSender<Option<profile::Details>>,
+    },
     /// The requesting roster owns the receiver. Closing a workspace retires it.
     Room {
         command: Box<koru_api_client::bot_threads::Command>,
@@ -54,6 +74,10 @@ pub(crate) enum Command {
         bot: BotId,
         request: uuid::Uuid,
         command: Box<koru_api_client::bot_routines::Command>,
+    },
+    RoutineImportanceSupport {
+        bot: BotId,
+        reply: SyncSender<bool>,
     },
     RoutineStartup {
         bot: BotId,
@@ -599,6 +623,13 @@ fn room_receipt(
     }
     match (command, response) {
         (
+            Command::AddParticipant { id, thread, .. }
+            | Command::Rename { id, thread, .. }
+            | Command::RemoveRoomMember { id, thread, .. }
+            | Command::SetRoomLead { id, thread, .. },
+            Response::Changed { request, .. },
+        ) if *id == request => Ok(*thread),
+        (
             Command::CreateRoom {
                 id,
                 workspace,
@@ -633,6 +664,36 @@ fn run(root: Option<PathBuf>, commands: Receiver<Command>, answers: SyncSender<A
     let mut client: Option<koru_api_client::Client> = None;
     while let Ok(command) = commands.recv() {
         match command {
+            Command::TabAppearances {
+                workspace,
+                tabs,
+                reply,
+            } => {
+                if client.is_none() {
+                    client = connect(root.as_deref());
+                }
+                let appearances = client
+                    .as_ref()
+                    .map(|client| tab_appearances(client, workspace, tabs))
+                    .unwrap_or_else(|| TabAppearances {
+                        failure: Some(Failure::Unanswered),
+                        ..Default::default()
+                    });
+                if appearances.failure.is_some() {
+                    client = None;
+                }
+                let _ = reply.try_send(appearances);
+            }
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            Command::Profile { bot, reply } => {
+                if client.is_none() {
+                    client = connect(root.as_deref());
+                }
+                let details = client
+                    .as_ref()
+                    .and_then(|client| profile::details(client, root.as_deref(), bot));
+                let _ = reply.send(details);
+            }
             Command::Room { command, reply } => {
                 if client.is_none() {
                     match connect_checked(root.as_deref()) {
@@ -688,6 +749,20 @@ fn run(root: Option<PathBuf>, commands: Receiver<Command>, answers: SyncSender<A
                     return;
                 }
             }
+            Command::RoutineImportanceSupport { bot, reply } => {
+                use koru_api_client::bot_routines as wire;
+                if client.is_none() {
+                    client = connect(root.as_deref());
+                }
+                let supported = client.as_ref().is_some_and(|c| {
+                    matches!(
+                        c.ai()
+                            .bot_routine(&wire::Command::ImportanceSupport { bot }),
+                        Ok(wire::Response::ImportanceSupport { supported: true })
+                    )
+                });
+                let _ = reply.try_send(supported);
+            }
             Command::RoutineStartup { bot, request } => {
                 if client.is_none() {
                     client = connect(root.as_deref());
@@ -733,6 +808,11 @@ fn run(root: Option<PathBuf>, commands: Receiver<Command>, answers: SyncSender<A
                 }
                 let result = match &client {
                     Some(connected) => connected.ai().bot_routine(&command).map_err(|failure| {
+                        if let koru_api_client::bot_routines::Command::SetImportance { routine, .. } = command.as_ref() {
+                            tracing::warn!(target: "koru_bots::queue", bot = %bot.as_uuid(),
+                                %routine, %request, code = %failure.code, retryable = failure.retryable,
+                                "routine owner refused priority change");
+                        }
                         super::routines::control::Refusal {
                             reasons: refusal_reasons(&failure.details),
                             failure: Failure::of(said(failure.code, failure.retryable)),
@@ -1597,6 +1677,85 @@ pub(crate) fn supports_scope(connected: &koru_api_client::Client) -> bool {
             .iter()
             .any(|c| c == koru_api_client::SCOPE_CAPABILITY)
     })
+}
+
+fn tab_appearances(
+    client: &koru_api_client::Client,
+    workspace: WorkspaceId,
+    tabs: Vec<(BotId, ChatId)>,
+) -> TabAppearances {
+    use koru_ai_core::bots::references::{MAX_REFERENCE_TARGETS, ReferenceTarget};
+    use koru_api_client::bot_threads::{Command, Response};
+    use koru_workspace_host::settings::BotTabAppearance;
+
+    let include_global = supports_scope(client);
+    let bots = match roster(client, workspace, include_global) {
+        Ok(bots) => bots,
+        Err(failure) => {
+            return TabAppearances {
+                failure: Some(failure),
+                ..Default::default()
+            };
+        }
+    };
+    let mut appearances = TabAppearances::default();
+    let mut threads = Vec::new();
+    for (id, chat) in tabs {
+        let Some(bot) = bots.iter().find(|bot| bot.id == id) else {
+            continue;
+        };
+        if chat == bot.main_chat {
+            appearances.rows.push((
+                chat,
+                BotTabAppearance {
+                    bot: id.as_uuid(),
+                    avatar: bot.avatar(),
+                    name: bot.config.name.clone(),
+                    thread: None,
+                },
+            ));
+        } else {
+            threads.push((chat, bot));
+        }
+    }
+    for batch in threads.chunks(MAX_REFERENCE_TARGETS) {
+        let targets = batch
+            .iter()
+            .map(|(thread, _)| ReferenceTarget::Conversation { thread: *thread })
+            .collect();
+        let items = match client.ai().bot_thread(&Command::ReferenceSummaries {
+            include_global,
+            workspace: Some(workspace),
+            targets,
+        }) {
+            Ok(Response::ReferenceSummaries { items, .. }) => items,
+            Err(error) => {
+                appearances.failure = Some(Failure::of(said(error.code, error.retryable)));
+                break;
+            }
+            _ => break,
+        };
+        for &(chat, bot) in batch {
+            let Some(thread) = items
+                .iter()
+                .find(|row| row.target.thread() == chat)
+                .map(|row| row.title.as_str())
+                .filter(|title| !title.trim().is_empty())
+            else {
+                continue;
+            };
+            appearances.rows.push((
+                chat,
+                BotTabAppearance {
+                    bot: bot.id.as_uuid(),
+                    name: bot.config.name.clone(),
+                    avatar: bot.avatar(),
+                    thread: Some(thread.to_owned()),
+                },
+            ));
+        }
+    }
+    appearances
 }
 
 pub(crate) fn roster(

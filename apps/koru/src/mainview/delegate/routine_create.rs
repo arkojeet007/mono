@@ -46,7 +46,7 @@ impl MainView {
         };
         let mut host = modal.routine_creation.take().unwrap();
         host.picker_anchor = Some((viewport, anchor));
-        if let Some(view) = self.asking_bot_tab_mut(host.tab, host.bot) {
+        if let Some(view) = self.routine_context_tab_mut(host.tab, host.bot) {
             view.routine_picker_run(&mut host, place, pointer, popover, act);
         }
         self.delegation.as_mut().unwrap().routine_creation = Some(host);
@@ -70,6 +70,7 @@ impl MainView {
         let models = view.routine_run_models();
         let draft = view.routine_creation.draft().cloned();
         let busy = view.routine_creation.busy;
+        let importance_check = view.routine_importance_support(bot);
         view.routine_creation.answer = None;
         let mut modal = Delegation::open_with_environment(
             &mut self.engine,
@@ -79,6 +80,7 @@ impl MainView {
         );
         modal.kind = modal::repeat::Kind::Repeat;
         let mut host = Host::new(bot, tab, name, draft.is_some());
+        host.importance_check = importance_check;
         host.models = models;
         if let Some(wire::Command::Create {
             run, importance, ..

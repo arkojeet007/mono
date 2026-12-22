@@ -183,7 +183,7 @@ pub(in crate::person) fn handled<'access>(
         let item = HistoryRow {
             at_ms,
             outcome,
-            row: row(scope.c, address, 1)?,
+            row: row(&scope, address, 1)?,
             question: if is_result {
                 None
             } else {

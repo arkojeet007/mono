@@ -78,6 +78,10 @@ pub(super) fn origin_label(
     Some(format!("{by} · {name}"))
 }
 
+pub(super) fn is_lead(snapshot: &wire::Snapshot, sender: Uuid) -> bool {
+    snapshot.room.as_ref().and_then(|room| room.lead_bot) == Some(sender)
+}
+
 pub(super) fn speaker(
     snapshot: &wire::Snapshot,
     message: &wire::Message,
@@ -195,8 +199,21 @@ impl ChatSurface {
                     details.push('\n');
                 }
                 details.push_str(&row.heading);
-                details.push('\n');
-                details.extend(message.content.body.chars().take(512));
+                if message.kind == "setup_note" {
+                    details.push_str(" · ");
+                    details.push_str(&row.body);
+                } else {
+                    if row
+                        .targets
+                        .first()
+                        .is_some_and(|speaker| is_lead(&state.snapshot, speaker.bot.as_uuid()))
+                    {
+                        details.push_str(" · ");
+                        details.push_str(t(self.lang, Words::RoomPaneLead));
+                    }
+                    details.push('\n');
+                    details.extend(message.content.body.chars().take(512));
+                }
             }
         }
         let mut focus = Control::model(nav.room_token.as_u128(), "room-composer");

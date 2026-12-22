@@ -457,9 +457,9 @@ impl FilePreview {
     }
 }
 
-pub(super) type Save = Receiver<Result<(), String>>;
+pub(super) type Save<T = ()> = Receiver<Result<T, String>>;
 
-pub(super) fn poll_save(saving: &mut Option<Save>) -> Option<Result<(), String>> {
+pub(super) fn poll_save<T>(saving: &mut Option<Save<T>>) -> Option<Result<T, String>> {
     let result = match saving.as_ref()?.try_recv() {
         Ok(result) => result,
         Err(mpsc::TryRecvError::Empty) => return None,

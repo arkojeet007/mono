@@ -283,10 +283,15 @@ pub(crate) struct WordsLayout {
 }
 
 /// The same formatted result as the chat card, for the Inbox reader.
-/// Keep the last layout across repaints and scrolling. The Inbox does
-/// not have a conversation's image loader or text selection.
+/// Keep the last layout and text selection across repaints and scrolling.
 #[derive(Default)]
-pub struct ReviewBody(Option<WordsLayout>);
+pub struct ReviewBody {
+    words: Option<WordsLayout>,
+    result: Option<Uuid>,
+    selection: Option<(usize, usize)>,
+    dragging: bool,
+    pill: crate::quote_pills::AddPill,
+}
 
 impl ReviewBody {
     pub fn run_facts(
@@ -299,22 +304,27 @@ impl ReviewBody {
     pub fn element(
         &mut self,
         engine: &mut TextEngine,
+        result: Uuid,
         source: &str,
         width: f32,
     ) -> koru_draw::el::El {
         let width = width.max(1.);
+        if self.result != Some(result) || self.words.as_ref().is_some_and(|w| w.source != source) {
+            self.clear();
+            self.result = Some(result);
+        }
         if self
-            .0
+            .words
             .as_ref()
             .is_none_or(|w| w.source != source || (w.width - width).abs() >= 0.5)
         {
-            self.0 = Some(WordsLayout::new(engine, source, width, None));
+            self.words = Some(WordsLayout::new(engine, source, width, None));
         }
-        let words = self.0.as_ref().unwrap();
+        let words = self.words.as_ref().unwrap();
         super::controls::body(
             words.blocks.clone(),
             words.height,
-            None,
+            self.range(),
             Default::default(),
             false,
             Default::default(),
@@ -322,9 +332,125 @@ impl ReviewBody {
             None,
         )
     }
+
+    pub const WORDS: &'static str = super::controls::WORDS;
+
+    fn range(&self) -> Option<std::ops::Range<usize>> {
+        let (a, b) = self.selection?;
+        (a != b).then_some(a.min(b)..a.max(b))
+    }
+
+    pub fn selected(&self, result: Uuid) -> Option<&str> {
+        (self.result == Some(result)).then_some(())?;
+        self.words.as_ref()?.text.get(self.range()?)
+    }
+
+    pub fn clear(&mut self) -> bool {
+        self.pill.hide();
+        self.dragging = false;
+        self.selection.take().is_some()
+    }
+
+    pub fn press(&mut self, rect: Rect, x: f32, y: f32, word: bool) -> bool {
+        let Some(words) = &self.words else {
+            return false;
+        };
+        let Some((a, b)) = words.hit_selection(rect, x, y, false, word) else {
+            return false;
+        };
+        self.pill.hide();
+        self.selection = Some((a, b));
+        self.dragging = !word;
+        true
+    }
+
+    pub fn drag(&mut self, rect: Rect, x: f32, y: f32) -> bool {
+        if !self.dragging {
+            return false;
+        }
+        if let Some((_, b)) = self
+            .words
+            .as_ref()
+            .and_then(|w| w.hit_selection(rect, x, y, true, false))
+            && let Some((_, focus)) = self.selection.as_mut()
+        {
+            *focus = b;
+        }
+        true
+    }
+
+    pub fn release(&mut self) -> bool {
+        std::mem::take(&mut self.dragging)
+    }
+
+    pub fn pill_at(&self, x: f32, y: f32) -> bool {
+        self.pill.rect().is_some_and(|r| r.contains(x, y))
+    }
+
+    pub fn paint_pill(
+        &mut self,
+        canvas: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        lang: koru_i18n::Lang,
+        rect: Rect,
+        area: Rect,
+    ) {
+        self.pill.hide();
+        if self.dragging {
+            return;
+        }
+        if let Some(anchor) = self
+            .range()
+            .and_then(|range| self.words.as_ref()?.selection_anchor(rect, range.start))
+            && anchor.2 > area.y
+            && anchor.1 < area.y + area.h
+        {
+            self.pill.paint(canvas, root, engine, lang, anchor, area);
+        }
+    }
 }
 
 impl WordsLayout {
+    fn hit_selection(
+        &self,
+        rect: Rect,
+        x: f32,
+        y: f32,
+        nearest: bool,
+        word: bool,
+    ) -> Option<(usize, usize)> {
+        if !nearest && !rect.contains(x, y) {
+            return None;
+        }
+        let b = self.block_at(y - rect.y, nearest)?;
+        let (dx, dy) = b.block.text_offset();
+        let (x, y) = (x - rect.x - dx, y - rect.y - b.top - dy);
+        let selection = if word {
+            Selection::word_from_point(&b.block.layout, x, y)
+        } else {
+            Selection::from_point(&b.block.layout, x, y)
+        };
+        let index = |byte: usize| b.start + byte.min(b.block.text.len());
+        Some((
+            index(selection.anchor().index()),
+            index(selection.focus().index()),
+        ))
+    }
+
+    fn selection_anchor(&self, rect: Rect, start: usize) -> Option<(f32, f32, f32)> {
+        use parley::editing::Cursor;
+        use parley::layout::Affinity;
+        let b = self.block_of(start)?;
+        let caret = Cursor::from_byte_index(&b.block.layout, start - b.start, Affinity::Downstream)
+            .geometry(&b.block.layout, 1.);
+        let (dx, dy) = b.block.text_offset();
+        Some((
+            rect.x + dx + caret.x0 as f32,
+            rect.y + b.top + dy + caret.y0 as f32,
+            rect.y + b.top + dy + caret.y1 as f32,
+        ))
+    }
     fn new(
         engine: &mut TextEngine,
         source: &str,
@@ -456,17 +582,9 @@ impl ChatSurface {
             return None;
         }
         let words = self.review.words.as_ref()?;
-        let block = words.block_at(y - at.y, nearest)?;
-        let (dx, dy) = block.block.text_offset();
-        let local = Selection::from_point(
-            &block.block.layout,
-            x - at.x - dx,
-            y - at.y - block.top - dy,
-        )
-        .focus()
-        .index()
-        .min(block.block.text.len());
-        Some(block.start + local)
+        words
+            .hit_selection(at, x, y, nearest, false)
+            .map(|(_, b)| b)
     }
 
     pub(super) fn review_selection_range(&self) -> Option<std::ops::Range<usize>> {
@@ -501,27 +619,19 @@ impl ChatSurface {
     /// bottom and its first character's left edge, for the *Add to chat*
     /// pill over it.
     pub(crate) fn review_selection_start(&self) -> Option<(f32, f32, f32)> {
-        use parley::editing::Cursor;
-        use parley::layout::Affinity;
         let range = self.review_selection_range()?;
         let words = self.review.words.as_ref()?;
         let at = self.review.words_at?;
-        let block = words.block_of(range.start)?;
-        let local = (range.start - block.start).min(block.block.text.len());
-        let caret = Cursor::from_byte_index(&block.block.layout, local, Affinity::Downstream)
-            .geometry(&block.block.layout, 1.0);
-        let (dx, dy) = block.block.text_offset();
-        let at = Rect::new(at.x + dx, at.y + block.top + dy, at.w, at.h);
-        let top = at.y + caret.y0 as f32;
+        let anchor = words.selection_anchor(at, range.start)?;
         // A first line scrolled out of the card's body offers nothing.
         if !self
             .review
             .body
-            .is_some_and(|body| body.contains(at.x, top.max(body.y)))
+            .is_some_and(|body| anchor.2 > body.y && anchor.1 < body.y + body.h)
         {
             return None;
         }
-        Some((at.x + caret.x0 as f32, top, at.y + caret.y1 as f32))
+        Some(anchor)
     }
 
     /// **The link in the result's words under `(x, y)`** with its line box,
@@ -611,13 +721,7 @@ impl ChatSurface {
         let at = self.review.words_at?;
         self.review_text_index(x, y, false)?;
         let words = self.review.words.as_ref()?;
-        let block = words.block_at(y - at.y, false)?;
-        let word = Selection::word_from_point(&block.block.layout, x - at.x, y - at.y - block.top);
-        let len = block.block.text.len();
-        self.review.selection = Some((
-            block.start + word.anchor().index().min(len),
-            block.start + word.focus().index().min(len),
-        ));
+        self.review.selection = words.hit_selection(at, x, y, false, true);
         self.review.selecting = false;
         self.show_add_pill();
         Some(true)
@@ -735,6 +839,8 @@ impl ChatSurface {
             | Part::ClearThese
             | Part::ConfirmClear
             | Part::ConfirmPause
+            | Part::RememberClear
+            | Part::AskPause
             | Part::CancelClear
             | Part::More
             | Part::Retry

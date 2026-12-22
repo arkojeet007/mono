@@ -227,9 +227,9 @@ impl Database {
             return Err(Error::SessionConflict);
         }
         let running: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM turns WHERE thread=?2 AND (
-               (bot=?1 AND state IN ('running','needs_you')) OR
-               (state IN ('running','needs_you','parked') AND EXISTS(SELECT 1 FROM room_floor WHERE thread=?2))))",
+            concat!("SELECT CASE WHEN EXISTS(SELECT 1 FROM room_floor WHERE thread=?2)
+                THEN NOT (", crate::messages::turns::floor::free!("?2","?1","1"), ")
+                ELSE EXISTS(SELECT 1 FROM turns WHERE thread=?2 AND bot=?1 AND state IN ('running','needs_you')) END"),
             params![who.bot.to_string(), request.thread.to_string()],
             |r| r.get(0),
         )?;

@@ -153,7 +153,7 @@ pub(crate) fn assistant_documents(markdown: &str) -> Vec<AssistantDocRef> {
 
 /// Rewrite Koru document links in an assistant or Bot Markdown block into
 /// clickable Markdown links titled from `titles` (or `fallback`), leaving code
-/// blocks and inline code untouched.
+/// blocks and inline code untouched. Bot references become inert @names.
 ///
 /// When `strip_standalone` is true and the entire block consists solely of one
 /// or more Koru document links and whitespace, returns an empty string so the
@@ -164,7 +164,7 @@ pub(crate) fn rewrite_assistant_doc_links<'a>(
     fallback: &str,
     strip_standalone: bool,
 ) -> Cow<'a, str> {
-    if !markdown.contains("koru://doc/") {
+    if !markdown.contains("koru://doc/") && !markdown.contains("[[koru://bot/") {
         return Cow::Borrowed(markdown);
     }
     if strip_standalone && is_standalone_doc_link_block(markdown) {
@@ -296,18 +296,54 @@ fn rewrite_assistant_line(
     changed
 }
 
+/// Only prose reaches here. Escape Markdown in untrusted labels so a
+/// displayed name cannot create a link, image or formatting of its own.
+fn reply_mentions(prose: &str) -> Cow<'_, str> {
+    if !prose.contains("[[koru://bot/") {
+        return Cow::Borrowed(prose);
+    }
+    let mut out = String::new();
+    let mut at = 0;
+    for token in koru_link::wrapped(prose) {
+        let koru_link::KoruLink::Bot { name, .. } = token.link else {
+            continue;
+        };
+        out.push_str(&prose[at..token.range.start]);
+        out.push('@');
+        let name = koru_link::bot_name(&name);
+        let label = if name.is_empty() { "Bot" } else { &name };
+        for ch in label.chars() {
+            if matches!(
+                ch,
+                '\\' | '[' | ']' | '*' | '_' | '`' | '<' | '>' | '~' | '|'
+            ) {
+                out.push('\\');
+            }
+            out.push(ch);
+        }
+        at = token.range.end;
+    }
+    if at == 0 {
+        return Cow::Borrowed(prose);
+    }
+    out.push_str(&prose[at..]);
+    Cow::Owned(out)
+}
+
 fn rewrite_assistant_prose(
     prose: &str,
     titles: &HashMap<DocumentId, String>,
     fallback: &str,
     out: &mut String,
 ) -> bool {
+    let named = reply_mentions(prose);
+    let mut changed = matches!(named, Cow::Owned(_));
+    let prose = named.as_ref();
     let tokens = scan_assistant_doc_tokens(prose);
     if tokens.is_empty() {
         out.push_str(prose);
-        return false;
+        return changed;
     }
-    let mut changed = false;
     let mut cursor = 0;
     for token in tokens {
         out.push_str(&prose[cursor..token.range.start]);
@@ -850,6 +886,20 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn reply_mentions_are_names_in_prose_and_literal_in_code() {
+        let id = uuid::Uuid::new_v4();
+        let a = format!("[[{}]]", koru_link::bot_link(id, "Tres"));
+        let b = format!("[[{}]]", koru_link::bot_link(uuid::Uuid::new_v4(), "Koru"));
+        let reply = format!("{a} please ask {b}. `{a}`\n```\n{b}\n```");
+        assert_eq!(
+            rewrite_assistant_doc_links(&reply, &HashMap::new(), "Document", true),
+            format!("@Tres please ask @Koru. `{a}`\n```\n{b}\n```")
+        );
+        let tricky = format!("[[{}]]", koru_link::bot_link(id, "[test](url)"));
+        assert_eq!(reply_mentions(&tricky), r"@\[test\](url)");
     }
 
     #[test]

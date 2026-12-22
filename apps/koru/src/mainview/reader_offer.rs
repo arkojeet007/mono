@@ -109,6 +109,27 @@ impl MainView {
 
     /// **Press the line's answer `index`**, from the pointer or the keyboard.
     pub(super) fn press_toast_line(&mut self, index: usize) -> bool {
+        if let Some((_, ToastPayload::SavedDiagnostics(path))) = self.toast.as_ref() {
+            let request = match index {
+                0 => PaneRequest::OpenSavedPath(path.clone()),
+                1 if koru_workspace_host::reveal::is_supported() => {
+                    PaneRequest::RevealPath(path.clone())
+                }
+                1 => {
+                    let Some(folder) = path.parent() else {
+                        return false;
+                    };
+                    PaneRequest::OpenSavedPath(folder.to_owned())
+                }
+                _ => return false,
+            };
+            self.ask_pane(request);
+            self.toast = None;
+            if self.toast_line_focus().is_some() {
+                self.chrome_focus = None;
+            }
+            return true;
+        }
         let Some((_, ToastPayload::ImportReading { line, terms, .. })) = self.toast.as_ref() else {
             return false;
         };

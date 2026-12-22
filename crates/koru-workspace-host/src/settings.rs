@@ -170,6 +170,16 @@ pub enum TabRef {
     Bot { bot: uuid::Uuid, chat: uuid::Uuid },
 }
 
+/// Last-known strip presentation. Tab routing and identity use only TabRef.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BotTabAppearance {
+    pub bot: uuid::Uuid,
+    pub name: String,
+    pub avatar: u8,
+    /// Main tabs take their label from the Bot's current name.
+    pub thread: Option<String>,
+}
+
 /// One agent's terminal look: each half is `None` when that half follows the
 /// Settings page. Tokens, not enums — `light`/`dark` and a monospaced font
 /// family's token — so this crate holds no opinion on what exists, and a token
@@ -1113,6 +1123,8 @@ pub struct Settings {
     /// to the room above its composer where it is drawn, so a height from a
     /// taller window never overflows a shorter one.
     pub routine_card_h: Option<f32>,
+    /// Only the user of this local Profile can opt out of the routine result prompt.
+    pub skip_result_clear_for: Option<uuid::Uuid>,
     /// Which workspace this window had open. `None` on a first run, and on a
     /// settings file written before there was more than one.
     ///
@@ -1134,6 +1146,7 @@ pub struct Settings {
     /// [`pane_tree`](Self::pane_tree) still opens the focused group from this
     /// flat list.
     pub tabs: Vec<(TabRef, f32)>,
+    pub bot_tab_appearances: std::collections::BTreeMap<uuid::Uuid, BotTabAppearance>,
     /// Which of `tabs` was active. Clamped on restore rather than trusted.
     pub tab: usize,
     /// Persisted split-view pane tree. `None` means the session predates split
@@ -1200,6 +1213,8 @@ pub struct Settings {
     /// the width is one for the window now ([`sidebar_width`](Self::sidebar_width)).
     /// Still read, so a width set before that carries over the first time.
     pub sidebar_w: Vec<(WorkspaceId, f32)>,
+    /// Ordered Bot and Room IDs, scoped to the workspace like sidebar widths.
+    pub bot_sidebar_pins: Vec<(WorkspaceId, String)>,
     /// **How wide the explore pane is, in every workspace.** It was kept per
     /// workspace, so the pane changed width as you switched (owner,
     /// 2026-11-16): the width is how you have arranged the window, not part
@@ -1667,10 +1682,12 @@ impl Default for Settings {
             ai_w: 480.0,
             context_w: 268.0,
             routine_card_h: None,
+            skip_result_clear_for: None,
             profile_mru: Vec::new(),
             tabs: Vec::new(),
             tab: 0,
             pane_tree: None,
+            bot_tab_appearances: Default::default(),
             sessions: Vec::new(),
             recents: Vec::new(),
             recents_cleared_at_ms: 0,
@@ -1683,6 +1700,7 @@ impl Default for Settings {
             collapsed_lists: Vec::new(),
             show_archived: false,
             sidebar_w: Vec::new(),
+            bot_sidebar_pins: Vec::new(),
             sidebar_width: None,
             opened: Vec::new(),
             // Narrow, the registry's default (`ViewModeChoice`), not the
@@ -2136,6 +2154,8 @@ impl Settings {
         self.collapsed_lists
             .retain(|(id, _)| remaining.contains(id));
         self.sidebar_w.retain(|(id, _)| remaining.contains(id));
+        self.bot_sidebar_pins
+            .retain(|(id, _)| remaining.contains(id));
         self.opened.retain(|(id, _)| remaining.contains(id));
         self.doc_view_prefs.retain(|(id, _)| remaining.contains(id));
         self.tabs.retain(|(tab, _)| match tab {
@@ -2339,6 +2359,7 @@ impl Settings {
         // throw away its collapsed set and its pane width and unarchiving would
         // not bring them back.
         self.sidebar_w.retain(|(id, _)| live.contains(id));
+        self.bot_sidebar_pins.retain(|(id, _)| live.contains(id));
         self.opened.retain(|(id, _)| live.contains(id));
         self.sessions.retain(|(id, _, _)| live.contains(id));
     }
@@ -2618,6 +2639,10 @@ impl Settings {
                         s.context_w = w;
                     }
                 }
+                "skip_result_clear_for" => {
+                    s.skip_result_clear_for =
+                        uuid::Uuid::parse_str(value).ok().filter(|id| !id.is_nil());
+                }
                 // A height a drag could have made, and no taller than any
                 // screen: anything else reopens at the card's usual height.
                 "routine_card_h" => {
@@ -2632,6 +2657,9 @@ impl Settings {
                 "tabs" => s.tabs = parse_tabs(value),
                 "tab" => s.tab = value.parse::<usize>().unwrap_or(0),
                 "pane_tree" => s.pane_tree = PaneTreeState::parse(value),
+                "bot_tab_appearances" => {
+                    s.bot_tab_appearances = serde_json::from_str(value).unwrap_or_default();
+                }
                 "pane_focused" => {
                     s.pane_tree = s.pane_tree.map(|mut pt| {
                         pt.focused = value
@@ -2720,6 +2748,11 @@ impl Settings {
                         .parse::<f32>()
                         .ok()
                         .filter(|w| SIDEBAR_W_RANGE.contains(w));
+                }
+                k if k.starts_with("bot_sidebar_pins.") => {
+                    if let Some(id) = WorkspaceId::parse(&k["bot_sidebar_pins.".len()..]) {
+                        s.bot_sidebar_pins.push((id, value.to_owned()));
+                    }
                 }
                 k if k.starts_with(SIDEBAR_W_PREFIX) => {
                     if let Some(id) = WorkspaceId::parse(&k[SIDEBAR_W_PREFIX.len()..])
@@ -2905,6 +2938,9 @@ impl Settings {
         for (name, (w, h)) in &self.peer_sizes {
             out.push_str(&format!("peer_size={name},{w:.0},{h:.0}\n"));
         }
+        if let Some(profile) = self.skip_result_clear_for {
+            out.push_str(&format!("skip_result_clear_for={profile}\n"));
+        }
         if let Some(height) = self.routine_card_h {
             out.push_str(&format!("routine_card_h={height}\n"));
         }
@@ -2932,6 +2968,12 @@ impl Settings {
             write_tabs(&self.tabs),
             self.tab
         ));
+        // Keep presentation separate from the stable tab tokens older builds read.
+        if !self.bot_tab_appearances.is_empty()
+            && let Ok(appearances) = serde_json::to_string(&self.bot_tab_appearances)
+        {
+            out.push_str(&format!("bot_tab_appearances={appearances}\n"));
+        }
         if let Some(pt) = &self.pane_tree {
             out.push_str(&format!("pane_tree={}\n", pt.to_storage()));
             let focused = pt
@@ -3078,6 +3120,15 @@ impl Settings {
         }
         // The per-workspace widths of an earlier build, kept as they were so
         // an older build opening this profile still finds its own.
+        for (workspace, pins) in &self.bot_sidebar_pins {
+            if !pins.is_empty() && !pins.contains(['\r', '\n']) {
+                out.push_str(&format!(
+                    "bot_sidebar_pins.{}={}\n",
+                    workspace.to_storage(),
+                    pins
+                ));
+            }
+        }
         for (workspace, w) in &self.sidebar_w {
             out.push_str(&format!(
                 "{SIDEBAR_W_PREFIX}{}={}
@@ -3451,10 +3502,13 @@ mod tests {
         let mut s = Settings::default();
         s.set_sidebar_w_in(a, 420.0);
         s.set_sidebar_w_in(b, 232.0);
+        s.bot_sidebar_pins
+            .push((a, format!("b{},r{}", a.as_uuid(), b.as_uuid())));
 
         let back = Settings::from_text(&s.profile_body());
 
         assert_eq!(back.sidebar_w_in(a), Some(420.0));
+        assert_eq!(back.bot_sidebar_pins, s.bot_sidebar_pins);
         assert_eq!(back.sidebar_w_in(b), Some(232.0));
         assert_eq!(back.sidebar_w_in(WorkspaceId::new()), None);
     }
@@ -3663,6 +3717,7 @@ mod tests {
             ai_w: 712.0,
             context_w: 402.0,
             routine_card_h: Some(512.5),
+            skip_result_clear_for: Some(uuid::Uuid::new_v4()),
             tabs: vec![
                 (TabRef::Welcome, 0.0),
                 (TabRef::Node(a), 120.0),
@@ -3683,6 +3738,25 @@ mod tests {
 
     /// A split-view pane tree survives a write and a read: nested splits, tab
     /// groups, active indices, and the focused path.
+    #[test]
+    fn bot_tab_appearances_round_trip_without_changing_tab_identity() {
+        let (bot, chat) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        let mut settings = Settings::default();
+        settings.tabs.push((TabRef::Bot { bot, chat }, 0.0));
+        settings.bot_tab_appearances.insert(
+            chat,
+            BotTabAppearance {
+                bot,
+                name: "Scout".into(),
+                avatar: 3,
+                thread: Some("Review = July,\nnext steps".into()),
+            },
+        );
+        let restored = Settings::from_text(&settings.profile_body());
+        assert_eq!(restored.tabs, settings.tabs);
+        assert_eq!(restored.bot_tab_appearances, settings.bot_tab_appearances);
+    }
+
     #[test]
     fn pane_tree_round_trips() {
         let a = NodeId::new();

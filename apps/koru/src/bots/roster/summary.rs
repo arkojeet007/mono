@@ -5,10 +5,10 @@ use super::*;
 pub(super) fn needs_attention(
     bot: &RosterBot,
     main_unread: bool,
-    cloud_queue: Option<bool>,
+    pending_results: Option<bool>,
 ) -> bool {
     main_unread
-        || cloud_queue
+        || pending_results
             .unwrap_or_else(|| bot.summary.as_ref().is_some_and(|s| s.pending_results > 0))
         || bot
             .summary

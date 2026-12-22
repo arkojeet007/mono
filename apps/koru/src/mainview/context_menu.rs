@@ -144,7 +144,7 @@ pub enum MenuSubject {
     },
     /// **A Routine row's menu** in a Bot's Routines panel (Steven,
     /// 2026-11-26: "Allow me to right click and run"): Run now, its
-    /// Instructions, Delete. By id: the list is a cache of the owner's.
+    /// Edit routine, Delete. By id: the list is a cache of the owner's.
     Routine {
         schedule: koru_delegate_core::ScheduleId,
     },
@@ -402,9 +402,12 @@ pub enum MenuAction {
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
     ControlCloud,
     BotSettings,
+    BotSettingsPage(crate::bots::view::region::Page),
     PauseBot,
     ResumeBot,
     BotNewConversation,
+    BotViewAllThreads,
+    BotDownloadDiagnostics,
     Inbox(koru_chats_ui::inbox::ChatCommand),
     Room(RoomAction),
     BotTeamPause(koru_i18n::Key),
@@ -414,8 +417,11 @@ pub enum MenuAction {
     ChatsWindow,
     ChatList(koru_i18n::Key),
     ChatStatus(bool),
+    ThreadCommand(koru_draw::el::Key, koru_i18n::Key),
     ThreadPick(crate::bots::roster::threads::Pick),
+    EditPickedRoutine(crate::bots::roster::threads::Pick),
     ThreadDetails,
+    RoomPanel(crate::bots::view::context_library::room::Command),
     ChatUnread {
         unread: bool,
         selected: bool,
@@ -429,8 +435,9 @@ pub enum MenuAction {
     TrashBot,
     /// A Routine row's *Run now* (2026-11-26).
     RoutineRunNow,
-    /// A Routine row's *Instructions*: they open as a note.
-    RoutineInstructions,
+    /// Opens the complete editor for the selected routine.
+    RoutineEdit,
+    RoutineAccess,
     /// A Routine row's *Delete*: asks first, as its page's does.
     RoutineDelete,
     /// **Unarchive a Bot** (S14): the Restore naming the Archive that holds
@@ -769,6 +776,22 @@ thread_local! {
 /// Record the look the menu about to open belongs to.
 pub fn set_terminal_look_snapshot(look: (Option<String>, Option<String>)) {
     TERMINAL_LOOK.with(|cell| *cell.borrow_mut() = look);
+}
+
+pub(super) fn thread_items(picks: Vec<crate::bots::roster::threads::Pick>) -> Vec<MenuAction> {
+    let mut items = Vec::new();
+    for pick in picks {
+        if let Some(MenuAction::ThreadPick(last)) = items.last()
+            && last.selected.is_some() != pick.selected.is_some()
+        {
+            items.push(MenuAction::Divider);
+        }
+        items.push(MenuAction::ThreadPick(pick));
+    }
+    if !items.is_empty() {
+        items.extend([MenuAction::Divider, MenuAction::ThreadDetails]);
+    }
+    items
 }
 
 fn chat_filter_value(unread: bool) -> &'static str {
@@ -1274,6 +1297,25 @@ impl MenuAction {
             MenuAction::NewSocialPost => {
                 koru_i18n::socials::t(crate::format::lang(), koru_i18n::socials::Key::NewPost)
             }
+            MenuAction::RoomPanel(command) => {
+                use crate::bots::view::context_library::room::Command::*;
+                let key = match command {
+                    Inspect(bot) | Invite(bot) => return Cow::Owned(forward_name(bot.as_uuid())),
+                    MakeLeader(..) => koru_i18n::Key::RoomMakeLeader,
+                    Remove(..) => koru_i18n::Key::RoomRemoveMember,
+                    ConfirmRemove(chat, bot) => {
+                        return Cow::Owned(koru_i18n::fill(
+                            koru_i18n::t(crate::format::lang(), koru_i18n::Key::RoomRemoveConfirm),
+                            &[&forward_name(bot.as_uuid()), &forward_name(chat.as_uuid())],
+                        ));
+                    }
+                    CancelRemove => koru_i18n::Key::BotsDialogCancel,
+                    Rename => koru_i18n::Key::ThreadRename,
+                    Add => koru_i18n::Key::RoomPaneAdd,
+                    _ => koru_i18n::Key::RoomDetails,
+                };
+                return Cow::Borrowed(koru_i18n::t(crate::format::lang(), key));
+            }
             MenuAction::ForwardToBot(bot) => {
                 return Cow::Owned(forward_name(bot.as_uuid()));
             }
@@ -1367,7 +1409,7 @@ impl MenuAction {
             MenuAction::SwitchCloudMode { light: false } => "Upgrade to Desktop",
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             MenuAction::ControlCloud => "Take control",
-            MenuAction::BotSettings => {
+            MenuAction::BotSettings | MenuAction::BotSettingsPage(_) => {
                 return Cow::Borrowed(koru_i18n::t(
                     crate::format::lang(),
                     koru_i18n::Key::BotsSettings,
@@ -1407,17 +1449,42 @@ impl MenuAction {
                     koru_i18n::Key::BotsNewConversation,
                 ));
             }
+            MenuAction::BotViewAllThreads => {
+                return Cow::Borrowed(koru_i18n::t(
+                    crate::format::lang(),
+                    koru_i18n::Key::BotsViewAllThreads,
+                ));
+            }
+            MenuAction::BotDownloadDiagnostics => {
+                return Cow::Borrowed(koru_i18n::t(
+                    crate::format::lang(),
+                    koru_i18n::Key::BotsDownloadDiagnostics,
+                ));
+            }
             MenuAction::BotMetrics => {
                 return Cow::Borrowed(koru_i18n::t(
                     crate::format::lang(),
                     koru_i18n::Key::MetricsTitle,
                 ));
             }
-            MenuAction::BotTeamPause(words) => {
+            MenuAction::ThreadCommand(_, words) | MenuAction::BotTeamPause(words) => {
                 return Cow::Borrowed(koru_i18n::t(crate::format::lang(), words));
+            }
+            MenuAction::EditPickedRoutine(_) => {
+                return Cow::Borrowed(koru_i18n::t(
+                    crate::format::lang(),
+                    koru_i18n::Key::RoutineEditorHeading,
+                ));
             }
             MenuAction::ThreadPick(pick) => {
                 let mut label = pick.label();
+                if pick.routine {
+                    label.push_str(" · ");
+                    label.push_str(koru_i18n::t(
+                        crate::format::lang(),
+                        koru_i18n::Key::BotsRoutine,
+                    ));
+                }
                 if pick.unread {
                     label.push_str(" · ");
                     label.push_str(koru_i18n::t(
@@ -1428,11 +1495,9 @@ impl MenuAction {
                 return Cow::Owned(label);
             }
             MenuAction::ThreadDetails => {
-                let lang = crate::format::lang();
-                return Cow::Owned(format!(
-                    "{} · {}",
-                    koru_i18n::t(lang, koru_i18n::Key::BotsRoutines),
-                    koru_i18n::t(lang, koru_i18n::Key::ArtifactsTitle)
+                return Cow::Borrowed(koru_i18n::t(
+                    crate::format::lang(),
+                    koru_i18n::Key::ThreadBotDetails,
                 ));
             }
             MenuAction::ChatStatus(unread) => {
@@ -1491,16 +1556,22 @@ impl MenuAction {
                     koru_i18n::Key::BotsRoutineRunNow,
                 ));
             }
-            MenuAction::RoutineInstructions => {
+            MenuAction::RoutineEdit => {
                 return Cow::Borrowed(koru_i18n::t(
                     crate::format::lang(),
-                    koru_i18n::Key::BotsRoutineInstructions,
+                    koru_i18n::Key::RoutineEditorHeading,
+                ));
+            }
+            MenuAction::RoutineAccess => {
+                return Cow::Borrowed(koru_i18n::t(
+                    crate::format::lang(),
+                    koru_i18n::Key::RoutineAccessHeading,
                 ));
             }
             MenuAction::RoutineDelete => {
                 return Cow::Borrowed(koru_i18n::t(
                     crate::format::lang(),
-                    koru_i18n::Key::BotsRoutineDelete,
+                    koru_i18n::Key::RoutineDeleteAction,
                 ));
             }
             MenuAction::TrashBot => {
@@ -1871,8 +1942,12 @@ impl MenuAction {
         use koru_keys::ShortcutId;
         Some(match self {
             MenuAction::RailView { slot, .. } => return koru_keys::rail_slot(slot),
+            MenuAction::ChatList(koru_i18n::Key::BotChatSearch) => ShortcutId::Search,
             MenuAction::Close => ShortcutId::CloseTab,
             MenuAction::CloseOthers => ShortcutId::CloseOtherTabs,
+            MenuAction::RoomPanel(crate::bots::view::context_library::room::Command::Overview)
+            | MenuAction::ThreadDetails => ShortcutId::ToggleContext,
+            MenuAction::Inbox(koru_chats_ui::inbox::ChatCommand::Find) => ShortcutId::FindInChat,
             MenuAction::SessionTerminate => ShortcutId::TerminateSession,
             MenuAction::Rename | MenuAction::ScheduleRename => ShortcutId::RenameDocument,
             MenuAction::RevealInExplore => ShortcutId::ToggleExplore,
@@ -1905,7 +1980,12 @@ impl MenuAction {
             ),
             MenuAction::NewShell => Some(koru_draw::icons::TERMINAL),
             MenuAction::NewAgent => Some(koru_draw::icons::SPARKLE),
-            MenuAction::ChatList(koru_i18n::Key::InboxSearch)
+            MenuAction::ChatList(koru_i18n::Key::ChatsPin | koru_i18n::Key::ChatsUnpin) => {
+                Some(koru_draw::icons::PUSH_PIN)
+            }
+            MenuAction::ChatList(koru_i18n::Key::ChatPinUp) => Some(koru_draw::icons::CARET_UP),
+            MenuAction::ChatList(koru_i18n::Key::ChatPinDown) => Some(koru_draw::icons::CARET_DOWN),
+            MenuAction::ChatList(koru_i18n::Key::InboxSearch | koru_i18n::Key::BotChatSearch)
             | MenuAction::Inbox(koru_chats_ui::inbox::ChatCommand::Find) => {
                 Some(koru_draw::icons::SEARCH)
             }
@@ -1916,14 +1996,41 @@ impl MenuAction {
                 RoomAction::Trash(_) | RoomAction::ConfirmTrash(_) => koru_draw::icons::TRASH,
                 RoomAction::Cancel => koru_draw::icons::WINDOW_CLOSE,
             }),
+            MenuAction::ThreadCommand(_, word) => Some(match word {
+                koru_i18n::Key::AssignmentPaneOpen => koru_draw::icons::TABS,
+                koru_i18n::Key::ThreadRename => koru_draw::icons::PENCIL,
+                koru_i18n::Key::BotsTrashConfirm => koru_draw::icons::TRASH,
+                koru_i18n::Key::AssignmentOriginOpen => koru_draw::icons::LINK,
+                _ => koru_draw::icons::CHAT_CIRCLE,
+            }),
             MenuAction::ThreadPick(pick) if pick.key.part == crate::bots::roster::threads::NEW => {
                 Some(koru_draw::icons::PLUS)
             }
             MenuAction::ThreadPick(pick) if pick.key.part == crate::bots::roster::threads::ALL => {
                 Some(koru_draw::icons::CHATS_CIRCLE)
             }
+            MenuAction::ThreadPick(pick) if pick.routine => {
+                Some(koru_draw::icons::ARROWS_CLOCKWISE)
+            }
             MenuAction::ThreadPick(_) => Some(koru_draw::icons::CHAT_CIRCLE),
-            MenuAction::BotSettings => Some(koru_draw::icons::GEAR),
+            MenuAction::RoomPanel(command) => {
+                use crate::bots::view::context_library::room::Command::*;
+                match command {
+                    Inspect(_) | Invite(_) => None,
+                    MakeLeader(..) => Some(koru_draw::icons::STAR),
+                    Remove(..) | ConfirmRemove(..) => Some(koru_draw::icons::MINUS),
+                    CancelRemove => None,
+                    Rename => Some(koru_draw::icons::PENCIL),
+                    Add => Some(koru_draw::icons::USER_PLUS),
+                    _ => Some(koru_draw::icons::CHATS_CIRCLE),
+                }
+            }
+            MenuAction::ThreadDetails => Some(koru_draw::icons::FADERS),
+            MenuAction::BotSettings | MenuAction::BotSettingsPage(_) => {
+                Some(koru_draw::icons::GEAR)
+            }
+            MenuAction::BotViewAllThreads => Some(koru_draw::icons::CHATS_CIRCLE),
+            MenuAction::BotDownloadDiagnostics => Some(koru_draw::icons::DOWNLOAD),
             MenuAction::BotMetrics => Some(koru_draw::icons::CHART_BAR),
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             MenuAction::ControlCloud => Some(koru_draw::icons::CURSOR),
@@ -2031,7 +2138,8 @@ impl MenuAction {
             | MenuAction::TrashBotConversation
             | MenuAction::RoutineDelete => Some(koru_draw::icons::TRASH),
             MenuAction::RoutineRunNow => Some(koru_draw::icons::PLAY),
-            MenuAction::RoutineInstructions => Some(koru_draw::icons::NOTE),
+            MenuAction::RoutineAccess => Some(koru_draw::icons::KEY),
+            MenuAction::RoutineEdit => Some(koru_draw::icons::PENCIL),
             MenuAction::ViewMetrics => Some(koru_draw::icons::ACTIVITY),
             MenuAction::Attributes => Some(koru_draw::icons::FADERS),
             MenuAction::AttributeTags => Some(koru_draw::icons::TAG),
@@ -2118,6 +2226,7 @@ impl MenuAction {
                     | MenuAction::CodeRemoveWorktree
                     | MenuAction::DeleteRun
                     | MenuAction::DeleteAiChat
+                    | MenuAction::ThreadCommand(_, koru_i18n::Key::BotsTrashConfirm)
                     | MenuAction::Room(RoomAction::Trash(_) | RoomAction::ConfirmTrash(_))
                     | MenuAction::TrashBot
                     | MenuAction::TrashBotConversation
@@ -2157,14 +2266,19 @@ impl koru_ui::MenuItem for MenuAction {
                 | Self::HeaderSettings
                 | Self::HeaderBranch
                 | Self::BotNewConversation
+                | Self::BotViewAllThreads
+                | Self::BotDownloadDiagnostics
                 | Self::Room(_)
+                | Self::RoomPanel(_)
                 | Self::Inbox(_)
                 | Self::BotSettings
+                | Self::BotSettingsPage(_)
                 | Self::BotMetrics
                 | Self::BotRooms
                 | Self::ChatsWindow
                 | Self::ChatList(_)
                 | Self::ChatStatus(_)
+                | Self::ThreadCommand(..)
                 | Self::ThreadPick(_)
                 | Self::ThreadDetails
                 | Self::ChatUnread { .. }
@@ -2224,7 +2338,11 @@ impl koru_ui::MenuItem for MenuAction {
     /// ([`forward_face_side`]).
     fn reserved_lead(&self) -> f32 {
         match self {
-            MenuAction::ForwardToBot(_) => forward_face_side(),
+            MenuAction::ForwardToBot(_)
+            | MenuAction::RoomPanel(
+                crate::bots::view::context_library::room::Command::Inspect(_)
+                | crate::bots::view::context_library::room::Command::Invite(_),
+            ) => forward_face_side(),
             _ => 0.0,
         }
     }
@@ -2258,17 +2376,6 @@ impl koru_ui::MenuItem for MenuAction {
     }
 
     fn shortcut(&self) -> Option<String> {
-        if let Self::ThreadPick(pick) = self
-            && pick.selected == Some(false)
-        {
-            return pick.activity_ms.map(|at| {
-                koru_i18n::time::relative_narrow(
-                    crate::format::lang(),
-                    at,
-                    chrono::Utc::now().timestamp_millis(),
-                )
-            });
-        }
         if let Self::ChatStatus(unread) = self {
             return Some(chat_filter_value(*unread).to_owned());
         }
@@ -2431,6 +2538,7 @@ pub(super) fn bot_action_items(archived: bool, paused: bool) -> Vec<MenuAction> 
     vec![
         BotSettings,
         BotMetrics,
+        BotDownloadDiagnostics,
         Divider,
         // An archived Bot cannot run. The host disables Pause until unarchive.
         if paused && !archived {
@@ -3017,6 +3125,16 @@ pub fn trash_items() -> Vec<MenuAction> {
     vec![MenuAction::EmptyTrash]
 }
 
+/// The overflow beside the selected routine's title.
+pub(super) fn routine_detail_items() -> Vec<MenuAction> {
+    vec![
+        MenuAction::ViewMetrics,
+        MenuAction::RoutineAccess,
+        MenuAction::Divider,
+        MenuAction::RoutineDelete,
+    ]
+}
+
 /// A document's `…`, in its title row.
 pub fn document_items() -> Vec<MenuAction> {
     shown(vec![MenuAction::OpenInChat, MenuAction::AssignDocument])
@@ -3313,6 +3431,13 @@ pub fn control_tooltip(row: MenuAction, control: usize) -> Option<(String, Optio
 /// new arm rather than a new mechanism.
 fn row_controls(row: MenuAction) -> Vec<(Control, Option<MenuAction>)> {
     match row {
+        MenuAction::ThreadPick(pick) if pick.routine => vec![(
+            Control::Button {
+                glyph: koru_draw::icons::PENCIL,
+                enabled: true,
+            },
+            Some(MenuAction::EditPickedRoutine(pick)),
+        )],
         MenuAction::WindowAlwaysOnTop | MenuAction::WindowUnpinTop => vec![(
             Control::Toggle {
                 on: row == MenuAction::WindowUnpinTop,
@@ -3596,8 +3721,9 @@ impl ContextMenu {
         Self {
             instance: mint_menu_instance(items.len() + controls_total(&items)),
             inner: if matches!(items.first(), Some(MenuAction::ThreadPick(_))) {
-                let width = koru_ui::menu::measure_width(engine, &items).clamp(250., 304.);
-                koru_ui::Menu::at_width(anchor, items, align, width)
+                let width = koru_ui::menu::measure_width(engine, &items).clamp(264., 304.);
+                let below = (anchor.0 - width * 0.5, anchor.1);
+                koru_ui::Menu::at_width(below, items, align, width)
             } else if matches!(subject, MenuSubject::BotRoster { .. }) {
                 // Both Bots menus use the same base width. Longer translations
                 // and larger text can still widen the panel.

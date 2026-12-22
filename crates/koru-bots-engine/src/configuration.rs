@@ -249,10 +249,16 @@ impl Database {
         }) {
             return Ok(());
         }
-        if crate::messages::turns::floor::is_room(&tx, thread)? {
+        use crate::messages::turns::floor;
+        let room = floor::is_room(&tx, thread)?;
+        let mut before_claim = None;
+        if room {
             let current = match &existing {
                 Some((_, state)) => state == "running",
-                None => crate::messages::turns::floor::may_fail_start(&tx, thread, who.bot, now)?,
+                None => {
+                    before_claim = floor::failed_head(&tx, thread, who.bot, now)?;
+                    before_claim.is_some()
+                }
             };
             if !current {
                 return Err(Error::StaleTurn);
@@ -282,6 +288,15 @@ impl Database {
         // A Routine's own run that could not start fails and lets the next
         // firing try, instead of waiting for a person (routines::fail_setup).
         crate::routines::schedule::fail_setup(&tx, thread, &turn, now)?;
+        if room {
+            floor::finish_failed_member(
+                &tx,
+                &thread.to_string(),
+                &turn,
+                before_claim.as_deref(),
+                now,
+            )?;
+        }
         crate::routines::review::invalidate(&tx, who.bot, now)?;
         tx.execute(
             "UPDATE credentials SET revoked=1 WHERE bot=?1 AND thread=?2 AND worker_incarnation=?3",

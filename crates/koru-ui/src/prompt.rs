@@ -31,6 +31,7 @@ pub struct KoruPrompt<A> {
     pub title: String,
     pub body: Vec<String>,
     pub actions: Vec<KoruPromptAction<A>>,
+    option: Option<(A, String, bool)>,
 }
 
 impl<A: PartialEq> KoruPrompt<A> {
@@ -46,7 +47,29 @@ impl<A: PartialEq> KoruPrompt<A> {
             title,
             body,
             actions,
+            option: None,
         }
+    }
+
+    /// An optional choice above the answers. The host commits it only on acceptance.
+    pub fn with_checkbox(mut self, action: A, label: String, checked: bool) -> Self {
+        self.option = Some((action, label, checked));
+        self
+    }
+
+    pub fn checkbox_rect(&self, engine: &mut TextEngine, panel: Rect) -> Option<Rect> {
+        let (_, label, _) = self.option.as_ref()?;
+        let inner = (panel.w - 2.0 * Self::PAD).max(1.);
+        let y = panel.y + self.body_end(engine, inner);
+        let height = engine
+            .simple_layout_wrapped(label, theme::role::ui(), (inner - 24.).max(1.))
+            .height();
+        Some(Rect::new(
+            panel.x + Self::PAD,
+            y,
+            inner,
+            height.max(ActionButton::H),
+        ))
     }
 
     /// The panel, centred, sized to what it holds and clamped to the viewport.
@@ -65,7 +88,17 @@ impl<A: PartialEq> KoruPrompt<A> {
 
     /// The height the flow takes at a panel width, padding included.
     fn content_height(&self, engine: &mut TextEngine, width: f32) -> f32 {
-        let inner = (width - Self::PAD * 2.0).max(1.0);
+        self.action_y(engine, Rect::new(0., 0., width, 0.)) + ActionButton::H + Self::PAD
+    }
+
+    fn action_y(&self, engine: &mut TextEngine, panel: Rect) -> f32 {
+        if let Some(rect) = self.checkbox_rect(engine, panel) {
+            return rect.y + rect.h + Self::GAP;
+        }
+        panel.y + self.body_end(engine, (panel.w - 2.0 * Self::PAD).max(1.))
+    }
+
+    fn body_end(&self, engine: &mut TextEngine, inner: f32) -> f32 {
         let mut used = Self::PAD + theme::role::ui().metrics.line_height + Self::GAP;
         for body in &self.body {
             used += engine
@@ -73,7 +106,7 @@ impl<A: PartialEq> KoruPrompt<A> {
                 .height()
                 + 4.0;
         }
-        used + Self::GAP + ActionButton::H + Self::PAD
+        used + Self::GAP
     }
 
     /// Every action's rectangle, in action order. The first action owns the
@@ -81,15 +114,7 @@ impl<A: PartialEq> KoruPrompt<A> {
     /// dialog keeps the corner however wide the others turn out to be — the
     /// same recipe `button::row_from_right` states for dialogs.
     pub fn action_rects(&self, engine: &mut TextEngine, panel: Rect) -> Vec<Rect> {
-        let inner = (panel.w - Self::PAD * 2.0).max(1.0);
-        let mut y = panel.y + Self::PAD + theme::role::ui().metrics.line_height + Self::GAP;
-        for body in &self.body {
-            y += engine
-                .simple_layout_wrapped(body, theme::role::hint(), inner)
-                .height()
-                + 4.0;
-        }
-        y += Self::GAP;
+        let y = self.action_y(engine, panel);
         let mut right = panel.x + panel.w - Self::PAD;
         let mut rects = Vec::with_capacity(self.actions.len());
         for action in &self.actions {
@@ -161,7 +186,29 @@ impl<A: PartialEq> KoruPrompt<A> {
             scene::draw_layout(canvas, root, &layout, x, y, Some(p.text_dim));
             y += layout.height() + 4.0;
         }
-        let _ = y;
+        if let Some((action, label, checked)) = &self.option
+            && let Some(rect) = self.checkbox_rect(engine, panel)
+        {
+            let mark = Rect::new(rect.x, rect.centre().1 - 8., 16., 16.);
+            if *checked {
+                koru_draw::checkbox::ticked(canvas, root, mark);
+            } else {
+                koru_draw::checkbox::outline(canvas, root, mark, p.checkbox);
+            }
+            if focused == Some(action) {
+                crate::button::focus_stroke(canvas, root, &p, mark, 3., 1.);
+            }
+            let label =
+                engine.simple_layout_wrapped(label, theme::role::ui(), (rect.w - 24.).max(1.));
+            scene::draw_layout(
+                canvas,
+                root,
+                &label,
+                rect.x + 24.,
+                rect.centre().1 - label.height() * 0.5,
+                Some(p.text),
+            );
+        }
         for (action, rect) in self.actions.iter().zip(self.action_rects(engine, panel)) {
             ActionButton::new(&action.label, action.style, None).draw_focused(
                 canvas,

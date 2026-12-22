@@ -762,8 +762,6 @@ pub struct ExploreView {
     /// The order the rail's views sit in, which the person drags
     /// (`sidebar::rail_order`, `apps_rail_drag`).
     rail_order: RailOrder,
-    /// Temporary while the standalone window is open. Never saved in rail_order.
-    standalone_chats: bool,
     /// A view's square held by the pointer.
     rail_drag: Option<apps_rail_drag::RailDrag>,
     pub(crate) mini_app_pins: Vec<koru_settings::pins::Pin>,
@@ -829,6 +827,7 @@ pub struct ExploreView {
     /// this small cache lets the mode buttons swap lists without another IPC
     /// round trip or a document walk.
     manifest_entries: Vec<ExploreEntry>,
+    bot_instruction_pages: Option<std::sync::Arc<HashSet<uuid::Uuid>>>,
     document_appearances: HashMap<NodeId, DocumentAppearance>,
     /// Files whose bytes this device does not hold, and the ones being fetched
     /// right now.
@@ -2588,6 +2587,20 @@ impl ExploreView {
         self.rebuild_manifest_rows();
     }
 
+    pub(crate) fn set_bot_instruction_pages(
+        &mut self,
+        pages: Option<std::sync::Arc<HashSet<uuid::Uuid>>>,
+    ) -> bool {
+        if self.bot_instruction_pages == pages {
+            return false;
+        }
+        self.bot_instruction_pages = pages;
+        if self.mode == NavigatorMode::Documents {
+            self.rebuild_manifest_rows();
+        }
+        true
+    }
+
     fn rebuild_manifest_rows(&mut self) {
         // Agents mode reaches here through the same two rebuild entry points
         // the manifest modes use (`set_navigator_mode`, `rebuild_from_entries`)
@@ -2614,6 +2627,13 @@ impl ExploreView {
             .manifest_entries
             .iter()
             .filter(|entry| entry.kind == kind)
+            .filter(|entry| {
+                self.mode != NavigatorMode::Documents
+                    || !self
+                        .bot_instruction_pages
+                        .as_ref()
+                        .is_some_and(|ids| ids.contains(&entry.id.as_uuid()))
+            })
             .cloned()
             .collect();
         if self.mode == NavigatorMode::Files {
@@ -5396,9 +5416,6 @@ impl ExploreView {
         }
         if self.roster_owns_heading() {
             let top = area.y + self.lane_height();
-            if self.bots.lane_expanded() {
-                return top;
-            }
             // Center the roster's own title row on the navigator heading.
             return top
                 + HEADER_PAD

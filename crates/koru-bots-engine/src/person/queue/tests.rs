@@ -4,6 +4,8 @@ use crate::routines::{Change, tests::Fixture};
 use serde_json::json;
 
 mod actions;
+#[cfg(all(windows, feature = "cloud-bot-preview"))]
+mod cloud;
 mod outcomes;
 mod profile;
 
@@ -726,6 +728,28 @@ fn deleted_routine_keeps_grouped_results_and_filter_authority() {
         let result = all.items.iter().find(|row| row.thread == r.thread).unwrap();
         assert_eq!(result.state, model::State::NeedsYou);
         assert_eq!(result.result_count, rows.total.to_read);
+        let bot_name: String =
+            f.db.connection
+                .query_row(
+                    "SELECT name FROM bots WHERE id=?1",
+                    [f.bot.to_string()],
+                    |row| row.get(0),
+                )
+                .unwrap();
+        let by_name = threads::workspace(
+            &f.db,
+            &f.who,
+            Uuid::nil(),
+            model::Threads {
+                include_global: false,
+                workspace,
+                tab: model::Tab::All,
+                search: bot_name.to_uppercase(),
+                cursor: None,
+            },
+        )
+        .unwrap();
+        assert!(by_name.items.iter().any(|row| row.thread == r.thread));
         let routine = threads::ranked(
             &f.db,
             &f.who,

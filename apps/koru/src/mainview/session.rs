@@ -24,6 +24,7 @@ use crate::leaf::Leaf;
 
 impl MainView {
     pub(super) fn restore_session(&mut self, workspace: &Workspace, settings: &Settings) {
+        crate::bots::roster::pins::restore(&settings.bot_sidebar_pins);
         crate::terminal_prefs::load_agent_looks(&settings.terminal_looks);
         // **The whole workspace, not one document.** A tab is over a document
         // and a window has several of them, so rebuilding the strip needs each
@@ -59,6 +60,9 @@ impl MainView {
             .set_immediately(settings.context_open && !ai_open);
         // The Routine card's height, as last dragged (2026-11-27).
         koru_ai_ui::set_routine_card_height(settings.routine_card_h);
+        if let Some(profile) = settings.skip_result_clear_for {
+            koru_ai_ui::remember_result_clear_confirmation(profile);
+        }
         self.resolve_regions();
         self.explore_stale = true;
         // What somebody deliberately shut, **in this workspace**. Restored
@@ -89,6 +93,18 @@ impl MainView {
         } else {
             self.restore_legacy_tabs(workspace, settings);
         }
+        self.bot_labels.restore_tabs(
+            self.panes
+                .iter_groups()
+                .flat_map(|(_, group)| group.iter_tabs())
+                .filter_map(|tab| match &tab.view {
+                    TabView::Bot(view) if view.tab_face().is_none() => {
+                        Some((view.bot()?, view.chat_id()))
+                    }
+                    _ => None,
+                })
+                .collect(),
+        );
         // The same reason the columns are set rather than slid: a tab arriving
         // mid-glide is motion nobody asked for, and `animating` would be true
         // before the first frame had been drawn. Apply to every group so splits
@@ -201,6 +217,15 @@ impl MainView {
         settings.pinned_tabs = pinned;
         settings.pinned_tab = pinned_tab;
         settings.tabs = self.saved_main_tabs(self.panes.focused().tabs());
+        settings.bot_tab_appearances = self
+            .panes
+            .iter_groups()
+            .flat_map(|(_, group)| group.iter_tabs())
+            .filter_map(|tab| match &tab.view {
+                TabView::Bot(view) => Some((view.chat_id().as_uuid(), view.tab_appearance()?)),
+                _ => None,
+            })
+            .collect();
         settings.tab = self.panes.focused().tabs().main_active();
         settings.recents = self.recents.clone();
         settings.recents_cleared_at_ms = self.opened.cleared_at;
@@ -208,6 +233,7 @@ impl MainView {
         // discard every other workspace's, which is precisely the bug that made
         // a tree come back expanded after a switch.
         if let Some(id) = settings.workspace {
+            crate::bots::roster::pins::capture(&mut settings.bot_sidebar_pins, id);
             settings.set_collapsed_in(id, self.explore.collapsed());
             settings.set_collapsed_lists_in(id, self.explore.rail().collapsed());
         }
@@ -224,6 +250,11 @@ impl MainView {
         settings.ai_w = self.ai_panel.full();
         settings.context_w = self.context.full();
         settings.routine_card_h = koru_ai_ui::routine_card_height();
+        if let Some((_, profile, _, _)) = &self.pane_context
+            && koru_ai_ui::skips_result_clear_confirmation(profile.as_uuid())
+        {
+            settings.skip_result_clear_for = Some(profile.as_uuid());
+        }
 
         // Each view writes its own presentation prefs: documents their
         // per-document view-mode/canvas override, Settings the global
@@ -366,7 +397,7 @@ impl MainView {
                     Some(tab) => tab,
                     None => continue,
                 },
-                TabRef::Bot { bot, chat } => match restored_bot_tab(*bot, *chat) {
+                TabRef::Bot { bot, chat } => match restored_bot_tab(settings, *bot, *chat) {
                     Some(tab) => tab,
                     None => continue,
                 },
@@ -657,7 +688,7 @@ impl MainView {
                 self.restored_session_tab(*session, profile.clone(), recovery.clone())
             }
             TabRef::Chat(chat) => self.restored_chat_tab(*chat)?,
-            TabRef::Bot { bot, chat } => restored_bot_tab(*bot, *chat)?,
+            TabRef::Bot { bot, chat } => restored_bot_tab(settings, *bot, *chat)?,
             TabRef::Document {
                 id,
                 workspace: home,
@@ -981,17 +1012,20 @@ impl MainView {
     }
 }
 
-/// **A saved Bot tab, put back as a Bot tab** (Bots P1.8 S4): its Bot and
-/// its conversation, and nothing read or started until it is shown — then
-/// it asks the Bot service, and binds its conversation to the Bot's answer.
+/// Restore the strip presentation immediately. The Bot tab binds its
+/// conversation and starts its own reader when shown.
 /// **Never an ordinary chat in its place**: a build that hides Bots drops
 /// the tab, as a hidden surface's tab is dropped.
-fn restored_bot_tab(bot: uuid::Uuid, chat: uuid::Uuid) -> Option<Tab> {
+fn restored_bot_tab(settings: &Settings, bot: uuid::Uuid, chat: uuid::Uuid) -> Option<Tab> {
     crate::bots::shown().then(|| {
-        Tab::bot(crate::bots::BotView::restored(
+        let mut view = crate::bots::BotView::restored(
             koru_ai_core::bots::BotId::from_uuid(bot),
             koru_ai_ui::ChatId::from_uuid(chat),
-        ))
+        );
+        if let Some(saved) = settings.bot_tab_appearances.get(&chat) {
+            view.restore_appearance(saved);
+        }
+        Tab::bot(view)
     })
 }
 

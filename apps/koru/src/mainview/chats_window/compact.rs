@@ -22,6 +22,7 @@ pub(super) enum Destination {
     Details(ChatId, Section),
     Threads(BotId),
     Inbox,
+    InboxThread(ChatId),
     InboxStep(queue::InboxPlace),
 }
 pub(super) struct Conversation {
@@ -199,11 +200,7 @@ impl Chats {
             } else {
                 ("", Ink::Secondary)
             };
-            (
-                self.roster.known_title(id).unwrap_or(&bot.name).to_owned(),
-                status.into(),
-                ink,
-            )
+            (bot.display_name(lang), status.into(), ink)
         };
         Header {
             host: Host::Desktop {
@@ -233,7 +230,13 @@ impl Chats {
             return false;
         };
         self.forward_path.clear();
-        if room || self.lane.as_ref().is_some_and(|v| v.bot() != Some(bot.id)) {
+        let source = self.roster.room_directory(chat).map(|(id, _)| id);
+        if (room && source.is_none())
+            || self
+                .lane
+                .as_ref()
+                .is_some_and(|v| v.bot() != Some(source.unwrap_or(bot.id)))
+        {
             self.lane = None;
         }
         if !room && self.lane.is_none() {
@@ -333,13 +336,13 @@ impl Chats {
             return false;
         };
         match s.view.take_request() {
-            Some(Request::Header(Control::Back)) => self.back_to_list(),
+            Some(Request::Header(Control::Back)) => self.return_to_inbox() || self.back_to_list(),
             Some(Request::Header(Control::Context)) => self.toggle_details(),
             Some(Request::Header(Control::Pin)) => self.toggle_pin(),
             Some(Request::Header(Control::Threads)) => {
                 let bot = s.bot.id;
                 let at = s.view.thread_anchor();
-                self.thread_menu(bot, (self.body.x + at.0, self.body.y + at.1))
+                self.thread_menu(bot, (self.body.x + at.0, self.body.y + at.1 + 5.))
                     || self.back_to_list()
             }
             Some(Request::Header(Control::Close)) => self.close_compact(),
@@ -388,6 +391,13 @@ impl Chats {
             return false;
         };
         let moved = match next {
+            Destination::InboxThread(id)
+                if self.active.is_none() && self.visits.contains_key(&id) =>
+            {
+                let moved = self.select_chat(id);
+                self.from_inbox = moved;
+                moved
+            }
             Destination::Chat(id) if self.on_list() => {
                 let Some(Visit::Small(visit)) = self.visits.get(&id) else {
                     return false;
@@ -436,6 +446,26 @@ impl Chats {
         }
         moved
     }
+    // Reuse the parked queue. show_queue opens a fresh pass and loses the
+    // directory's search, loaded pages, scroll position and focused row.
+    pub(super) fn return_to_inbox(&mut self) -> bool {
+        let Some(chat) = self
+            .active
+            .filter(|_| self.from_inbox && self.queue.is_some())
+        else {
+            return false;
+        };
+        self.forward_path.push(Destination::InboxThread(chat));
+        self.leave();
+        self.active = None;
+        self.in_queue = self.compact;
+        self.queue.as_mut().unwrap().visibility(self.scope, true);
+        self.sync_selection();
+        self.layout();
+        self.focus_on(Focus::Chat);
+        true
+    }
+
     pub(super) fn back_to_list(&mut self) -> bool {
         // The list is already present. Keep the current visit (including
         // its draft and scroll position) and don't add a history entry.
@@ -504,14 +534,19 @@ impl Chats {
                 Button::Close,
             ]
         } else {
-            &[
+            const LIST: &[Button] = &[
                 Button::Unread,
                 Button::Create,
                 Button::Pin,
                 Button::Open,
                 Button::Dock,
                 Button::Close,
-            ]
+            ];
+            if roster::inbox::SHOW_STATUS_FILTER {
+                LIST
+            } else {
+                &LIST[1..]
+            }
         }
     }
     pub(super) fn button_bounds(&self, b: Button) -> Option<Rect> {

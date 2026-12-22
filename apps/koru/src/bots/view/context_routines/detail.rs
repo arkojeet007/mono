@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Existing context elements only; display data never supplies opening authority.
-//!
-//! The selected Routine's runs, each opening its card or its conversation,
-//! and — quietly, at the end — the access it runs under (P4.3 piece 4;
-//! Steven's design, 2026-11-24).
+//! The selected routine's schedule, day-grouped runs, and access details.
+//! A run opens only through the identifiers confirmed by its snapshot.
 use super::*;
 
 pub(crate) const REFRESH_DETAIL: Key = Key::surface(SURFACE, "detail-refresh");
@@ -54,7 +51,7 @@ pub(super) fn keys(all: &Data, enabled_only: bool) -> Vec<Key> {
         return vec![];
     }
     let mut keys = Vec::new();
-    if let Some(snapshot) = &data.snapshot {
+    if let Some(snapshot) = data.snapshot.as_ref().filter(|_| !all.showing_access) {
         keys.extend(
             snapshot
                 .occurrences
@@ -68,14 +65,14 @@ pub(super) fn keys(all: &Data, enabled_only: bool) -> Vec<Key> {
     }
     if let Some(detail) = &data.held {
         if matches!(detail.live, RoutineDetailLive::Current { .. }) {
-            if !enabled_only || all.timing {
+            if !all.showing_access && (!enabled_only || all.timing) {
                 keys.push(EDIT_TIMING);
             }
-            if !enabled_only || access_offered(all) {
+            if all.showing_access && (!enabled_only || access_offered(all)) {
                 keys.push(CHANGE_ACCESS);
             }
         }
-        if form(all).is_some() {
+        if all.showing_access && form(all).is_some() {
             if !enabled_only || !all.controls.busy() {
                 keys.extend([ACCESS_DEFAULT, ACCESS_WORKSPACE, ACCESS_CANCEL]);
                 if !enabled_only || data.navigable {
@@ -120,6 +117,84 @@ pub(super) fn action(all: &Data, key: Key) -> Option<Action> {
     }
     None
 }
+pub(super) fn button(
+    surface: &Surface,
+    engine: &mut TextEngine,
+    key: Key,
+    label: &str,
+    glyph: char,
+    disabled: bool,
+) -> (f32, El) {
+    let lead = koru_ui::button::Lead {
+        glyph,
+        ink: Ink::Secondary,
+        label: None,
+    };
+    let button = super::super::controls::ButtonLeaf::led(
+        engine,
+        label.to_owned(),
+        koru_ui::button::ActionStyle::Secondary,
+        disabled,
+        surface.focus == Some(key),
+        Some(lead),
+    );
+    let width = button.width;
+    let action = leaf("Routine action", button)
+        .semantic()
+        .id(key)
+        .hit()
+        .focusable()
+        .disabled(disabled)
+        .semantics(Role::Button)
+        .name_text(label);
+    (width, action)
+}
+
+pub(super) fn next(all: &Data, item: &BotRoutineListItem, lang: Lang) -> Option<String> {
+    let next = match all.detail.held.as_ref().map(|d| &d.live) {
+        Some(RoutineDetailLive::Current { next, .. })
+            if !all.detail.stale && !all.detail.loading =>
+        {
+            next
+        }
+        _ => match &item.live {
+            BotRoutineLiveObservation::Current { next, .. } => next,
+            _ => return None,
+        },
+    };
+    Some(match next {
+        RoutineNextObservation::Exact { at_ms }
+            if koru_recurrence::Occurrence::from_instant_ms(*at_ms).is_ok() =>
+        {
+            let at = crate::format::local_parts(*at_ms)?;
+            let clock = koru_i18n::time::LocaleFormat::for_system(Some(lang.tag()), None);
+            let when = clock.time_input(at);
+            let today = crate::format::local_parts(now_ms()).and_then(civil_day);
+            let when = if civil_day(at) == today {
+                when
+            } else {
+                format!(
+                    "{} · {when}",
+                    koru_i18n::time::absolute_date(
+                        lang,
+                        at,
+                        today.is_none_or(|d| chrono::Datelike::year(&d) != at.year)
+                    )
+                )
+            };
+            fill(t(lang, Words::BotsRoutineNextAt), &[&when])
+        }
+        RoutineNextObservation::Exact { .. } => t(lang, Words::BotsRoutineDateUnavailable).into(),
+        RoutineNextObservation::OwnerLocal {} => t(lang, Words::BotsRoutineNextOwnerLocal).into(),
+        RoutineNextObservation::Inactive {} => t(lang, Words::BotsRoutineNextInactive).into(),
+        RoutineNextObservation::Unavailable {} => t(lang, Words::BotsRoutineNextUnavailable).into(),
+    })
+}
+
+fn civil_day(parts: koru_i18n::time::DateTimeParts) -> Option<chrono::NaiveDate> {
+    chrono::NaiveDate::from_ymd_opt(parts.year, parts.month.into(), parts.day.into())
+}
+
 pub(super) fn content(all: &Data, surface: &Surface, engine: &mut TextEngine, lang: Lang) -> El {
     let data = &all.detail;
     let mut content = col("Selected Routine detail").gap(Space::S1);
@@ -132,66 +207,75 @@ pub(super) fn content(all: &Data, surface: &Surface, engine: &mut TextEngine, la
     if data.stale && data.notice != Some(Words::BotsRoutinesStale) {
         content = content.child(line(t(lang, Words::BotsRoutinesStale)));
     }
-    // **Its runs** (2026-11-24): what each run found, when, and a mark for
-    // what it asked of the person. A run with a result opens its card.
-    content = content.child(
-        text(t(lang, Words::BotsRoutineRuns).to_uppercase())
-            .named("Routine history heading")
-            .semantics(Role::Heading)
-            .name(Words::BotsRoutineRuns)
-            .role(roles::META)
-            .ink(Ink::Secondary)
-            .emphasis(true)
-            .pad_top(Space::S2),
-    );
-    if let Some(snapshot) = &data.snapshot {
-        if snapshot.occurrences.is_empty() {
-            content = content.child(line(t(lang, Words::BotsRoutineNothingRan)));
-        }
-        for item in &snapshot.occurrences {
-            content = content.child(run(item, data.navigable, lang));
-        }
-        if snapshot.next.is_some() {
-            content = content.child(row("Older Routine occurrences").child(surface.button(
-                engine,
-                OLDER_HISTORY,
-                t(lang, Words::BotsRoutineHistoryOlder).into(),
-                data.loading,
-            )));
-        }
-    }
-    // **The rest, kept quiet below its runs**: when it is next due and in
-    // which time zone, and the access it runs under now and was set up with.
-    if let Some(detail) = &data.held {
-        if let RoutineDetailLive::Current {
-            next, owner_zone, ..
-        } = &detail.live
-        {
-            content = content.child(
-                line(match next {
-                    RoutineNextObservation::Exact { at_ms } => {
-                        if koru_recurrence::Occurrence::from_instant_ms(*at_ms).is_ok() {
-                            fill(t(lang, Words::BotsRoutineNextAt), &[&date(lang, *at_ms)])
-                        } else {
-                            t(lang, Words::BotsRoutineDateUnavailable).into()
+    if !all.showing_access {
+        content = content.semantics(Role::Group).name(Words::BotsRoutineRuns);
+        if let Some(snapshot) = &data.snapshot {
+            if snapshot.occurrences.is_empty() {
+                content = content.child(line(t(lang, Words::BotsRoutineNothingRan)));
+            }
+            let today = crate::format::local_parts(now_ms()).and_then(civil_day);
+            let clock = koru_i18n::time::LocaleFormat::for_system(Some(lang.tag()), None);
+            let mut group = None;
+            for item in &snapshot.occurrences {
+                let parts = crate::format::local_parts(item.occurrence_ms);
+                let day = parts.and_then(civil_day);
+                if group != Some(day) {
+                    let heading = match (day, today, parts) {
+                        (Some(d), Some(now), _) if d == now => {
+                            t(lang, Words::A11yTaskBucketToday).into()
                         }
-                    }
-                    RoutineNextObservation::OwnerLocal {} => {
-                        t(lang, Words::BotsRoutineNextOwnerLocal).into()
-                    }
-                    RoutineNextObservation::Inactive {} => {
-                        t(lang, Words::BotsRoutineNextInactive).into()
-                    }
-                    RoutineNextObservation::Unavailable {} => {
-                        t(lang, Words::BotsRoutineNextUnavailable).into()
-                    }
-                })
-                .pad_top(Space::S2),
-            );
-            content = content.child(line(zone_words(lang, owner_zone)));
-            // **What it runs as** (2026-11-26): changed in its Edit dialog,
-            // or by its Bot.
-            content = content.child(line(runs_as(lang, &detail.run)));
+                        (Some(d), Some(now), _) if Some(d) == now.pred_opt() => {
+                            t(lang, Words::TimeYesterday).into()
+                        }
+                        (_, _, Some(p)) => koru_i18n::time::absolute_date(lang, p, true),
+                        _ => t(lang, Words::BotsRoutineDateUnavailable).into(),
+                    };
+                    content = content.child(
+                        line(heading)
+                            .named("Routine run day")
+                            .semantics(Role::Heading)
+                            .pad_top(Space::S2),
+                    );
+                    group = Some(day);
+                }
+                let when = parts.map(|p| clock.time_input(p)).unwrap_or_default();
+                content = content.child(run(item, data.navigable, lang, when));
+            }
+            if snapshot.next.is_some() {
+                let older = t(lang, Words::BotsRoutineHistoryOlder);
+                content = content.child(
+                    row("Older Routine occurrences").child(
+                        row("Load older routine runs")
+                            .id(OLDER_HISTORY)
+                            .items_center()
+                            .gap(Space::S1)
+                            .pad_y(Space::S1)
+                            .pad_x(Space::S1)
+                            .radius(koru_draw::theme::Radius::S)
+                            .hit()
+                            .focusable()
+                            .disabled(data.loading)
+                            .states(&LINK_STATES)
+                            .semantics(Role::Button)
+                            .name_text(older)
+                            .child(text(older).role(roles::META).ink(Ink::Secondary))
+                            .child(
+                                koru_draw::el::icon(
+                                    koru_draw::icons::CARET_DOWN,
+                                    koru_draw::theme::IconSize::S,
+                                )
+                                .decorative()
+                                .ink(Ink::Secondary),
+                            ),
+                    ),
+                );
+            }
+        }
+    } else if let Some(detail) = &data.held {
+        content =
+            content.child(line(t(lang, Words::RoutineAccessHeading)).semantics(Role::Heading));
+        for notice in all.controls.notes(detail.schedule_id) {
+            content = content.child(line(t(lang, *notice)));
         }
         // The access the owner last confirmed: the list row's, which a
         // saved change updates at once, else the detail's.
@@ -205,7 +289,7 @@ pub(super) fn content(all: &Data, surface: &Surface, engine: &mut TextEngine, la
             })
             .map_or(&detail.access, |item| &item.grant);
         content = content.child(line(access_now(lang, now)));
-        content = content.child(line(match (detail.access.access, &all.home) {
+        content = content.child(line(match (now.access, &all.home) {
             (BotAccess::Default, _) => t(lang, Words::BotsRoutineAccessAsks).to_owned(),
             (BotAccess::Workspace, Some(home)) => {
                 fill(t(lang, Words::BotsRoutineAccessAnyPage), &[home.as_str()])
@@ -269,21 +353,26 @@ fn failure_reason(reason: Option<&str>) -> Words {
 
 /// **One run**: a mark for what it asked of the person, what it found in
 /// one line, and when.
-fn run(item: &koru_api_client::bot_routines::Occurrence, navigable: bool, lang: Lang) -> El {
+fn run(
+    item: &koru_api_client::bot_routines::Occurrence,
+    navigable: bool,
+    lang: Lang,
+    when: String,
+) -> El {
     use koru_draw::icons;
     let needed_you = matches!(
         item.review.as_deref(),
         Some("pending" | "handled" | "skipped")
     ) || item.state == "needs_you";
     let failure = (item.state == "failed").then(|| t(lang, failure_reason(item.reason.as_deref())));
-    let (glyph, tint) = if failure.is_some() {
-        (icons::WARNING, koru_draw::theme::Surface::Hover)
+    let glyph = if failure.is_some() {
+        icons::WARNING
     } else if needed_you {
-        (icons::BELL, koru_draw::theme::Surface::Selected)
+        icons::BELL
     } else if item.preview.is_some() {
-        (icons::NOTE, koru_draw::theme::Surface::Hover)
+        icons::NOTE
     } else {
-        (icons::MINUS, koru_draw::theme::Surface::Hover)
+        icons::CLOCK
     };
     let title = item
         .preview
@@ -306,60 +395,34 @@ fn run(item: &koru_api_client::bot_routines::Occurrence, navigable: bool, lang: 
             )
             .to_owned()
         });
-    let when = if item.manual {
-        format!(
-            "{} · {}",
-            date(lang, item.occurrence_ms),
-            t(lang, Words::BotsRoutineRunNow)
-        )
-    } else {
-        date(lang, item.occurrence_ms)
-    };
-    let mut words = col("Run words").fill().child(
-        text(title.clone())
-            .named("Routine result preview")
-            .role(roles::ROW)
-            .wrap(),
-    );
-    if let Some(reason) = failure {
-        words = words.child(
-            text(reason)
-                .named("Run failure reason")
-                .role(roles::META)
-                .wrap(),
-        );
-    }
+    let shown = failure.unwrap_or(&title);
     let mut entry = row("Routine occurrence")
         .gap(Space::S2)
-        .items_start()
-        .pad_y(Space::S1)
+        .items_center()
+        .pad_y(Space::S2)
+        .pad_x(Space::S1)
         .radius(koru_draw::theme::Radius::S)
         .child(
-            row("Run mark")
-                .w(koru_draw::el::Length::Runtime(22.0, "run mark"))
-                .h(koru_draw::el::Length::Runtime(22.0, "run mark"))
-                .radius(koru_draw::theme::Radius::M)
-                .bg(tint)
-                .items_center()
-                .child(spacer())
-                .child(
-                    koru_draw::el::icon(glyph, koru_draw::theme::IconSize::S)
-                        .decorative()
-                        .ink(if failure.is_some() {
-                            Ink::Notice
-                        } else {
-                            Ink::Secondary
-                        }),
-                )
-                .child(spacer()),
+            koru_draw::el::icon(glyph, koru_draw::theme::IconSize::S)
+                .decorative()
+                .ink(if failure.is_some() {
+                    Ink::Notice
+                } else {
+                    Ink::Secondary
+                }),
         )
         .child(
-            words.child(
-                text(when.clone())
-                    .named("Run time")
-                    .role(roles::META)
-                    .ink(Ink::Secondary),
-            ),
+            text(shown)
+                .named("Routine result preview")
+                .role(roles::ROW)
+                .truncate()
+                .fill(),
+        )
+        .child(
+            text(when.clone())
+                .named("Run time")
+                .role(roles::META)
+                .ink(Ink::Secondary),
         );
     if item.message.is_some() {
         entry = entry
@@ -369,9 +432,10 @@ fn run(item: &koru_api_client::bot_routines::Occurrence, navigable: bool, lang: 
             .disabled(!navigable)
             .states(&super::LINK_STATES)
             .semantics(Role::Button)
-            .name_text(match failure {
-                Some(reason) => format!("{title}. {reason} {when}"),
-                None => format!("{title}, {when}"),
+            .name_text(if item.manual {
+                format!("{shown}, {when} · {}", t(lang, Words::BotsRoutineRunNow))
+            } else {
+                format!("{shown}, {when}")
             });
     }
     entry
@@ -379,15 +443,21 @@ fn run(item: &koru_api_client::bot_routines::Occurrence, navigable: bool, lang: 
 
 /// A result's first line, without its Markdown marks.
 fn first_line(markdown: &str) -> Option<String> {
-    let line = markdown
-        .lines()
-        .map(|line| {
-            line.trim()
-                .trim_start_matches(['#', '>', '-', '*', ' '])
-                .trim()
-        })
-        .find(|line| !line.is_empty())?;
-    Some(line.replace("**", "").replace('`', ""))
+    markdown.lines().find_map(|s| {
+        let line = s
+            .trim()
+            .trim_start_matches(['#', '>', '-', '*', ' '])
+            .trim()
+            .replace("**", "")
+            .replace('`', "");
+        let first = line.split_whitespace().next()?;
+        let title = if chrono::DateTime::parse_from_rfc3339(first).is_ok() {
+            line[first.len()..].trim()
+        } else {
+            &line
+        };
+        (!title.is_empty()).then(|| title.to_owned())
+    })
 }
 
 /// The time zone a Routine's times are in: a named zone, this computer's
@@ -470,21 +540,6 @@ fn access_form(
     )
 }
 
-/// **The model and effort a Routine runs as**, as its page says them: each
-/// *Default* when it is the agent's own (2026-11-26).
-pub(crate) fn runs_as(lang: Lang, run: &koru_ai_core::bots::routines::RoutineRun) -> String {
-    use koru_ai_ui::agent_catalog::config::effort;
-    let model = run
-        .model
-        .clone()
-        .unwrap_or_else(|| t(lang, Words::AiModelAgentDefault).to_owned());
-    let effort = effort::word(
-        lang,
-        crate::bots::view::routine_modal::form::effort_of(run.effort.as_deref()),
-    );
-    fill(t(lang, Words::BotsRoutineRunsAs), &[&model, &effort])
-}
-
 /// **What a run took and spent, for its row's tooltip** (Steven,
 /// 2026-11-26: "show the time it took for a routine to complete and the
 /// tokens used … and also show where the tool time spend went"): its time;
@@ -557,6 +612,19 @@ pub(crate) fn run_tooltip(
 mod run_tooltip_tests {
     use super::*;
     use koru_ai_core::bots::routines::{RoutineRunReport, RunTokens, RunToolTime};
+
+    #[test]
+    fn run_title_skips_transport_timestamp_and_keeps_result_text() {
+        assert_eq!(first_line("2026-12-22T16:30:00Z"), None);
+        assert_eq!(
+            first_line("2026-12-22T16:30:00Z\n## **Morning briefing**").as_deref(),
+            Some("Morning briefing")
+        );
+        assert_eq!(
+            first_line("2026-12-22T16:30:00Z Hello!").as_deref(),
+            Some("Hello!")
+        );
+    }
 
     /// **A run's tooltip says what it took and spent** (2026-11-26): its
     /// time, each count its agent gave in full, and its tool time by kind,

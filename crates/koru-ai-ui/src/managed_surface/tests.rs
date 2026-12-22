@@ -84,7 +84,11 @@ fn room_addresses_are_ordered_chips_not_prose_and_inactive_recipients_keep_the_d
             .iter()
             .map(|choice| choice.id.clone())
             .collect::<Vec<_>>(),
-        [a.to_string(), b.to_string()]
+        [
+            a.to_string(),
+            b.to_string(),
+            koru_editor::components::entity_picker::ROOM_EVERYONE.to_string()
+        ]
     );
     assert_eq!(
         surface.composer_placeholder_key(),
@@ -147,6 +151,62 @@ fn room_addresses_are_ordered_chips_not_prose_and_inactive_recipients_keep_the_d
     );
     surface.leave_managed();
     assert!(surface.mention_choices().choices.is_empty());
+}
+
+#[test]
+fn room_aliases_expand_to_real_members_and_keep_their_faces_without_a_roster() {
+    use winit::keyboard::{Key, ModifiersState};
+    for alias in ["@all ", "@Everyone "] {
+        let (mut view, jobs, _) = surface();
+        let ids = [
+            uuid::Uuid::new_v4(),
+            uuid::Uuid::new_v4(),
+            uuid::Uuid::new_v4(),
+            uuid::Uuid::new_v4(),
+        ];
+        let mut room = fixture_room(&ids);
+        room.participants[0].avatar = Some(55);
+        room.participants[1].avatar = Some(67);
+        room.participants[2].active = false;
+        room.participants[3].deleted = true;
+        let state = view.managed.as_mut().unwrap();
+        state.snapshot.turns.clear();
+        state.snapshot.room = Some(room);
+        view.sync_room_choices();
+        view.set_bot_faces(Default::default());
+        assert_eq!(view.bot_faces[&ids[0]], 55);
+        assert_eq!(view.bot_faces[&ids[1]], 67);
+        for ch in format!("{alias}hello").chars() {
+            let s = ch.to_string();
+            view.composer.key(
+                &Key::Character(s.as_str().into()),
+                Some(&s),
+                ModifiersState::empty(),
+            );
+        }
+        let body = view.composer.message().markdown;
+        assert!(
+            body.contains(&ids[0].to_string())
+                && body.contains(&ids[1].to_string())
+                && body.ends_with(" hello"),
+            "{body}"
+        );
+        assert!(view.send_composer());
+        let mentions = jobs
+            .try_iter()
+            .find_map(|cmd| match cmd {
+                Command::Engine {
+                    command: C::Send { mentions, .. },
+                    ..
+                } => Some(mentions),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            mentions.iter().map(|b| b.as_uuid()).collect::<Vec<_>>(),
+            ids[..2]
+        );
+    }
 }
 
 #[test]

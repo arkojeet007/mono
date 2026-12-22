@@ -175,6 +175,7 @@ pub(super) fn recipients(
 pub(crate) enum Change {
     AddParticipant(Uuid),
     SetRoomLead(Uuid),
+    RemoveRoomMember(Uuid),
     ContinueRoom(Uuid),
 }
 
@@ -288,6 +289,11 @@ pub(crate) fn change(
                 )?;
             }
             collaboration::participant(&tx, thread, bot)?;
+            // A rejoining Bot must have a single identity in the Room.
+            tx.execute("UPDATE room_floor SET removed_participants_json=CAST((
+                SELECT json_group_array(json(value)) FROM json_each(CAST(removed_participants_json AS TEXT))
+                WHERE json_extract(value,'$.bot_id')<>?2) AS BLOB) WHERE thread=?1",
+                params![key,bot.to_string()])?;
             tx.execute(
                 "UPDATE room_floor SET updated_at_ms=?2 WHERE thread=?1",
                 params![key, now],
@@ -297,6 +303,71 @@ pub(crate) fn change(
                 thread,
                 &person.sender,
                 json!({"kind":"participant_added","bot":bot}),
+                now,
+            )?;
+        }
+        Change::RemoveRoomMember(bot) => {
+            authorize_member(&tx, person, bot, workspace, profile)?;
+            if !room || !member(&tx, thread, bot)? {
+                return Err(Error::NotAllowed);
+            }
+            let lead: Option<String> = tx.query_row(
+                "SELECT lead_bot FROM room_floor WHERE thread=?1",
+                [&key],
+                |r| r.get(0),
+            )?;
+            let lead = lead.ok_or(Error::NeedsLead)?;
+            let target = bot.to_string();
+            if lead == target || !member(&tx, thread, id(lead.clone())?)? {
+                return Err(Error::NeedsLead);
+            }
+            // Do not detach a live provider or abandon a pending decision.
+            let free: bool = tx.query_row(
+                concat!("SELECT ", turns::floor::free!("?1", "?2", "0")),
+                params![key, target],
+                |r| r.get(0),
+            )?;
+            if !free {
+                return Err(Error::TurnRunning);
+            }
+            turns::floor::invalidate(&tx, &key, now)?;
+            tx.execute(
+                "UPDATE credentials SET revoked=1 WHERE thread=?1 AND bot=?2",
+                params![key, target],
+            )?;
+            tx.execute(
+                "UPDATE obligations SET state='cancelled' WHERE thread=?1 AND bot=?2
+                        AND state IN ('owed','delivered')",
+                params![key, target],
+            )?;
+            tx.execute(
+                "DELETE FROM inbox WHERE thread=?1 AND bot=?2",
+                params![key, target],
+            )?;
+            tx.execute("UPDATE room_floor SET last_active_bot=NULLIF(last_active_bot,?2),updated_at_ms=?3,
+                paused_reason=CASE WHEN EXISTS(SELECT 1 FROM inbox WHERE thread=?1 AND priority=1) THEN paused_reason END,
+                removed_participants_json=CAST(json_insert(CAST(removed_participants_json AS TEXT),'$[#]',
+                  json_object('bot_id',?2,'name',(SELECT name FROM bots WHERE id=?2),
+                              'avatar',(SELECT avatar FROM bots WHERE id=?2))) AS BLOB)
+                WHERE thread=?1",params![key,target,now])?;
+            tx.execute(
+                "UPDATE threads SET bot=CASE WHEN bot=?2 THEN ?3 ELSE bot END,
+                        revision=revision+1 WHERE id=?1",
+                params![key, target, lead],
+            )?;
+            tx.execute(
+                "DELETE FROM conversation_settings WHERE thread=?1 AND bot=?2",
+                params![key, target],
+            )?;
+            tx.execute(
+                "DELETE FROM participants WHERE thread=?1 AND participant=?2 AND kind='bot'",
+                params![key, target],
+            )?;
+            note(
+                &tx,
+                thread,
+                &person.sender,
+                json!({"kind":"participant_removed","bot":bot}),
                 now,
             )?;
         }
@@ -324,11 +395,15 @@ pub(crate) fn change(
             }
         }
     }
+    turns::floor::invalidate(&tx, &key, now)?;
     receipts::save(&tx, &subject, command, &digest, &(), now)?;
     tx.commit()?;
     match change {
         Change::AddParticipant(bot) => {
             tracing::info!(target:"koru_bots::assign", %thread, %bot, "room participant added")
+        }
+        Change::RemoveRoomMember(bot) => {
+            tracing::info!(target:"koru_bots::assign", %thread, %bot, "room participant removed")
         }
         Change::SetRoomLead(bot) => {
             tracing::info!(target:"koru_bots::assign", %thread, %bot, "room lead selected")
@@ -380,6 +455,8 @@ struct Handoff {
     request_id: Uuid,
     to: Uuid,
     body: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    follow_up: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -387,6 +464,41 @@ struct Handoff {
 struct Suggest {
     request_id: Uuid,
     to: Uuid,
+}
+
+/// Only an answered, turn-bound handoff with a requested follow-up can
+/// return the answer. Recheck both membership and the originating turn.
+pub(super) fn follow_ups(
+    c: &Connection,
+    turn: Turn,
+    room: Uuid,
+) -> Result<std::collections::BTreeMap<Uuid, String>, Error> {
+    let mut query=c.prepare("SELECT a.sender,json_extract(CAST(m.payload AS TEXT),'$.references[0].follow_up')
+        FROM deliveries d JOIN delivery_obligations x ON x.delivery=d.id
+        JOIN obligations o ON o.id=x.obligation JOIN bot_dispatches a ON a.message=o.message AND a.recipient=o.bot
+        JOIN messages m ON m.id=a.message JOIN turns t ON t.id=a.origin_turn
+        JOIN participants p ON p.thread=a.origin_thread AND p.participant=a.sender AND p.kind='bot'
+        JOIN bots b ON b.id=a.sender JOIN threads h ON h.id=a.origin_thread
+        JOIN room_floor rf ON rf.thread=a.origin_thread
+        WHERE (b.scope='profile' OR json_extract(CAST(b.access AS TEXT),'$.workspace')=rf.workspace_id)
+        AND d.turn=?1 AND d.state='accepted' AND o.state='delivered' AND t.stopped=0
+        AND a.origin_thread=?2 AND m.thread=?2 AND h.lifecycle='active' AND b.lifecycle='active'
+        AND json_extract(CAST(m.payload AS TEXT),'$.references[0].kind')='room_handoff'
+        AND json_type(CAST(m.payload AS TEXT),'$.references[0].follow_up')='text' ORDER BY m.sequence")?;
+    let mut tasks = std::collections::BTreeMap::<Uuid, String>::new();
+    for row in query.query_map(params![turn.id.to_string(), room.to_string()], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })? {
+        let (asker, task) = row?;
+        tasks
+            .entry(id(asker)?)
+            .and_modify(|prior| {
+                prior.push('\n');
+                prior.push_str(&task);
+            })
+            .or_insert(task);
+    }
+    Ok(tasks)
 }
 
 /// Called only with the carrier's authenticated, turn-bound identity. The
@@ -406,7 +518,10 @@ pub(crate) fn tool_scoped(
             if h.body.trim().is_empty() || encode(&h)?.len() > crate::person::MAX_COMMAND_BYTES {
                 return Err(Error::InvalidRequest);
             }
-            (h.request_id, h.to, Some(h.body))
+            if h.follow_up.as_ref().is_some_and(|s| s.trim().is_empty()) {
+                return Err(Error::InvalidRequest);
+            }
+            (h.request_id, h.to, Some((h.body, h.follow_up)))
         }
         "suggest_participant" => {
             let s: Suggest =
@@ -453,7 +568,7 @@ pub(crate) fn tool_scoped(
     if let Some(answer) = receipts::find(&tx, &subject, request, &digest)? {
         return Ok(answer);
     }
-    let message = if let Some(body) = body {
+    let message = if let Some((body, follow_up)) = body {
         if !room || !member(&tx, thread, to)? {
             return Err(Error::NotAllowed);
         }
@@ -467,10 +582,14 @@ pub(crate) fn tool_scoped(
             return Err(Error::QueueFull);
         }
         let id = Uuid::new_v4();
+        let mut reference = json!({"kind":"room_handoff","to":to});
+        if let Some(task) = follow_up {
+            reference["follow_up"] = json!(task);
+        }
         let content = Content {
             body,
             attachments: vec![],
-            references: vec![json!({"kind":"room_handoff","to":to})],
+            references: vec![reference],
             in_reply_to: None,
             deadline_ms: None,
             reply_to: ReplyTo::Thread,

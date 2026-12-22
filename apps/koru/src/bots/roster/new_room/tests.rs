@@ -167,6 +167,56 @@ fn prepared() -> (BotsRoster, Receiver<Command>, Vec<Choice>) {
 }
 
 #[test]
+fn pins_override_mixed_recency_and_unpin_restores_it() {
+    use crate::bots::roster::pins::{self, Pin};
+    let home = WorkspaceId::new();
+    let (mut roster, _) = roster(home);
+    let bots = choices(2);
+    let chat = ChatId::new();
+    let mut room = created_room(
+        chat,
+        home.as_uuid(),
+        "Planning".into(),
+        Some(bots[0].id),
+        &bots,
+    );
+    room.updated_at_ms = i64::MAX;
+    roster.receive_snapshot(snapshot(home, &bots, true, vec![room]));
+    let b = Pin::Bot(bots[1].id);
+    let r = Pin::Room(chat);
+    let first = |roster: &BotsRoster| {
+        let mut stops = Vec::new();
+        roster.chat_stops(&mut stops);
+        stops
+            .into_iter()
+            .find(|&k| k == b.key() || k == r.key())
+            .unwrap()
+    };
+    assert_eq!(first(&roster), r.key());
+    assert!(roster.change_pin(b, Words::ChatsPin));
+    assert!(roster.change_pin(r, Words::ChatsPin));
+    assert_eq!(first(&roster), b.key());
+    assert!(roster.change_pin(r, Words::ChatPinUp));
+    assert_eq!(roster.visible_pins(), [r, b]);
+    assert!(roster.change_pin(r, Words::ChatPinDown));
+    let mut saved = Vec::new();
+    pins::capture(
+        &mut saved,
+        koru_core::WorkspaceId::from_uuid(home.as_uuid()),
+    );
+    let other = WorkspaceId::new();
+    roster.set_workspace(Some(other));
+    assert!(roster.pins().is_empty());
+    saved[0].0 = koru_core::WorkspaceId::from_uuid(other.as_uuid());
+    pins::restore(&saved);
+    assert_eq!(roster.pins(), [b, r]);
+    roster.set_workspace(Some(home));
+    assert!(roster.change_pin(b, Words::ChatsUnpin));
+    assert!(roster.change_pin(r, Words::ChatsUnpin));
+    assert!(roster.pins().is_empty());
+}
+
+#[test]
 fn room_menu_tracks_revision_and_archive_source_and_only_trashes_after_confirmation() {
     use inbox::RoomAction::*;
     let home = WorkspaceId::new();

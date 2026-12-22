@@ -256,7 +256,7 @@ impl MainView {
         let lang = crate::format::lang();
         // An answer left by a dialog closed while its Save was out is not
         // this dialog's.
-        if let Some(view) = self.asking_bot_tab_mut(tab, bot) {
+        if let Some(view) = self.routine_context_tab_mut(tab, bot) {
             let _ = view.routines.take_timing_answer();
         }
         let timing = modal::RoutineTiming {
@@ -280,13 +280,30 @@ impl MainView {
         // what the Routine does; the timing-only dialog otherwise.
         if let Some(objective) = &seed.objective {
             let name = self
-                .asking_bot_tab_mut(tab, bot)
-                .map(|view| view.label())
+                .routine_context_tab_mut(tab, bot)
+                .map(|view| {
+                    view.room_panel()
+                        .and_then(|r| r.selected_member())
+                        .map(|m| m.name.clone())
+                        .unwrap_or_else(|| view.label())
+                })
                 .unwrap_or_default();
             modal.objective.set_text(&mut self.engine, objective);
             let mut host = crate::bots::view::routine_modal::form::Host::new(bot, tab, name, false);
+            host.importance_check = self
+                .routine_context_tab_mut(tab, bot)
+                .and_then(|view| view.routine_importance_support(bot));
+            host.avatar = self.routine_context_tab_mut(tab, bot).and_then(|view| {
+                view.room_panel()
+                    .and_then(|room| room.selected_member())
+                    .and_then(|member| member.avatar)
+                    .or_else(|| view.tab_face().map(|(face, _)| face))
+            });
             host.editing = true;
-            if let Some(view) = self.asking_bot_tab_mut(tab, bot) {
+            if let Some(view) = self
+                .routine_context_tab_mut(tab, bot)
+                .filter(|v| v.bot() == Some(bot))
+            {
                 host.models = view.routine_run_models();
             }
             host.set_run(&seed.run);
@@ -335,15 +352,40 @@ impl MainView {
         else {
             return false;
         };
+        let switching = self
+            .delegation
+            .as_ref()
+            .and_then(|modal| modal.routine_creation.as_ref())
+            .is_some_and(|host| host.switching);
         let saving = self
             .delegation
             .as_ref()
             .is_some_and(|modal| matches!(modal.phase, Phase::Scheduling));
-        let Some(view) = self.asking_bot_tab_mut(routine.tab, routine.bot) else {
+        let Some(view) = self.routine_context_tab_mut(routine.tab, routine.bot) else {
             // The tab that asked is gone: nothing can be saved from here.
             self.delegation = None;
             return self.say_asking_tab_gone();
         };
+        if switching {
+            let data = view.routines.controls_data();
+            if data.busy() && !data.native_retry {
+                return false;
+            }
+            let enabled = view.routines.enabled(routine.schedule);
+            let problem = data.notes(routine.schedule).first().copied().or_else(|| {
+                (data.native_retry || enabled.is_none() || enabled == Some(routine.on))
+                    .then_some(koru_i18n::Key::BotsRoutineChecking)
+            });
+            let modal = self.delegation.as_mut().unwrap();
+            modal.routine_creation.as_mut().unwrap().switching = false;
+            if let Some(on) = enabled {
+                modal.routine.as_mut().unwrap().on = on;
+            }
+            if let Some(words) = problem {
+                modal.routine_answered(words);
+            }
+            return true;
+        }
         let answer = view.routines.take_timing_answer();
         let busy = view.routines.control_busy();
         let level = view.routine_creation.level_answer.take();
@@ -354,6 +396,29 @@ impl MainView {
             return match host.save.finish(answer, busy, level) {
                 None => false,
                 Some(Ok(())) => {
+                    if let Some(fields) = host.save.next_fields() {
+                        let Some(view) = self.routine_context_tab_mut(routine.tab, routine.bot)
+                        else {
+                            self.delegation = None;
+                            return self.say_asking_tab_gone();
+                        };
+                        if let Err(words) = view.save_routine_timing(
+                            routine.schedule,
+                            fields.name,
+                            fields.recurrence,
+                            fields.objective,
+                            fields.run,
+                        ) && let Some(modal) = self.delegation.as_mut()
+                            && let Some(host) = modal.routine_creation.as_mut()
+                        {
+                            host.save.fields_refused(words);
+                            modal.routine_answered(words);
+                        }
+                        return true;
+                    }
+                    if host.open_note_after_save {
+                        return self.open_editor_instructions();
+                    }
                     self.delegation = None;
                     true
                 }
@@ -787,6 +852,18 @@ impl MainView {
         let Some(modal) = self.delegation.as_mut() else {
             return false;
         };
+        if modal
+            .routine_creation
+            .as_ref()
+            .is_some_and(|host| host.priority_open)
+        {
+            let hit = paint::layout(&mut self.engine, modal, viewport)
+                .into_iter()
+                .find(|(_, rect)| rect.contains(x, y))
+                .map_or(Hit::PriorityPicker, |(hit, _)| hit);
+            modal.activate_with_engine(&mut self.engine, hit);
+            return true;
+        }
         let outside = !paint::panel(&mut self.engine, modal, viewport).contains(x, y);
         let editing = matches!(modal.phase, Phase::Editing { .. });
         if outside && editing {
@@ -953,6 +1030,44 @@ impl MainView {
         match outcome {
             Outcome::Keep => true,
             Outcome::Ignored => false,
+            Outcome::EditInstructions => self.open_editor_instructions(),
+            Outcome::ToggleRoutine => {
+                let Some(routine) = self
+                    .delegation
+                    .as_ref()
+                    .and_then(|modal| modal.routine.clone())
+                else {
+                    return false;
+                };
+                let Some(view) = self.routine_context_tab_mut(routine.tab, routine.bot) else {
+                    return self.say_asking_tab_gone();
+                };
+                let data = view.routines.controls_data();
+                let command = if data.native_retry
+                    && data.doing(routine.schedule).is_some_and(|doing| {
+                        matches!(
+                            doing,
+                            crate::bots::routines::control::Doing::Pausing
+                                | crate::bots::routines::control::Doing::TurningOn
+                        )
+                    }) {
+                    view.routines.retry_native()
+                } else {
+                    view.routines.set_enabled(routine.schedule, !routine.on)
+                };
+                let sent = view.send_routine_control(command);
+                let enabled = view.routines.enabled(routine.schedule);
+                let modal = self.delegation.as_mut().unwrap();
+                if sent {
+                    modal.routine_creation.as_mut().unwrap().switching = true;
+                    modal.phase = Phase::Editing { problem: None };
+                } else if enabled == Some(!routine.on) {
+                    modal.routine.as_mut().unwrap().on = !routine.on;
+                } else {
+                    modal.routine_answered(koru_i18n::Key::BotsRoutineErrPending);
+                }
+                true
+            }
             Outcome::Close => {
                 self.delegation = None;
                 true
@@ -1026,7 +1141,7 @@ impl MainView {
                         )
                     })
                     .unwrap_or((true, None));
-                let sent = match self.asking_bot_tab_mut(routine.tab, routine.bot) {
+                let sent = match self.routine_context_tab_mut(routine.tab, routine.bot) {
                     Some(view) => {
                         if let Some(choice) = choice {
                             view.save_importance(routine.bot, schedule.as_uuid(), choice);
@@ -1206,6 +1321,24 @@ impl MainView {
             paint::draw(modal, canvas, root, &mut self.engine, viewport);
         }
         self.routine_picker(self.pointer, |picker| picker.draw(canvas, root));
+    }
+}
+
+impl MainView {
+    fn open_editor_instructions(&mut self) -> bool {
+        let Some(modal) = self.delegation.as_ref() else {
+            return false;
+        };
+        let Some(target) = modal.routine.clone() else {
+            return false;
+        };
+        let name = modal.schedule_name.value();
+        self.delegation = None;
+        self.open_routine_note(
+            target.bot,
+            crate::bots::routine_note::NoteSource::Instructions(target.schedule),
+            &name,
+        )
     }
 }
 

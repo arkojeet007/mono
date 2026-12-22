@@ -10,6 +10,8 @@ pub mod bot_worker;
 pub mod capacity;
 pub mod carrier;
 #[cfg(all(feature = "cloud-bot-preview", windows))]
+mod cloud_inbox;
+#[cfg(all(feature = "cloud-bot-preview", windows))]
 mod cloud_requests;
 #[cfg(all(feature = "cloud-bot-preview", windows, not(test)))]
 mod cloud_route;

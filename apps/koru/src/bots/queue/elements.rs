@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! A single element tree supplies the list, card, menu and recovery views.
 use super::*;
-use koru_ai_ui::importance;
 mod history_view;
+mod quiet;
 use crate::bots::{faces::FaceLeaf, view::controls::ButtonLeaf};
 use Key::*;
 use chrono::{Datelike, Timelike};
@@ -58,17 +58,13 @@ impl Leaf for Complete {
     }
 }
 
-fn tab_label(l: Lang, key: Key, count: u64) -> String {
-    let label = t(l, key);
-    if count == 0 {
-        label.into()
-    } else {
-        format!("{label} · {}", number(l, count))
-    }
-}
-pub(super) fn pitch() -> f32 {
+pub(super) fn pitch(quiet: bool) -> f32 {
     let ui = koru_draw::theme::role::ui().metrics.line_height;
-    (ui * 2.).max(56.)
+    if quiet {
+        ui.max(43.)
+    } else {
+        (ui * 2.).max(56.)
+    }
 }
 
 mod filters;
@@ -127,7 +123,7 @@ struct Page<'a> {
 
 impl Page<'_> {
     fn id(&mut self, action: Action) -> Id {
-        let key = self.view.key_for(action);
+        let key = self.view.control_key(action);
         self.controls.push((key, action));
         key
     }
@@ -178,23 +174,6 @@ impl Page<'_> {
                     .w(Metric::new("CARD_TOOL", 32.));
                 return (button, 32.);
             }
-        }
-        if let Action::Tab(tab) = a {
-            let selected = self.view.directory.as_ref().map(|d| d.tab) == tab;
-            let visible = label.replace(" · ", "  ");
-            let pad = Space::Px(13.);
-            let width = crate::input_engine::with(|e| {
-                (e.simple_layout(&visible, koru_draw::theme::role::row())
-                    .width()
-                    + 2. * px(pad)
-                    + 2.)
-                    .ceil()
-                    .min(self.width)
-            });
-            let chip = crate::bots::roster::inbox::scope_chip(self.id(a), &visible, selected, pad)
-                .name_text(label)
-                .w(Length::Runtime(width, "thread tab label"));
-            return (chip, width);
         }
         let style = match a {
             Action::Start
@@ -291,15 +270,13 @@ impl Page<'_> {
         let mut style = InputStyle::form(focused);
         let result =
             self.view.attached.is_none() && matches!(self.view.id(), Some(CardId::Result(_)));
-        if result && self.view.floating {
+        if self.view.current.is_none() || result {
             style.border = None;
             style.fill = None;
-        } else if result {
-            style.radius = 18.;
         }
         leaf(
-            if self.view.directory.is_some() {
-                "Thread search"
+            if self.view.current.is_none() {
+                "Inbox search"
             } else {
                 "Card answer"
             },
@@ -319,49 +296,74 @@ impl Page<'_> {
         .focusable()
         .action(koru_draw::el::Action::Focus)
     }
-    fn floating_reply(&mut self, field: El, ready: bool) -> El {
+    fn review_reply(&mut self, field: El, ready: bool, address: Address) -> El {
         let recording = self.view.recording.is_some();
-        let plus = self
-            .nav_action(
-                Action::AddContext,
-                t(self.lang, AiComposerAddContext).into(),
-                vec![
-                    icon(icons::PLUS, IconSize::S)
-                        .decorative()
-                        .ink(Ink::Secondary),
-                ],
-            )
-            .pad_x(Space::S1_5);
-        let voice = self
-            .nav_action(
-                Action::Dictate,
-                t(
-                    self.lang,
-                    if recording {
-                        AiDictationStop
-                    } else {
-                        AiDictate
-                    },
+        let mut parts = vec![];
+        if self.view.floating {
+            let plus = self
+                .nav_action(
+                    Action::AddContext,
+                    t(self.lang, AiComposerAddContext).into(),
+                    vec![
+                        icon(icons::PLUS, IconSize::S)
+                            .decorative()
+                            .ink(Ink::Secondary),
+                    ],
                 )
-                .into(),
-                vec![
-                    icon(
+                .pad_x(Space::S1_5);
+            let voice = self
+                .nav_action(
+                    Action::Dictate,
+                    t(
+                        self.lang,
                         if recording {
-                            icons::STOP
+                            AiDictationStop
                         } else {
-                            icons::MICROPHONE
+                            AiDictate
                         },
-                        IconSize::S,
                     )
-                    .decorative()
-                    .ink(if recording {
-                        Ink::Accent
-                    } else {
-                        Ink::Secondary
-                    }),
-                ],
-            )
-            .pad_x(Space::S1_5);
+                    .into(),
+                    vec![
+                        icon(
+                            if recording {
+                                icons::STOP
+                            } else {
+                                icons::MICROPHONE
+                            },
+                            IconSize::S,
+                        )
+                        .decorative()
+                        .ink(if recording {
+                            Ink::Accent
+                        } else {
+                            Ink::Secondary
+                        }),
+                    ],
+                )
+                .pad_x(Space::S1_5);
+            parts.extend([plus, field.fill(), voice]);
+        } else {
+            if let Some(n) = address
+                .bot
+                .filter(|_| !address.room)
+                .map(|bot| self.view.bot_waiting(bot))
+                .filter(|n| *n > 0)
+            {
+                let label = number(self.lang, n);
+                let pill =
+                    crate::input_engine::with(|e| koru_ai_ui::QueuePill::control(e, label.clone()));
+                parts.push(
+                    pill.id(self.id(Action::OpenThread))
+                        .hit()
+                        .focusable()
+                        .action(koru_draw::el::Action::Click)
+                        .action(koru_draw::el::Action::Focus)
+                        .semantics(Role::Button)
+                        .name_text(format!("{} · {label}", t(self.lang, BotsReviewBackToChat))),
+                );
+            }
+            parts.push(field.fill());
+        }
         let ready = ready && !recording;
         let glyph = icon(icons::ARROW_UP, IconSize::S)
             .decorative()
@@ -380,16 +382,13 @@ impl Page<'_> {
         .w(Metric::new("REPLY_SEND", 28.))
         .h(Metric::new("REPLY_SEND", 28.))
         .pad_x(Space::S1_5);
-        let content = across(
-            self.lang,
-            "Reply composer",
-            vec![plus, field.fill(), voice, send],
-        )
-        .gap(Space::S1)
-        .h(Metric::new("REPLY_FIELD", 42.))
-        .pad_x(Space::S2)
-        .radius(Radius::Full)
-        .bg(Surface::Raised);
+        parts.push(send);
+        let content = across(self.lang, "Reply composer", parts)
+            .gap(Space::S1)
+            .h(Metric::new("REPLY_FIELD", 42.))
+            .pad_x(Space::S2)
+            .radius(Radius::Full)
+            .bg(Surface::Raised);
         col("Reply field")
             .radius(Radius::Full)
             .pad(Space::Px(1.))
@@ -401,18 +400,27 @@ impl Page<'_> {
             .child(content)
     }
 
-    fn chip_label(&self, c: &Chip) -> String {
+    fn chip_label(lang: Lang, c: &Chip) -> String {
         match c.filter {
-            Filter::Chats(_) => t(self.lang, ChatsTitle).to_owned(),
-            Filter::Room(_) => self.room_label(&c.label),
+            Filter::Chats(_) => t(lang, ChatsTitle).to_owned(),
+            Filter::Room(_) => Self::room_label(lang, &c.label),
             _ => c.label.clone(),
         }
     }
-    fn nav_action(&mut self, a: Action, label: String, mut parts: Vec<El>) -> El {
+    fn nav_action(&mut self, a: Action, label: String, parts: Vec<El>) -> El {
+        let button = self.nav_target(a, label, parts);
+        if self.view.hot == Some(a) || (self.view.focus == Some(a) && koru_draw::focus::shown()) {
+            button.bg(Surface::Hover)
+        } else {
+            button
+        }
+    }
+
+    fn nav_target(&mut self, a: Action, label: String, mut parts: Vec<El>) -> El {
         if self.lang.is_rtl() {
             parts.reverse();
         }
-        let mut button = row("Queue navigation")
+        row("Queue navigation")
             .id(self.id(a))
             .items_center()
             .gap(Space::S1_5)
@@ -424,11 +432,7 @@ impl Page<'_> {
             .action(koru_draw::el::Action::Focus)
             .semantics(Role::Button)
             .name_text(label)
-            .children(parts);
-        if self.view.hot == Some(a) || (self.view.focus == Some(a) && koru_draw::focus::shown()) {
-            button = button.bg(Surface::Hover);
-        }
-        button
+            .children(parts)
     }
 
     fn menu_item(&mut self, a: Action, symbol: char, label: impl Into<String>) -> El {
@@ -491,6 +495,7 @@ impl Page<'_> {
             .semantics(Role::Menu)
             .name(QueueActions);
         match menu {
+            Menu::Calendar => return page.child(self.calendar_grid()),
             Menu::Context => {
                 use koru_ai_ui::ComputerPickerKind;
                 page = page
@@ -560,61 +565,35 @@ impl Page<'_> {
                     }
                 }
             }
-            Menu::Importance => {
-                if let Some(card) = &v.current
-                    && !card.settled
-                    && v.supports_importance()
-                    && let Some(routine) = card.card.address.routine
-                {
-                    page = page.child(Self::menu_caption(w(QueueResultPriority)));
-                    for level in importance::LEVELS {
-                        let (symbol, name) = priority_parts(l, level);
-                        page = page.child(self.menu_choice(
-                            Action::SetImportance(level),
-                            Some(symbol),
-                            name.into(),
-                            None,
-                            level == card.card.address.order.level,
-                        ));
-                    }
-                    if !v.floating
-                        && v.catalog
-                            .iter()
-                            .any(|r| r.share.routine == routine && !r.deleted)
-                    {
-                        page = page.child(divider(Line::Divider)).child(self.menu_item(
-                            Action::Edit(routine),
-                            icons::PENCIL,
-                            w(DelegateScheduleEditTitle),
-                        ));
-                    }
-                }
-            }
             Menu::Confirm(_) => unreachable!("clear is a modal prompt"),
             Menu::Chips => {
-                for c in v.chips.iter().filter(|c| c.count != 0) {
-                    page = page.child(self.button(
-                        Action::Filter(Some(c.filter)),
-                        format!("{} · {}", self.chip_label(c), number(l, c.count)),
-                    ));
+                // The underlying layout has already fitted the chips and promoted
+                // the active filter. Use those exact choices after every resize.
+                let visible: Vec<_> = v
+                    .controls
+                    .iter()
+                    .filter_map(|(_, action)| match action {
+                        Action::Filter(Some(filter)) => Some(*filter),
+                        _ => None,
+                    })
+                    .collect();
+                for c in v
+                    .chips
+                    .iter()
+                    .filter(|c| c.count > 0 && !visible.contains(&c.filter))
+                {
+                    page = page.child(self.overflow_choice(c));
                 }
             }
             Menu::Bot(bot) => {
                 if let Some((all, shares, clear)) = &v.frozen {
-                    let name = v
-                        .snapshot
-                        .as_ref()
-                        .and_then(|s| s.bots.iter().find(|b| b.id.as_uuid() == bot))
-                        .map_or_else(|| w(BotsTitle), |b| b.config.name.as_str());
-                    page = page
-                        .child(Self::menu_caption(fill(w(QueueBotWaiting), &[name])))
-                        .child(self.menu_choice(
-                            Action::Filter(None),
-                            Some(icons::STACK),
-                            w(BotsRoutineAll).into(),
-                            Some(*all),
-                            !matches!(v.filter, Some(Filter::Routine(_))),
-                        ));
+                    page = page.child(self.menu_choice(
+                        Action::Filter(None),
+                        Some(icons::STACK),
+                        w(BotsRoutineAll).into(),
+                        Some(*all),
+                        !matches!(v.filter, Some(Filter::Routine(_))),
+                    ));
                     let mut first = true;
                     for info in shares
                         .iter()
@@ -646,7 +625,7 @@ impl Page<'_> {
                 }
             }
             Menu::Row(id) => {
-                if let Some((_, shares, _)) = &v.frozen
+                if let Some((_, shares, all)) = &v.frozen
                     && let Some(row) = v.menu_address(id)
                     && let Some(info) = shares
                         .iter()
@@ -654,11 +633,19 @@ impl Page<'_> {
                 {
                     let s = &info.share;
                     page = page.child(Self::menu_caption(&s.name));
-                    if let Some(sequence) = info.through_sequence.filter(|_| s.results > 0) {
+                    if let Some(boundary) = info
+                        .through_sequence
+                        .map(Boundary::Sequence)
+                        .or_else(|| {
+                            all.map(|c| c.boundary)
+                                .filter(|b| matches!(b, Boundary::Cards(_)))
+                        })
+                        .filter(|_| s.results > 0)
+                    {
                         let clear = Clear {
                             bot: info.bot,
                             routine: Some(s.routine),
-                            sequence,
+                            boundary,
                             count: s.results,
                             pause: None,
                         };
@@ -708,8 +695,8 @@ impl Page<'_> {
         }
     }
 
-    fn room_label(&self, name: &str) -> String {
-        let kind = t(self.lang, QueueRoom);
+    fn room_label(lang: Lang, name: &str) -> String {
+        let kind = t(lang, QueueRoom);
         if name.trim().is_empty() {
             kind.to_owned()
         } else {
@@ -721,7 +708,7 @@ impl Page<'_> {
         let s = self.view.snapshot.as_ref();
         if a.room {
             if let Some(r) = s.and_then(|s| s.rooms.iter().find(|r| r.thread == a.thread)) {
-                return (self.room_label(&r.title), None);
+                return (Self::room_label(self.lang, &r.title), None);
             }
             let label = s
                 .and_then(|s| {
@@ -732,7 +719,7 @@ impl Page<'_> {
                 })
                 .map(|r| r.title.clone())
                 .unwrap_or_default();
-            return (self.room_label(&label), None);
+            return (Self::room_label(self.lang, &label), None);
         }
         s.and_then(|s| s.bots.iter().find(|b| Some(b.id.as_uuid()) == a.bot))
             .map(|b| (b.config.name.clone(), Some(b.avatar())))
@@ -779,8 +766,12 @@ impl Page<'_> {
         z: &SystemZone,
     ) -> El {
         let (name, face) = self.source(a);
-        let mark = self.avatar(a, &name, face);
         let id = a.order.id;
+        if self.view.quiet_inbox() && !draft {
+            let mark = self.small_avatar(a.thread, a.room, &name, face);
+            return self.quiet_row(Action::View(id), mark, title, &name, &status, false);
+        }
+        let mark = self.avatar(a, &name, face);
         let key = self.id(if draft {
             Action::Draft(id)
         } else {
@@ -799,6 +790,12 @@ impl Page<'_> {
         if draft {
             source = format!("{} · {name}", t(self.lang, QueueAlready));
         }
+        let menu = (!draft && matches!(id, CardId::Result(_))).then(|| {
+            (
+                self.view.control_key(Action::More(id)),
+                self.more_button(id),
+            )
+        });
         koru_ai_ui::waiting_row(
             key,
             mark,
@@ -807,31 +804,46 @@ impl Page<'_> {
             &status,
             self.lang.is_rtl(),
             draft,
+            menu,
         )
     }
 
     fn more_button(&mut self, id: CardId) -> El {
         let action = Action::More(id);
-        let button = self
-            .nav_action(
-                action,
-                t(self.lang, QueueActions).to_owned(),
-                vec![
-                    icon(icons::DOTS_THREE, IconSize::S)
-                        .decorative()
-                        .ink(Ink::Secondary),
-                ],
-            )
-            .pad_x(Space::S2)
-            .pad_y(Space::S2);
-        if self.view.menu == Some(Menu::Row(id)) {
-            button.bg(Surface::Selected)
+        let visible = !self.view.quiet_inbox()
+            || self.view.menu == Some(Menu::Row(id))
+            || [self.view.hot, self.view.focus]
+                .into_iter()
+                .flatten()
+                .any(|a| a == action || a == Action::View(id));
+        let label = t(self.lang, QueueActions).to_owned();
+        let glyph = if visible {
+            vec![
+                icon(icons::DOTS_THREE, IconSize::S)
+                    .decorative()
+                    .ink(Ink::Secondary),
+            ]
         } else {
-            button
-        }
+            vec![]
+        };
+        let button = if self.view.quiet_inbox() {
+            self.nav_target(action, label, glyph)
+                .states(&quiet::RESULT_TARGET)
+        } else {
+            let button = self.nav_action(action, label, glyph);
+            if self.view.menu == Some(Menu::Row(id)) {
+                button.bg(Surface::Selected)
+            } else {
+                button
+            }
+        };
+        button
+            .pad_x(Space::S2)
+            .w(Metric::new("QUEUE_MORE", px(Space::S8)))
+            .pad_y(Space::S2)
     }
 
-    fn list(&mut self, rows: &Rows) -> El {
+    fn list(&mut self, rows: &Rows, show_empty: bool) -> El {
         let l = self.lang;
         let w = |k| t(l, k);
         let v = self.view;
@@ -839,7 +851,11 @@ impl Page<'_> {
         let mut page = col("Needs you").gap(Space::S2);
         let n = total(rows.total);
         let s = v.session.borrow();
-        if n == 0 {
+        if n == 0 && !show_empty {
+            // Other sections are populated or still loading. Keep local drafts below.
+        } else if n == 0 && !v.search.borrow().raw_text().trim().is_empty() {
+            page = page.child(note(w(ThreadNone)));
+        } else if n == 0 {
             let mut empty = col("Empty queue")
                 .items_center()
                 .gap(Space::S5)
@@ -864,10 +880,7 @@ impl Page<'_> {
             if v.supports_history() {
                 empty = empty.child(self.actions(
                     "Empty queue actions",
-                    vec![
-                        (Action::Return, w(QueueBackChat).into()),
-                        (Action::ViewHistory, w(QueueHistory).into()),
-                    ],
+                    vec![(Action::Return, w(QueueBackChat).into())],
                 ));
             }
             // Let the stack grow and scroll when translations wrap. A
@@ -893,10 +906,14 @@ impl Page<'_> {
             let mut body = col("Waiting items")
                 .id(Id::surface("waiting", "rows"))
                 .semantics(Role::List)
-                .name(AssignmentNeedsYou);
+                .name(if v.quiet_inbox() {
+                    QueueNeedsMe
+                } else {
+                    AssignmentNeedsYou
+                });
             // A fixed minimum row height and two single lines give exact
             // spacer heights without shaping text beyond the viewport.
-            let pitch = pitch();
+            let pitch = pitch(v.quiet_inbox());
             let len = rows.rows.len();
             let visible = (v.viewport.1 / pitch).ceil() as usize + 12;
             let start = ((v.content_scroll() / pitch) as usize)
@@ -909,8 +926,10 @@ impl Page<'_> {
                 );
             }
             let mut level = None;
+            let priorities = v.supports_importance()
+                && rows.rows.iter().any(|r| !r.first.order.level.is_normal());
             for r in &rows.rows[start..end] {
-                if v.supports_importance() && level != Some(r.first.order.level) {
+                if priorities && level != Some(r.first.order.level) {
                     let next = r.first.order.level;
                     level = Some(next);
                     let (symbol, label) = priority_parts(l, next);
@@ -946,13 +965,7 @@ impl Page<'_> {
                     }),
                     &[&number(l, r.count)],
                 );
-                let line = self.waiting(r.first, label, status, false, z);
-                if matches!(r.first.order.id, CardId::Result(_)) {
-                    let more = self.more_button(r.first.order.id);
-                    body = body.child(across(l, "Waiting result", vec![line.fill(), more]));
-                } else {
-                    body = body.child(line);
-                }
+                body = body.child(self.waiting(r.first, label, status, false, z));
             }
             if end < len {
                 body = body.child(
@@ -1066,11 +1079,7 @@ impl Page<'_> {
             if !opened.settled && address.routine.is_some() {
                 top.push(self.more_button(opened.id()));
             }
-            let priority = self.priority(opened);
             let schedule = self.schedule(opened, narrow);
-            let priority_visible = priority.is_some();
-            // Keep the measurement and priority controls beside the source when
-            // they fit. Give the schedule and pager their own row on small cards.
             let source_width = crate::input_engine::with(|engine| {
                 engine
                     .simple_layout(&meta, koru_draw::theme::role::meta())
@@ -1106,9 +1115,6 @@ impl Page<'_> {
                 );
             }
             let mut tools = Vec::new();
-            if let Some(button) = priority {
-                tools.push(button);
-            }
             let inline_pager = narrow && schedule.is_some();
             if let Some(schedule) = schedule {
                 if !narrow {
@@ -1118,9 +1124,6 @@ impl Page<'_> {
             }
             let stacked = narrow || self.width < 560. && !tools.is_empty();
             if !stacked {
-                if priority_visible {
-                    details.push(note("·"));
-                }
                 details.append(&mut tools);
             }
             let identity = col("Card identity")
@@ -1254,50 +1257,19 @@ impl Page<'_> {
         })
     }
 
-    fn priority(&mut self, opened: &Opened) -> Option<El> {
-        let v = self.view;
-        let a = opened.card.address;
-        if opened.settled
-            || v.problem.is_some()
-            || v.pending.is_some()
-            || v.seek.is_some()
-            || v.session.borrow().retries.contains_key(&Some(opened.id()))
-            || !v.supports_importance()
-            || a.bot.is_none()
-            || !a
-                .routine
-                .is_some_and(|id| !v.catalog.iter().any(|r| r.share.routine == id && r.deleted))
-        {
-            return None;
-        }
-        let (symbol, label) = priority_parts(self.lang, a.order.level);
-        Some(self.nav_action(
-            Action::Importance,
-            label.into(),
-            vec![
-                icon(symbol, IconSize::S).decorative().ink(Ink::Secondary),
-                text(label).role(roles::META).ink(Ink::Secondary).truncate(),
-                icon(icons::CARET_DOWN, IconSize::S)
-                    .decorative()
-                    .ink(Ink::Secondary),
-            ],
-        ))
-    }
-
     fn navigation(&mut self) -> El {
         let v = self.view;
         let l = self.lang;
         let rtl = l.is_rtl();
-        let count = v
-            .snapshot
-            .as_ref()
-            .and_then(|s| s.waiting.as_ref())
-            .or(v.rows.as_ref())
-            .map(|r| total(r.total));
-        let label = match (v.current.as_ref(), count) {
-            (Some(_), Some(n)) => fill(t(l, QueueAllWaiting), &[&number(l, n)]),
-            _ => t(l, Back).to_owned(),
-        };
+        let label = t(
+            l,
+            if v.returns_to_chat() {
+                QueueBackChat
+            } else {
+                QueueBackInbox
+            },
+        )
+        .to_owned();
         let back = {
             self.nav_action(
                 Action::Back,
@@ -1320,11 +1292,7 @@ impl Page<'_> {
         let Some(card) = v.current.as_ref() else {
             return across(l, "Back to queue", vec![back, spacer()]);
         };
-        let mut tools = Vec::new();
-        if let Some(priority) = self.priority(card) {
-            tools.push(priority);
-        }
-        tools.extend(self.pager(card));
+        let tools = self.pager(card);
         if self.width < 420. && !tools.is_empty() {
             return col("Card navigation")
                 .gap(Space::S1)
@@ -1384,6 +1352,118 @@ impl Page<'_> {
         }
         tools
     }
+    // The host owns the pass, receipt and draft. The Bot's review builds
+    // the same page header, pager and action strip used inside a chat.
+    fn review_page(&mut self, opened: &Opened, can_send: bool) -> (El, Option<El>) {
+        use koru_ai_ui::{ReviewArrow, ReviewPart as Part, ReviewRunFacts, ReviewSpec};
+        let v = self.view;
+        let l = self.lang;
+        let w = |k| t(l, k);
+        let a = opened.card.address;
+        let item = &opened.card.item;
+        let (source, face) = self.source(a);
+        let subtitle = format!("{source} · {}", date(l, &v.zone, a.order.at_ms));
+        let n = v.rows.as_ref().map_or(0, |r| total(r.total));
+        let at = (v.previous_cards.len() as u64 + 1).min(n);
+        let position = (n > 0).then(|| fill(w(AiFindCount), &[&number(l, at), &number(l, n)]));
+        let routine = v
+            .catalog
+            .iter()
+            .find(|r| Some(r.share.routine) == a.routine && !r.deleted);
+        let next = routine
+            .filter(|r| r.share.enabled)
+            .and_then(|r| r.share.next_due_ms)
+            .map(|ms| fill(w(BotsRoutineNextAt), &[&date(l, &v.zone, ms)]));
+        let arrow = |part, enabled, label| ReviewArrow {
+            part,
+            enabled,
+            name: w(label),
+        };
+        let mut decisions = vec![];
+        let mut tools = vec![];
+        if can_send {
+            decisions.push((Part::Ok, w(BotsReviewOk).into(), !v.draft().has_text()));
+            if item.revision > 0 {
+                decisions.push((Part::RunAgain, w(BotsReviewRunAgain).into(), false));
+            }
+            tools.push(arrow(Part::Copy, true, AiReplyCopy));
+            tools.push(arrow(Part::Save, true, BotsSave));
+        }
+        if v.seek.is_none() && v.problem.is_none() {
+            decisions.push((Part::Skip, w(QueueNext).into(), false));
+        }
+        let action = |part| {
+            Some(match part {
+                Part::Previous => Action::PreviousCard,
+                Part::Next => Action::NextCard,
+                Part::Close => Action::Back,
+                Part::Count => Action::Menu(a.bot?),
+                Part::RunDetails => Action::RunDetails,
+                Part::RoutineMetrics => Action::Metrics(a.routine?),
+                Part::EditRoutine => Action::Edit(a.routine?),
+                Part::Ok => Action::Done,
+                Part::RunAgain => Action::Run,
+                Part::Skip => Action::Next,
+                Part::Copy => Action::CopyResult,
+                Part::Save => Action::Save,
+                _ => return None,
+            })
+        };
+        let ready = v.seek.is_none() && v.pending.is_none() && v.problem.is_none();
+        let spec = ReviewSpec {
+            id: Uuid::from_u128(v.owner.as_u128() ^ u128::from(v.opening)),
+            title: if item.name.trim().is_empty() {
+                &source
+            } else {
+                &item.name
+            },
+            subtitle: Some(&subtitle),
+            rtl: l.is_rtl(),
+            next: next.as_deref(),
+            run: opened.run.as_deref().map(|report| ReviewRunFacts {
+                lang: l,
+                report,
+                open: v.menu == Some(Menu::RunDetails),
+                turn: 0.,
+            }),
+            face: face.map(|id| (id, source.as_str())),
+            needs_you: None,
+            position: position.as_deref(),
+            count_menu: a.bot.map(|_| w(BotsReviewCountMenu)),
+            filter: None,
+            arrows: vec![
+                arrow(Part::Previous, ready && at > 1, BotsReviewPrevious),
+                arrow(Part::Next, ready && at < n, BotsReviewNext),
+            ],
+            hint: None,
+            footer_width: Some(self.width),
+            tools: &tools,
+            documents: &[],
+            open: "",
+            actions: &decisions,
+            metrics: routine.map(|_| w(MetricsView)),
+            edit: routine.map(|_| (w(DelegateScheduleEditTitle), w(DelegateScheduleEditTitle))),
+            focused: decisions
+                .iter()
+                .map(|x| x.0)
+                .chain(tools.iter().map(|x| x.part))
+                .find(|p| action(*p) == v.focus),
+            busy: false,
+            page: Some(w(if v.returns_to_chat() {
+                QueueBackChat
+            } else {
+                QueueBackInbox
+            })),
+        };
+        crate::input_engine::with(|engine| {
+            spec.elements(engine, self.width, |part, key| {
+                if let Some(a) = action(part) {
+                    self.controls.push((key, a));
+                }
+            })
+        })
+    }
+
     fn card(&mut self, opened: &Opened) -> El {
         let v = self.view;
         let l = self.lang;
@@ -1397,16 +1477,14 @@ impl Page<'_> {
             && !retry
             && v.seek.is_none()
             && !opened.settled;
-        let mut header = self.card_header(opened);
-        if v.attached.is_some()
-            && let Some(button) = self.priority(opened)
-        {
-            header = col("Card with importance")
-                .gap(Space::S1)
-                .child(header)
-                .child(button);
-        }
-        if !v.floating
+        let shared = v.shared_review();
+        let (mut header, shared_actions) = if shared {
+            self.review_page(opened, can_send)
+        } else {
+            (self.card_header(opened), None)
+        };
+        if !shared
+            && !v.floating
             && v.attached.is_none()
             && !opened.settled
             && let Some(id) = address.routine
@@ -1580,9 +1658,12 @@ impl Page<'_> {
                 text(opened.text.clone()).wrap()
             } else {
                 crate::input_engine::with(|engine| {
-                    v.review_body
-                        .borrow_mut()
-                        .element(engine, &opened.text, self.width)
+                    v.review_body.borrow_mut().element(
+                        engine,
+                        item.occurrence,
+                        &opened.text,
+                        self.width,
+                    )
                 })
             });
             if let Some(c) = &item.shown_card {
@@ -1628,7 +1709,9 @@ impl Page<'_> {
         }
         let mut bottom = col("Review footer").gap(if v.floating { Space::S3 } else { Space::S2 });
         let has_actions = !footer.is_empty();
-        if has_actions {
+        if shared {
+            bottom = bottom.children(shared_actions);
+        } else if has_actions {
             bottom = bottom
                 .child(divider(Line::Divider))
                 .child(self.actions("Card actions", footer));
@@ -1642,8 +1725,8 @@ impl Page<'_> {
                 w(AiReplyReply).into()
             };
             let field = self.field(0, &placeholder);
-            if v.floating {
-                bottom = bottom.child(self.floating_reply(field, draft.has_text()));
+            if v.floating || shared {
+                bottom = bottom.child(self.review_reply(field, draft.has_text(), address));
             } else if draft.has_text() {
                 let (send, width) = self.action(Action::Reply, w(AiComposerSend).into());
                 bottom = bottom.child(if width + 150. <= self.width {
@@ -1683,14 +1766,13 @@ impl Page<'_> {
             None => waiting.total,
         }
     }
-    fn list_header(&mut self, count: Count, start: bool) -> El {
+    fn list_header(&mut self) -> El {
         let l = self.lang;
-        let name = self
-            .view
+        let v = self.view;
+        let name = v
             .root
             .and_then(|id| {
-                self.view
-                    .snapshot
+                v.snapshot
                     .as_ref()?
                     .bots
                     .iter()
@@ -1703,146 +1785,73 @@ impl Page<'_> {
             .semantics(Role::Heading)
             .name_text(name.to_owned());
         let mut page = col("Queue heading").gap(Space::S4);
-        // The companion toolbar already names the workspace Inbox.
-        if !self.view.floating || self.view.root.is_some() {
-            if start {
-                let (go, width) = self.action(Action::Start, t(l, QueueGo).into());
-                if self.width >= width + 205. {
-                    page = page.child(across(l, "Review queue", vec![heading.fill(), go]));
-                } else {
-                    page = page.child(heading).child(go);
-                }
-            } else {
-                page = page.child(heading);
-            }
+        if v.root.is_some() {
+            return page.child(heading);
         }
-        let label = tab_label(l, AssignmentNeedsYou, total(count));
-        let tab = if let Some(progress) = self.view.progress().filter(|_| self.view.seek.is_none())
-        {
-            let tabs = self.actions(
-                "Thread tabs",
-                vec![
-                    (Action::Tab(None), label),
-                    (
-                        Action::Tab(Some(threads::Tab::InProgress)),
-                        tab_label(l, ThreadProgress, progress.in_progress),
-                    ),
-                    (Action::Tab(Some(threads::Tab::All)), t(l, QueueAll).into()),
-                ],
-            );
-            if self.view.floating || self.view.directory.is_some() || total(count) == 0 {
-                return page.child(tabs);
-            }
-            return page.child(tabs).child(note(format!(
-                "{} · {}",
-                fill(t(l, QueueAnswer), &[&number(l, count.to_answer)]),
-                fill(t(l, QueueRead), &[&number(l, count.to_read)])
-            )));
+        let heading = if v.supports_history() {
+            let today = history::local_day(&v.zone);
+            self.dated_heading(heading, today, today, Action::ViewHistory)
         } else {
-            title(label.clone())
-                .id(Id::surface("waiting", "heading"))
-                .semantics(Role::Heading)
-                .name_text(label)
+            heading
         };
-        if self.view.floating || total(count) == 0 {
-            return page.child(tab);
+        let mut parts = vec![
+            icon(icons::SEARCH, IconSize::S)
+                .decorative()
+                .ink(Ink::Secondary),
+            self.field(0, t(l, QueueSearch)).fill(),
+        ];
+        if !v.search.borrow().raw_text().is_empty() {
+            parts.push(
+                self.nav_action(
+                    Action::ClearSearch,
+                    t(l, QueueClearSearch).into(),
+                    vec![
+                        icon(icons::WINDOW_CLOSE, IconSize::S)
+                            .decorative()
+                            .ink(Ink::Secondary),
+                    ],
+                )
+                .pad_x(Space::S1_5),
+            );
         }
-        let split = note(format!(
-            "{} · {}",
-            fill(t(l, QueueAnswer), &[&number(l, count.to_answer)]),
-            fill(t(l, QueueRead), &[&number(l, count.to_read)])
-        ));
-        if self.width >= 460. {
-            page.child(across(l, "Waiting counts", vec![tab.fill(), split]))
+        let field = across(l, "Search Inbox", parts)
+            .gap(Space::S0_5)
+            .pad_x(Space::S2)
+            .radius(Radius::M)
+            .bg(Surface::Raised);
+        let search = col("Inbox search border")
+            .radius(Radius::M)
+            .pad(Space::Px(1.))
+            .bg(if v.focus == Some(Action::Input(0)) {
+                Surface::Selected
+            } else {
+                Surface::Chip
+            })
+            .child(field);
+        page = if v.floating && !v.supports_history() {
+            page.child(search)
+        } else if self.width >= 810.
+            || (!v.supports_history()
+                && self.width >= 300.
+                && (self.width >= 470. || name.len() <= 10))
+        {
+            page.child(across(
+                l,
+                "Inbox title",
+                vec![
+                    heading.fill(),
+                    search.w(Length::Runtime(
+                        (self.width * 0.60).min(246.),
+                        "Inbox search width",
+                    )),
+                ],
+            ))
         } else {
-            page.child(col("Waiting counts").gap(Space::S1).child(tab).child(split))
-        }
+            page.child(heading).child(search)
+        };
+        page
     }
-    fn threads(&mut self, d: &directory::Directory) -> El {
-        let l = self.lang;
-        let v = self.view;
-        let count = v.snapshot.as_ref().and_then(|s| s.waiting.as_ref()).map_or(
-            Count {
-                to_answer: 0,
-                to_read: 0,
-            },
-            |r| r.total,
-        );
-        let mut body = col("Workspace threads")
-            .gap(Space::S2)
-            .child(self.list_header(count, false))
-            .child(self.field(0, t(l, ThreadSearch)));
-        if let Some(page) = &d.page {
-            if page.items.is_empty() {
-                body = body.child(note(t(
-                    l,
-                    if d.tab == threads::Tab::InProgress
-                        && v.inputs[0].borrow().raw_text().trim().is_empty()
-                    {
-                        ThreadIdle
-                    } else {
-                        ThreadNone
-                    },
-                )));
-            }
-            for item in &page.items {
-                let bot = v
-                    .snapshot
-                    .as_ref()
-                    .and_then(|s| s.bots.iter().find(|b| Some(b.id.as_uuid()) == item.bot));
-                let face = if item.room {
-                    self.room_faces(item.thread, 36)
-                        .map(|faces| leaf("Room faces", faces).decorative())
-                } else {
-                    bot.map(|b| {
-                        leaf(
-                            "Thread Bot",
-                            FaceLeaf::still(b.avatar(), &b.config.name, FACE),
-                        )
-                        .decorative()
-                    })
-                };
-                let title =
-                    if item.title.trim().is_empty() || item.title == koru_ai_core::NEW_CHAT_TITLE {
-                        t(
-                            l,
-                            if item.kind == "main" {
-                                ThreadMain
-                            } else {
-                                ChatsNew
-                            },
-                        )
-                    } else {
-                        &item.title
-                    };
-                let time = if item.activity_ms > 0 {
-                    date(l, &v.zone, item.activity_ms)
-                } else {
-                    String::new()
-                };
-                body = body.child(
-                    koru_chats_ui::inbox::ThreadRow {
-                        key: self.id(Action::Conversation(item.thread)),
-                        lang: l,
-                        title,
-                        source: bot.map(|b| b.config.name.as_str()),
-                        time: &time,
-                        activity: Some(item),
-                        selected: false,
-                        unread: crate::mainview::thread_unread(item, false),
-                    }
-                    .element(face, None),
-                );
-            }
-            if page.next.is_some() && !v.reading && !v.dirty {
-                body = body.child(self.button(Action::MoreThreads, t(l, BotsMoreConversations)));
-            }
-        }
-        if v.problem.is_none() && (d.page.is_none() || v.reading) {
-            body = body.child(note(t(l, BotsLoading)));
-        }
-        body
-    }
+
     fn tree(&mut self) -> El {
         let v = self.view;
         let l = self.lang;
@@ -1866,16 +1875,20 @@ impl Page<'_> {
                 return page;
             }
         }
-        if let Some(d) = &v.directory {
-            return page.child(self.threads(d));
-        }
-        if let Some(history) = &v.history {
+        if let Some(history) = &v.history
+            && (!history.from_live || v.problem.is_some())
+        {
             return page.child(self.history(history));
         }
-        if !v.floating && v.attached.is_none() && (v.current.is_some() || v.filter.is_some()) {
+        if !v.shared_review() && !v.floating && v.attached.is_none() && v.current.is_some() {
             page = page.child(self.navigation());
         }
-        if let Some(ask) = v.notice {
+        // Clearing a group must not insert a banner above the Inbox and
+        // shift every hit target. Keep the receipt below the list instead.
+        let list_clear = v.at_inbox_root() && v.quiet_inbox() && v.rows.is_some();
+        if let Some(ask) = v.notice
+            && !(list_clear && ask == QueueCleared)
+        {
             page = page.child(note(w(ask)));
         }
         let retry_id = {
@@ -1899,34 +1912,25 @@ impl Page<'_> {
                 vec![(Action::Retry(id), w(BotsRetry).into())],
             ));
         }
-        if let Some((name, count)) = &v.transition {
-            let mut s = if *count == 0 {
-                fill(w(QueueFinished), &[name])
-            } else {
-                fill(w(QueueLeft), &[&number(l, *count), name])
-            };
-            if let Some(next) = v.chips.iter().find(|c| Some(c.filter) == v.filter) {
-                s.push(' ');
-                s.push_str(&fill(w(QueueUpNext), &[&self.chip_label(next)]));
-            }
-            page = page.child(note(s));
-        }
         if v.attached.is_none()
             && let Some(rows) = v.rows.as_ref()
         {
-            let count = self.count(rows);
-            if v.current.is_none() {
-                let start = v.seek.is_none() && v.problem.is_none() && total(rows.total) > 0;
-                page = page.child(self.list_header(count, start));
-            }
-            if total(count) > 0 {
-                page = page.child(self.chips(total(count)));
-                if v.floating {
-                    page = page.child(divider(Line::Divider));
+            if v.current.is_none() && (v.seek.is_none() || v.opening_from_list()) {
+                if v.quiet_inbox() && v.problem.is_none() {
+                    page = self.sections(page, rows);
+                } else {
+                    page = page.child(self.list_header());
+                    if total(self.count(rows)) > 0 {
+                        let n = total(rows.total);
+                        let review = (v.problem.is_none() && n > 0).then(|| {
+                            self.action(Action::Start, fill(w(QueueGo), &[&number(l, n)]))
+                        });
+                        page = page.child(self.chips(review));
+                    }
+                    if v.problem.is_none() {
+                        page = page.child(self.list(rows, true));
+                    }
                 }
-            }
-            if v.current.is_none() && v.seek.is_none() && v.problem.is_none() {
-                page = page.child(self.list(rows));
             }
         }
         if let Some(c) = &v.current {
@@ -1942,7 +1946,6 @@ impl Page<'_> {
                     && matches!(c.id(), CardId::Result(_))
                     && v.problem.is_none()
                     && v.notice.is_none()
-                    && v.transition.is_none()
                     && v.pending.is_none()
                 {
                     self.header = Some(page.pad_top(Space::S1));
@@ -1952,7 +1955,15 @@ impl Page<'_> {
             }
             page = page.child(self.card(c));
         }
-        if v.seek.is_some() || (v.rows.is_none() && v.current.is_none()) || v.pending.is_some() {
+        if list_clear && v.notice == Some(QueueCleared) {
+            page = page.child(note(w(QueueCleared)));
+        }
+        if !v.opening_from_list()
+            && v.problem.is_none()
+            && (v.seek.is_some()
+                || (v.rows.is_none() && v.current.is_none())
+                || v.pending.is_some())
+        {
             page = page.child(note(w(BotsLoading)));
         }
         page
@@ -1960,6 +1971,31 @@ impl Page<'_> {
 }
 
 impl QueueView {
+    // Consume the pending change only when the next card or the end
+    // of the review is known. A later refresh must not repeat it.
+    pub(super) fn show_transition(&mut self) {
+        let Some((name, count)) = self.transition.take() else {
+            return;
+        };
+        let lang = crate::format::lang();
+        let mut message = if count == 0 {
+            fill(t(lang, QueueFinished), &[&name])
+        } else {
+            fill(t(lang, QueueLeft), &[&number(lang, count), &name])
+        };
+        if let Some(next) = self.chips.iter().find(|c| Some(c.filter) == self.filter) {
+            message.push(' ');
+            message.push_str(&fill(
+                t(lang, QueueUpNext),
+                &[&Page::chip_label(lang, next)],
+            ));
+        }
+        let now = Instant::now();
+        let toast = koru_ui::Toast::new(message, None, now).without_close();
+        let due = toast.deadline(now).unwrap_or(now);
+        self.transition_toast = Some((toast, due));
+    }
+
     fn content_scroll(&self) -> f32 {
         if self.menu.is_some() {
             self.menu_scroll
@@ -2002,7 +2038,7 @@ impl QueueView {
         let mut page = Page {
             view: self,
             lang,
-            width: (self.viewport.0 - 2. * px(padding)).clamp(0., 684.),
+            width: (self.viewport.0 - 2. * px(padding)).clamp(0., koru_ai_ui::CONTENT_MAX_W),
             controls: vec![],
             header: None,
             footer: None,

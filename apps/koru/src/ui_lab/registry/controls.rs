@@ -769,6 +769,7 @@ const INPUT_RECORDS: [Entry; 4] = [
                 support("koru_ui::date_grid::Calendar"),
                 support("koru_ui::date_grid::Control"),
                 support("koru_ui::date_grid::DateGrid::with_options"),
+                support("koru_ui::date_grid::Calendar::with_day_markers"),
                 support("koru_ui::date_grid::Calendar::target"),
                 support("koru_ui::date_grid::Calendar::navigation"),
                 support("koru_ui::date_grid::Calendar::enabled"),

@@ -349,11 +349,59 @@ impl Routines {
         if !self.may_control() {
             return None;
         }
-        let (revision, state) = self.confirmed(schedule)?;
-        let (enabled, doing) = match state {
-            ScheduleState::Active { .. } => (false, Doing::Pausing),
-            ScheduleState::Paused { .. } => (true, Doing::TurningOn),
-            _ => return None,
+        let on = self.enabled(schedule)?;
+        self.set_enabled(schedule, !on)
+    }
+
+    // The Inbox holds a detail directly and can open this editor without a list.
+    fn switch_source(&self, schedule: ScheduleId) -> Option<(u32, &ScheduleState)> {
+        let detail = self
+            .detail
+            .held
+            .as_ref()
+            .filter(|held| held.schedule_id == schedule)
+            .and_then(|held| match &held.live {
+                RoutineDetailLive::Current {
+                    definition_revision,
+                    state,
+                    ..
+                } => Some((*definition_revision, state)),
+                _ => None,
+            });
+        [self.confirmed(schedule), detail]
+            .into_iter()
+            .flatten()
+            .max_by_key(|(revision, _)| *revision)
+    }
+
+    pub(crate) fn enabled(&self, schedule: ScheduleId) -> Option<bool> {
+        match self.switch_source(schedule)?.1 {
+            ScheduleState::Active { .. } => Some(true),
+            ScheduleState::Paused { .. } => Some(false),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn set_enabled(&mut self, schedule: ScheduleId, enabled: bool) -> Option<Command> {
+        if !self.visible
+            || self.control_busy()
+            || (!self.may_control()
+                && self
+                    .detail
+                    .held
+                    .as_ref()
+                    .is_none_or(|held| held.schedule_id != schedule || self.detail.loading()))
+        {
+            return None;
+        }
+        let (revision, _) = self.switch_source(schedule)?;
+        if self.enabled(schedule)? == enabled {
+            return None;
+        }
+        let doing = if enabled {
+            Doing::TurningOn
+        } else {
+            Doing::Pausing
         };
         let command = koru_api_client::bot_routines::Command::Enable {
             id: uuid::Uuid::new_v4(),
@@ -392,18 +440,19 @@ impl Routines {
 
     /// Whether the Routine may be deleted: on or paused, as last confirmed.
     pub(crate) fn deletable(&self, schedule: ScheduleId) -> bool {
-        self.confirmed(schedule).is_some_and(|(_, state)| {
-            matches!(
-                state,
-                ScheduleState::Active { .. } | ScheduleState::Paused { .. }
-            )
-        })
+        self.may_control()
+            && self.confirmed(schedule).is_some_and(|(_, state)| {
+                matches!(
+                    state,
+                    ScheduleState::Active { .. } | ScheduleState::Paused { .. }
+                )
+            })
     }
 
     /// **Delete, answered yes** (2026-11-24): one command at the revision
     /// last confirmed. `None` when nothing may be sent now.
     pub(crate) fn delete_routine(&mut self, schedule: ScheduleId) -> Option<Command> {
-        if !self.may_control() || !self.deletable(schedule) {
+        if !self.deletable(schedule) {
             return None;
         }
         let (revision, _) = self.confirmed(schedule)?;
@@ -837,6 +886,26 @@ impl Routines {
             self.detail.refresh(false);
             self.reread();
             return;
+        }
+        if matches!(
+            control.action,
+            BotRoutineControlAction::Enable | BotRoutineControlAction::Pause
+        ) && let Some(held) = self
+            .detail
+            .held
+            .as_mut()
+            .filter(|held| held.schedule_id == schedule)
+            && let RoutineDetailLive::Current {
+                definition_revision,
+                state,
+                next,
+                ..
+            } = &mut Rc::make_mut(held).live
+            && *definition_revision <= control.definition_revision
+        {
+            *definition_revision = control.definition_revision;
+            *state = control.state.clone();
+            *next = control.next.clone();
         }
         if let Some(page) = self.held.as_mut() {
             if let Some(item) = Rc::make_mut(page)

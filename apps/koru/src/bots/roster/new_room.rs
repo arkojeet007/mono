@@ -104,6 +104,27 @@ impl BotsRoster {
                 .is_some_and(|s| s.features.create_room)
     }
 
+    pub(crate) fn room_candidates(
+        &self,
+        info: &koru_ai_core::bots::references::RoomInfo,
+    ) -> Vec<(BotId, String)> {
+        if !self.offers_room()
+            || self.workspace.map(|w| w.as_uuid()) != Some(info.workspace_id)
+            || info.participants.iter().filter(|m| !m.deleted).count() >= 8
+        {
+            return Vec::new();
+        }
+        self.room_choices()
+            .into_iter()
+            .filter(|b| {
+                !info
+                    .participants
+                    .iter()
+                    .any(|m| !m.deleted && m.bot_id == b.id.as_uuid())
+            })
+            .map(|b| (b.id, b.name))
+            .collect()
+    }
     fn room_choices(&self) -> Vec<Choice> {
         self.bots
             .iter()

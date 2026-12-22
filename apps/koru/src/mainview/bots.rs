@@ -554,6 +554,9 @@ impl MainView {
             name,
             crate::search::gateway_root(),
         );
+        // Pushing the note makes it active before select() can record the
+        // source tab. Keep the Inbox card (including its draft) as the stop.
+        self.record_jump();
         self.tabs_mut()
             .push(super::tab::Tab::routine_note(view, name));
         self.mark_tab_widths_stale();
@@ -674,6 +677,26 @@ impl MainView {
         true
     }
 
+    pub(super) fn review_room_member_result(
+        &mut self,
+        bot: koru_ai_core::bots::BotId,
+        occurrence: uuid::Uuid,
+    ) -> bool {
+        let Some(row) = self.roster_bot(bot) else {
+            return false;
+        };
+        if !self.open_routine_conversation(bot, row.main_chat) {
+            return false;
+        }
+        if let TabView::Bot(view) = self.active_view()
+            && view.bot() == Some(bot)
+        {
+            view.show_routine_result(occurrence);
+            return true;
+        }
+        false
+    }
+
     /// A fresh Routine reference has independently resolved its label on the
     /// Bot link. It must never take the generic ordinary-chat fallback or
     /// focus another Bot merely because its tab carries the same ChatId.
@@ -702,6 +725,17 @@ impl MainView {
             }
             self.panes.set_focus(path);
             let _ = self.select(index);
+            return true;
+        }
+        if matches!(&self.tabs().active_tab().view, TabView::Bot(v) if v.room_panel().is_some_and(|r|r.selected==Some(expected)))
+        {
+            let Some(row) = self.roster_bot(expected) else {
+                return false;
+            };
+            let tab = self.bot_tab_on(&row, chat, None);
+            self.record_jump();
+            self.tabs_mut().push(tab);
+            self.mark_tab_widths_stale();
             return true;
         }
         match self.active_view() {
@@ -1074,6 +1108,9 @@ impl MainView {
         self.sync_bot_context();
         let scope = self.current_workspace().and_then(|w| self.bots_scope(w));
         let placed = self.place_opening_tabs();
+        let restored_appearances = self
+            .bot_labels
+            .restored_appearances(scope, std::time::Instant::now());
         // What every Bot tab's lifecycle finished, into the window's book,
         // and the book back into every tab (S14).
         let recorded = self.record_bot_lifecycle();
@@ -1115,7 +1152,17 @@ impl MainView {
             let active = group.active();
             for (index, tab) in group.iter_tabs_mut().enumerate() {
                 if let TabView::Bot(view) = &mut tab.view {
-                    view.routine_catalog_open = routine.as_ref().is_some_and(|h| h.tab == tab.id);
+                    if let Some((_, saved)) = restored_appearances
+                        .iter()
+                        .find(|(chat, _)| *chat == view.chat_id())
+                    {
+                        view.restore_appearance(saved);
+                        moved = true;
+                    }
+                    view.routine_catalog_open = self.queue.editor.is_none()
+                        && routine
+                            .as_ref()
+                            .is_some_and(|h| h.tab == tab.id && view.bot() == Some(h.bot));
                     if view.routine_catalog_open
                         && let Some(host) = routine.as_deref_mut()
                     {
@@ -1250,20 +1297,48 @@ impl MainView {
             _ => None,
         };
         moved |= self.explore.bots_mut().set_current_conversation(current);
-        if let Some((bot, _)) = current {
+        if let Some((center_bot, chat)) = current {
             use super::chat_requests::{ChatHost, ChatRequest};
             use crate::bots::roster::threads::Request;
-            let tab = self.panes.focused_mut().active_mut();
+            let directory = self.explore.bots().room_directory(chat);
+            let (bot, tab) = if let Some((bot, reader)) = directory {
+                let source = self.panes.iter_groups_mut().find_map(|(_, group)| {
+                    group.iter_tabs_mut().find_map(|tab| {
+                        matches!(&tab.view, TabView::Bot(view) if view.bot() == Some(bot) && view.chat_id() == reader)
+                            .then_some(tab)
+                    })
+                });
+                let Some(tab) = source else {
+                    self.explore.bots_mut().release_room_directory();
+                    return true;
+                };
+                (bot, tab)
+            } else {
+                (center_bot, self.panes.focused_mut().active_mut())
+            };
             let tab_id = tab.id;
             if let TabView::Bot(view) = &mut tab.view {
+                if directory.is_some()
+                    && self.explore.showing_bots()
+                    && !self.explore.bots().writes_blocked()
+                {
+                    moved |= view.directory_pass(crate::search::gateway_root());
+                }
                 let (changed, request) = self.explore.bots_mut().sync_threads(view);
                 moved |= changed;
+                if directory.is_some()
+                    && let Some(target) = view.take_open_request()
+                {
+                    return self.handle_chat_request(ChatRequest::Bot(target));
+                }
                 moved |= match request {
                     Some(Request::Room(id)) => self.open_workspace_room(id),
                     // Both an authorized thread row and a Routine link
                     // resolve the Bot and bind its owned surface here. A
                     // parked assignment composer must travel with its tab.
-                    Some(Request::Open(id)) if !self.assignment_slot.has_draft(id) => {
+                    Some(Request::Open(id))
+                        if directory.is_none() && !self.assignment_slot.has_draft(id) =>
+                    {
                         self.open_routine_conversation(bot, id)
                     }
                     Some(Request::Open(id) | Request::Tab(id)) => self

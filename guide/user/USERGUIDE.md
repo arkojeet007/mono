@@ -4526,8 +4526,12 @@ routine’s access.
 Open a Bot, open the context pane and choose **Routines**. All routines
 appear in one scrollable list, with the next ones to run at the top. Each routine shows
 its name, a switch and, while it is on, its next time. Paused routines say
-**Paused**. Choose the name to open its details and runs. **All routines**
-returns to the list.
+**Paused**. Choose a name to see its schedule, next run and history. Use
+**Run now** for a single run or **Edit routine** to change its settings.
+Runs are grouped by day with the result or status beside the local time.
+Choose a result to open it, or **Older history** for earlier runs. The
+**…** menu contains **View metrics**, **Routine access** and **Delete routine**.
+**All routines** returns to the list.
 
 In the routine details, **Bot’s seen lists** shows what the Bot has already
 reported, if it tracks those items. Each count shows how many items the list
@@ -4536,13 +4540,26 @@ these lists across its routines. Removing an item can make it appear again
 in a later report.
 
 Choose **Add routine** in the Routines pane or from the **+** menu in the
-Bot’s chat. Enter a name, a task and a schedule. Open **Model** to choose
+Bot’s chat. Enter a name, a task and a schedule. Open **Model and effort** to choose
 a model from the Bot’s provider and set the effort if the model supports it.
 These choices apply only to this routine. Choose **Create routine** to turn
 it on with default access. You can also ask the Bot to create a routine in
 the conversation. Cancel closes the
 form. A refused request keeps your entries for correction. If the answer is
 uncertain, Retry checks the same request without creating another routine.
+
+**Edit routine** in the Inbox, a result card, or the Bot’s routine details
+opens the routine settings. Choose **Hourly**, **Daily**, **Weekly**,
+**Monthly**, or **Advanced** for a five-field cron expression. The summary
+shows when the routine runs and its time zone. Model and effort apply to
+this routine within the Bot’s provider account.
+
+The switch beside **Edit routine** pauses or resumes the routine immediately.
+The switch displays the state confirmed by the Bot. Open **Result priority**
+to choose High, Normal, or Low. Choose **Edit** on the instructions preview
+to open the full text in an autosaving tab.
+If you change the schedule, name, priority, or model first, the action reads
+**Save and edit instructions**. The tab opens after those settings save.
 
 The sidebar shows one row per Bot, with its latest main-chat reply beneath the
 name. An accent dot means an unread main-chat reply, a pending routine result,
@@ -4557,13 +4574,14 @@ reuse the same routine conversation.
   a run that has already started.
 - **Run now.** Requests one occurrence without changing the routine's on/off
   setting. Its actual progress and answer appear in the routine's history.
-- **The routine name** opens the timing, the time zone, the access and the history.
+- **The routine name** opens its timing and history. The editor shows the time zone.
   *Time zone* is this computer’s zone when this computer owns the routine, and
   *Owner local* otherwise.
-- **Edit timing** changes the name and the time in one save. It works while
+- **Edit routine** changes the name and the time in one save. It works while
   the routine is on or paused; while it is on, the new time applies right away.
-  The task itself cannot be edited.
-- **Change access** is offered only while the routine is paused. A new routine
+  Use **Edit** beside the instructions to edit the task.
+- **Routine access** shows the current grants and the access at setup.
+  **Change access** is available while the routine is paused. A new routine
   starts with the default access: it asks before editing pages it did not
   create or was not given. The other choice lets it edit any page in the Bot’s
   home workspace.
@@ -4607,15 +4625,12 @@ credits. These connections are for direct chat only. In Light mode, send
 `Koru public check: https://example.org/` to check a link without signing in.
 
 Hover over a cloud Bot’s avatar in the expanded Bots list to see **Cloud · Light**
-or **Cloud · Desktop**. Hover over a connected Desktop Bot’s row or focus
-its monitor button with the keyboard. The button takes the place of the
-unread dot. Click it to **Take control** or bring the viewer back to the front.
-In the compact rail, right-click the Bot for **Take control**.
+or **Cloud · Desktop**. Open the Bot’s **…** menu or right-click its row and
+choose **Take control** to open the viewer or bring it back to the front.
 
-In the Bot’s context pane, a connected Desktop Bot shows a live preview
-below its name. Choose **Take control** beneath the picture to open the
-viewer. While the viewer is open the preview pauses. Close the viewer to
-resume watching. Switching Bots or closing the pane clears the picture.
+You can also select the desktop thumbnail beside the Bot’s name in the
+context pane. It keeps the last picture while the viewer is open and
+resumes updating when you close the viewer.
 Light Bots have no desktop to preview.
 
 Open the **Agents** column and look under **Routines**, beside the
@@ -7232,7 +7247,8 @@ list and tells you why. If a message asks you to restart Koru to see waiting
 work, you can still open ordinary Bot conversations.
 
 Open Bot tabs show their colored avatars in the open-tabs switcher as well as
-the tab strip.
+the tab strip. When you reopen Koru, each main chat keeps its Bot's name
+and each named thread keeps its own title, even before you select the tab.
 
 #### Find a Bot or Room
 
@@ -7242,37 +7258,100 @@ to search by name. Press **Enter** to open the first match. Press **Esc**
 or select **×** inside the search field to clear and close it. The **+** menu
 offers **New bot** and **New room**.
 
-Select the filter beside **+**, then open **Status** and choose **Only unread**
-or **All**. The checkmark shows the current choice.
-The chat you’re looking at stays in the list until you leave it.
-**Show all** brings the read chats back within your current search and
-category. Each window starts with this filter off. In a Room, only a new
+Below **Inbox**, Bots and Rooms share one list with the latest activity
+first. A message in a Room moves the Room up without moving each member's
+direct chat. To keep a conversation at the top, open its **…** menu or
+right-click the row and choose **Pin**. Drag pinned rows into place or
+choose **Move up** or **Move down** from the same menu. Koru remembers
+the order for this workspace on this device. **Unpin** returns a row to
+its place by activity.
+
+In a Room, only a new
 Bot reply counts as unread. Reading a conversation leaves its cards waiting
 in **Inbox**.
 
 Select a Bot to open its main chat. Its preview stays visible when selected.
 Double-click the Bot or hover over its row and select the chevron
-to show or hide up to three recent threads. The main chat stays on the
-Bot row and is excluded from the thread list and count.
-Opening another Bot folds the first list. Select the name above the
-conversation to switch threads or open **Routines** and **Artifacts**.
+to show or hide up to three recent threads. The sidebar lists the main
+chat separately on the Bot row. The thread count excludes it.
+Opening another Bot folds the first list.
 Select a Room in **Bots** to open its conversation in a tab. Selecting it
 again returns to that tab. If no Bot remains, the Room history fills the
 chat area. Its faces stay in the same order when
 the lead changes. To search within a conversation, choose **Find in chat**
-from the conversation menu.
+from the conversation menu or press `Ctrl+F` (`Cmd+F` on Mac).
+
+In a Room tab in the main window, select the Room name and choose
+**Room details**. The right panel lists the members and marks the lead.
+You can also toggle the panel with `Ctrl+J` (`Cmd+J` on Mac).
+Right-click a member or hover over their row and open **…**. Choose **Make leader** to hand over the
+Room. To remove a member, choose **Remove from Room…** and confirm.
+Choose a new leader before removing the current one. Previous messages
+stay in the Room, and the Bot stays available outside it.
+
+Select a Bot to see its **Activity**, **Routines** and **Artifacts**.
+Switch Bots using the faces across the top. If the row runs out of space,
+select **+** followed by a number to see the remaining names. The Bot
+you choose takes the last visible spot. Select **Room** to return to
+the member list.
+
+Switching the panel keeps your draft and the conversation in place.
+Use `@` in the message to choose who answers.
 
 #### Find a thread
 
-Hover over the Bot and select **+** to start another thread. You can also choose
-**New thread** from the Bot’s right-click menu or the **+** menu in the composer.
-Choose **Show all**
-under its recent threads to browse by date. Type part of a title,
-then choose **All**, **Assigned** or **Routines**. A shared Room appears
-under each participating Bot. The header shows the Bot’s name, **+** for a
+Select the Bot’s name in the chat header to start a **New thread** or
+switch to **Main chat** or one of up to three recent threads. The current
+thread stays in that list with a check mark. A speech bubble marks a chat,
+and circular arrows mark a routine conversation. Selecting either opens
+the conversation. Hover over a routine and choose the pencil to edit it,
+or highlight it with the keyboard and press Right Arrow. When there are more threads,
+choose **Browse all** to search the full list. **Bot details** opens the
+same panel you see when you select a Room member. In a Bot chat,
+**Activity** shows the recent threads from the sidebar, current work
+and upcoming routines. Select a thread or Room to open it. Open **Routines**
+or **Artifacts** to see the full list. If there are more than three routines,
+use **Search routines** to filter them by name.
+
+In the Windows cloud preview, **Profile** shows the start of the Bot’s
+instructions. Choose **Edit instructions** to open the full Role page.
+Instructions created during Bot setup are available here. If you chose an
+existing document for the Bot’s instructions, it also stays in **Documents**.
+Under **Setup**, select **Model**, **Knowledge** or **Access** to open the
+corresponding settings. **Memory** opens the linked page or takes you to
+Library settings to set one up. **Location** shows where the Bot runs.
+
+Each new thread starts with its own conversation history. In the Windows
+cloud preview, a new thread asks for approval before using tools that
+require permission, even if Main chat has Full access. If the Bot needs
+a cloud update to support separate threads, you can keep using **Main chat**.
+
+Hover over a Bot and use the chevron to expand its recent threads.
+The icons match the ones in the full list. Open **…** or right-click the Bot
+and choose **New thread** to start a conversation. You can also use the
+**+** menu in the composer.
+
+Choose **View all threads** in the Bot’s menu or **Show all** under its recent threads to
+browse by date. Type part of a title,
+then choose **All**, **Assigned** or **Routines**. Each row’s icon identifies
+the kind of thread. Right-click a row or use its **…** to see its actions.
+A shared Room appears under each participating Bot. Opening it from a Bot’s
+list shows the conversation in the center and keeps that Bot’s list in place.
+The header shows the Bot’s name, **+** for a
 new thread and **…** for Bot settings. Use the back arrow or Escape to go back.
 
-Select a thread to open it here. Its **…** menu also lets you open a Bot
+The **…** menu in Bot details also opens **Settings** for that Bot.
+To investigate a problem, choose **Download diagnostics** in the Bot’s menu.
+Choose where to save the JSON file. It includes the app version, platform,
+provider, Bot status and, when available, timing and failure information
+for up to 100 recent turns. It distinguishes Rooms from direct chats.
+The report excludes message text, titles, credentials and raw cloud logs.
+The suggested filename starts with the Bot’s name. After saving, choose
+**Open file** to review the report, or **Reveal in Explorer** on Windows,
+**Reveal in Finder** on Mac, or **Show in folder** on Linux to locate it.
+
+Select a thread to open it here. Choose **…** or right-click the row to open
+a menu beside it. The menu also lets you open a Bot
 conversation in a tab, rename it or move an additional conversation to
 Trash. In the separate Bots window, opening in a tab brings the main
 window forward. For an assignment, choose **Open origin** or select the
@@ -7280,24 +7359,31 @@ page name beside the Bot’s name to return to the line you assigned.
 
 The line under **Inbox** shows how many cards need you and how many
 threads are running. When both counts are zero, it says **All done**.
-Open **Inbox** to find conversations across
-Bots. **Needs you** holds waiting cards. **In progress** shows threads
-where work is running. **All** includes finished threads. Search by title
-on either thread list. A Room appears once here. A new message moves a
+Open **Inbox** to find conversations across Bots. **Needs me** holds
+waiting cards. **In progress** shows active work. **All threads** lists
+the remaining conversations. One search filters all three sections by
+Bot name or title. A Room appears once here. A new message moves a
 thread up. Opening it or changing its name leaves it in place.
 
 With an older service you can still open the Bot’s conversations in
-their usual order and use **Threads** in the side pane. The workspace
-queue shows only **Needs you**.
+their usual order under **Activity** in the side pane. The workspace
+queue shows only waiting cards.
 
 #### Keep Bots in its own window
 
 Right-click **Bots** on the sidebar rail or open **…** beside **Bots**.
-Choose **Open as standalone app**. While Koru Bots is open, its icon
-leaves the workspace rail. In the standalone window, choose **Bots** →
-**…** → **Dock to rail** to return to Bots in the workspace. Closing
-the standalone window also restores the icon to its original position.
+Choose **Open as standalone app**. **Bots** stays on the workspace rail
+with the same keyboard shortcut. To return to the workspace and close the
+standalone window, choose **Bots** → **…** → **Dock to rail**.
 Koru remembers the standalone window’s size independently of the main window.
+
+Press **Ctrl+K** (**Command+K** on Mac) in the standalone window or choose
+**… → Search Bots and chats**. The picker shows Bots and recent chats in
+this workspace. Type a Bot name or chat title to narrow the results. A
+Bot name also finds its routine threads and Rooms it belongs to. Use the
+arrow keys and **Enter**, or click a result. A Bot opens its main chat.
+A chat opens that exact conversation. Press **Esc** or click outside to
+return to your draft.
 
 Choose **+** → **New bot** to create a Bot directly in the standalone
 window. Its chat opens there when creation finishes. **Manage agent
@@ -7313,10 +7399,12 @@ follows it.
 
 In a Bot conversation, select the panel icon beside the window controls
 to show or hide the context pane for routines and artifacts.
+When you switch Bots, the pane stays open on the same tab and shows
+the newly selected Bot’s information.
 Drag the divider beside the Bots list to adjust its width. Drag toward
 the edge to collapse the list to avatars, or double-click the divider to
 switch between avatars and the default list. Select an avatar or Inbox
-to open it beside the rail. Choosing **Show all** from a Bot’s thread
+to open it beside the rail. Choosing **Browse all** from a Bot’s thread
 picker expands the list.
 When the details panel sits beside the conversation, drag its inner edge
 to resize it. Double-click that divider to reset the details width. These
@@ -7391,7 +7479,7 @@ to expand it. Three dots appear while the conversation loads, including
 when the only history is a group of routine runs.
 Use the chevron beside the Bot’s name in the conversation header to see
 its threads. You can switch threads while the avatar rail stays narrow.
-**Show all** expands the rail to display the full thread list beside the chat.
+**Browse all** expands the rail to display the full thread list beside the chat.
 Select **Context details** in the header or press Ctrl+J to open the panel on
 the right. At 800 pixels and wider it sits beside the conversation.
 At narrower widths it floats over the conversation. Press Ctrl+J again
@@ -7415,12 +7503,10 @@ Select the arrow pointing up and right to
 open that conversation in the main Koru window. The small chat closes
 once the main window opens the conversation. The bubble stays available.
 
-Use the search field to find a chat by name. Select the filter beside
-**+** to toggle **Only unread**.
-**Inbox** stays at the top even with **Only unread** on. Open it
-to start at **Needs you**. Reading a conversation leaves its cards
+Use the search field to find a chat by name. Open **Inbox** at the top
+to see your waiting cards first. Reading a conversation leaves its cards
 waiting. Use the down arrow in a floating conversation to switch threads
-or choose **Show all** to search older threads. In two columns, the
+or choose **Browse all** to search older threads. In two columns, the
 thread list opens beside the current conversation.
 Use F6 to reach the window controls, then Tab and Enter to choose one.
 Escape dismisses an open menu or card before leaving the chat.
@@ -7454,11 +7540,18 @@ headers list the members and identify the lead. If creation has no
 confirmation, **Retry** checks the same request. Older services that
 cannot create a Room leave **New room** out of the **+** menu.
 
+The **Lead** label beside a speaker’s name shows who currently leads the Room.
 The lead answers first when you don’t name anyone. Select a Bot with
 `@` to ask it directly. After it replies, that Bot answers your next
 unaddressed message. If the Bots pause after four handoffs, open
 **Inbox**. There’s one card for the Room under the lead.
 Choose **Continue 4 more rounds** or **Stop here**.
+
+In the Windows cloud preview, send plain text to a cloud Bot in a Room.
+Each reply uses the current request and recent Room messages. Private
+chats, signed-in connections and attachments stay out of the Room reply.
+If a Bot can’t answer, its error appears beside its name in the Room. Mention that Bot
+again to try again.
 
 On Windows, right-click an active Room in **Bots** and choose **Open as
 floating chat**. The bubble shows the same participant avatars as the
@@ -7490,6 +7583,7 @@ window above other apps while you work. Choose **Unpin window** to
 return to normal window stacking. Each open chat has its own pin.
 
 Each face counts its own cards. The shared bubble counts the rest.
+Both use the same accent color for results to read and questions to answer.
 A paused Room counts once, on its lead. If the lead is archived or
 the Room has no lead, the shared bubble counts the pause. **Inbox**
 always shows the full list.
@@ -7503,27 +7597,55 @@ ends a temporary hide.
 
 #### Review what needs you
 
-Choose **Inbox** at the top of **Bots**. The number beside **Needs you**
-counts cards and disappears when the queue is clear. A green checkmark
-shows when there’s nothing waiting. One conversation can have several
-cards. You can answer a question,
-approve or decline a request, retry or stop a failed start, read a routine
-result, or continue or stop a paused Room. A Room appears once, even if it
-has several Bots.
+Choose **Inbox** at the top of **Bots**. The list starts with **Needs me**
+for waiting cards, followed by **In progress** for active work and
+**All threads** for the remaining conversations. Empty sections disappear.
+When the list still has threads but no cards need attention, a short
+message above the threads confirms you're caught up. It stays hidden
+while you search.
 
-Choose a row to start there or **Go through them** to start at the top.
+Use **Search Inbox** to filter all three sections at once. Search by Bot,
+thread or routine name, or by the text of a waiting question. Inbox search
+skips a routine’s instructions and result text. Choose **×** to clear the
+search. Open a thread and use Back to return to the filtered list.
+
+When you save a new routine name, Inbox uses it for waiting results
+and search. Renaming leaves the results and their read status intact.
+
+One conversation can have several cards. You can answer a question,
+approve or decline a request, retry or stop a failed start, read a
+routine result, or continue or stop a paused Room. A Room appears once,
+even if it has several Bots.
+
+Choose a row to start there or **Review** to start at the top. The number
+on **Review** counts waiting cards that match your search.
 The queue puts higher-priority items first, then questions and decisions
 before results at the same priority. The oldest item comes first in each
 group. Several results from a routine share a row. Open it to see the
 oldest one.
 
-Choose **All Bots** or a Bot or Room to filter the list. Each chip shows
-its waiting count. Open a card from **Inbox** and those filters stay at
-the top. Use the back arrow to return to the list.
+When the filter chips fill the row, open **…** to see the remaining
+filters and their waiting counts. Choosing a Bot there brings its chip
+into the row when there is room.
+
+When review moves from one Bot to the next, a brief notification names
+the Bot you finished and the one you're reviewing now. The card stays
+in place as the notification fades.
+
+Open a result to see the Bot’s card. Choose **Back to Inbox** or use
+the window’s Back command to return to the list.
+Drag across the result or double-click a word to select it. Copy the selection,
+or choose **Add to chat** (`Ctrl+L`, `⌘L` on Mac) to put it in the Bot’s main
+chat as a quote. You can add a comment before sending.
+In the desktop Inbox, the blue number beside the reply field shows how
+many cards are waiting for that Bot. Select it to open the Bot’s main chat.
+
+Beside the routine title, choose the chart icon to **View metrics** or the
+pencil to **Edit routine**. Use Back to return to the card. The next run
+appears below the title, alongside the time and usage for this result.
 
 In a floating Inbox, select a routine’s name to filter its Bot’s waiting
-results. Select the priority under the title to move the routine up or
-down the queue. Use the pause icon beside the next run to pause the
+results. Use the pause icon beside the next run to pause the
 routine without clearing results. Select the play icon to resume it.
 
 Select the run duration or token count to see reported usage and open
@@ -7532,7 +7654,7 @@ You can also right-click a result row for these actions.
 When you scroll a long result, the reply field and actions stay at the
 bottom of the window.
 
-In the reply field, **+** inserts a file or folder path as visible text.
+In a floating Inbox, **+** inserts a file or folder path into the reply field.
 The file stays on your computer. You can edit or remove the path before
 sending. The microphone dictates into the draft. Stop recording and
 review the words before choosing **Send**.
@@ -7547,9 +7669,8 @@ answer or approval and resume the work later. If any question in the
 form asks for a secret, wait for a live connection. A failed send leaves
 your draft on the card.
 
-Use the arrows beside the card number to move through the review. The
-back arrow beside the waiting count returns to the list. **Next** leaves
-the card waiting. At the end, choose **Go through them**
+Use the arrows beside the card number to move through the review.
+**Next** leaves the card waiting. At the end, choose **Review**
 to make another pass through anything you left. New work can change the
 list while you read. Your open card stays in place.
 
@@ -7560,31 +7681,46 @@ They do not add to the count.
 
 Right-click the composer count or a card's Bot heading to choose a routine
 or clear results. **Clear all** affects only the results counted for that Bot
-when the menu opened. Select **…** to open a routine’s options over the
-list. Click outside the menu or press **Esc** to close it. You can clear
+when the menu opened. When you clear the last waiting result for a Bot
+during review, its filter disappears and the Inbox moves to the next
+waiting card. If nothing is left, you return to the unfiltered Inbox.
+Hover over a result or focus it with the keyboard, then choose **…**
+to open the routine’s options. Click outside the menu or press **Esc** to close it. You can clear
 the routine’s results, pause it, open its instructions or show its metrics.
-The confirmation opens with **Cancel** selected. Choose **Clear and pause**
+The confirmation opens with **Cancel** selected. Select **Don’t ask again when
+clearing routine results** and confirm **Clear** to remember that choice for
+this profile on this device. Future clears use the results counted when you
+chose the action. **Clear and pause** always asks for confirmation. Choose it
 to clear the counted results and pause future runs of that routine.
 A deleted routine keeps its earlier results but has no settings to change.
 
-Choose **High**, **Normal** or **Low** when creating or editing a routine,
-or open the level on one of its cards. High puts its cards first in the
-queue. Low puts them last. All three levels count. Changing the level
+You can also right-click a routine in the Bot's **Routines** tab and choose
+**Edit routine** to open its settings. To rename it on the instructions
+page, choose **Edit instructions** and click the title. Press
+**Enter** or click back into the page to save. Press **Esc** to cancel.
+Changing just the title leaves the instructions and schedule intact.
+
+Choose **High**, **Normal** or **Low** when creating or editing a routine
+on a Bot that supports priority. The editor checks the Bot’s current device or Pod.
+High puts its cards first in the queue. Low puts them last. All three
+levels count. Changing the level
 leaves the card you are reading in place and reorders the others. New
 routines default to Normal. A Bot cannot choose a level for you.
 
-If you change a routine's instructions and level together, Koru saves
-them separately. If only one change succeeds, **Retry** sends the part
-that still needs saving. A level you change in another window stays in
+If you change a routine’s level together with its instructions or schedule,
+Koru waits for the Bot to confirm the level before saving the other edits.
+If the other edits fail, **Retry** sends those edits. A level you change in another window stays in
 effect when you save only the title here.
 
-When nothing is waiting, choose **View history**. **Handled** shows
+Select the date beside **Inbox** to open the calendar, even when cards
+are waiting. A dot marks today and a shaded tile marks the selected date.
+Choose a day with activity to see its recorded outcomes in your local time.
+The month arrows skip empty months. Select today's date or **Go to today**
+to return to the live Inbox. **Handled** shows
 accepted answers, approvals, declines, replies and results you marked
 done. Expand **Cleared** to see dismissed results. Each list has its own
 pages. Open a card to read it or follow its conversation link.
 
-Choose the date to see another day in your local time. The arrows skip
-empty months. **Today** returns to today even if nothing happened yet.
 The counts on the empty queue stay with this window's session. A result
 appears once, on the day of its latest outcome. If you clear a result
 on Monday and reply in the conversation on Tuesday, it appears under
@@ -7688,8 +7824,8 @@ Ask a Bot to create a routine, then choose **Routines** in the context pane to r
 timing, time zone and separate access. New routines start on; existing paused
 routines stay paused. **Run now** requests one occurrence without changing that setting. History
 shows what actually happened, including missed or busy occurrences, and keeps
-each occurrence's own reply. In **Runs**, a failed run shows the reason Koru
-recorded under **Failed**. If Koru couldn’t finish provider setup, check
+each occurrence's own reply. In **Runs**, a failed row shows the reason Koru
+recorded. If Koru couldn’t finish provider setup, check
 the Bot’s provider and model in **Settings**. A failed run leaves the next
 scheduled run in place.
 
@@ -7783,7 +7919,7 @@ work. Removing a link affects only the copy you selected.
 
 When a decision is waiting, select the link to answer the question,
 review an approval, retry a failed start or continue a paused Room.
-The same card appears in **Needs you**. Answer once in either place.
+The same card appears in **Needs me**. Answer once in either place.
 To read the conversation first, use the back arrow. Select the link
 again to return to the decision.
 
@@ -7823,14 +7959,38 @@ Use **+** in the header to add another Bot later. The header shows
 the members and lead. Open **…** to choose the lead, view metrics or
 move the Room to Trash. Use **Stop** to stop active work.
 
-Select a participant with `@` to direct your reply. When you address
-several participants, they take turns in the order you chose. If you
-leave the message unaddressed, Koru sends it to whoever posted the
+Select a participant with `@` to direct your reply. To address everyone,
+choose **Everyone** in the picker or type `@all` or `@everyone` followed by
+a space. Koru inserts a mention for each active member. You can remove
+individual mentions before sending. Each Bot receives the message once,
+even if you mention it twice.
+
+Different Bots can answer at the same time, whether you mention them
+together or in separate messages. When capacity is limited, remaining
+requests wait for a slot. Replies appear as they finish. If a Bot fails,
+the Room shows its name and the error in the conversation. Other Bots
+can still answer. Mention the failed Bot again to try again.
+
+If you leave the message unaddressed, Koru sends it to whoever posted the
 last completed reply. The lead answers if nobody has replied yet.
-Messages sent while a Bot is working wait for the next turn.
+Messages addressed to a busy Bot wait for its next turn.
 
 Typing a name in ordinary text adds nobody. When a Bot suggests
-another specialist, you decide whether to add them.
+another specialist, you decide whether to add them. A name like
+`@Tres` in a Bot's reply is a reference. To ask Tres to respond,
+select Tres in the mention picker and send your message.
+
+To have a cloud Bot pass a request to another member in the preview,
+select Claudio in the Room’s mention picker, then type
+`Message Tres: Please introduce yourself.` Leave Tres as plain text.
+Claudio posts the request in the Room with Tres’s avatar and name inline.
+Tres replies in the same Room. The name
+must match one other active member. For a follow-up, ask “Can you ask Dos
+to tell you a joke and you rate it from 1 to 10?” Dos answers in the
+Room, then the asking Bot receives the joke and posts its rating.
+
+Hover over a Bot reply to see its actions on the right. In a narrow
+chat the actions appear below the reply when they need more space.
 
 After four handoffs between Bots, the Room waits for you before the
 next one. Choose **Continue 4 more rounds** to let them carry on or
@@ -7934,6 +8094,9 @@ move finishes, scheduled Routines and Pod restart recovery can run while
 your PC is off. Tools shared from this PC require it to be online. Reopen
 Koru to chat or take control of the Desktop.
 
+Use the Bot’s main chat while it’s on a Pod. The Windows preview doesn’t
+support starting a separate chat thread for a cloud Bot yet.
+
 If the cloud agent can’t use the model named in the move card, your Bot
 stays on this device. Choose another model in the Bot’s main chat, then
 try the move again. The move uses the chat’s selection even when the
@@ -7942,7 +8105,11 @@ Bot’s profile shows **Default**.
 The Bot’s context pane shows its Pod name when available. Open **Profile**
 to see the Pod and current mode together. After a restart, **Reconnecting
 to cloud…** means Koru is trying to reconnect to the existing Bot.
-The blue dot includes results waiting for review on the Bot’s current Pod.
+The blue dot and **Inbox → Needs me** both include Routine results waiting
+on the Bot’s current Pod. Results from local Bots appear alongside them.
+Choosing **Done** confirms that result on the Pod. New runs of the same
+Routine can still add results while you review earlier ones.
+After reconnecting, allow a moment for the Inbox to refresh.
 To schedule a repeating task in the cloud, send a message such as “Run a
 routine every 5 minutes to ask me a random question”. The **Routines**
 list refreshes when the Bot replies. Repeating that request keeps the
@@ -7954,7 +8121,8 @@ If the connection is lost, Koru keeps the Bot reserved while it checks
 whether the cloud copy can still run. In the preview, an operator can
 verify that it stopped and recover its latest Routine data. When the Bot
 shows **Ready to move local**, choose **Move local** from its menu or
-profile to finish the return. Review paused Routines before enabling them.
+**Move to this device** under **Profile → Location** to finish the return.
+Review paused Routines before enabling them.
 
 For a simulation, choose **Test Pod checkout** in the Bot’s menu.
 Checkout always uses Stripe test mode. You can also choose **Cloud** in **New Bot** and
@@ -7970,10 +8138,12 @@ Shared Pods offer **Test Light**. Full VMs also offer **Test Desktop**.
 Both simulate deployment. Your Bot stays where
 it is and its Routines keep their current schedule.
 
-On Cloud Desktop, choose **Connect** under the live preview in the Bot’s
-context pane. If the Bot reports a blocked page or needs you to sign in,
+On Cloud Desktop, select the desktop thumbnail beside the Bot’s name
+in the context panel. If the Bot reports a blocked page or needs you to sign in,
 you may also see **Take control** below its reply. Both open the same
-viewer. After you’ve checked the page, return to chat and tell the Bot
+viewer. While the viewer has control, the thumbnail keeps the last frame
+it received. It updates again when the preview stream resumes. After
+you’ve checked the page, return to chat and tell the Bot
 whether to continue. Some sites may still deny access.
 
 ### Make a Bot available across a profile
@@ -8058,6 +8228,10 @@ name. Codex, OpenCode and Antigravity can also list their models: the small
 arrow at the end of the row expands them (OpenCode groups them by provider),
 and picking one puts it on the chip after the agent's name. Type and press
 Enter.
+
+**Muse** uses `muse acp` for chats. Koru leaves the parent process's
+`CODEX_HOME` out of Muse sessions so a separate Codex account's skills
+directory cannot block startup. Sign in with `muse login`.
 
 **Antigravity** is Google's Antigravity CLI, the same `agy` command in a tab
 and in a chat (`agy acp --stdio`). Koru looks on your `PATH` and where its

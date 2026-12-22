@@ -115,6 +115,10 @@ pub enum Stage {
 /// ordinary Bot mentions continue to commit a mention, with no drill-down.
 pub const ASSIGN_BOT: &str = "assign-bot";
 
+/// Picker-only shortcut. A Room supplies it alongside its eligible members.
+/// The editor commits ordinary mentions, never this id.
+pub const ROOM_EVERYONE: &str = "room:everyone";
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct BotThreads {
     pub anchor: ExtraChoice,
@@ -393,7 +397,12 @@ impl EntityPicker {
         let mut contains = Vec::new();
         for choice in &self.extras.choices {
             let title = choice.title.to_lowercase();
-            if title.starts_with(&query) {
+            if choice.id == ROOM_EVERYONE && matches!(query.as_str(), "all" | "everyone") {
+                starts.insert(0, choice.clone());
+            } else if title.starts_with(&query)
+                || choice.id == ROOM_EVERYONE
+                    && ("all".starts_with(&query) || "everyone".starts_with(&query))
+            {
                 starts.push(choice.clone());
             } else if title.contains(&query) {
                 contains.push(choice.clone());
@@ -488,6 +497,21 @@ impl EntityPicker {
             Key::Named(n) => Some(*n),
             _ => None,
         };
+        // Space completes an exact group alias only in the active picker.
+        // Quoted text, pasted prose and closed pickers never address Bots.
+        if (text == Some(" ") || named == Some(NamedKey::Space))
+            && mods.is_empty()
+            && matches!(self.stage, Stage::Documents)
+            && self
+                .extra_shown
+                .get(self.sel)
+                .is_some_and(|c| c.id == ROOM_EVERYONE)
+            && ["all", "everyone"]
+                .iter()
+                .any(|alias| self.query.trim().eq_ignore_ascii_case(alias))
+        {
+            return self.choose(self.sel);
+        }
         if self.own_query.is_none()
             || matches!(
                 named,

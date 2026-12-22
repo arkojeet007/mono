@@ -393,13 +393,11 @@ impl AcpControl {
                     .route
                     .installed_claude(koru_session_profiles::resolve_executable),
             );
-            let unset = match &self.config.account {
-                Some(account) => {
-                    environment.extend(account.set.iter().cloned());
-                    account.unset.clone()
-                }
-                None => Vec::new(),
-            };
+            let mut unset = self.config.route.session_unset();
+            if let Some(account) = &self.config.account {
+                environment.extend(account.set.iter().cloned());
+                unset.extend(account.unset.iter().cloned());
+            }
             let transport = StdioJsonRpc::spawn(
                 &self.config.executable,
                 &self.config.route.arguments,

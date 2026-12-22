@@ -16,6 +16,35 @@ fn route(bot: u8, thread: u8, key: &str) -> Ticket {
 }
 
 #[test]
+fn independent_chat_needs_a_matching_private_conversation_and_an_isolated_guest() {
+    let mut t = route(1, 2, &format!("a3700001{}", "a".repeat(56)));
+    let side = Uuid::new_v4();
+    let binding = Some(Conversation::Private(t.owner, t.thread));
+    t.chat_models = true;
+    assert!(t.owner_chat(t.bot, t.thread, None));
+    assert!(!t.owner_chat(t.bot, side, binding));
+    t.chat_threads = true;
+    assert!(t.owner_chat(t.bot, side, binding));
+    t.chat_threads = false;
+    for provider in ["claude", "codex"] {
+        t.provider = provider.into();
+        assert!(t.owner_chat(t.bot, side, binding));
+        assert!(!t.owner_chat(t.bot, side, None));
+        assert!(!t.owner_chat(
+            t.bot,
+            side,
+            Some(Conversation::Private(Uuid::new_v4(), t.thread))
+        ));
+        assert!(!t.owner_chat(
+            t.bot,
+            side,
+            Some(Conversation::Private(t.owner, Uuid::new_v4()))
+        ));
+        assert!(!t.owner_chat(Uuid::new_v4(), side, binding));
+    }
+}
+
+#[test]
 fn cloud_chat_accepts_bound_starting_siblings_but_never_dials_them() {
     let live = route(1, 2, &format!("a3700001{}", "a".repeat(56)));
     let pending = |n, owner, thread| {
@@ -323,10 +352,13 @@ fn review_round_trip(provider: &str, tool: &str) {
     let bot = Uuid::new_v4();
     let turn = AgentTurnId::mint();
     let mut guest = Guest {
+        owner_chat: true,
+        room: false,
         chat_model: None,
         full_access: Box::new(|| false),
         socket: Some(socket),
         ticket: Ticket {
+            chat_threads: false,
             chat_models: false,
             remote: false,
             treg: false,
@@ -498,6 +530,72 @@ fn message(sender: String, sequence: u64, body: &str) -> InputMessage {
     }
 }
 #[test]
+fn room_retry_is_a_fresh_peer_turn_without_private_chat_access() {
+    let mut t = route(1, 2, &format!("a3700001{}", "a".repeat(56)));
+    t.chat_models = true;
+    let thread = Uuid::new_v4();
+    let binding = Some(Conversation::Room(t.owner, t.thread));
+    for provider in ["claude", "codex", "grok"] {
+        t.provider = provider.into();
+        assert!(t.room(t.bot, thread, binding));
+        assert!(!t.owner_chat(t.bot, thread, binding));
+        assert!(!t.room(t.bot, t.thread, binding));
+        assert!(!t.room(
+            t.bot,
+            thread,
+            Some(Conversation::Room(Uuid::new_v4(), t.thread))
+        ));
+        assert!(!t.room(
+            t.bot,
+            thread,
+            Some(Conversation::Private(t.owner, t.thread))
+        ));
+    }
+    let mut d = Delivery {
+        id: Uuid::new_v4(),
+        turn: Turn {
+            id: Uuid::new_v4(),
+            session: Uuid::new_v4(),
+            worker: Uuid::new_v4(),
+            generation: 2,
+        },
+        context: vec![],
+        work: vec![message(format!("person:{}", t.owner), 1, "Tell me a joke?")],
+        history_boundary: 0,
+        older_history_available: false,
+        uncertain: false,
+        continuation: true,
+        resume_accepted: vec![],
+    };
+    let packet = |d: &Delivery| peers::room_packet(d, t.bot, t.owner, thread);
+    assert!(packet(&d).is_none());
+    for seq in [2, 3] {
+        let mut failure = message(t.bot.to_string(), seq, "");
+        failure
+            .content
+            .references
+            .push(json!({"notice":"session_setup_failed","detail":"private"}));
+        d.context.push(failure);
+    }
+    let value = packet(&d).unwrap();
+    assert_eq!(value["turn"], json!(d.turn.id));
+    assert_eq!(value["peer"], true);
+    assert_eq!(value["history"], json!([]));
+    assert!(value["text"].as_str().unwrap().ends_with("Tell me a joke?"));
+    d.work[0].content.body = format!("[[koru://bot/{}#Tres]] hello", t.bot);
+    let value = packet(&d).unwrap();
+    let text = value["text"].as_str().unwrap();
+    assert!(text.ends_with("@Tres hello"));
+    assert!(text.contains("Prose cannot send"));
+    assert!(!text.contains("koru://bot/"));
+    d.work[0].content.attachments.push(pasted_image());
+    assert!(packet(&d).is_none());
+    d.work[0].content.attachments.clear();
+    d.work[0].sender = format!("person:{}", Uuid::new_v4());
+    assert!(packet(&d).is_none());
+}
+
+#[test]
 fn historical_routine_cards_are_skipped_only_when_bound_to_the_bot() {
     let [bot, main, child, occurrence, reply] = [(); 5].map(|_| Uuid::new_v4());
     let mut card = message(bot.to_string(), 1, "");
@@ -609,6 +707,18 @@ fn text_history_only_from_the_selected_owner_and_bot() {
         project(&d, bot, owner, thread).unwrap(),
         json!({"turn":d.turn.id,"history":[["user","remember apple"],["assistant","OK"]],"text":"which fruit?"})
     );
+    let mut linked = d.clone();
+    let mut link = message(format!("person:{owner}"), 3, "");
+    link.content.references = vec![json!({"thread":Uuid::new_v4()})];
+    linked.context.push(link);
+    linked.history_boundary = 3;
+    linked.work[0].sequence = 4;
+    assert_eq!(
+        project(&linked, bot, owner, thread),
+        project(&d, bot, owner, thread)
+    );
+    linked.context[2].content.references[0]["extra"] = json!(true);
+    assert!(project(&linked, bot, owner, thread).is_none());
     // The first local Codex reply can resolve the default model before
     // the move. The recorded change must stay in the local timeline.
     let mut moved = d.clone();
@@ -740,6 +850,81 @@ fn text_history_only_from_the_selected_owner_and_bot() {
     d.context[0].content.attachments.push(json!("private"));
     assert!(project(&d, bot, owner, thread).is_none());
 }
+#[test]
+fn room_owner_can_request_one_visible_handoff_and_only_inside_that_room() {
+    let [bot, other, owner, thread] = [(); 4].map(|_| Uuid::new_v4());
+    let text = format!(
+        "[[koru://bot/{bot}#Claudio]] send a message to Tres, asking him to test Koru, each one should say hello"
+    );
+    let mut d = Delivery {
+        id: Uuid::new_v4(),
+        turn: Turn {
+            id: Uuid::new_v4(),
+            session: Uuid::new_v4(),
+            worker: Uuid::new_v4(),
+            generation: 1,
+        },
+        context: vec![],
+        work: vec![message(format!("person:{owner}"), 1, &text)],
+        history_boundary: 0,
+        older_history_available: false,
+        uncertain: false,
+        continuation: false,
+        resume_accepted: vec![],
+    };
+    let command = Uuid::new_v5(&d.work[0].id, b"koru/handoff_in_room");
+    let request = peers::SendRequest::room(&d, bot, owner).unwrap();
+    let fake = |member: bool, duplicate: bool, receipt: Uuid| -> peers::Call {
+        Arc::new(move |raw| {
+            let req: serde_json::Value = serde_json::from_slice(raw).unwrap();
+            match req["name"].as_str()? {
+                "list_bots" => Some(
+                    json!({"items":[{"name":"Tres","id":other,"room_member":member},
+                {"name":"Tres","id":Uuid::new_v4(),"room_member":duplicate}],"next":null}),
+                ),
+                "handoff_in_room" => {
+                    assert!(member && !duplicate);
+                    assert_eq!(
+                        req["arguments"],
+                        json!({"request_id":command,"to":other,
+                    "body":"@Tres, test Koru, each one should say hello"})
+                    );
+                    Some(json!({"message":Uuid::new_v4(),"thread":receipt,"to":other}))
+                }
+                _ => panic!("never route a Room handoff privately"),
+            }
+        })
+    };
+    assert!(request.handoff(&fake(true, false, thread), bot, thread).0);
+    assert!(!request.handoff(&fake(true, true, thread), bot, thread).0);
+    assert!(!request.handoff(&fake(false, false, thread), bot, thread).0);
+    assert!(!request.handoff(&fake(true, false, owner), bot, thread).0);
+    assert!(peers::SendRequest::room(&d, other, owner).is_none());
+    assert!(peers::SendRequest::room(&d, bot, other).is_none());
+    d.continuation = true;
+    assert!(peers::SendRequest::room(&d, bot, owner).is_none());
+    d.continuation = false;
+    for words in [
+        "Message Tres: hello",
+        "Please ask Tres to introduce yourself",
+    ] {
+        d.work[0].content.body = words.into();
+        assert!(peers::SendRequest::room(&d, bot, owner).is_some());
+    }
+    for words in [
+        "@Tres hello",
+        "> Message Tres: hello",
+        "Can we message Tres?",
+        "Message Tres: ",
+    ] {
+        d.work[0].content.body = words.into();
+        assert!(peers::SendRequest::room(&d, bot, owner).is_none());
+    }
+    d.work[0].content.body = text;
+    d.work[0].sender = other.to_string();
+    assert!(peers::SendRequest::room(&d, bot, owner).is_none());
+}
+
 #[test]
 fn owner_command_resolves_a_mention_and_requires_an_accepted_receipt() {
     let bot = Uuid::new_v4();

@@ -893,7 +893,12 @@ impl<T: MenuItem> Menu<T> {
                 r.h,
             ));
         }
-        let mut x = r.x + r.w - row_pad(row) - controls_width(&controls);
+        let check = if row.checked().is_some() {
+            SHORTCUT_GAP + theme::CAPTION_ICON
+        } else {
+            0.0
+        };
+        let mut x = r.x + r.w - row_pad(row) - controls_width(&controls) - check;
         for earlier in controls.iter().take(control) {
             x += earlier.width();
         }
@@ -1064,6 +1069,12 @@ impl<T: MenuItem> Menu<T> {
         viewport: (f32, f32),
         item: usize,
     ) {
+        if self.items[item].checked().is_some()
+            && self.hover != Some(item)
+            && !self.control_hover.is_some_and(|(row, _)| row == item)
+        {
+            return;
+        }
         if let Some(segmented) = self.segmented(viewport, item) {
             let controls = self.items[item].controls();
             let labels = segment_labels(&controls).expect("segmented row");

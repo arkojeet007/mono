@@ -44,7 +44,7 @@ impl ChatSurface {
 
     fn sync_room_choices(&mut self) {
         let Some(room) = self.room_info() else { return };
-        let choices = room
+        let mut choices: Vec<_> = room
             .participants
             .iter()
             .filter(|member| member.active && !member.deleted)
@@ -54,6 +54,14 @@ impl ChatSurface {
                 note: None,
             })
             .collect();
+        if !choices.is_empty() {
+            choices.push(ExtraChoice {
+                id: koru_editor::components::entity_picker::ROOM_EVERYONE.into(),
+                title: koru_i18n::t(self.lang, koru_i18n::Key::RoomMentionEveryone).into(),
+                note: Some("@all".into()),
+            });
+        }
+        self.set_bot_faces(self.bot_faces.clone());
         self.composer.set_extras(&ExtraSection {
             label: koru_i18n::t(self.lang, koru_i18n::Key::BotsMentionKind).into(),
             role: koru_core::attributes::ROLE_BOT.into(),
@@ -1152,7 +1160,9 @@ impl ChatSurface {
             let mut blocks = live.markdown.blocks(live.reply, 0, shown);
             let tail = live.markdown.tail_id();
             for (block_id, markdown) in &mut blocks {
-                if *block_id != tail
+                if *block_id == tail && markdown.contains("[[koru://bot/") {
+                    *markdown = koru_ai_core::render_prompt_text(markdown);
+                } else if *block_id != tail
                     && let std::borrow::Cow::Owned(rewritten) =
                         doc_links::rewrite_assistant_doc_links(
                             markdown,

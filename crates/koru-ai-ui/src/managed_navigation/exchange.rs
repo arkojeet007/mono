@@ -206,14 +206,16 @@ pub(super) fn tree(
             .avatar
             .or_else(|| faces.get(&speaker.bot.as_uuid()).copied())
             .unwrap_or(0);
-        let time = engine
+        // Long localized errors wrap beside the speaker on narrow panels.
+        let detail_width = engine
             .simple_layout(&entry.body, koru_draw::theme::role::meta())
-            .width();
+            .width()
+            .min(available * 0.55);
         let identity = chip::BotChip::bounded(
             engine,
             face,
             &speaker.name,
-            (available - time - gap).max(1.),
+            (available - detail_width - gap).max(1.),
         );
         let line = row("Bot message thread")
             .pad_x(Space::S2)

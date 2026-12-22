@@ -17,6 +17,7 @@ pub(crate) fn message_height(message: &MessageLayout) -> f32 {
         && message.id.is_some()
         && message.state.is_terminal()
         && !message.folded_empty_answer()
+        && !message.side_actions
     {
         ACTION_H + 8.0
     } else {

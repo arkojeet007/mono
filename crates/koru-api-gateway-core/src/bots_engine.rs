@@ -634,7 +634,9 @@ impl Gateway {
                 }
                 workspaces.push(home);
             }
-            Command::AddParticipant { bot, .. } | Command::SetRoomLead { bot, .. } => {
+            Command::AddParticipant { bot, .. }
+            | Command::SetRoomLead { bot, .. }
+            | Command::RemoveRoomMember { bot, .. } => {
                 let home = read_bot(*bot)?.definition.access.workspace;
                 profile = membership(home)?;
                 workspaces.push(home);
@@ -849,6 +851,7 @@ fn window_failed(error: Error) -> Response {
             (StatusCode::CONFLICT, BotError::TeamRevisionConflict.code())
         }
         Error::FolderFrozen => (StatusCode::CONFLICT, BotError::FolderLocked.code()),
+        Error::CloudThreadsUnavailable => (StatusCode::CONFLICT, "cloud_threads_unavailable"),
         Error::TurnRunning => (StatusCode::CONFLICT, BotError::Working.code()),
         Error::StorageUnavailable => (StatusCode::INTERNAL_SERVER_ERROR, BotError::Storage.code()),
         Error::SchemaTooNew => (StatusCode::CONFLICT, "schema_too_new"),

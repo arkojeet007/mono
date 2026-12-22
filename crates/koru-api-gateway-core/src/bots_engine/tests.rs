@@ -681,6 +681,11 @@ async fn window_failures_keep_existing_ui_codes_and_retryability() {
         (Error::FolderFrozen, "folder_locked", false),
         (Error::TurnRunning, "bot_working", false),
         (Error::NotAllowed, "wrong_owner", false),
+        (
+            Error::CloudThreadsUnavailable,
+            "cloud_threads_unavailable",
+            false,
+        ),
         (Error::EngineUnavailable, "bot_unavailable", true),
         (Error::SchemaTooNew, "schema_too_new", false),
     ] {

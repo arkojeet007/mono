@@ -20,7 +20,6 @@ use HistorySection::*;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Move {
     Back,
-    Return,
     Today,
     Calendar,
     Pick(Control),
@@ -30,7 +29,7 @@ pub(super) enum Move {
     Thread,
 }
 
-fn local_day(zone: &impl ZoneRules) -> Day {
+pub(super) fn local_day(zone: &impl ZoneRules) -> Day {
     zone.wall_of(chrono::Utc::now().timestamp_millis()).date()
 }
 
@@ -152,6 +151,7 @@ pub(super) struct History {
     pub day: Day,
     pub today: Day,
     pub calendar: Option<Day>,
+    pub from_live: bool,
     month: Option<HistoryMonth>,
     pub handled: Section,
     pub cleared: Section,
@@ -166,6 +166,7 @@ impl History {
             day,
             today: day,
             calendar: None,
+            from_live: false,
             month: None,
             handled: Section::default(),
             cleared: Section::default(),
@@ -191,7 +192,7 @@ impl History {
         if self.day == self.today || self.day > now {
             self.day = now;
         }
-        self.calendar = None;
+        self.calendar = self.from_live.then_some(now);
         self.today = now;
         self.refresh();
         true
@@ -223,7 +224,9 @@ impl History {
     pub fn ask(&self, scope: Scope, epoch: u64, stamp: Stamp, zone: &impl ZoneRules) -> Ask {
         let sections = [(Handled, &self.handled), (Cleared, &self.cleared)]
             .into_iter()
-            .filter(|(s, p)| p.page.is_none() && (*s == Handled || self.expanded))
+            .filter(|(s, p)| {
+                !self.from_live && p.page.is_none() && (*s == Handled || self.expanded)
+            })
             .map(|(s, p)| (s, p.cursors.last().copied()))
             .collect();
         Ask {
@@ -252,12 +255,22 @@ impl History {
         for instant in [month.before_ms, month.after_ms].into_iter().flatten() {
             days.insert(zone.wall_of(instant).date());
         }
-        Some(DateGrid::bare(active).with_options(Options {
-            earliest: days.first().copied(),
-            latest: Some(self.today),
-            days: Some(days),
-            arrows: true,
-        }))
+        Some(
+            DateGrid::bare(active)
+                .with_options(Options {
+                    earliest: days.first().copied(),
+                    latest: Some(self.today),
+                    days: Some(days),
+                    arrows: true,
+                })
+                .with_day_markers(self.day, self.today),
+        )
+    }
+
+    pub fn offers_today(&self) -> bool {
+        self.calendar.is_some_and(|cursor| {
+            self.day != self.today || dates::month_start(cursor) != dates::month_start(self.today)
+        })
     }
 }
 
@@ -317,10 +330,23 @@ impl QueueView {
         }
     }
 
+    pub(super) fn pick_inbox_date(&mut self) -> bool {
+        if !self.view_history() {
+            return false;
+        }
+        let h = self.history.as_mut().unwrap();
+        h.from_live = true;
+        h.calendar = Some(h.today);
+        self.focus = Some(Action::History(Move::Pick(Control::Day(h.today))));
+        true
+    }
+
     pub(super) fn view_history(&mut self) -> bool {
         if !self.supports_history()
             || self.current.is_some()
-            || self.rows.as_ref().is_none_or(|r| total(r.total) != 0)
+            || self.rows.is_none()
+            || self.pending.is_some()
+            || self.seek.is_some()
         {
             return false;
         }
@@ -345,6 +371,7 @@ impl QueueView {
             return false;
         };
         match m {
+            Move::Back | Move::Calendar if h.from_live => self.return_to_live_inbox(),
             Move::Back | Move::Calendar if h.calendar.is_some() => {
                 let changed =
                     dates::month_start(h.calendar.take().unwrap()) != dates::month_start(h.day);
@@ -359,20 +386,9 @@ impl QueueView {
                 self.epoch += 1;
                 self.history_change(Move::Read(id), false);
             }
-            Move::Back => {
-                self.history = None;
-                self.opening += 1;
-                self.focus = Some(Action::ViewHistory);
-                self.scroll = 0.;
-                self.invalidate_read();
-            }
-            Move::Return => self.target = Some(Target::Return),
-            Move::Today => {
-                h.choose(h.today);
-                self.history_change(Move::Calendar, true);
-            }
+            Move::Back | Move::Today => self.return_to_live_inbox(),
             Move::Calendar => {
-                if h.any() != Some(true) {
+                if h.open.is_some() {
                     return false;
                 }
                 let day = h.day;
@@ -383,7 +399,9 @@ impl QueueView {
                 let Some(day) = h.grid(&self.zone).and_then(|g| g.target(control)) else {
                     return false;
                 };
-                if matches!(control, Control::Day(_)) {
+                if control == Control::Day(h.today) {
+                    self.return_to_live_inbox();
+                } else if matches!(control, Control::Day(_)) {
                     h.choose(day);
                     self.history_change(Move::Calendar, true);
                 } else {
@@ -434,5 +452,13 @@ impl QueueView {
             }
         }
         true
+    }
+
+    fn return_to_live_inbox(&mut self) {
+        self.history = None;
+        self.opening += 1;
+        self.focus = Some(Action::ViewHistory);
+        self.scroll = 0.;
+        self.invalidate_read();
     }
 }

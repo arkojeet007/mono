@@ -387,6 +387,7 @@ impl BotView {
                 vec![],
             );
             // RoutineRun stores a model and effort only.
+            data.allowed = Some(&provider);
             data.footer.fast = None;
             data.footer.context = None;
             let initialize = !popover.picker_open;

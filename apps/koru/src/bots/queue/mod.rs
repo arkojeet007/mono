@@ -5,6 +5,7 @@
 //! belongs to an exact card opening and may outlive it.
 mod actions;
 mod directory;
+pub(crate) use directory::ChatSearchReader;
 mod elements;
 mod history;
 pub(crate) mod small;
@@ -200,21 +201,25 @@ impl Bookmark {
 
 // A navigation destination only. Never replay a decision, clear, or other
 // action from an old card. A requested card is read again against the Inbox.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum InboxPlace {
-    Directory(threads::Tab),
     History,
     Calendar,
     Entry(CardId),
-    Filter(Filter),
     Card(Option<Filter>, Option<CardId>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Boundary {
+    Sequence(u64),
+    Cards(blake3::Hash),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Clear {
     pub bot: Uuid,
     pub routine: Option<Uuid>,
-    pub sequence: u64,
+    pub boundary: Boundary,
     pub count: u64,
     pub pause: Option<u32>,
 }
@@ -245,7 +250,7 @@ impl Open {
                 open.clear = Some(Clear {
                     bot: id,
                     routine: None,
-                    sequence: through,
+                    boundary: Boundary::Sequence(through),
                     count,
                     pause: None,
                 })
@@ -257,23 +262,21 @@ impl Open {
 
 pub(crate) enum Target {
     Return,
-    Edit(BotId, Uuid, String),
+    Edit(BotId, Uuid),
     Metrics(Uuid),
     Thread(super::roster::RosterBot, ChatId),
+    Quote(super::roster::RosterBot, String),
     Room(ChatId),
     Document(Uuid),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
-    Tab(Option<threads::Tab>),
     Conversation(Uuid),
     MoreThreads,
     ViewHistory,
     Return,
     History(history::Move),
-    Importance,
-    SetImportance(Level),
     RunDetails,
     SetEnabled {
         routine: Uuid,
@@ -289,6 +292,7 @@ enum Action {
     PreviousCard,
     NextCard,
     Next,
+    ClearSearch,
     Input(usize),
     Option(usize, usize),
     Decide(usize),
@@ -311,6 +315,7 @@ enum Action {
     Menu(Uuid),
     More(CardId),
     Clear(Clear),
+    RememberClear,
     Confirm,
     Cancel,
     Retry(Uuid),
@@ -323,8 +328,8 @@ enum Action {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Menu {
+    Calendar,
     Context,
-    Importance,
     RunDetails,
     Chips,
     Bot(Uuid),
@@ -345,6 +350,7 @@ pub(crate) struct QueueView {
     wants_voice: bool,
     recording: Option<(u64, CardId)>,
     transition: Option<(String, u64)>,
+    transition_toast: Option<(koru_ui::Toast, Instant)>,
     scope: Scope,
     sessions: Sessions,
     session: Rc<RefCell<Session>>,
@@ -374,6 +380,8 @@ pub(crate) struct QueueView {
     attached: Option<(Uuid, CardId)>,
     ended: bool,
     menu: Option<Menu>,
+    remember_clear: bool,
+    direct_clear: Option<Clear>,
     notice: Option<Key>,
     problem: Option<Problem>,
     target: Option<Target>,
@@ -386,14 +394,18 @@ pub(crate) struct QueueView {
     scroll: f32,
     drag: Option<f32>,
     frame: Option<Frame>,
-    // Keep at most one painted card. While advancing, its controls are
+    // Keep at most one painted list or card. While advancing, its controls are
     // retired immediately but its pixels remain until the next read lands.
-    card_tree: Option<Box<koru_draw::el::El>>,
+    review_tree: Option<Box<koru_draw::el::El>>,
     advancing_frame: Option<Frame>,
+    // The card behind the filter menu. The menu owns hit testing.
+    menu_underlay: Option<Frame>,
     controls: Vec<(Id, Action)>,
     focus: Option<Action>,
     hot: Option<Action>,
     inputs: Vec<Rc<RefCell<TextInput>>>,
+    // Keep the actual field (including selection) while a card owns inputs.
+    search: Rc<RefCell<TextInput>>,
     revision: u64,
     return_to: Option<Action>,
     menu_scroll: f32,
@@ -402,6 +414,16 @@ pub(crate) struct QueueView {
 }
 
 impl QueueView {
+    pub(crate) fn bot_row(&self, bot: BotId) -> Option<crate::bots::roster::RosterBot> {
+        self.snapshot
+            .as_ref()?
+            .bots
+            .iter()
+            .find(|row| row.id == bot)
+            .cloned()
+            .map(Into::into)
+    }
+
     pub(crate) fn new(scope: Scope, sessions: Sessions, open: Open) -> Self {
         let zone = if cfg!(test) {
             koru_time_zone::SystemZone::utc()
@@ -417,6 +439,16 @@ impl QueueView {
         zone: koru_time_zone::SystemZone,
     ) -> Self {
         let session = sessions.get(scope);
+        let mut engine = TextEngine::new();
+        let search = Rc::new(RefCell::new(TextInput::with_text(
+            &mut engine,
+            koru_draw::theme::role::ui(),
+            "",
+        )));
+        let direct_clear = open.clear.filter(|clear| {
+            clear.pause.is_none() && koru_ai_ui::skips_result_clear_confirmation(scope.profile)
+        });
+        let prompt_clear = open.clear.filter(|_| direct_clear.is_none());
         Self {
             directory: None,
             history: None,
@@ -430,6 +462,7 @@ impl QueueView {
             wants_voice: false,
             recording: None,
             transition: None,
+            transition_toast: None,
             scope,
             session,
             sessions,
@@ -457,27 +490,30 @@ impl QueueView {
             seek: open.direct.then_some(Seek { start: None }),
             attached: None,
             ended: false,
-            menu: open
-                .clear
+            remember_clear: false,
+            direct_clear,
+            menu: prompt_clear
                 .map(Menu::Confirm)
                 .or_else(|| open.bot.filter(|_| open.menu).map(Menu::Bot)),
             notice: None,
             problem: None,
             target: None,
             deadline: None,
-            engine: TextEngine::new(),
+            engine,
             cache: TextCache::default(),
             review_body: RefCell::default(),
             viewport: (0., 0.),
             scroll: 0.,
             drag: None,
             frame: None,
-            card_tree: None,
+            review_tree: None,
             advancing_frame: None,
+            menu_underlay: None,
             controls: vec![],
-            focus: open.clear.map(|_| Action::Cancel),
+            focus: prompt_clear.map(|_| Action::Cancel),
             hot: None,
-            inputs: vec![],
+            inputs: vec![search.clone()],
+            search,
             revision: 1,
             return_to: None,
             menu_scroll: 0.,
@@ -544,6 +580,7 @@ impl QueueView {
         let changed =
             scope.is_some_and(|s| s != self.scope) || self.visible != (scope.is_some() && visible);
         if scope.is_none() && !self.visible && self.snapshot.is_none() {
+            self.direct_clear = None;
             return false;
         }
         if let Some(next) = scope
@@ -551,17 +588,20 @@ impl QueueView {
         {
             self.open(next, Open::default());
         }
+        let was_visible = self.visible;
         self.visible = visible && scope.is_some();
         if !self.visible {
+            if was_visible || scope.is_none() {
+                self.direct_clear = None;
+            }
             self.end_composition();
             self.path_opening = None;
             self.path_request = None;
             self.listener = None;
             self.deadline = None;
             if scope.is_none() {
-                if self.directory.take().is_some() {
-                    self.inputs.clear();
-                }
+                self.directory = None;
+                self.reset_search();
                 self.history = None;
                 self.snapshot = None;
                 self.current = None;
@@ -580,26 +620,36 @@ impl QueueView {
         changed
     }
 
+    fn opening_from_list(&self) -> bool {
+        self.entrance.is_some()
+            && self.seek.is_some()
+            && self.current.is_none()
+            && self.rows.is_some()
+            && self.transition.is_none()
+    }
+
     fn reset_controls(&mut self) {
         self.revision = self.revision.wrapping_add(1);
-        let advancing = (self.current.is_some() || self.transition.is_some())
-            && self.problem.is_none()
-            && self.notice.is_none()
-            && self.menu.is_none()
-            && (self.seek.is_some()
-                || self
-                    .pending
-                    .as_ref()
-                    .is_some_and(|p| p.card.is_some() && p.opening == self.opening));
-        if advancing && self.card_tree.is_some() {
+        let advancing =
+            (self.current.is_some() || self.transition.is_some() || self.opening_from_list())
+                && self.problem.is_none()
+                && self.notice.is_none()
+                && self.menu.is_none()
+                && (self.seek.is_some()
+                    || self
+                        .pending
+                        .as_ref()
+                        .is_some_and(|p| p.card.is_some() && p.opening == self.opening));
+        if advancing && self.review_tree.is_some() {
             if self.frame.is_some() {
                 self.advancing_frame = self.frame.take();
             }
         } else {
             self.frame = None;
-            self.card_tree = None;
+            self.review_tree = None;
             self.advancing_frame = None;
         }
+        self.menu_underlay = None;
         self.controls.clear();
         self.hot = None;
     }
@@ -614,6 +664,19 @@ impl QueueView {
         self.snapshot
             .as_ref()
             .is_some_and(|s| s.features.importance)
+    }
+
+    fn shared_review(&self) -> bool {
+        !self.floating
+            && self.attached.is_none()
+            && self
+                .current
+                .as_ref()
+                .is_some_and(|c| !c.settled && matches!(c.id(), CardId::Result(_)))
+    }
+
+    fn returns_to_chat(&self) -> bool {
+        self.root.is_some() && self.entrance.is_none() && self.current.is_some()
     }
 
     fn supports_history(&self) -> bool {
@@ -644,6 +707,7 @@ impl QueueView {
             check.push(id);
         }
         Some(Read {
+            query: self.search.borrow().raw_text().trim().to_lowercase(),
             epoch: self.epoch,
             scope: self.scope,
             snapshot,
@@ -680,12 +744,13 @@ impl QueueView {
     fn fail(&mut self, error: Fault) {
         match error {
             Fault::Problem(problem) => {
+                self.direct_clear = None;
                 self.problem = Some(problem);
                 if matches!(problem, Problem::Denied | Problem::Update) {
                     self.directory = None;
                     self.history = None;
                     self.current = None;
-                    self.inputs.clear();
+                    self.reset_search();
                     self.rows = None;
                     self.snapshot = None;
                     self.menu = None;
@@ -726,6 +791,21 @@ impl QueueView {
         if !self.visible {
             return false;
         }
+        // A fade frame does not need to poll the worker or re-read the list.
+        let mut fading = false;
+        if let Some((toast, due)) = &mut self.transition_toast
+            && now >= *due
+        {
+            fading = true;
+            if toast.alpha(now).is_none() {
+                self.transition_toast = None;
+            } else {
+                *due = now + Duration::from_millis(16);
+            }
+            if self.deadline.is_some_and(|due| now < due) {
+                return true;
+            }
+        }
         let revision = self.revision;
         if let Some(update) = self.listener.as_ref().and_then(Listener::take) {
             self.snapshot = update.snapshot;
@@ -734,9 +814,7 @@ impl QueueView {
                 self.epoch += 1;
                 self.fail(Fault::Problem(problem));
             } else {
-                if self.directory.is_some() {
-                    self.rebase_directory();
-                }
+                self.rebase_directory();
                 if !self.supports_history() {
                     self.history = None;
                 }
@@ -750,9 +828,6 @@ impl QueueView {
                         // this revision only, including when page two was in flight.
                         self.first = 0;
                     }
-                    if self.menu == Some(Menu::Importance) && !self.supports_importance() {
-                        self.menu = None;
-                    }
                 }
                 self.invalidate_read();
             }
@@ -764,10 +839,17 @@ impl QueueView {
             self.invalidate_read();
         }
         self.drain_replies();
-        if self.dirty
-            && !self.reading
+        if self.pending.is_none()
             && self.problem.is_none()
-            && let Some(job) = if self.directory.is_some() {
+            && self.stamp().is_some()
+            && let Some(clear) = self.direct_clear.take()
+        {
+            self.submit_clear(clear);
+        }
+        // Give cards and history priority over filling the lower sections.
+        if !self.reading
+            && self.problem.is_none()
+            && let Some(job) = if !self.dirty {
                 self.directory_job()
             } else if let Some(history) = &self.history {
                 self.stamp().map(|stamp| {
@@ -794,7 +876,7 @@ impl QueueView {
                 500
             }),
         );
-        self.revision != revision
+        fading || self.revision != revision
     }
 
     fn receive(&mut self, reply: Reply) {
@@ -810,6 +892,13 @@ impl QueueView {
                 }
                 match result.and_then(|page| self.directory_received(page)) {
                     Ok(()) => {}
+                    Err(Fault::Stale) => {
+                        // Wait for the Hub to publish a fresh snapshot before trying again.
+                        if let Some(d) = &mut self.directory {
+                            d.awaiting_refresh = true;
+                        }
+                        self.fail(Fault::Stale);
+                    }
                     Err(Fault::Refused) => self.fail(Fault::Problem(Problem::Offline)),
                     Err(error) => self.fail(error),
                 }
@@ -853,15 +942,19 @@ impl QueueView {
         self.reset_controls();
     }
 
+    fn bot_waiting(&self, bot: Uuid) -> u64 {
+        self.snapshot
+            .as_ref()
+            .and_then(|s| s.waiting.as_ref())
+            .and_then(|r| r.groups.iter().find(|g| g.bot == Some(bot)))
+            .map_or(0, |g| total(g.count))
+    }
+
     fn freeze(&mut self, bot: Uuid) {
         let Some(s) = self.snapshot.as_ref() else {
             return;
         };
-        let count = s
-            .waiting
-            .as_ref()
-            .and_then(|r| r.groups.iter().find(|g| g.bot == Some(bot)))
-            .map_or(0, |g| total(g.count));
+        let count = self.bot_waiting(bot);
         self.frozen = Some((count, self.catalog.clone(), Clear::all(s, bot)));
     }
 
@@ -938,9 +1031,10 @@ impl QueueView {
                 };
             }
             self.select(card);
+            self.show_transition();
         } else if answer.ended {
             let completed = self.current.take();
-            self.inputs.clear();
+            self.inputs = vec![self.search.clone()];
             self.scroll = 0.;
             self.first = 0;
             if let Some(filter) = self.filter.take() {
@@ -979,6 +1073,7 @@ impl QueueView {
             } else {
                 self.seek = None;
                 self.ended = true;
+                self.show_transition();
                 self.entrance = None;
                 self.focus = Some(Action::Start);
             }

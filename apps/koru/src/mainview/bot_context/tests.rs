@@ -2,6 +2,7 @@
 
 use super::*;
 mod controls;
+mod rooms;
 mod routines;
 use crate::bots::view::context_library::{ARTIFACTS_SECTION, BODY, SURFACE};
 use crate::bots::{
@@ -116,6 +117,78 @@ fn press(v: &mut MainView, ws: &mut koru_core::schema::WorkspaceDoc, key: NamedK
 
 #[test]
 #[cfg(all(windows, feature = "cloud-bot-preview"))]
+fn profile_uses_the_saved_role_and_opens_the_bound_memory_page() {
+    use crate::bots::view::context_library::{PROFILE_SECTION, profile};
+    let (mut v, mut w) = on_document();
+    let saved = bot();
+    let memory = page(&saved);
+    let (commands, _answers) = install(&mut v, &saved, vec![], None);
+    click(&mut v, &mut w.ws, PROFILE_SECTION);
+    let TabView::Bot(view) = v.active_view() else {
+        panic!()
+    };
+    view.shown_pass(None);
+    let reply = commands
+        .try_iter()
+        .find_map(|cmd| match cmd {
+            Command::Profile { bot, reply } if bot == saved.id => Some(reply),
+            _ => None,
+        })
+        .expect("Profile reads the selected Bot");
+    let mut details = crate::bots::link::profile::Details::from_bot(&saved);
+    details.memory = Some(memory.clone());
+    details.knowledge = Some(3);
+    details.instructions = Some("Review my specs and ask before posting.".into());
+    assert!(reply.send(Some(details)).is_ok());
+    view.shown_pass(None);
+    v.sync_bot_context();
+    let info = v
+        .bot_context
+        .data
+        .as_ref()
+        .unwrap()
+        .profile
+        .as_ref()
+        .unwrap();
+    assert_eq!(info.knowledge, Some(3));
+    assert_eq!(
+        info.instructions.as_deref(),
+        Some("Review my specs and ask before posting.")
+    );
+    assert_eq!(
+        v.bot_context.action(profile::MEMORY),
+        Some(Action::Open(memory.clone()))
+    );
+    let TabView::Bot(view) = v.active_view() else {
+        panic!()
+    };
+    assert!(view.perform_context_library(Action::Open(memory.clone())));
+    assert_eq!(view.take_role_request(), Some(memory));
+}
+
+#[test]
+#[cfg(all(windows, feature = "cloud-bot-preview"))]
+fn profile_is_restored_when_returning_from_another_page() {
+    use crate::bots::view::context_library::PROFILE_SECTION;
+    let (mut v, mut w) = on_document();
+    let document = v.tabs().active();
+    let document_section = v.context_view.section();
+    let _link = install(&mut v, &bot(), vec![], None);
+    let chat = v.tabs().active();
+    click(&mut v, &mut w.ws, PROFILE_SECTION);
+    v.tabs_mut().select(document);
+    v.sync_bot_context();
+    assert_eq!(v.context_view.section(), document_section);
+    v.tabs_mut().select(chat);
+    v.sync_bot_context();
+    assert_eq!(
+        v.bot_context.data.as_ref().unwrap().section,
+        Section::BotProfile
+    );
+}
+
+#[test]
+#[cfg(all(windows, feature = "cloud-bot-preview"))]
 fn cloud_profile_tracks_only_this_bot_and_rejects_stale_actions() {
     use crate::bots::view::context_library::{MOVE, PROFILE_SECTION};
     use crate::cloud_desktop::routes::Routes;
@@ -131,10 +204,29 @@ fn cloud_profile_tracks_only_this_bot_and_rejects_stale_actions() {
     );
     let area = v.bot_context.area;
     let action = rect(&v, MOVE);
+    use crate::bots::view::{context_library::profile, region::Page};
+    let place = rect(&v, profile::PLACE);
     assert!(
-        action.y >= area.y + area.h - 110. && action.y + action.h <= area.y + area.h,
-        "{area:?} {action:?}"
+        action.y >= place.y + place.h && action.y - (place.y + place.h) <= 4.,
+        "{area:?} {place:?} {action:?}"
     );
+    assert_eq!(
+        v.bot_context.action(profile::EDIT),
+        Some(Action::EditRole(first.id))
+    );
+    for (key, page) in [
+        (profile::MODEL, Page::General),
+        (profile::KNOWLEDGE, Page::Library),
+        (profile::MEMORY, Page::Library),
+        (profile::ACCESS, Page::Access),
+    ] {
+        assert_eq!(
+            v.bot_context.action(key),
+            Some(Action::Settings(first.id, page))
+        );
+        let row = rect(&v, key);
+        assert!(row.h >= 30. && row.y + row.h < place.y, "{row:?}");
+    }
     let old = v.bot_context.occurrence(MOVE).unwrap();
     v.cloud_watch.routes = Routes::shared_fixture(uuid::Uuid::new_v4(), &[first.id.as_uuid()]);
     assert!(!v.apply_bot_context_action(Action::Move(first.id, false)));
@@ -159,10 +251,22 @@ fn cloud_profile_tracks_only_this_bot_and_rejects_stale_actions() {
     );
 }
 
+fn check_header(v: &MainView) {
+    use crate::bots::view::context_library::{ACTIVITY_SECTION, BOT_NAME, BOT_STATUS, CHAT_MENU};
+    let title = rect(v, BOT_NAME);
+    let status = rect(v, BOT_STATUS);
+    let tabs = rect(v, ACTIVITY_SECTION);
+    assert!(
+        title.h >= 14. && status.h >= 10. && title.y + title.h + 2. <= status.y,
+        "{title:?} {status:?}"
+    );
+    assert!(status.y + status.h < tabs.y && status.x + status.w <= rect(v, CHAT_MENU).x + 0.5);
+}
+
 #[test]
 #[cfg(all(windows, feature = "cloud-bot-preview"))]
-fn desktop_card_belongs_to_the_visible_bot_and_precedes_sections() {
-    use crate::bots::view::context_library::{PREVIEW, THREADS_SECTION};
+fn compact_desktop_opens_from_the_shared_header() {
+    use crate::bots::view::context_library::{ACTIVITY_SECTION, PREVIEW};
     use crate::cloud_desktop::routes::Routes;
     let (mut v, _w) = on_document();
     let bot = bot();
@@ -182,24 +286,51 @@ fn desktop_card_belongs_to_the_visible_bot_and_precedes_sections() {
         Some("Pod A")
     );
     let at = rect(&v, PREVIEW);
-    assert!(at.w > 100. && at.h > 60. && at.y + at.h <= rect(&v, THREADS_SECTION).y);
+    check_header(&v);
+    assert!(
+        at.w <= 64.1 && at.h <= 40.1 && at.y + at.h <= rect(&v, ACTIVITY_SECTION).y,
+        "{at:?}"
+    );
     let key = v.bot_context.keys()[0];
     assert_eq!(v.bot_context.action(key), Some(Action::Control(bot.id)));
     let control = rect(&v, key);
-    assert!(control.w >= 60. && control.h >= 24., "{control:?}");
-    assert!(control.y >= at.y + at.h - 0.1);
-    assert!(control.y + control.h <= rect(&v, THREADS_SECTION).y);
+    assert!(control.w >= 48. && control.h >= 30., "{control:?}");
+    assert_eq!(control, at);
+    assert!(control.y + control.h <= rect(&v, ACTIVITY_SECTION).y);
+    let mut data = v.bot_context.data.clone().unwrap();
+    data.name = "A long Bot name that needs to fit beside the desktop".into();
+    data.status = Some("Needs you · Pod A · Running · Desktop mode".into());
+    for width in [268., 400.] {
+        v.bot_context
+            .update(Some(data.clone()), Rect::new(0., 0., width, 600.), false);
+        check_header(&v);
+        let thumbnail = rect(&v, PREVIEW);
+        assert_eq!(thumbnail.w, if width < 320. { 48. } else { 64. });
+        for key in [
+            crate::bots::view::context_library::BOT_NAME,
+            crate::bots::view::context_library::BOT_STATUS,
+        ] {
+            let text = rect(&v, key);
+            assert!(
+                text.w >= 80. && text.x + text.w <= thumbnail.x,
+                "{text:?} {thumbnail:?}"
+            );
+        }
+    }
     v.cloud_watch.routes = Routes::default();
     v.sync_bot_context();
     assert!(v.bot_context.preview.revision().is_none());
     assert!(v.bot_context.action(key).is_none());
     assert!(!v.apply_bot_context_action(Action::Control(bot.id)));
+    check_header(&v);
+    assert!(v.bot_context_action(room::CLOSE));
+    assert!(!v.context.is_open());
 }
 
 #[test]
-fn chat_chip_uses_the_existing_three_section_pane_and_a_menu_bound_to_the_tab() {
+fn chat_chip_uses_the_shared_pane_and_a_menu_bound_to_the_tab() {
     use crate::bots::view::{
-        context_library::{CHAT_MENU, THREADS_SECTION},
+        context_library::{ACTIVITY_SECTION, CHAT_MENU},
         list::CONVERSATIONS_BUTTON,
     };
     use crate::mainview::{MenuAction, MenuSubject};
@@ -215,8 +346,8 @@ fn chat_chip_uses_the_existing_three_section_pane_and_a_menu_bound_to_the_tab() 
     assert!(view.accessibility_action(CONVERSATIONS_BUTTON, true));
     assert!(v.drain_bot_lifecycle_asks());
     assert!(v.context.is_open());
-    assert_eq!(v.context_view.section(), Section::Threads);
-    assert_eq!(v.bot_context.focus, Some(THREADS_SECTION));
+    assert_eq!(v.context_view.section(), Section::BotActivity);
+    assert_eq!(v.bot_context.focus, Some(ACTIVITY_SECTION));
     assert!(rect(&v, CHAT_MENU).w > 0.);
     assert!(v.bot_context_action(CHAT_MENU));
     assert!(v.menu.take().is_some());
@@ -242,40 +373,52 @@ fn chat_chip_uses_the_existing_three_section_pane_and_a_menu_bound_to_the_tab() 
 }
 
 #[test]
-fn threads_tab_uses_its_own_segment_and_keeps_bot_main_open() {
-    use crate::bots::view::context_library::{ROUTINES_SECTION, THREADS_SECTION};
+fn activity_tab_uses_its_own_segment_and_keeps_bot_main_open() {
+    use crate::bots::view::context_library::{ACTIVITY_SECTION, ROUTINES_SECTION};
     let (mut v, mut w) = on_document();
     let bot = bot();
     let _link = install(&mut v, &bot, vec![], None);
     let tab = v.tabs().active_tab().id;
-    let threads = rect(&v, THREADS_SECTION);
+    let threads = rect(&v, ACTIVITY_SECTION);
     let routines = rect(&v, ROUTINES_SECTION);
     assert!(threads.w > 0. && threads.x + threads.w <= routines.x + 0.1);
-    click(&mut v, &mut w.ws, THREADS_SECTION);
-    assert_eq!(v.context_view.section(), Section::Threads);
+    click(&mut v, &mut w.ws, ACTIVITY_SECTION);
+    assert_eq!(v.context_view.section(), Section::BotActivity);
     assert_eq!(v.tabs().active_tab().id, tab);
+    let recent = v
+        .bot_context
+        .with_frame(|f| f.rect_of("Recent heading").unwrap())
+        .unwrap();
     click(&mut v, &mut w.ws, ARTIFACTS_SECTION);
     assert_eq!(v.context_view.section(), Section::Artifacts);
     assert_eq!(v.bot_context.focus, Some(ARTIFACTS_SECTION));
     click(&mut v, &mut w.ws, ROUTINES_SECTION);
     assert_eq!(v.bot_context.focus, Some(ROUTINES_SECTION));
+    let count = v
+        .bot_context
+        .with_frame(|f| f.rect_of("Routines count").unwrap())
+        .unwrap();
+    assert!(
+        (recent.y - count.y).abs() < 0.5 && (recent.h - count.h).abs() < 0.5,
+        "Recent {recent:?}, Routines {count:?}"
+    );
 }
 
 #[test]
-fn threads_stays_selected_while_another_conversation_loads() {
-    use crate::bots::view::context_library::THREADS_SECTION;
+fn activity_stays_selected_while_another_conversation_loads() {
+    use crate::bots::view::context_library::ACTIVITY_SECTION;
     let (mut v, mut w) = on_document();
     let initial = v.context_view.section();
     let bot = bot();
     let _main = install(&mut v, &bot, vec![], None);
-    click(&mut v, &mut w.ws, THREADS_SECTION);
+    click(&mut v, &mut w.ws, ACTIVITY_SECTION);
     let (link, commands, answers) = BotsLink::test_pair();
     let chat = koru_ai_core::ChatId::new();
     v.tabs_mut()
         .push(Tab::bot(BotView::with_link(bot.id, chat, link)));
     v.sync_bot_context();
     assert!(v.bot_context.data.is_none(), "old rows are retired");
-    assert_eq!(v.context_view.section(), Section::Threads);
+    assert_eq!(v.context_view.section(), Section::BotActivity);
     let TabView::Bot(view) = v.active_view() else {
         panic!()
     };
@@ -302,7 +445,7 @@ fn threads_stays_selected_while_another_conversation_loads() {
     v.sync_bot_context();
     assert_eq!(
         v.bot_context.data.as_ref().unwrap().section,
-        Section::Threads
+        Section::BotActivity
     );
     v.tabs_mut().select(1);
     v.sync_bot_context();
@@ -321,7 +464,7 @@ fn context_library_subject_excludes_creation_trash_and_stale_document() {
     assert_eq!(
         v.context_sections(),
         [
-            Section::Threads,
+            Section::BotActivity,
             Section::Routines,
             Section::Artifacts,
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
@@ -666,8 +809,14 @@ fn context_library_bound_memory_and_geometry_are_host_fed() {
     let semantic = v.bot_context_semantics(&cx).unwrap();
     assert_eq!(
         semantic.children.len(),
-        SECTIONS_ORDER.len() + 3,
-        "one selector per section, the chat menu and one row per artifact"
+        SECTIONS_ORDER.len() + 4,
+        "one selector per section, the chat menu, close and one row per artifact"
+    );
+    assert!(
+        semantic
+            .children
+            .iter()
+            .any(|node| node.occurrence == v.context_occurrence(&cx, room::CLOSE).unwrap())
     );
     for (index, key, selected) in [
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
@@ -688,7 +837,7 @@ fn context_library_bound_memory_and_geometry_are_host_fed() {
         ),
         (
             0,
-            crate::bots::view::context_library::THREADS_SECTION,
+            crate::bots::view::context_library::ACTIVITY_SECTION,
             false,
         ),
     ] {

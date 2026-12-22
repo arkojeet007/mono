@@ -219,6 +219,9 @@ impl Chats {
     }
 
     pub(super) fn caption_at(&self, x: f32, y: f32) -> bool {
+        if self.search.is_some() {
+            return false;
+        }
         let header = self.header();
         if self.compact || !header.contains(x, y) || self.context_at(x, y) {
             return false;
@@ -265,7 +268,7 @@ impl Chats {
         if self.active_bot().is_none() && self.section.is_none() {
             return false;
         }
-        self.set_section(self.section.is_none().then_some(Section::Threads));
+        self.set_section(self.section.is_none().then_some(Section::BotActivity));
         self.layout();
         true
     }
@@ -616,6 +619,10 @@ impl Chats {
                     return self.choose(i);
                 }
                 Key::Named(NamedKey::ArrowRight) => {
+                    let i = m.popup.hover;
+                    if i.is_some_and(|i| self.choose_routine_pencil(i)) {
+                        return true;
+                    }
                     self.open_filter_choices();
                 }
                 Key::Named(NamedKey::ArrowLeft | NamedKey::Escape) if m.parent.is_some() => {
@@ -628,7 +635,13 @@ impl Chats {
             }
             return true;
         }
+        if self.search.is_some() {
+            return self.search_key(key, text, mods);
+        }
         let chord = crate::mainview::keys::resolve(key, text, mods);
+        if chord == Some(crate::mainview::keys::Chord::Search) {
+            return self.open_search();
+        }
         if chord == Some(crate::mainview::keys::Chord::ToggleContext) && self.toggle_details() {
             return true;
         }
@@ -695,6 +708,9 @@ impl Chats {
                 roster::Press::of(key).is_some_and(|p| self.roster.key(p))
             }
             Focus::Pane => {
+                if self.panel.search_key(key, text, mods) {
+                    return true;
+                }
                 if escape {
                     return self.pane_action(library::Action::Escape);
                 }
@@ -721,6 +737,9 @@ impl Chats {
                 }
                 if escape && self.section.is_some() {
                     return self.pane_action(library::Action::Escape);
+                }
+                if escape && self.return_to_inbox() {
+                    return true;
                 }
                 if matches!(key, Key::Named(NamedKey::Tab)) {
                     return self.cycle(mods.shift_key());
@@ -1011,6 +1030,7 @@ impl View for Chats {
         [
             self.deadline,
             self.roster.activity_deadline(),
+            self.search.as_ref().and_then(search::Search::deadline),
             self.list_tip.maintenance_deadline(),
             self.creation.deadline(),
             self.body_view().and_then(|v| v.maintenance_deadline()),
@@ -1049,6 +1069,9 @@ impl View for Chats {
         }
     }
     fn ime_target(&self) -> Option<ImeTarget> {
+        if let Some(search) = &self.search {
+            return Some(search.ime_target());
+        }
         if self.creation.visible() {
             return None;
         }
@@ -1071,6 +1094,10 @@ impl View for Chats {
         Some(target)
     }
     fn ime(&mut self, ws: &mut WorkspaceDoc, target: ImeTargetId, event: &Ime) -> bool {
+        if let Some(search) = &mut self.search {
+            return search.ime_target().id == target
+                && search.ime(&mut self.engine, &self.roster, event);
+        }
         if let Some(form) = self.roster.room_form_mut() {
             return form.ime(&mut self.engine, target, event);
         }
@@ -1080,12 +1107,20 @@ impl View for Chats {
                 .is_some_and(|v| v.ime(ws, target, event))
     }
     fn navigate_history(&mut self, _: &WorkspaceDoc, delta: i32) -> bool {
-        if delta == 0
-            || !self.compact
-            || self.voice.consent.is_some()
-            || self.roster.room_form().is_some()
-        {
+        if self.search.is_some() {
+            return true;
+        }
+        if delta == 0 || self.voice.consent.is_some() || self.roster.room_form().is_some() {
             return false;
+        }
+        if !self.compact {
+            if delta > 0 {
+                return self.active.is_none() && self.go_forward();
+            }
+            if self.active.is_none() {
+                return self.queue.as_mut().is_some_and(|q| q.back_in_inbox());
+            }
+            return self.return_to_inbox();
         }
         if delta > 0 {
             return self.go_forward();
@@ -1117,6 +1152,9 @@ impl View for Chats {
         if self.in_queue {
             return self.inbox_back();
         }
+        if self.return_to_inbox() {
+            return true;
+        }
         if !self.on_list() {
             return self.back_to_list();
         }
@@ -1134,6 +1172,9 @@ impl View for Chats {
         self.header_press = None;
         self.list_tip.clear();
         self.pointer = (x, y);
+        if self.search.is_some() {
+            return self.search_press(x, y);
+        }
         if let Some(dialog) = self.creation.dialog_mut() {
             let outcome = dialog.mouse_down(x, y);
             self.settle_creation(outcome);
@@ -1147,6 +1188,9 @@ impl View for Chats {
             return self.consent(answer);
         }
         if let Some(menu) = self.menu.as_ref() {
+            if let Some((i, 0)) = menu.popup.pressable_control_at(self.viewport, x, y) {
+                return self.choose_routine_pencil(i);
+            }
             let i = menu.popup.item_at(self.viewport, x, y);
             if i.is_none()
                 && menu
@@ -1210,7 +1254,7 @@ impl View for Chats {
             return self.caption_press(x, y);
         }
         let zone = self.region(x, y);
-        if self.panel.floating && zone != Focus::Pane {
+        if self.panel.floating && zone != Focus::Pane && (self.compact || zone != Focus::List) {
             return self.pane_action(library::Action::Escape);
         }
         self.capture = Some(zone);
@@ -1225,6 +1269,7 @@ impl View for Chats {
                 if !self.panel.press_scrollbar(x, y) {
                     self.panel.pressed = self.panel.hit(x, y);
                     self.panel.focus = self.panel.pressed;
+                    self.panel.search_click(x, y);
                 }
                 true
             }
@@ -1232,6 +1277,10 @@ impl View for Chats {
         handled
     }
     fn mouse_move(&mut self, x: f32, y: f32) -> bool {
+        if let Some(search) = &mut self.search {
+            self.pointer = (x, y);
+            return search.hover(&mut self.engine, x, y);
+        }
         let old_divider = self.divider_at(self.pointer.0, self.pointer.1);
         self.pointer = (x, y);
         if let Some(dialog) = self.creation.dialog_mut() {
@@ -1311,6 +1360,10 @@ impl View for Chats {
         changed || self.header().contains(x, y)
     }
     fn mouse_up(&mut self, ws: &mut WorkspaceDoc) -> bool {
+        if let Some(search) = &mut self.search {
+            search.release();
+            return true;
+        }
         if let Some(dialog) = self.creation.dialog_mut() {
             return dialog.mouse_up();
         }
@@ -1352,6 +1405,9 @@ impl View for Chats {
         self.requests() || handled
     }
     fn mouse_double_click(&mut self, ws: &WorkspaceDoc, x: f32, y: f32) -> bool {
+        if self.search.is_some() {
+            return true;
+        }
         if self.voice.consent.is_some()
             || self.creation.visible()
             || self.roster.room_form().is_some()
@@ -1388,6 +1444,9 @@ impl View for Chats {
                 .is_some_and(|v| v.mouse_double_click(ws, x - r.x, y - r.y))
     }
     fn context_menu(&mut self, ws: &mut WorkspaceDoc, x: f32, y: f32) -> bool {
+        if self.search.is_some() {
+            return true;
+        }
         if self.voice.consent.is_some()
             || self.creation.visible()
             || self.roster.room_form().is_some()
@@ -1426,6 +1485,10 @@ impl View for Chats {
             MouseScrollDelta::LineDelta(_, y) => y * theme::role::ui().metrics.line_height * 3.,
             MouseScrollDelta::PixelDelta(p) => p.y as f32,
         };
+        if let Some(search) = &mut self.search {
+            search.scroll(dy);
+            return;
+        }
         if let Some(dialog) = self.creation.dialog_mut() {
             dialog.scroll_by(dy);
             return;
@@ -1450,6 +1513,9 @@ impl View for Chats {
         }
     }
     fn cursor_icon(&self) -> CursorIcon {
+        if let Some(search) = &self.search {
+            return search.cursor(self.pointer);
+        }
         if let Some(dialog) = self.creation.dialog() {
             return dialog.cursor(self.pointer.0, self.pointer.1);
         }
@@ -1646,7 +1712,9 @@ impl View for Chats {
             }
         }
         self.draw_dividers(scene, root);
-        if let Some(dialog) = self.creation.dialog() {
+        if let Some(search) = &mut self.search {
+            search.draw(&self.roster, &mut self.engine, scene, root, self.viewport);
+        } else if let Some(dialog) = self.creation.dialog() {
             dialog.draw(scene, root, &mut self.engine);
         } else if let Some(form) = self.roster.room_form_mut() {
             form.draw(scene, root, &mut self.engine, self.viewport);

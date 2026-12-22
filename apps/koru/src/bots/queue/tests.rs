@@ -10,6 +10,7 @@ use worker::Service;
 
 mod directory_cases;
 mod history_cases;
+mod pod_clear;
 
 fn uuid(n: u128) -> Uuid {
     Uuid::from_u128(n)
@@ -244,6 +245,12 @@ impl Pages {
     fn page(&self, filter: Option<Filter>, after: Option<Cursor>) -> Rows {
         let items = self.selection(filter);
         let mut page = rows(items.len() as u64);
+        // Keep the totals returned by fresh reads on the same Bot as its cards.
+        if let Some(bot) = items.first().and_then(|o| o.card.address.bot) {
+            page.groups[0].bot = Some(bot);
+            page.listed[0].bot = Some(bot);
+            page.routines[0].bot = bot;
+        }
         page.stamp = if after.is_some() {
             self.next_version.unwrap_or(self.version)
         } else {
@@ -473,6 +480,174 @@ fn long_list_and_seventeenth_question_keep_the_open_card_across_page_motion() {
 }
 
 #[test]
+fn clear_all_advances_from_the_cleared_card_or_returns_to_all_bots() {
+    let _theme = crate::tests::lock_theme();
+    for other in [true, false] {
+        let mut v = view(2);
+        let cleared = Filter::ListedBot(uuid(2));
+        v.filter = Some(cleared);
+        v.select(result(1));
+        let clear = Clear::all(v.snapshot.as_ref().unwrap(), uuid(2)).unwrap();
+        let pending = clear.request(v.opening, v.scope, false);
+        v.pending = Some(pending.clone());
+        let mut next = result(3);
+        next.card.address.bot = Some(uuid(1));
+        let pages = Pages::new(if other { vec![next] } else { vec![] });
+        pages.publish(&mut v);
+        if other {
+            // The hub can already have seen the removal before the reply.
+            pages.drive(&mut v);
+            assert!(v.current.as_ref().unwrap().settled);
+            render(&mut v, Lang::En);
+            assert!(
+                !v.controls
+                    .iter()
+                    .any(|(_, action)| *action == Action::Filter(Some(cleared)))
+            );
+        }
+        v.receive(Reply::Receipt(v.scope, pending, Ok(())));
+        assert!(v.current.is_none() && v.seek.is_some());
+        pages.drive(&mut v);
+        render(&mut v, Lang::En);
+        assert!(
+            !v.controls
+                .iter()
+                .any(|(_, action)| *action == Action::Filter(Some(cleared)))
+        );
+        if other {
+            assert_eq!(v.id(), Some(result(3).id()));
+            assert_eq!(v.filter, Some(Filter::ListedBot(uuid(1))));
+            assert!(!v.current.as_ref().unwrap().settled);
+            v.activate(Action::Back);
+        }
+        assert!(v.at_inbox_root());
+    }
+}
+
+#[test]
+fn clear_leaves_unrelated_questions_and_new_results_in_the_pass() {
+    let _theme = crate::tests::lock_theme();
+    for keep_question in [true, false] {
+        let mut v = view(1);
+        v.filter = Some(Filter::ListedBot(uuid(2)));
+        let first = if keep_question {
+            question(1, true)
+        } else {
+            result(1)
+        };
+        let current = first.id();
+        v.select(first);
+        let clear = Clear::all(v.snapshot.as_ref().unwrap(), uuid(2)).unwrap();
+        let pending = clear.request(v.opening, v.scope, false);
+        v.pending = Some(pending.clone());
+        v.receive(Reply::Receipt(v.scope, pending, Ok(())));
+        if keep_question {
+            assert_eq!(v.id(), Some(current));
+            assert!(!v.current.as_ref().unwrap().settled);
+            assert!(v.seek.is_none());
+        } else {
+            let pages = Pages::new(vec![result(2)]);
+            pages.publish(&mut v);
+            pages.drive(&mut v);
+            assert_eq!(v.id(), Some(result(2).id()));
+            assert_eq!(v.filter, Some(Filter::ListedBot(uuid(2))));
+        }
+    }
+}
+
+#[test]
+fn remember_clear_applies_only_after_confirm_and_never_to_pause() {
+    let mut view = view(7);
+    let profile = Uuid::new_v4();
+    view.scope.profile = profile;
+    let clear = Clear {
+        bot: uuid(2),
+        routine: Some(uuid(35)),
+        count: 7,
+        boundary: Boundary::Sequence(7),
+        pause: None,
+    };
+    let (tx, writes) = std::sync::mpsc::sync_channel(2);
+    let (_keep, rx) = std::sync::mpsc::channel();
+    view.worker = Some(Worker { tx, rx });
+
+    assert!(view.activate(Action::Clear(clear)));
+    assert!(view.activate(Action::RememberClear));
+    assert!(view.activate(Action::Cancel));
+    assert!(!koru_ai_ui::skips_result_clear_confirmation(profile));
+    assert!(writes.try_recv().is_err());
+
+    assert!(view.activate(Action::Clear(clear)));
+    assert!(!view.remember_clear);
+    assert!(view.activate(Action::RememberClear));
+    assert!(view.activate(Action::Confirm));
+    let Job::Write(scope, pending) = writes.try_recv().unwrap() else {
+        panic!()
+    };
+    assert!(koru_ai_ui::skips_result_clear_confirmation(profile));
+    view.receive(Reply::Receipt(scope, pending, Ok(())));
+
+    let pause = Clear {
+        pause: Some(7),
+        ..clear
+    };
+    assert!(view.activate(Action::Clear(pause)));
+    assert!(matches!(view.menu, Some(Menu::Confirm(candidate)) if candidate == pause));
+    assert!(!view.activate(Action::RememberClear));
+    assert!(writes.try_recv().is_err());
+    assert!(view.activate(Action::Cancel));
+
+    assert!(view.activate(Action::Clear(clear)));
+    let Job::Write(_, pending) = writes.try_recv().unwrap() else {
+        panic!()
+    };
+    assert!(
+        matches!(pending.command, Write::Clear { clear: candidate, pause: None, .. } if candidate == clear)
+    );
+    assert!(view.menu.is_none());
+    assert!(!koru_ai_ui::skips_result_clear_confirmation(Uuid::new_v4()));
+
+    let request = Open::pill(
+        clear.bot,
+        koru_ai_ui::QueueRequest::Clear {
+            count: 7,
+            through: 7,
+        },
+    );
+    let mut from_chat = QueueView::new(view.scope, Default::default(), request);
+    assert_eq!(from_chat.direct_clear, request.clear);
+    assert!(from_chat.menu.is_none());
+    from_chat.visibility(None, false);
+    assert!(from_chat.direct_clear.is_none());
+}
+
+#[test]
+fn clear_prompt_names_the_count_and_the_routine_for_one_or_many_results() {
+    let _theme = crate::tests::lock_theme();
+    for (count, opening) in [
+        (1, "Clear 1 result? Only this result from Reply scout"),
+        (5, "Clear 5 results? Only these 5 results from Reply scout"),
+    ] {
+        let mut view = view(count);
+        let clear = Clear {
+            bot: uuid(2),
+            routine: Some(uuid(35)),
+            count,
+            boundary: Boundary::Sequence(count),
+            pause: None,
+        };
+        assert!(view.activate(Action::Clear(clear)));
+        render(&mut view, Lang::En);
+        let node = view.frame.as_ref().unwrap().node(elements::LIST).unwrap();
+        assert!(
+            matches!(&node.label, Some(koru_draw::el::Name::Text(s)) if s.starts_with(opening)),
+            "expected {opening:?}, got {:?}",
+            node.label
+        );
+    }
+}
+
+#[test]
 fn clear_uses_the_shared_prompt_and_only_its_buttons_answer() {
     use koru_draw::{inspect, scene};
     use winit::keyboard::{Key as Input, ModifiersState, NamedKey};
@@ -485,7 +660,7 @@ fn clear_uses_the_shared_prompt_and_only_its_buttons_answer() {
             bot: uuid(2),
             routine: Some(uuid(35)),
             count: 79,
-            sequence: 79,
+            boundary: Boundary::Sequence(79),
             pause,
         };
         assert!(v.activate(Action::Clear(clear)));
@@ -515,7 +690,7 @@ fn clear_uses_the_shared_prompt_and_only_its_buttons_answer() {
                 .map(|r| r.rect())
                 .collect();
             assert_eq!(drawn.len(), 2);
-            assert_eq!(v.controls.len(), 2);
+            assert_eq!(v.controls.len(), if pause.is_some() { 2 } else { 3 });
             for (rect, a) in drawn.iter().zip([Action::Confirm, Action::Cancel]) {
                 let target = v.frame.as_ref().unwrap().node(v.key_for(a)).unwrap().rect;
                 assert!(
@@ -559,7 +734,7 @@ fn header_and_pill_have_the_same_pass_and_every_menu_freezes_its_clear() {
                 assert!(
                     v.controls
                         .iter()
-                        .any(|(_, a)| matches!(a,Action::Clear(c) if c.count==3 && c.sequence==3))
+                        .any(|(_, a)| matches!(a,Action::Clear(c) if c.count==3 && c.boundary==Boundary::Sequence(3)))
                 );
                 v.activate(Action::Filter(Some(Filter::Routine(uuid(35)))));
             }
@@ -596,7 +771,7 @@ fn header_and_pill_have_the_same_pass_and_every_menu_freezes_its_clear() {
         })
         .unwrap();
     assert_eq!(clear.count, 2);
-    assert_eq!(clear.sequence, 2);
+    assert_eq!(clear.boundary, Boundary::Sequence(2));
     assert_eq!(clear.pause, Some(7));
     v.activate(Action::Cancel);
     v.catalog[0].deleted = true;
@@ -1140,11 +1315,7 @@ fn pass_through_six_cards_in_five_threads_stops_with_two_then_rechecks_zero() {
     service.publish(&mut v);
     service.drive(&mut v);
     render(&mut v, Lang::En);
-    assert!(
-        v.controls()
-            .iter()
-            .any(|(_, s, _, _)| s == &format!("{} · 6", t(Lang::En, Key::AssignmentNeedsYou)))
-    );
+    assert!(v.controls().iter().any(|(_, s, _, _)| s == "Review 6"));
     v.activate(Action::Start);
     for _ in 0..6 {
         service.drive(&mut v);
@@ -1357,12 +1528,15 @@ fn reading_column_groups_related_actions_and_header_keeps_its_menu() {
             let frame = v.frame.as_ref().unwrap();
             let heading = frame.node(Id::surface("waiting", "title")).unwrap().rect;
             let go = frame.node(v.key_for(Action::Start)).unwrap().rect;
-            let inline = check_pair(heading, go);
+            let search = frame.node(v.key_for(Action::Input(0))).unwrap().rect;
+            let chip = frame
+                .node(v.key_for(Action::Filter(Some(Filter::ListedBot(uuid(2))))))
+                .unwrap()
+                .rect;
+            assert!(go.y > heading.y && chip.y > search.y);
             if width >= 600. {
-                assert!(inline);
-            }
-            if width == 245. {
-                assert!(!inline);
+                assert!(check_pair(heading, search));
+                assert!(check_pair(chip, go));
             }
             v.select(result(1));
             type_answer(&mut v, "Hello");
@@ -1370,16 +1544,13 @@ fn reading_column_groups_related_actions_and_header_keeps_its_menu() {
             let f = v.frame.as_ref().unwrap();
             let rect = |a| f.node(v.key_for(a)).unwrap().rect;
             let body = f.node(Id::surface("waiting", "body")).unwrap().rect;
-            assert!(body.w <= 700.1 && (body.x * 2. + body.w - width).abs() < 0.1);
+            assert!(
+                body.w <= koru_ai_ui::CONTENT_MAX_W + 0.1
+                    && (body.x * 2. + body.w - width).abs() < 0.1
+            );
             let menu = rect(Action::Menu(uuid(2)));
-            let avatar = f
-                .nodes
-                .iter()
-                .find(|n| n.name == "Waiting avatar")
-                .unwrap()
-                .rect;
-            assert!(avatar.x >= menu.x && avatar.x + avatar.w <= menu.x + menu.w + 0.1);
-            assert_eq!(avatar.x > menu.x + menu.w * 0.5, l.is_rtl());
+            let avatar = f.rect_of("Routine review face").unwrap();
+            assert!(menu.y < avatar.y);
             let done = rect(Action::Done);
             let next = rect(Action::Next);
             let inline = check_pair(done, next);
@@ -1443,7 +1614,26 @@ fn exhausted_room_and_bot_chats_are_named_after_the_last_row_disappears() {
         let pages = Pages::new(vec![result(5)]);
         pages.publish(&mut v);
         pages.drive(&mut v);
-        assert_eq!(v.transition.as_ref().unwrap().0, expected);
+        assert!(v.transition.is_none());
+        let (toast, _) = v.transition_toast.as_ref().unwrap();
+        assert!(toast.message().contains(expected));
+        let expires = Instant::now() + Duration::from_secs(10);
+        assert!(toast.alpha(expires).is_none());
+        let positions = |v: &QueueView| {
+            v.controls()
+                .into_iter()
+                .map(|(key, _, rect, _)| (key, rect.y))
+                .collect::<Vec<_>>()
+        };
+        render(&mut v, l);
+        let before = positions(&v);
+        assert!(!before.is_empty());
+        v.visible = true;
+        v.deadline = Some(expires + Duration::from_secs(1));
+        assert!(v.tick(expires));
+        assert!(v.transition_toast.is_none());
+        render(&mut v, l);
+        assert_eq!(before, positions(&v));
         assert_eq!(v.id(), Some(result(5).id()));
         assert_eq!(
             v.filter,
@@ -1490,7 +1680,7 @@ fn chips_keep_the_room_and_count_in_view_and_faces_outside_text() {
             let frame = v.frame.as_ref().unwrap();
             let more = frame.node(v.key_for(Action::Overflow));
             assert_eq!(more.is_some(), width == 355.);
-            let all = frame.node(v.key_for(Action::Filter(None))).unwrap();
+            assert!(frame.node(v.key_for(Action::Filter(None))).is_none());
             for chip in v
                 .chips
                 .iter()
@@ -1499,7 +1689,7 @@ fn chips_keep_the_room_and_count_in_view_and_faces_outside_text() {
                 let key = v.key_for(Action::Filter(Some(chip.filter)));
                 let node = frame.node(key).unwrap();
                 let at = node.rect;
-                assert_eq!(all.rect.x > at.x, l.is_rtl());
+                assert!(at.x >= 0. && at.x + at.w <= width);
                 if let Some(more) = more {
                     assert_eq!(more.rect.x < at.x, l.is_rtl());
                 }
@@ -1517,29 +1707,169 @@ fn chips_keep_the_room_and_count_in_view_and_faces_outside_text() {
     }
 }
 
+impl QueueView {
+    pub(crate) fn open_inbox_result_fixture(&mut self, from_row: bool) {
+        self.rows = Some(rows(3));
+        assert!(self.activate(if from_row {
+            Action::View(result(1).id())
+        } else {
+            Action::Start
+        }));
+        self.seek = None;
+        self.select(result(1));
+    }
+}
+
 #[test]
-fn inbox_cards_keep_the_workspace_bot_chips_when_entering_a_bot_row() {
+fn chip_overflow_shows_only_hidden_filters_after_selection_and_resize() {
+    let _theme = crate::tests::lock_theme();
+    for lang in [Lang::En, Lang::Ar] {
+        let mut v = view(7);
+        for (index, name) in [
+            "Audience Finder",
+            "Daily Suggestions",
+            "Growth team",
+            "Scout",
+        ]
+        .iter()
+        .enumerate()
+        {
+            v.chips.push(Chip {
+                filter: Filter::ListedBot(uuid(20 + index as u128)),
+                label: (*name).to_owned(),
+                count: 1,
+                avatar: Some(index as u8),
+            });
+        }
+        v.set_viewport(350., 700.);
+        for pass in 0..2 {
+            render(&mut v, lang);
+            let action = |c: &Chip| Action::Filter(Some(c.filter));
+            let hidden: Vec<_> = v
+                .chips
+                .iter()
+                .map(action)
+                .filter(|a| v.frame.as_ref().unwrap().node(v.key_for(*a)).is_none())
+                .collect();
+            assert!(!hidden.is_empty() && hidden.len() < v.chips.len());
+            if pass == 1 {
+                assert!(!hidden.contains(&Action::Filter(v.filter)));
+            }
+            v.activate(Action::Overflow);
+            render(&mut v, lang);
+            assert_eq!(
+                v.controls.iter().map(|(_, a)| *a).collect::<Vec<_>>(),
+                hidden
+            );
+            assert!(v.frame.as_ref().unwrap().rect_of("Inbox avatar").is_some());
+            if pass == 0 {
+                v.activate(*hidden.last().unwrap());
+            } else {
+                v.set_viewport(1000., 700.);
+                render(&mut v, lang);
+                assert!(v.menu.is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn inbox_chips_toggle_in_place_and_review_uses_the_bot_card() {
     let _theme = crate::tests::lock_theme();
     let mut v = view(3);
-    for width in [600., 1100.] {
+    let filter = Action::Filter(Some(Filter::ListedBot(uuid(2))));
+    for width in [375., 600., 1100.] {
         v.set_viewport(width, 720.);
         render(&mut v, Lang::En);
-        let frame = v.frame.as_ref().unwrap();
-        let all = frame.node(v.key_for(Action::Filter(None))).unwrap();
-        let bot = frame
-            .node(v.key_for(Action::Filter(Some(Filter::ListedBot(uuid(2))))))
-            .unwrap();
-        assert!(all.rect.w < 120. && bot.rect.w < 140.);
-        assert!((bot.rect.x - all.rect.x - all.rect.w - 6.).abs() < 0.1);
-        assert!(matches!(&all.label,Some(koru_draw::el::Name::Text(s)) if s=="All Bots · 3"));
+        let rect = |v: &QueueView, action| {
+            v.frame
+                .as_ref()
+                .unwrap()
+                .node(v.key_for(action))
+                .unwrap()
+                .rect
+        };
+        let before = rect(&v, filter);
+        assert!(v.activate(filter));
+        assert!(v.at_inbox_root() && v.inbox_place().is_none());
+        assert!(v.rows.is_some() && !v.dirty);
+        render(&mut v, Lang::En);
+        assert_eq!(before, rect(&v, filter));
+        assert!(
+            !v.controls
+                .iter()
+                .any(|(_, a)| matches!(a, Action::Back | Action::Filter(None)))
+        );
+        assert!(v.controls().iter().any(|(_, s, _, _)| s == "Review 3"));
+        assert!(v.activate(filter));
+        assert!(v.filter.is_none() && v.rows.is_some());
     }
-    v.filter = Some(Filter::ListedBot(uuid(2)));
     v.select(result(1));
     render(&mut v, Lang::En);
-    let controls = v.controls();
-    for name in ["All Bots · 3", "Growth · 3", "All 3 waiting"] {
-        assert!(controls.iter().any(|(_, s, _, _)| s == name), "{name}");
-    }
+    let frame = v.frame.as_ref().unwrap();
+    assert!(frame.rect_of("Routine review page bar").is_some());
+    let divider = frame.rect_of("Routine review divider").unwrap();
+    let composer = frame.rect_of("Reply field").unwrap();
+    assert_eq!((divider.x, divider.w), (composer.x, composer.w));
+    assert_eq!(divider.w, koru_ai_ui::CONTENT_MAX_W);
+    assert!(divider.y < frame.rect_of("Routine review answers").unwrap().y);
+    assert!(
+        frame
+            .rect_of("Routine review pill")
+            .is_some_and(|r| r.w > 0.)
+    );
+    assert!(v.controls.iter().any(|(_, a)| *a == Action::OpenThread));
+    assert!(
+        v.controls
+            .iter()
+            .all(|(_, a)| !matches!(a, Action::Filter(_)))
+    );
+    assert!(v.controls().iter().any(|(_, s, _, _)| s == "Back to Inbox"));
+}
+
+#[test]
+fn inbox_selection_quotes_the_visible_result_in_its_bots_chat() {
+    use winit::keyboard::{Key as Input, ModifiersState};
+    let _theme = crate::tests::lock_theme();
+    let mut ws =
+        koru_core::schema::WorkspaceDoc::create(koru_core::WorkspaceId::new(), "Test").unwrap();
+    let mut v = view(3);
+    let mut opened = result(1);
+    opened.text = "**Résumé** for today".into();
+    v.select(opened.clone());
+    render(&mut v, Lang::En);
+    let words = v
+        .frame
+        .as_ref()
+        .unwrap()
+        .rect_of(koru_ai_ui::ReviewBody::WORDS)
+        .unwrap();
+    let y = words.y + 8.;
+    assert!(v.mouse_down(&mut ws, words.x + 1., y, false));
+    assert!(v.mouse_move(words.x + words.w - 1., y));
+    assert!(v.mouse_up(&mut ws));
+    assert_eq!(
+        v.review_body.borrow().selected(uuid(1)),
+        Some("Résumé for today")
+    );
+    assert!(v.mouse_double_click(&ws, words.x + 8., y));
+    assert_eq!(v.review_body.borrow().selected(uuid(1)), Some("Résumé"));
+    let mods = if cfg!(target_os = "macos") {
+        ModifiersState::SUPER
+    } else {
+        ModifiersState::CONTROL
+    };
+    assert!(v.key(&mut ws, &Input::Character("l".into()), None, mods));
+    assert!(
+        matches!(v.take_target(),Some(Target::Quote(row,passage)) if row.main_chat.as_uuid()==uuid(820) && passage=="Résumé")
+    );
+    assert!(v.review_body.borrow().selected(uuid(1)).is_none());
+    assert!(v.mouse_double_click(&ws, words.x + 8., y));
+    opened.card.address.order.id = CardId::Result(uuid(2));
+    opened.card.item.occurrence = uuid(2);
+    v.select(opened);
+    render(&mut v, Lang::En);
+    assert!(v.review_body.borrow().selected(uuid(2)).is_none());
 }
 
 #[test]
@@ -1676,6 +2006,57 @@ fn floating_schedule_changes_do_not_handle_the_result_or_discard_its_draft() {
 }
 
 #[test]
+fn review_page_groups_actions_with_the_title_and_schedule_with_usage() {
+    let _theme = crate::tests::lock_theme();
+    let mut v = view(18);
+    let mut opened = result(1);
+    opened.card.item.name = "Fetch the news again".into();
+    opened.run = Some(Arc::new(koru_ai_core::bots::routines::RoutineRunReport {
+        took_ms: Some(9_000),
+        tokens: Some(koru_ai_core::bots::routines::RunTokens {
+            input: Some(38_000),
+            output: Some(1_000),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }));
+    v.catalog[0].share.next_due_ms = Some(chrono::Utc::now().timestamp_millis() + 120_000);
+    v.select(opened);
+    for lang in Lang::ALL {
+        for width in [318., 1080.] {
+            v.set_viewport(width, 720.);
+            render(&mut v, lang);
+            let frame = v.frame.as_ref().unwrap();
+            let rect = |a| frame.node(v.key_for(a)).unwrap().rect;
+            let title = frame.rect_of("Review routine name").unwrap();
+            let metrics = rect(Action::Metrics(uuid(35)));
+            let edit = rect(Action::Edit(uuid(35)));
+            let facts = rect(Action::RunDetails);
+            let schedule = frame.rect_of("Routine review schedule").unwrap();
+            assert!((title.centre().1 - metrics.centre().1).abs() < 1.);
+            assert_eq!(metrics.y, edit.y);
+            assert!(facts.y > metrics.y);
+            let distance = |a: koru_draw::geometry::Rect, b: koru_draw::geometry::Rect| {
+                if lang.is_rtl() {
+                    a.x - b.x - b.w
+                } else {
+                    b.x - a.x - a.w
+                }
+            };
+            assert!(
+                (-0.1..=9.).contains(&distance(title, metrics)),
+                "{lang:?} {title:?} {metrics:?}"
+            );
+            assert!(distance(metrics, edit) >= -0.1);
+            if width > 900. {
+                assert!((facts.centre().1 - schedule.centre().1).abs() < 1.);
+                assert!((0.0..24.0).contains(&distance(schedule, facts)));
+            }
+        }
+    }
+}
+
+#[test]
 fn floating_review_keeps_the_routine_pager_and_reply_in_place() {
     let _theme = crate::tests::lock_theme();
     let mut v = view(79);
@@ -1705,11 +2086,14 @@ fn floating_review_keeps_the_routine_pager_and_reply_in_place() {
             render(&mut v, lang);
             let rect =
                 |v: &QueueView, a| v.frame.as_ref().unwrap().node(v.key_for(a)).unwrap().rect;
-            let priority = rect(&v, Action::Importance);
             let menu = rect(&v, Action::Menu(uuid(2)));
             let field = rect(&v, Action::Input(0));
-            assert!(rect(&v, Action::Filter(None)).y < priority.y);
-            assert!(menu.y < priority.y && field.y > 470.);
+            assert!(
+                v.controls
+                    .iter()
+                    .all(|(_, a)| !matches!(a, Action::Filter(_)))
+            );
+            assert!(field.y > 470.);
             let details = rect(&v, Action::RunDetails);
             let schedule = rect(
                 &v,
@@ -1721,9 +2105,9 @@ fn floating_review_keeps_the_routine_pager_and_reply_in_place() {
             );
             if width == 700. {
                 assert!((rect(&v, Action::NextCard).centre().1 - menu.centre().1).abs() < 1.);
-                assert!((details.centre().1 - priority.centre().1).abs() < 1.);
+                assert!((details.centre().1 - schedule.centre().1).abs() < 1.);
             }
-            assert!((schedule.centre().1 - priority.centre().1).abs() < 1.);
+            assert!(menu.y < schedule.y);
             assert!(
                 !v.controls
                     .iter()
@@ -1742,7 +2126,6 @@ fn floating_review_keeps_the_routine_pager_and_reply_in_place() {
     for (a, width) in [
         (Action::More(result(2).id()), 218.),
         (Action::Menu(uuid(2)), 248.),
-        (Action::Importance, 184.),
         (Action::RunDetails, 256.),
     ] {
         let anchor = v.frame.as_ref().unwrap().node(v.key_for(a)).unwrap().rect;
@@ -1804,6 +2187,18 @@ fn row_popup_is_anchored_and_dismissal_keeps_the_list() {
         render(&mut v, Lang::En);
     }
     let (x, y) = button.centre();
+    for (px, py) in [row.centre(), (x, y)] {
+        v.mouse_move(px, py);
+        render(&mut v, Lang::En);
+        let plate = v
+            .frame
+            .as_ref()
+            .unwrap()
+            .named("Waiting result")
+            .next()
+            .unwrap();
+        assert!(plate.state.hovered && plate.rect.contains(x, y));
+    }
     assert!(v.mouse_down(&mut doc, x, y, false));
     render(&mut v, Lang::En);
     let popup = v.frame.as_ref().unwrap().node(elements::LIST).unwrap().rect;
@@ -1823,6 +2218,71 @@ fn row_popup_is_anchored_and_dismissal_keeps_the_list() {
         v.frame.as_ref().unwrap().node(v.key_for(a)).unwrap().rect.y,
         button.y
     );
+}
+
+#[test]
+fn opening_a_card_keeps_the_list_visible_and_inert_until_the_read_finishes() {
+    let _theme = crate::tests::lock_theme();
+    for action in [Action::Start, Action::View(result(1).id())] {
+        let mut v = view(2);
+        let pages = Pages::new(vec![result(1), result(2)]);
+        render(&mut v, Lang::En);
+        let key = v.key_for(action);
+        let before = v.frame.as_ref().unwrap().node(key).unwrap().rect;
+        assert!(v.activate(action));
+        v.paint(&mut Scene::new(), Affine::IDENTITY, Lang::En);
+        assert_eq!(
+            v.advancing_frame.as_ref().unwrap().node(key).unwrap().rect,
+            before
+        );
+        assert!(v.controls().is_empty() && !v.activate(action));
+        v.set_viewport(600., 680.);
+        v.paint(&mut Scene::new(), Affine::IDENTITY, Lang::En);
+        assert!(
+            v.advancing_frame
+                .as_ref()
+                .unwrap()
+                .rect_of("Queue heading")
+                .is_some()
+        );
+        assert!(v.back_from_inbox_card());
+        assert!(v.at_inbox_root() && v.advancing_frame.is_none());
+        render(&mut v, Lang::En);
+        assert!(v.activate(action));
+        pages.drive(&mut v);
+        assert_eq!(v.id(), Some(result(1).id()));
+        assert!(v.advancing_frame.is_none());
+        render(&mut v, Lang::En);
+    }
+}
+
+#[test]
+fn routine_filter_keeps_the_card_under_the_menu_until_the_next_result_arrives() {
+    let _theme = crate::tests::lock_theme();
+    let pages = Pages::new(vec![result(1), result(2)]);
+    let mut v = view(2);
+    v.select(result(2));
+    let choice = Action::Filter(Some(Filter::Routine(uuid(35))));
+    assert!(v.activate(Action::Menu(uuid(2))));
+    for width in [270., 334., 640.] {
+        v.set_viewport(width, 720.);
+        render(&mut v, Lang::En);
+        let panel = v.frame.as_ref().unwrap().rect_of("Queue popover").unwrap();
+        assert!(panel.x >= 16. && panel.x + panel.w <= width - 16.);
+    }
+    assert!(v.activate(choice));
+    let frame = v.advancing_frame.as_ref().unwrap();
+    assert!(frame.rect_of("Review routine name").is_some());
+    assert!(frame.rect_of("Waiting actions").is_none());
+    assert!(v.controls.is_empty());
+    pages.drive(&mut v);
+    assert_eq!(v.id(), Some(result(1).id()));
+    assert!(v.advancing_frame.is_none());
+    assert!(v.activate(Action::Menu(uuid(2))));
+    render(&mut v, Lang::En);
+    assert!(v.activate(choice));
+    assert!(v.menu.is_none() && v.seek.is_none());
+    assert_eq!(v.id(), Some(result(1).id()));
 }
 
 #[test]
@@ -1902,7 +2362,7 @@ fn card_pager_revisits_a_card_and_preserves_its_reply() {
     assert!(
         v.controls()
             .iter()
-            .any(|(_, label, _, _)| label == "All 3 waiting")
+            .any(|(_, label, _, _)| label == "Back to Inbox")
     );
     type_answer(&mut v, "Draft one");
     assert!(v.activate(Action::NextCard));

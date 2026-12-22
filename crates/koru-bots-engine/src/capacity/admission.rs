@@ -204,7 +204,7 @@ impl Admission {
         }) && !self.sessions.iter().any(|(other, slot)| {
             other.thread == key.thread
                 && other.bot != key.bot
-                && !matches!(slot.phase, Phase::Idle { .. })
+                && matches!(slot.phase, Phase::Stopping)
         }))
     }
 
@@ -347,7 +347,7 @@ impl Admission {
                 session: slot.provider,
                 idle: matches!(slot.phase, Phase::Idle { .. }),
                 active: matches!(slot.phase, Phase::Starting | Phase::Running),
-                occupied: !matches!(slot.phase, Phase::Idle { .. }),
+                occupied: matches!(slot.phase, Phase::Stopping),
             })
             .collect();
         let live = serde_json::to_string(&live).map_err(|_| Error::InvalidRequest)?;
@@ -356,14 +356,15 @@ impl Admission {
                json_extract(value,'$.session') session,json_extract(value,'$.idle') idle,json_extract(value,'$.active') active,
                json_extract(value,'$.occupied') occupied FROM json_each(?1)), ",
              floor::room_queue!(),
-             ", room_head AS (SELECT id, ROW_NUMBER() OVER (PARTITION BY thread ORDER BY ",
+             ", room_head AS (SELECT id,priority,MIN(priority) OVER (PARTITION BY thread) AS first_priority,
+               ROW_NUMBER() OVER (PARTITION BY thread,CASE WHEN priority=0 THEN bot END ORDER BY ",
              floor::room_order!(),
              ") AS rn FROM room_queue WHERE eligible)
              SELECT i.bot,i.thread FROM inbox i JOIN obligations o ON o.id=i.id JOIN messages m ON m.id=i.message
              JOIN bots b ON b.id=i.bot JOIN threads t ON t.id=i.thread LEFT JOIN team tm ON tm.owner=b.owner
              LEFT JOIN live l ON l.bot=i.bot AND l.thread=i.thread
              LEFT JOIN room_floor rf ON rf.thread=i.thread
-             LEFT JOIN room_head h ON h.id=i.id AND h.rn=1
+             LEFT JOIN room_head h ON h.id=i.id AND h.rn=1 AND h.priority=h.first_priority
              WHERE o.state IN ('owed','delivered') AND b.paused=0 AND b.lifecycle='active' AND t.lifecycle='active' AND COALESCE(tm.paused,0)=0
                AND (rf.thread IS NULL OR (h.id IS NOT NULL AND NOT EXISTS(
                    SELECT 1 FROM live occupied WHERE occupied.thread=i.thread AND occupied.occupied=1)))
@@ -375,7 +376,10 @@ impl Admission {
                AND ", floor::free!("i.thread","i.bot","rf.thread IS NOT NULL"),
              " AND NOT EXISTS(SELECT 1 FROM deliveries d WHERE d.session=l.session AND d.state IN ('offered','unknown'))
              GROUP BY i.bot,i.thread,t.kind
-             ORDER BY MIN(CASE WHEN m.sender='routine' THEN 2 ELSE i.priority END),EXISTS(SELECT 1 FROM live a WHERE a.bot=i.bot AND a.active=1),MIN(i.accepted_at_ms),i.bot,i.thread LIMIT 1"),
+             ORDER BY MIN(CASE WHEN m.sender='routine' THEN 2 ELSE i.priority END),
+               CASE WHEN rf.thread IS NULL THEN EXISTS(SELECT 1 FROM live a WHERE a.bot=i.bot AND a.active=1) ELSE 0 END,
+               MIN(i.accepted_at_ms),MIN(CASE WHEN rf.thread IS NOT NULL THEN m.sequence END),
+               MIN(i.recipient_ordinal),i.bot,i.thread LIMIT 1"),
             params![live, now.min(i64::MAX as u64) as i64, reuse_only, unnotified_only], |r| Ok((r.get(0)?, r.get(1)?)),
         ).optional()?;
         row.map(|(bot, thread)| {

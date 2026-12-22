@@ -309,11 +309,28 @@ pub(super) fn run(
                     if entries.contains_key(&reservation.key.thread) {
                         continue;
                     }
+                    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+                    let mut conversation = None;
                     let (configuration, assigned) = match exchange(
                         &mut stream,
                         &Command::Configuration { reservation },
                     )? {
                         ControlReply::Configuration(configuration) => (configuration, false),
+                        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+                        ControlReply::CloudConversation {
+                            configuration,
+                            owner,
+                            main,
+                            thread,
+                            room,
+                        } if thread == reservation.key.thread => {
+                            conversation = Some(if room {
+                                preview::Conversation::Room(owner, main)
+                            } else {
+                                preview::Conversation::Private(owner, main)
+                            });
+                            (configuration, false)
+                        }
                         ControlReply::AssignedConfiguration(configuration) => (configuration, true),
                         ControlReply::Refused(Error::InvalidRequest) => {
                             tracing::warn!(target: "koru::bots", event = "turn.configuration_refused", thread = %reservation.key.thread);
@@ -466,6 +483,7 @@ pub(super) fn run(
                             bootstrap.bot,
                             reservation.key.thread,
                             guard,
+                            conversation,
                             Some(Arc::new(move |raw| port.peer_call(raw))),
                         )
                     };

@@ -12,6 +12,68 @@ fn label(bot: BotId) -> BotChatLabel {
     }
 }
 
+#[test]
+fn restored_tab_appearance_retries_only_missing_threads_after_a_transient_failure() {
+    use super::super::link::TabAppearances;
+    use crate::bots_hub::Scope;
+    use koru_workspace_host::settings::BotTabAppearance;
+    use std::time::Instant;
+
+    let (link, commands, _answers) = BotsLink::test_pair();
+    let mut labels = ChatLabels::with_link(link);
+    let scope = Some(Scope {
+        owner: 0,
+        profile: uuid::Uuid::new_v4(),
+        workspace: koru_store_core::ids::WorkspaceId::new(),
+    });
+    let (bot, main, thread) = (BotId::mint(), ChatId::new(), ChatId::new());
+    let now = Instant::now();
+    let appearance = |thread| BotTabAppearance {
+        bot: bot.as_uuid(),
+        name: "Scout".into(),
+        avatar: 2,
+        thread,
+    };
+    labels.restore_tabs(vec![(bot, main), (bot, thread)]);
+    labels.restored_appearances(scope, now);
+    let Command::TabAppearances { reply, .. } = commands.try_recv().unwrap() else {
+        panic!("tab metadata")
+    };
+    reply
+        .send(TabAppearances {
+            rows: vec![(main, appearance(None))],
+            failure: Some(Failure::Unanswered),
+        })
+        .unwrap();
+    assert_eq!(
+        labels.restored_appearances(scope, now),
+        [(main, appearance(None))]
+    );
+    assert!(!labels.awaiting());
+    let at = labels.appearance_retry().unwrap();
+    assert!(at > now);
+    labels.restored_appearances(scope, now);
+    assert!(commands.try_recv().is_err());
+    labels.restored_appearances(scope, at);
+    let Command::TabAppearances { tabs, reply, .. } = commands.try_recv().unwrap() else {
+        panic!("retry")
+    };
+    assert_eq!(tabs, [(bot, thread)]);
+    let recovered = appearance(Some("Exact title".into()));
+    reply
+        .send(TabAppearances {
+            rows: vec![(thread, recovered.clone())],
+            failure: None,
+        })
+        .unwrap();
+    assert_eq!(
+        labels.restored_appearances(scope, at),
+        [(thread, recovered)]
+    );
+    assert!(labels.appearance_retry().is_none());
+    assert!(!labels.awaiting());
+}
+
 /// **One read per conversation while it is on its way**, answered off the
 /// window thread: a labelled answer is a Bot's, an unlabelled one ordinary.
 #[test]

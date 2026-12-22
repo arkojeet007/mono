@@ -2366,6 +2366,12 @@ pub(super) const ROOTS: &[Root] = &[
                 ),
             ),
             (
+                "bot_diagnostics",
+                Module::Excluded(
+                    "io: exports content-free Bot activity through the native save dialog and reports completion through the shared toast",
+                ),
+            ),
+            (
                 "bot_lifecycle",
                 Module::Excluded(
                     "Bots branch: archive, trash and restore of a Bot from the window; UI Lab record pending",

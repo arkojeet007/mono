@@ -11436,6 +11436,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 self.archive_workspace(id, on);
             }
             PaneRequest::RevealPath(dir) => self.reveal_path(&dir),
+            PaneRequest::OpenSavedPath(path) => self.open_saved_path(path),
             // The same exit a removed last Profile takes: launch the successor,
             // then let this loop end.
             PaneRequest::Relaunch => {
@@ -15915,6 +15916,32 @@ Nothing was written. The store starts on demand, so this usually means it could 
                         .and_then(|f| f.docs)
                 });
             koru_workspace::open::write_workspace_sidecar(&self.runtime.profile_dir, &entry, docs);
+        }
+    }
+
+    fn open_saved_path(&mut self, path: PathBuf) {
+        let tx = self.import_tx.clone();
+        let wake = self.wake_proxy.clone();
+        if let Err(error) = std::thread::Builder::new()
+            .name("koru-open-saved-file".into())
+            .spawn(move || {
+                let result = koru_window::open_uri::open_path(&path).map_err(|e| e.to_string());
+                let name = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                let _ = tx.send(ImportMessage::FileOpened { name, result });
+                let _ = wake.send_event(Wake::Import);
+            })
+        {
+            self.report(
+                ErrorReport::new(
+                    "Couldn't open the saved file",
+                    "The file is still saved on disk.",
+                )
+                .with_details(error),
+            );
         }
     }
 

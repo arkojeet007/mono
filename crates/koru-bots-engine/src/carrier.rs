@@ -173,6 +173,65 @@ pub enum Reply {
     Done,
     Refused(Error),
     AssignedConfiguration(crate::configuration::Configuration),
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    CloudConversation {
+        configuration: crate::configuration::Configuration,
+        owner: Uuid,
+        main: Uuid,
+        thread: Uuid,
+        room: bool,
+    },
+}
+
+/// Only the engine can establish that a reservation is for a private
+/// conversation belonging to the same owner as the main chat. Never infer
+/// this from an incoming message, an assignment or a caller-supplied title.
+#[cfg(all(windows, feature = "cloud-bot-preview"))]
+pub(crate) fn owner_conversation(
+    db: &Database,
+    bot: Uuid,
+    thread: Uuid,
+) -> Result<Option<(Uuid, Uuid)>, Error> {
+    let binding = db.connection.query_row(
+        "SELECT b.owner, main.id FROM threads t
+         JOIN bots b ON b.id=t.bot
+         JOIN threads main ON main.bot=b.id AND main.kind='main'
+         WHERE t.id=?1 AND t.bot=?2 AND t.kind='conversation' AND t.lifecycle='active'
+           AND t.origin_thread IS NULL AND t.origin_message IS NULL
+           AND NOT EXISTS (SELECT 1 FROM thread_assignments a WHERE a.thread=t.id)
+           AND NOT EXISTS (SELECT 1 FROM room_floor r WHERE r.thread=t.id)
+           AND (SELECT COUNT(*) FROM participants WHERE thread=t.id)=2
+           AND EXISTS (SELECT 1 FROM participants p WHERE p.thread=t.id AND p.kind='bot' AND p.participant=b.id)
+           AND EXISTS (SELECT 1 FROM participants p WHERE p.thread=t.id AND p.kind='person' AND p.participant='person:'||b.owner)",
+        [thread.to_string(), bot.to_string()],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+    ).optional()?;
+    Ok(binding.and_then(|(owner, main)| Some((owner.parse().ok()?, main.parse().ok()?))))
+}
+
+/// A Room reservation can be for any member, including a non-lead Bot.
+/// This binding authorizes only the isolated, text-only peer transport.
+#[cfg(all(windows, feature = "cloud-bot-preview"))]
+pub(crate) fn room_conversation(
+    db: &Database,
+    bot: Uuid,
+    thread: Uuid,
+) -> Result<Option<(Uuid, Uuid)>, Error> {
+    let binding = db.connection.query_row(
+        "SELECT b.owner, main.id FROM room_floor r
+         JOIN threads t ON t.id=r.thread
+         JOIN participants p ON p.thread=t.id AND p.kind='bot'
+         JOIN bots b ON b.id=p.participant AND b.owner=r.owner AND b.lifecycle='active'
+         JOIN threads main ON main.bot=b.id AND main.kind='main'
+         WHERE t.id=?1 AND b.id=?2 AND t.kind='conversation' AND t.lifecycle='active'
+           AND t.origin_thread IS NULL AND t.origin_message IS NULL
+           AND NOT EXISTS (SELECT 1 FROM thread_assignments a WHERE a.thread=t.id)
+           AND EXISTS (SELECT 1 FROM participants WHERE thread=t.id AND kind='person' AND participant='person:'||b.owner)
+           AND NOT EXISTS (SELECT 1 FROM participants WHERE thread=t.id AND kind='person' AND participant!='person:'||b.owner)",
+        [thread.to_string(), bot.to_string()],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+    ).optional()?;
+    Ok(binding.and_then(|(owner, main)| Some((owner.parse().ok()?, main.parse().ok()?))))
 }
 
 pub struct Request {
@@ -285,6 +344,19 @@ fn execute(
         Command::Configuration { .. } => {
             let thread = reservation.key.thread;
             let configuration = db.configuration(who, thread)?;
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            if let Some(((owner, main), room)) = match owner_conversation(db, who.bot, thread)? {
+                Some(binding) => Some((binding, false)),
+                None => room_conversation(db, who.bot, thread)?.map(|binding| (binding, true)),
+            } {
+                return Ok(Reply::CloudConversation {
+                    configuration,
+                    owner,
+                    main,
+                    thread,
+                    room,
+                });
+            }
             // Only an authorized, submitted assignment selects the extra
             // instructions. A message reference is caller-provided data.
             let assigned = db.connection.query_row(

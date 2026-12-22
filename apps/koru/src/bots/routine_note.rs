@@ -34,15 +34,18 @@ use koru_core::schema::WorkspaceDoc;
 use koru_delegate_core::ScheduleId;
 use koru_delegate_schedule::ScheduleName;
 use koru_draw::ImageCache;
+use koru_draw::geometry::Rect;
 use koru_draw::scene;
 use koru_draw::text::TextEngine;
 use koru_draw::theme;
 use koru_i18n::{Key as Words, Lang, t};
-use koru_workspace_host::{Settings, View, WorkspaceStat};
+use koru_ui::text_field::{PAD, Typed};
+use koru_ui::text_input::{InputStyle, TextInput};
+use koru_workspace_host::{ImeTarget, ImeTargetId, Settings, View, WorkspaceStat};
 use vello::Scene;
 use vello::kurbo::Affine;
 use winit::event::MouseScrollDelta;
-use winit::keyboard::{Key, ModifiersState};
+use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::CursorIcon;
 
 use super::link::{Answer, BotsLink, Command, Failure};
@@ -55,7 +58,7 @@ const RETRY: Duration = Duration::from_secs(5);
 /// How often a note with nothing unsaved is read again, for a Bot's edit.
 const RECHECK: Duration = Duration::from_secs(15);
 /// The header above the page: the Routine's name and the note's state.
-const HEADER_H: f32 = 72.0;
+const HEADER_H: f32 = 86.0;
 
 /// What the note's line under the name says.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -111,8 +114,11 @@ fn items(text: &str) -> Vec<String> {
 pub(crate) struct RoutineNoteView {
     pub bot: BotId,
     pub source: NoteSource,
-    /// The tab's own heading: the Routine's name when it was opened.
+    /// A rename becomes part of the note on Enter or blur.
     title: String,
+    rename: Option<TextInput>,
+    title_hot: bool,
+    ime_owner: u64,
     root: Option<PathBuf>,
     link: Option<BotsLink>,
     started: bool,
@@ -120,8 +126,8 @@ pub(crate) struct RoutineNoteView {
     document: Option<ResultDocument>,
     seq: u64,
     reading: Option<u64>,
-    /// The save on its way: its `seq` and the text it carries.
-    saving: Option<(u64, String)>,
+    /// Keep the exact submission separate from edits made while it travels.
+    saving: Option<(u64, Held)>,
     typed_at: Option<Instant>,
     retry_at: Option<Instant>,
     read_at: Option<Instant>,
@@ -137,6 +143,9 @@ impl RoutineNoteView {
             bot,
             source,
             title: title.to_owned(),
+            rename: None,
+            title_hot: false,
+            ime_owner: uuid::Uuid::new_v4().as_u128() as u64,
             root,
             link: None,
             started: false,
@@ -166,9 +175,11 @@ impl RoutineNoteView {
 
     /// A selection being drawn in the page follows the pointer out of it.
     pub(crate) fn is_dragging(&self) -> bool {
-        self.document
-            .as_ref()
-            .is_some_and(ResultDocument::is_dragging)
+        self.rename.as_ref().is_some_and(TextInput::is_dragging)
+            || self
+                .document
+                .as_ref()
+                .is_some_and(ResultDocument::is_dragging)
     }
 
     #[cfg(test)]
@@ -238,8 +249,44 @@ impl RoutineNoteView {
         sent
     }
 
-    /// Whether the page holds text the owner does not.
+    pub(crate) fn title(&self) -> &str {
+        &self.title
+    }
+
+    fn title_rect(&self) -> Rect {
+        let (x, width) = ResultDocument::text_column(self.viewport.0);
+        Rect::new(x - PAD, 16., width + PAD * 2., 30.)
+    }
+
+    fn over_title(&self, x: f32, y: f32) -> bool {
+        self.state != NoteState::Gone
+            && self.held.as_ref().is_some_and(|h| h.definition.is_some())
+            && self.title_rect().contains(x, y)
+    }
+
+    pub(crate) fn finish_title(&mut self) -> bool {
+        let Some(field) = self.rename.take() else {
+            return false;
+        };
+        if let Ok(name) = ScheduleName::new(field.value())
+            && name.as_str() != self.title
+        {
+            self.title = name.as_str().to_owned();
+            self.typed();
+            self.flush();
+        }
+        true
+    }
+
     fn dirty(&self) -> bool {
+        self.held
+            .as_ref()
+            .and_then(|h| h.definition.as_ref())
+            .is_some_and(|d| d.name.as_str() != self.title)
+            || self.body_dirty()
+    }
+
+    fn body_dirty(&self) -> bool {
         let Some(document) = self.document.as_ref() else {
             return false;
         };
@@ -273,37 +320,54 @@ impl RoutineNoteView {
 
     /// Send the page as the Routine's instructions, at the revision read.
     fn save(&mut self, now: Instant) -> bool {
-        let Some(held) = self.held.clone() else {
+        let Some(mut held) = self.held.clone() else {
             return false;
         };
-        if !self.dirty() {
+        let body_dirty = self.body_dirty();
+        let renamed = held
+            .definition
+            .as_ref()
+            .is_some_and(|d| d.name.as_str() != self.title);
+        if !body_dirty && !renamed {
             self.typed_at = None;
             if self.state == NoteState::Saving {
                 self.state = NoteState::Saved;
             }
             return false;
         }
-        let Some(text) = self.text() else {
-            return false;
+        // A rename alone leaves the original Markdown untouched.
+        let text = if body_dirty {
+            let Some(text) = self.text() else {
+                return false;
+            };
+            text
+        } else {
+            held.text.clone()
         };
         let seq = self.next_seq();
         let bot = self.bot;
-        let command = match (&self.source, held.definition) {
-            (NoteSource::Instructions(schedule), Some(definition)) => Command::RoutineControl {
-                seq,
-                bot,
-                schedule: *schedule,
-                command: Box::new(BotCommand::EditRoutine {
-                    run: None,
-                    bot_id: bot,
-                    schedule_id: *schedule,
-                    expected_definition_revision: definition.revision,
-                    expected_name: definition.name.clone(),
-                    name: definition.name,
-                    recurrence: definition.recurrence,
-                    objective: Some(text.clone()),
-                }),
-            },
+        let command = match (&self.source, held.definition.as_mut()) {
+            (NoteSource::Instructions(schedule), Some(definition)) => {
+                let Ok(name) = ScheduleName::new(&self.title) else {
+                    return false;
+                };
+                let expected_name = std::mem::replace(&mut definition.name, name);
+                Command::RoutineControl {
+                    seq,
+                    bot,
+                    schedule: *schedule,
+                    command: Box::new(BotCommand::EditRoutine {
+                        run: None,
+                        bot_id: bot,
+                        schedule_id: *schedule,
+                        expected_definition_revision: definition.revision,
+                        expected_name,
+                        name: definition.name.clone(),
+                        recurrence: definition.recurrence.clone(),
+                        objective: body_dirty.then(|| text.clone()),
+                    }),
+                }
+            }
             // Only what changed: a line gone is removed, a new line added.
             (NoteSource::Seen(list), _) => {
                 let (now_items, held_items) = (items(&text), items(&held.text));
@@ -332,7 +396,8 @@ impl RoutineNoteView {
         let sent = self.link().is_some_and(|link| link.send(command));
         self.typed_at = None;
         if sent {
-            self.saving = Some((seq, text));
+            held.text = text;
+            self.saving = Some((seq, held));
             self.state = NoteState::Saving;
         } else {
             self.state = NoteState::Unsaved;
@@ -356,7 +421,8 @@ impl RoutineNoteView {
             if quiet || retry {
                 self.retry_at = None;
                 changed |= self.save(now);
-            } else if self.typed_at.is_none()
+            } else if self.rename.is_none()
+                && self.typed_at.is_none()
                 && self.retry_at.is_none()
                 && self.state != NoteState::Gone
                 && self.read_at.is_none_or(|at| now >= at + RECHECK)
@@ -377,9 +443,12 @@ impl RoutineNoteView {
         [
             self.typed_at.map(|at| at + QUIET),
             self.retry_at,
-            (self.state != NoteState::Gone)
-                .then(|| self.read_at.map(|at| at + RECHECK))
-                .flatten(),
+            (self.state != NoteState::Gone
+                && self.rename.is_none()
+                && self.typed_at.is_none()
+                && self.retry_at.is_none())
+            .then(|| self.read_at.map(|at| at + RECHECK))
+            .flatten(),
         ]
         .into_iter()
         .flatten()
@@ -400,8 +469,8 @@ impl RoutineNoteView {
                 Answer::RoutineControl { seq, result, .. }
                     if self.saving.as_ref().is_some_and(|(asked, _)| *asked == seq) =>
                 {
-                    let (_, text) = self.saving.take().expect("checked just above");
-                    changed |= self.save_answer(text, result);
+                    let (_, submitted) = self.saving.take().expect("checked just above");
+                    changed |= self.save_answer(submitted, result);
                 }
                 Answer::Seen { seq, result, .. } if Some(seq) == self.reading => {
                     self.reading = None;
@@ -410,8 +479,8 @@ impl RoutineNoteView {
                 Answer::Seen { seq, result, .. }
                     if self.saving.as_ref().is_some_and(|(asked, _)| *asked == seq) =>
                 {
-                    let (_, text) = self.saving.take().expect("checked just above");
-                    changed |= self.seen_save_answer(text, result);
+                    let (_, submitted) = self.saving.take().expect("checked just above");
+                    changed |= self.seen_save_answer(submitted.text, result);
                 }
                 _ => {}
             }
@@ -448,9 +517,11 @@ impl RoutineNoteView {
             .is_some_and(|held| held.text.trim() != text.trim());
         // Typing that has not been saved is never replaced by a read: its
         // save is what finds out whether the Bot came first.
-        if self.dirty() || self.typed_at.is_some() {
+        if self.rename.is_some() || self.dirty() || self.typed_at.is_some() {
             return false;
         }
+        let renamed = name.as_str() != self.title;
+        self.title = name.as_str().to_owned();
         self.held = Some(Held {
             definition: Some(Definition {
                 name,
@@ -466,7 +537,7 @@ impl RoutineNoteView {
         // line says so rather than *Saved*.
         if first && self.state != NoteState::ChangedByBot {
             self.state = NoteState::Saved;
-        } else if theirs {
+        } else if theirs || renamed {
             self.state = NoteState::ChangedByBot;
         }
         true
@@ -474,25 +545,21 @@ impl RoutineNoteView {
 
     fn save_answer(
         &mut self,
-        text: String,
+        mut submitted: Held,
         result: Result<BotResponse, super::routines::control::Refusal>,
     ) -> bool {
         match result {
             Ok(BotResponse::RoutineControl { control }) => {
-                if let Some(held) = self.held.as_mut() {
-                    if let Some(definition) = held.definition.as_mut() {
-                        definition.revision = control.definition_revision;
-                    }
-                    held.text = text;
+                if let Some(definition) = submitted.definition.as_mut() {
+                    definition.revision = control.definition_revision;
                 }
+                self.held = Some(submitted);
                 self.state = if self.dirty() {
+                    self.typed_at = Some(Instant::now() - QUIET);
                     NoteState::Saving
                 } else {
                     NoteState::Saved
                 };
-                if self.dirty() {
-                    self.typed_at = Some(Instant::now() - QUIET);
-                }
             }
             Ok(_) => {
                 self.state = NoteState::Unsaved;
@@ -506,6 +573,8 @@ impl RoutineNoteView {
                 // Refused: the Routine moved on (the Bot edited it, or it
                 // was deleted). Read it again and show what it is now.
                 self.held = None;
+                self.rename = None;
+                self.typed_at = None;
                 self.state = NoteState::Loading;
                 self.document = None;
                 self.reading = None;
@@ -619,11 +688,37 @@ impl Drop for RoutineNoteView {
     /// The link's thread still answers what was queued before it was let
     /// go, so the last edit is sent rather than dropped with the tab.
     fn drop(&mut self) {
+        self.finish_title();
         self.flush();
     }
 }
 
 impl View for RoutineNoteView {
+    fn ime_target(&self) -> Option<ImeTarget> {
+        let field = self.rename.as_ref()?;
+        Some(ImeTarget {
+            id: ImeTargetId {
+                owner: self.ime_owner,
+                control: 1,
+            },
+            cursor_area: field.ime_cursor_area(self.title_rect()),
+        })
+    }
+
+    fn ime(
+        &mut self,
+        _: &mut WorkspaceDoc,
+        target: ImeTargetId,
+        event: &winit::event::Ime,
+    ) -> bool {
+        if self.ime_target().is_none_or(|t| t.id != target) {
+            return false;
+        }
+        self.rename
+            .as_mut()
+            .is_some_and(|field| field.ime(&mut self.engine, event))
+    }
+
     fn key(
         &mut self,
         _ws: &mut WorkspaceDoc,
@@ -631,6 +726,20 @@ impl View for RoutineNoteView {
         text: Option<&str>,
         mods: ModifiersState,
     ) -> bool {
+        if let Some(field) = &mut self.rename {
+            match key {
+                Key::Named(NamedKey::Escape) => self.rename = None,
+                Key::Named(NamedKey::Enter | NamedKey::Tab) => {
+                    if ScheduleName::new(field.value()).is_ok() {
+                        self.finish_title();
+                    } else {
+                        field.select_all(&mut self.engine);
+                    }
+                }
+                _ => return matches!(field.key(&mut self.engine, key, text, mods), Typed::Handled),
+            }
+            return true;
+        }
         let Some(document) = self.document.as_mut() else {
             return false;
         };
@@ -642,13 +751,30 @@ impl View for RoutineNoteView {
     }
 
     fn mouse_down(&mut self, _ws: &mut WorkspaceDoc, x: f32, y: f32, ctrl: bool) -> bool {
+        if self.over_title(x, y) {
+            let rect = self.title_rect();
+            let field = self.rename.get_or_insert_with(|| {
+                TextInput::with_text(&mut self.engine, theme::role::title(), &self.title)
+            });
+            return field.click(&mut self.engine, rect, x, y);
+        }
+        let blurred = self.finish_title();
         match self.document.as_mut() {
-            Some(document) if y >= HEADER_H => document.mouse_down(x, y - HEADER_H, ctrl),
-            _ => false,
+            Some(document) if y >= HEADER_H => {
+                document.mouse_down(x, y - HEADER_H, ctrl) || blurred
+            }
+            _ => blurred,
         }
     }
 
     fn mouse_move(&mut self, x: f32, y: f32) -> bool {
+        self.title_hot = self.over_title(x, y);
+        let rect = self.title_rect();
+        if let Some(field) = &mut self.rename
+            && field.is_dragging()
+        {
+            return field.drag(&mut self.engine, rect, x);
+        }
         match self.document.as_mut() {
             Some(document) if y >= HEADER_H || document.is_dragging() => {
                 document.mouse_move(x, y - HEADER_H)
@@ -658,10 +784,20 @@ impl View for RoutineNoteView {
     }
 
     fn mouse_up(&mut self, _ws: &mut WorkspaceDoc) -> bool {
+        if let Some(field) = &mut self.rename
+            && field.is_dragging()
+        {
+            field.release();
+            return true;
+        }
         self.document.as_mut().is_some_and(ResultDocument::mouse_up)
     }
 
     fn mouse_double_click(&mut self, _ws: &WorkspaceDoc, x: f32, y: f32) -> bool {
+        let rect = self.title_rect();
+        if let Some(field) = &mut self.rename {
+            return field.double_click(&mut self.engine, rect, x, y);
+        }
         match self.document.as_mut() {
             Some(document) if y >= HEADER_H => document.mouse_double_click(x, y - HEADER_H),
             _ => false,
@@ -688,6 +824,9 @@ impl View for RoutineNoteView {
     }
 
     fn cursor_icon(&self) -> CursorIcon {
+        if self.title_hot {
+            return CursorIcon::Text;
+        }
         self.document
             .as_ref()
             .map_or(CursorIcon::Default, ResultDocument::cursor_icon)
@@ -737,17 +876,42 @@ impl View for RoutineNoteView {
         // The header sits over the page's own column, so the name lines up
         // with the text under it.
         let (x, column) = ResultDocument::text_column(w);
-        let title =
-            self.engine
-                .simple_layout_wrapped(&self.title, theme::role::title(), column.max(1.0));
-        scene::draw_layout_first_line(scene_out, root, &title, x, 20.0, Some(p.text));
+        let rect = self.title_rect();
+        if let Some(field) = &mut self.rename {
+            let style = InputStyle::bare(theme::role::title()).caret_shown(caret_on);
+            let valid = ScheduleName::new(field.value()).is_ok();
+            field.draw(
+                scene_out,
+                root,
+                &mut self.engine,
+                rect,
+                if valid { style } else { style.invalid() },
+                None,
+                true,
+            );
+        } else {
+            let title = self.engine.simple_layout_wrapped(
+                &self.title,
+                theme::role::title(),
+                column.max(1.0),
+            );
+            let y = koru_ui::text_field::baseline_centred_y(&title, rect.y, rect.h);
+            scene::draw_layout_first_line(scene_out, root, &title, x, y, Some(p.text));
+        }
         let kind = match self.source {
             NoteSource::Instructions(_) => Words::BotsRoutineInstructions,
             NoteSource::Seen(_) => Words::BotsSeenList,
         };
         let caption = format!("{} · {}", t(self.lang, kind), self.state_words());
         let caption = self.engine.simple_layout(&caption, theme::role::meta());
-        scene::draw_layout(scene_out, root, &caption, x, 46.0, Some(p.text_dim));
+        scene::draw_layout(
+            scene_out,
+            root,
+            &caption,
+            x,
+            rect.y + rect.h + 8.0,
+            Some(p.text_dim),
+        );
         if let Some(document) = self.document.as_mut() {
             document.set_viewport(w, (h - HEADER_H).max(0.0));
             scene_out.push_clip_layer(
@@ -759,7 +923,7 @@ impl View for RoutineNoteView {
                 scene_out,
                 images,
                 root * Affine::translate((0.0, HEADER_H as f64)),
-                caret_on,
+                caret_on && self.rename.is_none(),
                 (pointer.0, pointer.1 - HEADER_H),
             );
             scene_out.pop_layer();

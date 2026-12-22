@@ -213,11 +213,14 @@ impl Fixture {
     pub(crate) fn new() -> Self {
         Self::with_db(Database::in_memory().unwrap())
     }
-    fn with_db(mut db: Database) -> Self {
+    fn with_db(db: Database) -> Self {
         let who = Person {
             owner: "owner".into(),
             sender: "person".into(),
         };
+        Self::with_person(db, who)
+    }
+    pub(crate) fn with_person(mut db: Database, who: Person) -> Self {
         let bot = Uuid::new_v4();
         let home = koru_delegate_core::WorkspaceId::new();
         let definition = person::Definition {
