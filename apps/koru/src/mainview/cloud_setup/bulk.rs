@@ -50,6 +50,38 @@ impl MainView {
             .map(|row| row.id)
     }
 
+    pub(in crate::mainview) fn bulk_move_candidates_for(
+        &self,
+        selected: &[BotId],
+        local: bool,
+    ) -> Vec<BotId> {
+        let Some(workspace) = self.current_workspace() else {
+            return Vec::new();
+        };
+        let eligible: std::collections::HashSet<BotId> =
+            self.bulk_candidates(workspace, local).collect();
+        let mut seen = std::collections::HashSet::new();
+        selected
+            .iter()
+            .copied()
+            .filter(|id| eligible.contains(id) && seen.insert(*id))
+            .collect()
+    }
+
+    pub(in crate::mainview) fn bulk_move_available_for(
+        &self,
+        selected: &[BotId],
+        local: bool,
+    ) -> bool {
+        self.cloud_watch.ready
+            && self.cloud_watch.batch.is_none()
+            && self.cloud_check.is_none()
+            && self.cloud_watch.moves.is_empty()
+            && self.bot_roster_action.is_none()
+            && !self.explore.bots().writes_blocked()
+            && !self.bulk_move_candidates_for(selected, local).is_empty()
+    }
+
     pub(in crate::mainview) fn bulk_move_available(&self, local: bool) -> bool {
         self.cloud_watch.ready
             && self.cloud_watch.batch.is_none()
@@ -60,6 +92,48 @@ impl MainView {
             && self
                 .current_workspace()
                 .is_some_and(|w| self.bulk_candidates(w, local).next().is_some())
+    }
+
+    pub(in crate::mainview) fn ask_bulk_move_for(
+        &mut self,
+        selected: &[BotId],
+        local: bool,
+    ) -> bool {
+        if !self.bulk_move_available_for(selected, local) || self.confirm.is_some() {
+            return false;
+        }
+        let bots = self.bulk_move_candidates_for(selected, local);
+        if !local && !self.cloud_choice_signed_in(CloudEntry::BulkSelected(bots.clone())) {
+            return true;
+        }
+        let Some(workspace) = self.current_workspace() else {
+            return false;
+        };
+        let count = bots.len();
+        let batch = Batch {
+            workspace,
+            account: self.move_account(),
+            local,
+            bots,
+            done: 0,
+            current: None,
+            stage: None,
+            destination: None,
+        };
+        if local {
+            self.confirm = Some((
+                koru_ui::Confirm::asking(
+                    format!("Move {} to this device?", bot_count(count)),
+                    "Koru will return the selected eligible bots one at a time.",
+                    "Move to this device",
+                    "Cancel",
+                ),
+                ConfirmSubject::ReturnAllBots(batch),
+            ));
+        } else {
+            self.start_bulk_move(batch);
+        }
+        true
     }
 
     pub(in crate::mainview) fn ask_bulk_move(&mut self, local: bool) -> bool {

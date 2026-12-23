@@ -1038,3 +1038,88 @@ fn stream_needs_a_matching_completion() {
         matches!(decode(&mut reply,r#"{"complete":"hello 🌍"}"#.as_bytes(),id),Ok(AgentEvent::TurnCompleted{turn_id}) if turn_id==id)
     );
 }
+
+#[test]
+fn project_allows_older_history_available_and_trims_to_frame_budget() {
+    let [bot, owner, thread] = [(); 3].map(|_| Uuid::new_v4());
+    let user = format!("person:{owner}");
+    let mut context = Vec::new();
+    for seq in 1..=25u64 {
+        let sender = if seq % 2 == 1 {
+            user.clone()
+        } else {
+            bot.to_string()
+        };
+        context.push(message(sender, seq, &"x".repeat(4000)));
+    }
+    let delivery = Delivery {
+        id: Uuid::new_v4(),
+        turn: Turn {
+            id: Uuid::new_v4(),
+            session: Uuid::new_v4(),
+            worker: Uuid::new_v4(),
+            generation: 1,
+        },
+        context,
+        work: vec![message(user, 26, "latest question")],
+        history_boundary: 25,
+        older_history_available: true,
+        uncertain: false,
+        continuation: false,
+        resume_accepted: vec![],
+    };
+    let projected =
+        project(&delivery, bot, owner, thread).expect("must project with older history");
+    assert_eq!(projected["text"], "latest question");
+    assert!(projected.to_string().len() <= 65536);
+    let kept = projected["history"].as_array().unwrap();
+    assert!(!kept.is_empty() && kept.len() < 25);
+}
+
+#[test]
+fn guest_error_wire_codes_decode_backward_compatibly_and_classify_new_reasons() {
+    for (wire, expected_reason, expected_diag) in [
+        ("provider", "guest_provider", ProviderDiagnostic::Io),
+        ("timeout", "guest_timeout", ProviderDiagnostic::Timeout),
+        (
+            "signin",
+            "guest_signin",
+            ProviderDiagnostic::AuthenticationRequired,
+        ),
+        ("interrupted", "guest_interrupted", ProviderDiagnostic::Io),
+        (
+            "rate_limit",
+            "guest_rate_limit",
+            ProviderDiagnostic::RateLimited,
+        ),
+        (
+            "billing",
+            "guest_billing",
+            ProviderDiagnostic::QuotaExceeded,
+        ),
+        (
+            "quota_exceeded",
+            "guest_billing",
+            ProviderDiagnostic::QuotaExceeded,
+        ),
+        (
+            "overloaded",
+            "guest_overloaded",
+            ProviderDiagnostic::ProviderOverloaded,
+        ),
+        (
+            "model_unavailable",
+            "guest_model_unavailable",
+            ProviderDiagnostic::ModelUnavailable,
+        ),
+    ] {
+        let frame: Frame =
+            serde_json::from_value(json!({ "error": wire })).expect("valid wire error frame");
+        let Frame::Error(err) = frame else {
+            panic!("expected Frame::Error for {wire}");
+        };
+        assert_eq!(err.classify(), (expected_reason, expected_diag));
+    }
+    // Unknown raw strings stay rejected at decode time.
+    assert!(serde_json::from_value::<Frame>(json!({"error": "raw stderr text"})).is_err());
+}

@@ -668,6 +668,7 @@ impl AcpControl {
         &mut self,
         stop: Option<&str>,
         result: Option<&Value>,
+        diagnostic: Option<ProviderDiagnostic>,
     ) -> Result<(), ProviderFailure> {
         let Some(turn_id) = self.active else {
             self.mark_unknown();
@@ -709,7 +710,10 @@ impl AcpControl {
                     turn_id,
                     reason: Default::default(),
                 },
-                _ => failed_event(turn_id, ErrorCode::ProviderFailed),
+                _ => match diagnostic {
+                    Some(diagnostic) => failed_diagnostic_event(turn_id, diagnostic),
+                    None => failed_event(turn_id, ErrorCode::ProviderFailed),
+                },
             }
         };
         // Queue before retiring the active turn, so backpressure still has an
@@ -1557,6 +1561,23 @@ fn failed_event(turn_id: AgentTurnId, code: ErrorCode) -> AgentEvent {
         error: SessionFailure {
             message: code.as_str().to_owned(),
             code,
+        },
+    }
+}
+fn failed_diagnostic_event(turn_id: AgentTurnId, diagnostic: ProviderDiagnostic) -> AgentEvent {
+    let code = match diagnostic {
+        ProviderDiagnostic::ModelUnavailable => ErrorCode::ProviderModelUnavailable,
+        ProviderDiagnostic::AuthenticationRequired
+        | ProviderDiagnostic::RateLimited
+        | ProviderDiagnostic::ProviderOverloaded
+        | ProviderDiagnostic::Timeout => ErrorCode::ProviderUnavailable,
+        _ => ErrorCode::ProviderFailed,
+    };
+    AgentEvent::TurnFailed {
+        turn_id,
+        error: SessionFailure {
+            code,
+            message: diagnostic.as_token().to_owned(),
         },
     }
 }

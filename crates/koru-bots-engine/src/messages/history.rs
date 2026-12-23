@@ -9,13 +9,26 @@ pub(super) fn read(
     limit: usize,
     descending: bool,
     exclude_owed_to: Option<Uuid>,
+    exclude_thread_references: bool,
     byte_budget: usize,
 ) -> Result<Vec<Message>, Error> {
-    // SQL is chosen from two static statements, never interpolated content.
-    let sql = if descending {
-        "SELECT id,sequence,sender,kind,payload,accepted_at_ms, state='published' AND kind='words' AND sender NOT LIKE 'person:%' FROM messages m WHERE thread=?1 AND sequence>?2 AND sequence<=?3 AND (?5 IS NULL OR NOT EXISTS(SELECT 1 FROM obligations o WHERE o.message=m.id AND o.bot=?5 AND o.state IN ('owed','delivered'))) ORDER BY sequence DESC LIMIT ?4"
-    } else {
-        "SELECT id,sequence,sender,kind,payload,accepted_at_ms, state='published' AND kind='words' AND sender NOT LIKE 'person:%' FROM messages m WHERE thread=?1 AND sequence>?2 AND sequence<=?3 AND (?5 IS NULL OR NOT EXISTS(SELECT 1 FROM obligations o WHERE o.message=m.id AND o.bot=?5 AND o.state IN ('owed','delivered'))) ORDER BY sequence LIMIT ?4"
+    // SQL is chosen from static statements, never interpolated content.
+    // Delivery catch-up excludes `thread_reference` cards so accumulated
+    // Routine run links or side-thread pointers cannot crowd out real
+    // conversation history or trigger a false `older_history_available`.
+    let sql = match (descending, exclude_thread_references) {
+        (true, false) => {
+            "SELECT id,sequence,sender,kind,payload,accepted_at_ms, state='published' AND kind='words' AND sender NOT LIKE 'person:%' FROM messages m WHERE thread=?1 AND sequence>?2 AND sequence<=?3 AND (?5 IS NULL OR NOT EXISTS(SELECT 1 FROM obligations o WHERE o.message=m.id AND o.bot=?5 AND o.state IN ('owed','delivered'))) ORDER BY sequence DESC LIMIT ?4"
+        }
+        (false, false) => {
+            "SELECT id,sequence,sender,kind,payload,accepted_at_ms, state='published' AND kind='words' AND sender NOT LIKE 'person:%' FROM messages m WHERE thread=?1 AND sequence>?2 AND sequence<=?3 AND (?5 IS NULL OR NOT EXISTS(SELECT 1 FROM obligations o WHERE o.message=m.id AND o.bot=?5 AND o.state IN ('owed','delivered'))) ORDER BY sequence LIMIT ?4"
+        }
+        (true, true) => {
+            "SELECT id,sequence,sender,kind,payload,accepted_at_ms, state='published' AND kind='words' AND sender NOT LIKE 'person:%' FROM messages m WHERE thread=?1 AND sequence>?2 AND sequence<=?3 AND m.kind<>'thread_reference' AND (?5 IS NULL OR NOT EXISTS(SELECT 1 FROM obligations o WHERE o.message=m.id AND o.bot=?5 AND o.state IN ('owed','delivered'))) ORDER BY sequence DESC LIMIT ?4"
+        }
+        (false, true) => {
+            "SELECT id,sequence,sender,kind,payload,accepted_at_ms, state='published' AND kind='words' AND sender NOT LIKE 'person:%' FROM messages m WHERE thread=?1 AND sequence>?2 AND sequence<=?3 AND m.kind<>'thread_reference' AND (?5 IS NULL OR NOT EXISTS(SELECT 1 FROM obligations o WHERE o.message=m.id AND o.bot=?5 AND o.state IN ('owed','delivered'))) ORDER BY sequence LIMIT ?4"
+        }
     };
     let mut statement = connection.prepare(sql)?;
     let rows = statement.query_map(
@@ -188,6 +201,7 @@ impl Database {
             PAGE_LIMIT,
             true,
             None,
+            false,
             crate::limits::MAX_PAGE_BYTES,
         )?;
         messages.reverse();
@@ -208,6 +222,7 @@ impl Database {
             PAGE_LIMIT,
             false,
             None,
+            false,
             crate::limits::MAX_PAGE_BYTES,
         )
     }
@@ -233,6 +248,7 @@ impl Database {
             PAGE_LIMIT,
             false,
             None,
+            false,
             crate::limits::MAX_PAGE_BYTES,
         )
     }

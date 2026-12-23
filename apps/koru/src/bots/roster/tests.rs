@@ -3023,3 +3023,191 @@ fn bot_row_has_thread_controls_and_stale_float_actions_do_not_repin() {
     f.roster.mouse_up();
     assert!(f.roster.take_float().is_none());
 }
+
+#[test]
+fn ctrl_click_multi_selects_bots_opens_prefilled_room_and_clears_cleanly() {
+    let mut f = fixture();
+    let alpha = f.bot("Alpha");
+    let beta = f.bot("Beta");
+    let gamma = f.bot("Gamma");
+    let (a, b, c) = (alpha.id, beta.id, gamma.id);
+    f.roster.inbox_fixture(
+        f.home,
+        vec![],
+        vec![],
+        vec![alpha.clone(), beta.clone(), gamma.clone()],
+        0,
+    );
+    f.roster.enable_rooms_for_test();
+
+    let click_row = |roster: &mut BotsRoster, id: BotId, ctrl: bool| {
+        let (x, y) = frame_of(roster).node(row_key(id)).unwrap().rect.centre();
+        assert!(roster.mouse_down_with(area(), top(), x, y, ctrl));
+    };
+
+    // Ctrl+click toggles bots into multi-selection without opening a tab.
+    click_row(&mut f.roster, a, true);
+    assert_eq!(f.roster.multi_selected(), &[a]);
+    assert!(f.roster.take_wants_open().is_none());
+    click_row(&mut f.roster, b, true);
+    assert_eq!(f.roster.multi_selected(), &[a, b]);
+    click_row(&mut f.roster, c, true);
+    assert_eq!(f.roster.multi_selected(), &[a, b, c]);
+    // Ctrl+clicking an already-selected bot removes it.
+    click_row(&mut f.roster, b, true);
+    assert_eq!(f.roster.multi_selected(), &[a, c]);
+
+    // Selection bar appears once 2+ bots are selected.
+    let frame = frame_of(&f.roster);
+    assert!(frame.node(MULTI_BAR_ROOM).is_some());
+    assert!(frame.node(MULTI_BAR_MORE).is_some());
+    assert!(frame.node(MULTI_BAR_CLEAR).is_some());
+
+    // Right-click inside multi-selection opens multi-select menu; right-click
+    // outside clears multi-selection and opens the single-bot menu.
+    let (ax, ay) = frame.node(row_key(a)).unwrap().rect.centre();
+    assert!(f.roster.context_menu(area(), top(), ax, ay));
+    let (picked, _) = f.roster.take_multi_menu().expect("multi menu");
+    assert_eq!(picked, vec![a, c]);
+    assert!(f.roster.take_menu().is_none());
+
+    let (bx, by) = frame_of(&f.roster).node(row_key(b)).unwrap().rect.centre();
+    assert!(f.roster.context_menu(area(), top(), bx, by));
+    assert!(f.roster.multi_selected().is_empty());
+    assert!(matches!(f.roster.take_menu(), Some((Some(id), _)) if id == b));
+
+    // Re-select and clear via Escape.
+    click_row(&mut f.roster, a, true);
+    click_row(&mut f.roster, b, true);
+    assert_eq!(f.roster.multi_selected(), &[a, b]);
+    assert!(f.roster.key(Press::Escape));
+    assert!(f.roster.multi_selected().is_empty());
+
+    // Removing a selected bot from the roster prunes it from multi-selection.
+    click_row(&mut f.roster, a, true);
+    click_row(&mut f.roster, c, true);
+    f.roster.listed_for_test(vec![alpha.into(), beta.into()]);
+    assert_eq!(f.roster.multi_selected(), &[a]);
+
+    // Plain click clears multi-selection.
+    click_row(&mut f.roster, b, true);
+    assert_eq!(f.roster.multi_selected(), &[a, b]);
+    click_row(&mut f.roster, a, false);
+    assert!(f.roster.multi_selected().is_empty());
+    f.roster.mouse_up();
+
+    // Pressing Start room on the selection bar opens RoomForm pre-filled with
+    // the selected bots and the first selected bot as lead.
+    click_row(&mut f.roster, a, true);
+    click_row(&mut f.roster, b, true);
+    assert!(f.roster.press_key(MULTI_BAR_ROOM));
+    let form = f.roster.room_form().expect("room form opened");
+    assert_eq!(form.selected_bots(), &[a, b]);
+    assert_eq!(form.lead_bot(), Some(a));
+    assert!(f.roster.multi_selected().is_empty());
+}
+
+#[test]
+fn multi_select_bulk_routines_scans_counts_and_dispatches_toggle() {
+    use super::super::link::BotRoutineCounts;
+    let mut f = fixture();
+    let alpha = f.bot("Alpha");
+    let beta = f.bot("Beta");
+    let (a, b) = (alpha.id, beta.id);
+    f.shown_with(vec![alpha, beta]);
+    let _ = f.activity_asked();
+
+    assert!(f.roster.toggle_multi_selected(a));
+    assert!(f.roster.toggle_multi_selected(b));
+
+    let scan_seq = match f.commands.try_recv().expect("ReadBulkRoutines sent") {
+        Command::ReadBulkRoutines { seq, bots } => {
+            assert_eq!(bots, vec![a, b]);
+            seq
+        }
+        _ => panic!("expected ReadBulkRoutines"),
+    };
+    f.answers
+        .send(Answer::BulkRoutines {
+            seq: scan_seq,
+            result: Ok(vec![
+                (
+                    a,
+                    BotRoutineCounts {
+                        active: 1,
+                        paused: 2,
+                    },
+                ),
+                (
+                    b,
+                    BotRoutineCounts {
+                        active: 2,
+                        paused: 0,
+                    },
+                ),
+            ]),
+        })
+        .unwrap();
+    assert!(f.roster.maintain());
+    assert_eq!(
+        f.roster.multi_routine_counts(&[a, b]),
+        Some(BotRoutineCounts {
+            active: 3,
+            paused: 2
+        })
+    );
+
+    assert!(f.roster.set_selected_routines_enabled(&[a, b], false));
+    assert!(f.roster.multi_routines_toggling());
+    let toggle_seq = match f.commands.try_recv().expect("SetBotsRoutinesEnabled sent") {
+        Command::SetBotsRoutinesEnabled { seq, bots, enabled } => {
+            assert_eq!(bots, vec![a, b]);
+            assert!(!enabled);
+            seq
+        }
+        _ => panic!("expected SetBotsRoutinesEnabled"),
+    };
+    f.answers
+        .send(Answer::BotsRoutinesToggled {
+            seq: toggle_seq,
+            bots: vec![a, b],
+            enabled: false,
+            updated: 3,
+            failed: 0,
+            counts: vec![
+                (
+                    a,
+                    BotRoutineCounts {
+                        active: 0,
+                        paused: 3,
+                    },
+                ),
+                (
+                    b,
+                    BotRoutineCounts {
+                        active: 0,
+                        paused: 2,
+                    },
+                ),
+            ],
+        })
+        .unwrap();
+    assert!(f.roster.maintain());
+    assert!(!f.roster.multi_routines_toggling());
+    assert_eq!(
+        f.roster.take_bulk_routine_result(),
+        Some(BulkRoutineResult {
+            bots: vec![a, b],
+            enabled: false,
+            updated: 3,
+            failed: 0,
+        })
+    );
+    assert_eq!(
+        f.roster.multi_routine_counts(&[a, b]),
+        Some(BotRoutineCounts {
+            active: 0,
+            paused: 5
+        })
+    );
+}

@@ -6358,7 +6358,8 @@ impl ExploreView {
         // workspace for it to be about; a press on a Bot is recorded on it.
         if self.mode == NavigatorMode::Bots && self.current.is_some() {
             let top = self.rows_top(area);
-            self.bots.mouse_down(self.above_footer(area), top, x, y);
+            self.bots
+                .mouse_down_with(self.above_footer(area), top, x, y, ctrl);
             return Outcome::Consumed;
         }
 

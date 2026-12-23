@@ -189,9 +189,13 @@ fn failure(failure: &sessions::Failure) -> SetupFailure {
         }
         sessions::Failure::Provider(failure) => match failure.diagnostic {
             ProviderDiagnostic::ReasoningRejected => SetupFailure::ReasoningRejected,
+            ProviderDiagnostic::ModelUnavailable => SetupFailure::ModelUnavailable,
             _ if failure.code == koru_session_protocol::ErrorCode::ProviderModelUnavailable => {
                 SetupFailure::ModelUnavailable
             }
+            ProviderDiagnostic::RateLimited => SetupFailure::RateLimited,
+            ProviderDiagnostic::QuotaExceeded => SetupFailure::QuotaExceeded,
+            ProviderDiagnostic::ProviderOverloaded => SetupFailure::ProviderOverloaded,
             ProviderDiagnostic::MissingExecutable => SetupFailure::MissingExecutable,
             ProviderDiagnostic::VersionRejected | ProviderDiagnostic::InvalidVersion => {
                 SetupFailure::ProviderVersion

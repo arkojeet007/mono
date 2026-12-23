@@ -58,13 +58,6 @@ pub(super) fn room_menu_items(
     items
 }
 
-pub(super) fn confirm_room_trash(revision: u64) -> Vec<MenuAction> {
-    vec![
-        MenuAction::Room(inbox::RoomAction::Cancel),
-        MenuAction::Room(inbox::RoomAction::ConfirmTrash(revision)),
-    ]
-}
-
 /// The full thread list already has a + and names the bot in its bubble action.
 pub(super) fn bot_menu_items(
     roster: &mut crate::bots::roster::BotsRoster,
@@ -194,6 +187,69 @@ impl MainView {
             }
         }
         items
+    }
+
+    pub(super) fn bot_selection_items(&self, bots: &[BotId]) -> Vec<MenuAction> {
+        let counts = self
+            .explore
+            .bots()
+            .multi_routine_counts(bots)
+            .unwrap_or_default();
+        #[cfg_attr(not(all(windows, feature = "cloud-bot-preview")), allow(unused_mut))]
+        let mut items = vec![
+            MenuAction::BotsStartRoom,
+            MenuAction::Divider,
+            MenuAction::SetSelectedRoutines {
+                enabled: true,
+                count: counts.paused,
+            },
+            MenuAction::SetSelectedRoutines {
+                enabled: false,
+                count: counts.active,
+            },
+        ];
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        {
+            let to_local = self.bulk_move_candidates_for(bots, true).len();
+            let to_cloud = self.bulk_move_candidates_for(bots, false).len();
+            items.extend([
+                MenuAction::Divider,
+                MenuAction::MoveSelectedBots {
+                    local: true,
+                    count: to_local,
+                },
+                MenuAction::MoveSelectedBots {
+                    local: false,
+                    count: to_cloud,
+                },
+            ]);
+        }
+        items
+    }
+
+    pub(super) fn choose_bot_selection_action(
+        &mut self,
+        bots: Vec<BotId>,
+        action: MenuAction,
+    ) -> bool {
+        match action {
+            MenuAction::BotsStartRoom => self.explore.bots_mut().begin_room_with(&bots),
+            MenuAction::SetSelectedRoutines { enabled, .. } => {
+                self.explore.start_bots(crate::search::gateway_root());
+                self.explore
+                    .bots_mut()
+                    .set_selected_routines_enabled(&bots, enabled)
+            }
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            MenuAction::MoveSelectedBots { local, .. } => {
+                let started = self.ask_bulk_move_for(&bots, local);
+                if started {
+                    self.explore.bots_mut().clear_multi_selection();
+                }
+                started
+            }
+            _ => false,
+        }
     }
 
     pub(super) fn choose_bot_roster_action(
@@ -523,6 +579,83 @@ impl MainView {
                     .chat_header_anchor(self.explore_area(), inbox::ADD),
                 MenuAnchor::Cursor,
             );
+        }
+        if let Some((bots, at)) = self.explore.bots_mut().take_multi_menu() {
+            let items = self.bot_selection_items(&bots);
+            if !items.is_empty() {
+                let at = at.unwrap_or_else(|| {
+                    self.explore.chat_header_anchor(
+                        self.explore_area(),
+                        crate::bots::roster::MULTI_BAR_MORE,
+                    )
+                });
+                changed |= self.open_subject_menu_hung(
+                    MenuSubject::BotSelection { bots },
+                    items,
+                    at,
+                    MenuAnchor::Cursor,
+                );
+            }
+        }
+        if self.explore.bots_mut().take_multi_routines_updated()
+            && let Some(MenuSubject::BotSelection { bots }) =
+                self.menu.as_ref().map(|m| m.subject.clone())
+        {
+            let at = self
+                .menu
+                .as_ref()
+                .map(|m| {
+                    let p = m.panel(self.viewport);
+                    (p.x, p.y)
+                })
+                .unwrap_or(self.pointer);
+            let items = self.bot_selection_items(&bots);
+            changed |= self.open_subject_menu_hung(
+                MenuSubject::BotSelection { bots },
+                items,
+                at,
+                MenuAnchor::Cursor,
+            );
+        }
+        if let Some(outcome) = self.explore.bots_mut().take_bulk_routine_result() {
+            for (_, group) in self.panes.iter_groups_mut() {
+                for tab in group.iter_tabs_mut() {
+                    if let TabView::Bot(view) = &mut tab.view
+                        && view.bot().is_some_and(|id| outcome.bots.contains(&id))
+                    {
+                        view.routines.bot_changed();
+                    }
+                }
+            }
+            let verb = if outcome.enabled { "Enabled" } else { "Paused" };
+            let unit = if outcome.updated == 1 {
+                "routine"
+            } else {
+                "routines"
+            };
+            let message = if outcome.updated > 0 && outcome.failed == 0 {
+                format!("{verb} {} {unit}.", outcome.updated)
+            } else if outcome.updated > 0 {
+                format!(
+                    "{verb} {} {unit}; {} could not be updated.",
+                    outcome.updated, outcome.failed
+                )
+            } else if outcome.failed > 0 {
+                format!(
+                    "Could not {} routines for the selected bots.",
+                    if outcome.enabled { "enable" } else { "pause" }
+                )
+            } else {
+                format!(
+                    "No {} routines on the selected bots.",
+                    if outcome.enabled { "paused" } else { "active" }
+                )
+            };
+            self.toast = Some((
+                koru_ui::Toast::new(message, None, Instant::now()),
+                ToastPayload::None,
+            ));
+            changed = true;
         }
         if let Some((bot, at)) = self.explore.bots_mut().take_menu() {
             let items = if let Some(bot) = bot {

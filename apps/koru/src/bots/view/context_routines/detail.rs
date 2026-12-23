@@ -331,6 +331,9 @@ pub(super) fn content(all: &Data, surface: &Surface, engine: &mut TextEngine, la
 fn failure_reason(reason: Option<&str>) -> Words {
     match reason {
         Some("provider") => Words::BotsRoutineFailureProvider,
+        Some("rate_limited") => Words::BotsFailureRateLimited,
+        Some("quota_exceeded") => Words::BotsFailureQuotaExceeded,
+        Some("provider_overloaded") => Words::BotsFailureOverloaded,
         Some("missing_executable") => Words::TerminalManagedInstallRequired,
         Some("provider_version") => Words::TerminalManagedProviderIncompatible,
         Some("provider_timeout") => Words::RunFailureTimedOut,

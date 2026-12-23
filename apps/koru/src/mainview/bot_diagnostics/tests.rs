@@ -102,7 +102,15 @@ fn report_is_bounded_scoped_and_excludes_content_and_unknown_codes() {
         INSERT INTO turns VALUES (1,'other','private-title',999,'answered','{}');").unwrap();
     let bot = BotId::mint();
     for n in 1..=101 {
-        let details = json!({"setup_failure": if n==101 {"provider"} else {"private-error"},
+        let code = match n {
+            101 => "provider",
+            100 => "rate_limited",
+            99 => "quota_exceeded",
+            98 => "provider_overloaded",
+            97 => "model_unavailable",
+            _ => "private-error",
+        };
+        let details = json!({"setup_failure": code,
             "account":"private-account", "prompt":"private-message", "run_stats":{"active_ms":5240}});
         db.execute(
             "INSERT INTO turns(bot,thread,created_at_ms,state,details)
@@ -122,6 +130,10 @@ fn report_is_bounded_scoped_and_excludes_content_and_unknown_codes() {
         json!({"started_at_ms":101,"channel":"room","state":"stopped",
         "setup_failure":"provider","active_ms":5240})
     );
-    assert_eq!(rows[1]["setup_failure"], "other");
+    assert_eq!(rows[1]["setup_failure"], "rate_limited");
+    assert_eq!(rows[2]["setup_failure"], "quota_exceeded");
+    assert_eq!(rows[3]["setup_failure"], "provider_overloaded");
+    assert_eq!(rows[4]["setup_failure"], "model_unavailable");
+    assert_eq!(rows[5]["setup_failure"], "other");
     assert!(!serde_json::to_string(&rows).unwrap().contains("private"));
 }

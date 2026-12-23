@@ -539,7 +539,12 @@ impl Guest {
             thread = %self.thread, %turn, provider = %self.ticket.provider, room = self.room,
             reason, elapsed_ms = self.deadline.checked_sub(TURN_TIMEOUT)
                 .map_or(0, |start| start.elapsed().as_millis() as u64));
-        ProviderFailure::new(ErrorCode::ProviderFailed, ProviderStage::Read, diagnostic)
+        let code = if diagnostic == ProviderDiagnostic::ModelUnavailable {
+            ErrorCode::ProviderModelUnavailable
+        } else {
+            ErrorCode::ProviderFailed
+        };
+        ProviderFailure::new(code, ProviderStage::Read, diagnostic)
     }
 
     fn local_reply(&mut self, answer: &str) -> Result<(), ProviderFailure> {
@@ -638,7 +643,6 @@ pub(crate) fn project(
     let sender = format!("person:{owner}");
     if delivery.work.iter().any(|m| m.sender != sender)
         || delivery.uncertain
-        || delivery.older_history_available
         || !delivery.resume_accepted.is_empty()
     {
         return None;
@@ -786,14 +790,26 @@ pub(crate) fn project(
     } else {
         pending.join("\n\n")
     };
-    if text.chars().count() > 16000 || history.len() > 200 {
+    if text.chars().count() > 16000 {
         return None;
+    }
+    if history.len() > 200 {
+        history.drain(..history.len() - 200);
     }
     let mut payload = json!({"turn":delivery.turn.id,"history":history,"text":text});
     if let Some(previous) = supersedes {
         payload["supersedes"] = json!(previous);
     }
-    (payload.to_string().len() <= 65536).then_some(payload)
+    // Keep the newest validated context that fits the 64 KiB frame cap
+    // instead of failing the turn once a long-running chat grows past it.
+    while payload.to_string().len() > 65536 {
+        let entries = payload["history"].as_array_mut()?;
+        if entries.is_empty() {
+            return None;
+        }
+        entries.remove(0);
+    }
+    Some(payload)
 }
 
 #[derive(Deserialize)]
@@ -812,6 +828,29 @@ enum GuestError {
     Timeout,
     Signin,
     Interrupted,
+    RateLimit,
+    #[serde(alias = "quota_exceeded")]
+    Billing,
+    Overloaded,
+    ModelUnavailable,
+}
+
+impl GuestError {
+    fn classify(self) -> (&'static str, ProviderDiagnostic) {
+        match self {
+            Self::Provider => ("guest_provider", ProviderDiagnostic::Io),
+            Self::Timeout => ("guest_timeout", ProviderDiagnostic::Timeout),
+            Self::Signin => ("guest_signin", ProviderDiagnostic::AuthenticationRequired),
+            Self::Interrupted => ("guest_interrupted", ProviderDiagnostic::Io),
+            Self::RateLimit => ("guest_rate_limit", ProviderDiagnostic::RateLimited),
+            Self::Billing => ("guest_billing", ProviderDiagnostic::QuotaExceeded),
+            Self::Overloaded => ("guest_overloaded", ProviderDiagnostic::ProviderOverloaded),
+            Self::ModelUnavailable => (
+                "guest_model_unavailable",
+                ProviderDiagnostic::ModelUnavailable,
+            ),
+        }
+    }
 }
 #[cfg(test)]
 fn decode(
@@ -1043,14 +1082,7 @@ impl AgentControl for Guest {
         })?;
         let event = match frame {
             Frame::Error(error) => {
-                let (reason, diagnostic) = match error {
-                    GuestError::Provider => ("guest_provider", ProviderDiagnostic::Io),
-                    GuestError::Timeout => ("guest_timeout", ProviderDiagnostic::Timeout),
-                    GuestError::Signin => {
-                        ("guest_signin", ProviderDiagnostic::AuthenticationRequired)
-                    }
-                    GuestError::Interrupted => ("guest_interrupted", ProviderDiagnostic::Io),
-                };
+                let (reason, diagnostic) = error.classify();
                 return Err(self.turn_failure(turn, reason, diagnostic));
             }
             Frame::Approval { nonce, tool } => {

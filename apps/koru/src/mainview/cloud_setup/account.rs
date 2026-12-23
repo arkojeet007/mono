@@ -12,10 +12,11 @@ use koru_workspace_host::{
     account_ui::{self, CommandFailure, CommandSubmissionId},
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(in crate::mainview) enum CloudEntry {
     Draft,
     Bulk,
+    BulkSelected(Vec<BotId>),
     Move(uuid::Uuid, MenuAction),
     Checkout,
 }
@@ -279,6 +280,9 @@ impl MainView {
             }
             CloudEntry::Bulk if signed_in => {
                 self.ask_bulk_move(false);
+            }
+            CloudEntry::BulkSelected(bots) if signed_in => {
+                self.ask_bulk_move_for(&bots, false);
             }
             CloudEntry::Move(id, action) if signed_in => {
                 self.choose_bot_roster_action(Some(BotId::from_uuid(id)), action);

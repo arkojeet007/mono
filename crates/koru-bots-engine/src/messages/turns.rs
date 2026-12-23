@@ -392,12 +392,13 @@ impl Database {
             HISTORY_LIMIT + 1,
             true,
             Some(bot),
+            true,
             budget,
         )?;
         let earliest = history
             .last()
             .map_or(boundary.saturating_add(1), |m| m.sequence);
-        delivery.older_history_available = history.len() > HISTORY_LIMIT || tx.query_row("SELECT EXISTS(SELECT 1 FROM messages m WHERE thread=?1 AND sequence>?2 AND sequence<?3 AND NOT EXISTS(SELECT 1 FROM obligations o WHERE o.message=m.id AND o.bot=?4 AND o.state IN ('owed','delivered')))",params![thread.to_string(),read_point,earliest,bot.to_string()],|r|r.get::<_,bool>(0))?;
+        delivery.older_history_available = history.len() > HISTORY_LIMIT || tx.query_row("SELECT EXISTS(SELECT 1 FROM messages m WHERE thread=?1 AND sequence>?2 AND sequence<?3 AND m.kind<>'thread_reference' AND NOT EXISTS(SELECT 1 FROM obligations o WHERE o.message=m.id AND o.bot=?4 AND o.state IN ('owed','delivered')))",params![thread.to_string(),read_point,earliest,bot.to_string()],|r|r.get::<_,bool>(0))?;
         for message in history.into_iter().take(HISTORY_LIMIT).rev() {
             delivery.context.push(history::input(message));
         }

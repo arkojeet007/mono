@@ -186,6 +186,12 @@ pub enum SetupFailure {
     /// session was already running). Retry or Stop still recover, but the UI
     /// should not claim the Bot could not start.
     RunEnded,
+    /// **The provider rate-limited the request.**
+    RateLimited,
+    /// **The provider account ran out of credits, quota, or hit a billing limit.**
+    QuotaExceeded,
+    /// **The provider reported temporary overload or service unavailability.**
+    ProviderOverloaded,
 }
 impl Database {
     pub fn configuration(&self, who: Worker, thread: uuid::Uuid) -> Result<Configuration, Error> {

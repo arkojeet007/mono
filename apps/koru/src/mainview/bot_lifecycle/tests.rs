@@ -518,7 +518,7 @@ fn bot_view_by_id(v: &mut MainView, id: u64) -> &mut BotView {
 /// reads.rs`).
 #[test]
 fn a_links_receipt_offers_restore_only_where_one_press_restores() {
-    use crate::bots::link::{Answer, Listing};
+    use crate::bots::link::Answer;
     use koru_ai_core::bots::{BotChatRestore, BotLifecycleHolder, BotLifecycleKind as Kind};
     let (mut v, _w) = container();
     let (link, commands, answers) = BotsLink::test_pair();
@@ -580,7 +580,10 @@ fn a_links_receipt_offers_restore_only_where_one_press_restores() {
                 .send(Answer::TrashedChats {
                     seq,
                     workspace,
-                    result: Ok(Listing::all(vec![went_with.clone(), own.clone()])),
+                    result: Ok(crate::bots::link::TrashedListing::all(vec![
+                        went_with.clone(),
+                        own.clone(),
+                    ])),
                 })
                 .unwrap(),
             _ => panic!("the Trash's two reads"),
@@ -1591,4 +1594,121 @@ fn an_unsent_message_stays_with_the_conversation_it_was_typed_in() {
     assert_eq!(typed(&mut v), "For the main one", "given back");
     go_to(&mut v, &mut workspace, other);
     assert_eq!(typed(&mut v), "Launch notes");
+}
+
+#[test]
+fn trashing_a_room_closes_its_tab_shows_undo_toast_and_lists_in_default_trash() {
+    use crate::bots::link::Answer;
+    use koru_ai_core::bots::references::{ReferenceParticipant, RoomInfo, RoomThread};
+    let (mut v, workspace) = on_document();
+    let home = WorkspaceId::new();
+    v.tabs_mut().active_mut().home = Some(koru_core::WorkspaceId::from_uuid(home.as_uuid()));
+    let bot = crate::bots::tests::bot(BotId::mint(), home, "Scout", false);
+    let room_id = koru_ai_core::ChatId::new();
+    let source = uuid::Uuid::new_v4();
+    let room = RoomThread {
+        thread: room_id.as_uuid(),
+        bot: Some(bot.id.as_uuid()),
+        settings_revision: Some(1),
+        title: "Sprint Room".into(),
+        revision: 3,
+        lifecycle: "trashed".into(),
+        held_by: Some(source),
+        updated_at_ms: 1200,
+        room: RoomInfo {
+            workspace_id: home.as_uuid(),
+            lead_bot: Some(bot.id.as_uuid()),
+            last_active_bot: None,
+            hop_count: 0,
+            hop_limit: 4,
+            paused_reason: None,
+            pause_target: None,
+            queue_target: None,
+            participants: vec![ReferenceParticipant {
+                bot_id: bot.id.as_uuid(),
+                name: "Scout".into(),
+                avatar: Some(1),
+                active: true,
+                deleted: false,
+            }],
+        },
+    };
+    // Open a Room tab beside the document tab.
+    let before_tabs = v.tabs().len();
+    let mut room_bot = bot.clone();
+    room_bot.main_chat = room_id;
+    let (_room_cmds, _room_answers, _) = push_bot_tab(&mut v, &room_bot);
+    assert_eq!(v.tabs().len(), before_tabs + 1);
+    assert!(matches!(
+        &v.tabs().active_tab().view,
+        TabView::Bot(b) if b.chat_id() == room_id
+    ));
+
+    // Trashing closes the open Room tab and raises an Undo toast.
+    v.close_trashed_room(room_id, source, "Sprint Room".into());
+    assert_eq!(v.tabs().len(), before_tabs, "open room tab must close");
+    let (toast, payload) = v.toast.as_ref().expect("undo toast");
+    assert_eq!(
+        toast.message(),
+        "Moved \u{201C}Sprint Room\u{201D} to Trash"
+    );
+    assert_eq!(toast.action(), Some("Undo"));
+    assert_eq!(
+        *payload,
+        crate::mainview::ToastPayload::RestoreRoom {
+            thread: room_id,
+            source,
+            name: "Sprint Room".into(),
+        }
+    );
+
+    // Undo via Ctrl+Z restores the room through BotTrash.
+    let (link, commands, answers) = BotsLink::test_pair();
+    v.bot_trash = crate::bots::trash::BotTrash::with_link(link);
+    v.bot_trash.set_workspace(Some(home));
+    assert!(v.undo_key_takes_back_a_trash(
+        &winit::keyboard::Key::Character("z".into()),
+        koru_keys::PRIMARY
+    ));
+    assert!(v.toast.is_none());
+    let Command::TrashedChats { seq, workspace: ws } = commands.try_recv().unwrap() else {
+        panic!("expected TrashedChats lookup for toast undo");
+    };
+    answers
+        .send(Answer::TrashedChats {
+            seq,
+            workspace: ws,
+            result: Ok(crate::bots::link::TrashedListing::with_rooms(
+                vec![],
+                vec![room.clone()],
+            )),
+        })
+        .unwrap();
+    assert!(v.bot_trash.maintain());
+    let Command::WriteRoom { command, .. } = commands.try_recv().unwrap() else {
+        panic!("expected RestoreRoom on undo");
+    };
+    assert!(matches!(
+        *command,
+        koru_api_client::bot_threads::Command::RestoreRoom {
+            thread,
+            revision: 3,
+            source: s,
+            ..
+        } if thread == room_id && s == source
+    ));
+
+    // Trashed rooms appear directly in TrashView by default, and Trash header menu has no Rooms toggle.
+    let mut trash_view = crate::trash::TrashView::new();
+    v.bot_trash.listed_rooms_for_test(vec![room]);
+    trash_view.set_bots(v.bot_trash.rows());
+    trash_view.catch_up(&workspace.ws);
+    assert!(!trash_view.is_empty());
+    let (bots, rest) = trash_view.split_bots(vec![koru_core::NodeId::from_uuid(room_id.as_uuid())]);
+    assert_eq!(bots, vec![crate::bots::trash::BotSubject::Room(room_id)]);
+    assert!(rest.is_empty());
+
+    let (_, header_items) = crate::trash::header_menu_at();
+    assert!(!header_items.contains(&MenuAction::BotRooms));
+    assert!(header_items.contains(&MenuAction::EmptyTrash));
 }

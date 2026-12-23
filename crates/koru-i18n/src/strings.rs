@@ -6665,13 +6665,25 @@ pub enum Key {
     ObjectBotNeedsAgents,
     /// Said in one line when a terminal object that names an agent's session is opened while Agents is turned off.
     ObjectSessionNeedsAgents,
+    /// Shown when a Bot request is rejected by the provider's rate limit.
+    BotsFailureRateLimited,
+    /// Shown when a Bot's provider account has exhausted credits or hit a billing limit.
+    BotsFailureQuotaExceeded,
+    /// Shown when a Bot's provider is temporarily overloaded or unavailable.
+    BotsFailureOverloaded,
+    /// Multi-select Bots action that opens Room creation pre-filled with the selected Bots.
+    BotsStartRoom,
+    /// Multi-select Bots action that enables paused routines on the selected Bots.
+    BotsEnableRoutines,
+    /// Multi-select Bots action that pauses active routines on the selected Bots.
+    BotsPauseRoutines,
 }
 
 impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4961] = [
+    pub const ALL: [Key; 4967] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -11633,6 +11645,12 @@ impl Key {
         Key::ObjectProjectNeedsProjects,
         Key::ObjectBotNeedsAgents,
         Key::ObjectSessionNeedsAgents,
+        Key::BotsFailureRateLimited,
+        Key::BotsFailureQuotaExceeded,
+        Key::BotsFailureOverloaded,
+        Key::BotsStartRoom,
+        Key::BotsEnableRoutines,
+        Key::BotsPauseRoutines,
     ];
 }
 
@@ -30638,4 +30656,10 @@ Row { key: Key::MiniAppPreviousPins, en: "Previous pins", es: "Accesos anteriore
     Row { key: Key::ObjectProjectNeedsProjects, en: "Turn on Koru Projects to open this project.", es: "Activa Koru Projects para abrir este proyecto.", pt_br: "Ative o Koru Projects para abrir este projeto.", de: "Aktiviere Koru Projects, um dieses Projekt zu öffnen.", fr: "Activez Koru Projects pour ouvrir ce projet.", ar: "شغّل Koru Projects لفتح هذا المشروع.", zh_hans: "开启 Koru Projects 以打开此项目。", ja: "このプロジェクトを開くには Koru Projects をオンにしてください。" },
     Row { key: Key::ObjectBotNeedsAgents, en: "Turn on Agents to open this Bot.", es: "Activa Agentes para abrir este Bot.", pt_br: "Ative Agentes para abrir este Bot.", de: "Aktiviere Agenten, um diesen Bot zu öffnen.", fr: "Activez Agents pour ouvrir ce Bot.", ar: "شغّل الوكلاء لفتح هذا البوت.", zh_hans: "开启智能体以打开此 Bot。", ja: "この Bot を開くにはエージェントをオンにしてください。" },
     Row { key: Key::ObjectSessionNeedsAgents, en: "Turn on Agents to open this terminal session.", es: "Activa Agentes para abrir esta sesión de terminal.", pt_br: "Ative Agentes para abrir esta sessão de terminal.", de: "Aktiviere Agenten, um diese Terminalsitzung zu öffnen.", fr: "Activez Agents pour ouvrir cette session de terminal.", ar: "شغّل الوكلاء لفتح جلسة الطرفية هذه.", zh_hans: "开启智能体以打开此终端会话。", ja: "このターミナルセッションを開くにはエージェントをオンにしてください。" },
+    Row { key: Key::BotsFailureRateLimited, en: "The provider rate-limited this request. Try again in a moment.", es: "El proveedor limitó la frecuencia de esta solicitud. Inténtalo de nuevo en un momento.", pt_br: "O provedor limitou a taxa desta solicitação. Tente novamente em um momento.", de: "Der Anbieter hat diese Anfrage wegen eines Ratenlimits abgelehnt. Versuche es gleich noch einmal.", fr: "Le fournisseur a limité le débit de cette requête. Réessayez dans un instant.", ar: "قيّد المزوّد معدل هذا الطلب. حاول مرة أخرى بعد لحظة.", zh_hans: "提供商对该请求实施了速率限制。请稍后重试。", ja: "プロバイダーによりリクエストがレート制限されました。少し待ってから再試行してください。" },
+    Row { key: Key::BotsFailureQuotaExceeded, en: "The provider account is out of credits or hit its billing limit.", es: "La cuenta del proveedor se quedó sin créditos o alcanzó su límite de facturación.", pt_br: "A conta do provedor ficou sem créditos ou atingiu o limite de cobrança.", de: "Das Anbieterkonto hat kein Guthaben mehr oder das Abrechnungslimit erreicht.", fr: "Le compte du fournisseur n’a plus de crédits ou a atteint sa limite de facturation.", ar: "نفد رصيد حساب المزوّد أو بلغ حد الفوترة.", zh_hans: "提供商账户额度已用尽或达到计费上限。", ja: "プロバイダーアカウントのクレジットが不足しているか、請求上限に達しています。" },
+    Row { key: Key::BotsFailureOverloaded, en: "The provider is overloaded right now. Try again in a moment.", es: "El proveedor está sobrecargado en este momento. Inténtalo de nuevo en un momento.", pt_br: "O provedor está sobrecarregado no momento. Tente novamente em um momento.", de: "Der Anbieter ist gerade überlastet. Versuche es gleich noch einmal.", fr: "Le fournisseur est surchargé pour le moment. Réessayez dans un instant.", ar: "المزوّد مثقل بالأعباء حاليًا. حاول مرة أخرى بعد لحظة.", zh_hans: "提供商当前负载过高。请稍后重试。", ja: "プロバイダーが現在過負荷状態です。少し待ってから再試行してください。" },
+    Row { key: Key::BotsStartRoom, en: "Start room", es: "Iniciar sala", pt_br: "Iniciar sala", de: "Raum starten", fr: "Démarrer un salon", ar: "بدء غرفة", zh_hans: "开始群聊房间", ja: "ルームを開始" },
+    Row { key: Key::BotsEnableRoutines, en: "Enable routines", es: "Activar rutinas", pt_br: "Ativar rotinas", de: "Routinen aktivieren", fr: "Activer les routines", ar: "تفعيل المهام الدورية", zh_hans: "启用例行任务", ja: "ルーティンを有効にする" },
+    Row { key: Key::BotsPauseRoutines, en: "Pause routines", es: "Pausar rutinas", pt_br: "Pausar rotinas", de: "Routinen pausieren", fr: "Mettre les routines en pause", ar: "إيقاف المهام الدورية مؤقتًا", zh_hans: "暂停例行任务", ja: "ルーティンを一時停止" },
 ];

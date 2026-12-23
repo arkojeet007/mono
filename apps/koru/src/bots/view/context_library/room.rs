@@ -48,6 +48,7 @@ pub(crate) struct Panel {
     pub selected: Option<BotId>,
     last: Option<BotId>,
     pub status: HashMap<BotId, String>,
+    pub cloud: HashMap<BotId, koru_ai_ui::bot_move::Badge>,
     pub shared: Option<String>,
     pub can_add: bool,
 }
@@ -222,6 +223,7 @@ impl BotView {
             selected: None,
             last: prior.and_then(|r| r.last),
             status: Default::default(),
+            cloud: Default::default(),
             shared: None,
             can_add: false,
         };
@@ -245,17 +247,6 @@ fn control(key: Key, label: &str) -> El {
         .states(&ROW_STATES)
         .action(koru_draw::el::Action::Click)
         .action(koru_draw::el::Action::Focus)
-}
-fn face(m: &ReferenceParticipant, size: Metric) -> El {
-    leaf(
-        "Member avatar",
-        crate::bots::faces::FaceLeaf::still(
-            koru_ai_core::bots::bot_avatar(m.avatar),
-            &m.name,
-            size,
-        ),
-    )
-    .decorative()
 }
 pub(super) fn close(lang: Lang) -> El {
     control(CLOSE, t(lang, Words::ViewerClose)).child(
@@ -292,6 +283,34 @@ impl koru_draw::el::Leaf for SwitchFace {
     }
 }
 impl Surface {
+    fn member_face(
+        &self,
+        m: &ReferenceParticipant,
+        badge: Option<koru_ai_ui::bot_move::Badge>,
+        size: Metric,
+    ) -> El {
+        let bot = BotId::from_uuid(m.bot_id);
+        let live = self
+            .live_face
+            .as_ref()
+            .map(|face| crate::bots::faces::LiveFacePose {
+                bot,
+                state: Rc::clone(&face.state),
+            });
+        leaf(
+            "Member avatar",
+            crate::bots::faces::FaceLeaf {
+                live,
+                badge,
+                ..crate::bots::faces::FaceLeaf::still(
+                    koru_ai_core::bots::bot_avatar(m.avatar),
+                    &m.name,
+                    size,
+                )
+            },
+        )
+        .decorative()
+    }
     pub(super) fn switcher(&self, data: &Data, panel: &Panel) -> El {
         let (shown, hidden) = panel.split(self.area.w);
         let mut link = control(OVERVIEW, &panel.title).child(
@@ -429,7 +448,11 @@ impl Surface {
                     .fill()
                     .pad_y(Space::S2)
                     .gap(Space::S2_5)
-                    .child(face(m, Metric::new("ROOM_MEMBER_FACE", 32.)))
+                    .child(self.member_face(
+                        m,
+                        panel.cloud.get(&id).copied(),
+                        Metric::new("ROOM_MEMBER_FACE", 32.),
+                    ))
                     .child(words),
             );
             if Some(m.bot_id) != panel.info.lead_bot {

@@ -451,6 +451,7 @@ impl BotView {
                                 name: name.clone(),
                                 pose: self.face_pose,
                                 live: None,
+                                badge: None,
                                 size: faces::ROW_FACE,
                             },
                         )

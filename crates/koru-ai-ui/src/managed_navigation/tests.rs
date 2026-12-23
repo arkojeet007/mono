@@ -70,6 +70,54 @@ fn room_failure_names_the_member_before_the_next_reply_without_retry_controls() 
 }
 
 #[test]
+fn room_failure_notices_map_closed_provider_reasons_to_localized_copy() {
+    for (reason, expected_key) in [
+        ("rate_limited", Words::BotsFailureRateLimited),
+        ("quota_exceeded", Words::BotsFailureQuotaExceeded),
+        ("provider_overloaded", Words::BotsFailureOverloaded),
+        ("provider_timeout", Words::RunFailureTimedOut),
+        ("model_unavailable", Words::AiFailureModelUnavailable),
+        ("reasoning_rejected", Words::AiAgentReasoningRejected),
+        ("missing_executable", Words::TerminalManagedInstallRequired),
+        (
+            "provider_version",
+            Words::TerminalManagedProviderIncompatible,
+        ),
+        ("provider_handshake", Words::BotsRoutineFailureHandshake),
+        ("authentication_required", Words::BotsEngineAuthRequired),
+    ] {
+        let (mut view, _, _) = surface();
+        let state = view.managed.as_mut().unwrap();
+        let host = state.snapshot.conversation.label.bot_id.as_uuid();
+        let other = Uuid::new_v4();
+        state.snapshot.room = Some(crate::managed_surface::tests::fixture_room(&[host, other]));
+        let id = Uuid::new_v4();
+        let mut note = managed::tests::message(1, id);
+        note.kind = "setup_note".into();
+        note.sender = other.to_string();
+        note.content.body.clear();
+        note.content.references = vec![serde_json::json!({
+            "notice": "session_setup_failed",
+            "turn": Uuid::new_v4(),
+            "reason": reason
+        })];
+        state.ingest(note);
+        view.rebuild_managed_navigation(400.);
+        let row = view
+            .navigation()
+            .rows
+            .iter()
+            .find(|r| r.id == id)
+            .expect("room failure row");
+        assert_eq!(
+            row.body,
+            t(view.lang, expected_key),
+            "unexpected room notice copy for {reason}"
+        );
+    }
+}
+
+#[test]
 fn room_transcript_keeps_host_guest_and_permanently_removed_faces_distinct() {
     let (mut view, _, _) = surface();
     let state = view.managed.as_mut().unwrap();

@@ -6670,6 +6670,26 @@
         "const": "reasoning_rejected",
         "description": "The agent did not offer, or did not apply, the reasoning level a\nsession was started with (agent-models D19). The failure's code is\n`ProviderModelUnavailable`; this says it was the level, not the model.",
         "type": "string"
+      },
+      {
+        "const": "rate_limited",
+        "description": "The provider rejected the request because a rate limit was reached.",
+        "type": "string"
+      },
+      {
+        "const": "quota_exceeded",
+        "description": "The provider account ran out of credits, quota, or hit a billing limit.",
+        "type": "string"
+      },
+      {
+        "const": "provider_overloaded",
+        "description": "The provider reported temporary overload or service unavailability.",
+        "type": "string"
+      },
+      {
+        "const": "model_unavailable",
+        "description": "The requested model is unavailable or unsupported by the provider.",
+        "type": "string"
       }
     ],
     "title": "ProviderDiagnostic"
@@ -7198,6 +7218,26 @@
             "const": "reasoning_rejected",
             "description": "The agent did not offer, or did not apply, the reasoning level a\nsession was started with (agent-models D19). The failure's code is\n`ProviderModelUnavailable`; this says it was the level, not the model.",
             "type": "string"
+          },
+          {
+            "const": "rate_limited",
+            "description": "The provider rejected the request because a rate limit was reached.",
+            "type": "string"
+          },
+          {
+            "const": "quota_exceeded",
+            "description": "The provider account ran out of credits, quota, or hit a billing limit.",
+            "type": "string"
+          },
+          {
+            "const": "provider_overloaded",
+            "description": "The provider reported temporary overload or service unavailability.",
+            "type": "string"
+          },
+          {
+            "const": "model_unavailable",
+            "description": "The requested model is unavailable or unsupported by the provider.",
+            "type": "string"
           }
         ]
       },
@@ -7334,6 +7374,26 @@
           {
             "const": "reasoning_rejected",
             "description": "The agent did not offer, or did not apply, the reasoning level a\nsession was started with (agent-models D19). The failure's code is\n`ProviderModelUnavailable`; this says it was the level, not the model.",
+            "type": "string"
+          },
+          {
+            "const": "rate_limited",
+            "description": "The provider rejected the request because a rate limit was reached.",
+            "type": "string"
+          },
+          {
+            "const": "quota_exceeded",
+            "description": "The provider account ran out of credits, quota, or hit a billing limit.",
+            "type": "string"
+          },
+          {
+            "const": "provider_overloaded",
+            "description": "The provider reported temporary overload or service unavailability.",
+            "type": "string"
+          },
+          {
+            "const": "model_unavailable",
+            "description": "The requested model is unavailable or unsupported by the provider.",
             "type": "string"
           }
         ]

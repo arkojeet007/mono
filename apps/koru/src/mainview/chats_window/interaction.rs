@@ -699,6 +699,9 @@ impl Chats {
                     return self.cycle(mods.shift_key());
                 }
                 if escape {
+                    if self.roster.clear_multi_selection() {
+                        return true;
+                    }
                     if self.compact {
                         return self.close_compact();
                     }
@@ -1261,7 +1264,9 @@ impl View for Chats {
         self.focus_on(zone);
         let body = self.body;
         let handled = match zone {
-            Focus::List => self.roster.mouse_down(self.list, self.list.y, x, y),
+            Focus::List => self
+                .roster
+                .mouse_down_with(self.list, self.list.y, x, y, ctrl),
             Focus::Chat => self
                 .body_view_mut()
                 .is_some_and(|v| v.mouse_down(ws, x - body.x, y - body.y, ctrl)),

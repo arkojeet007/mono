@@ -427,6 +427,10 @@ impl MainView {
             self.explore.bots_mut().owe_lifecycle_refresh();
             changed = true;
         }
+        if self.bot_trash.take_room_changed() {
+            self.explore.bots_mut().owe_lifecycle_refresh();
+            changed = true;
+        }
         if let Some(receipt) = self.bot_trash.take_receipts().pop() {
             self.toast = Some((
                 koru_ui::Toast::new(receipt.words, None, std::time::Instant::now()),
@@ -591,6 +595,50 @@ impl MainView {
                 bot: done.bot,
                 source: done.request,
                 name: done.name,
+            },
+        ));
+    }
+
+    /// Close any open tab (and side pane) showing a Room that was just moved
+    /// to Trash, and raise the document-style "Moved to Trash" Undo toast.
+    pub(super) fn close_trashed_room(
+        &mut self,
+        thread: koru_ai_core::ChatId,
+        source: uuid::Uuid,
+        name: String,
+    ) {
+        if self.assignment_slot.opening_thread() == Some(thread) {
+            self.close_assignment_chat();
+        }
+        let before = self.shown_documents();
+        for (_, group) in self.panes.iter_groups_mut() {
+            for index in (0..group.tabs().len()).rev() {
+                if matches!(&group.tabs().get(index).unwrap().view,
+                    TabView::Bot(view) if view.chat_id() == thread)
+                    && group.close_tab(index)
+                {
+                    group.slides.clear();
+                    group.ensure_tab_visible(group.tabs().active());
+                }
+            }
+        }
+        self.released(before);
+        self.flush_closed_tab_bursts();
+        self.size_visible_groups();
+        self.wake_workspaces_tab();
+        self.bot_trash.owe_refresh();
+        self.explore.bots_mut().owe_lifecycle_refresh();
+        self.move_undo = None;
+        self.toast = Some((
+            koru_ui::Toast::new(
+                super::trash::trashed_batch_message(&name, 1, 1),
+                Some("Undo"),
+                std::time::Instant::now(),
+            ),
+            super::ToastPayload::RestoreRoom {
+                thread,
+                source,
+                name,
             },
         ));
     }

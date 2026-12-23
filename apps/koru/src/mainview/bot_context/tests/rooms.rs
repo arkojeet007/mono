@@ -220,3 +220,42 @@ fn room_overview_and_quick_switch_keep_chat_owner_and_isolate_member_content() {
     click(&mut v, &mut w.ws, room::CLOSE);
     assert!(!v.context.is_open());
 }
+
+#[test]
+fn room_members_mark_cloud_bots_with_cloud_badges_and_leave_local_bots_plain() {
+    use koru_ai_ui::bot_move::Badge;
+    let (mut v, _w) = on_document();
+    let owner = bot();
+    let (mut view, _commands, _answers) = loaded(&owner, vec![], None);
+    let listed = gossip(&owner);
+    let cloud_ready = BotId::from_uuid(listed.room.participants[1].bot_id);
+    let cloud_disconnected = BotId::from_uuid(listed.room.participants[2].bot_id);
+    let local_member = BotId::from_uuid(listed.room.participants[3].bot_id);
+    let now = std::time::Instant::now();
+    v.explore.bots_mut().set_move_badges(vec![
+        (cloud_ready, Badge::Ready, now),
+        (cloud_disconnected, Badge::Disconnected, now),
+    ]);
+    assert!(view.sync_room(Some(&listed)));
+    v.tabs_mut().push(Tab::bot(view));
+    v.context.set_immediately(true);
+    v.relayout();
+    v.sync_bot_context();
+
+    let panel = v
+        .bot_context
+        .data
+        .as_ref()
+        .and_then(|d| d.room.as_ref())
+        .expect("room overview data");
+    assert_eq!(panel.cloud.get(&cloud_ready), Some(&Badge::Ready));
+    assert_eq!(
+        panel.cloud.get(&cloud_disconnected),
+        Some(&Badge::Disconnected)
+    );
+    assert_eq!(panel.cloud.get(&local_member), None);
+    assert_eq!(panel.cloud.get(&owner.id), None);
+    // Ensure painting/layout of the member row succeeds with both cloud and local faces.
+    let _ = rect(&v, room::member_key(cloud_ready));
+    let _ = rect(&v, room::member_key(local_member));
+}

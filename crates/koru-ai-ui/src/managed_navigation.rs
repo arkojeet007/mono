@@ -765,6 +765,14 @@ impl ChatSurface {
                     Some("unsupported") => Words::BotsEngineAgentUnsupported,
                     Some("configuration") => Words::AiFailureConfiguration,
                     Some("model_unavailable") => Words::AiFailureModelUnavailable,
+                    Some("reasoning_rejected") => Words::AiAgentReasoningRejected,
+                    Some("rate_limited") => Words::BotsFailureRateLimited,
+                    Some("quota_exceeded") => Words::BotsFailureQuotaExceeded,
+                    Some("provider_overloaded") => Words::BotsFailureOverloaded,
+                    Some("provider_timeout") => Words::RunFailureTimedOut,
+                    Some("missing_executable") => Words::TerminalManagedInstallRequired,
+                    Some("provider_version") => Words::TerminalManagedProviderIncompatible,
+                    Some("provider_handshake") => Words::BotsRoutineFailureHandshake,
                     _ => Words::BotsEngineCouldNotStart,
                 };
                 let before = next_visible_after(note.sequence).or_else(|| {

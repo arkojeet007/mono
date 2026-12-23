@@ -20,6 +20,28 @@ impl MainView {
         };
         view.room_panel()
     }
+    fn member_cloud_badge(&self, bot: BotId) -> Option<koru_ai_ui::bot_move::Badge> {
+        if let Some(badge) = self.explore.bots().placement(bot) {
+            return Some(badge);
+        }
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        {
+            let id = bot.as_uuid();
+            let routes = &self.cloud_watch.routes;
+            if routes.reachable(id) || routes.disconnected(id) {
+                return Some(if routes.reconnecting(id) {
+                    koru_ai_ui::bot_move::Badge::Reconnecting
+                } else if routes.disconnected(id) {
+                    koru_ai_ui::bot_move::Badge::Disconnected
+                } else if routes.can_view(id) {
+                    koru_ai_ui::bot_move::Badge::Desktop
+                } else {
+                    koru_ai_ui::bot_move::Badge::Ready
+                });
+            }
+        }
+        None
+    }
     pub(super) fn describe_room(&self, data: &mut Data) {
         let Some(r) = data.room.as_mut() else { return };
         if r.selected.is_none() {
@@ -49,6 +71,9 @@ impl MainView {
                     id,
                     state.map(|s| format!("{s} · {status}")).unwrap_or(status),
                 );
+                if let Some(badge) = self.member_cloud_badge(id) {
+                    r.cloud.insert(id, badge);
+                }
             }
         }
     }

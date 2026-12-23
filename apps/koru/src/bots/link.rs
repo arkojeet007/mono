@@ -40,6 +40,12 @@ pub(crate) const SCOPES: &[&str] = &["ai.chat", "bots.manage"];
 #[cfg(all(windows, feature = "cloud-bot-preview"))]
 pub(crate) mod profile;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct BotRoutineCounts {
+    pub active: usize,
+    pub paused: usize,
+}
+
 #[derive(Default)]
 pub(crate) struct TabAppearances {
     pub rows: Vec<(ChatId, koru_workspace_host::settings::BotTabAppearance)>,
@@ -188,13 +194,30 @@ pub(crate) enum Command {
         workspace: WorkspaceId,
         lifecycle: BotLifecycle,
     },
-    /// **The workspace's Bot conversations in Trash** (`ListTrashedBotChats`,
+    /// **The workspace's Bot conversations and Rooms in Trash** (`ListTrashedBotChats`,
     /// every page up to four): each with the operation that hid it and which
-    /// Restore brings it back — what a conversation's Restore names, after a
-    /// restart too.
+    /// Restore brings it back — what a conversation's or Room's Restore names,
+    /// after a restart too.
     TrashedChats {
         seq: u64,
         workspace: WorkspaceId,
+    },
+    /// A Room lifecycle write (`RestoreRoom` / `PurgeRoom`) sent from Trash,
+    /// answered through [`Answer::RoomWrote`].
+    WriteRoom {
+        request: uuid::Uuid,
+        command: Box<koru_api_client::bot_threads::Command>,
+    },
+    /// Read active and paused routine counts across multiple selected Bots.
+    ReadBulkRoutines {
+        seq: u64,
+        bots: Vec<BotId>,
+    },
+    /// Enable or pause all switchable routines across multiple selected Bots.
+    SetBotsRoutinesEnabled {
+        seq: u64,
+        bots: Vec<BotId>,
+        enabled: bool,
     },
 }
 
@@ -321,7 +344,26 @@ pub(crate) enum Answer {
     TrashedChats {
         seq: u64,
         workspace: WorkspaceId,
-        result: Result<Listing<BotTrashedChat>, Failure>,
+        result: Result<TrashedListing, Failure>,
+    },
+    /// What a [`Command::WriteRoom`] answered.
+    RoomWrote {
+        request: uuid::Uuid,
+        result: Result<ChatId, Failure>,
+    },
+    /// What a [`Command::ReadBulkRoutines`] answered.
+    BulkRoutines {
+        seq: u64,
+        result: Result<Vec<(BotId, BotRoutineCounts)>, Failure>,
+    },
+    /// What a [`Command::SetBotsRoutinesEnabled`] answered.
+    BotsRoutinesToggled {
+        seq: u64,
+        bots: Vec<BotId>,
+        enabled: bool,
+        updated: usize,
+        failed: usize,
+        counts: Vec<(BotId, BotRoutineCounts)>,
     },
     /// **A [`Command::List`]'s second answer** (S8): the workspace's
     /// unfinished creations (`ListBotCreations`, every page), oldest first.
@@ -622,6 +664,14 @@ fn room_receipt(
         }
     }
     match (command, response) {
+        (
+            Command::PurgeRoom { id, thread, .. },
+            Response::RoomPurged {
+                request,
+                thread: purged,
+                ..
+            },
+        ) if *id == request && *thread == purged => Ok(*thread),
         (
             Command::AddParticipant { id, thread, .. }
             | Command::Rename { id, thread, .. }
@@ -1509,8 +1559,210 @@ fn run(root: Option<PathBuf>, commands: Receiver<Command>, answers: SyncSender<A
                     return;
                 }
             }
+            Command::WriteRoom { request, command } => {
+                if client.is_none() {
+                    client = connect(root.as_deref());
+                }
+                let result = match &client {
+                    Some(connected) => connected
+                        .ai()
+                        .bot_thread(&command)
+                        .map_err(|failure| Failure::of(said(failure.code, failure.retryable)))
+                        .and_then(|response| room_receipt(&command, response)),
+                    None => Err(Failure::Unanswered),
+                };
+                if result == Err(Failure::Unanswered) {
+                    client = None;
+                }
+                if answers.send(Answer::RoomWrote { request, result }).is_err() {
+                    return;
+                }
+            }
+            Command::ReadBulkRoutines { seq, bots } => {
+                if client.is_none() {
+                    client = connect(root.as_deref());
+                }
+                let result = match &client {
+                    Some(connected) => {
+                        let mut counts = Vec::with_capacity(bots.len());
+                        let mut failure = None;
+                        for bot in bots {
+                            match list_bot_routine_states(connected, bot) {
+                                Ok(rows) => {
+                                    let mut c = BotRoutineCounts::default();
+                                    for (_, _, active) in rows {
+                                        if active {
+                                            c.active += 1;
+                                        } else {
+                                            c.paused += 1;
+                                        }
+                                    }
+                                    counts.push((bot, c));
+                                }
+                                Err(Failure::Unanswered) => {
+                                    failure = Some(Failure::Unanswered);
+                                    break;
+                                }
+                                Err(Failure::Refused(_)) => {
+                                    counts.push((bot, BotRoutineCounts::default()));
+                                }
+                            }
+                        }
+                        match failure {
+                            Some(err) => Err(err),
+                            None => Ok(counts),
+                        }
+                    }
+                    None => Err(Failure::Unanswered),
+                };
+                if matches!(&result, Err(Failure::Unanswered)) {
+                    client = None;
+                }
+                if answers.send(Answer::BulkRoutines { seq, result }).is_err() {
+                    return;
+                }
+            }
+            Command::SetBotsRoutinesEnabled { seq, bots, enabled } => {
+                if client.is_none() {
+                    client = connect(root.as_deref());
+                }
+                let (mut updated, mut failed, mut counts) = (0usize, 0usize, Vec::new());
+                match &client {
+                    Some(connected) => {
+                        let mut lost = false;
+                        for &bot in &bots {
+                            let rows = match list_bot_routine_states(connected, bot) {
+                                Ok(rows) => rows,
+                                Err(err) => {
+                                    failed += 1;
+                                    if err == Failure::Unanswered {
+                                        lost = true;
+                                        break;
+                                    }
+                                    continue;
+                                }
+                            };
+                            let mut c = BotRoutineCounts::default();
+                            for (schedule, revision, is_active) in rows {
+                                if is_active == enabled {
+                                    if is_active {
+                                        c.active += 1;
+                                    } else {
+                                        c.paused += 1;
+                                    }
+                                    continue;
+                                }
+                                let command = koru_api_client::bot_routines::Command::Enable {
+                                    id: uuid::Uuid::new_v4(),
+                                    bot,
+                                    routine: schedule.as_uuid(),
+                                    revision,
+                                    enabled,
+                                };
+                                match connected.ai().bot_routine(&command) {
+                                    Ok(_) => {
+                                        updated += 1;
+                                        if enabled {
+                                            c.active += 1;
+                                        } else {
+                                            c.paused += 1;
+                                        }
+                                    }
+                                    Err(err) => {
+                                        failed += 1;
+                                        if is_active {
+                                            c.active += 1;
+                                        } else {
+                                            c.paused += 1;
+                                        }
+                                        if Failure::of(said(err.code, err.retryable))
+                                            == Failure::Unanswered
+                                        {
+                                            lost = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            counts.push((bot, c));
+                            if lost {
+                                break;
+                            }
+                        }
+                        if lost {
+                            client = None;
+                        }
+                    }
+                    None => {
+                        failed = 1;
+                    }
+                }
+                if answers
+                    .send(Answer::BotsRoutinesToggled {
+                        seq,
+                        bots,
+                        enabled,
+                        updated,
+                        failed,
+                        counts,
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
         }
     }
+}
+
+fn list_bot_routine_states(
+    client: &koru_api_client::Client,
+    bot_id: BotId,
+) -> Result<Vec<(koru_delegate_core::ScheduleId, u32, bool)>, Failure> {
+    use koru_ai_core::bots::routines::BotRoutineLiveObservation;
+    use koru_delegate_schedule::ScheduleState;
+    let mut after = None;
+    let mut seen = std::collections::HashSet::new();
+    let mut rows = Vec::new();
+    for _ in 0..8 {
+        let reply = client
+            .ai()
+            .bots(&BotCommand::ReadRoutines {
+                bot_id,
+                after_schedule: after,
+                limit: 16,
+            })
+            .map_err(|failure| Failure::of(said(failure.code, failure.retryable)))?;
+        let BotResponse::Routines { page } = reply else {
+            return Err(Failure::Unanswered);
+        };
+        for item in page.items {
+            if !seen.insert(item.schedule_id) {
+                continue;
+            }
+            if let BotRoutineLiveObservation::Current {
+                definition_revision,
+                state,
+                ..
+            } = item.live
+            {
+                match state {
+                    ScheduleState::Active { .. } => {
+                        rows.push((item.schedule_id, definition_revision, true));
+                    }
+                    ScheduleState::Paused { .. } => {
+                        rows.push((item.schedule_id, definition_revision, false));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        after = page.next_schedule;
+        if after.is_none() {
+            break;
+        }
+    }
+    Ok(rows)
 }
 
 pub(crate) fn chats(reply: Result<BotResponse, Said>) -> Result<BotChatPage, Failure> {
@@ -1567,18 +1819,50 @@ pub(crate) fn unfinished(
     Ok(listing)
 }
 
-/// **Every Bot conversation of a workspace in Trash**, page after page
+/// **What one bounded Trash listing read**: trashed Bot conversations,
+/// trashed Rooms in the same workspace, and whether more pages remain.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TrashedListing {
+    pub items: Vec<BotTrashedChat>,
+    pub rooms: Vec<koru_ai_core::bots::references::RoomThread>,
+    pub more: bool,
+}
+
+impl TrashedListing {
+    pub(crate) fn all(items: Vec<BotTrashedChat>) -> Self {
+        Self {
+            items,
+            rooms: Vec::new(),
+            more: false,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_rooms(
+        items: Vec<BotTrashedChat>,
+        rooms: Vec<koru_ai_core::bots::references::RoomThread>,
+    ) -> Self {
+        Self {
+            items,
+            rooms,
+            more: false,
+        }
+    }
+}
+
+/// **Every Bot conversation and Room of a workspace in Trash**, page after page
 /// through `ask`, at most [`CREATION_PAGES`] of them: the list and whether
 /// pages were left unread, or why not.
 pub(crate) fn trashed_chats(
     mut ask: impl FnMut(Option<BotTrashedChatCursor>) -> Result<BotResponse, Said>,
-) -> Result<Listing<BotTrashedChat>, Failure> {
-    let mut listing = Listing::all(Vec::new());
+) -> Result<TrashedListing, Failure> {
+    let mut listing = TrashedListing::all(Vec::new());
     let mut cursor = None;
     for page_read in 1..=CREATION_PAGES {
         match ask(cursor.take()) {
             Ok(BotResponse::TrashedChats { page }) => {
                 listing.items.extend(page.chats);
+                listing.rooms.extend(page.rooms);
                 match page.next_cursor {
                     Some(next) if page_read < CREATION_PAGES => cursor = Some(next),
                     Some(_) => listing.more = true,

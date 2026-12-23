@@ -30,7 +30,7 @@ use std::path::PathBuf;
 use koru_ai_core::ChatId;
 use koru_ai_core::bots::{
     Bot, BotChatRestore, BotCommand, BotId, BotLifecycle, BotLifecycleKind, BotLifecycleStage,
-    BotRequestId, BotResponse, BotTrashedChat,
+    BotRequestId, BotResponse, BotTrashedChat, references::RoomThread,
 };
 use koru_i18n::{Key as Words, Lang, t};
 use koru_store_core::ids::WorkspaceId;
@@ -38,20 +38,21 @@ use koru_store_core::ids::WorkspaceId;
 use super::lifecycle::{Finished, restored_or_moved};
 use super::link::{Answer, BotsLink, Command, Failure, Reread};
 
-/// What a Bot row of the Trash is.
+/// What a Bot or Room row of the Trash is.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum BotSubject {
     Bot(BotId),
     Chat { bot: BotId, chat: ChatId },
+    Room(ChatId),
 }
 
 impl BotSubject {
-    /// The row's identity in the Trash's table: the Bot's or the
-    /// conversation's own uuid, the way a run's row is the run's.
+    /// The row's identity in the Trash's table: the Bot's, conversation's, or
+    /// Room's own uuid, the way a run's row is the run's.
     pub(crate) fn uuid(self) -> uuid::Uuid {
         match self {
             Self::Bot(bot) => bot.as_uuid(),
-            Self::Chat { chat, .. } => chat.as_uuid(),
+            Self::Chat { chat, .. } | Self::Room(chat) => chat.as_uuid(),
         }
     }
 }
@@ -150,6 +151,8 @@ pub(crate) struct BotTrash {
     /// The workspace's Bot conversations in Trash, as last read, and that
     /// read's sequence while it is on its way.
     chats: Vec<BotTrashedChat>,
+    /// The workspace's Rooms in Trash, read alongside `chats`.
+    rooms: Vec<RoomThread>,
     chats_seq: u64,
     chats_in_flight: bool,
     /// A conversation's Restore asked for before the feed had listed it — a
@@ -158,6 +161,7 @@ pub(crate) struct BotTrash {
     /// A toast can be pressed before Trash has ever been opened. Require
     /// the very same Trash operation when the fresh revision arrives.
     toast_restores: HashMap<BotId, (BotRequestId, String)>,
+    toast_room_restores: HashMap<ChatId, (uuid::Uuid, String)>,
     /// **A link led to this conversation in Trash** and the feed had not
     /// listed it: both listings are read, shown or not, and what a Restore
     /// could do is said once they answer ([`Self::take_looked_up`]).
@@ -169,9 +173,14 @@ pub(crate) struct BotTrash {
     /// Restores by their request, and the Bot reads a conversation's
     /// Restore waits on, by their sequence.
     restoring: HashMap<BotRequestId, Restoring>,
+    /// Room Restores on their way, by request id.
+    restoring_rooms: HashMap<uuid::Uuid, (ChatId, String)>,
     /// **Deletes forever on their way** (2026-11-24), by their request: the
     /// row and its name.
     deleting: HashMap<BotRequestId, (BotSubject, String)>,
+    /// Room permanent deletions on their way, by request id.
+    deleting_rooms: HashMap<uuid::Uuid, (ChatId, String)>,
+    room_changed: bool,
     reading: HashMap<u64, Restoring>,
     read_seq: u64,
     finished: Vec<Finished>,
@@ -213,6 +222,11 @@ impl BotTrash {
     }
 
     #[cfg(test)]
+    pub(crate) fn listed_rooms_for_test(&mut self, rooms: Vec<RoomThread>) {
+        self.rooms = rooms;
+    }
+
+    #[cfg(test)]
     pub(crate) fn work(&self) -> Work {
         self.work
     }
@@ -230,8 +244,10 @@ impl BotTrash {
         self.workspace = workspace;
         self.listed.clear();
         self.chats.clear();
+        self.rooms.clear();
         self.wanted = None;
         self.toast_restores.clear();
+        self.toast_room_restores.clear();
         self.looking = None;
         self.looked_up = None;
         self.chats_more = false;
@@ -284,13 +300,15 @@ impl BotTrash {
     /// A Restore the person asked for is on its way — from the Trash, or a
     /// link's receipt — and its answer is folded wherever the Trash is.
     fn restoring_any(&self) -> bool {
-        if !self.deleting.is_empty() {
+        if !self.deleting.is_empty() || !self.deleting_rooms.is_empty() {
             return true;
         }
         !self.restoring.is_empty()
+            || !self.restoring_rooms.is_empty()
             || !self.reading.is_empty()
             || self.wanted.is_some()
             || !self.toast_restores.is_empty()
+            || !self.toast_room_restores.is_empty()
     }
 
     /// The feed's pass: ask when owed, fold what came back. A hidden feed
@@ -426,16 +444,48 @@ impl BotTrash {
                     match result {
                         Ok(listing) => {
                             self.chats = listing.items;
+                            self.rooms = listing
+                                .rooms
+                                .into_iter()
+                                .filter(|r| r.room.workspace_id == workspace.as_uuid())
+                                .collect();
                             self.chats_more = listing.more;
                             self.read_answered(None);
+                            for (thread, (source, name)) in
+                                std::mem::take(&mut self.toast_room_restores)
+                            {
+                                let current =
+                                    self.rooms.iter().find(|r| r.thread == thread.as_uuid());
+                                if current.and_then(|r| r.held_by) != Some(source) {
+                                    self.say(&name, Words::TrashBotRestoreChanged);
+                                } else if !self.restore(BotSubject::Room(thread)) {
+                                    self.say(&name, Words::TrashBotRestoreNotSent);
+                                }
+                            }
                         }
-                        Err(failure) => self.read_answered(Some(&failure)),
+                        Err(failure) => {
+                            self.read_answered(Some(&failure));
+                            for (_, name) in
+                                std::mem::take(&mut self.toast_room_restores).into_values()
+                            {
+                                self.say(&name, Words::TrashBotRestoreNotSent);
+                            }
+                        }
                     }
                     if let Some(chat) = self.wanted.take() {
                         self.restore_listed_chat(chat);
                     }
                     self.settle_lookup();
                     changed = true;
+                }
+                Answer::RoomWrote { request, result } => {
+                    if let Some((thread, name)) = self.restoring_rooms.remove(&request) {
+                        self.room_restored(thread, &name, result);
+                        changed = true;
+                    } else if let Some((thread, name)) = self.deleting_rooms.remove(&request) {
+                        self.room_deleted(thread, &name, result);
+                        changed = true;
+                    }
                 }
                 Answer::Read { seq, bot, result } => {
                     if let Some(restoring) = self.reading.remove(&seq) {
@@ -558,6 +608,22 @@ impl BotTrash {
         }
     }
 
+    pub(crate) fn restore_room_from_toast(
+        &mut self,
+        thread: ChatId,
+        source: uuid::Uuid,
+        name: String,
+    ) {
+        if self.restoring_subject(BotSubject::Room(thread)) {
+            return;
+        }
+        if self.ask_chats() {
+            self.toast_room_restores.insert(thread, (source, name));
+        } else {
+            self.say(&name, Words::TrashBotRestoreNotSent);
+        }
+    }
+
     fn restoring_subject(&self, subject: BotSubject) -> bool {
         self.restoring
             .values()
@@ -565,10 +631,31 @@ impl BotTrash {
             .any(|restoring| restoring.subject == subject)
             || matches!(subject, BotSubject::Chat { chat, .. } if self.wanted == Some(chat))
             || matches!(subject, BotSubject::Bot(bot) if self.toast_restores.contains_key(&bot))
+            || matches!(
+                subject,
+                BotSubject::Room(thread)
+                    if self.toast_room_restores.contains_key(&thread)
+                        || self.restoring_rooms.values().any(|(t, _)| *t == thread)
+            )
+    }
+
+    fn room_name(&self, room: &RoomThread) -> String {
+        let title = room.title.trim();
+        if !title.is_empty() {
+            return title.to_owned();
+        }
+        room.room
+            .participants
+            .first()
+            .map(|p| p.name.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| t(self.lang, Words::QueueRoom).to_owned())
     }
 
     /// **The rows**, newest first: the owner's trashed Bots of the
-    /// workspace, and its Bot conversations trashed on their own.
+    /// workspace, its Bot conversations trashed on their own, and its trashed
+    /// Rooms.
     pub(crate) fn rows(&self) -> Vec<TrashedBotRow> {
         let mut rows: Vec<TrashedBotRow> = self
             .listed
@@ -599,6 +686,15 @@ impl BotTrash {
                 ),
                 trashed_at_ms: Some(entry.trashed_at_ms),
                 restorable: entry.restore == BotChatRestore::Conversation,
+            });
+        }
+        for room in &self.rooms {
+            rows.push(TrashedBotRow {
+                subject: BotSubject::Room(ChatId::from_uuid(room.thread)),
+                name: self.room_name(room),
+                origin: t(self.lang, Words::QueueRoom).to_owned(),
+                trashed_at_ms: (room.updated_at_ms > 0).then_some(room.updated_at_ms),
+                restorable: room.held_by.is_some(),
             });
         }
         rows.sort_by(|a, b| b.trashed_at_ms.cmp(&a.trashed_at_ms));
@@ -650,6 +746,34 @@ impl BotTrash {
                     return self.chats_in_flight || self.ask_chats();
                 }
                 self.restore_listed_chat(chat)
+            }
+            BotSubject::Room(thread) => {
+                let Some(room) = self.rooms.iter().find(|r| r.thread == thread.as_uuid()) else {
+                    return false;
+                };
+                let Some(source) = room.held_by else {
+                    return false;
+                };
+                let name = self.room_name(room);
+                let request = uuid::Uuid::new_v4();
+                let command = koru_api_client::bot_threads::Command::RestoreRoom {
+                    id: request,
+                    thread,
+                    revision: room.revision,
+                    source,
+                };
+                let Some(link) = &self.link else {
+                    return false;
+                };
+                if !link.send(Command::WriteRoom {
+                    request,
+                    command: Box::new(command),
+                }) {
+                    return false;
+                }
+                self.work.commands += 1;
+                self.restoring_rooms.insert(request, (thread, name));
+                true
             }
         }
     }
@@ -778,6 +902,10 @@ impl BotTrash {
                     BotSubject::Chat { chat, .. } => self
                         .chats
                         .retain(|entry| entry.conversation.chat.id != chat),
+                    BotSubject::Room(chat) => {
+                        self.rooms.retain(|room| room.thread != chat.as_uuid());
+                        return;
+                    }
                 }
                 let (bot, kind, reverses, chat) = match restoring.subject {
                     BotSubject::Bot(bot) => (
@@ -792,6 +920,7 @@ impl BotTrash {
                         Some(BotLifecycleKind::TrashChat),
                         Some((chat, restoring.title.clone().unwrap_or_default())),
                     ),
+                    BotSubject::Room(_) => unreachable!("rooms restore via Answer::RoomWrote"),
                 };
                 self.finished.push(Finished {
                     bot,
@@ -807,6 +936,7 @@ impl BotTrash {
                 let words = match restoring.subject {
                     BotSubject::Bot(_) => Words::TrashBotRestored,
                     BotSubject::Chat { .. } => Words::TrashBotChatRestored,
+                    BotSubject::Room(_) => Words::TrashBotChatRestored,
                 };
                 self.receipts.push(Receipt {
                     words: koru_i18n::fill(t(self.lang, words), &[restoring.name.as_str()]),
@@ -845,8 +975,40 @@ impl BotTrash {
         if self.link.is_none()
             || self.restoring_subject(subject)
             || self.deleting.values().any(|(s, _)| *s == subject)
+            || matches!(
+                subject,
+                BotSubject::Room(thread) if self.deleting_rooms.values().any(|(t, _)| *t == thread)
+            )
         {
             return false;
+        }
+        if let BotSubject::Room(thread) = subject {
+            let Some(room) = self.rooms.iter().find(|r| r.thread == thread.as_uuid()) else {
+                return false;
+            };
+            let Some(source) = room.held_by else {
+                return false;
+            };
+            let name = self.room_name(room);
+            let request = uuid::Uuid::new_v4();
+            let command = koru_api_client::bot_threads::Command::PurgeRoom {
+                id: request,
+                thread,
+                revision: room.revision,
+                source,
+            };
+            let Some(link) = &self.link else {
+                return false;
+            };
+            if !link.send(Command::WriteRoom {
+                request,
+                command: Box::new(command),
+            }) {
+                return false;
+            }
+            self.work.commands += 1;
+            self.deleting_rooms.insert(request, (thread, name));
+            return true;
         }
         let Some(name) = self.name_of(subject) else {
             return false;
@@ -869,6 +1031,7 @@ impl BotTrash {
                     chat_id: chat,
                 },
             ),
+            BotSubject::Room(_) => unreachable!("handled above"),
         };
         let Some(link) = &self.link else {
             return false;
@@ -898,6 +1061,9 @@ impl BotTrash {
                     BotSubject::Chat { chat, .. } => self
                         .chats
                         .retain(|entry| entry.conversation.chat.id != chat),
+                    BotSubject::Room(chat) => {
+                        self.rooms.retain(|room| room.thread != chat.as_uuid());
+                    }
                 }
                 self.say(name, Words::TrashBotDeleted);
             }
@@ -928,6 +1094,42 @@ impl BotTrash {
             words: koru_i18n::fill(t(self.lang, words), &[name]),
         });
         self.fresh = false;
+    }
+
+    fn room_restored(&mut self, thread: ChatId, name: &str, result: Result<ChatId, Failure>) {
+        match result {
+            Ok(_) => {
+                self.rooms.retain(|r| r.thread != thread.as_uuid());
+                self.room_changed = true;
+                self.receipts.push(Receipt {
+                    words: koru_i18n::fill(t(self.lang, Words::TrashBotChatRestored), &[name]),
+                });
+                self.fresh = false;
+            }
+            Err(Failure::Unanswered) => self.say(name, Words::TrashBotRestoreUnconfirmed),
+            Err(Failure::Refused(code)) if restored_or_moved(&code) => {
+                self.say(name, Words::TrashBotRestoreChanged);
+            }
+            Err(Failure::Refused(code)) => self.fail(name, &code),
+        }
+    }
+
+    fn room_deleted(&mut self, thread: ChatId, name: &str, result: Result<ChatId, Failure>) {
+        match result {
+            Ok(_) => {
+                self.rooms.retain(|r| r.thread != thread.as_uuid());
+                self.say(name, Words::TrashBotDeleted);
+            }
+            Err(Failure::Unanswered) => self.say(name, Words::TrashBotDeleteUnconfirmed),
+            Err(failure) if failure.again() => self.say(name, Words::TrashBotDeleteLater),
+            Err(_) => self.say(name, Words::TrashBotDeleteRefused),
+        }
+    }
+
+    /// Whether a Room was restored from Trash since the last check, so the
+    /// Bots roster refreshes its Rooms listing.
+    pub(crate) fn take_room_changed(&mut self) -> bool {
+        std::mem::take(&mut self.room_changed)
     }
 
     /// The Restores that finished, for the window to tell the Bot's tabs and

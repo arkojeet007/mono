@@ -142,6 +142,56 @@ impl BotsRoster {
             .collect()
     }
 
+    pub(crate) fn can_start_room_with(&self, bots: &[BotId]) -> bool {
+        if !self.offers_room() || self.room_form().is_some() {
+            return false;
+        }
+        if self.inbox.form.as_ref().is_some_and(|f| f.held()) {
+            return false;
+        }
+        let choices = self.room_choices();
+        let mut count = 0usize;
+        let mut seen = std::collections::HashSet::new();
+        for id in bots {
+            if seen.insert(*id) && choices.iter().any(|b| b.id == *id) {
+                count += 1;
+            }
+        }
+        count >= 2
+    }
+
+    pub(crate) fn begin_room_with(&mut self, bots: &[BotId]) -> bool {
+        if !self.can_start_room_with(bots) {
+            return false;
+        }
+        let Some(workspace) = self.workspace else {
+            return false;
+        };
+        let choices = self.room_choices();
+        let mut selected = Vec::new();
+        for id in bots {
+            if selected.len() >= 8 {
+                break;
+            }
+            if !selected.contains(id) && choices.iter().any(|b| b.id == *id) {
+                selected.push(*id);
+            }
+        }
+        if selected.len() < 2 {
+            return false;
+        }
+        self.clear_multi_selection();
+        self.cancel_drag();
+        self.focus = Some(if self.compact { inbox::ALL } else { inbox::ADD });
+        self.reveal_owed = true;
+        let mut form = RoomForm::new(workspace, self.lang, choices);
+        form.lead = selected.first().copied();
+        form.selected = selected;
+        form.invalidate();
+        self.inbox.form = Some(Box::new(form));
+        true
+    }
+
     pub(super) fn begin_room(&mut self) -> bool {
         if !self.offers_room() || self.inbox.rail.get() || self.room_form().is_some() {
             return false;
@@ -282,6 +332,16 @@ impl RoomForm {
             self.lang = lang;
             self.invalidate();
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn selected_bots(&self) -> &[BotId] {
+        &self.selected
+    }
+
+    #[cfg(test)]
+    pub(crate) fn lead_bot(&self) -> Option<BotId> {
+        self.lead
     }
 
     fn sync(&mut self, available: bool, choices: Vec<Choice>) {

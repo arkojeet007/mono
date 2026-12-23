@@ -217,7 +217,7 @@ fn pins_override_mixed_recency_and_unpin_restores_it() {
 }
 
 #[test]
-fn room_menu_tracks_revision_and_archive_source_and_only_trashes_after_confirmation() {
+fn room_menu_tracks_revision_and_archive_source_and_trashes_immediately() {
     use inbox::RoomAction::*;
     let home = WorkspaceId::new();
     let (mut roster, commands) = roster(home);
@@ -232,11 +232,10 @@ fn room_menu_tracks_revision_and_archive_source_and_only_trashes_after_confirmat
     );
     roster.receive_snapshot(snapshot(home, &bots, true, vec![room.clone()]));
     assert_eq!(roster.room_actions(chat), [Archive(1), Trash(1)]);
-    assert!(!roster.change_room(chat, Trash(1)));
     assert!(!roster.change_room(chat, Cancel));
     assert!(commands.try_recv().is_err());
     assert!(roster.change_room(chat, Archive(1)));
-    assert!(!roster.change_room(chat, ConfirmTrash(1)));
+    assert!(!roster.change_room(chat, Trash(1)));
     let Command::Room { command, reply } = commands.try_recv().unwrap() else {
         panic!()
     };
@@ -252,6 +251,7 @@ fn room_menu_tracks_revision_and_archive_source_and_only_trashes_after_confirmat
     reply.send(Ok(chat)).unwrap();
     assert!(roster.poll_room_change());
     assert_eq!(roster.take_changed_room(), Some(chat));
+    assert!(roster.take_trashed_room().is_none());
     room.lifecycle = "archived".into();
     room.revision = 2;
     room.held_by = Some(id);
@@ -260,7 +260,7 @@ fn room_menu_tracks_revision_and_archive_source_and_only_trashes_after_confirmat
     roster.toggle_archived();
     assert!(roster.visible_room(chat));
     assert_eq!(roster.room_actions(chat), [Unarchive(2, id), Trash(2)]);
-    assert!(!roster.change_room(chat, ConfirmTrash(1)));
+    assert!(!roster.change_room(chat, Trash(1)));
     assert!(!roster.change_room(chat, Unarchive(2, Uuid::new_v4())));
     assert!(roster.change_room(chat, Unarchive(2, id)));
     let Command::Room { command, reply } = commands.try_recv().unwrap() else {
@@ -275,13 +275,33 @@ fn room_menu_tracks_revision_and_archive_source_and_only_trashes_after_confirmat
     room.held_by = None;
     room.revision = 3;
     roster.receive_snapshot(snapshot(home, &bots, true, vec![room]));
-    assert!(roster.change_room(chat, ConfirmTrash(3)));
+    assert!(roster.change_room(chat, Trash(3)));
     let Command::Room { command, reply } = commands.try_recv().unwrap() else {
         panic!()
     };
-    assert!(matches!(*command, Thread::TrashRoom {thread, revision: 3, ..} if thread==chat));
+    let Thread::TrashRoom {
+        id: trash_id,
+        thread,
+        revision: 3,
+    } = *command
+    else {
+        panic!()
+    };
+    assert_eq!(thread, chat);
+    reply.send(Ok(chat)).unwrap();
+    assert!(roster.poll_room_change());
+    let trashed = roster.take_trashed_room().expect("trashed room receipt");
+    assert_eq!(trashed.thread, chat);
+    assert_eq!(trashed.source, trash_id);
+    assert_eq!(trashed.name, "Planning");
+    // A failed trash clears pending trash and surfaces a notice.
+    assert!(roster.change_room(chat, Trash(3)));
+    let Command::Room { reply, .. } = commands.try_recv().unwrap() else {
+        panic!()
+    };
     reply.send(Err(Failure::Unanswered)).unwrap();
     assert!(roster.poll_room_change());
+    assert!(roster.take_trashed_room().is_none());
     assert!(roster.notice().is_some());
     assert!(roster.visible_room(chat));
 }

@@ -12,6 +12,7 @@ use std::collections::HashSet;
 #[derive(Default)]
 pub(super) struct Navigation {
     pub menu: Option<(Option<BotId>, Option<(f32, f32)>)>,
+    pub multi_menu: Option<(Vec<BotId>, Option<(f32, f32)>)>,
     pub drag: Option<Drag>,
     pub unread: HashSet<BotId>,
     // Use the same groups as the Inbox, even when a Bot's last result
@@ -245,6 +246,10 @@ impl BotsRoster {
         self.navigation.menu.take()
     }
 
+    pub(crate) fn take_multi_menu(&mut self) -> Option<(Vec<BotId>, Option<(f32, f32)>)> {
+        self.navigation.multi_menu.take()
+    }
+
     /// **A right-click on a Bot's row raises its ⋯ menu** where the pointer
     /// is (2026-11-24: "right click on bot row should show the same context
     /// menu"). `true` when it landed on a Bot, archived ones included.
@@ -253,6 +258,7 @@ impl BotsRoster {
             return false;
         };
         if self.thread_menu(key, Some((x, y))) || self.room_menu(key, (x, y)) {
+            self.clear_multi_selection();
             return true;
         }
         let bot = self
@@ -270,6 +276,11 @@ impl BotsRoster {
             return false;
         };
         self.cancel_drag();
+        if self.multi_selection.len() >= 2 && self.multi_selection.contains(&bot) {
+            self.navigation.multi_menu = Some((self.multi_selection.clone(), Some((x, y))));
+            return true;
+        }
+        self.clear_multi_selection();
         self.navigation.menu = Some((Some(bot), Some((x, y))));
         true
     }
@@ -452,6 +463,7 @@ impl BotsRoster {
     pub(super) fn navigation_workspace_changed(&mut self) {
         self.navigation.drag = None;
         self.navigation.menu = None;
+        self.navigation.multi_menu = None;
         self.navigation.floating.clear();
         self.navigation.float_request = None;
         self.navigation.unread.clear();

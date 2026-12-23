@@ -630,16 +630,34 @@ impl CodexControl {
                 },
                 koru_session_protocol::ManagedState::Cancelled,
             ),
-            _ => (
-                AgentEvent::TurnFailed {
-                    turn_id,
-                    error: SessionFailure {
+            _ => {
+                let error = match turn
+                    .get("error")
+                    .and_then(crate::providers::acp_failure::classify_turn_error)
+                {
+                    Some(diagnostic) => SessionFailure {
+                        code: match diagnostic {
+                            ProviderDiagnostic::ModelUnavailable => {
+                                ErrorCode::ProviderModelUnavailable
+                            }
+                            ProviderDiagnostic::AuthenticationRequired
+                            | ProviderDiagnostic::RateLimited
+                            | ProviderDiagnostic::ProviderOverloaded
+                            | ProviderDiagnostic::Timeout => ErrorCode::ProviderUnavailable,
+                            _ => ErrorCode::ProviderFailed,
+                        },
+                        message: diagnostic.as_token().to_owned(),
+                    },
+                    None => SessionFailure {
                         code: ErrorCode::ProviderFailed,
                         message: ErrorCode::ProviderFailed.as_str().to_owned(),
                     },
-                },
-                koru_session_protocol::ManagedState::Failed,
-            ),
+                };
+                (
+                    AgentEvent::TurnFailed { turn_id, error },
+                    koru_session_protocol::ManagedState::Failed,
+                )
+            }
         };
         self.queue(event)?;
         self.queue(AgentEvent::ProviderState {

@@ -90,6 +90,7 @@ pub(crate) struct FaceLeaf {
     pub(crate) name: String,
     pub(crate) pose: FacePose,
     pub(crate) live: Option<LiveFacePose>,
+    pub(crate) badge: Option<koru_ai_ui::bot_move::Badge>,
     pub(crate) size: Metric,
 }
 
@@ -101,6 +102,7 @@ impl FaceLeaf {
             name: name.to_owned(),
             pose: FacePose::STILL,
             live: None,
+            badge: None,
             size,
         }
     }
@@ -135,26 +137,24 @@ impl Leaf for FaceLeaf {
             .live
             .as_ref()
             .map_or(self.pose, |live| live.pose(self.face));
+        let rect = centred(at, self.size.value);
         Face::new(self.face, &self.name).posed(pose).draw_in(
             scene,
             root,
             engine,
-            centred(at, self.size.value),
+            rect,
             cx.palette(),
         );
         if let Some(live) = &self.live {
             let state = live.state.borrow();
             if let Some((_, badge, start)) = state.moves.iter().find(|(bot, _, _)| *bot == live.bot)
             {
-                badge.draw(
-                    scene,
-                    root,
-                    engine,
-                    centred(at, self.size.value),
-                    *start,
-                    state.reduced,
-                );
+                badge.draw(scene, root, engine, rect, *start, state.reduced);
+                return;
             }
+        }
+        if let Some(badge) = self.badge {
+            badge.draw(scene, root, engine, rect, std::time::Instant::now(), true);
         }
     }
 }

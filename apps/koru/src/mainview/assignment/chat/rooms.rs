@@ -23,6 +23,7 @@ pub(super) struct State {
     pub(super) revision: u64,
     pub(super) screen: Option<Screen>,
     pub(super) notice: Option<Key>,
+    trashed_pending: Option<(ChatId, Uuid, String)>,
     job: Pending<Reply>,
     #[cfg(test)]
     sent: Option<Command>,
@@ -466,7 +467,10 @@ impl MainView {
         };
         p.update_room_controls();
         match reply {
-            Err(key) => p.rooms.notice = Some(key),
+            Err(key) => {
+                p.rooms.trashed_pending = None;
+                p.rooms.notice = Some(key);
+            }
             Ok(Reply::List(items, next)) => {
                 p.rooms.entries = items;
                 p.rooms.next = next;
@@ -484,6 +488,10 @@ impl MainView {
                 return self.open_workspace_rooms(true);
             }
             Ok(Reply::Refresh | Reply::Changed) => {
+                if let Some((thread, source, name)) = p.rooms.trashed_pending.take() {
+                    self.close_trashed_room(thread, source, name);
+                    return true;
+                }
                 let Some(thread) = p.thread else { return false };
                 let owned = p.workspace_owned;
                 self.close_assignment_chat();
@@ -618,12 +626,48 @@ impl MainView {
                     })
                     .collect();
             }
-            Trash | Delete => {
-                if r.room.is_none() || r.trashed() != (c == Delete) {
+            Trash => {
+                if r.room.is_none() || r.trashed() {
+                    return false;
+                }
+                let Some(thread) = p.thread else { return false };
+                let revision = r.revision;
+                let name = r
+                    .held
+                    .as_ref()
+                    .map(|h| h.title.trim())
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        p.session
+                            .as_ref()
+                            .map(|s| s.summary.title.trim())
+                            .filter(|s| !s.is_empty())
+                    })
+                    .or_else(|| {
+                        r.summary
+                            .as_ref()
+                            .map(|s| s.title.trim())
+                            .filter(|s| !s.is_empty())
+                    })
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| t(crate::format::lang(), Key::QueueRoom).to_owned());
+                r.clear();
+                r.trashed_pending = Some((thread, id, name));
+                r.command(
+                    Command::TrashRoom {
+                        id,
+                        thread,
+                        revision,
+                    },
+                    id,
+                );
+            }
+            Delete => {
+                if r.room.is_none() || !r.trashed() {
                     return false;
                 }
                 r.clear();
-                r.screen = Some(Screen::Confirm(c == Delete));
+                r.screen = Some(Screen::Confirm(true));
             }
             Confirm | Restore => {
                 let Some(thread) = p.thread else { return false };

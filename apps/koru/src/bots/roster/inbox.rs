@@ -128,24 +128,31 @@ pub(crate) fn room_key(id: Uuid) -> Key {
     Key::model(id.as_u128(), ROOM_PART)
 }
 
-/// The revision belongs to the row the user saw, including across the
-/// second menu that confirms a move to Trash.
+/// The revision belongs to the row the user saw.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RoomAction {
     Archive(u64),
     Unarchive(u64, Uuid),
     Trash(u64),
-    ConfirmTrash(u64),
     Cancel,
 }
 
 type RoomReply = std::sync::mpsc::Receiver<Result<ChatId, Failure>>;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TrashedRoom {
+    pub thread: ChatId,
+    pub source: Uuid,
+    pub name: String,
+}
+
 #[derive(Default)]
 pub(super) struct Inbox {
     pub pending_change: Option<RoomReply>,
+    pub pending_trash: Option<TrashedRoom>,
     pub change_error: Option<Words>,
     pub changed_room: Option<ChatId>,
+    pub trashed_room: Option<TrashedRoom>,
     pub add_menu: bool,
     pub filter_menu: bool,
     pub filters: Filters,
@@ -263,12 +270,10 @@ impl BotsRoster {
     }
 
     pub(crate) fn can_change_room(&self, chat: ChatId, action: RoomAction) -> bool {
-        let requested = match action {
-            RoomAction::Cancel => return true,
-            RoomAction::ConfirmTrash(rev) => RoomAction::Trash(rev),
-            other => other,
-        };
-        self.visible_room(chat) && self.room_actions(chat).contains(&requested)
+        if action == RoomAction::Cancel {
+            return true;
+        }
+        self.visible_room(chat) && self.room_actions(chat).contains(&action)
     }
 
     pub(crate) fn change_room(&mut self, thread: ChatId, action: RoomAction) -> bool {
@@ -277,6 +282,7 @@ impl BotsRoster {
             return false;
         }
         let id = Uuid::new_v4();
+        let mut pending_trash = None;
         let command = match action {
             RoomAction::Archive(revision) => Thread::ArchiveRoom {
                 id,
@@ -289,14 +295,30 @@ impl BotsRoster {
                 revision,
                 source,
             },
-            RoomAction::ConfirmTrash(revision) => Thread::TrashRoom {
-                id,
-                thread,
-                revision,
-            },
-            RoomAction::Cancel | RoomAction::Trash(_) => return false,
+            RoomAction::Trash(revision) => {
+                let name = self
+                    .listed_room(thread)
+                    .map(|r| self.room_title(r).to_owned())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| t(self.lang, Words::QueueRoom).to_owned());
+                pending_trash = Some(TrashedRoom {
+                    thread,
+                    source: id,
+                    name,
+                });
+                Thread::TrashRoom {
+                    id,
+                    thread,
+                    revision,
+                }
+            }
+            RoomAction::Cancel => return false,
         };
-        self.submit_room_change(command)
+        let sent = self.submit_room_change(command);
+        if sent && self.inbox.pending_change.is_some() {
+            self.inbox.pending_trash = pending_trash;
+        }
+        sent
     }
 
     pub(crate) fn submit_room_change(
@@ -332,10 +354,21 @@ impl BotsRoster {
         };
         match rx.try_recv() {
             Err(TryRecvError::Empty) => return false,
-            Ok(Ok(chat)) => self.inbox.changed_room = Some(chat),
-            Ok(Err(Failure::Refused(_))) => self.inbox.change_error = Some(Words::BotsErrNotDone),
+            Ok(Ok(chat)) => {
+                self.inbox.changed_room = Some(chat);
+                if let Some(trashed) = self.inbox.pending_trash.take()
+                    && trashed.thread == chat
+                {
+                    self.inbox.trashed_room = Some(trashed);
+                }
+            }
+            Ok(Err(Failure::Refused(_))) => {
+                self.inbox.pending_trash = None;
+                self.inbox.change_error = Some(Words::BotsErrNotDone);
+            }
             Ok(Err(Failure::Unanswered)) | Err(TryRecvError::Disconnected) => {
-                self.inbox.change_error = Some(Words::RoomUnknown)
+                self.inbox.pending_trash = None;
+                self.inbox.change_error = Some(Words::RoomUnknown);
             }
         }
         self.inbox.pending_change = None;
@@ -345,6 +378,10 @@ impl BotsRoster {
 
     pub(crate) fn take_changed_room(&mut self) -> Option<ChatId> {
         self.inbox.changed_room.take()
+    }
+
+    pub(crate) fn take_trashed_room(&mut self) -> Option<TrashedRoom> {
+        self.inbox.trashed_room.take()
     }
 
     pub(crate) fn room_replies(&mut self) -> (&[(ChatId, u64)], bool) {

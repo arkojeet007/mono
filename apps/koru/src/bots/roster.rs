@@ -130,6 +130,10 @@ pub(crate) const UNARCHIVE_PART: &str = "bot-unarchive";
 
 /// The empty roster's *Create a bot* (S8).
 pub(crate) const CREATE: Key = Key::surface(SURFACE, "create");
+/// Multi-select action bar controls shown above the list when 2+ Bots are selected.
+pub(crate) const MULTI_BAR_ROOM: Key = Key::surface(SURFACE, "multi-start-room");
+pub(crate) const MULTI_BAR_MORE: Key = Key::surface(SURFACE, "multi-more");
+pub(crate) const MULTI_BAR_CLEAR: Key = Key::surface(SURFACE, "multi-clear");
 /// The Unfinished group's heading (S8).
 pub(crate) const UNFINISHED_HEADING: Key = Key::surface(SURFACE, "unfinished-heading");
 /// Why the last Retry or Abandon from here did not happen.
@@ -328,6 +332,27 @@ impl Press {
     }
 }
 
+/// Outcome of a bulk routine enable/pause request across multi-selected Bots.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BulkRoutineResult {
+    pub bots: Vec<BotId>,
+    pub enabled: bool,
+    pub updated: usize,
+    pub failed: usize,
+}
+
+#[derive(Default)]
+struct MultiRoutines {
+    seq: u64,
+    for_bots: Vec<BotId>,
+    loading: bool,
+    counts: std::collections::HashMap<BotId, super::link::BotRoutineCounts>,
+    toggle_seq: u64,
+    toggling: bool,
+    updated: bool,
+    result: Option<BulkRoutineResult>,
+}
+
 #[derive(Default)]
 pub(crate) struct BotsRoster {
     compact: bool,
@@ -362,6 +387,10 @@ pub(crate) struct BotsRoster {
     /// The Bot last asked for: it wears the card. By id, so a refresh that
     /// reorders or adds rows keeps it.
     selected: Option<BotId>,
+    /// Multi-selected active Bots toggled via Ctrl/Cmd+click.
+    multi_selection: Vec<BotId>,
+    /// Cached routine counts and in-flight toggle state for `multi_selection`.
+    multi_routines: MultiRoutines,
     /// The control the keyboard is on, by its element key — never a place
     /// in the list. `Some` doubles as *the roster holds the keyboard*.
     focus: Option<Key>,
@@ -508,6 +537,32 @@ impl BotsRoster {
     pub(crate) fn listed_for_test(&mut self, bots: Vec<RosterBot>) {
         self.bots = bots;
         self.load = Load::Ready;
+        self.prune_multi_selection();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_link_for_test(&mut self, link: BotsLink) {
+        self.started = true;
+        self.link = Some(link);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn enable_rooms_for_test(&mut self) {
+        if let Some(existing) = self.snapshot.take() {
+            let mut features = existing.features;
+            features.create_room = true;
+            self.snapshot = Some(std::sync::Arc::new(crate::bots_hub::Snapshot {
+                progress: existing.progress.clone(),
+                features,
+                bots: existing.bots.clone(),
+                activity: existing.activity.clone(),
+                rooms: existing.rooms.clone(),
+                archived_rooms: existing.archived_rooms.clone(),
+                room_replies: existing.room_replies.clone(),
+                creations: existing.creations.clone(),
+                waiting: existing.waiting.clone(),
+            }));
+        }
     }
 
     /// A roster over a link a test holds the other end of.
@@ -650,6 +705,8 @@ impl BotsRoster {
         self.bots.clear();
         self.load = Load::Cold;
         self.selected = None;
+        self.multi_selection.clear();
+        self.multi_routines = MultiRoutines::default();
         self.focus = None;
         self.hover = None;
         self.scroll = 0.0;
@@ -1540,6 +1597,42 @@ impl BotsRoster {
                     self.take_creations(seq, result);
                     changed = true;
                 }
+                Answer::BulkRoutines { seq, result } => {
+                    if seq != self.multi_routines.seq {
+                        continue;
+                    }
+                    self.multi_routines.loading = false;
+                    self.multi_routines.counts.clear();
+                    if let Ok(counts) = result {
+                        self.multi_routines.counts.extend(counts);
+                    }
+                    self.multi_routines.updated = true;
+                    changed = true;
+                }
+                Answer::BotsRoutinesToggled {
+                    seq,
+                    bots,
+                    enabled,
+                    updated,
+                    failed,
+                    counts,
+                } => {
+                    if seq != self.multi_routines.toggle_seq {
+                        continue;
+                    }
+                    self.multi_routines.toggling = false;
+                    for (bot, count) in counts {
+                        self.multi_routines.counts.insert(bot, count);
+                    }
+                    self.multi_routines.updated = true;
+                    self.multi_routines.result = Some(BulkRoutineResult {
+                        bots,
+                        enabled,
+                        updated,
+                        failed,
+                    });
+                    changed = true;
+                }
                 _ => {}
             }
         }
@@ -1605,6 +1698,7 @@ impl BotsRoster {
                 let hover = self.hover.filter(|id| self.has(*id));
                 self.selected = selected;
                 self.hover = hover;
+                self.prune_multi_selection();
                 if let Some(bot) = self.reveal_pending.take() {
                     let _ = self.reveal(bot);
                 }
@@ -1795,6 +1889,13 @@ impl BotsRoster {
         // as `bot_row` draws them: the pointer and an assistive technology
         // press those too.
         let mut stops: Vec<Key> = Vec::new();
+        if !self.inbox.rail.get() && self.multi_selection.len() >= 2 {
+            if self.can_start_room_with(&self.multi_selection) {
+                stops.push(MULTI_BAR_ROOM);
+            }
+            stops.push(MULTI_BAR_MORE);
+            stops.push(MULTI_BAR_CLEAR);
+        }
         self.chat_stops(&mut stops);
         if self.inbox.rail.get() || self.is_filtered() {
             return stops;
@@ -1899,6 +2000,9 @@ impl BotsRoster {
         if press == Press::Escape && self.cancel_drag() {
             return true;
         }
+        if press == Press::Escape && self.clear_multi_selection() {
+            return true;
+        }
         let Some(focus) = self.focus else {
             return false;
         };
@@ -1931,6 +2035,17 @@ impl BotsRoster {
     pub(crate) fn press_key(&mut self, key: Key) -> bool {
         if self.lane_expanded() && !key.part.starts_with("thread-") {
             return false;
+        }
+        if key == MULTI_BAR_ROOM && self.multi_selection.len() >= 2 {
+            let bots = self.multi_selection.clone();
+            return self.begin_room_with(&bots);
+        }
+        if key == MULTI_BAR_MORE && self.multi_selection.len() >= 2 {
+            self.navigation.multi_menu = Some((self.multi_selection.clone(), None));
+            return true;
+        }
+        if key == MULTI_BAR_CLEAR {
+            return self.clear_multi_selection();
         }
         if self.press_chat(key) {
             return true;
@@ -1988,12 +2103,224 @@ impl BotsRoster {
         pressed
     }
 
+    // --------------------------------------------------------- multi-select
+
+    pub(crate) fn multi_selected(&self) -> &[BotId] {
+        &self.multi_selection
+    }
+
+    pub(crate) fn clear_multi_selection(&mut self) -> bool {
+        if self.multi_selection.is_empty() {
+            return false;
+        }
+        self.multi_selection.clear();
+        self.navigation.multi_menu = None;
+        self.multi_routines.for_bots.clear();
+        self.multi_routines.counts.clear();
+        self.multi_routines.loading = false;
+        self.keep_focus();
+        true
+    }
+
+    pub(crate) fn toggle_multi_selected(&mut self, bot: BotId) -> bool {
+        let Some(row) = self.row(bot) else {
+            return false;
+        };
+        if row.archived || !self.visible_bot(row) {
+            return false;
+        }
+        if self.multi_selection.is_empty() {
+            if let Some(current) = self.selected
+                && current != bot
+                && self
+                    .row(current)
+                    .is_some_and(|r| !r.archived && self.visible_bot(r))
+            {
+                self.multi_selection.push(current);
+            }
+            self.multi_selection.push(bot);
+        } else if let Some(pos) = self.multi_selection.iter().position(|id| *id == bot) {
+            self.multi_selection.remove(pos);
+        } else {
+            self.multi_selection.push(bot);
+        }
+        self.cancel_drag();
+        self.focus = Some(row_key(bot));
+        self.reveal_owed = true;
+        self.sync_multi_routines();
+        true
+    }
+
+    fn prune_multi_selection(&mut self) {
+        if self.multi_selection.is_empty() {
+            return;
+        }
+        let before = self.multi_selection.len();
+        self.multi_selection
+            .retain(|id| self.bots.iter().any(|b| b.id == *id && !b.archived));
+        if self.multi_selection.len() != before {
+            self.sync_multi_routines();
+        }
+    }
+
+    fn sync_multi_routines(&mut self) {
+        if self.multi_selection.len() < 2 {
+            self.multi_routines.for_bots.clear();
+            self.multi_routines.counts.clear();
+            self.multi_routines.loading = false;
+            return;
+        }
+        if self.multi_routines.for_bots == self.multi_selection {
+            return;
+        }
+        self.multi_routines.for_bots = self.multi_selection.clone();
+        self.multi_routines.counts.clear();
+        let Some(link) = &self.link else {
+            self.multi_routines.loading = false;
+            return;
+        };
+        self.multi_routines.seq = self.multi_routines.seq.wrapping_add(1);
+        let seq = self.multi_routines.seq;
+        self.multi_routines.loading = link.send(Command::ReadBulkRoutines {
+            seq,
+            bots: self.multi_selection.clone(),
+        });
+    }
+
+    /// Aggregate active and paused routine counts across `bots`, when read.
+    pub(crate) fn multi_routine_counts(
+        &self,
+        bots: &[BotId],
+    ) -> Option<super::link::BotRoutineCounts> {
+        if bots.is_empty() || self.multi_routines.loading {
+            return None;
+        }
+        let mut total = super::link::BotRoutineCounts::default();
+        let mut matched = false;
+        for id in bots {
+            if let Some(c) = self.multi_routines.counts.get(id) {
+                total.active += c.active;
+                total.paused += c.paused;
+                matched = true;
+            }
+        }
+        matched.then_some(total)
+    }
+
+    pub(crate) fn multi_routines_toggling(&self) -> bool {
+        self.multi_routines.toggling
+    }
+
+    pub(crate) fn set_selected_routines_enabled(&mut self, bots: &[BotId], enabled: bool) -> bool {
+        if self.writes_blocked() || self.multi_routines.toggling || bots.is_empty() {
+            return false;
+        }
+        let active_bots: Vec<BotId> = bots
+            .iter()
+            .copied()
+            .filter(|id| self.row(*id).is_some_and(|r| !r.archived))
+            .collect();
+        if active_bots.is_empty() {
+            return false;
+        }
+        let Some(link) = &self.link else {
+            return false;
+        };
+        self.multi_routines.toggle_seq = self.multi_routines.toggle_seq.wrapping_add(1);
+        let seq = self.multi_routines.toggle_seq;
+        if link.send(Command::SetBotsRoutinesEnabled {
+            seq,
+            bots: active_bots,
+            enabled,
+        }) {
+            self.multi_routines.toggling = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn take_bulk_routine_result(&mut self) -> Option<BulkRoutineResult> {
+        self.multi_routines.result.take()
+    }
+
+    pub(crate) fn take_multi_routines_updated(&mut self) -> bool {
+        std::mem::take(&mut self.multi_routines.updated)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_multi_routine_counts_for_test(
+        &mut self,
+        counts: Vec<(BotId, super::link::BotRoutineCounts)>,
+    ) {
+        self.multi_routines.loading = false;
+        self.multi_routines.for_bots = counts.iter().map(|(id, _)| *id).collect();
+        self.multi_routines.counts = counts.into_iter().collect();
+    }
+
     // ----------------------------------------------------------- pointer
 
     /// A press in the roster's band. Always the roster's: a press on its
     /// background must not fall through to the view beside the column.
     pub(crate) fn mouse_down(&mut self, area: Rect, top: f32, x: f32, y: f32) -> bool {
+        self.mouse_down_with(area, top, x, y, false)
+    }
+
+    pub(crate) fn mouse_down_with(
+        &mut self,
+        area: Rect,
+        top: f32,
+        x: f32,
+        y: f32,
+        ctrl: bool,
+    ) -> bool {
         let hit = self.with_input_frame(area, top, |_, frame| frame.hit_at(x, y));
+        if matches!(hit, Some(MULTI_BAR_ROOM | MULTI_BAR_MORE | MULTI_BAR_CLEAR)) {
+            if hit == Some(MULTI_BAR_MORE) && self.multi_selection.len() >= 2 {
+                let at = self
+                    .with_input_frame(area, top, |_, frame| {
+                        frame
+                            .node(MULTI_BAR_MORE)
+                            .map(|n| (n.rect.x, n.rect.y + n.rect.h))
+                    })
+                    .unwrap_or((x, y));
+                self.navigation.multi_menu = Some((self.multi_selection.clone(), Some(at)));
+                return true;
+            }
+            if let Some(key) = hit {
+                return self.press_key(key);
+            }
+        }
+        if ctrl {
+            if !self.lane_expanded()
+                && let Some(key) = hit
+                && key.part == ROW_PART
+                && let koru_draw::el::Object::Model(raw) = key.object
+                && let Some(bot) = self
+                    .bots
+                    .iter()
+                    .map(|b| b.id)
+                    .find(|id| id.as_uuid().as_u128() == raw)
+            {
+                self.toggle_multi_selected(bot);
+            }
+            return true;
+        }
+        if let Some(bot) = self
+            .bots
+            .iter()
+            .map(|bot| bot.id)
+            .find(|bot| Some(more_key(*bot)) == hit)
+            && self.multi_selection.len() >= 2
+            && self.multi_selection.contains(&bot)
+        {
+            self.navigation.multi_menu = Some((self.multi_selection.clone(), Some((x, y))));
+            return true;
+        }
+        let unfinished = self.unfinished_at(area, top, x, y);
+        let archived = self.archived_at(area, top, x, y);
+        let clicked_bot = self.bot_at(area, top, x, y);
+        self.clear_multi_selection();
         if let Some(key) = hit
             && self.press_inactive_thread_control(key)
         {
@@ -2067,15 +2394,15 @@ impl BotsRoster {
             return true;
         }
 
-        if let Some(key) = self.unfinished_at(area, top, x, y) {
+        if let Some(key) = unfinished {
             self.press_unfinished(key);
             return true;
         }
-        if let Some(key) = self.archived_at(area, top, x, y) {
+        if let Some(key) = archived {
             self.press_archived(key);
             return true;
         }
-        if let Some(bot) = self.bot_at(area, top, x, y) {
+        if let Some(bot) = clicked_bot {
             self.begin_drag(bot, area, top, x, y);
         }
         true
@@ -2233,7 +2560,12 @@ impl BotsRoster {
 
     fn bot_row(&self, bot: &RosterBot) -> El {
         let key = row_key(bot.id);
-        let selected = self.selected == Some(bot.id);
+        let multi_active = !self.multi_selection.is_empty();
+        let selected = if multi_active {
+            self.multi_selection.contains(&bot.id)
+        } else {
+            self.selected == Some(bot.id)
+        };
         let allowance_exhausted = if !bot.paused && !bot.archived {
             super::allowance::bot_exhaustion(bot.id, &bot.provider)
         } else {
@@ -2266,13 +2598,14 @@ impl BotsRoster {
                 name: bot.name.clone(),
                 pose: self.face_pose(bot),
                 live: Some(self.live_face(bot.id)),
+                badge: None,
                 size: super::faces::LIST_FACE,
             },
         )
         .decorative()
         .id(face_key(bot.id));
         let mut tail = vec![];
-        let nested = selected && self.lane_shown();
+        let nested = !multi_active && selected && self.lane_shown();
         if allowance_exhausted.is_some() {
             tail.push(
                 koru_draw::el::leaf("Bot allowance paused dot", allowance_strip::AmberDotLeaf)
@@ -2419,7 +2752,11 @@ impl BotsRoster {
 
     fn bot_rail_row(&self, bot: &RosterBot) -> El {
         let key = row_key(bot.id);
-        let selected = self.selected == Some(bot.id);
+        let selected = if self.multi_selection.is_empty() {
+            self.selected == Some(bot.id)
+        } else {
+            self.multi_selection.contains(&bot.id)
+        };
         row("Bot rail slot")
             .child(koru_draw::el::spacer())
             .child(
@@ -2572,6 +2909,80 @@ impl BotsRoster {
                 )
         })
     }
+    fn multi_selection_bar(&self) -> Option<El> {
+        let count = self.multi_selection.len();
+        if count < 2 {
+            return None;
+        }
+        let count_label = koru_i18n::fill(
+            t(self.lang, Words::ProfileChooserCount),
+            &[&count.to_string()],
+        );
+        let can_room = self.can_start_room_with(&self.multi_selection);
+        let mut bar = row("Bot selection bar")
+            .bg(Surface::Chip)
+            .radius(Radius::M)
+            .pad_x(Space::S2)
+            .pad_y(Space::S1)
+            .gap(Space::S1)
+            .items_center()
+            .child(
+                text(count_label)
+                    .named("Selected bot count")
+                    .role(roles::META)
+                    .ink(Ink::Secondary)
+                    .fill()
+                    .truncate(),
+            );
+        if can_room {
+            bar = bar.child(
+                row("Start room action")
+                    .id(MULTI_BAR_ROOM)
+                    .pad_x(Space::S1_5)
+                    .min_h(metrics::NAV_ROW_MIN)
+                    .gap(Space::S1)
+                    .items_center()
+                    .radius(Radius::S)
+                    .states(&BOT_ROW_STATES)
+                    .hit()
+                    .focusable()
+                    .action(Action::Click)
+                    .action(Action::Focus)
+                    .semantics(Role::Button)
+                    .name(Words::BotsStartRoom)
+                    .child(
+                        icon(icons::CHATS_CIRCLE, IconSize::S)
+                            .decorative()
+                            .ink(Ink::Accent),
+                    )
+                    .child(
+                        text(t(self.lang, Words::BotsStartRoom))
+                            .role(roles::META)
+                            .ink(Ink::Accent)
+                            .truncate(),
+                    ),
+            );
+        }
+        bar = bar
+            .child(self.row_action(
+                MULTI_BAR_MORE,
+                Words::A11yMoreActions,
+                Some(icons::DOTS_THREE),
+                false,
+            ))
+            .child(self.row_action(
+                MULTI_BAR_CLEAR,
+                Words::ViewerClose,
+                Some(icons::WINDOW_CLOSE),
+                false,
+            ));
+        Some(
+            row("Bot selection strip")
+                .pad_x(Space::S2)
+                .child(bar.fill()),
+        )
+    }
+
     fn tree_for(&self, area: Rect, engine: &mut TextEngine) -> El {
         let rail = Self::is_rail(area);
         if rail {
@@ -2620,7 +3031,8 @@ impl BotsRoster {
         root = root
             .children(self.chat_filters(area.w))
             .children(self.all_threads(false, engine))
-            .children(self.team_section());
+            .children(self.team_section())
+            .children(self.multi_selection_bar());
         root = root.children(allowance_strip::build(
             &self.allowance,
             &self.bots,
@@ -3290,6 +3702,11 @@ impl BotsRoster {
         (self.load as u8).hash(&mut h);
         self.notice().map(|key| key as usize).hash(&mut h);
         self.selected.map(|id| id.as_uuid()).hash(&mut h);
+        self.multi_selection.len().hash(&mut h);
+        for id in &self.multi_selection {
+            id.as_uuid().hash(&mut h);
+        }
+        self.can_start_room_with(&self.multi_selection).hash(&mut h);
         self.waiting_count().hash(&mut h);
         self.inbox_revision().hash(&mut h);
         self.activity_truncated.hash(&mut h);

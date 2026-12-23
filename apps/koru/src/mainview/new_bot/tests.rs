@@ -1363,3 +1363,188 @@ fn selecting_a_tab_dismisses_the_empty_bots_surface_until_bots_is_chosen_again()
     assert!(v.select(active));
     assert!(!v.bots_empty_visible());
 }
+
+#[test]
+fn multi_select_bots_menu_toggles_routines_and_starts_room_with_selected_subset() {
+    use crate::bots::link::{Answer, BotRoutineCounts, BotsLink, Command};
+    let (mut v, _) = on_bots();
+    let alpha = a_bot(&v, "Alpha");
+    let beta = a_bot(&v, "Beta");
+    let gamma = a_bot(&v, "Gamma");
+    let (a, b, c) = (alpha.id, beta.id, gamma.id);
+    let workspace = alpha.home_workspace;
+    let (link, commands, answers) = BotsLink::test_pair();
+    v.explore.bots_mut().set_link_for_test(link);
+    v.explore
+        .bots_mut()
+        .inbox_fixture(workspace, vec![], vec![], vec![alpha, beta, gamma], 0);
+    v.explore.bots_mut().enable_rooms_for_test();
+    v.explore.bots_mut().set_multi_routine_counts_for_test(vec![
+        (
+            a,
+            BotRoutineCounts {
+                active: 2,
+                paused: 0,
+            },
+        ),
+        (
+            b,
+            BotRoutineCounts {
+                active: 0,
+                paused: 1,
+            },
+        ),
+    ]);
+
+    let subject = MenuSubject::BotSelection { bots: vec![a, b] };
+    let items = v.bot_selection_items(&[a, b]);
+    let menu = crate::mainview::context_menu::ContextMenu::new(
+        &mut v.engine,
+        subject.clone(),
+        (10., 10.),
+        items,
+    );
+    assert!(v.item_is_enabled(&menu, MenuAction::BotsStartRoom));
+    assert!(v.item_is_enabled(
+        &menu,
+        MenuAction::SetSelectedRoutines {
+            enabled: true,
+            count: 1
+        }
+    ));
+    assert!(v.item_is_enabled(
+        &menu,
+        MenuAction::SetSelectedRoutines {
+            enabled: false,
+            count: 2
+        }
+    ));
+
+    // Pause routines sends SetBotsRoutinesEnabled for [a, b] only and shows a toast.
+    assert!(v.run_menu_action(
+        subject.clone(),
+        MenuAction::SetSelectedRoutines {
+            enabled: false,
+            count: 2
+        }
+    ));
+    let seq = match commands.try_recv().expect("bulk routine command") {
+        Command::SetBotsRoutinesEnabled { seq, bots, enabled } => {
+            assert_eq!(bots, vec![a, b]);
+            assert!(!enabled);
+            seq
+        }
+        _ => panic!("expected SetBotsRoutinesEnabled"),
+    };
+    answers
+        .send(Answer::BotsRoutinesToggled {
+            seq,
+            bots: vec![a, b],
+            enabled: false,
+            updated: 2,
+            failed: 0,
+            counts: vec![
+                (
+                    a,
+                    BotRoutineCounts {
+                        active: 0,
+                        paused: 2,
+                    },
+                ),
+                (
+                    b,
+                    BotRoutineCounts {
+                        active: 0,
+                        paused: 1,
+                    },
+                ),
+            ],
+        })
+        .unwrap();
+    assert!(v.explore.bots_mut().maintain());
+    assert!(v.maintain_bot_roster_actions());
+    assert_eq!(v.toast.as_ref().unwrap().0.message(), "Paused 2 routines.");
+    // Active routines are now 0 so Pause routines disables while Enable stays enabled.
+    assert!(!v.item_is_enabled(
+        &menu,
+        MenuAction::SetSelectedRoutines {
+            enabled: false,
+            count: 0
+        }
+    ));
+    assert!(v.item_is_enabled(
+        &menu,
+        MenuAction::SetSelectedRoutines {
+            enabled: true,
+            count: 3
+        }
+    ));
+
+    // Start room opens RoomForm with strictly the selected [a, b] (not c).
+    assert!(v.run_menu_action(subject, MenuAction::BotsStartRoom));
+    let form = v.explore.bots().room_form().expect("room form opened");
+    assert_eq!(form.selected_bots(), &[a, b]);
+    assert_eq!(form.lead_bot(), Some(a));
+    assert!(!form.selected_bots().contains(&c));
+}
+
+#[cfg(all(windows, feature = "cloud-bot-preview"))]
+#[test]
+fn multi_select_cloud_moves_scope_to_selected_eligible_subset() {
+    use crate::cloud_desktop::routes::Routes;
+    use crate::mainview::cloud_setup::{Check, Progress, Stage};
+    let (mut v, _) = on_bots();
+    let cloud_selected = a_bot(&v, "Cloud Selected");
+    let cloud_unselected = a_bot(&v, "Cloud Unselected");
+    let local_selected = a_bot(&v, "Local Selected");
+    let (cs, cu, ls) = (cloud_selected.id, cloud_unselected.id, local_selected.id);
+    listed(
+        &mut v,
+        vec![
+            cloud_selected.into(),
+            cloud_unselected.into(),
+            local_selected.into(),
+        ],
+    );
+    v.cloud_watch.routes =
+        Routes::shared_fixture(uuid::Uuid::new_v4(), &[cs.as_uuid(), cu.as_uuid()]);
+
+    let selected = vec![cs, ls];
+    let subject = MenuSubject::BotSelection {
+        bots: selected.clone(),
+    };
+    let items = v.bot_selection_items(&selected);
+    assert!(items.contains(&MenuAction::MoveSelectedBots {
+        local: true,
+        count: 1
+    }));
+    assert!(items.contains(&MenuAction::MoveSelectedBots {
+        local: false,
+        count: 1
+    }));
+
+    // Moving selected bots to this device confirms only the 1 selected cloud bot,
+    // leaving the unselected cloud bot untouched.
+    assert!(v.run_menu_action(
+        subject,
+        MenuAction::MoveSelectedBots {
+            local: true,
+            count: 1
+        }
+    ));
+    assert_eq!(
+        v.confirm.as_ref().unwrap().0.title(),
+        "Move 1 bot to this device?"
+    );
+    assert!(v.settle_confirm(true));
+    let Some(Check::Startup { bot, receiver, .. }) = &mut v.cloud_check else {
+        panic!("expected startup check for selected cloud bot");
+    };
+    assert_eq!(*bot, Some(cs.as_uuid()));
+    let (send, events) = std::sync::mpsc::channel();
+    *receiver = events;
+    send.send(Progress::Stage(Stage::ChatStopped)).unwrap();
+    assert!(v.maintain_cloud_check());
+    assert!(!v.chat_connected(cs.as_uuid()));
+    assert!(v.chat_connected(cu.as_uuid()));
+}

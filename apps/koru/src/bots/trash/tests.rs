@@ -9,7 +9,7 @@
 //! window's own is remembered.
 
 use super::*;
-use crate::bots::link::Listing;
+use crate::bots::link::TrashedListing;
 use crate::bots::tests::trashed_chat;
 use koru_ai_core::bots::{BotLifecycleHolder, BotLifecycleProgress, BotLifecycleStage};
 use std::sync::mpsc::{Receiver, SyncSender};
@@ -69,7 +69,7 @@ fn listed(
                 .send(Answer::TrashedChats {
                     seq,
                     workspace,
-                    result: Ok(Listing::all(chats.take().expect("once"))),
+                    result: Ok(TrashedListing::all(chats.take().expect("once"))),
                 })
                 .unwrap(),
             _ => panic!("the Trash's two reads"),
@@ -360,7 +360,7 @@ fn a_conversations_restore_names_what_hid_it_after_a_restart() {
         .send(Answer::TrashedChats {
             seq,
             workspace,
-            result: Ok(Listing::all(vec![entry])),
+            result: Ok(TrashedListing::all(vec![entry])),
         })
         .unwrap();
     trash.maintain();
@@ -505,7 +505,7 @@ fn a_link_restore_of_a_conversation_hidden_by_its_bots_trash_says_why() {
         .send(Answer::TrashedChats {
             seq,
             workspace,
-            result: Ok(Listing::all(vec![entry])),
+            result: Ok(TrashedListing::all(vec![entry])),
         })
         .unwrap();
     trash.maintain();
@@ -789,4 +789,149 @@ fn delete_forever_sends_once_and_its_answer_takes_the_row_out() {
     let said = trash.take_receipts();
     assert_eq!(said.len(), 1);
     assert_eq!(said[0].words, "Deleted \u{201C}Notes\u{201D} for good.");
+}
+
+#[test]
+fn trashed_rooms_appear_in_default_rows_and_support_restore_undo_and_purge() {
+    use koru_ai_core::bots::references::{ReferenceParticipant, RoomInfo, RoomThread};
+    let (mut trash, commands, answers, home) = feed();
+    let thread = ChatId::new();
+    let source = uuid::Uuid::new_v4();
+    let room = RoomThread {
+        thread: thread.as_uuid(),
+        bot: None,
+        settings_revision: None,
+        title: "Design sync".into(),
+        revision: 4,
+        lifecycle: "trashed".into(),
+        held_by: Some(source),
+        updated_at_ms: 900,
+        room: RoomInfo {
+            workspace_id: home.as_uuid(),
+            lead_bot: None,
+            last_active_bot: None,
+            hop_count: 0,
+            hop_limit: 4,
+            paused_reason: None,
+            pause_target: None,
+            queue_target: None,
+            participants: vec![ReferenceParticipant {
+                bot_id: BotId::mint().as_uuid(),
+                name: "Scout".into(),
+                avatar: Some(1),
+                active: true,
+                deleted: false,
+            }],
+        },
+    };
+    trash.set_shown(true, None);
+    trash.maintain();
+    while let Ok(command) = commands.try_recv() {
+        match command {
+            Command::Lifecycle {
+                seq,
+                workspace,
+                lifecycle,
+            } => answers
+                .send(Answer::Lifecycle {
+                    seq,
+                    workspace,
+                    lifecycle,
+                    result: Ok(vec![]),
+                })
+                .unwrap(),
+            Command::TrashedChats { seq, workspace } => answers
+                .send(Answer::TrashedChats {
+                    seq,
+                    workspace,
+                    result: Ok(TrashedListing::with_rooms(vec![], vec![room.clone()])),
+                })
+                .unwrap(),
+            _ => panic!("unexpected command"),
+        }
+    }
+    assert!(trash.maintain());
+    let rows = trash.rows();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].subject, BotSubject::Room(thread));
+    assert_eq!(rows[0].name, "Design sync");
+    assert_eq!(rows[0].origin, "Room");
+    assert_eq!(rows[0].trashed_at_ms, Some(900));
+    assert!(rows[0].restorable);
+
+    // Restore from Trash removes the room row and marks room_changed.
+    assert!(trash.restore(BotSubject::Room(thread)));
+    let Command::WriteRoom { request, command } = commands.try_recv().unwrap() else {
+        panic!("expected WriteRoom");
+    };
+    assert!(matches!(
+        *command,
+        koru_api_client::bot_threads::Command::RestoreRoom {
+            thread: t,
+            revision: 4,
+            source: s,
+            ..
+        } if t == thread && s == source
+    ));
+    answers
+        .send(Answer::RoomWrote {
+            request,
+            result: Ok(thread),
+        })
+        .unwrap();
+    assert!(trash.maintain());
+    assert!(trash.rows().is_empty());
+    assert!(trash.take_room_changed());
+
+    // Permanent delete sends PurgeRoom and removes the row.
+    trash.listed_rooms_for_test(vec![room.clone()]);
+    assert!(trash.delete_forever(BotSubject::Room(thread), Some("You")));
+    let Command::WriteRoom { request, command } = commands.try_recv().unwrap() else {
+        panic!("expected WriteRoom purge");
+    };
+    assert!(matches!(
+        *command,
+        koru_api_client::bot_threads::Command::PurgeRoom {
+            thread: t,
+            revision: 4,
+            source: s,
+            ..
+        } if t == thread && s == source
+    ));
+    answers
+        .send(Answer::RoomWrote {
+            request,
+            result: Ok(thread),
+        })
+        .unwrap();
+    assert!(trash.maintain());
+    assert!(trash.rows().is_empty());
+
+    // Toast Undo restores via fresh listing check.
+    trash.set_shown(false, None);
+    while commands.try_recv().is_ok() {}
+    trash.restore_room_from_toast(thread, source, "Design sync".into());
+    let Command::TrashedChats { seq, workspace } = commands.try_recv().unwrap() else {
+        panic!("expected fresh TrashedChats read");
+    };
+    answers
+        .send(Answer::TrashedChats {
+            seq,
+            workspace,
+            result: Ok(TrashedListing::with_rooms(vec![], vec![room])),
+        })
+        .unwrap();
+    assert!(trash.maintain());
+    let Command::WriteRoom { command, .. } = commands.try_recv().unwrap() else {
+        panic!("expected RestoreRoom from toast undo");
+    };
+    assert!(matches!(
+        *command,
+        koru_api_client::bot_threads::Command::RestoreRoom {
+            thread: t,
+            revision: 4,
+            source: s,
+            ..
+        } if t == thread && s == source
+    ));
 }

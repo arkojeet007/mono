@@ -1099,6 +1099,7 @@ impl NewBotDialog {
                                 name: initial,
                                 pose: self.pose_of(face, now),
                                 live: None,
+                                badge: None,
                                 size: faces::PREVIEW_FACE,
                             }
                         })

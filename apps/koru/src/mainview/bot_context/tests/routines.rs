@@ -608,6 +608,18 @@ fn routine_failure_explains_the_cause_and_keeps_the_run_navigable() {
     select_detail(&mut v, &commands, &tx, &bot, id);
     for (code, explanation) in [
         ("provider", "Koru couldn’t finish setup with the provider."),
+        (
+            "rate_limited",
+            "The provider rate-limited this request. Try again in a moment.",
+        ),
+        (
+            "quota_exceeded",
+            "The provider account is out of credits or hit its billing limit.",
+        ),
+        (
+            "provider_overloaded",
+            "The provider is overloaded right now. Try again in a moment.",
+        ),
         ("provider_timeout", "The agent did not respond in time."),
         ("model_unavailable", "Configured model unavailable"),
         (

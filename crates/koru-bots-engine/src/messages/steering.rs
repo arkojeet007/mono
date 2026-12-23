@@ -134,6 +134,7 @@ impl Database {
             HISTORY_LIMIT,
             true,
             Some(bot),
+            true,
             budget,
         )?;
         let older_history_available = read > 0 || history.len() == HISTORY_LIMIT;

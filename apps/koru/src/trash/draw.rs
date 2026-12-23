@@ -131,7 +131,16 @@ impl TrashView {
             // A page that starts with an emoji wears it; everything else wears
             // the document glyph. The same rule, and the same drawing call, the
             // explore column and the tab strip use.
-            if entry.is_file {
+            if matches!(entry.bot, Some(crate::bots::trash::BotSubject::Room(_))) {
+                draw_icon(
+                    scene,
+                    root,
+                    &mut self.engine,
+                    icons::CHATS_CIRCLE,
+                    icon,
+                    p.text_dim,
+                );
+            } else if entry.is_file {
                 draw_icon(
                     scene,
                     root,

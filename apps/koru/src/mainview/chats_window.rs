@@ -1077,6 +1077,16 @@ impl Chats {
         self.roster.set_lang(crate::format::lang());
         self.roster.start(crate::search::gateway_root());
         let mut changed = self.roster.maintain();
+        if let Some(outcome) = self.roster.take_bulk_routine_result() {
+            for visit in self.visits.values_mut() {
+                if let Visit::Bot(view) = visit
+                    && view.bot().is_some_and(|id| outcome.bots.contains(&id))
+                {
+                    view.routines.bot_changed();
+                }
+            }
+            changed = true;
+        }
         changed |= self.advance_creation(now);
         changed |= self.select_wide_chat();
         if let Some(chat) = self.roster.take_changed_room()

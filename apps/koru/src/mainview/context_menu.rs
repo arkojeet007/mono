@@ -133,6 +133,10 @@ pub enum MenuSubject {
     BotRoster {
         bot: Option<koru_ai_core::bots::BotId>,
     },
+    /// Multi-selected active Bots in the Bots roster (Ctrl/Cmd+click).
+    BotSelection {
+        bots: Vec<koru_ai_core::bots::BotId>,
+    },
     RoomChat {
         chat: koru_ai_core::ChatId,
         visit: Option<uuid::Uuid>,
@@ -398,6 +402,16 @@ pub enum MenuAction {
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
     MoveAllBots {
         local: bool,
+    },
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    MoveSelectedBots {
+        local: bool,
+        count: usize,
+    },
+    BotsStartRoom,
+    SetSelectedRoutines {
+        enabled: bool,
+        count: usize,
     },
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
     SwitchCloudMode {
@@ -1401,6 +1415,46 @@ impl MenuAction {
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             MenuAction::MoveAllBots { local: false } => "Move all bots to the cloud",
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            MenuAction::MoveSelectedBots { local: true, count } => {
+                if count == 0 {
+                    return Cow::Borrowed("Move to this device");
+                }
+                let unit = if count == 1 { "bot" } else { "bots" };
+                return Cow::Owned(format!("Move {count} {unit} to this device"));
+            }
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            MenuAction::MoveSelectedBots {
+                local: false,
+                count,
+            } => {
+                if count == 0 {
+                    return Cow::Borrowed("Move to the cloud");
+                }
+                let unit = if count == 1 { "bot" } else { "bots" };
+                return Cow::Owned(format!("Move {count} {unit} to the cloud"));
+            }
+            MenuAction::BotsStartRoom => {
+                return Cow::Borrowed(koru_i18n::t(
+                    crate::format::lang(),
+                    koru_i18n::Key::BotsStartRoom,
+                ));
+            }
+            MenuAction::SetSelectedRoutines { enabled, count } => {
+                let base = koru_i18n::t(
+                    crate::format::lang(),
+                    if enabled {
+                        koru_i18n::Key::BotsEnableRoutines
+                    } else {
+                        koru_i18n::Key::BotsPauseRoutines
+                    },
+                );
+                return if count > 0 {
+                    Cow::Owned(format!("{base} ({count})"))
+                } else {
+                    Cow::Borrowed(base)
+                };
+            }
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
             MenuAction::SwitchCloudMode { light: true } => "Downgrade to Light",
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             MenuAction::SwitchCloudMode { light: false } => "Upgrade to Desktop",
@@ -1435,7 +1489,6 @@ impl MenuAction {
                         RoomAction::Archive(_) => Key::BotsArchiveConfirm,
                         RoomAction::Unarchive(..) => Key::BotsUnarchive,
                         RoomAction::Trash(_) => Key::BotsTrashConfirm,
-                        RoomAction::ConfirmTrash(_) => Key::RoomPaneTrash,
                         RoomAction::Cancel => Key::BotsDialogCancel,
                     },
                 ));
@@ -1989,7 +2042,7 @@ impl MenuAction {
             MenuAction::Room(action) => Some(match action {
                 RoomAction::Archive(_) => koru_draw::icons::ARCHIVE,
                 RoomAction::Unarchive(..) => koru_draw::icons::UNARCHIVE,
-                RoomAction::Trash(_) | RoomAction::ConfirmTrash(_) => koru_draw::icons::TRASH,
+                RoomAction::Trash(_) => koru_draw::icons::TRASH,
                 RoomAction::Cancel => koru_draw::icons::WINDOW_CLOSE,
             }),
             MenuAction::ThreadCommand(_, word) => Some(match word {
@@ -2031,9 +2084,9 @@ impl MenuAction {
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             MenuAction::ControlCloud => Some(koru_draw::icons::CURSOR),
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
-            MenuAction::MoveLocal | MenuAction::MoveAllBots { local: true } => {
-                Some(koru_draw::icons::DESKTOP)
-            }
+            MenuAction::MoveLocal
+            | MenuAction::MoveAllBots { local: true }
+            | MenuAction::MoveSelectedBots { local: true, .. } => Some(koru_draw::icons::DESKTOP),
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             MenuAction::SwitchCloudMode { light } => Some(if light {
                 koru_draw::icons::CLOUD
@@ -2041,9 +2094,12 @@ impl MenuAction {
                 koru_draw::icons::DESKTOP
             }),
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
-            MenuAction::RouteGrokChat | MenuAction::MoveAllBots { local: false } => {
-                Some(koru_draw::icons::CLOUD)
-            }
+            MenuAction::RouteGrokChat
+            | MenuAction::MoveAllBots { local: false }
+            | MenuAction::MoveSelectedBots { local: false, .. } => Some(koru_draw::icons::CLOUD),
+            MenuAction::BotsStartRoom => Some(koru_draw::icons::CHATS_CIRCLE),
+            MenuAction::SetSelectedRoutines { enabled: true, .. } => Some(koru_draw::icons::PLAY),
+            MenuAction::SetSelectedRoutines { enabled: false, .. } => Some(koru_draw::icons::PAUSE),
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             MenuAction::TestPodCheckout => Some(koru_draw::icons::CLOUD),
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
@@ -2227,7 +2283,7 @@ impl MenuAction {
                     | MenuAction::DeleteRun
                     | MenuAction::DeleteAiChat
                     | MenuAction::ThreadCommand(_, koru_i18n::Key::BotsTrashConfirm)
-                    | MenuAction::Room(RoomAction::Trash(_) | RoomAction::ConfirmTrash(_))
+                    | MenuAction::Room(RoomAction::Trash(_))
                     | MenuAction::TrashBot
                     | MenuAction::TrashBotConversation
                     | MenuAction::RoutineDelete
@@ -2251,6 +2307,7 @@ impl koru_ui::MenuItem for MenuAction {
             Self::ControlCloud
                 | Self::MoveLocal
                 | Self::MoveAllBots { .. }
+                | Self::MoveSelectedBots { .. }
                 | Self::RouteGrokChat
                 | Self::TestPodCheckout
                 | Self::RouteLocalVm
@@ -2276,6 +2333,8 @@ impl koru_ui::MenuItem for MenuAction {
                 | Self::BotSettingsPage(_)
                 | Self::BotMetrics
                 | Self::BotRooms
+                | Self::BotsStartRoom
+                | Self::SetSelectedRoutines { .. }
                 | Self::ChatsWindow
                 | Self::ChatList(_)
                 | Self::ChatStatus(_)
@@ -3803,7 +3862,10 @@ impl ContextMenu {
                 let width = koru_ui::menu::measure_width(engine, &items).clamp(264., 304.);
                 let below = (anchor.0 - width * 0.5, anchor.1);
                 koru_ui::Menu::at_width(below, items, align, width)
-            } else if matches!(subject, MenuSubject::BotRoster { .. }) {
+            } else if matches!(
+                subject,
+                MenuSubject::BotRoster { .. } | MenuSubject::BotSelection { .. }
+            ) {
                 // Both Bots menus use the same base width. Longer translations
                 // and larger text can still widen the panel.
                 let width = koru_ui::menu::measure_width(engine, &items).max(208.0);

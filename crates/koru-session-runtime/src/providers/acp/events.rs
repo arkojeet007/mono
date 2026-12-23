@@ -105,14 +105,16 @@ impl AcpControl {
         if frame.get("result").is_some() == frame.get("error").is_some() {
             return Err(malformed());
         }
-        if frame.get("error").is_some() {
-            return self.finish(None, None);
+        if let Some(error) = frame.get("error") {
+            let diagnostic = super::acp_failure::classify_turn_error(error);
+            return self.finish(None, None, diagnostic);
         }
         // Unknown stop reasons must fail, even if the older pinned enum
         // cannot deserialize them. They are never silently end_turn.
         self.finish(
             frame.pointer("/result/stopReason").and_then(Value::as_str),
             frame.get("result"),
+            None,
         )
     }
 

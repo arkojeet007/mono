@@ -602,3 +602,81 @@ fn catchup_is_bounded_moves_only_on_acceptance_and_includes_each_speaker() {
         PAGE_LIMIT
     );
 }
+
+#[test]
+fn routine_thread_references_do_not_crowd_out_real_history_or_set_older_flag() {
+    let mut f = Fixture::new();
+    let real = Content {
+        body: "remember this conversation".into(),
+        attachments: vec![],
+        references: vec![],
+        in_reply_to: None,
+        deadline_ms: None,
+        reply_to: ReplyTo::Thread,
+    };
+    for sequence in 1..=4 {
+        f.db.connection
+            .execute(
+                "INSERT INTO messages VALUES (?1,?2,?3,?4,'words',?5,'published',0)",
+                params![
+                    Uuid::new_v4().to_string(),
+                    f.thread.to_string(),
+                    sequence,
+                    if sequence % 2 == 1 {
+                        f.person.sender.as_str()
+                    } else {
+                        "bot-reply"
+                    },
+                    encode(&real).unwrap()
+                ],
+            )
+            .unwrap();
+    }
+    let routine_thread = Uuid::new_v4();
+    for sequence in 5..=(HISTORY_LIMIT as u64 + 40) {
+        let card = Content {
+            body: String::new(),
+            attachments: vec![],
+            references: vec![serde_json::json!({
+                "thread": routine_thread,
+                "ref_kind": "routine",
+                "occurrence": Uuid::new_v4(),
+                "reply": Uuid::new_v4(),
+                "kind": "routine_result",
+            })],
+            in_reply_to: None,
+            deadline_ms: None,
+            reply_to: ReplyTo::Thread,
+        };
+        f.db.connection
+            .execute(
+                "INSERT INTO messages VALUES (?1,?2,?3,?4,'thread_reference',?5,'published',0)",
+                params![
+                    Uuid::new_v4().to_string(),
+                    f.thread.to_string(),
+                    sequence,
+                    f.bot.to_string(),
+                    encode(&card).unwrap()
+                ],
+            )
+            .unwrap();
+    }
+    f.send("still remember?");
+    let delivery = f.claim(Resume::Rebuilt);
+    assert!(
+        !delivery.older_history_available,
+        "thread_reference cards must not trigger older_history_available"
+    );
+    assert_eq!(delivery.context.len(), 4);
+    assert!(
+        delivery
+            .context
+            .iter()
+            .all(|m| m.content.body == "remember this conversation")
+    );
+    // Transcript reads still return the stored thread_reference rows for UI display.
+    let transcript =
+        f.db.read_recent_messages(&f.person, f.thread, None)
+            .unwrap();
+    assert!(transcript.iter().any(|m| m.kind == "thread_reference"));
+}

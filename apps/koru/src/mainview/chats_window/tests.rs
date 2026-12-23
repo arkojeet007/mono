@@ -598,21 +598,10 @@ fn keyboard_menu_can_route_exact_room_and_stale_actions_cannot_move_a_new_window
     ]);
     assert_eq!(view.menu.as_ref().unwrap().popup.items(), expected);
     assert!(view.choose(Some(expected.len() - 1)));
-    let confirm = &view.menu.as_ref().unwrap().popup;
-    assert_eq!(confirm.hover, Some(0));
-    assert_eq!(
-        confirm.items(),
-        &[
-            MenuAction::Room(RoomAction::Cancel),
-            MenuAction::Room(RoomAction::ConfirmTrash(8)),
-        ]
+    assert!(
+        view.menu.is_none(),
+        "moving a room to trash must not open a confirmation menu"
     );
-    assert!(view.key(
-        &mut w.ws,
-        &Key::Named(NamedKey::Escape),
-        None,
-        ModifiersState::empty()
-    ));
     assert!(view.current_menu((22., 32.)));
     assert!(!view.accessibility_action(
         &mut w.ws,

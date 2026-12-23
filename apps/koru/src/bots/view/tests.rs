@@ -208,7 +208,10 @@ impl Fixture {
                 | Command::TeamPause { .. }
                 | Command::SetTeamPause { .. }
                 | Command::Lifecycle { .. }
-                | Command::TrashedChats { .. } => {
+                | Command::TrashedChats { .. }
+                | Command::WriteRoom { .. }
+                | Command::ReadBulkRoutines { .. }
+                | Command::SetBotsRoutinesEnabled { .. } => {
                     panic!("a Bot tab only reads its Bot here")
                 }
             }

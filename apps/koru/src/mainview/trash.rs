@@ -437,7 +437,10 @@ impl MainView {
             };
             // What a Bot takes with it, and what stays: its own paragraph,
             // as the empty's note is.
-            if !bots.is_empty() {
+            if bots
+                .iter()
+                .any(|s| !matches!(s, crate::bots::trash::BotSubject::Room(_)))
+            {
                 body.push_str("\n\n");
                 body.push_str(koru_i18n::t(lang, koru_i18n::Key::TrashEmptyBotsNote));
             }
@@ -527,7 +530,10 @@ impl MainView {
             // language joined onto it mid-paragraph would read as one
             // garbled sentence; a paragraph break is the same in every
             // language.
-            if !bots.is_empty() {
+            if bots
+                .iter()
+                .any(|s| !matches!(s, crate::bots::trash::BotSubject::Room(_)))
+            {
                 body.push_str("\n\n");
                 body.push_str(koru_i18n::t(
                     crate::format::lang(),
@@ -689,6 +695,14 @@ impl MainView {
                     super::ToastPayload::RestoreBot { bot, source, name } => {
                         self.bot_trash.start(crate::search::gateway_root());
                         self.bot_trash.restore_from_toast(bot, source, name);
+                    }
+                    super::ToastPayload::RestoreRoom {
+                        thread,
+                        source,
+                        name,
+                    } => {
+                        self.bot_trash.start(crate::search::gateway_root());
+                        self.bot_trash.restore_room_from_toast(thread, source, name);
                     }
                     super::ToastPayload::RestoreBotChat { bot, chat } => {
                         self.bot_trash.start(crate::search::gateway_root());
@@ -863,13 +877,24 @@ impl MainView {
         // carry no restore list.
         // **Everything the toast was about.** Taking back only the first of
         // them would be worse than offering nothing.
-        let nodes = match self.toast.as_ref().map(|(_, p)| p) {
-            Some(super::ToastPayload::Restore(nodes)) if !nodes.is_empty() => nodes.clone(),
-            _ => return false,
-        };
-        self.pending_restore = Some(nodes);
-        self.toast = None;
-        true
+        match self.toast.as_ref().map(|(_, p)| p).cloned() {
+            Some(super::ToastPayload::Restore(nodes)) if !nodes.is_empty() => {
+                self.pending_restore = Some(nodes);
+                self.toast = None;
+                true
+            }
+            Some(super::ToastPayload::RestoreRoom {
+                thread,
+                source,
+                name,
+            }) => {
+                self.bot_trash.start(crate::search::gateway_root());
+                self.bot_trash.restore_room_from_toast(thread, source, name);
+                self.toast = None;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Where the toast's floor is — lifted above the update banner when one is

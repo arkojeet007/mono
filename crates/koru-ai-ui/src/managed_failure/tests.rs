@@ -342,3 +342,51 @@ fn run_ended_mid_turn_shows_stopped_unexpectedly_and_offers_retry_and_stop() {
             if stopped.id == turn.id
     ));
 }
+
+#[test]
+fn classified_provider_failures_show_specific_localized_copy_with_retry_and_stop() {
+    for (reason, expected_key) in [
+        ("rate_limited", koru_i18n::Key::BotsFailureRateLimited),
+        ("quota_exceeded", koru_i18n::Key::BotsFailureQuotaExceeded),
+        ("provider_overloaded", koru_i18n::Key::BotsFailureOverloaded),
+        ("provider_timeout", koru_i18n::Key::RunFailureTimedOut),
+        (
+            "model_unavailable",
+            koru_i18n::Key::AiFailureModelUnavailable,
+        ),
+        (
+            "reasoning_rejected",
+            koru_i18n::Key::AiAgentReasoningRejected,
+        ),
+        (
+            "missing_executable",
+            koru_i18n::Key::TerminalManagedInstallRequired,
+        ),
+        (
+            "provider_version",
+            koru_i18n::Key::TerminalManagedProviderIncompatible,
+        ),
+        (
+            "provider_handshake",
+            koru_i18n::Key::BotsRoutineFailureHandshake,
+        ),
+        ("configuration", koru_i18n::Key::AiFailureConfiguration),
+        ("provider_exited", koru_i18n::Key::BotsEngineRunEnded),
+    ] {
+        let (mut view, _, _) = surface();
+        fail(&mut view, "needs_you");
+        view.managed.as_mut().unwrap().snapshot.turns[0].details =
+            serde_json::json!({"setup_failure": reason});
+        assert!(view.failed_start().is_some(), "{reason}");
+        assert_eq!(
+            view.footer_line(),
+            Some(koru_i18n::t(view.lang, expected_key)),
+            "unexpected footer copy for {reason}"
+        );
+        assert_eq!(
+            view.footer_link_kinds(),
+            FailureAction::ALL.map(FooterLink::Failure).to_vec(),
+            "unexpected actions for {reason}"
+        );
+    }
+}

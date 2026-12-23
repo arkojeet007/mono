@@ -577,6 +577,13 @@ pub(crate) enum ToastPayload {
         source: koru_ai_core::bots::BotRequestId,
         name: String,
     },
+    /// Undo moving a Room to Trash: takes the Room back out through the Trash
+    /// feed, naming the exact Trash operation that hid it.
+    RestoreRoom {
+        thread: koru_ai_ui::ChatId,
+        source: uuid::Uuid,
+        name: String,
+    },
     /// **Restore a Bot conversation a link led to** (Bots P1.8 S14): the
     /// owner said it is in Trash, and the window's book knows that Trash.
     RestoreBotChat {
@@ -5367,6 +5374,23 @@ impl MainView {
                         view.chat_id() == *chat && view.conversation().is_some()
                     })
             }
+            MenuSubject::BotSelection { bots } => match action {
+                MenuAction::BotsStartRoom => self.explore.bots().can_start_room_with(bots),
+                MenuAction::SetSelectedRoutines { enabled, .. } => {
+                    !self.explore.bots().writes_blocked()
+                        && !self.explore.bots().multi_routines_toggling()
+                        && self
+                            .explore
+                            .bots()
+                            .multi_routine_counts(bots)
+                            .is_some_and(|c| if enabled { c.paused > 0 } else { c.active > 0 })
+                }
+                #[cfg(all(windows, feature = "cloud-bot-preview"))]
+                MenuAction::MoveSelectedBots { local, .. } => {
+                    self.bulk_move_available_for(bots, local)
+                }
+                _ => false,
+            },
             MenuSubject::BotRoster { bot } => match (bot, action) {
                 (Some(_), MenuAction::ThreadCommand(..)) => true,
                 (Some(id), MenuAction::ChatList(word)) => self
@@ -6042,11 +6066,6 @@ impl MainView {
                     }
                     return match action {
                         RoomAction::Cancel => true,
-                        RoomAction::Trash(rev) => self.open_subject_menu(
-                            MenuSubject::RoomChat { chat, visit },
-                            bot_roster::confirm_room_trash(rev),
-                            self.pointer,
-                        ),
                         _ => self.explore.bots_mut().change_room(chat, action),
                     };
                 }
@@ -6134,6 +6153,7 @@ impl MainView {
                             .is_some_and(|view| view.find_in_chat())
                     }
             }
+            MenuSubject::BotSelection { bots } => self.choose_bot_selection_action(bots, action),
             MenuSubject::BotRoster { bot } => {
                 if let MenuAction::RoomPanel(command) = action {
                     return self.room_panel_command(command);
@@ -7585,7 +7605,11 @@ impl MainView {
         } else {
             self.explore.bots_mut().poll_room_change()
         };
-        if let Some(chat) = self.explore.bots_mut().take_changed_room() {
+        if let Some(trashed) = self.explore.bots_mut().take_trashed_room() {
+            self.explore.bots_mut().take_changed_room();
+            self.close_trashed_room(trashed.thread, trashed.source, trashed.name);
+            changed = true;
+        } else if let Some(chat) = self.explore.bots_mut().take_changed_room() {
             if self.assignment_slot.opening_thread() == Some(chat) {
                 self.close_assignment_chat();
             }
@@ -8589,10 +8613,7 @@ impl MainView {
                 self.open_subject_menu(subject, items, to_window(at));
             }
             crate::trash::Request::HeaderMenu { at } => {
-                let (subject, mut items) = crate::trash::header_menu_at();
-                if crate::bots::shown() && self.current_workspace().is_some() {
-                    items.insert(0, MenuAction::BotRooms);
-                }
+                let (subject, items) = crate::trash::header_menu_at();
                 self.open_subject_menu(subject, items, to_window(at));
             }
         }
@@ -20156,6 +20177,12 @@ impl MainView {
             let row_drag = self.explore.drag_active();
             let _ = self.explore.cancel_pointer();
             self.explore_stale |= row_drag;
+            return true;
+        }
+        if matches!(key, Key::Named(winit::keyboard::NamedKey::Escape))
+            && self.explore.showing_bots()
+            && self.explore.bots_mut().clear_multi_selection()
+        {
             return true;
         }
         // Question navigation belongs to an open AI pane, even when the

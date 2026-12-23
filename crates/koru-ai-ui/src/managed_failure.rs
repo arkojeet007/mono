@@ -154,9 +154,9 @@ impl ChatSurface {
         Some(turn)
     }
 
-    /// The footer copy key for [`Self::failed_start`]: separates a Bot that
-    /// stopped unexpectedly mid-turn (`"run_ended"`) from one that never
-    /// started.
+    /// The footer copy key for [`Self::failed_start`]: maps closed engine
+    /// failure categories to actionable localized copy instead of collapsing
+    /// known provider issues into a generic fallback.
     pub(crate) fn failed_start_line_key(&self) -> Option<koru_i18n::Key> {
         let (_, reason) = self.latest_setup_failure()?;
         if matches!(
@@ -165,10 +165,19 @@ impl ChatSurface {
         ) {
             return None;
         }
-        Some(if reason == Some("run_ended") {
-            koru_i18n::Key::BotsEngineRunEnded
-        } else {
-            koru_i18n::Key::BotsEngineCouldNotStart
+        Some(match reason {
+            Some("run_ended" | "provider_exited") => koru_i18n::Key::BotsEngineRunEnded,
+            Some("rate_limited") => koru_i18n::Key::BotsFailureRateLimited,
+            Some("quota_exceeded") => koru_i18n::Key::BotsFailureQuotaExceeded,
+            Some("provider_overloaded") => koru_i18n::Key::BotsFailureOverloaded,
+            Some("provider_timeout") => koru_i18n::Key::RunFailureTimedOut,
+            Some("model_unavailable") => koru_i18n::Key::AiFailureModelUnavailable,
+            Some("reasoning_rejected") => koru_i18n::Key::AiAgentReasoningRejected,
+            Some("missing_executable") => koru_i18n::Key::TerminalManagedInstallRequired,
+            Some("provider_version") => koru_i18n::Key::TerminalManagedProviderIncompatible,
+            Some("provider_handshake") => koru_i18n::Key::BotsRoutineFailureHandshake,
+            Some("configuration") => koru_i18n::Key::AiFailureConfiguration,
+            _ => koru_i18n::Key::BotsEngineCouldNotStart,
         })
     }
 

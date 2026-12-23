@@ -704,10 +704,6 @@ fn room_actions_hold_the_same_unsent_editor_until_it_is_parked() {
     assert!(!v.run_assignment_control(Control::Stop));
     check(&v);
     assert!(v.run_assignment_control(Control::ChatMenu));
-    assert!(v.run_assignment_control(Control::Trash));
-    assert!(v.run_assignment_control(Control::Back));
-    check(&v);
-    assert!(v.run_assignment_control(Control::ChatMenu));
     assert!(v.run_assignment_control(Control::Metrics));
     assert!(!v.assignment_slot.open());
     assert_eq!(v.tabs().active_tab().home, Some(home));

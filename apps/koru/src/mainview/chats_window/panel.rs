@@ -343,6 +343,64 @@ impl Chats {
         if let Some((chat, at)) = self.roster.take_room_menu() {
             return self.show_menu(None, chat, at, true);
         }
+        if let Some((bots, at)) = self.roster.take_multi_menu() {
+            let mut items = Vec::new();
+            if self.roster.can_start_room_with(&bots) {
+                items.push(MenuAction::BotsStartRoom);
+            }
+            if !self.roster.writes_blocked()
+                && !self.roster.multi_routines_toggling()
+                && let Some(counts) = self.roster.multi_routine_counts(&bots)
+            {
+                let mut routine_items = Vec::new();
+                if counts.paused > 0 {
+                    routine_items.push(MenuAction::SetSelectedRoutines {
+                        enabled: true,
+                        count: counts.paused,
+                    });
+                }
+                if counts.active > 0 {
+                    routine_items.push(MenuAction::SetSelectedRoutines {
+                        enabled: false,
+                        count: counts.active,
+                    });
+                }
+                if !routine_items.is_empty() {
+                    if !items.is_empty() {
+                        items.push(MenuAction::Divider);
+                    }
+                    items.extend(routine_items);
+                }
+            }
+            if !items.is_empty() {
+                let anchor = at
+                    .or_else(|| {
+                        self.roster
+                            .with_input_frame(self.list, self.list.y, |_, frame| {
+                                frame
+                                    .node(roster::MULTI_BAR_MORE)
+                                    .map(|n| (n.rect.x, n.rect.y + n.rect.h))
+                            })
+                    })
+                    .unwrap_or(self.pointer);
+                let mut popup = ContextMenu::new(
+                    &mut self.engine,
+                    MenuSubject::BotSelection { bots },
+                    anchor,
+                    items,
+                );
+                let enabled = vec![true; popup.items().len()];
+                popup.step(&enabled, 1);
+                self.menu = Some(Menu {
+                    popup,
+                    parent: None,
+                    bot: None,
+                    chat: None,
+                    from_list: true,
+                });
+                return true;
+            }
+        }
         if let Some((bot, at)) = self.roster.take_menu() {
             let Some(bot) = bot else {
                 return self.list_menu(roster::inbox::OPTIONS);
@@ -424,6 +482,15 @@ impl Chats {
         let Some(action) = index.and_then(|i| menu.popup.items().get(i)).copied() else {
             return true;
         };
+        if let MenuSubject::BotSelection { bots } = menu.popup.subject {
+            return match action {
+                MenuAction::BotsStartRoom => self.roster.begin_room_with(&bots),
+                MenuAction::SetSelectedRoutines { enabled, .. } => {
+                    self.roster.set_selected_routines_enabled(&bots, enabled)
+                }
+                _ => false,
+            };
+        }
         if let MenuSubject::Routine { schedule } = menu.popup.subject {
             if self.active != menu.chat
                 || !self
@@ -488,19 +555,6 @@ impl Chats {
             }
             match action {
                 RoomAction::Cancel => {}
-                RoomAction::Trash(rev) => {
-                    let mut popup = ContextMenu::new(
-                        &mut self.engine,
-                        MenuSubject::RoomChat {
-                            chat: id,
-                            visit: None,
-                        },
-                        self.pointer,
-                        super::super::bot_roster::confirm_room_trash(rev),
-                    );
-                    popup.hover = Some(0);
-                    self.menu = Some(Menu { popup, ..menu });
-                }
                 _ => {
                     self.roster.change_room(id, action);
                 }

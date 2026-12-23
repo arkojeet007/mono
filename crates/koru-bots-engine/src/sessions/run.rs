@@ -547,11 +547,7 @@ fn observe(
         let Some(event) = control
             .next_event(Duration::from_millis(100))
             .map_err(|error| {
-                if accepted
-                    && error.code != koru_session_protocol::ErrorCode::CapabilityNotNegotiated
-                    && error.diagnostic
-                        != koru_session_runtime::providers::ProviderDiagnostic::AuthenticationRequired
-                {
+                if accepted && !preserves_classified_failure(&error) {
                     Failure::ProviderEnded
                 } else {
                     Failure::Provider(error)
@@ -668,9 +664,18 @@ fn observe(
                 reply.push_str(&text);
             }
             AgentEvent::TurnCompleted { .. } => return Ok(Some(reply)),
-            AgentEvent::TurnCancelled { .. } | AgentEvent::TurnFailed { .. } => {
+            AgentEvent::TurnCancelled { .. } => {
                 if !accepted {
                     start.port.unknown(turn, delivery.id)?;
+                }
+                return Err(Failure::ProviderEnded);
+            }
+            AgentEvent::TurnFailed { error, .. } => {
+                if !accepted {
+                    start.port.unknown(turn, delivery.id)?;
+                }
+                if let Some(failure) = classified_turn_failure(&error) {
+                    return Err(Failure::Provider(failure));
                 }
                 return Err(Failure::ProviderEnded);
             }
@@ -687,6 +692,43 @@ fn observe(
 /// started in it. Codex reads a turn with none as *Ask for approval*, so a
 /// Bot on *Approve for me* asked before every command (Steven, 2026-12-01:
 /// "I should not be being asked since it is in auto mode").
+/// Preserve closed-category provider failures even after the turn began
+/// emitting events, so rate limits, billing/quota errors, overload, model
+/// errors, timeouts, and sign-in failures are not collapsed into a generic
+/// mid-turn exit.
+fn preserves_classified_failure(error: &koru_session_runtime::providers::ProviderFailure) -> bool {
+    use koru_session_runtime::providers::ProviderDiagnostic;
+    matches!(
+        error.code,
+        koru_session_protocol::ErrorCode::CapabilityNotNegotiated
+            | koru_session_protocol::ErrorCode::ProviderModelUnavailable
+    ) || matches!(
+        error.diagnostic,
+        ProviderDiagnostic::AuthenticationRequired
+            | ProviderDiagnostic::RateLimited
+            | ProviderDiagnostic::QuotaExceeded
+            | ProviderDiagnostic::ProviderOverloaded
+            | ProviderDiagnostic::ModelUnavailable
+            | ProviderDiagnostic::Timeout
+            | ProviderDiagnostic::ReasoningRejected
+    )
+}
+
+/// Convert a closed-category `TurnFailed` event into a typed `ProviderFailure`.
+/// Unclassified or unknown `SessionFailure.message` strings return `None` and
+/// fall back to `Failure::ProviderEnded` so raw text never leaves the boundary.
+fn classified_turn_failure(
+    error: &koru_session_protocol::SessionFailure,
+) -> Option<koru_session_runtime::providers::ProviderFailure> {
+    use koru_session_runtime::providers::{ProviderDiagnostic, ProviderFailure, ProviderStage};
+    let diagnostic = ProviderDiagnostic::from_token(&error.message).or_else(|| {
+        (error.code == koru_session_protocol::ErrorCode::ProviderModelUnavailable)
+            .then_some(ProviderDiagnostic::ModelUnavailable)
+    })?;
+    let failure = ProviderFailure::new(error.code.clone(), ProviderStage::Read, diagnostic);
+    preserves_classified_failure(&failure).then_some(failure)
+}
+
 fn turn_mode(start: &Start) -> Option<koru_session_protocol::AgentModeId> {
     start
         .request

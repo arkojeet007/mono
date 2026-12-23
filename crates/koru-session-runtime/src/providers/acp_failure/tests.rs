@@ -103,3 +103,45 @@ fn unusable_override_requires_complete_wrapper_error_context_and_discards_path()
         ProviderDiagnostic::HandshakeRejected
     );
 }
+
+#[test]
+fn classify_turn_error_maps_closed_categories_without_leaking_raw_text() {
+    assert_eq!(
+        classify_turn_error(&json!({"code": 429, "message": "Too many requests secret-token"})),
+        Some(ProviderDiagnostic::RateLimited)
+    );
+    assert_eq!(
+        classify_turn_error(&json!({
+            "code": 429,
+            "data": {"error": {"code": "insufficient_quota"}, "message": "Quota exceeded"}
+        })),
+        Some(ProviderDiagnostic::QuotaExceeded)
+    );
+    assert_eq!(
+        classify_turn_error(&json!({
+            "codexErrorInfo": "usageLimitExceeded",
+            "message": "billing secret"
+        })),
+        Some(ProviderDiagnostic::QuotaExceeded)
+    );
+    assert_eq!(
+        classify_turn_error(&json!({"code": 529, "message": "Overloaded"})),
+        Some(ProviderDiagnostic::ProviderOverloaded)
+    );
+    assert_eq!(
+        classify_turn_error(&json!({"code": -32000, "message": "secret"})),
+        Some(ProviderDiagnostic::AuthenticationRequired)
+    );
+    assert_eq!(
+        classify_turn_error(&json!({"message": "model_not_found: secret-model"})),
+        Some(ProviderDiagnostic::ModelUnavailable)
+    );
+    assert_eq!(
+        classify_turn_error(&json!({"code": 504, "message": "Gateway timeout"})),
+        Some(ProviderDiagnostic::Timeout)
+    );
+    assert_eq!(
+        classify_turn_error(&json!({"code": -32603, "message": "UNTRUSTED_SENTINEL"})),
+        None
+    );
+}
