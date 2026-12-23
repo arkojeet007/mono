@@ -309,11 +309,11 @@ impl Confirm {
         if let Some(lang) = self.signin_lang {
             let body = self.body_rect(engine, viewport);
             let area = Rect::new(body.x, body.y + body.h + 12.0, body.w, 0.0);
-            let rects = button::SignInMethod::rects(engine, lang, area, false);
+            let rects = button::SignInMethod::modal_rects(engine, lang, area);
             return button::SignInMethod::ALL
                 .into_iter()
                 .zip(rects)
-                .map(|(method, rect)| (method.label(lang), None, rect))
+                .map(|(method, rect)| (method.short_label(lang), None, rect))
                 .collect();
         }
         if self.review.is_none() && self.options.is_none() {
@@ -599,11 +599,10 @@ impl Confirm {
                 .height()
         });
         let providers = self.signin_lang.map_or(0.0, |lang| {
-            let [_, _, email] = button::SignInMethod::rects(
+            let [_, _, email] = button::SignInMethod::modal_rects(
                 engine,
                 lang,
                 Rect::new(0.0, 0.0, Self::body_w(panel_w), 0.0),
-                false,
             );
             12.0 + email.y + email.h
         });
@@ -859,39 +858,23 @@ impl Confirm {
             );
         }
 
-        if let Some(lang) = self.signin_lang {
+        if self.signin_lang.is_some() {
             for (i, (label, _, rect)) in self
                 .option_controls(engine, viewport)
                 .into_iter()
                 .enumerate()
             {
-                let hot = self.hover == Some(Hit::Option(i));
-                let focused = self.focused_option() == Some(i);
-                match button::SignInMethod::ALL[i] {
-                    button::SignInMethod::Google => {
-                        button::draw_google_button(scene, root, engine, rect, label, hot, focused)
-                    }
-                    button::SignInMethod::Apple => button::draw_apple_button(
-                        scene, root, engine, rect, label, hot, focused, true,
-                    ),
-                    button::SignInMethod::Email => {
-                        let line = engine.simple_layout(
-                            button::SignInMethod::Email.label(lang),
-                            theme::role::meta(),
-                        );
-                        scene::draw_layout_first_line(
-                            scene,
-                            root,
-                            &line,
-                            rect.x,
-                            rect.y,
-                            Some(p.accent),
-                        );
-                        if focused {
-                            button::focus_stroke(scene, root, p, rect, 4.0, 1.0);
-                        }
-                    }
-                }
+                button::draw_provider_button(
+                    scene,
+                    root,
+                    engine,
+                    rect,
+                    button::SignInMethod::ALL[i],
+                    label,
+                    self.hover == Some(Hit::Option(i)),
+                    self.focused_option() == Some(i),
+                    true,
+                );
             }
         }
         self.draw_review(scene, root, engine, viewport);

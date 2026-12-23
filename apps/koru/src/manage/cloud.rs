@@ -718,7 +718,7 @@ impl ManageView {
     fn lay_cloud_providers(&mut self, column: Rect, y: &mut f32, controls: &mut Vec<Placed>) {
         let lang = crate::format::lang();
         let area = Rect::new(column.x, *y + GAP, column.w, 0.0);
-        let rects = button::SignInMethod::rects(&mut self.engine, lang, area, true);
+        let rects = button::SignInMethod::rects(&mut self.engine, lang, area);
         for ((method, rect), (control, look)) in
             button::SignInMethod::ALL.into_iter().zip(rects).zip([
                 (Control::CloudGoogle, Look::Google),

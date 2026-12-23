@@ -677,14 +677,45 @@ impl SignInMethod {
         )
     }
 
-    /// Both account surfaces measure the same branded buttons. A dialog keeps
-    /// email on a separate line; the Settings page can use the rest of its row.
-    pub fn rects(
-        engine: &mut TextEngine,
-        lang: koru_i18n::Lang,
-        area: Rect,
-        inline_email: bool,
-    ) -> [Rect; 3] {
+    pub fn short_label(self, lang: koru_i18n::Lang) -> &'static str {
+        use koru_i18n::Key;
+        koru_i18n::t(
+            lang,
+            match self {
+                Self::Google => Key::WelcomeModalGoogle,
+                Self::Apple => Key::WelcomeModalApple,
+                Self::Email => Key::WelcomeModalEmail,
+            },
+        )
+    }
+
+    /// Equal-width modal buttons, wrapping only when their localized labels need it.
+    pub fn modal_rects(engine: &mut TextEngine, lang: koru_i18n::Lang, area: Rect) -> [Rect; 3] {
+        let gap = 8.0;
+        let min_width = Self::ALL
+            .into_iter()
+            .map(|method| {
+                engine
+                    .simple_layout(method.short_label(lang), label_style())
+                    .width()
+                    + PAD_X
+                    + 28.0
+            })
+            .fold(MIN_W, f32::max);
+        let columns = ((area.w + gap) / (min_width + gap)).floor().clamp(1.0, 3.0) as usize;
+        let width = ((area.w - (columns - 1) as f32 * gap) / columns as f32).max(0.0);
+        std::array::from_fn(|i| {
+            Rect::new(
+                area.x + (i % columns) as f32 * (width + gap),
+                area.y + (i / columns) as f32 * (H + gap),
+                width,
+                H,
+            )
+        })
+    }
+
+    /// Cloud settings can fit the full sign-in labels and the inline email link.
+    pub fn rects(engine: &mut TextEngine, lang: koru_i18n::Lang, area: Rect) -> [Rect; 3] {
         let gap = 8.0;
         let width = (button_width(engine, Self::Google.label(lang))
             .max(button_width(engine, Self::Apple.label(lang)))
@@ -704,7 +735,7 @@ impl SignInMethod {
             .min(area.w);
         let email_h = style.metrics.line_height;
         let x = apple.x + apple.w + gap;
-        let email = if inline_email && pair_fits && x + email_w <= area.x + area.w {
+        let email = if pair_fits && x + email_w <= area.x + area.w {
             Rect::new(x, area.y + (H - email_h) * 0.5, email_w, email_h)
         } else {
             Rect::new(area.x, apple.y + H + gap, email_w, email_h)
@@ -727,28 +758,16 @@ pub fn draw_google_button(
     hot: bool,
     focused: bool,
 ) {
-    let _inspection = inspect_dialog(root, r, ButtonRole::Secondary, hot, focused, true);
-    let fg = draw_button_surface(scene, root, r, ButtonRole::Secondary, hot, focused, true);
-    const MARK: f32 = 18.0;
-    const GAP: f32 = 10.0;
-    let text = engine.simple_layout(label, label_style());
-    let content_w = MARK + GAP + text.width();
-    let x = r.x + (r.w - content_w) * 0.5;
-    draw_google_mark(
+    draw_provider_button(
         scene,
         root,
-        Rect::new(x, r.y + (r.h - MARK) * 0.5, MARK, MARK),
-    );
-    crate::typography::line(
-        "Button label",
-        scene,
-        root,
-        &text,
-        x + MARK + GAP,
-        crate::text_field::baseline_centred_y(&text, r.y, r.h),
-        label_style(),
-        "theme::role::row()",
-        fg,
+        engine,
+        r,
+        SignInMethod::Google,
+        label,
+        hot,
+        focused,
+        true,
     );
 }
 
@@ -765,6 +784,32 @@ pub fn draw_apple_button(
     focused: bool,
     enabled: bool,
 ) {
+    draw_provider_button(
+        scene,
+        root,
+        engine,
+        r,
+        SignInMethod::Apple,
+        label,
+        hot,
+        focused,
+        enabled,
+    );
+}
+
+#[track_caller]
+#[allow(clippy::too_many_arguments)]
+pub fn draw_provider_button(
+    scene: &mut Scene,
+    root: Affine,
+    engine: &mut TextEngine,
+    r: Rect,
+    method: SignInMethod,
+    label: &str,
+    hot: bool,
+    focused: bool,
+    enabled: bool,
+) {
     let _inspection = inspect_dialog(root, r, ButtonRole::Secondary, hot, focused, enabled);
     let fg = draw_button_surface(scene, root, r, ButtonRole::Secondary, hot, focused, enabled);
     const MARK: f32 = 18.0;
@@ -772,12 +817,22 @@ pub fn draw_apple_button(
     let text = engine.simple_layout(label, label_style());
     let content_w = MARK + GAP + text.width();
     let x = r.x + (r.w - content_w) * 0.5;
-    draw_apple_mark(
-        scene,
-        root,
-        Rect::new(x, r.y + (r.h - MARK) * 0.5, MARK, MARK),
-        fg,
-    );
+    let mark = Rect::new(x, r.y + (r.h - MARK) * 0.5, MARK, MARK);
+    match method {
+        SignInMethod::Google => draw_google_mark(scene, root, mark),
+        SignInMethod::Apple => draw_apple_mark(scene, root, mark, fg),
+        SignInMethod::Email => {
+            let icon = engine.icon_layout(koru_draw::icons::ENVELOPE, MARK);
+            scene::draw_layout_first_line(
+                scene,
+                root,
+                &icon,
+                mark.x + (mark.w - icon.width()) * 0.5,
+                mark.y + (mark.h - icon.height()) * 0.5,
+                Some(fg),
+            );
+        }
+    }
     crate::typography::line(
         "Button label",
         scene,

@@ -135,7 +135,11 @@ fn signed_out_move_offers_each_browser_method_without_leaving_the_bot() {
         let controls = dialog.option_controls(&mut view.engine, view.viewport);
         assert_eq!(controls.len(), 3);
         assert_eq!(controls[0].2.y, controls[1].2.y);
-        assert!(controls[2].2.y >= controls[0].2.y + controls[0].2.h);
+        assert_eq!(controls[2].2.y, controls[0].2.y);
+        assert_eq!(
+            controls.iter().map(|c| c.0).collect::<Vec<_>>(),
+            ["Google", "Apple", "Email"]
+        );
         assert!(dialog.activate_option(index));
         assert!(view.settle_confirm_outcome(koru_ui::confirm::Outcome::Keep));
         assert!(view.pane_requests.iter().any(|req| matches!(

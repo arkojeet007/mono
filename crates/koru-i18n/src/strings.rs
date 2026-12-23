@@ -5215,6 +5215,7 @@ pub enum Key {
     WelcomeModalSignInLeadExisting,
     WelcomeModalGoogle,
     WelcomeModalApple,
+    WelcomeModalEmail,
     WelcomeModalEmailLink,
     WelcomeModalEmailSignInLink,
     WelcomeModalFootOffline,
@@ -6670,7 +6671,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4960] = [
+    pub const ALL: [Key; 4961] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -10284,6 +10285,7 @@ impl Key {
         Key::WelcomeModalSignInLeadExisting,
         Key::WelcomeModalGoogle,
         Key::WelcomeModalApple,
+        Key::WelcomeModalEmail,
         Key::WelcomeModalEmailLink,
         Key::WelcomeModalEmailSignInLink,
         Key::WelcomeModalFootOffline,
@@ -29280,6 +29282,7 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::WelcomeModalSignInLeadExisting, en: "Sign in with", es: "Iniciar sesión con", pt_br: "Entrar com", de: "Anmelden mit", fr: "Se connecter avec", ar: "تسجيل الدخول عبر", zh_hans: "登录方式", ja: "サインイン方法" },
     Row { key: Key::WelcomeModalGoogle, en: "Google", es: "Google", pt_br: "Google", de: "Google", fr: "Google", ar: "Google", zh_hans: "Google", ja: "Google" },
     Row { key: Key::WelcomeModalApple, en: "Apple", es: "Apple", pt_br: "Apple", de: "Apple", fr: "Apple", ar: "Apple", zh_hans: "Apple", ja: "Apple" },
+    Row { key: Key::WelcomeModalEmail, en: "Email", es: "Correo", pt_br: "E-mail", de: "E-Mail", fr: "E-mail", ar: "البريد الإلكتروني", zh_hans: "电子邮箱", ja: "メール" },
     Row { key: Key::WelcomeModalEmailLink, en: "or continue with email", es: "o continuar con correo electrónico", pt_br: "ou continuar com e-mail", de: "oder mit E-Mail fortfahren", fr: "ou continuer par e-mail", ar: "أو المتابعة بالبريد الإلكتروني", zh_hans: "或使用电子邮箱继续", ja: "またはメールアドレスで続ける" },
     Row { key: Key::WelcomeModalEmailSignInLink, en: "or sign in with email", es: "o iniciar sesión con correo electrónico", pt_br: "ou entrar com e-mail", de: "oder mit E-Mail anmelden", fr: "ou se connecter par e-mail", ar: "أو تسجيل الدخول بالبريد الإلكتروني", zh_hans: "或使用电子邮箱登录", ja: "またはメールアドレスでサインイン" },
     Row { key: Key::WelcomeModalFootOffline, en: "You can create an account or sign in later in Settings.", es: "Puedes crear una cuenta o iniciar sesión más adelante en Configuración.", pt_br: "Você pode criar uma conta ou entrar depois em Configurações.", de: "Du kannst später in den Einstellungen ein Konto erstellen oder dich anmelden.", fr: "Vous pourrez créer un compte ou vous connecter plus tard dans les paramètres.", ar: "يمكنك إنشاء حساب أو تسجيل الدخول لاحقًا من الإعدادات.", zh_hans: "你也可以稍后在设置中创建账户或登录。", ja: "アカウントの作成やサインインはあとから設定で行えます。" },
