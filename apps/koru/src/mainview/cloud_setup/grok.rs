@@ -701,13 +701,15 @@ impl MainView {
         };
         match p.action {
             Action::Route { local_vm } => {
-                if !local_vm && self.testing_bot_plans() && !self.cloud_watch.routes.account_pod() {
-                    return self.open_cloud_setup(Err(
-                        "No account Pod is available. Choose Test Pod checkout to simulate a deployment.",
-                    ));
-                }
                 if self.confirm.is_some() {
                     return self.open_cloud_setup(Err("Finish the open question and try again."));
+                }
+                if !local_vm
+                    && self.offers_pod_plans()
+                    && !selection.starts_with("r1.")
+                    && (!self.cloud_watch.routes.account_pod() || pods.is_empty())
+                {
+                    return self.offer_pod_plans(p.selected.id);
                 }
                 let routes = &self.cloud_watch.routes;
                 let bot = p.selected.id.as_uuid();

@@ -8218,11 +8218,13 @@ shows **Ready to move local**, choose **Move local** from its menu or
 Review paused Routines before enabling them.
 
 For a simulation, choose **Test Pod checkout** in the Bot’s menu.
-Checkout always uses Stripe test mode. You can also choose **Cloud** in **New Bot** and
-open **View Shared** or **View Full VM**. Choose Micro or Small in the
-browser while your draft stays open. New subscribers get one seven-day
-trial across all four Pods. Checkout requires a test card and simulates monthly billing unless
-you cancel. You can finish creating your Bot separately.
+In **New Bot**, choose **Cloud → View plans in browser**. Choose Shared or
+Full VM and a size to see its resources and monthly price. The local rehearsal
+offers Micro and Small in both families and a seven-day trial for eligible
+accounts. Hosted Nightly offers Shared Micro with a test payment.
+Choose **Return to Koru** from the ready screen. A new Bot draft stays open.
+For an existing Bot on hosted Nightly, select the assigned Pod and confirm
+**Move**. Local checkout simulates the subscription and keeps the Bot here.
 
 If an internal test build asks you to **Connect to the Cloud Bots test**,
 use the same test account in Koru and the dashboard. Choose **Connect desktop**

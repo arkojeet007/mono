@@ -1229,7 +1229,7 @@ impl MainView {
     }
 
     pub(super) fn maintain_cloud_check(&mut self) -> bool {
-        self.maintain_foreground_check() | self.maintain_shared_moves()
+        self.maintain_foreground_check() | self.maintain_shared_moves() | self.finish_pod_return()
     }
 
     fn maintain_shared_moves(&mut self) -> bool {

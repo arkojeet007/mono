@@ -5211,6 +5211,7 @@ dependencies = [
  "koru-log",
  "koru-native-notifications",
  "koru-oauth-credentials",
+ "koru-oauth-loopback",
  "koru-recording",
  "koru-recurrence",
  "koru-runs-ui",

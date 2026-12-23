@@ -265,7 +265,7 @@ impl MainView {
                     self.open_new_bot_dialog();
                 }
                 if signed_in {
-                    let checkout = self.testing_bot_plans();
+                    let checkout = self.offers_pod_plans();
                     if let Some(dialog) = &mut self.first_bot.dialog {
                         dialog.cloud = true;
                         dialog.checkout = checkout;

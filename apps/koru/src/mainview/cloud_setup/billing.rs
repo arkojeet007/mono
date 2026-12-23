@@ -15,6 +15,7 @@ const CHECK: &str = "http://localhost:3000/api/cloud-bots/desktop";
 #[derive(Default)]
 pub(super) struct Sandbox {
     link: Option<Link>,
+    returning: Option<PodReturn>,
 }
 struct Link {
     owner: (u64, String),
@@ -32,20 +33,27 @@ impl Link {
         );
         Self { owner, token }
     }
-    fn url(&self) -> String {
+    fn challenge(&self) -> String {
         let challenge = hash(&self.token);
         let binding = hash(&format!("{challenge}:{}", self.owner.1));
-        format!("{DASHBOARD}?desktop={challenge}.{binding}")
+        format!("{challenge}.{binding}")
     }
-    fn checkout_url(&self, desktop: bool) -> String {
-        let plan = if desktop { "desktop" } else { "light" };
-        format!("{}&plan={plan}", self.url())
+    fn url(&self) -> String {
+        format!("{DASHBOARD}?desktop={}", self.challenge())
     }
 }
+mod plans;
+use plans::PodReturn;
+
 impl Sandbox {
     pub(super) fn configured() -> Option<Self> {
         // Test checkout is independent of the signed-in account's hosted Pod.
-        ReleaseChannel::this_build_is_internal().then(Self::default)
+        let nightly = ReleaseChannel::of_this_build() == ReleaseChannel::Nightly
+            && crate::website::origin_from(
+                koru_env::value(koru_env::name::KORU_SUPPORT_URL).as_deref(),
+            )
+            .is_some_and(|url| url.starts_with("https://"));
+        (ReleaseChannel::this_build_is_internal() || nightly).then(Self::default)
     }
 }
 
@@ -217,24 +225,11 @@ fn check(action: Action, token: &str) -> Option<Outcome> {
 
 impl MainView {
     pub(in crate::mainview) fn testing_bot_plans(&self) -> bool {
-        self.cloud_watch.billing.is_some()
+        ReleaseChannel::this_build_is_internal() && self.offers_pod_plans()
     }
-    /// Open the plan review without creating a Bot or dismissing its draft.
-    pub(in crate::mainview) fn open_draft_checkout(&mut self, desktop: bool) -> bool {
-        let Some(owner) = self.move_account() else {
-            return self.open_cloud_setup(Err("Sign in again to choose a Cloud Bots plan."));
-        };
-        let Some(sandbox) = self.cloud_watch.billing.as_mut() else {
-            return false;
-        };
-        if sandbox.link.as_ref().is_none_or(|l| l.owner != owner) {
-            sandbox.link = Some(Link::new(owner));
-        }
-        let url = sandbox.link.as_ref().unwrap().checkout_url(desktop);
-        if koru_editor::browser::open(&url).is_err() {
-            return self.open_cloud_setup(Err("Couldn’t open the test dashboard."));
-        }
-        true
+
+    pub(in crate::mainview) fn offers_pod_plans(&self) -> bool {
+        self.cloud_watch.billing.is_some()
     }
     fn show_plan_question(&mut self, prompt: Prompt) -> bool {
         self.confirm = Some((prompt.dialog(), ConfirmSubject::TestBotPlan(prompt)));

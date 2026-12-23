@@ -181,11 +181,11 @@ impl MainView {
                 true
             }
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
-            Outcome::Subscribe { desktop } => self.open_draft_checkout(desktop),
+            Outcome::Subscribe => self.open_pod_plans(None),
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             Outcome::ChooseCloud => {
                 if self.cloud_choice_signed_in(super::cloud_setup::CloudEntry::Draft) {
-                    let checkout = self.testing_bot_plans();
+                    let checkout = self.offers_pod_plans();
                     if let Some(dialog) = &mut self.first_bot.dialog {
                         dialog.cloud = true;
                         dialog.checkout = checkout;
@@ -237,14 +237,14 @@ impl MainView {
     fn settle_bots_empty(&mut self, outcome: Outcome) -> bool {
         match outcome {
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
-            Outcome::Subscribe { desktop } => self.open_draft_checkout(desktop),
+            Outcome::Subscribe => self.open_pod_plans(None),
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             Outcome::ChooseCloud => {
                 if self.cloud_choice_signed_in(super::cloud_setup::CloudEntry::Draft)
                     && let Some((dialog, _)) = self.first_bot.embedded.borrow_mut().as_mut()
                 {
                     dialog.cloud = true;
-                    dialog.checkout = self.testing_bot_plans();
+                    dialog.checkout = self.offers_pod_plans();
                 }
                 true
             }

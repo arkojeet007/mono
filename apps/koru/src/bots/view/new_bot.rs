@@ -133,8 +133,7 @@ pub(crate) const DICEBEAR_URL: &str = "https://www.dicebear.com/";
 pub(crate) const RUNS: Key = Key::surface(SURFACE, "runs");
 pub(crate) const THIS_DEVICE: Key = Key::surface(SURFACE, "this-device");
 pub(crate) const CLOUD: Key = Key::surface(SURFACE, "cloud");
-const SUBSCRIBE_LIGHT: Key = Key::surface(SURFACE, "subscribe-light");
-const SUBSCRIBE_DESKTOP: Key = Key::surface(SURFACE, "subscribe-desktop");
+const VIEW_PLANS: Key = Key::surface(SURFACE, "view-pod-plans");
 pub(super) const CLOUD_AVAILABLE: bool = cfg!(all(windows, feature = "cloud-bot-preview"));
 pub(crate) const LOCAL_NOTE: Key = Key::surface(SURFACE, "local-note");
 pub(crate) const CLOUD_NOTE: Key = Key::surface(SURFACE, "cloud-note");
@@ -377,7 +376,7 @@ pub(crate) enum Outcome {
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
     ChooseCloud,
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
-    Subscribe { desktop: bool },
+    Subscribe,
 }
 
 /// What the dialog publishes to an assistive technology: its controls as
@@ -976,64 +975,29 @@ impl NewBotDialog {
     /// Cloud is a draft preference. Only a confirmed move changes placement.
     fn runs(&self, engine: &mut TextEngine) -> El {
         let editable = self.form().is_some_and(|form| form.editable());
-        let track = device_track(self.lang, editable, self.cloud, editable)
-            .child(Self::sentence(
-                "New bot local note",
-                LOCAL_NOTE,
-                if self.cloud && self.checkout {
-                    "Choose a Koru Pod size in your browser. New subscribers get 7 days free. Test checkout simulates monthly billing and keeps your bots here.".into()
-                } else if !self.cloud_supported() {
-                    "Choose a provider that supports cloud Bots.".into()
-                } else if self.cloud {
-                    "After you create your bot, review its cloud options. It stays on this device until the move finishes.".into()
-                } else {
-                    self.words(Words::BotsNewBotLocalNote)
-                },
-                Ink::Secondary,
-            ));
+        let track = device_track(self.lang, editable, self.cloud, editable);
         if self.cloud && self.checkout {
-            let mut plans = track;
-            for (key, label, price, detail) in [
-                (
-                    SUBSCRIBE_LIGHT,
-                    "View Shared",
-                    "Micro $9.99 · Small $19.99/month",
-                    "Shared compute for agents, previews and Routines.",
-                ),
-                (
-                    SUBSCRIBE_DESKTOP,
-                    "View Full VM",
-                    "Micro $24.99 · Small $49.99/month",
-                    "Private Linux machine for desktop apps, builds and browser testing.",
-                ),
-            ] {
-                plans = plans.child(
-                    row("New bot cloud plan")
-                        .items_center()
-                        .gap(Space::S2)
-                        .child(
-                            col("New bot plan details")
-                                .fill()
-                                .gap(Space::S0_5)
-                                .child(text(price.to_owned()).named("New bot monthly price"))
-                                .child(
-                                    text(detail.to_owned())
-                                        .named("New bot plan description")
-                                        .role(roles::META)
-                                        .ink(Ink::Secondary)
-                                        .wrap(),
-                                ),
-                        )
-                        .child(self.button(
-                            engine,
-                            "New bot subscribe",
-                            key,
-                            label.into(),
-                            ActionStyle::Secondary,
-                            !editable,
-                        )),
-                );
-            }
+            let mut plans = track.child(
+                col("New bot Pod plans")
+                    .gap(Space::S2)
+                    .child(text("Choose a Cloud Pod").role(roles::POPOVER_HEADING))
+                    .child(text("From $9.99/month"))
+                    .child(Self::sentence(
+                        "Pod plan details",
+                        LOCAL_NOTE,
+                        "Compare sizes in your browser. You can use one Pod for several bots."
+                            .into(),
+                        Ink::Secondary,
+                    ))
+                    .child(row("Pod plan actions").child(spacer()).child(self.button(
+                        engine,
+                        "View Pod plans",
+                        VIEW_PLANS,
+                        "View plans in browser".into(),
+                        ActionStyle::Primary,
+                        !editable,
+                    ))),
+            );
             if !self.cloud_supported() {
                 plans = plans.child(Self::sentence(
                     "New bot provider requirement",
@@ -1042,8 +1006,19 @@ impl NewBotDialog {
                     Ink::Secondary,
                 ));
             }
-            plans
-        } else if CLOUD_AVAILABLE {
+            return plans;
+        }
+        let track = track.child(Self::sentence(
+            "New bot local note", LOCAL_NOTE,
+            if !self.cloud_supported() {
+                "Choose a provider that supports cloud Bots.".into()
+            } else if self.cloud {
+                "After you create your bot, review its cloud options. It stays on this device until the move finishes.".into()
+            } else {
+                self.words(Words::BotsNewBotLocalNote)
+            }, Ink::Secondary,
+        ));
+        if CLOUD_AVAILABLE {
             track
         } else {
             track.child(cloud_note(self.lang))
@@ -1828,14 +1803,7 @@ impl NewBotDialog {
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             k if k == CLOUD && !self.cloud => return Outcome::ChooseCloud,
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
-            k if self.cloud
-                && self.checkout
-                && [SUBSCRIBE_LIGHT, SUBSCRIBE_DESKTOP].contains(&k) =>
-            {
-                return Outcome::Subscribe {
-                    desktop: k == SUBSCRIBE_DESKTOP,
-                };
-            }
+            k if self.cloud && self.checkout && k == VIEW_PLANS => return Outcome::Subscribe,
             k if k == THIS_DEVICE && self.cloud => {
                 self.cloud = false;
                 true
@@ -1920,8 +1888,7 @@ impl NewBotDialog {
             CREDIT,
             JOIN_WAITLIST,
             CLOUD,
-            SUBSCRIBE_LIGHT,
-            SUBSCRIBE_DESKTOP,
+            VIEW_PLANS,
             THIS_DEVICE,
             MANAGE_AGENTS,
             AGENT_SETTINGS,

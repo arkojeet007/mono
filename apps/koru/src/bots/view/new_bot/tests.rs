@@ -712,16 +712,14 @@ fn cloud_subscriptions_preserve_the_draft_and_never_send_create() {
     let mut fx = open();
     fx.dialog.type_name("Scout");
     fx.dialog.cloud = true;
-    assert!(!fx.has(SUBSCRIBE_LIGHT));
+    assert!(!fx.has(VIEW_PLANS));
     fx.dialog.checkout = true;
-    for (key, desktop) in [(SUBSCRIBE_LIGHT, false), (SUBSCRIBE_DESKTOP, true)] {
-        assert!(fx.dialog.tab_stops().contains(&key));
-        assert!(NewBotDialog::enter_presses(key));
-        assert_eq!(fx.press(key), Outcome::Subscribe { desktop });
-        assert_eq!(fx.dialog.name(), "Scout");
-    }
+    assert!(fx.dialog.tab_stops().contains(&VIEW_PLANS));
+    assert!(NewBotDialog::enter_presses(VIEW_PLANS));
+    assert_eq!(fx.press(VIEW_PLANS), Outcome::Subscribe);
+    assert_eq!(fx.dialog.name(), "Scout");
     assert_eq!(fx.press(THIS_DEVICE), Outcome::Changed);
-    assert!(!fx.has(SUBSCRIBE_LIGHT) && !fx.has(SUBSCRIBE_DESKTOP));
+    assert!(!fx.has(VIEW_PLANS));
     fx.nothing_sent();
 }
 

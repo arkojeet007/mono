@@ -43,6 +43,8 @@ pub(super) enum ConfirmSubject {
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
     SignInForCloudMove,
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    ReviewPodPlans(koru_ai_core::bots::BotId),
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
     TestBotPlan(super::cloud_setup::billing::Prompt),
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
     SwitchCloudMode {
@@ -1071,6 +1073,8 @@ impl MainView {
             ConfirmSubject::SignInForCloudMove => {
                 unreachable!("handled above");
             }
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            ConfirmSubject::ReviewPodPlans(bot) => return self.open_pod_plans(Some(bot)),
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             ConfirmSubject::TestBotPlan(prompt) => return self.answer_plan_test(prompt, false),
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
