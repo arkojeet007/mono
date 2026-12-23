@@ -1011,3 +1011,66 @@ fn several_pictures_step_back_and_forward() {
         Outcome::Previous
     );
 }
+
+/// On a HiDPI screen, a bitmap's 100% size maps one image pixel to one
+/// physical display pixel (`natural / display_scale` logical pixels), so a
+/// screenshot opens crisp rather than enlarged by the OS scale factor, while
+/// screen-reader metadata still reports the file's pixel dimensions.
+#[test]
+fn a_bitmap_at_hidpi_sizes_100_percent_to_1_to_1_physical_pixels() {
+    let mut engine = TextEngine::new();
+    // 900×600 overflows the 804×420 fit room at 1×, but fits at 600×400
+    // logical pixels on a 1.5× display.
+    let mut v = bitmap_viewer(900, 600);
+    assert!(v.zoom() < 1.0, "at 1x it starts fitted: {}", v.zoom());
+
+    v.draw(&mut Scene::new(), Affine::scale(1.5), &mut engine);
+    assert!((v.display_scale() - 1.5).abs() < 1e-6);
+    assert_eq!(v.zoom(), 1.0, "fits at 1:1 physical pixels on 1.5x");
+    let rect = v.picture_rect();
+    assert!(
+        close_to(rect.w, 600.0) && close_to(rect.h, 400.0),
+        "600×400 logical = 900×600 physical on 1.5x: {rect:?}"
+    );
+    assert!(
+        v.semantics(Lang::En)
+            .description
+            .as_deref()
+            .is_some_and(|d| d.contains("900") && d.contains("600")),
+        "semantics still reports the file's pixel size: {:?}",
+        v.semantics(Lang::En).description
+    );
+
+    // A picture that still overflows at 1.5× fits against its HiDPI logical
+    // size, and ActualSize lands at 1:1 physical pixels across monitor changes.
+    let mut large = bitmap_viewer(3000, 1500);
+    large.set_display_scale(1.5);
+    // 2000×1000 logical against 804×420 room: 804 / 2000 = 0.402.
+    assert!((large.zoom() - 0.402).abs() < 1e-6, "{}", large.zoom());
+    large.actual_size();
+    let rect = large.picture_rect();
+    assert!(
+        close_to(rect.w, 2000.0) && close_to(rect.h, 1000.0),
+        "100% on 1.5x is 2000×1000 logical (= 3000×1500 physical): {rect:?}"
+    );
+
+    // Moving to a 2× monitor keeps 100% at 1:1 physical pixels (1500×750 logical).
+    large.set_display_scale(2.0);
+    assert_eq!(large.zoom(), 1.0);
+    let rect = large.picture_rect();
+    assert!(
+        close_to(rect.w, 1500.0) && close_to(rect.h, 750.0),
+        "100% on 2x is 1500×750 logical (= 3000×1500 physical): {rect:?}"
+    );
+}
+
+/// Diagrams are laid out in logical pixels and repainted as vectors at every
+/// zoom, so OS display scale does not shrink their 100% logical bounds.
+#[test]
+fn a_diagram_is_unaffected_by_display_scale() {
+    let mut diagram = viewer(400.0, 300.0);
+    let before = diagram.picture_rect();
+    diagram.set_display_scale(2.0);
+    assert_eq!(diagram.zoom(), 1.0);
+    assert_eq!(diagram.picture_rect(), before);
+}

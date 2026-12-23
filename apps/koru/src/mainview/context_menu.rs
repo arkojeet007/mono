@@ -89,7 +89,7 @@ pub enum MenuSubject {
     AgentTree {
         project: Option<ProjectId>,
     },
-    /// A right-click on a Koru Code worktree row.
+    /// A right-click on a Koru Projects worktree row.
     Worktree {
         project: ProjectId,
         path: String,
@@ -348,7 +348,7 @@ pub enum MenuAction {
     /// nothing on disk does. Refused while the project has running sessions,
     /// with the sentence saying so where the row is.
     DeleteProject,
-    /// Create a new Git worktree under this project (Koru Code).
+    /// Create a new Git worktree under this project (Koru Projects).
     CodeNewWorktree,
     /// Open the Remove worktree safety check and confirmation dialog.
     CodeRemoveWorktree,
@@ -362,9 +362,9 @@ pub enum MenuAction {
     CodeCopyPath,
     /// Open a project's GitHub repository (or a worktree's branch) in the browser.
     CodeViewInGitHub,
-    /// Switch a Koru Code terminal tab to its Chat UI.
+    /// Switch a Koru Projects terminal tab to its Chat UI.
     SwitchToChatUi,
-    /// Switch a Koru Code chat tab to its Terminal UI.
+    /// Switch a Koru Projects chat tab to its Terminal UI.
     SwitchToTerminalUi,
     /// **Delete a run** (P7a): into the workspace's Trash, from where it
     /// comes back whole. What the Trash's own empty does to it afterwards
@@ -806,15 +806,6 @@ fn chat_filter_value(unread: bool) -> &'static str {
     )
 }
 
-/// A row's text, with a check before the choice that is current.
-fn checked(name: &str, on: bool) -> Cow<'static, str> {
-    Cow::Owned(if on {
-        format!("\u{2713}  {name}")
-    } else {
-        format!("\u{2003} {name}")
-    })
-}
-
 thread_local! {
     static SESSION_PROJECT_NAMES: RefCell<Vec<(ProjectId, String)>> =
         const { RefCell::new(Vec::new()) };
@@ -1120,7 +1111,7 @@ impl MenuAction {
         match self {
             // Agents (shell sessions stay).
             Self::NewAgent | Self::ActiveAgents | Self::ManageAgents => f::agents(),
-            // Koru Code: project, worktree, and Chat/Terminal UI switch actions.
+            // Koru Projects: project, worktree, and Chat/Terminal UI switch actions.
             Self::SetProjectFolder
             | Self::DeleteProject
             | Self::CodeNewWorktree
@@ -1236,8 +1227,7 @@ impl MenuAction {
                     Some("dark") => "Dark",
                     Some(other) => other,
                 };
-                let on = TERMINAL_LOOK.with(|look| look.borrow().0.as_deref() == token);
-                return checked(name, on);
+                return Cow::Borrowed(name);
             }
             MenuAction::TerminalFontIs(token) => {
                 let name = match token {
@@ -1246,8 +1236,7 @@ impl MenuAction {
                         .label()
                         .to_owned(),
                 };
-                let on = TERMINAL_LOOK.with(|look| look.borrow().1.as_deref() == token);
-                return checked(&name, on);
+                return Cow::Owned(name);
             }
             MenuAction::MoveFilesToTrash(count) => {
                 return Cow::Owned(format!("Move {count} to trash"));
@@ -1680,23 +1669,23 @@ impl MenuAction {
                 koru_workspace_host::formats::import_menu_name(id, crate::format::lang())
                     .unwrap_or(id)
             }
-            MenuAction::PopOut => "Move to New Window",
+            MenuAction::PopOut => "Move to new window",
             MenuAction::InstallMcp => "Install Koru MCP",
             MenuAction::UninstallMcp => "Remove Koru MCP",
             MenuAction::Close => "Close",
-            MenuAction::CloseOthers => "Close Other Tabs",
-            MenuAction::CloseLeft => "Close Tabs to the Left",
-            MenuAction::CloseRight => "Close Tabs to the Right",
-            MenuAction::CloseAll => "Close All Tabs",
+            MenuAction::CloseOthers => "Close other tabs",
+            MenuAction::CloseLeft => "Close tabs to the left",
+            MenuAction::CloseRight => "Close tabs to the right",
+            MenuAction::CloseAll => "Close all tabs",
             MenuAction::PinTab => "Pin tab",
             MenuAction::UnpinTab => "Unpin",
             MenuAction::ShowTabTitle => "Show title",
             MenuAction::HideTabTitle => "Hide title",
             MenuAction::SwitchToChatUi => "Switch to chat UI",
             MenuAction::SwitchToTerminalUi => "Switch to terminal UI",
-            MenuAction::RevealInExplore => "Reveal in Explore View",
+            MenuAction::RevealInExplore => "Reveal in Explore",
             MenuAction::Open => "Open",
-            MenuAction::OpenInNewWindow => "Open in New Window",
+            MenuAction::OpenInNewWindow => "Open in new window",
             // Multi-select puts the count in [`SelectionHeader`]; the row stays
             // short. "Tabs" is honest for one or many — each open is its own tab.
             MenuAction::OpenInNewTab => "Open in new tabs",
@@ -1733,7 +1722,7 @@ impl MenuAction {
                     koru_i18n::Key::ScheduleDelete,
                 ));
             }
-            MenuAction::ChangeIconAndColor => "Change Icon & Color",
+            MenuAction::ChangeIconAndColor => "Change icon & color",
             MenuAction::ProfileSettings => {
                 koru_i18n::t(crate::format::lang(), koru_i18n::Key::SettingsTab)
             }
@@ -1749,14 +1738,14 @@ impl MenuAction {
                     koru_i18n::Key::UnpinFromRail,
                 ));
             }
-            MenuAction::Export => "Export Backup",
-            MenuAction::Archive => "Archive Workspace",
-            MenuAction::Unarchive => "Unarchive Workspace",
-            MenuAction::RestoreWorkspace => "Restore Workspace",
-            MenuAction::Delete => "Delete Workspace",
-            MenuAction::MoveWorkspaceUp => "Move Up",
-            MenuAction::MoveWorkspaceDown => "Move Down",
-            MenuAction::MoveToProfile => "Move to Profile",
+            MenuAction::Export => "Export backup",
+            MenuAction::Archive => "Archive workspace",
+            MenuAction::Unarchive => "Unarchive workspace",
+            MenuAction::RestoreWorkspace => "Restore workspace",
+            MenuAction::Delete => "Delete workspace",
+            MenuAction::MoveWorkspaceUp => "Move up",
+            MenuAction::MoveWorkspaceDown => "Move down",
+            MenuAction::MoveToProfile => "Move to profile",
             MenuAction::CopyWorkspaceId => "Copy ID",
             MenuAction::CopyUrl => "Copy URL",
             MenuAction::Attributes => "Attributes",
@@ -1876,7 +1865,6 @@ impl MenuAction {
         match self {
             MenuAction::NewShell => Some('s'),
             MenuAction::NewAgent => Some('a'),
-            MenuAction::Move => Some('m'),
             _ => None,
         }
     }
@@ -2300,6 +2288,12 @@ impl koru_ui::MenuItem for MenuAction {
             Self::BotArchived(on) => Some(*on),
             Self::ChatUnread { selected, .. } => Some(*selected),
             Self::ThreadPick(pick) => pick.selected,
+            Self::TerminalThemeIs(token) => {
+                Some(TERMINAL_LOOK.with(|look| look.borrow().0.as_deref() == *token))
+            }
+            Self::TerminalFontIs(token) => {
+                Some(TERMINAL_LOOK.with(|look| look.borrow().1.as_deref() == *token))
+            }
             _ => None,
         }
     }
@@ -2979,7 +2973,7 @@ pub fn agent_tree_items(project: bool, has_git: bool, has_github: bool) -> Vec<M
     items
 }
 
-/// Context menu items for a Koru Code worktree row (Frame 6 of
+/// Context menu items for a Koru Projects worktree row (Frame 6 of
 /// `koru-code-experience.pen`).
 pub fn worktree_items(
     can_open: bool,
@@ -3669,6 +3663,72 @@ impl std::ops::DerefMut for ContextMenu {
     }
 }
 
+impl MenuSubject {
+    /// Contextual right-click / row-action menus (Lane 1) stay text-only so
+    /// every label shares one clean left rail. App chrome, launchers and
+    /// pickers (Lane 2) keep their leading icons.
+    pub fn is_text_only(&self) -> bool {
+        matches!(
+            self,
+            Self::Tab(_)
+                | Self::Nodes(_)
+                | Self::Files(_)
+                | Self::PageAttachment { .. }
+                | Self::Worktree { .. }
+                | Self::AgentTree { .. }
+                | Self::AgentSession { .. }
+                | Self::AgentRuns { .. }
+                | Self::AgentSchedules { .. }
+                | Self::AiChat { .. }
+                | Self::Task { .. }
+                | Self::Tasks { .. }
+                | Self::List(_)
+                | Self::RailTarget(_)
+                | Self::Workspace(_)
+                | Self::Profile(_)
+                | Self::Trashed(_)
+                | Self::Trash
+                | Self::RunPill { .. }
+                | Self::Routine { .. }
+                | Self::BotConversation { .. }
+        )
+    }
+}
+
+/// Never hide swatches, brand marks or reserved avatar slots — those leading
+/// visuals *are* the picker's content (e.g. a list heading's colour picker).
+fn menu_is_text_only(subject: &MenuSubject, items: &[MenuAction]) -> bool {
+    use koru_ui::MenuItem as _;
+    subject.is_text_only()
+        && !items.iter().any(|item| {
+            item.swatch().is_some() || item.brand_icon().is_some() || item.reserved_lead() > 0.0
+        })
+}
+
+/// Submenus that are Lane 2 pickers or launchers keep their leading icons and
+/// swatches even when opened from a text-only parent menu.
+fn submenu_keeps_icons(items: &[MenuAction]) -> bool {
+    items.iter().any(|a| {
+        matches!(
+            a,
+            MenuAction::AttributeTags
+                | MenuAction::AttributeColor
+                | MenuAction::AttributeDue
+                | MenuAction::AttributePriority
+                | MenuAction::ListSwatch(_)
+                | MenuAction::TerminalProfile(_)
+                | MenuAction::ActiveShells
+                | MenuAction::ActiveAgents
+                | MenuAction::ManageAgents
+                | MenuAction::ImportFiles
+                | MenuAction::ImportFormat(_)
+                | MenuAction::WindowSnapLeft
+                | MenuAction::WindowSnapRight
+                | MenuAction::WindowResetPosition
+        )
+    })
+}
+
 impl ContextMenu {
     /// Reuse this opening's native projection IDs in read-only inspection.
     /// Flyout ownership comes from the host's actual parent row, never from
@@ -3729,6 +3789,8 @@ impl ContextMenu {
                 // and larger text can still widen the panel.
                 let width = koru_ui::menu::measure_width(engine, &items).max(208.0);
                 koru_ui::Menu::at_width(anchor, items, align, width)
+            } else if menu_is_text_only(&subject, &items) {
+                koru_ui::Menu::text_only(engine, anchor, items, align)
             } else {
                 koru_ui::Menu::aligned(engine, anchor, items, align)
             },
@@ -3766,6 +3828,9 @@ impl ContextMenu {
     }
 
     /// A flyout beside its parent row — see [`koru_ui::Menu::as_submenu`].
+    /// Text-only parent menus open text-only submenus unless the submenu is a
+    /// picker or launcher whose icons/swatches carry meaning (`Attributes`,
+    /// `Color`, `Shell`, `Agents`, `Import`, `Arrange`).
     pub fn as_submenu(
         engine: &mut TextEngine,
         subject: MenuSubject,
@@ -3774,10 +3839,15 @@ impl ContextMenu {
         viewport: (f32, f32),
     ) -> Self {
         let items = shown(items);
+        let inner = if subject.is_text_only() && !submenu_keeps_icons(&items) {
+            koru_ui::Menu::as_submenu_text_only(engine, parent, items, viewport)
+        } else {
+            koru_ui::Menu::as_submenu(engine, parent, items, viewport)
+        };
         Self {
             subject,
-            instance: mint_menu_instance(items.len() + controls_total(&items)),
-            inner: koru_ui::Menu::as_submenu(engine, parent, items, viewport),
+            instance: mint_menu_instance(inner.items().len() + controls_total(inner.items())),
+            inner,
         }
     }
 

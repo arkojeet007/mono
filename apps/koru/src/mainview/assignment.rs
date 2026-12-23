@@ -126,7 +126,7 @@ impl Assignments {
 }
 
 impl MainView {
-    fn assignment_home(&self) -> Option<WorkspaceId> {
+    pub(super) fn assignment_home(&self) -> Option<WorkspaceId> {
         self.tabs()
             .active_tab()
             .home_workspace()
@@ -243,22 +243,59 @@ impl MainView {
         true
     }
 
+    /// **Feed the `@` picker everything the window can link to**: the *New
+    /// chat* row, this workspace's Bots, and the window's chats
+    /// (ADR-000-objectlinks), in that order. Each section is fed only while
+    /// its product is on, so a picker with Bots off and Koru AI on still
+    /// offers chats, and the other way round.
     pub(super) fn sync_assignment_picker(&mut self) -> bool {
-        if !koru_features::bots() {
-            return false;
-        }
-        let open = self.active_editing_leaf_ref().is_some_and(|leaf| {
-            !leaf.view().read_only
-                && matches!(&leaf.view().overlay, Overlay::Entity(picker) if !picker.move_mode && !picker.link_mode)
-        });
-        if !open {
+        if !self.object_picker_open() {
             self.assignments.picker_open = false;
             self.assignments.threads = None;
             return false;
         }
-        let Some(workspace) = self.assignment_home() else {
+        let (new_chat, chats) = self.chat_picker_sections();
+        let bots = self.assignment_picker_section();
+        let (projects, terminals) = self.place_picker_sections();
+        let sections: Vec<ExtraSection> = new_chat
+            .into_iter()
+            .chain(bots)
+            .chain(chats)
+            .chain(projects)
+            .chain(terminals)
+            .collect();
+        let Some(leaf) = self.active_editing_leaf() else {
             return false;
         };
+        let changed = leaf.set_entity_extras(sections);
+        if !koru_features::bots() {
+            return changed;
+        }
+        if let Overlay::Entity(picker) = &mut leaf.view_mut().overlay
+            && let Some(id) = picker.take_bot_thread_request()
+        {
+            let bot = self
+                .assignments
+                .bots
+                .iter()
+                .find(|b| b.id.as_uuid().to_string() == id)
+                .map(|b| b.id);
+            self.assignments.requested_bot = id;
+            self.assignments.threads =
+                background(move |c| work::threads(c, bot.ok_or(Key::AssignUnavailable)?));
+            return true;
+        }
+        changed
+    }
+
+    /// This workspace's Bots as a picker section, loading the roster once
+    /// per opening. `None` with Bots off, or before the window knows which
+    /// workspace the page belongs to.
+    fn assignment_picker_section(&mut self) -> Option<ExtraSection> {
+        if !koru_features::bots() {
+            return None;
+        }
+        let workspace = self.assignment_home()?;
         if !self.assignments.picker_open || self.assignments.scope != Some(workspace) {
             self.assignments.load(workspace);
             // A roster already on screen is usable immediately, including
@@ -281,7 +318,7 @@ impl MainView {
             }
             self.assignments.picker_open = true;
         }
-        let section = ExtraSection {
+        Some(ExtraSection {
             role: ASSIGN_BOT.into(),
             label: t(crate::format::lang(), Key::BotsMentionKind).into(),
             icon: Some(koru_draw::icons::ROBOT),
@@ -291,30 +328,13 @@ impl MainView {
                 .iter()
                 .map(|bot| ExtraChoice {
                     id: bot.id.as_uuid().to_string(),
+                    face: Some(bot.avatar),
                     title: bot.name.clone(),
                     note: None,
                 })
                 .collect(),
-        };
-        let Some(leaf) = self.active_editing_leaf() else {
-            return false;
-        };
-        let changed = leaf.set_entity_extras(section);
-        if let Overlay::Entity(picker) = &mut leaf.view_mut().overlay
-            && let Some(id) = picker.take_bot_thread_request()
-        {
-            let bot = self
-                .assignments
-                .bots
-                .iter()
-                .find(|b| b.id.as_uuid().to_string() == id)
-                .map(|b| b.id);
-            self.assignments.requested_bot = id;
-            self.assignments.threads =
-                background(move |c| work::threads(c, bot.ok_or(Key::AssignUnavailable)?));
-            return true;
-        }
-        changed
+            ..Default::default()
+        })
     }
 
     pub(super) fn open_assignment_here(&mut self, ws: &koru_core::schema::WorkspaceDoc) -> bool {

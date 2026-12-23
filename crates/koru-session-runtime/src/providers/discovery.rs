@@ -196,7 +196,7 @@ pub trait CompatibilityProbe: Send + 'static {
     fn probe(&self, limits: ProbeLimits) -> Result<AgentCapabilities, ProviderFailure>;
 
     /// The probe, and the model list its session start received when the
-    /// provider's catalog comes from the probe (`CatalogSource::Probe`).
+    /// provider can supply its catalog at startup.
     /// Keeping it costs nothing: the start already happened.
     fn probe_with_models(
         &self,

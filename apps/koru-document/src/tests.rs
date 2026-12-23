@@ -494,6 +494,7 @@ fn rich_paste_interleaves_text_and_images_in_order() {
             mime: "image/png".into(),
             width: Some(1),
             height: Some(1),
+            display_size: None,
             name: None,
         }
     }
@@ -531,6 +532,39 @@ fn rich_paste_interleaves_text_and_images_in_order() {
             .any(|a| matches!(a.value, AttrValue::Url(_))),
         "the pasted URL became a link"
     );
+}
+
+#[test]
+fn pasted_image_display_size_sets_meta_without_overwriting_true_blob_dimensions() {
+    let (mut ws, mut view) = document();
+    View::paste_images(
+        &mut view,
+        &mut ws,
+        None,
+        &[PastedImage {
+            hash: "downsized".into(),
+            mime: "image/png".into(),
+            width: Some(1600),
+            height: Some(1000),
+            display_size: Some((400, 250)),
+            name: None,
+        }],
+    );
+    let image_row = view
+        .editor
+        .body
+        .rows
+        .iter()
+        .find(|r| r.kind == Kind::Image)
+        .expect("image row");
+    let node = ws.read(image_row.id).expect("image node");
+    assert_eq!(node.meta.image_size, Some((400, 250)));
+    match node.content {
+        koru_core::Content::Blob { width, height, .. } => {
+            assert_eq!((width, height), (Some(1600), Some(1000)));
+        }
+        other => panic!("expected Blob, got {other:?}"),
+    }
 }
 
 /// Rich clipboard data used to lose the block selection when it crossed the
@@ -633,6 +667,7 @@ fn image_paste_replaces_selected_blocks() {
             mime: "image/png".into(),
             width: Some(1),
             height: Some(1),
+            display_size: None,
             name: None,
         }],
     );
@@ -5758,6 +5793,7 @@ fn png_block() -> PastedImage {
         mime: "image/png".into(),
         width: Some(300),
         height: Some(150),
+        display_size: None,
         name: None,
     }
 }

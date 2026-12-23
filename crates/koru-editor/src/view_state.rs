@@ -169,6 +169,47 @@ pub enum Reference {
     /// A Koru AI chat, and optionally one message block in it — a
     /// `koru://chat/…` link ([`ViewState::wants_chat_open`]).
     Chat(ChatTarget),
+    /// **A chat named by a chat object**, not by a link
+    /// ([`ViewState::wants_object_open`]). Its own variant because the two
+    /// open by different rules: a link may name a Bot's conversation and
+    /// opens whatever it names, while an object is always an ordinary Koru
+    /// AI chat and says why when it cannot open (ADR-000-objectlinks).
+    ChatObject(uuid::Uuid),
+    /// **A Bot named by a `koru://bot/…` link** — what a Bot object becomes
+    /// in exported Markdown, or a link somebody pasted. It opens the Bot's
+    /// tab by the rules a Bot object opens by
+    /// ([`ViewState::wants_object_open`]). A Bot has one tab, so there is no
+    /// place to choose.
+    Bot(uuid::Uuid),
+}
+
+/// **What an inline object names**: a Koru AI chat, a Bot, a project or a
+/// terminal session, by the id its record stores (ADR-000-objectlinks). Uuids
+/// rather than the owning crates' ids, for [`ChatTarget`]'s reason: this
+/// layer links none of those domains, and the container converts at its edge.
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
+pub enum ObjectRef {
+    Chat(uuid::Uuid),
+    Bot(uuid::Uuid),
+    Project(uuid::Uuid),
+    Session(uuid::Uuid),
+}
+
+impl ObjectRef {
+    /// The object a stored attribute names, if it is one of the four and its
+    /// id reads as one. A record whose id does not parse names nothing here:
+    /// it still draws its label, and a click on it does nothing.
+    pub fn of_attr(attr: &koru_core::node::Attr) -> Option<Self> {
+        use koru_core::attributes::ObjectKind;
+        let (kind, id) = koru_core::attributes::object_target(attr)?;
+        let id = uuid::Uuid::parse_str(id).ok()?;
+        Some(match kind {
+            ObjectKind::Chat => Self::Chat(id),
+            ObjectKind::Bot => Self::Bot(id),
+            ObjectKind::Project => Self::Project(id),
+            ObjectKind::Session => Self::Session(id),
+        })
+    }
 }
 
 /// A chat a link names. Uuids rather than the AI crate's ids: this layer
@@ -193,9 +234,9 @@ impl Reference {
             }
             koru_link::KoruLink::Chat { chat, block } => Self::Chat(ChatTarget { chat, block }),
             koru_link::KoruLink::Node(node) => Self::Node(NodeId::from_uuid(node)),
-            koru_link::KoruLink::Skill { .. }
-            | koru_link::KoruLink::Command { .. }
-            | koru_link::KoruLink::Bot { .. } => return None,
+            koru_link::KoruLink::Bot { bot, .. } => Self::Bot(bot),
+            // A skill and a command are things to send, not places to go.
+            koru_link::KoruLink::Skill { .. } | koru_link::KoruLink::Command { .. } => return None,
         })
     }
 }
@@ -815,6 +856,16 @@ pub struct ViewState {
     /// and where. A chat opens inside this window, never through the OS's
     /// handler for the scheme.
     pub wants_chat_open: Option<(ChatTarget, OpenWhere)>,
+    /// **An inline object** — a link to a chat, a Bot, a project or a
+    /// terminal session — that a click or an Enter asked to open, and where.
+    /// The container owns every one of those lists and every opener; the
+    /// editor holds the id and asks. A chat *object* travels here and not on
+    /// [`wants_chat_open`](Self::wants_chat_open), which stays with links.
+    pub wants_object_open: Option<(ObjectRef, OpenWhere)>,
+    /// **`/chat`, or the `@` picker's *New chat* row**: the row to start a
+    /// chat about, and its words. The container opens the chat tab; nothing
+    /// is written to the document by the editor.
+    pub wants_chat: Option<(NodeId, String)>,
     /// A reference somebody **Alt+clicked**: the container asks where to open
     /// it with the place chooser at the pointer, then opens it there. Only
     /// the reference travels — the chooser is the window's, which is the one
@@ -1126,6 +1177,11 @@ pub struct ViewState {
     /// The display scale (DPI times zoom) the last frame was drawn at, so
     /// work done off the event loop can size an image for it.
     pub drawn_scale: f64,
+    /// The OS display scale (DPI, with document zoom factored out) the last
+    /// frame was drawn at. Unresized images divide their physical pixel size by
+    /// this so they land at 1:1 physical pixels on HiDPI displays instead of
+    /// being enlarged and displayed pixelated.
+    pub display_scale: f32,
     /// The diagram whose text is open for editing in this view, if any. A
     /// reading position, like scroll — per view, never synced, and closed the
     /// moment the focus leaves the row.
@@ -1231,6 +1287,8 @@ impl Default for ViewState {
             wants_open: None,
             wants_entity_open: None,
             wants_chat_open: None,
+            wants_object_open: None,
+            wants_chat: None,
             wants_place_chooser: None,
             wants_run_open: None,
             wants_assignment_open: None,
@@ -1292,6 +1350,7 @@ impl Default for ViewState {
             pending_images: Vec::new(),
             reduced_motion: false,
             drawn_scale: 1.0,
+            display_scale: 1.0,
             diagram_text_open: None,
             diagram_requests: Vec::new(),
             wants_save_diagram_as: None,

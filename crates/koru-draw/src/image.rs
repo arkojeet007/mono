@@ -50,6 +50,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use peniko::{Blob, ImageAlphaType, ImageBrush, ImageData, ImageFormat};
+use vello::kurbo::Affine;
 
 /// A workspace id as a plain integer, so this crate stays free of the store's
 /// types. See [`ImageCache::UNSCOPED`] for the one value that is not one.
@@ -248,6 +249,65 @@ impl ImageCache {
     /// Why blob transfer is holding this hash, if the Store has said.
     pub fn hold(&self, hash: &str) -> Option<&str> {
         self.holds.get(hash).map(String::as_str)
+    }
+}
+
+/// The uniform scale factor applied by `root` (OS display scale × app zoom).
+pub fn transform_scale(root: Affine) -> f64 {
+    let [a, b, c, d, _, _] = root.as_coeffs();
+    a.hypot(b).max(c.hypot(d))
+}
+
+/// The OS display scale carried by `root`, with `zoom` factored out — never
+/// below `1.0`.
+pub fn display_scale_for(root: Affine, zoom: f32) -> f32 {
+    let zoom = f64::from(zoom).max(0.01);
+    let scale = transform_scale(root) / zoom;
+    if scale.is_finite() && scale > 1.0 {
+        scale as f32
+    } else {
+        1.0
+    }
+}
+
+/// The OS display scale carried by `root`, with Koru's display zoom factored
+/// out — never below `1.0`.
+///
+/// Unresized raster images size against this rather than against `root` as a
+/// whole: at 100% zoom a bitmap lands at 1:1 physical pixels on HiDPI screens
+/// instead of being enlarged by the OS scale factor, while display zoom
+/// (`Ctrl+=`/`−`) still scales images proportionally with text.
+pub fn display_scale(root: Affine) -> f32 {
+    display_scale_for(root, crate::theme::zoom())
+}
+
+/// Transform that maps a `width × height` raster brush into logical `area`
+/// under `root`, snapping axis-aligned origins to whole device pixels so a
+/// 1:1 bitmap lands on pixel centers rather than blurring across bilinear
+/// taps at fractional DPI.
+pub fn fitted_transform(
+    root: Affine,
+    area: crate::geometry::Rect,
+    width: u32,
+    height: u32,
+) -> Affine {
+    let [a, b, c, d, tx, ty] = root.as_coeffs();
+    let iw = width.max(1) as f64;
+    let ih = height.max(1) as f64;
+    if b == 0.0 && c == 0.0 && a > 0.0 && d > 0.0 {
+        let dev_x = (a * f64::from(area.x) + tx).round();
+        let dev_y = (d * f64::from(area.y) + ty).round();
+        Affine::new([
+            a * f64::from(area.w) / iw,
+            0.0,
+            0.0,
+            d * f64::from(area.h) / ih,
+            dev_x,
+            dev_y,
+        ])
+    } else {
+        root * Affine::translate((f64::from(area.x), f64::from(area.y)))
+            * Affine::scale_non_uniform(f64::from(area.w) / iw, f64::from(area.h) / ih)
     }
 }
 
@@ -565,5 +625,34 @@ mod tests {
             Arc::ptr_eq(&two_x, cache.get("h").expect("the master")),
             "2x wants 2048, which is above native 1500, so no mip is built"
         );
+    }
+
+    #[test]
+    fn display_scale_factors_out_zoom_and_never_drops_below_one() {
+        assert_eq!(display_scale_for(Affine::IDENTITY, 1.0), 1.0);
+        assert_eq!(display_scale_for(Affine::scale(0.5), 1.0), 1.0);
+        assert!((display_scale_for(Affine::scale(1.5), 1.0) - 1.5).abs() < 1e-5);
+        assert!((display_scale_for(Affine::scale(2.0), 1.0) - 2.0).abs() < 1e-5);
+        assert!((display_scale_for(Affine::scale(1.5 * 1.5), 1.5) - 1.5).abs() < 1e-5);
+        assert_eq!(display_scale_for(Affine::scale(1.5), 1.5), 1.0);
+    }
+
+    #[test]
+    fn fitted_transform_snaps_origin_to_whole_device_pixels_and_maps_1_to_1() {
+        // A 450x300 bitmap drawn at 300x200 logical on a 1.5x display at a
+        // fractional y lands at 1.0 device scale with an integer device origin.
+        let t = fitted_transform(
+            Affine::scale(1.5),
+            crate::geometry::Rect::new(10.0, 123.0, 300.0, 200.0),
+            450,
+            300,
+        );
+        let [a, b, c, d, tx, ty] = t.as_coeffs();
+        assert!((a - 1.0).abs() < 1e-9);
+        assert_eq!(b, 0.0);
+        assert_eq!(c, 0.0);
+        assert!((d - 1.0).abs() < 1e-9);
+        assert_eq!(tx, 15.0);
+        assert_eq!(ty, 185.0);
     }
 }

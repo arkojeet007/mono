@@ -119,7 +119,10 @@ pub struct InlineObject {
     /// identity when the text around it is edited.
     pub attr: AttrId,
     pub kind: PillKind,
-    /// The pill's caption as the document has it. **User content.**
+    /// The pill's caption as the document has it. **User content.** For a
+    /// link to a chat, a Bot, a project or a terminal session it is the kind
+    /// and the name (*Chat, Pricing objections*): the caption alone would
+    /// tell a listener the name of a thing and not what the thing is.
     pub label: String,
     /// The byte offset of the anchor character in `row.text`, so a caller can
     /// place the object in reading order among the runs.
@@ -148,7 +151,8 @@ impl InlineObject {
             | PillKind::Schedule
             | PillKind::SchedulePaused
             | PillKind::Bot(_)
-            | PillKind::Assignment(..) => Role::Link,
+            | PillKind::Assignment(..)
+            | PillKind::Object(_) => Role::Link,
             PillKind::Contact
             | PillKind::Date
             | PillKind::Quote
@@ -1087,7 +1091,10 @@ fn inline_objects(row: &Paragraph, origin: (f32, f32)) -> Vec<InlineObject> {
             Some(InlineObject {
                 attr,
                 kind: info.kind,
-                label: info.label.clone(),
+                label: match crate::pillinfo::object_kind_of(info) {
+                    Some(kind) => crate::pillinfo::object_spoken_name(kind, &info.label),
+                    None => info.label.clone(),
+                },
                 at,
                 bounds,
             })

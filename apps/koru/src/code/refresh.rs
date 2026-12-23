@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Bounded per-window refresh coordinator for Koru Code (§5, §13).
+//! Bounded per-window refresh coordinator for Koru Projects (§5, §13).
 //!
 //! Guarantees:
 //! - At most one refresh runs at a time per window.

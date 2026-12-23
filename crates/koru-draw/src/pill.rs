@@ -52,6 +52,37 @@ pub enum PillKind {
     Bot(u8),
     /// Same face and outline as a Bot mention, with locally projected status.
     Assignment(AssignmentFaces, AssignmentMark),
+    /// **A link to something that is not a page**: a Koru AI chat, a project
+    /// or a terminal session (ADR-000-objectlinks). One kind for the three,
+    /// because they draw alike — the thing's own glyph and its name, in the
+    /// document pill's neutral ink, sitting in the sentence with no inset —
+    /// and differ only in the glyph. A Bot is not one of them: it wears its
+    /// face ([`Bot`](Self::Bot)).
+    Object(ObjectGlyph),
+}
+
+/// Which thing an [`Object`](PillKind::Object) pill names, which is to say
+/// which glyph leads it. The draw crate knows nothing else about them.
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
+pub enum ObjectGlyph {
+    /// A Koru AI chat: the glyph a `koru://chat/…` link already wears.
+    Chat,
+    /// A project: the Projects view's cube.
+    Project,
+    /// A terminal session.
+    Terminal,
+}
+
+impl ObjectGlyph {
+    pub const ALL: [Self; 3] = [Self::Chat, Self::Project, Self::Terminal];
+
+    pub const fn glyph(self) -> char {
+        match self {
+            Self::Chat => crate::icons::SPARKLE,
+            Self::Project => crate::icons::CUBE,
+            Self::Terminal => crate::icons::TERMINAL,
+        }
+    }
 }
 
 /// At most three live participants are painted. Keeping the stack in the
@@ -134,7 +165,8 @@ impl PillKind {
             | Self::Skill
             | Self::Mention
             | Self::Bot(_)
-            | Self::Assignment(..) => &p.document,
+            | Self::Assignment(..)
+            | Self::Object(_) => &p.document,
             Self::Contact => &p.contact,
             Self::Date => &p.date,
             Self::Link => &p.link,
@@ -157,7 +189,9 @@ pub struct PillTextStyle {
     pub size: f32,
     pub line_height: f32,
     pub stack: &'static str,
-    /// Space for an unbreakable assignment, including its artifact action.
+    /// Space for a pill that has to fit the line it is in: an unbreakable
+    /// assignment, including its artifact action, and an inline object,
+    /// whose caption can be the opening sentence of a chat.
     assignment_width: u16,
 }
 
@@ -184,7 +218,7 @@ impl PillTextStyle {
     }
 
     pub(crate) fn width_for(self, kind: PillKind) -> u16 {
-        if matches!(kind, PillKind::Assignment(..)) {
+        if matches!(kind, PillKind::Assignment(..) | PillKind::Object(_)) {
             self.assignment_width
         } else {
             u16::MAX
@@ -314,6 +348,14 @@ pub struct PillInfo {
     pub entity: Option<String>,
 }
 
+/// **Whether a pill's avatar is faded with its caption**: a dimmed Bot — a
+/// link to a Bot this device does not have, or one that was archived or
+/// deleted (ADR-000-objectlinks). An assignment's avatar in a finished row
+/// keeps its strength, as it always has.
+pub(crate) fn fades_avatar(kind: PillKind, dimmed: bool) -> bool {
+    dimmed && matches!(kind, PillKind::Bot(_))
+}
+
 /// Paint a measured pill at its inline-box origin.
 #[allow(clippy::too_many_arguments)]
 pub fn draw(
@@ -366,10 +408,26 @@ pub fn draw(
     if let Some(avatar) = &visual.avatar {
         let diameter = visual.avatar_diameter;
         let avatar_y = y + (visual.height - diameter) * 0.5;
-        scene.append(
-            avatar,
-            Some(root * Affine::translate((icon_x as f64, avatar_y as f64))),
-        );
+        let place = root * Affine::translate((icon_x as f64, avatar_y as f64));
+        // An appended scene is painted at full strength whatever `alpha`
+        // says, so a Bot this device does not have would dim its name and
+        // keep a bright face. Its face goes through an opacity group at the
+        // caption's alpha; one avatar's worth of texture, and only for a
+        // dimmed Bot.
+        let faded = fades_avatar(kind, dimmed);
+        if faded {
+            let edge = f64::from(diameter) + 1.0;
+            crate::scene::fade_layer(
+                scene,
+                place,
+                alpha,
+                &vello::kurbo::Rect::new(-1.0, -1.0, edge, edge),
+            );
+        }
+        scene.append(avatar, Some(place));
+        if faded {
+            scene.pop_layer();
+        }
         if let PillKind::Assignment(_, mark) = kind {
             match mark {
                 AssignmentMark::Working | AssignmentMark::Attention => {
@@ -650,6 +708,8 @@ pub fn draw_icon(
         | PillKind::SchedulePaused
         | PillKind::Quote
         | PillKind::Skill
+        // An object's glyph is measured with the visual, like a run's.
+        | PillKind::Object(_)
         // A mention has no glyph: its caption starts with `@`. Never reached
         // (its slot is zero wide), and the page mark is the fallback here.
         | PillKind::Mention | PillKind::Bot(_) | PillKind::Assignment(..) => {

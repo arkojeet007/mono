@@ -247,7 +247,7 @@ impl MainView {
     }
 
     /// Launch a built-in shell or agent profile inside an explicit working
-    /// directory (used by Koru Code worktree context menus).
+    /// directory (used by Koru Projects worktree context menus).
     pub(super) fn open_session_tab_for_profile_in(
         &mut self,
         index: usize,
@@ -1354,6 +1354,7 @@ impl MainView {
                 // The Agents navigator projects this same catalog — one push,
                 // on the same wake, so the tree and the tabs cannot disagree
                 // about which sessions exist.
+                let sessions_changed = self.explore.agent_sessions() != sessions.as_slice();
                 let mut changed = self.explore.set_agent_sessions(sessions.clone());
                 let mut gone = Vec::new();
                 for (_, group) in self.panes.iter_groups_mut() {
@@ -1426,6 +1427,9 @@ impl MainView {
                 }
                 let closed = self.close_gone_session_tabs(&gone);
                 self.on_code_sessions_updated(&sessions);
+                if sessions_changed || closed {
+                    changed |= self.sync_code_surfaces();
+                }
                 changed | closed
             }
             // The project registry, for the Code navigator's groups. Names
@@ -1753,7 +1757,13 @@ impl MainView {
                 }
                 if operation == "launch"
                     && session_id.is_none()
-                    && failure.code != ErrorCode::ControllerConflict
+                    // Never fall back to a fresh session on an account refusal:
+                    // the account shown is the account used, or the work stops
+                    // (agent-accounts D12).
+                    && !matches!(
+                        failure.code,
+                        ErrorCode::ControllerConflict | ErrorCode::ProviderUnavailable
+                    )
                     && let Some(tab) = self.session_attaching
                     && self.retry_session_resume(tab)
                 {
@@ -1908,7 +1918,9 @@ impl MainView {
                     }
                     gone.push(tab_id);
                 }
-                changed | self.close_gone_session_tabs(&gone)
+                let closed = self.close_gone_session_tabs(&gone);
+                let synced = self.sync_code_surfaces();
+                changed | closed | synced
             }
             BackendEvent::Backpressure => {
                 if let Some(view) = self.active_session_view() {

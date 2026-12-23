@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! Discovery and caching of resumable sessions and conversations inside a
-//! Koru Code worktree.
+//! Koru Projects worktree.
 //!
 //! Combines:
 //! - live Koru terminal sessions running in that worktree,
@@ -63,9 +63,23 @@ pub struct WorktreeSessionItem {
     pub provider_id: String,
     pub provider_label: String,
     pub surface_label: String,
+    /// Display name of the account that owns this session (e.g. `"SL"` or
+    /// `"Default"`), shown in the Ended row subtitle when the agent has more
+    /// than one account.
+    pub account_label: Option<String>,
     pub updated_at_ms: i64,
     pub is_live: bool,
     pub target: WorktreeSessionTarget,
+}
+
+/// One agent home directory to scan for external CLI sessions (either the
+/// user's own System default / env-override home, or a Koru managed account).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentSessionSource {
+    pub dir: PathBuf,
+    /// Display name of the account owning this home when the agent has more
+    /// than one account; `None` for single-account setups.
+    pub account_label: Option<String>,
 }
 
 /// Snapshot of Koru-side chat metadata passed into the background discovery worker.
@@ -106,7 +120,6 @@ struct CachedClaudeTitle {
 
 #[derive(Clone)]
 struct CachedCodexIndex {
-    path: PathBuf,
     mtime_ms: i64,
     file_len: u64,
     names: HashMap<String, String>,
@@ -117,9 +130,9 @@ fn claude_title_cache() -> &'static Mutex<HashMap<PathBuf, CachedClaudeTitle>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn codex_index_cache() -> &'static Mutex<Option<CachedCodexIndex>> {
-    static CACHE: OnceLock<Mutex<Option<CachedCodexIndex>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(None))
+fn codex_index_cache() -> &'static Mutex<HashMap<PathBuf, CachedCodexIndex>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedCodexIndex>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 /// Compare two filesystem paths for equality, stripping Windows verbatim `\\?\`
@@ -311,6 +324,7 @@ pub fn discover_claude_sessions(
             provider_id: "agent-claude".to_owned(),
             provider_label: "Claude".to_owned(),
             surface_label: "CLI".to_owned(),
+            account_label: None,
             updated_at_ms: mtime_ms,
             is_live: false,
             target: WorktreeSessionTarget::ExternalCli {
@@ -511,6 +525,7 @@ pub fn discover_codex_sessions(
             provider_id: "agent-codex".to_owned(),
             provider_label: "Codex".to_owned(),
             surface_label: "CLI".to_owned(),
+            account_label: None,
             updated_at_ms,
             is_live: false,
             target: WorktreeSessionTarget::ExternalCli {
@@ -562,8 +577,7 @@ fn read_codex_session_index_cached(path: &Path) -> HashMap<String, String> {
     let file_len = meta.len();
 
     if let Ok(guard) = codex_index_cache().lock()
-        && let Some(cached) = guard.as_ref()
-        && cached.path == path
+        && let Some(cached) = guard.get(path)
         && cached.mtime_ms == mtime_ms
         && cached.file_len == file_len
     {
@@ -586,12 +600,14 @@ fn read_codex_session_index_cached(path: &Path) -> HashMap<String, String> {
         }
     }
     if let Ok(mut guard) = codex_index_cache().lock() {
-        *guard = Some(CachedCodexIndex {
-            path: path.to_path_buf(),
-            mtime_ms,
-            file_len,
-            names: map.clone(),
-        });
+        guard.insert(
+            path.to_path_buf(),
+            CachedCodexIndex {
+                mtime_ms,
+                file_len,
+                names: map.clone(),
+            },
+        );
     }
     map
 }
@@ -650,6 +666,7 @@ pub fn discover_antigravity_sessions(
             provider_id: "agent-antigravity".to_owned(),
             provider_label: "Antigravity".to_owned(),
             surface_label: "CLI".to_owned(),
+            account_label: None,
             updated_at_ms,
             is_live: false,
             target: WorktreeSessionTarget::ExternalCli {
@@ -740,6 +757,7 @@ pub fn discover_opencode_sessions(
             provider_id: "agent-opencode".to_owned(),
             provider_label: "OpenCode".to_owned(),
             surface_label: "CLI".to_owned(),
+            account_label: None,
             updated_at_ms: normalize_epoch_ms(updated_at),
             is_live: false,
             target: WorktreeSessionTarget::ExternalCli {
@@ -844,6 +862,7 @@ pub fn discover_worktree_sessions(
             provider_id: chat.provider_id,
             provider_label,
             surface_label: "Koru Chat".to_owned(),
+            account_label: None,
             updated_at_ms: chat.updated_at_ms,
             is_live: false,
             target: WorktreeSessionTarget::KoruChat(chat.id),
@@ -855,20 +874,35 @@ pub fn discover_worktree_sessions(
     // 2. External CLI sessions (Claude Code, Codex, Antigravity, OpenCode).
     if let Some(home) = user_home_dir() {
         let ci = platform_case_insensitive();
+        #[cfg(not(test))]
+        let accounts = crate::agent_accounts::accounts_handle();
+        #[cfg(test)]
+        let accounts = None;
+        let lang = crate::format::lang();
+        let default_fallback = koru_i18n::t(lang, koru_i18n::Key::AgentAccountSystemDefault);
+        let unnamed_fallback = koru_i18n::t(lang, koru_i18n::Key::AgentAccountUnnamed);
 
         let claude_started = Instant::now();
-        let claude_dirs = unique_agent_dirs(
+        let claude_sources = collect_agent_session_sources(
+            koru_agent_accounts::CLAUDE,
             std::env::var_os("CLAUDE_CONFIG_DIR")
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from),
             home.join(".claude"),
+            accounts.as_ref(),
+            default_fallback,
+            unnamed_fallback,
             ci,
         );
         let mut claude_items = Vec::new();
         let mut claude_hits = 0usize;
         let mut claude_parsed = 0usize;
-        for dir in &claude_dirs {
-            let (found, hits, parsed) = discover_claude_sessions(dir, worktree_path, ci);
+        for source in &claude_sources {
+            let (mut found, hits, parsed) =
+                discover_claude_sessions(&source.dir, worktree_path, ci);
+            for item in &mut found {
+                item.account_label = source.account_label.clone();
+            }
             claude_hits += hits;
             claude_parsed += parsed;
             claude_items.extend(found);
@@ -881,16 +915,24 @@ pub fn discover_worktree_sessions(
         items.extend(claude_items);
 
         let codex_started = Instant::now();
-        let codex_dirs = unique_agent_dirs(
+        let codex_sources = collect_agent_session_sources(
+            koru_agent_accounts::CODEX,
             std::env::var_os("CODEX_HOME")
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from),
             home.join(".codex"),
+            accounts.as_ref(),
+            default_fallback,
+            unnamed_fallback,
             ci,
         );
         let mut codex_items = Vec::new();
-        for dir in &codex_dirs {
-            codex_items.extend(discover_codex_sessions(dir, worktree_path, ci));
+        for source in &codex_sources {
+            let mut found = discover_codex_sessions(&source.dir, worktree_path, ci);
+            for item in &mut found {
+                item.account_label = source.account_label.clone();
+            }
+            codex_items.extend(found);
         }
         let codex_items = dedup_external_sessions(codex_items);
         stats.codex_ms = elapsed_ms(codex_started);
@@ -946,6 +988,91 @@ pub fn discover_worktree_sessions(
     );
 
     (items, stats)
+}
+
+/// Build deduplicated CLI session sources for an agent `kind` (`"claude"` or
+/// `"codex"`), covering:
+/// - any env-var override (`CLAUDE_CONFIG_DIR` / `CODEX_HOME`),
+/// - the CLI's built-in default home (`~/.claude` / `~/.codex`), and
+/// - every usable or expired Koru managed account in `accounts` (`Ready` or
+///   `NeedsSignIn`, skipping accounts still signing in or being removed).
+///
+/// Attaches `account_label` to each source when more than one account home
+/// exists for `kind`, and leaves it `None` for single-account setups.
+pub fn collect_agent_session_sources(
+    kind: &str,
+    env_override: Option<PathBuf>,
+    builtin_default: PathBuf,
+    accounts: Option<&koru_agent_accounts::Accounts>,
+    default_fallback_label: &str,
+    unnamed_fallback_label: &str,
+    case_insensitive: bool,
+) -> Vec<AgentSessionSource> {
+    let registry = accounts.map(koru_agent_accounts::Accounts::read);
+    let managed: Vec<(PathBuf, String)> = match (accounts, registry.as_ref()) {
+        (Some(accounts), Some(reg)) => reg
+            .of_kind(kind)
+            .filter(|account| {
+                matches!(
+                    account.state,
+                    koru_agent_accounts::State::Ready | koru_agent_accounts::State::NeedsSignIn
+                )
+            })
+            .map(|account| {
+                let label = account
+                    .display_name()
+                    .unwrap_or_else(|| unnamed_fallback_label.to_owned());
+                (accounts.home(kind, &account.id), label)
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let default_label = registry
+        .as_ref()
+        .and_then(|reg| reg.default_name(kind))
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or(default_fallback_label)
+        .to_owned();
+
+    let mut raw: Vec<(PathBuf, String)> = Vec::new();
+    let mut push_unique = |dir: PathBuf, label: String| {
+        let already_present = raw.iter().any(|(existing, _)| {
+            same_worktree_path(
+                &existing.to_string_lossy(),
+                &dir.to_string_lossy(),
+                case_insensitive,
+            )
+        });
+        if !already_present {
+            raw.push((dir, label));
+        }
+    };
+    if let Some(env_dir) = env_override {
+        let label = managed
+            .iter()
+            .find(|(m_dir, _)| {
+                same_worktree_path(
+                    &m_dir.to_string_lossy(),
+                    &env_dir.to_string_lossy(),
+                    case_insensitive,
+                )
+            })
+            .map(|(_, l)| l.clone())
+            .unwrap_or_else(|| default_label.clone());
+        push_unique(env_dir, label);
+    }
+    push_unique(builtin_default, default_label);
+    for (dir, label) in managed {
+        push_unique(dir, label);
+    }
+
+    let show_labels = raw.len() > 1;
+    raw.into_iter()
+        .map(|(dir, label)| AgentSessionSource {
+            dir,
+            account_label: show_labels.then_some(label),
+        })
+        .collect()
 }
 
 /// Return unique directories covering both an optional env override (e.g.

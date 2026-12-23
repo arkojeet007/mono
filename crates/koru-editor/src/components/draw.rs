@@ -919,7 +919,7 @@ fn draw_entity_panel(
             );
         }
     }
-    let hits = picker.hits.clone();
+    let hits = &picker.hits;
     let sel = picker.sel;
     let doc_capacity = picker.doc_capacity();
     let has_create_row = picker.has_create_row();
@@ -929,6 +929,17 @@ fn draw_entity_panel(
 
     let rows_y = py + band + theme::PANEL_PAD;
     draw_entity_footer(scene, root, engine, picker, px, py, pw);
+    let draw_face = |scene: &mut Scene, engine: &mut TextEngine, face, name: &str, y: f32| {
+        let size = theme::IconSize::L.px(theme::Profile::Desktop);
+        let x = px + theme::Space::S2.px(theme::Profile::Desktop);
+        let y = y + (theme::ROW_H - size) / 2.0;
+        koru_draw::face::Face::new(face, name).draw(
+            scene,
+            root,
+            engine,
+            koru_draw::geometry::Rect::new(x, y, size, size),
+        );
+    };
     if let super::entity_picker::Stage::BotThreads(threads) = &picker.stage {
         for (i, thread) in threads
             .shown
@@ -947,22 +958,30 @@ fn draw_entity_panel(
                 pw,
                 index == sel || hovered_row == Some(index),
             );
+            let inset = if let Some(face) = thread.face {
+                draw_face(scene, engine, face, &threads.anchor.title, ry);
+                32.0
+            } else {
+                theme::PANEL_PAD
+            };
             let fitted = engine.elided(
                 &thread.title,
                 theme::role::ui(),
-                pw - 2.0 * theme::PANEL_PAD,
+                pw - inset - theme::PANEL_PAD,
             );
             let row = engine.simple_layout(&fitted, theme::role::ui());
             draw_layout(
                 scene,
                 root,
                 &row,
-                px + theme::PANEL_PAD,
+                px + inset,
                 ry + (theme::ROW_H - row.height()) / 2.0,
                 Some(theme::p().text),
             );
         }
-        if threads.shown.is_empty() {
+        // Under the rows — which is under *Link to {Bot}* when nothing else
+        // is listed — the line that says where the conversations stand.
+        if threads.status_row() {
             let text = threads.error.as_deref().unwrap_or_else(|| {
                 koru_i18n::t(
                     koru_i18n::current(),
@@ -973,7 +992,16 @@ fn draw_entity_panel(
                     },
                 )
             });
-            draw_entity_status(scene, root, engine, px, rows_y, pw, text);
+            let under = threads.shown.len().saturating_sub(picker.first) as f32;
+            draw_entity_status(
+                scene,
+                root,
+                engine,
+                px,
+                rows_y + under * theme::ROW_H,
+                pw,
+                text,
+            );
         }
         if let Some(thumb) = scrollbar {
             draw_entity_scrollbar(scene, root, px, py, thumb);
@@ -1056,15 +1084,12 @@ fn draw_entity_panel(
     // The host's section stands above the documents and scrolls with them
     // as one list. With no section this is the document list alone.
     let lead = picker.lead();
-    let extras = picker.extra_shown.clone();
-    let extra_label = picker.extras.label.clone();
-    let extra_icon = picker.extras.icon.unwrap_or(icons::DOCUMENT);
     let listed = lead + hits.len();
     for i in 0..listed.saturating_sub(first).min(doc_capacity) {
         let index = first + i;
         let ry = rows_y + i as f32 * theme::ROW_H;
         let on = index == sel || hovered_row == Some(index);
-        if let Some(choice) = extras.get(index).filter(|_| index < lead) {
+        if let Some(choice) = picker.extra_shown.get(index).filter(|_| index < lead) {
             let _row = koru_draw::inspect::scope(
                 "EntityExtraChoice",
                 "part",
@@ -1073,20 +1098,27 @@ fn draw_entity_panel(
                 |_| {},
             );
             draw_row_bg(scene, root, px, ry, pw, on);
-            let glyph = engine.icon_layout(extra_icon, 15.0);
-            draw_layout(
-                scene,
-                root,
-                &glyph,
-                px + 10.0,
-                ry + 7.0,
-                Some(theme::p().row_hint),
-            );
+            let section = picker.section_of(index);
+            let extra_label = section.map_or("", |s| s.label.as_str());
+            if let Some(face) = choice.face {
+                draw_face(scene, engine, face, &choice.title, ry);
+            } else {
+                let icon = section.and_then(|s| s.icon).unwrap_or(icons::DOCUMENT);
+                let glyph = engine.icon_layout(icon, 15.0);
+                draw_layout(
+                    scene,
+                    root,
+                    &glyph,
+                    px + 10.0,
+                    ry + 7.0,
+                    Some(theme::p().row_hint),
+                );
+            }
             // What the row is, then its state: `Bot · Paused`.
             let meta = match &choice.note {
                 Some(note) if extra_label.is_empty() => note.clone(),
                 Some(note) => format!("{extra_label} \u{b7} {note}"),
-                None => extra_label.clone(),
+                None => extra_label.to_owned(),
             };
             let meta = engine.elided(&meta, theme::role::meta(), 110.0);
             let meta = engine.simple_layout(&meta, theme::role::meta());

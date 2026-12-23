@@ -660,6 +660,26 @@ impl Leaf {
         Editing::set_schedule_pills(self, schedules)
     }
 
+    /// Every inline object this leaf draws, by the key its name is pushed
+    /// under.
+    pub fn object_pill_keys(&mut self) -> Vec<(koru_core::attributes::ObjectKind, String)> {
+        Editing::object_pill_keys(self)
+    }
+
+    pub fn set_object_pills(
+        &mut self,
+        objects: &std::collections::HashMap<String, koru_editor::pillinfo::ObjectPresentation>,
+    ) -> bool {
+        Editing::set_object_pills(self, objects)
+    }
+
+    /// The inline object a click or an Enter in the document asked to open.
+    pub fn take_wants_object_open(
+        &mut self,
+    ) -> Option<(koru_editor::view_state::ObjectRef, OpenWhere)> {
+        Editing::take_wants_object_open(self)
+    }
+
     pub fn take_wants_new_page(&mut self) -> Option<String> {
         Editing::take_wants_new_page(self)
     }
@@ -811,6 +831,15 @@ impl Editing for Leaf {
     ) -> bool {
         match self {
             Self::Document(d) => d.set_schedule_pills(schedules),
+        }
+    }
+
+    fn set_object_pills(
+        &mut self,
+        objects: &std::collections::HashMap<String, koru_editor::pillinfo::ObjectPresentation>,
+    ) -> bool {
+        match self {
+            Self::Document(d) => d.set_object_pills(objects),
         }
     }
 }

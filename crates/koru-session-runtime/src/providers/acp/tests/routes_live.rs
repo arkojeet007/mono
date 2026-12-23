@@ -239,9 +239,9 @@ fn live_antigravity_route_starts_lists_models_and_leaves_no_process_when_opted_i
     assert_nothing_left(&before, "session shutdown");
 }
 
-/// Explicit acceptance only: configured catalog discovery, no ACP session/prompt.
+/// Explicit acceptance only: resolved catalog discovery, no task prompt.
 #[test]
-#[ignore = "uses the installed OpenCode configuration; explicit account acceptance only"]
+#[ignore = "uses the installed OpenCode configuration and may create an empty ACP session"]
 fn live_opencode_configured_models_without_prompt() {
     assert!(
         koru_env::switch(koru_env::name::KORU_LIVE_PROVIDER_SMOKE),
@@ -270,8 +270,18 @@ fn live_opencode_configured_models_without_prompt() {
     let started = Instant::now();
     match factory.discover_models("opencode".into(), cwd) {
         Ok(models) => eprintln!(
-            "configured_models: provider=opencode success=true count={} elapsed_ms={}",
+            "configured_models: provider=opencode success=true count={} named={} provider_labels={} elapsed_ms={}",
             models.models().len(),
+            models
+                .models()
+                .iter()
+                .filter(|model| model.name.is_some())
+                .count(),
+            models
+                .models()
+                .iter()
+                .filter(|model| model.group_name.is_some())
+                .count(),
             started.elapsed().as_millis()
         ),
         Err(error) => panic!(
@@ -284,11 +294,11 @@ fn live_opencode_configured_models_without_prompt() {
     }
 }
 
-/// Limited protocol acceptance: installed OpenCode accepts a selected connected
+/// Limited protocol acceptance: installed OpenCode accepts a selected advertised
 /// model. No MCP server or task prompt; this does not prove delegated execution.
 #[test]
-#[ignore = "uses installed OpenCode account metadata and creates an empty ACP session"]
-fn live_opencode_accepts_connected_model_config_without_mcp_or_prompt() {
+#[ignore = "uses installed OpenCode configuration and creates empty ACP sessions"]
+fn live_opencode_accepts_advertised_model_config_without_mcp_or_prompt() {
     assert!(
         koru_env::switch(koru_env::name::KORU_LIVE_PROVIDER_SMOKE),
         "explicit live-provider opt-in required"
@@ -315,11 +325,11 @@ fn live_opencode_accepts_connected_model_config_without_mcp_or_prompt() {
     let factory = AcpFactory::new(route.clone(), Arc::new(NoopAttachmentPathResolver));
     let catalog = factory
         .discover_models("opencode".into(), cwd.clone())
-        .expect("connected catalog discovery");
+        .expect("resolved catalog discovery");
     let selected = catalog
         .models()
         .first()
-        .expect("one explicit connected model required")
+        .expect("one advertised model required")
         .id
         .clone();
     let executable = resolve_probe_executable(std::ffi::OsStr::new("opencode")).unwrap();
@@ -359,7 +369,7 @@ fn live_opencode_accepts_connected_model_config_without_mcp_or_prompt() {
     })();
     let shutdown = control.shutdown();
     eprintln!(
-        "connected_model_selection: provider=opencode success={} catalog_count={} no_mcp=true no_prompt=true shutdown_success={} elapsed_ms={}",
+        "advertised_model_selection: provider=opencode success={} catalog_count={} no_mcp=true no_prompt=true shutdown_success={} elapsed_ms={}",
         result.is_ok(),
         catalog.models().len(),
         shutdown.is_ok(),
@@ -367,7 +377,7 @@ fn live_opencode_accepts_connected_model_config_without_mcp_or_prompt() {
     );
     if let Err(error) = result {
         panic!(
-            "connected_model_selection: code={} stage={:?} diagnostic={:?}",
+            "advertised_model_selection: code={} stage={:?} diagnostic={:?}",
             error.code, error.stage, error.diagnostic
         );
     }

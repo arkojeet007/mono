@@ -423,7 +423,10 @@ pub(super) fn measure(view: &mut WelcomeView) -> Layout {
         &mut hits,
     );
     let quick_bottom = quick.last().map_or(y + heading_h, |line| {
-        line.label_at.1 + koru_ui::chip::Chip::H
+        line.options
+            .iter()
+            .map(|o| o.rect.y + o.rect.h)
+            .fold(line.label_at.1 + koru_ui::chip::Chip::H, f32::max)
     }) + CardRow::PAD_Y;
     let card = Rect::new(x, y, w, quick_bottom - y);
     let customize = CustomizeLayout {
@@ -870,12 +873,32 @@ fn measure_quick(
     y += chip_h + QUICK_LINE_GAP;
 
     let sizes = quick::SIZES.iter().map(|px| px.to_string()).collect();
-    lines.push(chips(
+    let size_line = chips(
         super::QUICK_SIZE,
         y,
         sizes,
         quick::size_now(),
         Target::QuickSize,
+        engine,
+    );
+    y = size_line
+        .options
+        .iter()
+        .map(|o| o.rect.y + o.rect.h)
+        .fold(y + chip_h, f32::max)
+        + QUICK_LINE_GAP;
+    lines.push(size_line);
+
+    let icons = quick::ICONS
+        .iter()
+        .map(|pack| pack.label().to_owned())
+        .collect();
+    lines.push(chips(
+        super::QUICK_ICONS,
+        y,
+        icons,
+        Some(quick::icons_now()),
+        Target::QuickIcon,
         engine,
     ));
 

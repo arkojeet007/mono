@@ -509,3 +509,89 @@ fn probe_candidates_fall_back_when_active_managed_account_needs_sign_in() {
         .collect();
     assert_eq!(ids, vec![Some(second.id), None]);
 }
+
+#[test]
+fn launch_env_for_home_resolves_managed_system_default_custom_and_refusals() {
+    let (dir, accounts) = accounts();
+    let first = ready(&accounts, CLAUDE);
+    let second = ready(&accounts, CLAUDE);
+    assert!(accounts.set_active(CLAUDE, Some(&second.id)).unwrap());
+
+    // Update the person's CLAUDE.md so we verify D2 copy refresh on pinned resume.
+    let person_claude = dir.path().join("person").join(CLAUDE);
+    std::fs::write(person_claude.join("CLAUDE.md"), b"updated").unwrap();
+
+    // 1. Pinned to managed account `first` while `second` is active.
+    let first_home = accounts.home(CLAUDE, &first.id);
+    let managed = accounts
+        .launch_env_for_home(CLAUDE, &first_home)
+        .unwrap()
+        .unwrap();
+    match managed {
+        HomeLaunchEnv::Managed(env) => {
+            assert_eq!(env.account, first.id);
+            assert_eq!(
+                env.set,
+                vec![(
+                    "CLAUDE_CONFIG_DIR".into(),
+                    first_home.clone().into_os_string()
+                )]
+            );
+            assert!(env.unset.contains(&"ANTHROPIC_API_KEY".into()));
+        }
+        other => panic!("expected Managed, got {other:?}"),
+    }
+    assert_eq!(
+        std::fs::read(first_home.join("CLAUDE.md")).unwrap(),
+        b"updated",
+        "D2 copies refreshed for pinned managed account"
+    );
+
+    // 2. Pinned to System default while managed account `second` is active:
+    //    must unset CLAUDE_CONFIG_DIR rather than setting it explicitly (D1).
+    assert_eq!(
+        accounts.launch_env_for_home(CLAUDE, &person_claude),
+        Ok(Some(HomeLaunchEnv::SystemDefault {
+            unset_home: "CLAUDE_CONFIG_DIR".into(),
+        }))
+    );
+
+    // 3. Pinned to an explicit custom directory outside accounts_dir.
+    let custom_dir = dir.path().join("custom-claude");
+    std::fs::create_dir_all(&custom_dir).unwrap();
+    assert_eq!(
+        accounts.launch_env_for_home(CLAUDE, &custom_dir),
+        Ok(Some(HomeLaunchEnv::CustomHome {
+            var: "CLAUDE_CONFIG_DIR".into(),
+            path: custom_dir.clone(),
+        }))
+    );
+
+    // 4. Pinned to a managed account needing sign-in refuses (never falls back to `second`).
+    assert!(accounts.mark_needs_sign_in(&first.id).unwrap());
+    assert_eq!(
+        accounts.launch_env_for_home(CLAUDE, &first_home),
+        Err(LaunchRefusal::NeedsSignIn)
+    );
+
+    // 5. Pinned to a removed managed account's folder refuses as Unavailable.
+    accounts.remove(&first.id).unwrap();
+    assert_eq!(
+        accounts.launch_env_for_home(CLAUDE, &first_home),
+        Err(LaunchRefusal::Unavailable)
+    );
+
+    // 6. Codex works symmetrically; unsupported agents return Ok(None).
+    let codex_acc = ready(&accounts, CODEX);
+    assert!(accounts.set_active(CODEX, Some(&codex_acc.id)).unwrap());
+    assert_eq!(
+        accounts.launch_env_for_home(CODEX, &dir.path().join("person").join(CODEX)),
+        Ok(Some(HomeLaunchEnv::SystemDefault {
+            unset_home: "CODEX_HOME".into(),
+        }))
+    );
+    assert_eq!(
+        accounts.launch_env_for_home("opencode", &custom_dir),
+        Ok(None)
+    );
+}

@@ -1516,6 +1516,7 @@ fn the_diagram_row_is_offered_only_where_code_is() {
         task_capable: true,
         task: false,
         voice: false,
+        existing_block: true,
     };
     let without = Allows {
         code: false,

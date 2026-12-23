@@ -199,7 +199,7 @@ impl ChipMenu {
     fn edit_label(self) -> &'static str {
         match self {
             Self::Tag => "Edit tags",
-            Self::Color => "Edit colour",
+            Self::Color => "Edit color",
             Self::Due => "Edit due date",
             Self::Priority => "Edit priority",
             Self::List => "Edit list",
@@ -209,7 +209,7 @@ impl ChipMenu {
     fn clear_label(self) -> &'static str {
         match self {
             Self::Tag => "Remove tag",
-            Self::Color => "Clear colour",
+            Self::Color => "Clear color",
             Self::Due => "Clear due date",
             Self::Priority => "Clear priority",
             Self::List => "Remove from list",
@@ -452,14 +452,14 @@ pub fn open(
             (viewport_w - toolbar_w - EDGE_MARGIN).max(EDGE_MARGIN),
         );
         let y = at.1.max(chrome_h + EDGE_MARGIN + bubble::height() + GAP);
-        menu::Menu::new(Rect::new(x, y, toolbar_w, 0.0), width)
+        menu::Menu::text_only(Rect::new(x, y, toolbar_w, 0.0), width)
     } else {
         // Cursor-style: top-left near the press, clamped so the panel stays on screen.
         let x = at.0.clamp(
             EDGE_MARGIN,
             (viewport_w - width - EDGE_MARGIN).max(EDGE_MARGIN),
         );
-        menu::Menu::new(Rect::new(x, at.1, 0.0, 0.0), width)
+        menu::Menu::text_only(Rect::new(x, at.1, 0.0, 0.0), width)
     }
 }
 
@@ -2556,14 +2556,20 @@ mod tests {
             None,
             PillContext::AttachmentTrashed,
         );
-        let edit_w = menu::measure_width(&mut engine, &edit);
-        let short_w = menu::measure_width(&mut engine, &short);
+        let edit_w = menu::measure_width_text_only(&mut engine, &edit);
+        let short_w = menu::measure_width_text_only(&mut engine, &short);
         assert!(
             short_w < edit_w,
             "restore-only {short_w} should be narrower than edit {edit_w}"
         );
         assert!(short_w >= menu::MIN_W);
         assert!(edit_w <= menu::MAX_W);
+        assert!(
+            edit_w < menu::measure_width(&mut engine, &edit) || edit_w == menu::MAX_W,
+            "text-only measurement omits the icon gutter"
+        );
+        assert_eq!(ChipMenu::Color.edit_label(), "Edit color");
+        assert_eq!(ChipMenu::Color.clear_label(), "Clear color");
     }
 
     #[test]
@@ -2573,6 +2579,7 @@ mod tests {
         assert_eq!(menu.anchor.x, at.0);
         assert_eq!(menu.anchor.w, 0.0);
         assert_eq!(menu.width, 200.0);
+        assert!(!menu.shows_icons());
     }
 
     #[test]

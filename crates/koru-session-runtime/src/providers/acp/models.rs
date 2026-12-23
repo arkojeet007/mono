@@ -9,94 +9,35 @@ use koru_session_protocol::{
 };
 use std::{ffi::OsString, path::PathBuf, sync::Arc};
 
-mod accounts;
-
-const DISCOVERY_BUDGET: Duration = Duration::from_secs(25);
-
-pub(super) fn discover(
+/// OpenCode 1's verbose listing includes per-model variants and legacy status.
+pub(super) fn opencode_listing(
     route: &AcpRoute,
-    executable: OsString,
-    cwd: PathBuf,
-    attachments: Arc<dyn AttachmentPathResolver>,
-    probe_accounts: Vec<Option<koru_agent_accounts::AccountEnv>>,
+    executable: &std::ffi::OsStr,
+    cwd: &std::path::Path,
+    deadline: Instant,
 ) -> Result<ProviderModels, ProviderFailure> {
-    match route.dialect {
-        routes::AcpDialect::Generic => {
-            return Err(failure(
-                ErrorCode::CapabilityNotNegotiated,
-                ProviderStage::Discovery,
-                ProviderDiagnostic::HandshakeRejected,
-            ));
-        }
-        routes::AcpDialect::OpenCode => {}
-        _ => {
-            return discover_session_options(route, executable, cwd, attachments, probe_accounts);
-        }
+    let verbose = catalog_command(
+        route,
+        executable,
+        cwd,
+        &["models", "--verbose"],
+        remaining(deadline)?.min(SESSION_DISCOVERY_TIMEOUT),
+        VERBOSE_CATALOG_OUTPUT_BYTES,
+    )
+    .and_then(|output| parse_verbose_catalog(output.stdout()));
+    if let Ok(models) = verbose {
+        return Ok(models);
     }
-    let started = Instant::now();
-    let operation = koru_session_protocol::IdempotencyKey::mint();
-    tracing::info!(target: "koru::acp", event = "acp.models.discovery.started", provider = "opencode", operation = %operation);
-    let result = (|| {
-        if !cwd.is_absolute() || !cwd.is_dir() {
-            return Err(invalid_catalog());
-        }
-        let executable = resolve_probe_executable(&executable)?;
-        let probe =
-            AcpCompatibilityProbe::new(route.clone(), executable.clone(), cwd.clone(), attachments);
-        let deadline = started + DISCOVERY_BUDGET;
-        probe.version(ProbeLimits {
-            timeout: remaining(deadline)?.min(Duration::from_secs(5)),
-            ..ProbeLimits::default()
-        })?;
-        let connections = if let Some(content) = accounts::environment_content(route)? {
-            accounts::parse(content.as_bytes())?
-        } else {
-            let output = catalog_command(
-                route,
-                &executable,
-                &cwd,
-                &["debug", "paths"],
-                remaining(deadline)?.min(Duration::from_secs(5)),
-                CATALOG_OUTPUT_BYTES,
-            )?;
-            accounts::read(accounts::data_path(output.stdout())?)?
-        };
-        // `--verbose` carries each model's own name. A listing that fails,
-        // overflows or does not parse falls back to the plain one: the ids
-        // are what a chat needs, the names only what the picker shows.
-        let verbose = catalog_command(
-            route,
-            &executable,
-            &cwd,
-            &["models", "--verbose"],
-            remaining(deadline)?.min(Duration::from_secs(20)),
-            VERBOSE_CATALOG_OUTPUT_BYTES,
-        )
-        .and_then(|output| parse_verbose_catalog(output.stdout()));
-        let models = match verbose {
-            Ok(models) => models,
-            Err(_) => {
-                tracing::warn!(target: "koru::acp", event = "acp.models.verbose.fallback", provider = "opencode", operation = %operation);
-                let output = catalog_command(
-                    route,
-                    &executable,
-                    &cwd,
-                    &["models"],
-                    remaining(deadline)?.min(Duration::from_secs(20)),
-                    CATALOG_OUTPUT_BYTES,
-                )?;
-                parse_catalog(output.stdout())?
-            }
-        };
-        tracing::info!(target: "koru::acp", event = "acp.models.connections.filtered", provider = "opencode", operation = %operation,
-            resolved_models = models.models().len(), explicit_connections = connections.len());
-        remaining(deadline)?;
-        accounts::intersect(models, &connections)
-    })();
-    tracing::info!(target: "koru::acp", event = "acp.models.discovery.finished", provider = "opencode", operation = %operation,
-        success = result.is_ok(), count = result.as_ref().map_or(0, |catalog| catalog.models().len()),
-        elapsed_ms = started.elapsed().as_millis() as u64);
-    result
+    tracing::warn!(target: "koru::acp", event = "acp.models.verbose.fallback", provider = "opencode");
+    let output = catalog_command(
+        route,
+        executable,
+        cwd,
+        &["models"],
+        remaining(deadline)?.min(SESSION_DISCOVERY_TIMEOUT),
+        CATALOG_OUTPUT_BYTES,
+    )?;
+    parse_catalog(output.stdout())
 }
 
 /// The models a route advertises through its session's `model` config
@@ -105,7 +46,7 @@ pub(super) fn discover(
 /// authentication wait — its advertised options are kept, and it is shut
 /// down. No prompt is sent. A route that advertises no `model` option
 /// answers an empty catalog, which the picker shows as no level.
-fn discover_session_options(
+pub(super) fn discover(
     route: &AcpRoute,
     executable: OsString,
     cwd: PathBuf,
@@ -116,17 +57,23 @@ fn discover_session_options(
     let operation = koru_session_protocol::IdempotencyKey::mint();
     tracing::info!(target: "koru::acp", event = "acp.models.discovery.started", provider = %route.provider, operation = %operation);
     let result = (|| {
+        if route.dialect == routes::AcpDialect::Generic {
+            return Err(failure(
+                ErrorCode::CapabilityNotNegotiated,
+                ProviderStage::Discovery,
+                ProviderDiagnostic::HandshakeRejected,
+            ));
+        }
         if !cwd.is_absolute() || !cwd.is_dir() {
             return Err(invalid_catalog());
         }
         let executable = resolve_probe_executable(&executable)?;
         let probe = AcpCompatibilityProbe::new(route.clone(), executable, cwd, attachments)
             .with_accounts(probe_accounts);
-        let models = probe.session_models(ProbeLimits {
+        probe.session_models(ProbeLimits {
             timeout: SESSION_DISCOVERY_TIMEOUT,
             ..ProbeLimits::default()
-        })?;
-        ProviderModels::try_from(models).map_err(|_| invalid_catalog())
+        })
     })();
     tracing::info!(target: "koru::acp", event = "acp.models.discovery.finished", provider = %route.provider, operation = %operation,
         success = result.is_ok(), count = result.as_ref().map_or(0, |catalog| catalog.models().len()),
@@ -322,13 +269,28 @@ fn config_model_list(session: &Value, fallback_group: &str) -> Vec<ProviderModel
     };
     let mut seen = std::collections::BTreeSet::new();
     let mut models = Vec::new();
-    let mut keep = |value: &Value, group: &str, group_name: Option<ModelLabel>, legacy: bool| {
+    let mut keep = |value: &Value, grouped: Option<(&str, Option<ModelLabel>, bool)>| {
         let Some(id) = value["value"]
             .as_str()
             .and_then(|value| value.parse::<ModelName>().ok())
         else {
             return;
         };
+        let mut name = value["name"].as_str();
+        let flat = grouped.is_none();
+        let (mut group, mut group_name, legacy) = grouped.unwrap_or((fallback_group, None, false));
+        // OpenCode 2 sends flat "provider/model" values and "Provider / Model"
+        // names. Keep the full value, including nested slashes, for selection.
+        if flat
+            && fallback_group == "opencode"
+            && let Some((provider, _)) = id.as_str().split_once('/')
+        {
+            group = provider;
+            if let Some((label, model)) = name.and_then(|s| s.split_once(" / ")) {
+                group_name = ModelLabel::name(label);
+                name = Some(model);
+            }
+        }
         let group: ModelName = match group.parse() {
             Ok(group) => group,
             Err(_) => match fallback_group.parse() {
@@ -338,7 +300,7 @@ fn config_model_list(session: &Value, fallback_group: &str) -> Vec<ProviderModel
         };
         if seen.insert(id.clone()) && models.len() < koru_session_protocol::MAX_PROVIDER_MODELS {
             let mut model = ProviderModel::new(id, group);
-            model.name = value["name"].as_str().and_then(ModelLabel::name);
+            model.name = name.and_then(ModelLabel::name);
             model.description = value["description"]
                 .as_str()
                 .and_then(ModelLabel::description);
@@ -357,10 +319,10 @@ fn config_model_list(session: &Value, fallback_group: &str) -> Vec<ProviderModel
                 let group_name = entry["name"].as_str().and_then(ModelLabel::name);
                 let legacy = legacy_group(entry["group"].as_str(), entry["name"].as_str());
                 for member in members {
-                    keep(member, group, group_name.clone(), legacy);
+                    keep(member, Some((group, group_name.clone(), legacy)));
                 }
             }
-            None => keep(entry, fallback_group, None, false),
+            None => keep(entry, None),
         }
     }
     models
@@ -430,7 +392,7 @@ fn catalog_command(
     Ok(output)
 }
 
-fn invalid_catalog() -> ProviderFailure {
+pub(super) fn invalid_catalog() -> ProviderFailure {
     failure(
         ErrorCode::ProviderIncompatible,
         ProviderStage::Initialize,

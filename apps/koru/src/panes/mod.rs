@@ -165,12 +165,12 @@ pub enum Outcome {
         project: Option<ProjectId>,
         at: (f32, f32),
     },
-    /// A press on a Koru Code worktree row: open its agent chat (or start it).
+    /// A press on a Koru Projects worktree row: open its agent chat (or start it).
     OpenWorktree {
         project: ProjectId,
         path: String,
     },
-    /// A right-click on a Koru Code worktree row: Start agent, Open terminal,
+    /// A right-click on a Koru Projects worktree row: Start agent, Open terminal,
     /// Remove worktree….
     WorktreeMenu {
         project: ProjectId,

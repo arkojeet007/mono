@@ -114,7 +114,7 @@ pub const MIN_PROTOCOL_VERSION: u32 = 1;
 /// v25 adds strict conditional text steering. It can only join the exact
 /// expected active turn; unlike ordinary input it never starts a new turn.
 /// v26 adds initial-only managed input with retained, lease-independent replay.
-/// v27 adds the Koru Code worktree verbs behind the `code` capability.
+/// v27 adds the Koru Projects worktree verbs behind the `code` capability.
 /// v28 adds `create_worktree_progress` and its `worktree_create_progress`
 /// answer to that family: how far a running `create_worktree` has got, read
 /// on a second connection while the creation is still unanswered. New tags,
@@ -129,7 +129,7 @@ pub const MAX_PROTOCOL_VERSION: u32 = 29;
 pub const PASTE_ATTACHMENT_PROTOCOL_VERSION: u32 = 29;
 /// The first version that answers `create_worktree_progress`.
 pub const CODE_CREATE_PROGRESS_PROTOCOL_VERSION: u32 = 28;
-/// The first version that carries the Koru Code worktree verbs behind the
+/// The first version that carries the Koru Projects worktree verbs behind the
 /// `code` capability (TECHNICAL.final §8).
 pub const CODE_PROTOCOL_VERSION: u32 = 27;
 pub const BEGIN_PENDING_INPUT_PROTOCOL_VERSION: u32 = 26;

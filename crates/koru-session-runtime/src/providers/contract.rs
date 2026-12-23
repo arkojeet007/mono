@@ -262,7 +262,7 @@ pub enum CatalogSource {
     /// The readiness probe's own session start receives it, so keeping it
     /// costs no process (`CompatibilityProbe::probe_with_models`).
     Probe,
-    /// A listing of its own, run in the background once per agent version.
+    /// A background listing once per agent version when the probe supplied no list.
     Listing,
     /// A listing run only when somebody asks.
     OnDemand,

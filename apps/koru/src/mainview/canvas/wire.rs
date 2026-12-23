@@ -307,7 +307,7 @@ impl MainView {
         let TabView::Canvas(canvas) = self.active_view() else {
             return false;
         };
-        let images: Vec<(String, String, Option<u32>, Option<u32>)> = images
+        let images: Vec<(String, String, Option<u32>, Option<u32>, Option<u32>)> = images
             .iter()
             .map(|image| {
                 (
@@ -315,6 +315,7 @@ impl MainView {
                     image.mime.clone(),
                     image.width,
                     image.height,
+                    image.display_size.map(|(w, _)| w),
                 )
             })
             .collect();
@@ -332,7 +333,10 @@ impl MainView {
         let TabView::Canvas(canvas) = self.active_view() else {
             return false;
         };
-        canvas.insert_images(ws, &[(hash.to_owned(), mime.to_owned(), width, height)])
+        canvas.insert_images(
+            ws,
+            &[(hash.to_owned(), mime.to_owned(), width, height, None)],
+        )
     }
 
     /// Ctrl+V on the canvas in front: the host reads the clipboard's images.

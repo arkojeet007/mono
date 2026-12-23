@@ -91,4 +91,5 @@ fn plus_menu_shows_trigger_hints_on_the_matching_rows() {
         Some("/")
     );
     assert_eq!(PlusItem::Skills("Skills").shortcut().as_deref(), Some("$"));
+    assert_eq!(PlusItem::Back("Back").icon(), Some(icons::ARROW_LEFT));
 }

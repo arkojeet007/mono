@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Koru Code worktree manager inside `koru-session-host`.
+//! Koru Projects worktree manager inside `koru-session-host`.
 //!
 //! Implements TECHNICAL.final §§4–11:
 //! - Git's `worktree list` is the truth; Koru keeps a small overlay in the
@@ -181,7 +181,7 @@ impl Drop for RunningCreateGuard<'_> {
     }
 }
 
-/// Stateful Koru Code operations coordinator inside `koru-session-host`.
+/// Stateful Koru Projects operations coordinator inside `koru-session-host`.
 pub struct CodeService<R: GitRunner, F: CodeFs> {
     git: R,
     fs: F,

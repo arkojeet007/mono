@@ -175,6 +175,7 @@ impl MainView {
         }
         self.sync_agent_accounts();
         self.sync_chat_accounts();
+        self.invalidate_code_worktree_sessions();
         for kind in agent_accounts::take_provider_refreshes() {
             if let Ok(provider) = kind.parse() {
                 self.refresh_managed_provider(provider);

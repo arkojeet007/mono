@@ -39,7 +39,7 @@ pub mod live_usage;
 #[cfg(feature = "usage")]
 pub mod usage;
 
-pub use home::default_home;
+pub use home::{builtin_default_home, default_home};
 
 /// Owner preference for account MCP calls in one placed provider's main chat.
 /// The Windows preview trusts the user's private Koru root. Keep the grant
@@ -426,6 +426,45 @@ pub struct AccountEnv {
     pub unset: Vec<OsString>,
 }
 
+/// How a raw CLI launch pinned to a specific home directory adjusts its
+/// environment (rather than following the agent's active default account).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HomeLaunchEnv {
+    /// Launch on a Koru-managed account (sets its home variable and removes
+    /// outranking credential variables).
+    Managed(AccountEnv),
+    /// Launch on the CLI's built-in default home (`~/.claude`, `~/.codex`):
+    /// explicitly removes the home variable so the CLI uses its own default
+    /// state and credential store without inheriting any override (D1).
+    SystemDefault { unset_home: OsString },
+    /// Launch on an explicit non-default, non-managed directory (such as a
+    /// custom `$CLAUDE_CONFIG_DIR` / `$CODEX_HOME` override).
+    CustomHome { var: OsString, path: PathBuf },
+}
+
+/// Resolve a pinned home directory when no [`Accounts`] registry is configured.
+pub fn unmanaged_home_launch_env(kind: &str, home: &Path) -> Option<HomeLaunchEnv> {
+    resolve_unmanaged_home(kind, home, home::builtin_default_home(kind).as_deref())
+}
+
+fn resolve_unmanaged_home(
+    kind: &str,
+    home: &Path,
+    builtin_default: Option<&Path>,
+) -> Option<HomeLaunchEnv> {
+    let var = home_variable(kind)?;
+    if builtin_default.is_some_and(|default| home::same_path(home, default)) {
+        Some(HomeLaunchEnv::SystemDefault {
+            unset_home: OsString::from(var),
+        })
+    } else {
+        Some(HomeLaunchEnv::CustomHome {
+            var: OsString::from(var),
+            path: home.to_path_buf(),
+        })
+    }
+}
+
 /// The variable that names an agent's home.
 pub fn home_variable(kind: &str) -> Option<&'static str> {
     match kind {
@@ -511,6 +550,15 @@ impl Accounts {
         match &self.person_homes {
             Some(dir) => Some(dir.join(kind)),
             None => default_home(kind),
+        }
+    }
+
+    /// The CLI's built-in default home for `kind` (or the test fixture's
+    /// person home when overridden via [`Self::with_person_homes`]).
+    fn builtin_home(&self, kind: &str) -> Option<PathBuf> {
+        match &self.person_homes {
+            Some(dir) => Some(dir.join(kind)),
+            None => home::builtin_default_home(kind),
         }
     }
 
@@ -623,6 +671,63 @@ impl Accounts {
         let Some(account) = registry.launch_account_for(kind, holder)? else {
             return Ok(None);
         };
+        self.prepare_managed_launch(kind, account).map(Some)
+    }
+
+    /// **What a raw CLI launch pinned to `home` runs on** (for resuming an
+    /// external CLI session stored in a specific account or config directory):
+    ///
+    /// - If `home` matches a registered managed account of `kind`, validates
+    ///   it, refreshes its copied settings (D2), and returns
+    ///   [`HomeLaunchEnv::Managed`] (refusing with [`LaunchRefusal`] rather
+    ///   than falling back if that account is unavailable or needs sign-in).
+    /// - If `home` lies under Koru's managed accounts directory without a
+    ///   matching account entry (for example, a removed account), refuses with
+    ///   [`LaunchRefusal::Unavailable`].
+    /// - If `home` matches the CLI's built-in default home (`~/.claude` /
+    ///   `~/.codex`), returns [`HomeLaunchEnv::SystemDefault`] so the home
+    ///   variable is unset rather than explicitly set to the default path (D1).
+    /// - Otherwise returns [`HomeLaunchEnv::CustomHome`] for an explicit
+    ///   non-default directory (such as a custom `CLAUDE_CONFIG_DIR`).
+    /// - Returns `Ok(None)` for agents without managed account homes.
+    pub fn launch_env_for_home(
+        &self,
+        kind: &str,
+        home: &Path,
+    ) -> Result<Option<HomeLaunchEnv>, LaunchRefusal> {
+        if !supported(kind) {
+            return Ok(None);
+        }
+        let registry = self.read();
+        if let Some(account) = registry
+            .of_kind(kind)
+            .find(|account| home::same_path(&self.home(kind, &account.id), home))
+        {
+            return self
+                .prepare_managed_launch(kind, account)
+                .map(|env| Some(HomeLaunchEnv::Managed(env)));
+        }
+        if home::is_inside_dir(home, &self.accounts_dir()) {
+            return Err(LaunchRefusal::Unavailable);
+        }
+        Ok(resolve_unmanaged_home(
+            kind,
+            home,
+            self.builtin_home(kind).as_deref(),
+        ))
+    }
+
+    fn prepare_managed_launch(
+        &self,
+        kind: &str,
+        account: &Account,
+    ) -> Result<AccountEnv, LaunchRefusal> {
+        if !account.launchable() {
+            return Err(match account.state {
+                State::NeedsSignIn => LaunchRefusal::NeedsSignIn,
+                _ => LaunchRefusal::Unavailable,
+            });
+        }
         let home = self.home(kind, &account.id);
         if !home.is_dir() {
             return Err(LaunchRefusal::Unavailable);
@@ -634,7 +739,7 @@ impl Accounts {
         if let Err(error) = home::refresh_copies(kind, &home, self.person_home(kind).as_deref()) {
             tracing::warn!(target: "koru::accounts", %error, kind, "account copies not refreshed");
         }
-        Ok(Some(env_for(kind, &account.id, &home)))
+        Ok(env_for(kind, &account.id, &home))
     }
 
     /// **Which environments a readiness or model-catalog probe of `kind`

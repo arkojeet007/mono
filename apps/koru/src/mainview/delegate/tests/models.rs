@@ -59,6 +59,35 @@ fn folder_change_fences_late_catalog_and_retains_explicit_choice_until_validatio
     assert!(modal.ready());
 }
 #[test]
+fn searching_advertised_names_still_selects_the_full_model_id() {
+    for query in ["Amazon Bedrock", "Flash Free", "router/flash"] {
+        let mut engine = TextEngine::new();
+        let mut modal = open(&mut engine, model_world());
+        let (request, _) = modal.model_discovery().unwrap();
+        let mut model = ProviderModel::new(
+            "amazon-bedrock/router/flash".parse().unwrap(),
+            "amazon-bedrock".parse().unwrap(),
+        );
+        model.name = koru_session_protocol::ModelLabel::name("Flash Free");
+        model.group_name = koru_session_protocol::ModelLabel::name("Amazon Bedrock");
+        assert!(modal.accept_models(request, Ok(vec![model].try_into().unwrap())));
+        modal.activate(Hit::ModelSearch);
+        modal.key(
+            &mut engine,
+            &Key::Character(query.into()),
+            Some(query),
+            ModifiersState::empty(),
+        );
+        assert_eq!(modal.models.visible().next(), Some(0));
+        modal.activate(Hit::Model(0));
+        assert_eq!(
+            modal.models.selected.unwrap().as_str(),
+            "amazon-bedrock/router/flash"
+        );
+    }
+}
+
+#[test]
 fn search_focus_paging_and_agent_switch_preserve_the_draft() {
     let mut engine = TextEngine::new();
     let mut modal = open(&mut engine, model_world());

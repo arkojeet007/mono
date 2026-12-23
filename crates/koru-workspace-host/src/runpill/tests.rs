@@ -423,3 +423,156 @@ fn a_row_that_is_not_there_refuses() {
     );
     assert!(outcome.is_err());
 }
+
+// ------------------------------------------------ a chat's link to its origin
+
+fn chat_pill(document: DocumentId, node: NodeId, chat: uuid::Uuid, label: &str) -> ChatOriginPill {
+    ChatOriginPill {
+        workspace: WorkspaceId::new(),
+        document,
+        node,
+        chat,
+        label: label.into(),
+    }
+}
+
+fn chat_attrs(doc: &WorkspaceDoc, node: NodeId) -> Vec<koru_core::node::Attr> {
+    doc.read(node)
+        .unwrap()
+        .content
+        .attrs()
+        .iter()
+        .filter(|attr| attr.role == "koru.chat")
+        .cloned()
+        .collect()
+}
+
+/// **A chat's link goes after what the paragraph says**, one space between,
+/// as one record under `koru.chat` carrying the chat's id and the label.
+/// **Writing it twice writes it once**: a replayed acceptance, or a second
+/// window that saw the same one, leaves the paragraph exactly as it is.
+#[test]
+fn a_chat_link_follows_its_paragraph_and_is_written_once() {
+    let (mut workspace, document, root) = holding();
+    let node = row(&mut workspace, root, "Check the vendor quotes");
+    let empty = row(&mut workspace, root, "");
+    let chat = uuid::Uuid::new_v4();
+
+    let pill = chat_pill(document, node, chat, "Which one is cheapest?");
+    pill.insert(&mut workspace.ws).unwrap();
+    let version = workspace.ws.version();
+    pill.insert(&mut workspace.ws).unwrap();
+    assert_eq!(workspace.ws.version(), version, "written twice");
+    assert_eq!(
+        workspace.ws.read(node).unwrap().content.as_text().unwrap(),
+        format!("Check the vendor quotes {}", koru_core::ANCHOR)
+    );
+    let attrs = chat_attrs(&workspace.ws, node);
+    assert_eq!(attrs.len(), 1, "{attrs:?}");
+    assert_eq!(attrs[0].value, AttrValue::Text(chat.to_string()));
+    assert_eq!(attrs[0].label.as_deref(), Some("Which one is cheapest?"));
+    assert_eq!(koru_core::attributes::chat_of(&attrs[0]), Some(chat));
+
+    // A second chat started from the same paragraph is a second link.
+    let other = uuid::Uuid::new_v4();
+    chat_pill(document, node, other, "And the terms?")
+        .insert(&mut workspace.ws)
+        .unwrap();
+    assert_eq!(chat_attrs(&workspace.ws, node).len(), 2);
+
+    // An empty paragraph takes the link alone, with no space before it.
+    chat_pill(document, empty, chat, "Which one is cheapest?")
+        .insert(&mut workspace.ws)
+        .unwrap();
+    assert_eq!(
+        workspace.ws.read(empty).unwrap().content.as_text().unwrap(),
+        koru_core::ANCHOR.to_string()
+    );
+
+    // Whatever reaches the writer, the stored label is never empty and
+    // never longer than a label may be.
+    let long = row(&mut workspace, root, "Long");
+    chat_pill(document, long, uuid::Uuid::new_v4(), &"word ".repeat(60))
+        .insert(&mut workspace.ws)
+        .unwrap();
+    let stored = chat_attrs(&workspace.ws, long).remove(0).label.unwrap();
+    assert_eq!(stored.chars().count(), 96);
+    let blank = row(&mut workspace, root, "Blank");
+    chat_pill(document, blank, uuid::Uuid::new_v4(), "  ")
+        .insert(&mut workspace.ws)
+        .unwrap();
+    let stored = chat_attrs(&workspace.ws, blank).remove(0).label.unwrap();
+    assert!(!stored.trim().is_empty());
+}
+
+/// **A link never brings a deleted paragraph back, and never writes to a
+/// page this build may only read.** Both are refused before anything is
+/// written; a paragraph restored from the trash takes the link then.
+#[test]
+fn a_chat_link_is_refused_by_a_binned_paragraph_and_a_page_from_a_newer_build() {
+    let (mut workspace, document, root) = holding();
+    let node = row(&mut workspace, root, "Draft");
+    let pill = chat_pill(document, node, uuid::Uuid::new_v4(), "Chat");
+    workspace.ws.enable_undo();
+    workspace.ws.trash(node, 1, None).unwrap();
+    let version = workspace.ws.version();
+    assert!(pill.insert(&mut workspace.ws).is_err());
+    assert_eq!(workspace.ws.version(), version, "a refusal wrote something");
+    assert!(chat_attrs(&workspace.ws, node).is_empty());
+    assert!(workspace.ws.undo().unwrap());
+    pill.insert(&mut workspace.ws).unwrap();
+    assert_eq!(chat_attrs(&workspace.ws, node).len(), 1);
+
+    let (mut newer, document, root) = holding();
+    let node = row(&mut newer, root, "Draft");
+    newer
+        .ws
+        .doc()
+        .get_map("meta")
+        .insert("schema_version", koru_core::schema::SCHEMA_VERSION + 1)
+        .unwrap();
+    newer.ws.doc().commit();
+    assert!(!newer.ws.compatibility().writable());
+    let version = newer.ws.version();
+    assert!(
+        chat_pill(document, node, uuid::Uuid::new_v4(), "Chat")
+            .insert(&mut newer.ws)
+            .is_err()
+    );
+    assert_eq!(newer.ws.version(), version);
+    assert_eq!(
+        newer.ws.read(node).unwrap().content.as_text(),
+        Some("Draft")
+    );
+}
+
+/// **The assignment observer hears about assignments only.** Both kinds of
+/// link share one writer, and both fail here (there is no store behind the
+/// factory): the assignment's failure is handed back so its window can keep
+/// the link pending, the chat's is logged and nothing is handed back — there
+/// is nothing for `assignment_written` to be told.
+#[test]
+fn a_chat_links_outcome_never_reaches_the_assignment_observer() {
+    let factory: koru_workspace::store::ClientFactory = std::sync::Arc::new(|| {
+        Err(koru_store_core::Error::new(
+            koru_store_core::Code::StorageFailed,
+            "no store in this test",
+        ))
+    });
+    let (_workspace, document, root) = holding();
+    let chat = OriginJob::Chat(chat_pill(document, root, uuid::Uuid::new_v4(), "Chat"));
+    assert!(chat.run(factory.clone()).is_none());
+
+    let thread = uuid::Uuid::new_v4();
+    let assignment = OriginJob::Assignment(AssignmentPill {
+        remove: None,
+        workspace: WorkspaceId::new(),
+        document,
+        node: root,
+        thread,
+        label: "CFO".into(),
+    });
+    let (pill, result) = assignment.run(factory).expect("reported");
+    assert_eq!(pill.thread, thread);
+    assert_eq!(result, Err(koru_store_core::Code::StorageFailed));
+}

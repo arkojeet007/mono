@@ -786,6 +786,64 @@ fn the_end_of_a_paragraph_keeps_its_run_id_across_an_edit() {
 
 // ------------------------------------------------------- inline objects
 
+/// **A link to a chat, a Bot, a project or a terminal session says what it
+/// is.** The drawn caption is the thing's name and nothing else, with the
+/// kind carried by a glyph a listener cannot see — so the published name is
+/// the kind and the name together, a Bot's without the `@` of its caption,
+/// and each is a link.
+#[test]
+fn an_object_is_published_as_a_link_named_by_its_kind_and_its_name() {
+    use koru_core::attributes::{bot_object, chat_object, project_object, session_object};
+
+    let id = uuid::Uuid::new_v4();
+    let objects = [
+        (
+            chat_object(id, "Pricing review", "Chat"),
+            "Chat, Pricing review",
+        ),
+        (bot_object(id, "CFO", "Bot"), "Bot, CFO"),
+        (
+            project_object(&id.to_string(), "Site", "Project"),
+            "Project, Site",
+        ),
+        (
+            session_object(&id.to_string(), "build", "Terminal"),
+            "Terminal, build",
+        ),
+        // No name was ever stored: the kind alone, said once.
+        (chat_object(id, "", "Chat"), "Chat"),
+    ];
+    let texts: Vec<String> = objects.iter().map(|_| "See ".to_string()).collect();
+    let (mut ws, mut editor) = document(&texts);
+    for (row, (attr, _)) in objects.iter().enumerate() {
+        ws.insert_pill(editor.body.rows[row].id, 4, attr)
+            .expect("a pill");
+    }
+    editor.body.rebuild(&ws);
+    editor.reflow();
+
+    let mut access = DocumentAccessibility::default();
+    let (update, _) = publish(&mut access, &editor, Publish::Whole);
+    for (row, (attr, name)) in objects.iter().enumerate() {
+        let published = &update.rows[row].objects;
+        assert_eq!(published.len(), 1, "{name}: the object was swallowed");
+        assert_eq!(published[0].attr, attr.id);
+        assert_eq!(published[0].label, *name);
+        assert_eq!(published[0].role(), accesskit::Role::Link, "{name}");
+        assert!(published[0].bounds.is_some(), "{name}");
+    }
+
+    // In another language the kind word and the order are the translator's.
+    koru_i18n::with_current(koru_i18n::Lang::Fr, || {
+        let mut access = DocumentAccessibility::default();
+        let (update, _) = publish(&mut access, &editor, Publish::Whole);
+        assert_eq!(
+            update.rows[0].objects[0].label,
+            "Discussion, Pricing review"
+        );
+    });
+}
+
 /// **A pill must not be silently swallowed.**
 ///
 /// `accesskit_windows` implements neither `RangeFromChild` nor

@@ -205,6 +205,47 @@ fn draw_once(view: &mut CanvasView, workspace: &koru_workspace::Workspace) {
 }
 
 #[test]
+fn pasting_images_on_a_hidpi_canvas_sizes_to_1_to_1_physical_pixels() {
+    let (ws, root) = a_canvas("Board");
+    let mut workspace = koru_workspace::Workspace::new(ws);
+    let mut view = CanvasView::over(DocumentId::new(), root, &workspace.ws);
+    view.set_viewport(900.0, 600.0);
+    let mut scene = Scene::new();
+    View::draw(
+        &mut view,
+        &mut scene,
+        &workspace,
+        &ImageCache::new(),
+        Affine::scale(1.5),
+        true,
+        (0.0, 0.0),
+    );
+    assert!(view.insert_images(
+        &mut workspace.ws,
+        &[
+            ("h1".into(), "image/png".into(), Some(450), Some(300), None),
+            ("h2".into(), "image/png".into(), Some(1600), Some(900), None),
+            (
+                "h3".into(),
+                "image/png".into(),
+                Some(1200),
+                Some(800),
+                Some(240),
+            ),
+        ],
+    ));
+    let snapshot = model::read(&workspace.ws, root).expect("canvas snapshot");
+    let widths: Vec<Option<i32>> = snapshot
+        .objects
+        .iter()
+        .map(|o| o.extent.map(|e| e.w))
+        .collect();
+    // 450 / 1.5 = 300 logical (= 450 physical at 1.5x); 1600 / 1.5 = 1067 ->
+    // capped at 480; explicit logical display width 240 is kept as 240.
+    assert_eq!(widths, vec![Some(300), Some(480), Some(240)]);
+}
+
+#[test]
 fn responding_is_a_read_only_request_and_has_an_accessible_button() {
     use accesskit::{Action, Role};
     use koru_workspace_host::accessibility::{Occurrence, ViewSlot, WindowSlot};

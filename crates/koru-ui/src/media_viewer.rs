@@ -162,8 +162,9 @@ pub enum Stage {
 
 impl Stage {
     /// The size 100% shows, in logical pixels: a diagram's laid-out bounds,
-    /// a picture's pixels as the file holds them.
-    fn natural_size(&self) -> (f64, f64) {
+    /// or a picture's pixels divided by `display_scale` so 100% lands at
+    /// one picture pixel per physical display pixel on HiDPI screens.
+    fn natural_size(&self, display_scale: f32) -> (f64, f64) {
         match self {
             Self::Diagram(prepared) => {
                 let size = prepared.natural_size();
@@ -171,7 +172,8 @@ impl Stage {
             }
             Self::Bitmap { image } => {
                 let (w, h) = image.natural_size();
-                (f64::from(w), f64::from(h))
+                let scale = f64::from(display_scale.max(1.0));
+                (f64::from(w) / scale, f64::from(h) / scale)
             }
         }
     }
@@ -656,8 +658,16 @@ pub struct MediaViewer {
     stage: Stage,
     options: ViewerOptions,
     viewport: (f32, f32),
+    /// The OS display scale factor (`>= 1.0`). A bitmap's 100% size is
+    /// divided by this so one image pixel covers one physical display pixel
+    /// on HiDPI screens; a diagram's layout is already in logical pixels.
+    display_scale: f32,
     /// Natural size is 1.
     zoom: f64,
+    /// Whether the person has explicitly changed the zoom since open.
+    /// Until then, learning the real display scale recomputes the initial
+    /// fit so a picture that fits at 1:1 physical pixels opens at 100%.
+    user_zoomed: bool,
     /// The picture's offset from centred in the stage, in window pixels.
     /// `(0, 0)` is centred; clamped by [`Self::settle`] so the picture never
     /// leaves a gap on a side it overflows.
@@ -689,7 +699,9 @@ impl MediaViewer {
             stage,
             options,
             viewport,
+            display_scale: 1.0,
             zoom: 1.0,
+            user_zoomed: false,
             pan: (0.0, 0.0),
             drag: None,
             press_on_scrim: false,
@@ -784,6 +796,39 @@ impl MediaViewer {
         self.settle();
     }
 
+    /// The OS display scale factor currently used to size a bitmap at 1:1
+    /// physical pixels.
+    pub fn display_scale(&self) -> f32 {
+        self.display_scale
+    }
+
+    /// Update the OS display scale factor (clamped to `>= 1.0`).
+    ///
+    /// A bitmap's 100% size is `(natural_w / scale, natural_h / scale)` in
+    /// logical pixels so 100% maps one picture pixel to one physical display
+    /// pixel on HiDPI screens. A diagram's layout is already in logical
+    /// pixels and is unaffected.
+    pub fn set_display_scale(&mut self, scale: f32) {
+        let scale = if scale.is_finite() && scale > 1.0 {
+            scale
+        } else {
+            1.0
+        };
+        if (scale - self.display_scale).abs() <= 1e-4 {
+            return;
+        }
+        let was_fitted = (self.zoom - self.fit_zoom()).abs() < 1e-4;
+        self.display_scale = scale;
+        if matches!(self.stage, Stage::Bitmap { .. }) {
+            if !self.user_zoomed {
+                self.zoom = self.fit_zoom().clamp(ZOOM_MIN, 1.0);
+            } else if was_fitted && self.pan == (0.0, 0.0) {
+                self.zoom = self.fit_zoom();
+            }
+            self.settle();
+        }
+    }
+
     // ---------------------------------------------------------- geometry
 
     /// The part of the window the picture lives in: everything above the
@@ -800,7 +845,7 @@ impl MediaViewer {
 
     /// The picture's size at the current zoom.
     fn scaled(&self) -> (f32, f32) {
-        let (w, h) = self.stage.natural_size();
+        let (w, h) = self.stage.natural_size(self.display_scale);
         ((w * self.zoom) as f32, (h * self.zoom) as f32)
     }
 
@@ -808,7 +853,7 @@ impl MediaViewer {
     /// [`FIT_MARGIN`] on every side, within the zoom bounds. A picture with
     /// no size fits at 1.
     pub fn fit_zoom(&self) -> f64 {
-        let (w, h) = self.stage.natural_size();
+        let (w, h) = self.stage.natural_size(self.display_scale);
         if w <= 0.0 || h <= 0.0 {
             return 1.0;
         }
@@ -891,6 +936,7 @@ impl MediaViewer {
     /// is — the stage's centre for a keyboard or toolbar zoom, the pointer
     /// for a wheel.
     pub fn zoom_to(&mut self, zoom: f64, around: (f32, f32)) {
+        self.user_zoomed = true;
         let zoom = if zoom.is_finite() {
             zoom.clamp(ZOOM_MIN, ZOOM_MAX)
         } else {
@@ -1591,7 +1637,8 @@ impl MediaViewer {
 
     /// Paint the viewer over the whole window: the scrim, the card and the
     /// picture on it, then the toolbar.
-    pub fn draw(&self, canvas: &mut Scene, root: Affine, engine: &mut TextEngine) {
+    pub fn draw(&mut self, canvas: &mut Scene, root: Affine, engine: &mut TextEngine) {
+        self.set_display_scale(koru_draw::image::display_scale(root));
         let viewport = self.viewport;
         let p = theme::p();
         crate::modal::draw(canvas, root, viewport, |canvas| {
@@ -1662,13 +1709,15 @@ impl MediaViewer {
                 Stage::Bitmap { image } => {
                     // The device pixels the picture covers decide the level:
                     // the root carries the window's scale factor.
-                    let device = root_scale(root) * f64::from(picture.w);
+                    let device = koru_draw::image::transform_scale(root).max(f64::EPSILON)
+                        * f64::from(picture.w);
                     let level = image.level(image.level_for(device));
-                    let sx = f64::from(picture.w) / f64::from(level.image.width.max(1));
-                    let sy = f64::from(picture.h) / f64::from(level.image.height.max(1));
-                    let transform = root
-                        * Affine::translate((f64::from(picture.x), f64::from(picture.y)))
-                        * Affine::scale_non_uniform(sx, sy);
+                    let transform = koru_draw::image::fitted_transform(
+                        root,
+                        picture,
+                        level.image.width,
+                        level.image.height,
+                    );
                     scene::draw_image(canvas, transform, level);
                 }
             }
@@ -1715,11 +1764,4 @@ impl MediaViewer {
             );
         });
     }
-}
-
-/// The scale `root` applies: the window's scale factor, and any zoom of the
-/// host's around the viewer.
-fn root_scale(root: Affine) -> f64 {
-    let [a, b, _, _, _, _] = root.as_coeffs();
-    (a * a + b * b).sqrt().max(f64::EPSILON)
 }

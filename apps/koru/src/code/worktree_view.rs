@@ -87,6 +87,20 @@ pub fn done_state_color() -> vello::peniko::Color {
     theme::accent_tone("green").map_or(theme::p().accent, |tone| tone.swatch)
 }
 
+/// Subtitle shown on an Ended session card row: `Provider · Surface`, or
+/// `Provider · Surface · Account` when the agent has multiple accounts.
+pub(crate) fn ended_session_subtitle(item: &WorktreeSessionItem) -> String {
+    match item.account_label.as_deref() {
+        Some(account) if !account.trim().is_empty() => format!(
+            "{} · {} · {}",
+            item.provider_label,
+            item.surface_label,
+            account.trim()
+        ),
+        _ => format!("{} · {}", item.provider_label, item.surface_label),
+    }
+}
+
 /// Derive `(provider_id, provider_label)` compatible with `draw_agent_mark`
 /// from a Koru host [`SessionSummary`].
 pub fn provider_for_session_summary(
@@ -962,7 +976,7 @@ impl WorktreeOverviewView {
                     );
                 }
                 let item = self.data.ended[idx].clone();
-                let subtitle = format!("{} · {}", item.provider_label, item.surface_label);
+                let subtitle = ended_session_subtitle(&item);
                 self.draw_session_card_row(
                     scene_out,
                     root,

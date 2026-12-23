@@ -272,6 +272,11 @@ pub struct PastedImage {
     pub width: Option<u32>,
     /// True pixel height, if the decoder reported one.
     pub height: Option<u32>,
+    /// Declared display size in logical pixels when the clipboard source
+    /// explicitly scaled the picture down (`\picwgoal`×`\picscalex`, HTML
+    /// `<img width/height>`). Stored on `NodeMeta::image_size` rather than
+    /// overwriting the blob's true pixel dimensions.
+    pub display_size: Option<(u32, u32)>,
     /// A source name (filename stem, `<img alt>`, …) for the explore column;
     /// `None` when the source carried none (bitmap, RTF `\pict`).
     pub name: Option<String>,
@@ -889,7 +894,7 @@ pub trait View {
         false
     }
 
-    /// **The answer to [`PaneRequest::ChooseProjectFolder`]** (Koru Code).
+    /// **The answer to [`PaneRequest::ChooseProjectFolder`]** (Koru Projects).
     /// Called only on a real choice; `true` when the view wants redrawing.
     fn project_folder_chosen(&mut self, _chosen: std::path::PathBuf) -> bool {
         false
@@ -2014,6 +2019,15 @@ pub trait View {
 
     /// Assign succeeded. The thread exists even if this separate edit fails.
     fn take_wants_assignment_pills(&mut self) -> Vec<runpill::AssignmentPill> {
+        Vec::new()
+    }
+
+    /// **A chat started from a paragraph had its first message accepted**:
+    /// the links to write, each to the paragraph its command was typed in.
+    /// Raised once per chat. The page may not be the one on screen, or open
+    /// at all, by then — which is why this is the shell's write and not the
+    /// view's. Nothing is reported back.
+    fn take_wants_chat_origin_pills(&mut self) -> Vec<runpill::ChatOriginPill> {
         Vec::new()
     }
 
@@ -3368,7 +3382,7 @@ pub enum PaneRequest {
         title: String,
         start: Option<std::path::PathBuf>,
     },
-    /// **Choose the directory a project points at** (Koru Code / Terminal
+    /// **Choose the directory a project points at** (Koru Projects / Terminal
     /// `SetProjectRoot`). A choice returns through
     /// [`View::project_folder_chosen`]; cancelling answers nothing.
     ChooseProjectFolder {

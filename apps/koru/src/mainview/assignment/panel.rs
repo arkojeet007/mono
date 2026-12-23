@@ -265,19 +265,22 @@ const PAD: f32 = theme::Space::S3.px(theme::Profile::Desktop);
 const ROW: f32 = ActionButton::H + theme::Space::S1_5.px(theme::Profile::Desktop);
 const GAP: f32 = theme::Space::S1.px(theme::Profile::Desktop);
 impl Assignments {
+    /// MainView has already converted wheel input to a positive distance for down.
     pub(in super::super) fn scroll(&mut self, delta: f32, pointer: (f32, f32)) -> bool {
-        if let Some(m) = self.modal.as_mut() {
+        if let Some(m) = self.modal.as_mut()
+            && delta != 0.
+        {
             if m.hits.iter().any(|(action, r)| {
                 *action == Action::Input
                     && r.contains(pointer.0, pointer.1)
                     && m.input.overflows(*r)
-            }) && m.input.scroll_by(-delta)
+            }) && m.input.scroll_by(delta)
             {
                 return true;
             }
             m.offset = m
                 .offset
-                .saturating_add_signed(if delta > 0. { -1 } else { 1 });
+                .saturating_add_signed(if delta > 0. { 1 } else { -1 });
         }
         true
     }

@@ -147,9 +147,9 @@ pub struct SessionView {
     pointer: (f32, f32),
     /// Whether a press is held, so `mouse_move` can be a drag.
     pressed: bool,
-    /// Full tab viewport before carving out the optional Koru Code header & Files pane.
+    /// Full tab viewport before carving out the optional Koru Projects header & Files pane.
     viewport: (f32, f32),
-    /// Session header shown when this terminal belongs to a Koru Code project (Frame 4).
+    /// Session header shown when this terminal belongs to a Koru Projects project (Frame 4).
     code_header: crate::code::header::WorktreeHeader,
     code_header_data: Option<crate::code::header::WorktreeHeaderData>,
     pending_header_action: Option<crate::code::header::HeaderAction>,
@@ -353,7 +353,7 @@ impl SessionView {
         self.files_pane.set_wake(wake);
     }
 
-    /// Update the Koru Code session header and Files pane root for this terminal tab.
+    /// Update the Koru Projects session header and Files pane root for this terminal tab.
     pub fn set_code_header(
         &mut self,
         data: Option<crate::code::header::WorktreeHeaderData>,

@@ -81,6 +81,55 @@ fn config_models_keep_the_agents_names_descriptions_and_group_names() {
 }
 
 #[test]
+fn opencode_uses_the_session_catalog_from_v2_onward() {
+    let dialect = AcpRoute::opencode().dialect;
+    assert_eq!(dialect.catalog_source(None), CatalogSource::Listing);
+    assert_eq!(
+        dialect.catalog_source(Some("1.19.5")),
+        CatalogSource::Listing
+    );
+    assert_eq!(dialect.catalog_source(Some("2.4.5")), CatalogSource::Probe);
+}
+
+#[test]
+fn opencode_flat_options_keep_resolved_providers_names_and_complete_ids() {
+    let session = json!({"configOptions":[{"id":"model","type":"select",
+    "currentValue":"deepseek/deepseek-flash","options":[
+        {"value":"opencode/deepseek-v4.1-flash-free","name":"OpenCode / DeepSeek V4.1 Flash 1214 Free"},
+        {"value":"deepseek/deepseek-flash","name":"DeepSeek / DeepSeek V4.1 Flash 1214"},
+        {"value":"amazon-bedrock/deepseek.v3.2","name":"Amazon Bedrock / DeepSeek V3.2"},
+        {"value":"router/deepseek/chat","name":"Router / Chat / Preview"},
+        {"value":"other/plain","name":"Plain"}
+    ]}]});
+    let catalog = ProviderModels::try_from(config_models(&session, "opencode")).unwrap();
+    let models = catalog.models();
+    assert_eq!(models.len(), 5);
+    assert_eq!(
+        models[0].name.as_ref().unwrap().as_str(),
+        "DeepSeek V4.1 Flash 1214 Free"
+    );
+    assert_eq!(models[1].group.as_str(), "deepseek");
+    assert_eq!(
+        models[1].name.as_ref().unwrap().as_str(),
+        "DeepSeek V4.1 Flash 1214"
+    );
+    assert_eq!(
+        models[2].group_name.as_ref().unwrap().as_str(),
+        "Amazon Bedrock"
+    );
+    assert_eq!(models[3].id.as_str(), "router/deepseek/chat");
+    assert_eq!(models[3].name.as_ref().unwrap().as_str(), "Chat / Preview");
+    assert_eq!(models[4].group.as_str(), "other");
+    assert!(models[4].group_name.is_none());
+    let other = config_models(&session, "claude");
+    assert_eq!(other[2].group.as_str(), "claude");
+    assert_eq!(
+        other[2].name.as_ref().unwrap().as_str(),
+        "Amazon Bedrock / DeepSeek V3.2"
+    );
+}
+
+#[test]
 fn selection_requires_advertised_value_and_confirmed_current_value() {
     let requested = "deepseek/chat".parse().unwrap();
     let advertised = json!({"configOptions":[{"id":"model","type":"select","currentValue":"other/model",

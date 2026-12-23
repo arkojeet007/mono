@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! MainView integration for **Koru Code** (TECHNICAL.final §§5–9).
+//! MainView integration for **Koru Projects** (TECHNICAL.final §§5–9).
 //!
 //! Connects `MainView::code` (`crate::code::CodeState`) to:
 //! - the session backend (`BackendEvent::Code`, setup terminal exit watching,
@@ -48,7 +48,7 @@ use crate::code::{CodeEventAction, PendingWorktreeLaunch};
 use crate::panes::explore::NavigatorMode;
 
 impl MainView {
-    /// Whether any Koru Code modal dialog is currently open.
+    /// Whether any Koru Projects modal dialog is currently open.
     pub(super) fn code_modal_open(&self) -> bool {
         self.code.remove_dialog.is_some()
     }
@@ -381,7 +381,7 @@ impl MainView {
         changed
     }
 
-    /// Whether the focused group already has a Koru Code tab open
+    /// Whether the focused group already has a Koru Projects tab open
     /// (`CodeHome`, a Code project/worktree `AiChat`, or a project-linked `Session`).
     pub(super) fn has_open_code_tab(&self) -> bool {
         self.tabs().iter().any(|tab| match &tab.view {
@@ -667,8 +667,38 @@ impl MainView {
         // new project has not been asked about at all.
         self.code.worktrees.remove(&project);
         self.code.opening_project = Some(project);
+        self.code.opening_from_link = false;
         self.sync_code_surfaces();
         self.trigger_code_refresh();
+        true
+    }
+
+    /// **Open the project a link in a page names** (ADR-000-objectlinks):
+    /// the navigator turns to Projects, which is where the project is, and
+    /// its page is shown once Git has said what its folder holds — at once
+    /// when it already has. The pattern of [`Self::open_project_folder`]
+    /// without its two side effects: nothing Git said is thrown away, and
+    /// **no agent is started**, whatever task the worktree has waiting.
+    ///
+    /// A project with no folder has no page to show; the navigator showing
+    /// it is the whole of opening it.
+    pub(super) fn open_project_link(&mut self, project: ProjectId) -> bool {
+        if !koru_features::code() {
+            return false;
+        }
+        if self.explore.navigator_mode() != NavigatorMode::Code {
+            self.show_navigator(NavigatorMode::Code);
+        }
+        if self.explore.agent_project_root(project).is_none() {
+            return true;
+        }
+        self.code.opening_project = Some(project);
+        self.code.opening_from_link = true;
+        self.sync_code_surfaces();
+        if !self.code.worktrees.contains_key(&project) {
+            self.trigger_code_refresh();
+        }
+        let _ = self.show_opened_project();
         true
     }
 
@@ -698,7 +728,11 @@ impl MainView {
             Some(_) => None,
         };
         self.code.opening_project = None;
+        let from_link = std::mem::take(&mut self.code.opening_from_link);
         match home {
+            // A link shows the page and starts nothing; the *Open project*
+            // invitation did not lead here, and stays.
+            Some(path) if from_link => self.show_worktree_overview(project, path),
             Some(path) => {
                 let opened = self.open_worktree_row(project, path);
                 if opened {
@@ -1207,7 +1241,7 @@ impl MainView {
         self.open_agent_terminal_in_worktree(project_id, folder_path, preferred_agent.as_deref());
     }
 
-    /// True when the active tab is a Koru Code project Chat or Terminal tab that
+    /// True when the active tab is a Koru Projects project Chat or Terminal tab that
     /// hosts the right-hand Files pane (toggled via `Ctrl+J` or the header icon).
     pub(super) fn active_tab_has_code_files_pane(&self) -> bool {
         if !koru_features::code() {
@@ -1251,7 +1285,7 @@ impl MainView {
     }
 
     /// Resolve `(project, worktree_path, session)` if `view` is a session or
-    /// chat connected to a Koru Code project, so `Ctrl+Shift+E` switches the
+    /// chat connected to a Koru Projects project, so `Ctrl+Shift+E` switches the
     /// sidebar to **Code** and selects it in the Code tree.
     pub(super) fn code_place_of_tab(
         &self,
@@ -2082,6 +2116,23 @@ impl MainView {
             self.start_worktree_agent(project_id, wt);
             return true;
         }
+        self.show_worktree_overview(project_id, path)
+    }
+
+    /// **Show a worktree's page, and start nothing.** The opening half of
+    /// [`Self::open_worktree_row`], which a press on the row follows with
+    /// the worktree's waiting task. A link in a page calls this half alone:
+    /// following a link never starts an agent (ADR-000-objectlinks).
+    pub(super) fn show_worktree_overview(&mut self, project_id: ProjectId, path: String) -> bool {
+        if !koru_features::code() {
+            return false;
+        }
+        let Some(wt) = self.code.find_worktree(project_id, &path).cloned() else {
+            return false;
+        };
+        if wt.missing {
+            return false;
+        }
 
         let ci = platform_case_insensitive();
         let cached = self.code.cached_worktree_sessions(&path);
@@ -2157,6 +2208,31 @@ impl MainView {
             return true;
         }
 
+        self.spawn_worktree_session_discovery(&wt, path);
+        true
+    }
+
+    /// Drop cached discovered worktree sessions (for example, after accounts
+    /// are added, removed, or renamed) and refresh any active Worktree
+    /// Overview tab in the background without disturbing open menus or focus.
+    pub(super) fn invalidate_code_worktree_sessions(&mut self) {
+        self.code.worktree_sessions_cache.clear();
+        let active_target = match &self.tabs().active_tab().view {
+            TabView::CodeWorktree(view) => {
+                Some((view.project_id(), view.worktree_path().to_owned()))
+            }
+            _ => None,
+        };
+        if let Some((project_id, path)) = active_target
+            && let Some(wt) = self.code.find_worktree(project_id, &path).cloned()
+            && !wt.missing
+        {
+            self.spawn_worktree_session_discovery(&wt, path);
+        }
+    }
+
+    fn spawn_worktree_session_discovery(&mut self, wt: &WorktreeSummary, path: String) {
+        let ci = platform_case_insensitive();
         let recorded_chat_id = wt
             .koru
             .as_ref()
@@ -2201,7 +2277,6 @@ impl MainView {
         let wake = self.agent.wake_proxy();
         self.code
             .spawn_session_discovery(path, Vec::new(), koru_chats, gateway, wake);
-        true
     }
 
     /// Open right-click context menu on a worktree row.

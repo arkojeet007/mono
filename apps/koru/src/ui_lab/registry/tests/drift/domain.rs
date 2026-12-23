@@ -1772,6 +1772,12 @@ pub(super) const CRATES: &[Crate] = &[
             ("doc_links", Module::Records(&["C-AI-CONVERSATION"])),
             ("effort", Module::Records(&["C-AI-MODEL-PICKER"])),
             ("file_citations", Module::Records(&["C-AI-CONVERSATION"])),
+            (
+                "first_turn",
+                Module::Excluded(
+                    "orchestration: what the surface tells its host about a chat started for a passage (FirstTurn, take_first_turn_accepted, insert_quote); the quote chip it inserts is the composer's; draws nothing",
+                ),
+            ),
             ("footer", Module::Records(&["C-AI-CHAT-SURFACE"])),
             ("layout_cache", Module::Records(&["C-AI-CONVERSATION"])),
             ("link_card", Module::Records(&["C-AI-CHAT-SURFACE"])),

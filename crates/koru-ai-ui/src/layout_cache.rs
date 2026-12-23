@@ -44,6 +44,9 @@ pub(crate) struct MessageLayout {
     /// Pictures, files, and folders sent with a message, drawn as one-line
     /// pills under its text with widths measured during layout.
     pub attachments: Vec<Tile>,
+    /// OS display scale (`>= 1.0`) used to size image previews without
+    /// upscaling past 1:1 physical pixels on HiDPI displays.
+    pub display_scale: f32,
 }
 
 impl MessageLayout {
@@ -59,6 +62,7 @@ impl MessageLayout {
             &self.attachments,
             self.wrap_width,
             !self.is_external_sender(),
+            self.display_scale,
         )
         .1
     }
@@ -363,6 +367,7 @@ pub(crate) fn reconcile_with_faces(
             sources,
             blocks,
             attachments: input.attachments,
+            display_scale: 1.0,
         });
     }
     (output, stats)

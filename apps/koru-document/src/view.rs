@@ -1166,6 +1166,9 @@ impl View for BuiltInDocument {
                 if let Some(name) = &img.name {
                     let _ = ws.set_name(id, Some(name));
                 }
+                if let Some(size) = img.display_size {
+                    let _ = ws.set_image_size(id, Some(size));
+                }
             }
         }
         if !inserted.is_empty()
@@ -1301,7 +1304,7 @@ impl View for BuiltInDocument {
         // The diagram viewer covers the page and the search alike; only a
         // confirm paints over it. Lifted, it is the container's to draw, at
         // the window's root and outside this pane's clip.
-        if let (Some(viewer), None) = (&self.viewer, &self.viewer_lift) {
+        if let (Some(viewer), None) = (&mut self.viewer, &self.viewer_lift) {
             viewer.draw(scene, root, &mut self.editor.view.engine);
         }
 
@@ -1459,6 +1462,9 @@ impl BuiltInDocument {
             inserted.push(id);
             if let Some(name) = &img.name {
                 let _ = ws.set_name(id, Some(name));
+            }
+            if let Some(size) = img.display_size {
+                let _ = ws.set_image_size(id, Some(size));
             }
         }
         if !inserted.is_empty()

@@ -16,6 +16,18 @@ use std::path::{Path, PathBuf};
 
 use crate::{CLAUDE, CODEX};
 
+/// The CLI's own built-in default home for `kind` under the user's home
+/// directory (`~/.claude`, `~/.codex`), ignoring `CLAUDE_CONFIG_DIR` /
+/// `CODEX_HOME`.
+pub fn builtin_default_home(kind: &str) -> Option<PathBuf> {
+    let _ = crate::home_variable(kind)?;
+    let user = user_home()?;
+    Some(match kind {
+        CLAUDE => user.join(".claude"),
+        _ => user.join(".codex"),
+    })
+}
+
 /// The person's own home for `kind`, where their own CLI keeps its login and
 /// settings: the variable when Koru was started with it, else the CLI's
 /// default under the user's home.
@@ -24,11 +36,7 @@ pub fn default_home(kind: &str) -> Option<PathBuf> {
     if let Some(value) = std::env::var_os(variable).filter(|value| !value.is_empty()) {
         return Some(PathBuf::from(value));
     }
-    let user = user_home()?;
-    Some(match kind {
-        CLAUDE => user.join(".claude"),
-        _ => user.join(".codex"),
-    })
+    builtin_default_home(kind)
 }
 
 fn user_home() -> Option<PathBuf> {
@@ -195,6 +203,52 @@ fn write_if_changed(target: &Path, bytes: &[u8]) -> io::Result<()> {
         return Ok(());
     }
     fs::write(target, bytes)
+}
+
+fn normalized_path_key(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let stripped = raw
+        .strip_prefix(r"\\?\")
+        .or_else(|| raw.strip_prefix("//?/"))
+        .unwrap_or(&raw);
+    let replaced = stripped.replace('\\', "/");
+    let trimmed = replaced.trim_end_matches('/');
+    if cfg!(any(windows, target_os = "macos")) {
+        trimmed.to_ascii_lowercase()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
+    if let (Ok(ca), Ok(cb)) = (fs::canonicalize(a), fs::canonicalize(b)) {
+        return ca == cb;
+    }
+    normalized_path_key(a) == normalized_path_key(b)
+}
+
+pub(crate) fn is_inside_dir(path: &Path, parent: &Path) -> bool {
+    if let (Ok(cp), Ok(cparent)) = (fs::canonicalize(path), fs::canonicalize(parent)) {
+        return cp.starts_with(&cparent);
+    }
+    let check = |p: &str, dir: &str| {
+        p == dir
+            || (p.len() > dir.len()
+                && p.starts_with(dir)
+                && p.as_bytes().get(dir.len()) == Some(&b'/'))
+    };
+    let p = normalized_path_key(path);
+    let dir = normalized_path_key(parent);
+    if check(&p, &dir) {
+        return true;
+    }
+    if let Ok(cparent) = fs::canonicalize(parent) {
+        let cdir = normalized_path_key(&cparent);
+        if check(&p, &cdir) {
+            return true;
+        }
+    }
+    false
 }
 
 fn same_or_inside(path: &Path, other: &Path) -> bool {

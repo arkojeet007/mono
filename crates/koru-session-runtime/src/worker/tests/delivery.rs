@@ -341,6 +341,7 @@ fn managed_harness_oriented(
             },
             created_at_ms: 10,
             origin: Default::default(),
+            resume_config_dir: None,
         })
         .unwrap();
     ManagedHarness {

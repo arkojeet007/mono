@@ -555,6 +555,18 @@ impl Paragraph {
                 ) {
                     next.kind = current.kind;
                 }
+                // An object's availability and a Bot's face are this device's
+                // view of what the id names, pushed by the window
+                // (`set_object_pills`). They outlive a text edit beside the
+                // pill for the reason a caption does.
+                if crate::pillinfo::object_kind_of(current).is_some()
+                    && crate::pillinfo::object_kind_of(next).is_some()
+                {
+                    next.dangling = current.dangling;
+                    if matches!(next.kind, koru_draw::pill::PillKind::Bot(_)) {
+                        next.kind = current.kind;
+                    }
+                }
             }
         }
         let text = node.content.as_text().unwrap_or_default();

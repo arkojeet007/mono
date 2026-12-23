@@ -814,7 +814,11 @@ fn tab_walks_the_actions_in_page_order_and_enter_presses_the_focused_one() {
     assert!(key(&mut view, NamedKey::Tab, ModifiersState::empty()));
     assert_eq!(view.focus, Some(Target::Customize));
     // The quick choices follow, line by line, before the first section.
-    let quick = 3 + super::quick::ACCENTS + super::quick::FONTS.len() + super::quick::SIZES.len();
+    let quick = 3
+        + super::quick::ACCENTS
+        + super::quick::FONTS.len()
+        + super::quick::SIZES.len()
+        + super::quick::ICONS.len();
     for _ in 0..quick {
         assert!(key(&mut view, NamedKey::Tab, ModifiersState::empty()));
         assert!(matches!(
@@ -824,6 +828,7 @@ fn tab_walks_the_actions_in_page_order_and_enter_presses_the_focused_one() {
                     | Target::QuickAccent(_)
                     | Target::QuickFont(_)
                     | Target::QuickSize(_)
+                    | Target::QuickIcon(_)
             )
         ));
     }
@@ -1130,4 +1135,23 @@ fn hidden_surfaces_rows_leave_the_page() {
     });
     assert!(Section::Further.rows().contains(&RowId::TerminalAgent));
     assert!(Section::Further.counts());
+}
+
+#[test]
+fn welcome_customize_card_switches_icon_pack() {
+    let _lock = crate::tests::lock_theme();
+    struct Restore(Option<koru_draw::icons::IconPack>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            koru_draw::icons::set_icon_pack_setting(self.0);
+        }
+    }
+    let _restore = Restore(koru_draw::icons::chosen_pack());
+    let mut view = page();
+    for (i, pack) in super::quick::ICONS.iter().enumerate() {
+        let rect = rect_of(&mut view, Target::QuickIcon(i as u8));
+        assert!(press(&mut view, rect));
+        assert_eq!(koru_draw::icons::active_pack(), *pack);
+        assert_eq!(koru_draw::icons::chosen_pack(), Some(*pack));
+    }
 }

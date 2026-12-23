@@ -74,6 +74,7 @@ const QUICK_THEME: &str = "Theme";
 const QUICK_ACCENT: &str = "Accent";
 const QUICK_FONT: &str = "Font";
 const QUICK_SIZE: &str = "Size";
+const QUICK_ICONS: &str = "Icons";
 
 const FIRST_MINUTES_LABEL: &str = "Your first five minutes";
 const DEVICES_LABEL: &str = "Connect your devices";
@@ -312,6 +313,7 @@ pub(crate) mod quick {
         FontChoice::IbmPlexSans,
     ];
     pub const SIZES: [u8; 5] = koru_settings::AppTextSize::ALL;
+    pub const ICONS: [koru_draw::icons::IconPack; 4] = koru_draw::icons::IconPack::ALL;
     /// The theme's own accent, then the six Settings offers.
     pub const ACCENTS: usize = 1 + theme::ACCENT_CHOICES_LIGHT.len();
 
@@ -331,6 +333,11 @@ pub(crate) mod quick {
     pub fn size_now() -> Option<usize> {
         let now = theme::app_text_size().round() as u8;
         SIZES.iter().position(|px| *px == now)
+    }
+
+    pub fn icons_now() -> usize {
+        let now = koru_draw::icons::active_pack();
+        ICONS.iter().position(|pack| *pack == now).unwrap_or(0)
     }
 
     /// The accent chosen, by the light theme's choice: a quick pick sets the
@@ -386,6 +393,11 @@ pub(crate) mod quick {
                     theme::set_app_text_size(Some(*px));
                 }
             }
+            super::Target::QuickIcon(i) => {
+                if let Some(pack) = ICONS.get(usize::from(i)) {
+                    koru_draw::icons::set_icon_pack(*pack);
+                }
+            }
             super::Target::QuickAccent(0) => {
                 theme::set_accent_color(false, None);
                 theme::set_accent_color(true, None);
@@ -427,6 +439,7 @@ pub(crate) enum Target {
     QuickAccent(u8),
     QuickFont(u8),
     QuickSize(u8),
+    QuickIcon(u8),
     /// *Create free account* on the Cloud row.
     CloudSignup,
     /// *Manage runtimes*, in the runtimes row.
@@ -697,7 +710,8 @@ impl WelcomeView {
             Target::QuickTheme(_)
             | Target::QuickAccent(_)
             | Target::QuickFont(_)
-            | Target::QuickSize(_) => {
+            | Target::QuickSize(_)
+            | Target::QuickIcon(_) => {
                 quick::apply(target);
                 // The chosen option moves, and a font or size moves every
                 // measurement on the page.

@@ -58,10 +58,11 @@ const COMPOSER_IMAGE_REMOVE: f32 = 18.0;
 /// Sent image previews in chat messages, shown above the user's bubble.
 pub(crate) const SENT_IMAGE_MAX_W: f32 = 280.0;
 pub(crate) const SENT_IMAGE_MAX_H: f32 = 200.0;
-pub(crate) const SENT_IMAGE_MIN: f32 = 88.0;
 const MULTI_IMAGE_MAX_W: f32 = 148.0;
 const MULTI_IMAGE_MAX_H: f32 = 128.0;
-const MULTI_IMAGE_MIN: f32 = 72.0;
+/// Minimum clickable frame side for very tiny image previews so a small icon
+/// stays easy to click while drawing centered at 1:1 without upscaling.
+const SENT_IMAGE_MIN_HIT: f32 = 36.0;
 pub(crate) const SENT_IMAGE_RADIUS: f32 = 12.0;
 pub(crate) const IMAGE_BUBBLE_GAP: f32 = 6.0;
 /// The long edge a decoded thumbnail is kept at: enough for a sharp tile on
@@ -489,31 +490,40 @@ pub(crate) fn image_remove_rect(rect: Rect) -> Rect {
     )
 }
 
-fn fit_image_box(size: Option<(u32, u32)>, max_w: f32, max_h: f32, min_side: f32) -> (f32, f32) {
+fn fit_image_box(
+    size: Option<(u32, u32)>,
+    max_w: f32,
+    max_h: f32,
+    display_scale: f32,
+) -> (f32, f32) {
     let max_w = max_w.max(1.0);
     let max_h = max_h.max(1.0);
-    let (nat_w, nat_h) = match size {
-        Some((w, h)) if w > 0 && h > 0 => (w as f32, h as f32),
-        _ => (260.0, 162.0),
+    let scale = if display_scale.is_finite() && display_scale > 1.0 {
+        display_scale
+    } else {
+        1.0
     };
-    let aspect = nat_w / nat_h;
-    let mut w = max_w;
-    let mut h = w / aspect;
-    if h > max_h {
-        h = max_h;
-        w = h * aspect;
-    }
-    let min_w = min_side.min(max_w);
-    let min_h = min_side.min(max_h);
-    if w < min_w {
-        w = min_w;
-        h = (w / aspect).clamp(min_h, max_h);
-    }
-    if h < min_h {
-        h = min_h;
-        w = (h * aspect).clamp(min_w, max_w);
-    }
-    (w.round(), h.round())
+    let Some((w, h)) = size.filter(|&(w, h)| w > 0 && h > 0) else {
+        let aspect = 260.0_f32 / 162.0;
+        let mut w = max_w.min(260.0);
+        let mut h = w / aspect;
+        if h > max_h {
+            h = max_h;
+            w = h * aspect;
+        }
+        return (w.round().max(1.0), h.round().max(1.0));
+    };
+    // Size from natural pixels divided by OS display scale so small and
+    // medium pasted images land at 1:1 physical pixels instead of enlarging
+    // and displaying pixelated.
+    let nat_w = (w as f32 / scale).max(1.0);
+    let nat_h = (h as f32 / scale).max(1.0);
+    let fit = (max_w / nat_w).min(max_h / nat_h).min(1.0);
+    let dw = (nat_w * fit).max(1.0);
+    let dh = (nat_h * fit).max(1.0);
+    let min_w = SENT_IMAGE_MIN_HIT.min(max_w);
+    let min_h = SENT_IMAGE_MIN_HIT.min(max_h);
+    (dw.max(min_w).round(), dh.max(min_h).round())
 }
 
 /// Visual image previews of a sent message, laid out above the user's text
@@ -523,6 +533,7 @@ pub(crate) fn sent_image_tiles(
     tiles: &[Tile],
     max_w: f32,
     align_right: bool,
+    display_scale: f32,
 ) -> (Vec<(Rect, usize)>, f32) {
     let images: Vec<(usize, &Tile)> = tiles
         .iter()
@@ -539,7 +550,7 @@ pub(crate) fn sent_image_tiles(
             tile.size,
             max_w.min(SENT_IMAGE_MAX_W),
             SENT_IMAGE_MAX_H,
-            SENT_IMAGE_MIN,
+            display_scale,
         );
         let x = if align_right {
             (max_w - w).max(0.0)
@@ -564,7 +575,7 @@ pub(crate) fn sent_image_tiles(
         }
     };
     for (idx, tile) in images {
-        let (w, h) = fit_image_box(tile.size, cell_max_w, MULTI_IMAGE_MAX_H, MULTI_IMAGE_MIN);
+        let (w, h) = fit_image_box(tile.size, cell_max_w, MULTI_IMAGE_MAX_H, display_scale);
         if x > 0.0 && x + w > max_w {
             finish_row(&mut out, row_start, x - TILE_GAP, row_h);
             x = 0.0;
@@ -1378,7 +1389,7 @@ pub(crate) fn decode_thumbnail(bytes: &[u8]) -> Option<LoadedImage> {
         decoded.resize(
             THUMB_EDGE,
             THUMB_EDGE,
-            image::imageops::FilterType::Triangle,
+            image::imageops::FilterType::Lanczos3,
         )
     } else {
         decoded
@@ -2024,6 +2035,7 @@ impl ChatSurface {
             },
             viewport,
         );
+        viewer.set_display_scale(self.display_scale);
         let (pictures, at) = &self.viewer_gallery;
         if pictures.get(*at).is_some_and(|(tile, _, _)| tile.id == id) {
             viewer.set_gallery(*at, pictures.len());
@@ -2075,14 +2087,14 @@ impl ChatSurface {
     /// Paint the lifted viewer at the window's root. Nothing unless a
     /// picture is open and lifted.
     pub fn draw_lifted_viewer(&mut self, canvas: &mut Scene, root: Affine) {
-        if let (Some(open), Some(_)) = (&self.viewer, &self.viewer_lift) {
+        if let (Some(open), Some(_)) = (&mut self.viewer, &self.viewer_lift) {
             open.viewer.draw(canvas, root, &mut self.engine);
         }
     }
 
     /// Paint a viewer that is not lifted, over this surface, last.
     pub(super) fn draw_unlifted_viewer(&mut self, canvas: &mut Scene, root: Affine) {
-        if let (Some(open), None) = (&self.viewer, &self.viewer_lift) {
+        if let (Some(open), None) = (&mut self.viewer, &self.viewer_lift) {
             let root =
                 root * Affine::translate((f64::from(self.viewport.x), f64::from(self.viewport.y)));
             open.viewer.draw(canvas, root, &mut self.engine);
@@ -2563,7 +2575,9 @@ impl ChatSurface {
                 (rect.w - 4.0).max(1.0),
                 (rect.h - 4.0).max(1.0),
             );
-            super::draw_image_fitted(canvas, root, image, inset);
+            let capped = draft.size.is_some_and(|(w, h)| w.max(h) > THUMB_EDGE)
+                || image.width.max(image.height) >= THUMB_EDGE;
+            super::draw_image_preview(canvas, root, image, inset, capped);
         } else {
             let glyph = self.engine.icon_layout(icons::IMAGE, 20.0);
             scene::draw_layout(
@@ -2627,7 +2641,9 @@ impl ChatSurface {
         scene::fill(canvas, root, p.bg, &shape);
         canvas.push_clip_layer(vello::peniko::Fill::NonZero, root, &shape);
         if let Some(Thumb::Ready(image)) = self.thumbnails.get(tile.id) {
-            super::draw_image_fitted(canvas, root, image, rect);
+            let capped = tile.size.is_some_and(|(w, h)| w.max(h) > THUMB_EDGE)
+                || image.width.max(image.height) >= THUMB_EDGE;
+            super::draw_image_preview(canvas, root, image, rect, capped);
         } else {
             let glyph = self.engine.icon_layout(icons::IMAGE, 24.0);
             scene::draw_layout(

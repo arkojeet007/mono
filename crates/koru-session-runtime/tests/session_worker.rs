@@ -70,6 +70,7 @@ fn create(root: &Path, spawn: SpawnRequest) -> SessionCreate {
         launch: SessionLaunch::Raw(spawn),
         created_at_ms: 1,
         origin: Default::default(),
+        resume_config_dir: None,
     }
 }
 

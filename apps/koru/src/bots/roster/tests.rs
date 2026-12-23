@@ -218,6 +218,52 @@ fn names(nodes: &[SemNode]) -> Vec<String> {
         .collect()
 }
 
+/// **A roster that is needed while hidden lists its Bots and nothing more**
+/// (ADR-000-objectlinks): a page links to a Bot and nobody opened the Bots
+/// sidebar. It asks once, folds the answer, lays nothing out, and asks for
+/// nothing again once it is no longer needed.
+#[test]
+fn a_roster_needed_while_hidden_lists_its_bots_and_lets_go_when_it_is_not() {
+    let mut f = fixture();
+    assert!(f.roster.set_needed(true));
+    assert!(!f.roster.set_needed(true), "told twice is told once");
+    assert!(f.roster.maintain());
+    let seq = f.asked();
+    assert_eq!(f.roster.load(), Load::Loading);
+    assert!(f.roster.awaiting(), "an answer is owed");
+    assert!(!f.roster.maintain(), "a pass with nothing back is nothing");
+    f.nothing_asked();
+
+    // Answered as the link's thread answers, with nothing drawing it.
+    let scout = f.bot("Scout");
+    f.answers
+        .send(Answer::Listed {
+            seq,
+            workspace: f.home,
+            result: Ok(vec![scout.clone()]),
+        })
+        .unwrap();
+    f.answers
+        .send(Answer::Creations {
+            seq,
+            workspace: f.home,
+            result: Ok(Listing::all(Vec::new())),
+        })
+        .unwrap();
+    assert!(f.roster.maintain());
+    assert_eq!(f.roster.load(), Load::Ready);
+    assert!(f.roster.row(scout.id).is_some(), "the Bot can be named");
+    assert_eq!(f.roster.work().layouts, 0, "nothing drew it");
+    assert!(!f.roster.awaiting(), "nothing is owed");
+
+    assert!(f.roster.set_needed(false));
+    for _ in 0..3 {
+        assert!(!f.roster.maintain());
+    }
+    f.nothing_asked();
+    assert!(!f.roster.awaiting());
+}
+
 /// **A hidden roster does no work**: no request while it is not shown, and
 /// no layout — nothing drew it and nothing asked where its rows are. Shown,
 /// it asks exactly once, and asking again needs a reason.

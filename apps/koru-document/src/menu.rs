@@ -289,6 +289,8 @@ const EDGE_MARGIN: f32 = 4.0;
 /// Wide enough for the icon *and* a gap: at 30 the widest glyph finished four
 /// pixels before the text and the two read as one word.
 const ICON_W: f32 = 40.0;
+/// Left/right padding of a text-only menu (matches `koru_ui::menu::ROW_PAD_X`).
+const TEXT_PAD_X: f32 = 12.0;
 /// A color swatch in a [`Trailing::Swatches`] row, and the gap between two.
 const SWATCH: f32 = 14.0;
 const SWATCH_GAP: f32 = 6.0;
@@ -314,6 +316,9 @@ pub struct Menu {
     pub width: f32,
     /// The row index under the pointer, or the one the keyboard has walked to.
     pub hover: Option<usize>,
+    /// Whether rows paint their leading icon column (`false` for text-only
+    /// contextual right-click menus).
+    show_icons: bool,
 }
 
 /// How wide the panel must be for `rows`: icon column + label + optional
@@ -321,6 +326,16 @@ pub struct Menu {
 /// label does not become a dialog. Labels that still overflow at `MAX_W` are
 /// ellipsized at draw time.
 pub fn measure_width(engine: &mut TextEngine, rows: &[Row]) -> f32 {
+    measure_width_for(engine, rows, true)
+}
+
+/// How wide a text-only panel must be for `rows` (omitting `ICON_W` in favour
+/// of [`TEXT_PAD_X`]).
+pub fn measure_width_text_only(engine: &mut TextEngine, rows: &[Row]) -> f32 {
+    measure_width_for(engine, rows, false)
+}
+
+fn measure_width_for(engine: &mut TextEngine, rows: &[Row], show_icons: bool) -> f32 {
     // **One reservation for the whole menu**, exactly the one `label_max_w`
     // subtracts. It used to be computed per row here and per *menu* there, so
     // a row with no chord was measured without the chord column and then drawn
@@ -329,13 +344,13 @@ pub fn measure_width(engine: &mut TextEngine, rows: &[Row]) -> f32 {
     // stopped being one when *Go to task* took the click hint, and *Edit due
     // date…* immediately read *Edit du…*.
     let right = right_reservation(engine, rows);
+    let left = if show_icons { ICON_W } else { TEXT_PAD_X };
     let mut widest: f32 = 0.0;
     for row in rows {
         let Row::Item { label, .. } = row else {
             continue;
         };
-        widest =
-            widest.max(ICON_W + engine.simple_layout(label, theme::role::row()).width() + right);
+        widest = widest.max(left + engine.simple_layout(label, theme::role::row()).width() + right);
     }
     widest.clamp(MIN_W, MAX_W)
 }
@@ -384,7 +399,28 @@ impl Menu {
             anchor,
             width,
             hover: None,
+            show_icons: true,
         }
+    }
+
+    /// A text-only menu: omits the leading icon column so every row starts on
+    /// one clean vertical text rail (Lane 1 contextual menus).
+    pub fn text_only(anchor: Rect, width: f32) -> Self {
+        Self {
+            anchor,
+            width,
+            hover: None,
+            show_icons: false,
+        }
+    }
+
+    /// Whether this menu draws its leading icon column.
+    pub fn shows_icons(&self) -> bool {
+        self.show_icons
+    }
+
+    fn left_inset(&self) -> f32 {
+        if self.show_icons { ICON_W } else { TEXT_PAD_X }
     }
 
     fn height(rows: &[Row]) -> f32 {
@@ -394,7 +430,7 @@ impl Menu {
     /// Label column budget inside a panel of this width, given the widest
     /// shortcut among `rows` (so chords stay visible and labels ellipsize).
     fn label_max_w(&self, engine: &mut TextEngine, rows: &[Row]) -> f32 {
-        (self.width - ICON_W - right_reservation(engine, rows)).max(0.0)
+        (self.width - self.left_inset() - right_reservation(engine, rows)).max(0.0)
     }
 
     /// Where the menu sits in window space: left-aligned under the opener, then
@@ -582,7 +618,7 @@ impl Menu {
                             scene,
                             root,
                             pal.hover_tint,
-                            &scene::rrect(r.x + 4.0, r.y, r.w - 8.0, r.h, 5.0),
+                            &scene::rrect(r.x + PAD, r.y, r.w - PAD * 2.0, r.h, 6.0),
                         );
                     }
                     // `koru_ui::menu`'s three-way answer, to the letter: a
@@ -592,25 +628,32 @@ impl Menu {
                         (true, true) => pal.close_hover,
                         (true, false) => pal.text,
                     };
-                    match icon {
-                        Some(glyph) => {
-                            let laid = engine.icon_layout(*glyph, theme::CAPTION_ICON);
-                            scene::draw_layout(
+                    if self.show_icons {
+                        let icon_ink = if *enabled && !*destructive {
+                            pal.text_dim
+                        } else {
+                            fg
+                        };
+                        match icon {
+                            Some(glyph) => {
+                                let laid = engine.icon_layout(*glyph, theme::CAPTION_ICON);
+                                scene::draw_layout(
+                                    scene,
+                                    root,
+                                    &laid,
+                                    r.x + PAD + 4.0,
+                                    r.y + (r.h - laid.height()) * 0.5,
+                                    Some(icon_ink),
+                                );
+                            }
+                            None => leading(
                                 scene,
                                 root,
-                                &laid,
-                                r.x + PAD + 4.0,
-                                r.y + (r.h - laid.height()) * 0.5,
-                                Some(fg),
-                            );
+                                i,
+                                Rect::new(r.x + PAD + 4.0, r.y, ICON_W - PAD - 4.0, r.h),
+                                icon_ink,
+                            ),
                         }
-                        None => leading(
-                            scene,
-                            root,
-                            i,
-                            Rect::new(r.x + PAD + 4.0, r.y, ICON_W - PAD - 4.0, r.h),
-                            fg,
-                        ),
                     }
                     let label_max = self.label_max_w(engine, rows);
                     let shown = engine.elided(label, theme::role::row(), label_max);
@@ -620,7 +663,7 @@ impl Menu {
                         scene,
                         root,
                         &laid,
-                        r.x + ICON_W,
+                        r.x + self.left_inset(),
                         r.y + (r.h - line_h) * 0.5,
                         Some(fg),
                     );

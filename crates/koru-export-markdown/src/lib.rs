@@ -753,6 +753,37 @@ fn serialize_pill(attr: &Attr) -> String {
             let label = attr.label.clone().unwrap_or_else(|| d.to_storage());
             escape_md_text(&label)
         }
+        // **A link to a Koru AI chat exports as a link to it**
+        // (ADR-000-objectlinks): the label the page stored, pointing at the
+        // chat. Read back it is an ordinary chat link, not the object — it
+        // opens the same chat and no longer follows a rename.
+        AttrValue::Text(_) if koru_core::attributes::chat_of(attr).is_some() => {
+            let link = koru_core::attributes::chat_of(attr)
+                .map(|chat| koru_link::chat_link(chat, None))
+                .unwrap_or_default();
+            let label = attr
+                .label
+                .as_deref()
+                .filter(|label| !label.is_empty())
+                .unwrap_or(link.as_str());
+            format!("[{}]({})", escape_md_text(label), link)
+        }
+        // **A link to a Bot exports as a link to it** (ADR-000-objectlinks),
+        // built by `koru_link` so the name travels in the address the way a
+        // Bot mention's does. Read back it is an ordinary link that opens
+        // the Bot; it shows the name it was exported with and no longer
+        // follows a rename.
+        AttrValue::Text(_) if koru_core::attributes::bot_of(attr).is_some() => {
+            let name = attr.label.as_deref().unwrap_or_default();
+            let link = koru_core::attributes::bot_of(attr)
+                .map(|bot| koru_link::bot_link(bot, name))
+                .unwrap_or_default();
+            let label = Some(name)
+                .filter(|label| !label.is_empty())
+                .unwrap_or(link.as_str());
+            format!("[{}]({})", escape_md_text(label), link)
+        }
+        // A project or a terminal session has no `koru://` form: its label.
         AttrValue::Text(t) => {
             let label = attr.label.as_deref().unwrap_or(t.as_str());
             escape_md_text(label)

@@ -117,27 +117,30 @@ fn the_flyouts_list_light_and_dark_and_only_the_monospaced_families() {
 
 #[test]
 fn the_current_choice_is_checked_in_its_flyout() {
+    use koru_ui::MenuItem as _;
+
     context_menu::set_terminal_look_snapshot((Some("dark".into()), None));
-    assert!(
-        MenuAction::TerminalThemeIs(Some("dark"))
-            .label()
-            .contains('\u{2713}')
+    assert_eq!(
+        MenuAction::TerminalThemeIs(Some("dark")).checked(),
+        Some(true)
     );
-    assert!(
-        !MenuAction::TerminalThemeIs(Some("light"))
-            .label()
-            .contains('\u{2713}')
+    assert_eq!(
+        MenuAction::TerminalThemeIs(Some("light")).checked(),
+        Some(false)
     );
-    assert!(
-        MenuAction::TerminalFontIs(None)
-            .label()
-            .contains('\u{2713}'),
+    assert_eq!(
+        MenuAction::TerminalFontIs(None).checked(),
+        Some(true),
         "following Settings is the current font"
     );
+    assert_eq!(
+        MenuAction::TerminalThemeIs(None).label(),
+        "Default (Settings)"
+    );
     assert!(
-        MenuAction::TerminalThemeIs(None)
+        !MenuAction::TerminalThemeIs(Some("dark"))
             .label()
-            .contains("Default")
+            .contains('\u{2713}')
     );
     context_menu::set_terminal_look_snapshot((None, None));
 }

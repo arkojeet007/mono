@@ -593,6 +593,9 @@ pub fn for_scheme(url: Option<&str>) -> char {
         "tel" => PHONE,
         "git" => GITHUB,
         "koru" if raw.get(7..).is_some_and(|rest| rest.starts_with("chat/")) => SPARKLE,
+        // A link to a Bot wears the Bot's mark, as a link to a chat wears
+        // the chat's.
+        "koru" if raw.get(7..).is_some_and(|rest| rest.starts_with("bot/")) => ROBOT,
         _ => LINK,
     }
 }

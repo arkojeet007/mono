@@ -59,11 +59,11 @@ pub enum TabView {
     /// Link dialog's Linked devices tab (ADR-449-onemanagetab).
     /// Send feedback — a form, never a document.
     Feedback(crate::feedback::FeedbackView),
-    /// Koru Code home (*Open a project* / *Set up project*).
+    /// Koru Projects home (*Open a project* / *Set up project*).
     CodeHome(crate::code::home::CodeHomeView),
-    /// Koru Code Worktree Overview (*Worktree · Sessions* / *No sessions*).
+    /// Koru Projects Worktree Overview (*Worktree · Sessions* / *No sessions*).
     CodeWorktree(crate::code::worktree_view::WorktreeOverviewView),
-    /// Lightweight read-only file preview opened from the Koru Code Files pane.
+    /// Lightweight read-only file preview opened from the Koru Projects Files pane.
     CodeFile(crate::code::file_view::CodeFileView),
     BotQueue(Box<crate::bots::queue::QueueView>),
     BotMetrics(Box<crate::bots::metrics::MetricsView>),
@@ -1611,6 +1611,18 @@ impl Tab {
         Self::ai_chat_view(AiChatView::on_document(document, title))
     }
 
+    /// A Koru AI chat tab on a fresh chat about one paragraph of `document`
+    /// (`/chat`): the page a chip in its composer, the paragraph quoted
+    /// under it, and the paragraph remembered for the link it is owed.
+    pub fn ai_chat_about_passage(
+        document: koru_store_core::DocumentId,
+        title: String,
+        passage: &str,
+        origin: crate::ai_chat_view::PassageOrigin,
+    ) -> Self {
+        Self::ai_chat_view(AiChatView::about_passage(document, title, passage, origin))
+    }
+
     /// A Koru AI chat tab seated on an existing conversation. Test only:
     /// every door of the window goes through `MainView::chat_tab`, which
     /// places a Bot's conversation in its Bot's tab.
@@ -1628,7 +1640,7 @@ impl Tab {
         Self::ai_chat_view(AiChatView::existing(id, block))
     }
 
-    /// A stand-in Koru Code chat tab pre-seeded with its folder, agent, model
+    /// A stand-in Koru Projects chat tab pre-seeded with its folder, agent, model
     /// and title, persisted to `ai.db` only when the first message is sent.
     pub fn ai_chat_seeded(seed: koru_ai_ui::UnmadeChatSeed) -> (Self, koru_ai_ui::ChatId) {
         let initial_title = seed.title.clone();

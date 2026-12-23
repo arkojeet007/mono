@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Koru Code labels and messages in all eight supported languages.
+//! Koru Projects labels and messages in all eight supported languages.
 //!
 //! Each row has exactly eight strings in [`Lang::ALL`] order:
 //! English, Spanish, Brazilian Portuguese, German, French, Arabic,
@@ -10,7 +10,7 @@ use crate::Lang;
 
 macro_rules! catalog {
     ($($key:ident => $row:expr),+ $(,)?) => {
-        /// A Koru Code label or message, available in every supported language.
+        /// A Koru Projects label or message, available in every supported language.
         #[derive(Clone, Copy, Debug, Eq, PartialEq)]
         #[repr(usize)]
         pub enum Key { $($key),+ }
@@ -78,7 +78,7 @@ catalog! {
     OpenProjectBody => ["Turn a local folder or Git repository into a project in Koru. Work with AI agents on your project files, manage agent sessions, and use Koru Bots to guide and automate their work.", "Convierte una carpeta local o un repositorio Git en un proyecto de Koru. Trabaja con agentes de IA en los archivos del proyecto, gestiona sus sesiones y usa los Bots de Koru para guiar y automatizar su trabajo.", "Transforme uma pasta local ou um repositório Git em um projeto no Koru. Trabalhe com agentes de IA nos arquivos do projeto, gerencie as sessões deles e use os Bots do Koru para orientar e automatizar o trabalho.", "Mach aus einem lokalen Ordner oder Git-Repository ein Projekt in Koru. Arbeite mit KI-Agenten an den Projektdateien, verwalte ihre Sitzungen und lass Koru-Bots ihre Arbeit anleiten und automatisieren.", "Faites d’un dossier local ou d’un dépôt Git un projet dans Koru. Travaillez avec des agents IA sur les fichiers du projet, gérez leurs sessions et utilisez les Bots Koru pour guider et automatiser leur travail.", "حوّل مجلدًا محليًا أو مستودع Git إلى مشروع في Koru. اعمل مع وكلاء الذكاء الاصطناعي على ملفات مشروعك، وأدِر جلساتهم، واستخدم بوتات Koru لتوجيه عملهم وأتمتته.", "把本地文件夹或 Git 仓库变成 Koru 中的项目。与 AI 代理一起处理项目文件，管理代理会话，并用 Koru Bot 引导和自动化它们的工作。", "ローカルフォルダーや Git リポジトリを Koru のプロジェクトにします。AI エージェントとプロジェクトのファイルに取り組み、セッションを管理し、Koru の Bot で作業を導いて自動化できます。"],
     OpenFolder => ["Open a folder", "Abrir una carpeta", "Abrir uma pasta", "Ordner öffnen", "Ouvrir un dossier", "فتح مجلد", "打开文件夹", "フォルダーを開く"],
     NewSession => ["New session", "Nueva sesión", "Nova sessão", "Neue Sitzung", "Nouvelle session", "جلسة جديدة", "新建会话", "新しいセッション"],
-    WorktreeFolderLabel => ["Where the code lives", "Dónde está el código", "Onde o código fica", "Wo der Code liegt", "Emplacement du code", "مكان الشيفرة", "代码位置", "コードの場所"],
+    WorktreeFolderLabel => ["Worktree folder", "Carpeta del árbol de trabajo", "Pasta da árvore de trabalho", "Worktree-Ordner", "Dossier de l’arbre de travail", "مجلد شجرة العمل", "工作树文件夹", "ワークツリーのフォルダー"],
     WorktreeFolderHint => ["Koru creates a new Git worktree and branch in this folder.", "Koru crea un nuevo árbol de trabajo de Git y una rama en esta carpeta.", "O Koru cria uma nova árvore de trabalho do Git e uma branch nesta pasta.", "Koru legt in diesem Ordner einen neuen Git-Worktree und Branch an.", "Koru crée un nouvel arbre de travail Git et une branche dans ce dossier.", "ينشئ Koru شجرة عمل Git وفرعًا جديدين في هذا المجلد.", "Koru 会在此文件夹中创建新的 Git 工作树和分支。", "Koru はこのフォルダーに新しい Git ワークツリーとブランチを作成します。"],
     StartInLabel => ["Start in", "Empezar en", "Começar em", "Starten in", "Démarrer dans", "البدء في", "启动方式", "開始方法"],
     StartInChat => ["Chat", "Chat", "Chat", "Chat", "Discussion", "محادثة", "聊天", "チャット"],
@@ -104,7 +104,7 @@ catalog! {
     CreateFailedShort => ["Failed", "Falló", "Falhou", "Fehlgeschlagen", "Échec", "فشل", "失败", "失敗"],
 }
 
-/// Look up a Koru Code string in `lang`. Never allocates and never falls back.
+/// Look up a Koru Projects string in `lang`. Never allocates and never falls back.
 pub fn t(lang: Lang, key: Key) -> &'static str {
     ROWS[key as usize][lang as usize]
 }

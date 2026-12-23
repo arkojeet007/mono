@@ -86,7 +86,8 @@ impl MenuItem for PlusItem {
             Self::WorkInProject(..) => Some(icons::FOLDER),
             Self::Commands(_) | Self::Skills(_) => Some(icons::SPARKLE),
             Self::SearchWeb(_, on) => Some(if *on { icons::CHECK } else { icons::GLOBE }),
-            Self::Back(_) | Self::Empty(_) => None,
+            Self::Back(_) => Some(icons::ARROW_LEFT),
+            Self::Empty(_) => None,
         }
     }
 

@@ -172,6 +172,47 @@ impl SessionRuntimeConfig {
             failure(ErrorCode::ProviderUnavailable)
         })
     }
+
+    /// Resolve the child environment for a raw PTY launch:
+    /// - When `resume_config_dir` is `Some`, target that exact home/account
+    ///   (never clobbered by the agent's active default account): managed
+    ///   accounts get their full launch env and D2 copy refresh, System default
+    ///   explicitly unsets the home variable per D1, and custom directories set
+    ///   it directly.
+    /// - Otherwise, follow the agent's active default account (agent-accounts R7).
+    pub(crate) fn resolve_raw_environment(
+        &self,
+        profile: &SessionProfileKey,
+        origin: SessionOrigin,
+        resume_config_dir: Option<&std::path::Path>,
+        environment: crate::command::EnvironmentPolicy,
+    ) -> Result<crate::command::EnvironmentPolicy, SessionFailure> {
+        let Some(kind) = raw_agent_kind(profile) else {
+            return Ok(environment);
+        };
+        if let Some(dir) = resume_config_dir {
+            let resolved = match &self.accounts {
+                Some(accounts) => accounts.launch_env_for_home(kind, dir).map_err(|refusal| {
+                    tracing::warn!(
+                        target: "koru::accounts",
+                        kind,
+                        %refusal,
+                        "resumed session launch refused by its account"
+                    );
+                    failure(ErrorCode::ProviderUnavailable)
+                })?,
+                None => koru_agent_accounts::unmanaged_home_launch_env(kind, dir),
+            };
+            return Ok(match resolved {
+                Some(home) => with_home_launch(environment, &home),
+                None => environment,
+            });
+        }
+        if let Some(account) = self.account_for(kind, origin)? {
+            return Ok(with_account(environment, &account));
+        }
+        Ok(environment)
+    }
 }
 
 #[derive(Clone)]
@@ -236,13 +277,23 @@ pub struct SessionCreate {
     /// What creates this session (protocol v16). Stamped on the summary and
     /// on nothing else here: ownership is the registry's bookkeeping.
     pub origin: SessionOrigin,
+    /// When resuming a specific external CLI session, the agent home directory
+    /// where that transcript lives (`~/.claude`, a Koru managed account's
+    /// `home`, or a custom `CLAUDE_CONFIG_DIR` / `CODEX_HOME`). When `Some`,
+    /// raw PTY account resolution targets this home instead of the agent's
+    /// active default account.
+    pub resume_config_dir: Option<PathBuf>,
 }
 
 impl SessionCreate {
     pub fn validate(&self) -> Result<(), ErrorCode> {
+        let resume_dir_valid = self
+            .resume_config_dir
+            .as_ref()
+            .is_none_or(|dir| !dir.as_os_str().to_string_lossy().contains('\0'));
         let launch_valid = match &self.launch {
             SessionLaunch::Raw(spawn) => {
-                self.working_directory == spawn.cwd && spawn.validate().is_ok()
+                self.working_directory == spawn.cwd && spawn.validate().is_ok() && resume_dir_valid
             }
             SessionLaunch::Managed {
                 executable,
@@ -252,6 +303,7 @@ impl SessionCreate {
             } => {
                 self.working_directory.is_absolute()
                     && !executable.is_empty()
+                    && self.resume_config_dir.is_none()
                     && (orientation.is_none()
                         || (self.origin == SessionOrigin::Manual && delegation.is_none()))
             }
@@ -477,6 +529,38 @@ fn with_account(
     EnvironmentPolicy::InheritWith { set, remove }
 }
 
+/// Apply a resolved [`koru_agent_accounts::HomeLaunchEnv`] for a raw CLI
+/// session pinned to a specific home directory.
+fn with_home_launch(
+    policy: crate::command::EnvironmentPolicy,
+    home: &koru_agent_accounts::HomeLaunchEnv,
+) -> crate::command::EnvironmentPolicy {
+    use crate::command::EnvironmentPolicy;
+    match home {
+        koru_agent_accounts::HomeLaunchEnv::Managed(account) => with_account(policy, account),
+        koru_agent_accounts::HomeLaunchEnv::SystemDefault { unset_home } => {
+            let (mut set, mut remove) = match policy {
+                EnvironmentPolicy::Clean => return EnvironmentPolicy::Clean,
+                EnvironmentPolicy::Inherit => (Default::default(), Default::default()),
+                EnvironmentPolicy::InheritWith { set, remove } => (set, remove),
+            };
+            set.remove(unset_home);
+            remove.insert(unset_home.clone());
+            EnvironmentPolicy::InheritWith { set, remove }
+        }
+        koru_agent_accounts::HomeLaunchEnv::CustomHome { var, path } => {
+            let (mut set, mut remove) = match policy {
+                EnvironmentPolicy::Clean => return EnvironmentPolicy::Clean,
+                EnvironmentPolicy::Inherit => (Default::default(), Default::default()),
+                EnvironmentPolicy::InheritWith { set, remove } => (set, remove),
+            };
+            remove.remove(var);
+            set.insert(var.clone(), path.as_os_str().to_os_string());
+            EnvironmentPolicy::InheritWith { set, remove }
+        }
+    }
+}
+
 pub(crate) struct SessionOwner {
     handle: SessionHandle,
     reader: Option<JoinHandle<()>>,
@@ -493,14 +577,13 @@ impl SessionOwner {
         let started = Instant::now();
         match &create.launch {
             SessionLaunch::Raw(spawn) => {
-                // A terminal tab running Claude's or Codex's CLI follows the
-                // agent's active account, as a chat does (agent-accounts R7).
                 let mut spawn = spawn.clone();
-                if let Some(kind) = raw_agent_kind(&create.profile)
-                    && let Some(account) = config.account_for(kind, create.origin)?
-                {
-                    spawn.environment = with_account(spawn.environment, &account);
-                }
+                spawn.environment = config.resolve_raw_environment(
+                    &create.profile,
+                    create.origin,
+                    create.resume_config_dir.as_deref(),
+                    spawn.environment,
+                )?;
                 let (transport, reader) = PtyTransport::spawn(spawn).map_err(|error| {
                     log_raw_launch_failure(&create, &error);
                     spawn_failure(error)
@@ -915,7 +998,7 @@ impl SessionHandle {
             }),
         });
         if let Some(terminal) = state.terminal.as_mut() {
-            terminal.activity.on_attach();
+            terminal.activity.on_attach(Instant::now());
         }
         let cleared_attention = if raw {
             state.summary.attention != AttentionState::default()
@@ -1368,10 +1451,10 @@ impl SessionHandle {
                                 interrupt_stopped = true;
                             }
                         }
-                        RawCommand::SendMouse { .. }
-                        | RawCommand::SetFocus { .. }
-                        | RawCommand::Resize { .. }
-                        | RawCommand::Terminate => {}
+                        RawCommand::SetFocus { .. } | RawCommand::Resize { .. } => {
+                            terminal.activity.on_control_redraw(now);
+                        }
+                        RawCommand::SendMouse { .. } | RawCommand::Terminate => {}
                     }
                     terminal.emulator.modes()
                 };
@@ -1978,6 +2061,8 @@ impl Shared {
 
     fn apply_agent_event(&self, event: AgentEvent) {
         let mut state = self.lock();
+        let previous_managed = state.summary.managed;
+        let mut published_attention = false;
         let event = stamp_cancel_reason(&mut state, event);
         let event = state.reply_seam.join(event);
         let orientation_notice = delivery::observe_orientation(&mut state, &event);
@@ -2088,6 +2173,7 @@ impl Shared {
                         SessionEvent::AttentionChanged { attention },
                         &self.stats,
                     );
+                    published_attention = true;
                 }
             }
             AgentEvent::TurnCancelled { turn_id, .. } => {
@@ -2159,6 +2245,7 @@ impl Shared {
                 SessionEvent::AttentionChanged { attention },
                 &self.stats,
             );
+            published_attention = true;
         } else if let Some(approval_id) = approval_finished
             && state
                 .managed_attention
@@ -2175,7 +2262,21 @@ impl Shared {
                     },
                     &self.stats,
                 );
+                published_attention = true;
             }
+        }
+        if !published_attention && state.summary.managed != previous_managed {
+            // Managed state moved (e.g. TurnStarted -> Running, or
+            // TurnCompleted/Cancelled/Failed while a controller such as the AI
+            // chat worker still holds the lease). Notify lifecycle subscribers
+            // so session catalogs never stay stuck on stale `Running`.
+            let attention = state.summary.attention.clone();
+            publish_event_locked(
+                &mut state,
+                self.id,
+                SessionEvent::AttentionChanged { attention },
+                &self.stats,
+            );
         }
         drop(state);
         if let Some((_, attachment_id, mode, outcome)) = delivery_report {

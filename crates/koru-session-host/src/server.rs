@@ -105,7 +105,7 @@ struct HostState {
     /// agents for every open chat surface — never holds attaching a terminal
     /// or sending a turn behind it.
     model_asks: Arc<Semaphore>,
-    /// Koru Code Git requests have their own semaphore permits so long-running
+    /// Koru Projects Git requests have their own semaphore permits so long-running
     /// worktree operations never hold `control_slots` needed for keystrokes.
     code_asks: Arc<Semaphore>,
     create_replays: Mutex<VecDeque<CreateReplay>>,
@@ -2071,6 +2071,7 @@ impl crate::code::SessionControl for HostSessionControl<'_> {
             launch: SessionLaunch::Raw(spawn),
             created_at_ms: crate::now_millis(),
             origin: Default::default(),
+            resume_config_dir: None,
         };
         let session = self
             .state
@@ -2364,34 +2365,12 @@ fn create_profile_session(
                 Vec::new()
             };
             let resume_refs: Vec<&str> = resume.iter().map(String::as_str).collect();
-            let (argv, mut environment) = raw_launch(&profile, bridge, &resume_refs)?;
-            if request.resume
-                && let Some(dir) = request.resume_config_dir.as_ref()
-                && let Some(var) = match profile.label {
-                    koru_session_profiles::ProfileLabel::CodexCli
-                    | koru_session_profiles::ProfileLabel::CodexEmbedded => Some("CODEX_HOME"),
-                    koru_session_profiles::ProfileLabel::Claude => Some("CLAUDE_CONFIG_DIR"),
-                    _ => None,
-                }
-            {
-                let key = OsString::from(var);
-                let value = dir.as_os_str().to_os_string();
-                match &mut environment {
-                    EnvironmentPolicy::Inherit => {
-                        let mut set = BTreeMap::new();
-                        set.insert(key, value);
-                        environment = EnvironmentPolicy::InheritWith {
-                            set,
-                            remove: BTreeSet::new(),
-                        };
-                    }
-                    EnvironmentPolicy::InheritWith { set, remove } => {
-                        remove.remove(&key);
-                        set.insert(key, value);
-                    }
-                    _ => {}
-                }
-            }
+            let (argv, environment) = raw_launch(&profile, bridge, &resume_refs)?;
+            let resume_config_dir = request
+                .resume
+                .then(|| request.resume_config_dir.clone())
+                .flatten()
+                .filter(|dir| !dir.as_os_str().is_empty());
             SessionCreate {
                 profile: profile.id,
                 parent_session_id: request.parent_session_id,
@@ -2408,6 +2387,7 @@ fn create_profile_session(
                 }),
                 created_at_ms: crate::now_millis(),
                 origin: request.origin,
+                resume_config_dir,
             }
         }
         koru_session_protocol::SessionMode::Managed { provider } => {
@@ -2451,6 +2431,7 @@ fn create_profile_session(
                 },
                 created_at_ms: crate::now_millis(),
                 origin: request.origin,
+                resume_config_dir: None,
             }
         }
     };
@@ -2530,6 +2511,7 @@ fn map_create(
         launch: SessionLaunch::Raw(spawn),
         created_at_ms: crate::now_millis(),
         origin: Default::default(),
+        resume_config_dir: None,
     })
 }
 

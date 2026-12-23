@@ -107,6 +107,130 @@ fn assignment_live(
     ))
 }
 
+/// **One edit of the row a gesture named, in a document that may not be open
+/// here**: the write an assignment's link and a chat's link share. The
+/// document is checked against the catalog first (a page in the trash takes
+/// no new link), then edited on its own replica. The only success signal is
+/// a durable Store acknowledgement, or a snapshot that already holds what
+/// `edit` would write.
+fn publish_origin(
+    factory: koru_workspace::store::ClientFactory,
+    workspace: koru_core::WorkspaceId,
+    document: DocumentId,
+    edit: impl Fn(&mut koru_core::WorkspaceDoc) -> Result<(), koru_core::StoreError>,
+) -> Result<(), koru_store_core::Error> {
+    if !assignment_document(&factory()?, workspace, document)? {
+        return Err(koru_store_core::Error::new(
+            koru_store_core::Code::DocumentNotFound,
+            "origin in trash",
+        ));
+    }
+    koru_workspace::edit_foreign_document(factory, workspace, document, |doc| {
+        edit(doc).map_err(|_| {
+            koru_store_core::Error::new(koru_store_core::Code::CrdtRejected, "origin unavailable")
+        })
+    })
+}
+
+/// Append `attr` to `node` as [`append`] does, refusing a document this
+/// build may only read and a row that is in the trash: a link never brings a
+/// deleted row back, and never forces a write an older schema did not allow.
+fn append_to_origin(
+    doc: &mut koru_core::WorkspaceDoc,
+    node: NodeId,
+    attr: Attr,
+    matches: impl Fn(&Attr) -> bool,
+) -> Result<(), koru_core::StoreError> {
+    if !doc.compatibility().writable() || doc.in_trash(node) {
+        return Err(koru_core::StoreError::Malformed("origin is not writable"));
+    }
+    append(doc, node, attr, matches)
+}
+
+/// **The link a chat leaves in the paragraph it was started from** (`/chat`,
+/// ADR-000-objectlinks): raised once, when the chat's first message has been
+/// accepted, and written wherever that page is by then.
+///
+/// One attribute under `koru.chat` carrying the chat's id and a label, at
+/// the end of the paragraph. Nothing else: the chat's title and whether this
+/// device has the chat are read from the chat by that id.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ChatOriginPill {
+    pub workspace: koru_core::WorkspaceId,
+    /// The page the command was typed in.
+    pub document: DocumentId,
+    /// The paragraph it was typed in — where the link goes.
+    pub node: NodeId,
+    pub chat: uuid::Uuid,
+    /// What another device and an older build draw: the start of the first
+    /// message, or the localized word for a chat. Never empty as stored.
+    pub label: String,
+}
+
+impl ChatOriginPill {
+    /// Write the link on the page's own replica, like an assignment's.
+    pub(crate) fn publish(
+        &self,
+        factory: koru_workspace::store::ClientFactory,
+    ) -> Result<(), koru_store_core::Error> {
+        publish_origin(factory, self.workspace, self.document, |doc| {
+            self.insert(doc)
+        })
+    }
+
+    /// **Writing twice does not write twice**: a paragraph that already
+    /// links this chat is left exactly as it is.
+    fn insert(&self, doc: &mut koru_core::WorkspaceDoc) -> Result<(), koru_core::StoreError> {
+        append_to_origin(
+            doc,
+            self.node,
+            koru_core::attributes::chat_object(self.chat, &self.label, &self.label),
+            |attr| koru_core::attributes::chat_of(attr) == Some(self.chat),
+        )
+    }
+}
+
+/// One write for the origin writer's thread: the row a gesture named gets a
+/// link to what the gesture started.
+pub(crate) enum OriginJob {
+    Assignment(AssignmentPill),
+    Chat(ChatOriginPill),
+}
+
+impl OriginJob {
+    /// Do the write. **An assignment's outcome is handed back** for the
+    /// window that is waiting on it (`assignment_written`), failure included:
+    /// that link is kept pending for an explicit repair and never replayed.
+    /// **A chat's is not**: nothing waits on it and there is no repair to
+    /// offer, so it landed or it is logged — ids and a code, never the label
+    /// or the paragraph.
+    pub(crate) fn run(
+        self,
+        factory: koru_workspace::store::ClientFactory,
+    ) -> Option<(AssignmentPill, Result<(), koru_store_core::Code>)> {
+        match self {
+            Self::Assignment(pill) => {
+                let result = pill.publish(factory).map_err(|error| error.code);
+                if let Err(code) = result {
+                    tracing::warn!(thread = %pill.thread, document = %pill.document, ?code, "assignment link pending repair");
+                }
+                Some((pill, result))
+            }
+            Self::Chat(pill) => {
+                match pill.publish(factory) {
+                    Ok(()) => {
+                        tracing::debug!(target: "koru::object_links", chat = %pill.chat, document = %pill.document, "chat link landed")
+                    }
+                    Err(error) => {
+                        tracing::warn!(target: "koru::object_links", chat = %pill.chat, document = %pill.document, code = ?error.code, "chat link not written")
+                    }
+                }
+                None
+            }
+        }
+    }
+}
+
 impl AssignmentPill {
     /// Keep the write on its own replica. The only success signal is a durable
     /// Store acknowledgement (or a snapshot already containing the anchor).
@@ -114,19 +238,8 @@ impl AssignmentPill {
         &self,
         factory: koru_workspace::store::ClientFactory,
     ) -> Result<(), koru_store_core::Error> {
-        if !assignment_document(&factory()?, self.workspace, self.document)? {
-            return Err(koru_store_core::Error::new(
-                koru_store_core::Code::DocumentNotFound,
-                "assignment origin in trash",
-            ));
-        }
-        koru_workspace::edit_foreign_document(factory, self.workspace, self.document, |doc| {
-            self.apply(doc).map_err(|_| {
-                koru_store_core::Error::new(
-                    koru_store_core::Code::CrdtRejected,
-                    "assignment origin unavailable",
-                )
-            })
+        publish_origin(factory, self.workspace, self.document, |doc| {
+            self.apply(doc)
         })
     }
 
@@ -138,12 +251,7 @@ impl AssignmentPill {
     }
 
     fn insert(&self, doc: &mut koru_core::WorkspaceDoc) -> Result<(), koru_core::StoreError> {
-        if !doc.compatibility().writable() || doc.in_trash(self.node) {
-            return Err(koru_core::StoreError::Malformed(
-                "assignment origin is not writable",
-            ));
-        }
-        append(
+        append_to_origin(
             doc,
             self.node,
             koru_core::attributes::bot_assignment(self.thread, &self.label),

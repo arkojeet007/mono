@@ -229,6 +229,7 @@ fn associations_are_optional_and_unregistered_children_do_not_inherit_certificat
             Affine::IDENTITY,
             bounds,
             Anchor::Cursor,
+            true,
             &KoruMenuInspection::default(),
         );
         let _local = inspect::scope(
@@ -289,6 +290,7 @@ fn capture_off_never_calls_host_identity_or_collects_row_metadata() {
             0,
             true,
             false,
+            true,
             &association
         )
         .is_none()

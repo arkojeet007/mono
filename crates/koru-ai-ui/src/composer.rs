@@ -384,6 +384,40 @@ impl ChatComposer {
         }
     }
 
+    /// **What the person typed**, on one line: the words of every row, a
+    /// chip inside a sentence read as its caption. Quotes are left out, and
+    /// so are the chips a message leads with — the page a chat was opened on
+    /// and the passage it is about are what the message is *about*, not
+    /// something the person said. Empty when nothing else was typed.
+    pub(crate) fn typed_words(&self) -> String {
+        let mut words = String::new();
+        for id in self
+            .ws
+            .children(Parent::Node(self.root))
+            .unwrap_or_default()
+        {
+            let Ok(node) = self.ws.read(id) else {
+                continue;
+            };
+            let attrs = node.content.attrs();
+            for run in self.ws.runs(id).unwrap_or_default() {
+                let Some(pill) = run.pill else {
+                    words.push_str(&run.text);
+                    continue;
+                };
+                let Some(attr) = attrs.iter().find(|attr| attr.id == pill) else {
+                    continue;
+                };
+                if attr.role == koru_core::attributes::ROLE_QUOTE || words.trim().is_empty() {
+                    continue;
+                }
+                words.push_str(attr.label.as_deref().unwrap_or_default());
+            }
+            words.push(' ');
+        }
+        words.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
     /// **The `$` the caret is in, if any** (koru-ai D121): not while a
     /// dictation is provisional, and not across a selection.
     pub(crate) fn dollar_token(&self) -> Option<DollarToken> {
@@ -910,7 +944,7 @@ impl ChatComposer {
             return false;
         }
         self.extras = section.clone();
-        self.picker_open() && self.editor.set_entity_extras(self.extras.clone())
+        self.picker_open() && self.editor.set_entity_extras(vec![self.extras.clone()])
     }
 
     /// The host's choices as last fed.
@@ -1268,6 +1302,11 @@ impl ChatComposer {
         // Doors the policy keeps shut; drained so a stale one cannot linger.
         self.editor.view.wants_open = None;
         self.editor.view.wants_toast = None;
+        // A Bot chip opens through `mouse_down`, which reads the chip itself;
+        // the editor's own request for an object (Enter on a selected chip)
+        // and for a chat about a row have no door here.
+        self.editor.view.wants_object_open = None;
+        self.editor.view.wants_chat = None;
         if !self.picker_open() {
             return changed;
         }
@@ -1308,7 +1347,7 @@ impl ChatComposer {
         changed |= self.editor.set_entity_current_document(here);
         // The host's choices, above the pages. Compared inside, like the
         // recents: an identical section is not a change.
-        changed |= self.editor.set_entity_extras(self.extras.clone());
+        changed |= self.editor.set_entity_extras(vec![self.extras.clone()]);
         if !self.recent_documents.is_empty()
             && matches!(&self.editor.view.overlay, Overlay::Entity(picker) if picker.document_query.trim().is_empty())
         {

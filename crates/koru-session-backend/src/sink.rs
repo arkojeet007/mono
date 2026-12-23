@@ -144,7 +144,7 @@ pub enum BackendEvent {
         session_id: SessionId,
         handover: koru_session_protocol::HandoverState,
     },
-    /// Result of a Koru Code worktree request (protocol v25).
+    /// Result of a Koru Projects worktree request (protocol v25).
     Code {
         request_id: u64,
         result: Result<crate::code::CodeResponse, SessionFailure>,

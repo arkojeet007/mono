@@ -530,6 +530,8 @@ pub(super) const RECORDS: &[Entry] = &[
                     COMMAND_MENU,
                     Declared::Enum,
                     &[
+                        literal("Assign"),
+                        literal("Chat"),
                         literal("Attachment"),
                         literal("Document"),
                         literal("Emoji"),

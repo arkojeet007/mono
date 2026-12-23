@@ -382,12 +382,13 @@ fn item_at_misses_the_padding_band_and_outside() {
 
 #[test]
 fn the_action_labels_are_the_ones_the_menu_offers() {
-    assert_eq!(MenuAction::PopOut.label(), "Move to New Window");
+    assert_eq!(MenuAction::PopOut.label(), "Move to new window");
     assert_eq!(MenuAction::Close.label(), "Close");
-    assert_eq!(MenuAction::CloseOthers.label(), "Close Other Tabs");
-    assert_eq!(MenuAction::CloseLeft.label(), "Close Tabs to the Left");
-    assert_eq!(MenuAction::CloseRight.label(), "Close Tabs to the Right");
-    assert_eq!(MenuAction::CloseAll.label(), "Close All Tabs");
+    assert_eq!(MenuAction::CloseOthers.label(), "Close other tabs");
+    assert_eq!(MenuAction::CloseLeft.label(), "Close tabs to the left");
+    assert_eq!(MenuAction::CloseRight.label(), "Close tabs to the right");
+    assert_eq!(MenuAction::CloseAll.label(), "Close all tabs");
+    assert_eq!(MenuAction::RevealInExplore.label(), "Reveal in Explore");
     // Six verbs and the divider that separates the one which keeps the tab.
     assert_eq!(TAB_ITEMS.len(), 8);
     assert_eq!(
@@ -399,11 +400,7 @@ fn the_action_labels_are_the_ones_the_menu_offers() {
         TAB_ITEMS[TAB_ITEMS.len() - 3..][..2],
         [MenuAction::Divider, MenuAction::Move]
     );
-    // Move to New Window is the one item that carries a glyph; the rest are
-    // text alone.
-    assert_eq!(MenuAction::PopOut.icon(), Some(koru_draw::icons::POP_OUT));
-    assert!(MenuAction::Close.icon().is_none());
-    // **No chord on Close All Tabs.** `Ctrl+Shift+W` still works; the row no
+    // **No chord on Close all tabs.** `Ctrl+Shift+W` still works; the row no
     // longer advertises it.
     assert_eq!(MenuAction::CloseAll.shortcut(), None);
     // **From the registry, so this reads ⌘W on macOS.** Asserting the
@@ -412,6 +409,157 @@ fn the_action_labels_are_the_ones_the_menu_offers() {
         MenuAction::Close.shortcut(),
         Some(koru_keys::label_of(koru_keys::ShortcutId::CloseTab))
     );
+}
+
+#[test]
+fn the_tab_popover_and_its_flyouts_are_text_only() {
+    let mut e = koru_draw::text::TextEngine::new();
+    let tab_menu = ContextMenu::for_tab(
+        &mut e,
+        0,
+        true,
+        true,
+        true,
+        true,
+        None,
+        false,
+        None,
+        (100.0, 40.0),
+    );
+    assert!(!tab_menu.shows_icons());
+    let flyout = ContextMenu::as_submenu(
+        &mut e,
+        MenuSubject::Tab(0),
+        tab_menu.item_rect((1280.0, 720.0), tab_menu.items().len() - 2),
+        submenu(MenuAction::Move).expect("move submenu"),
+        (1280.0, 720.0),
+    );
+    assert!(!flyout.shows_icons());
+    // Non-tab submenus that are Lane 2 pickers/launchers keep their icons.
+    let attr_flyout = ContextMenu::as_submenu(
+        &mut e,
+        MenuSubject::Nodes(vec![]),
+        Rect::new(100.0, 100.0, 180.0, 28.0),
+        submenu(MenuAction::Attributes).expect("attributes submenu"),
+        (1280.0, 720.0),
+    );
+    assert!(attr_flyout.shows_icons());
+}
+
+#[test]
+fn contextual_row_menus_are_text_only_while_pickers_and_chrome_keep_icons() {
+    let mut e = koru_draw::text::TextEngine::new();
+    let ws = WorkspaceId::new();
+    let list = ListId::new();
+    let project = ProjectId::mint();
+    let session = SessionId::mint();
+    let doc = koru_core::DocumentId::new();
+    let node = NodeId::new();
+
+    // Lane 1: contextual right-click row menus are text-only.
+    for (subject, items) in [
+        (MenuSubject::Nodes(vec![node]), node_items(1)),
+        (MenuSubject::Files(vec![node]), file_items(1, Some(true))),
+        (
+            MenuSubject::Worktree {
+                project,
+                path: "wt".into(),
+            },
+            worktree_items(true, true, true, true),
+        ),
+        (
+            MenuSubject::AgentTree {
+                project: Some(project),
+            },
+            agent_tree_items(true, true, true),
+        ),
+        (MenuSubject::AgentSession { session }, session_items()),
+        (
+            MenuSubject::AiChat { chats: vec![] },
+            ai_chat_items(1, false),
+        ),
+        (
+            MenuSubject::Task {
+                document: doc,
+                node,
+            },
+            vec![
+                MenuAction::TaskGoToOrigin,
+                MenuAction::TaskComplete,
+                MenuAction::AssignTask,
+                MenuAction::TaskRemove,
+            ],
+        ),
+        (MenuSubject::List(list), list_items(true)),
+        (
+            MenuSubject::Workspace(ws),
+            workspace_items(false, false, true),
+        ),
+    ] {
+        let menu = ContextMenu::new(&mut e, subject.clone(), (40.0, 40.0), items);
+        assert!(
+            !menu.shows_icons(),
+            "{subject:?} should open as a text-only Lane 1 menu"
+        );
+    }
+
+    // Lane 2: color swatch picker on a list heading, window chrome, and
+    // Shell/Agents/ListColor submenus keep their icons & swatches.
+    let list_colors = ContextMenu::new(
+        &mut e,
+        MenuSubject::List(list),
+        (40.0, 40.0),
+        list_color_items(),
+    );
+    assert!(list_colors.shows_icons());
+    let window = ContextMenu::new(
+        &mut e,
+        MenuSubject::Window,
+        (40.0, 40.0),
+        window_items(false, false, false),
+    );
+    assert!(window.shows_icons());
+    let list_color_sub = ContextMenu::as_submenu(
+        &mut e,
+        MenuSubject::List(list),
+        Rect::new(40.0, 40.0, 180.0, 28.0),
+        list_color_items(),
+        (1280.0, 720.0),
+    );
+    assert!(list_color_sub.shows_icons());
+    let project_shell_sub = ContextMenu::as_submenu(
+        &mut e,
+        MenuSubject::AgentTree {
+            project: Some(project),
+        },
+        Rect::new(40.0, 40.0, 180.0, 28.0),
+        shell_plus_items(),
+        (1280.0, 720.0),
+    );
+    assert!(project_shell_sub.shows_icons());
+    let export_sub = ContextMenu::as_submenu(
+        &mut e,
+        MenuSubject::Nodes(vec![node]),
+        Rect::new(40.0, 40.0, 180.0, 28.0),
+        export_items(),
+        (1280.0, 720.0),
+    );
+    assert!(!export_sub.shows_icons());
+
+    // Sentence case on workspace menu labels.
+    assert_eq!(MenuAction::OpenInNewWindow.label(), "Open in new window");
+    assert_eq!(
+        MenuAction::ChangeIconAndColor.label(),
+        "Change icon & color"
+    );
+    assert_eq!(MenuAction::Export.label(), "Export backup");
+    assert_eq!(MenuAction::Archive.label(), "Archive workspace");
+    assert_eq!(MenuAction::Unarchive.label(), "Unarchive workspace");
+    assert_eq!(MenuAction::RestoreWorkspace.label(), "Restore workspace");
+    assert_eq!(MenuAction::Delete.label(), "Delete workspace");
+    assert_eq!(MenuAction::MoveWorkspaceUp.label(), "Move up");
+    assert_eq!(MenuAction::MoveWorkspaceDown.label(), "Move down");
+    assert_eq!(MenuAction::MoveToProfile.label(), "Move to profile");
 }
 
 #[test]
@@ -579,7 +727,7 @@ fn the_move_flyout_offers_the_four_edges() {
             MenuAction::MoveToSplit(SplitSide::Left),
         ])
     );
-    assert_eq!(MenuAction::Move.mnemonic(), Some('m'));
+    assert_eq!(MenuAction::Move.mnemonic(), None);
     for document in [false, true] {
         for look in [false, true] {
             let items = tab_items_for(document, true, false, false, Some(false), look, None);

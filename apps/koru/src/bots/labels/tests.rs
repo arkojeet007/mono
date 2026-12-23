@@ -155,6 +155,49 @@ fn not_found_reads_as_ordinary_and_a_failure_is_asked_again() {
     assert_eq!(commands.try_iter().count(), 1, "asked again");
 }
 
+/// **A chat nobody can find is remembered as missing as well as ordinary**
+/// (ADR-000-objectlinks): a door still treats it as an ordinary chat, and a
+/// link drawn in a page can say this device does not have it. A chat that
+/// was read, one whose read failed and one never asked about are none of
+/// them missing; a later read that finds the chat forgets it.
+#[test]
+fn a_chat_nobody_can_find_is_remembered_as_missing_until_it_is_found() {
+    let (link, _commands, answers) = BotsLink::test_pair();
+    let mut labels = ChatLabels::with_link(link);
+    let (gone, here, unreachable, unasked) =
+        (ChatId::new(), ChatId::new(), ChatId::new(), ChatId::new());
+    for chat in [gone, here, unreachable] {
+        assert!(labels.ask(chat, None));
+    }
+    for (chat, result) in [
+        (gone, Err(Failure::Refused("not_found".into()))),
+        (here, Ok(None)),
+        (unreachable, Err(Failure::lost())),
+    ] {
+        answers.send(Answer::Labelled { chat, result }).unwrap();
+    }
+    labels.poll();
+    assert!(labels.missing(gone));
+    assert_eq!(
+        labels.known(gone),
+        Some(&Known::Ordinary),
+        "doors unchanged"
+    );
+    assert!(!labels.missing(here));
+    assert!(!labels.missing(unreachable), "an outage is not an answer");
+    assert!(!labels.missing(unasked));
+
+    assert!(labels.ask(gone, None));
+    answers
+        .send(Answer::Labelled {
+            chat: gone,
+            result: Ok(None),
+        })
+        .unwrap();
+    labels.poll();
+    assert!(!labels.missing(gone), "found since");
+}
+
 /// **Without a link nothing is asked**, and a label learned from a Bot read
 /// is never undone by a reader that cannot see Bot labels.
 #[test]

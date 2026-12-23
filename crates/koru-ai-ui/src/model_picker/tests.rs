@@ -758,6 +758,39 @@ fn typing_searches_and_dims_the_agents_without_a_match() {
     );
 }
 
+#[test]
+fn opencode_search_keeps_the_provider_beside_each_model() {
+    let mut surface = surface();
+    surface.lang = Lang::En;
+    let mut free = model(
+        "opencode/flash-free",
+        "opencode",
+        Some("DeepSeek Flash Free"),
+        None,
+    );
+    free.group_name = Some("OpenCode".into());
+    let mut bedrock = model(
+        "amazon-bedrock/chat",
+        "amazon-bedrock",
+        Some("DeepSeek V3.2"),
+        None,
+    );
+    bedrock.group_name = Some("Amazon Bedrock".into());
+    surface.agent_models.insert(
+        agent("agent-opencode"),
+        AgentModels::Listed(vec![free, bedrock]),
+    );
+    open(&mut surface);
+    type_query(&mut surface, "deep");
+    let spec = surface.picker_spec();
+    assert_eq!(spec.list[1].label, "DeepSeek Flash Free");
+    assert_eq!(spec.list[1].tag.as_deref(), Some("OpenCode"));
+    assert_eq!(spec.list[2].tag.as_deref(), Some("Amazon Bedrock"));
+    assert_eq!(spec.list[2].spoken, "DeepSeek V3.2, Amazon Bedrock");
+    type_query(&mut surface, " bedrock");
+    assert_eq!(surface.picker_spec().list[1].label, "DeepSeek V3.2");
+}
+
 /// **A search spans every agent** (D67, the user: *search models should be
 /// across all models, not just the scoped selection*): what it finds in
 /// each agent on the rail, in the rail's order, under a heading with the

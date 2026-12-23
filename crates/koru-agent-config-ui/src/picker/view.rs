@@ -541,6 +541,25 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
         }
     }
 
+    /// Search flattens the group headings. Keep OpenCode's provider next
+    /// to the model so two providers offering the same name stay distinct.
+    fn search_provider(&self, row: &Row<P>) -> Option<&str> {
+        let Row::Found(RailEntry::Agent(agent), found) = row else {
+            return None;
+        };
+        let Row::Model(id) = &**found else {
+            return None;
+        };
+        if self.inputs.key(agent) != Some("opencode") {
+            return None;
+        }
+        self.inputs
+            .models(agent)
+            .iter()
+            .find(|model| model.id == id)?
+            .group_name
+    }
+
     /// Whether the current model is one `entry` lists as older: then its
     /// *Legacy models* row opens expanded, so the ✓ is in the list.
     pub(crate) fn current_is_legacy(&self, entry: &RailEntry<P>) -> bool {
@@ -1303,6 +1322,11 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
                         n => elements::words_key(&format!("{words}\u{1f}{n}")),
                     }
                 });
+                let tag = if self.row_is_legacy(&entry, row) {
+                    Some(t(self.lang(), Key::AiModelsLegacyTag))
+                } else {
+                    self.search_provider(row)
+                };
                 let spoken = match shown {
                     Row::Favorite(agent, _) => koru_i18n::fill(
                         t(self.lang(), Key::AiPickerRowWith),
@@ -1311,11 +1335,13 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
                             &self.entry_name(&RailEntry::Agent(agent.clone())),
                         ],
                     ),
-                    _ if self.row_is_legacy(&entry, row) => koru_i18n::fill(
-                        t(self.lang(), Key::AiPickerRowWith),
-                        &[label.as_str(), t(self.lang(), Key::AiModelsLegacyTag)],
-                    ),
-                    _ => label.clone(),
+                    _ => match tag {
+                        Some(tag) => koru_i18n::fill(
+                            t(self.lang(), Key::AiPickerRowWith),
+                            &[label.as_str(), tag],
+                        ),
+                        None => label.clone(),
+                    },
                 };
                 ListRow {
                     key: id.as_deref().map(elements::row_key),
@@ -1340,10 +1366,7 @@ impl<'v, 'a, P: AgentId> Picker<'v, 'a, P> {
                         })
                     }),
                     legacy: (*row == Row::LegacyToggle).then_some(self.state.legacy_open),
-                    // Under an expanded *Legacy models* row an older model
-                    // needs no tag; found by a search, it has one.
-                    tag: (searching && self.row_is_legacy(&entry, row))
-                        .then(|| t(self.lang(), Key::AiModelsLegacyTag).to_owned()),
+                    tag: tag.filter(|_| searching).map(str::to_owned),
                 }
             })
             .collect()

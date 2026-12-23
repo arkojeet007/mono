@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Off-thread worker for Koru Code worktree requests.
+//! Off-thread worker for Koru Projects worktree requests.
 //!
 //! Runs on its own independent `SessionClient` connections (one lane for reads,
 //! one lane for mutations) so Git latency never holds the backend command
@@ -18,7 +18,7 @@ use koru_session_protocol::{
 
 use super::{BackendEvent, BackendSink, protocol_offer, send};
 
-/// A Koru Code request dispatched through `InteractionSender::code_request`.
+/// A Koru Projects request dispatched through `InteractionSender::code_request`.
 #[derive(Clone, Debug)]
 pub enum CodeRequest {
     ListWorktrees {
@@ -258,7 +258,7 @@ impl Worker {
     }
 }
 
-/// Execute one Koru Code request synchronously on a fresh session-host
+/// Execute one Koru Projects request synchronously on a fresh session-host
 /// connection. Intended for dedicated background worker threads (such as the
 /// *Start agent* custody flow), never the window thread.
 pub fn code_call_blocking(

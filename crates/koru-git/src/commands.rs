@@ -473,7 +473,7 @@ pub fn cmd_branch_unpublished(cwd: &str, branch: &str) -> Result<GitInvocation, 
 ///
 /// One short line per file `rev` holds, so the lines can be counted without
 /// reading a name: the total a checkout's progress is measured against.
-/// `--format` is Git 2.36, the oldest Git Koru Code runs on.
+/// `--format` is Git 2.36, the oldest Git Koru Projects runs on.
 pub fn cmd_count_tree_files(cwd: &str, rev: &str) -> Result<GitInvocation, String> {
     if rev.is_empty() || rev.starts_with('-') || rev.chars().any(char::is_control) {
         return Err("invalid revision".to_owned());

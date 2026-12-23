@@ -3392,6 +3392,7 @@ impl View for ManagerView {
         fn show_notice_open_another_profile(&mut self, message: String) -> bool;
         fn take_wants_run_pills(&mut self) -> Vec<koru_workspace_host::runpill::RunPill>;
         fn take_wants_assignment_pills(&mut self) -> Vec<koru_workspace_host::runpill::AssignmentPill>;
+        fn take_wants_chat_origin_pills(&mut self) -> Vec<koru_workspace_host::runpill::ChatOriginPill>;
         fn take_wants_schedule_pills(&mut self) -> Vec<koru_workspace_host::schedulepill::SchedulePill>;
         // A canvas tab claims the zoom gestures from the display zoom (CANVAS
         // P1.4); a popped-out page has none of its own, and declines by default.

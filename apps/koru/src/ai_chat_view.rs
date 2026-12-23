@@ -40,6 +40,57 @@ pub struct AiChatView {
     /// pointer so `AiChatView` (<= 256 bytes) and `BotView` (<= 2304 bytes)
     /// stay small enough to move by value on the window thread.
     code: Box<CodeTabChrome>,
+    /// The paragraph this chat was started from (`/chat`), until its first
+    /// message is accepted or the tab moves on ([`Self::take_origin_link`]).
+    /// **Boxed** for the reason the surface is: a tab is moved by value.
+    origin: Option<Box<HeldOrigin>>,
+}
+
+/// **The paragraph a chat was started from** (`/chat`, the `@` picker's *New
+/// chat* row): where the link to the chat is written once the chat has a
+/// message in it (ADR-000-objectlinks).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PassageOrigin {
+    pub workspace: koru_core::WorkspaceId,
+    pub document: koru_core::DocumentId,
+    pub node: koru_core::NodeId,
+}
+
+/// An origin and the chat it is waiting on. The chat is not known when the
+/// tab opens — a new chat's stand-in appears once the surface has booted —
+/// so it is bound the first time the surface shows one.
+struct HeldOrigin {
+    origin: PassageOrigin,
+    chat: Option<ChatId>,
+}
+
+/// **One look at a tab that holds an origin**: bind the origin to the chat
+/// the tab shows the first time it shows one, drop it when the tab shows
+/// another, and hand it over with the first message the service accepted for
+/// that chat. `accepted` is asked only while the origin still stands, so a
+/// first message is never taken from a surface for an origin already gone.
+fn origin_link(
+    held: &mut Option<Box<HeldOrigin>>,
+    shown: Option<ChatId>,
+    accepted: impl FnOnce() -> Option<koru_ai_ui::FirstTurn>,
+) -> Option<(PassageOrigin, koru_ai_ui::FirstTurn)> {
+    let waiting = held.as_mut()?;
+    match (waiting.chat, shown) {
+        // Nothing shown yet: the surface is still booting.
+        (None, None) => return None,
+        (None, Some(chat)) => waiting.chat = Some(chat),
+        (Some(was), now) if now != Some(was) => {
+            *held = None;
+            return None;
+        }
+        _ => {}
+    }
+    let bound = waiting.chat;
+    let first = accepted()?;
+    if bound != Some(first.chat) {
+        return None;
+    }
+    held.take().map(|held| (held.origin, first))
 }
 
 /// Worktree header and right-hand Files explorer chrome attached to a Code chat tab.
@@ -135,6 +186,7 @@ impl AiChatView {
             status: koru_chats_ui::ChatStatus::Idle,
             still: false,
             code: Box::default(),
+            origin: None,
         }
     }
 
@@ -475,6 +527,47 @@ impl AiChatView {
         let mut view = Self::new();
         view.surface.attach_document(document, title);
         view
+    }
+
+    /// **A fresh chat about one paragraph of a page** (`/chat`): the page a
+    /// chip in the composer as [`Self::on_document`] puts it, the paragraph
+    /// quoted under it, and where it came from remembered so the paragraph
+    /// can be linked to the chat once a message has been accepted. The quote
+    /// goes in second: attaching the page sets the whole message. An empty
+    /// paragraph attaches the page alone.
+    pub fn about_passage(
+        document: DocumentId,
+        title: String,
+        passage: &str,
+        origin: PassageOrigin,
+    ) -> Self {
+        let mut view = Self::on_document(document, title);
+        view.surface.insert_quote(passage);
+        view.origin = Some(Box::new(HeldOrigin { origin, chat: None }));
+        view
+    }
+
+    /// Whether this chat still owes the paragraph it was started from a link.
+    #[cfg(test)]
+    pub fn holds_origin(&self) -> bool {
+        self.origin.is_some()
+    }
+
+    /// **The link this chat owes its paragraph, once**: the origin and the
+    /// accepted first message, the moment the service accepts it.
+    ///
+    /// The origin belongs to the one chat this tab opened for. If the tab is
+    /// switched to another chat before anything was sent, that chat is gone
+    /// and the origin goes with it: nothing sent later from this tab is about
+    /// that paragraph. Closing the tab drops it with the view. Cheap when
+    /// there is no origin, which is every other chat tab.
+    pub fn take_origin_link(&mut self) -> Option<(PassageOrigin, koru_ai_ui::FirstTurn)> {
+        self.origin.as_ref()?;
+        let shown = self.surface.shown_chat_id();
+        let surface = &mut self.surface;
+        origin_link(&mut self.origin, shown, || {
+            surface.take_first_turn_accepted()
+        })
     }
 
     /// This tab's chat surface, for the container routing a dictation into
@@ -1353,3 +1446,6 @@ impl View for AiChatView {
         changed
     }
 }
+
+#[cfg(test)]
+mod tests;

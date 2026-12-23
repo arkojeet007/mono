@@ -210,7 +210,7 @@ impl ManagedProviderFactory for AcpFactory {
     }
 
     fn catalog_source(&self) -> CatalogSource {
-        self.route.dialect.catalog_source()
+        self.route.dialect.catalog_source(None)
     }
 
     /// Claude's levels belong to each model, and its session describes only
@@ -440,8 +440,17 @@ impl AcpCompatibilityProbe {
     pub(super) fn session_models(
         &self,
         limits: ProbeLimits,
-    ) -> Result<Vec<koru_session_protocol::ProviderModel>, ProviderFailure> {
+    ) -> Result<koru_session_protocol::ProviderModels, ProviderFailure> {
+        let started = Instant::now();
         let version = self.version(limits)?;
+        if self.route.dialect.catalog_source(Some(version.as_str())) == CatalogSource::Listing {
+            return models::opencode_listing(
+                &self.route,
+                &self.executable,
+                &self.working_directory,
+                started + Duration::from_secs(25),
+            );
+        }
         self.try_accounts(|account| {
             let config = AcpConfig::new(
                 self.route.clone(),
@@ -458,7 +467,8 @@ impl AcpCompatibilityProbe {
             let shutdown = control.shutdown();
             result?;
             shutdown?;
-            Ok(models)
+            koru_session_protocol::ProviderModels::try_from(models)
+                .map_err(|_| models::invalid_catalog())
         })
     }
 }
@@ -518,14 +528,14 @@ impl CompatibilityProbe for AcpCompatibilityProbe {
             .with_limits(limits)?;
             let mut control = AcpControl::new(config);
             let result = control.start(AgentStart::fresh(SessionId::mint(), None));
-            let models = (self.route.dialect.catalog_source() == CatalogSource::Probe)
-                .then(|| {
-                    koru_session_protocol::ProviderModels::try_from(
-                        control.model_options().to_vec(),
-                    )
+            let models = if self.route.dialect.catalog_source(Some(version.as_str()))
+                == CatalogSource::Probe
+            {
+                koru_session_protocol::ProviderModels::try_from(control.model_options().to_vec())
                     .ok()
-                })
-                .flatten();
+            } else {
+                None
+            };
             let modes = control.modes().cloned();
             // Devin signed out starts a session with no models (routes.rs).
             let signed_in = self.route.signed_in_by_models(control.model_options());

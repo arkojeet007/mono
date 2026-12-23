@@ -1,6 +1,11 @@
 {
   "cases": [
     {
+      "name": "Koru and both spellings of Māori are recognized in prose",
+      "text": "In Māori, koru means loop or coil. Koru is a Maori word.",
+      "expected": []
+    },
+    {
       "name": "valid plain prose is clean",
       "text": "This is a simple test.",
       "expected": []
@@ -49,9 +54,9 @@
       "expected": []
     },
     {
-      "name": "an unknown product name is honestly flagged (personal dictionary's job)",
-      "text": "Koru imports notes.",
-      "expected": [{ "word": "Koru", "start": 0, "end": 4 }]
+      "name": "a misspelling of Koru is still flagged",
+      "text": "Koruu imports notes.",
+      "expected": [{ "word": "Koruu", "start": 0, "end": 5 }]
     },
     {
       "name": "a pill anchor separates its neighbours",

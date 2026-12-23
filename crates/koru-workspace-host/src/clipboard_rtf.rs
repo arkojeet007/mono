@@ -118,10 +118,14 @@ pub(crate) fn rtf_bytes() -> Option<Vec<u8>> {
 struct PictureAccum {
     hex: String,
     kind: PictureKind,
-    /// `\picwgoalN` in twips (1/1440 inch). ÷15 → display pixels.
+    /// `\picwgoalN` in twips (1/1440 inch). ÷15 → display pixels at 100% scale.
     picwgoal: Option<i32>,
     /// `\pichgoalN` in twips.
     pichgoal: Option<i32>,
+    /// `\picscalexN` percentage (RTF default: 100).
+    picscalex: Option<i32>,
+    /// `\picscaleyN` percentage (RTF default: 100).
+    picscaley: Option<i32>,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -424,6 +428,8 @@ fn picture_control(acc: &mut PictureAccum, cw: ControlWord, prop: Property) {
             r"\wmetafile" | r"\wmetafile8" | r"\emfblip" => acc.kind = PictureKind::Vector,
             r"\picwgoal" => acc.picwgoal = Some(prop.get_value()),
             r"\pichgoal" => acc.pichgoal = Some(prop.get_value()),
+            r"\picscalex" => acc.picscalex = Some(prop.get_value()),
+            r"\picscaley" => acc.picscaley = Some(prop.get_value()),
             _ => {}
         }
     }
@@ -441,13 +447,20 @@ fn finalize_picture(acc: PictureAccum) -> Option<RawPicture> {
         _ => return None,
     };
     // `\picwgoal`/`\pichgoal` are in twips (1/1440 inch). At 96 DPI, 1 inch =
-    // 96 px = 1440 twips → px = twips / 15.
-    let twips_to_px = |t: Option<i32>| t.map(|v| (v as f32 / 15.0).round() as u32);
+    // 96 px = 1440 twips → px = twips / 15, scaled by `\picscalex`/`\picscaley`
+    // percentages (default 100). Non-positive values are ignored rather than
+    // emitted as zero.
+    let scaled_px = |goal: Option<i32>, scale: Option<i32>| -> Option<u32> {
+        let goal = goal.filter(|&v| v > 0)?;
+        let scale = scale.filter(|&v| v > 0).unwrap_or(100);
+        let px = (f64::from(goal) * f64::from(scale) / 1500.0).round();
+        (px >= 1.0 && px <= f64::from(u32::MAX)).then_some(px as u32)
+    };
     Some(RawPicture {
         bytes,
         mime,
-        width: twips_to_px(acc.picwgoal),
-        height: twips_to_px(acc.pichgoal),
+        width: scaled_px(acc.picwgoal, acc.picscalex),
+        height: scaled_px(acc.pichgoal, acc.picscaley),
         name: None,
     })
 }
@@ -690,5 +703,27 @@ mod tests {
         assert!(hex_decode("   \n\t  ").is_none());
         // Odd trailing nibble is dropped, not fatal.
         assert_eq!(hex_decode("4a4").unwrap(), &[0x4a]);
+    }
+
+    #[test]
+    fn rtf_picture_applies_picscale_and_ignores_non_positive_goals() {
+        let rtf = pict_hex(
+            r"\pngblip\picwgoal9000\pichgoal6000\picscalex50\picscaley25",
+            PNG_HEX,
+        );
+        let blocks = extract(&rtf).expect("has a picture");
+        let RawBlock::Picture(pic) = &blocks[1] else {
+            panic!("expected Picture");
+        };
+        assert_eq!(pic.width, Some(300));
+        assert_eq!(pic.height, Some(100));
+
+        let zero = pict_hex(r"\pngblip\picwgoal0\pichgoal-150", PNG_HEX);
+        let blocks = extract(&zero).expect("has a picture");
+        let RawBlock::Picture(pic) = &blocks[1] else {
+            panic!("expected Picture");
+        };
+        assert_eq!(pic.width, None);
+        assert_eq!(pic.height, None);
     }
 }

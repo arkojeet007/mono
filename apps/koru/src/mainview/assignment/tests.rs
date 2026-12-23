@@ -163,6 +163,111 @@ fn room_reserves_the_same_ordered_members_and_requires_cancel_before_reselection
 }
 
 #[test]
+fn page_mentions_draw_the_matching_bots_faces_and_keep_the_link_targets_face() {
+    use koru_draw::{inspect, scene};
+    use koru_editor::components::{
+        draw::draw_standalone_entity_picker, entity_picker::EntityPicker,
+    };
+    use koru_editor::trigger::{Anchor, Trigger, TriggerKind};
+    use vello::kurbo::Affine;
+
+    koru_features::testing::with(koru_features::Features::ALL_ON, || {
+        let (mut view, _workspace) = super::super::harness::container();
+        view.assignments.scope = view.assignment_home();
+        view.assignments.bots = [("Design", 3), ("Growth", 9), ("Grok", 4)]
+            .into_iter()
+            .map(|(name, avatar)| Bot {
+                id: BotId::mint(),
+                name: name.into(),
+                avatar,
+            })
+            .collect();
+        let trigger = Trigger {
+            kind: TriggerKind::At,
+            node: NodeId::new(),
+            start: 0,
+            anchor: Anchor::TriggerText,
+            stable: None,
+        };
+        let mut picker = EntityPicker::new(trigger.clone());
+        picker.set_extras(view.assignment_picker_section().unwrap());
+        let mut faces = |query: &str| {
+            picker.refilter(trigger.clone(), query);
+            let root = Affine::IDENTITY;
+            let frame = inspect::Frame::begin(1, root, scene::rect(0., 0., 600., 600.));
+            draw_standalone_entity_picker(
+                &mut vello::Scene::new(),
+                root,
+                &mut view.engine,
+                &mut picker,
+                (12., 20.),
+                None,
+            );
+            frame
+                .finish()
+                .records
+                .into_iter()
+                .filter(|record| record.name == "face")
+                .map(|record| {
+                    record
+                        .properties
+                        .into_iter()
+                        .find(|p| p.name == "face")
+                        .unwrap()
+                        .value
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(faces("gro"), ["9", "4"]);
+        assert_eq!(faces("grok"), ["4"]);
+        assert_eq!(faces("grok#"), ["4"]);
+    });
+}
+
+#[test]
+fn assignment_picker_follows_wheel_and_trackpad_direction() {
+    use koru_workspace_host::View;
+    use winit::event::MouseScrollDelta::{LineDelta, PixelDelta};
+
+    let (mut view, _workspace) = super::super::harness::container();
+    view.viewport = (840., 640.);
+    assert!(view.begin_assignment(DocumentId::new(), NodeId::new(), "Plan".into(), None, false));
+    view.assignments.listing = None;
+    view.assignments.bots = (0..15)
+        .map(|i| Bot {
+            id: BotId::mint(),
+            name: format!("Bot{i}"),
+            avatar: i,
+        })
+        .collect();
+    view.draw_assignment(&mut vello::Scene::new(), vello::kurbo::Affine::IDENTITY);
+    view.pointer = view
+        .assignments
+        .modal
+        .as_ref()
+        .unwrap()
+        .bounds
+        .unwrap()
+        .centre();
+    for (delta, expected) in [
+        (LineDelta(0., -1.), 1),
+        (LineDelta(1., 0.), 1),
+        (LineDelta(0., 1.), 0),
+        (PixelDelta((0., -12.).into()), 1),
+        (PixelDelta((0., 12.).into()), 0),
+        (LineDelta(0., 1.), 0),
+    ] {
+        View::scroll_by(&mut view, delta);
+        view.draw_assignment(&mut vello::Scene::new(), vello::kurbo::Affine::IDENTITY);
+        assert_eq!(
+            view.assignments.modal.as_ref().unwrap().offset,
+            expected,
+            "{delta:?}"
+        );
+    }
+}
+
+#[test]
 fn room_chips_route_only_explicit_choices_in_order_and_reflow_for_rtl() {
     use crate::mainview::accessibility::Shell;
     use accesskit::Action as Request;

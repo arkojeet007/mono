@@ -6248,7 +6248,7 @@ fn schedules_are_omitted_from_the_code_sidebar() {
     assert_eq!(
         labels,
         Vec::<(&str, u16)>::new(),
-        "Schedules section is not shown in Koru Code sidebar"
+        "Schedules section is not shown in Koru Projects sidebar"
     );
 }
 
@@ -6588,7 +6588,7 @@ fn socials_mode_requests_its_shared_tab_and_has_no_library_footer() {
     assert!(std::rc::Rc::ptr_eq(&shared, &view.ensure_socials(None)));
 }
 
-/// **Code is hidden on stable (`code: false`) even when agents are on**, and
+/// **Projects is hidden with `code: false` even when agents are on**, and
 /// requires both `agents` and `code`; Artifacts stays behind `agent_views`.
 #[test]
 fn agents_on_alone_keeps_the_agents_and_artifacts_views_hidden() {
@@ -6614,12 +6614,12 @@ fn agents_on_alone_keeps_the_agents_and_artifacts_views_hidden() {
         view.show_agents();
         assert_eq!(view.navigator_mode(), NavigatorMode::Documents);
     });
-    let nightly_code = Features {
+    let agents_and_code = Features {
         agents: true,
         code: true,
         ..Features::ALL_OFF
     };
-    koru_features::testing::with(nightly_code, || {
+    koru_features::testing::with(agents_and_code, || {
         assert!(NavigatorMode::Code.shown_in_product());
         assert!(!NavigatorMode::Artifacts.shown_in_product());
         let mut view = ExploreView::new();

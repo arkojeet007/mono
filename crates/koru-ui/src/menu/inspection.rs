@@ -39,6 +39,7 @@ pub(super) fn menu(
     root: Affine,
     bounds: Rect,
     anchor: Anchor,
+    show_icons: bool,
     association: &KoruMenuInspection<'_>,
 ) -> Option<Scope> {
     if !inspect::enabled() {
@@ -86,6 +87,7 @@ pub(super) fn menu(
             );
             r.property("recipe vertical padding", PAD, "theme::PANEL_PAD");
             r.property("recipe horizontal padding", ROW_PAD_X, "menu::ROW_PAD_X");
+            r.property("leading icons", show_icons, "Menu::shows_icons");
             r.property("radius", RADIUS, "menu::RADIUS");
             r.property(
                 "viewport inset",
@@ -109,6 +111,7 @@ pub(super) fn row<T: MenuItem>(
     index: usize,
     enabled: bool,
     highlighted: bool,
+    show_icons: bool,
     association: &KoruMenuInspection<'_>,
 ) -> Option<Scope> {
     if !inspect::enabled() {
@@ -205,31 +208,24 @@ pub(super) fn row<T: MenuItem>(
             rect_property(
                 r,
                 "hover paint bounds (x y w h)",
-                {
-                    let inset = if item.padded_action() { PAD } else { 4.0 };
-                    Rect::new(bounds.x + inset, bounds.y, bounds.w - inset * 2.0, bounds.h)
-                },
+                Rect::new(bounds.x + PAD, bounds.y, bounds.w - PAD * 2.0, bounds.h),
                 "Menu::draw inset shape; local logical units, not hit target",
             );
-            let radius = if item.padded_action() {
-                ActionRow::RADIUS.px(theme::Profile::Desktop, bounds.w, bounds.h)
-            } else {
-                5.0
-            };
+            let radius = ActionRow::RADIUS.px(theme::Profile::Desktop, bounds.w, bounds.h);
             r.property("hover paint radius", radius, "Menu::draw current recipe");
             r.property(
                 "content inset",
                 row_pad(item),
-                "MenuItem::padded_action / ActionRow::PAD",
+                "menu::ROW_PAD_X / ActionRow::PAD",
             );
             r.property(
                 "icon size",
-                row_icon(item),
+                if show_icons { row_icon(item) } else { 0.0 },
                 "MenuItem::padded_action / ActionRow::ICON",
             );
             r.property(
                 "icon gap",
-                icon_gap(item),
+                if show_icons { icon_gap(item) } else { 0.0 },
                 "MenuItem::padded_action / ActionRow::GAP",
             );
         },

@@ -142,6 +142,7 @@ mod dictation;
 mod doc_links;
 mod effort;
 mod file_citations;
+mod first_turn;
 mod footer;
 mod layout_cache;
 mod link_card;
@@ -195,6 +196,7 @@ pub use composer::{ChatComposer, ComposedMessage};
 pub use composer_plus::ComputerPickerKind;
 pub use composer_plus::WorkspaceImportRequest;
 pub use dictation::{DictationDownload, DictationPress, DictationShown};
+pub use first_turn::FirstTurn;
 /// What a host feeds the composer's `@` picker beside the pages
 /// ([`ChatSurface::set_mention_choices`]): the editor's own generic section.
 pub use koru_editor::components::entity_picker::{ExtraChoice, ExtraSection};
@@ -820,6 +822,9 @@ pub struct ChatSurface {
     /// Whether the hosting window currently has focus. Unfocused visible
     /// windows slow the *Working for …* sweep to `UNFOCUSED_AMBIENT_FRAME`.
     window_focused: bool,
+    /// OS display scale (`>= 1.0`, with app zoom factored out) seen on the last
+    /// draw, used so pasted image previews never upscale past 1:1 physical pixels.
+    display_scale: f32,
     /// Documents whose title has been asked of the reader once already.
     titles_requested: HashSet<DocumentId>,
     /// A chip or a titled link was clicked: the document the host should open.
@@ -850,6 +855,17 @@ pub struct ChatSurface {
     /// message is sent, which makes the chat ([`ChatSurface::make_unmade_chat`]);
     /// so a chat nobody wrote in never reaches the Chats list.
     unmade_chat: Option<ChatId>,
+    /// **A chat this surface started that has had no message accepted yet.**
+    /// Not [`unmade_chat`](Self::unmade_chat): pasting a picture or attaching
+    /// a file makes the chat without sending anything, and a host that links
+    /// a page to the chat must wait for a message, not for the chat.
+    awaiting_first_turn: Option<ChatId>,
+    /// What the person typed in the message now on its way, while the chat is
+    /// still awaiting its first acceptance.
+    first_turn_words: Option<String>,
+    /// The one-shot a host takes: the first message of a chat this surface
+    /// started was accepted ([`ChatSurface::take_first_turn_accepted`]).
+    first_turn_accepted: Option<FirstTurn>,
     /// A picture pasted into a chat not made yet: the paste is read once the
     /// chat it is stored under exists.
     paste_after_create: Option<ChatId>,
@@ -1525,6 +1541,7 @@ impl ChatSurface {
             bot_faces: HashMap::new(),
             working_bot: None,
             window_focused: true,
+            display_scale: 1.0,
             titles_requested: HashSet::new(),
             open_document_request: None,
             place_document_request: None,
@@ -1538,6 +1555,9 @@ impl ChatSurface {
             brought: Vec::new(),
             brought_said: false,
             unmade_chat: None,
+            awaiting_first_turn: None,
+            first_turn_words: None,
+            first_turn_accepted: None,
             paste_after_create: None,
             openai_key,
             openai_model,
@@ -1952,6 +1972,7 @@ impl ChatSurface {
         self.transcript = Some(chat);
         self.prime_skill_list();
         self.unmade_chat = Some(id);
+        self.await_first_turn(id);
         self.messages_dirty = true;
         id
     }
@@ -4742,6 +4763,11 @@ impl ChatSurface {
         host: Option<owned::HostPaint<'_>>,
         caret_on: bool,
     ) {
+        let next_display_scale = koru_draw::image::display_scale(root);
+        if (self.display_scale - next_display_scale).abs() > 1e-4 {
+            self.display_scale = next_display_scale;
+            self.messages_dirty = true;
+        }
         let p = theme::p();
         scene::fill(
             canvas,
@@ -4773,7 +4799,7 @@ impl ChatSurface {
             dots.draw(
                 canvas,
                 root,
-                Rect::new(x - 12.5, y - 4., 25., 8.),
+                Rect::new(x - PulsingDots::WIDTH * 0.5, y - 4., PulsingDots::WIDTH, 8.),
                 now,
                 p.accent,
             );
@@ -5652,6 +5678,9 @@ impl ChatSurface {
                 self.accept_mini_app_attempt(&accepted, host)
             }
             Update::Accepted(accepted) => {
+                // The first message of a chat started here: said once, to a
+                // host that was waiting to link something to the chat.
+                self.note_first_turn_accepted();
                 self.words_keeper = None;
                 self.bot_progress =
                     Some((accepted.attempt_id, bot_presentation::Progress::Waiting));
@@ -6490,6 +6519,7 @@ impl ChatSurface {
         self.transcript = Some(chat);
         self.prime_skill_list();
         self.unmade_chat = Some(id);
+        self.await_first_turn(id);
         self.messages_dirty = true;
     }
 
@@ -7080,6 +7110,7 @@ impl ChatSurface {
         }
         self.pending_question_anchor = None;
         self.clear_draft();
+        self.note_first_turn_words(chat_id);
         // Set aside whole rather than cleared: a send that does not go puts
         // the message back as it was, chips and undo included.
         let recalled_from = self.history_cursor.zip(self.history_entries.clone());
@@ -10242,6 +10273,7 @@ impl ChatSurface {
                 markdown,
                 blocks: Vec::new(),
                 attachments: Vec::new(),
+                display_scale: self.display_scale,
             });
         }
         if self.managed.is_none() && self.reply_pending() {
@@ -10341,11 +10373,13 @@ impl ChatSurface {
                 ),
                 blocks: Vec::new(),
                 attachments: Vec::new(),
+                display_scale: self.display_scale,
             }));
         }
         self.append_managed_live(&mut messages, old_managed, width);
         for message in &mut messages {
             message.bot_prose = bot;
+            message.display_scale = self.display_scale;
             for tile in &mut message.attachments {
                 tile.measure_chip(&mut self.engine, message.wrap_width);
             }
@@ -10485,6 +10519,7 @@ impl ChatSurface {
             sources: None,
             blocks: Vec::new(),
             attachments: tiles,
+            display_scale: self.display_scale,
         }
     }
 
@@ -10827,6 +10862,7 @@ impl ChatSurface {
                             &message.attachments,
                             message.wrap_width,
                             align_right,
+                            message.display_scale,
                         );
                         if !image_rects.is_empty() {
                             let origin_x = if align_right {
@@ -10938,18 +10974,13 @@ impl ChatSurface {
                                 );
                             }
                         } else if let Some(pulse) = &self.pulse {
-                            pulse.draw(
-                                canvas,
-                                root,
-                                Rect::new(
-                                    card.x + message.padding_x(),
-                                    card.y + message.padding_y(),
-                                    20.0,
-                                    role::ui().metrics.line_height,
-                                ),
-                                now,
-                                p.text_dim,
+                            let dots = Rect::new(
+                                card.x + message.padding_x(),
+                                card.y + message.padding_y(),
+                                PulsingDots::WIDTH,
+                                role::ui().metrics.line_height,
                             );
+                            pulse.draw(canvas, root, dots, now, p.text_dim);
                             let status = thinking_status::label(
                                 self.lang,
                                 &self.live_reasoning,
@@ -10957,8 +10988,9 @@ impl ChatSurface {
                                 seed,
                             );
                             let label = self.engine.simple_layout(&status, role::ui());
-                            let label_x = card.x + message.padding_x() + 26.0;
-                            let label_y = card.y + message.padding_y();
+                            let label_x =
+                                dots.x + dots.w + theme::Space::S2.px(theme::Profile::Desktop);
+                            let label_y = dots.y;
                             scene::draw_layout(
                                 canvas,
                                 root,
@@ -13393,8 +13425,12 @@ fn message_content_width(message: &MessageLayout) -> f32 {
         .map_or(0.0, |layout| layout.width());
     let body = if message.role == ChatRole::User && !message.attachments.is_empty() {
         if !message.has_user_bubble() {
-            let (rects, _) =
-                attachments::sent_image_tiles(&message.attachments, message.wrap_width, false);
+            let (rects, _) = attachments::sent_image_tiles(
+                &message.attachments,
+                message.wrap_width,
+                false,
+                message.display_scale,
+            );
             rects
                 .iter()
                 .map(|(rect, _)| rect.x + rect.w)
@@ -14275,6 +14311,37 @@ fn draw_image_covered(canvas: &mut Scene, root: Affine, loaded: &LoadedImage, re
     let x = rect.x + (rect.w - width) * 0.5;
     let y = rect.y + (rect.h - height) * 0.5;
     let transform = root * Affine::translate((x as f64, y as f64)) * Affine::scale(scale as f64);
+    canvas.draw_image(&loaded.brush, transform);
+}
+
+/// Draw `loaded` fitted inside `rect` without enlarging an un-downscaled
+/// bitmap past 1:1 physical pixels, snapping its device-pixel origin so 1:1
+/// screenshots land on pixel centers. When `thumbnail_capped` is true the
+/// image was already downscaled to the thumbnail ceiling, so fitting to `rect`
+/// fills the preview cleanly on HiDPI screens.
+fn draw_image_preview(
+    canvas: &mut Scene,
+    root: Affine,
+    loaded: &LoadedImage,
+    rect: Rect,
+    thumbnail_capped: bool,
+) {
+    let fit = (rect.w / loaded.width.max(1) as f32).min(rect.h / loaded.height.max(1) as f32);
+    let scale = if thumbnail_capped {
+        fit
+    } else {
+        fit.min(1.0 / koru_draw::image::display_scale(root))
+    };
+    let width = loaded.width as f32 * scale;
+    let height = loaded.height as f32 * scale;
+    let x = rect.x + (rect.w - width) * 0.5;
+    let y = rect.y + (rect.h - height) * 0.5;
+    let transform = koru_draw::image::fitted_transform(
+        root,
+        Rect::new(x, y, width, height),
+        loaded.width,
+        loaded.height,
+    );
     canvas.draw_image(&loaded.brush, transform);
 }
 
@@ -15984,7 +16051,7 @@ pub(crate) mod tests {
 
     /// The surface of a chat not made yet, on Claude: a reader, settings with
     /// the agent ready, and the pick made in the composer.
-    fn unmade_claude_chat() -> (
+    pub(crate) fn unmade_claude_chat() -> (
         ChatSurface,
         std::sync::mpsc::Receiver<Command>,
         std::sync::mpsc::SyncSender<Update>,

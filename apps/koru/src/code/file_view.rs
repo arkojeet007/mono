@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! Lightweight read-only code/text file preview tab (`TabView::CodeFile`),
-//! opened when clicking a file in the Koru Code [`FilesPane`].
+//! opened when clicking a file in the Koru Projects [`FilesPane`].
 //!
 //! Reads up to 512 KiB off-thread so large files never block the window thread,
 //! shapes only the visible line slice per frame (`O(visible_lines)`), and shows

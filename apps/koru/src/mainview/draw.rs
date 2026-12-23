@@ -982,7 +982,7 @@ impl MainView {
         self.sync_viewer_lift();
         match self.lifted_viewer() {
             Some(super::LiftedViewer::FileImage) => {
-                if let Some(viewer) = self.file_images.viewer.as_ref() {
+                if let Some(viewer) = self.file_images.viewer.as_mut() {
                     viewer.draw(scene, root, &mut self.engine);
                 }
             }

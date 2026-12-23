@@ -6365,7 +6365,7 @@
   },
   "ProjectGitSettings": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "description": "Per-project Koru Code Git settings (`koru.*`, §6).",
+    "description": "Per-project Koru Projects Git settings (`koru.*`, §6).",
     "properties": {
       "agent": {
         "type": [

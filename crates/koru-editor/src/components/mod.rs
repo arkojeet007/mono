@@ -751,6 +751,7 @@ mod tests {
         task_capable: true,
         task: true,
         voice: true,
+        existing_block: true,
     };
 
     /// **Everything in a panel that is not a row still answers the pointer.**

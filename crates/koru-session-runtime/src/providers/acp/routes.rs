@@ -37,16 +37,16 @@ impl AcpDialect {
         })
     }
 
-    /// OpenCode's list comes from its catalog commands, because the
-    /// session's own `model` option is not filtered to the accounts the
-    /// person connected; a generic route lists nothing; every other route's
-    /// readiness probe already receives its list.
-    pub(super) fn catalog_source(self) -> crate::providers::CatalogSource {
+    /// Until the version is known, allow a background listing for OpenCode.
+    /// Version 1 supplies variants and legacy status in its verbose listing.
+    /// Version 2 supplies the resolved catalog at startup, skipping that job.
+    pub(super) fn catalog_source(self, version: Option<&str>) -> crate::providers::CatalogSource {
         use crate::providers::CatalogSource;
         match self {
-            Self::OpenCode => CatalogSource::Listing,
+            Self::OpenCode if version.is_none_or(|v| v.starts_with("1.")) => CatalogSource::Listing,
             Self::Generic => CatalogSource::OnDemand,
             Self::Claude
+            | Self::OpenCode
             | Self::Kimi
             | Self::Grok
             | Self::Antigravity

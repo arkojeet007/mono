@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Koru Code worktree vocabulary (protocol v25, `code` capability; creation
+//! Koru Projects worktree vocabulary (protocol v25, `code` capability; creation
 //! progress from v28).
 //!
 //! Pure data types shared between `koru-session-host`, `koru-session-wire`,
@@ -227,7 +227,7 @@ pub enum RemoveWorktreeOutcome {
     Failed { message: String, files_remain: bool },
 }
 
-/// Per-project Koru Code Git settings (`koru.*`, §6).
+/// Per-project Koru Projects Git settings (`koru.*`, §6).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProjectGitSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]

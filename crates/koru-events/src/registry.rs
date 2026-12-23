@@ -3499,7 +3499,7 @@ pub const REGISTRY: &[EventSpec] = &[
                     "check_removal",
                     "settings",
                 ],
-                "Which Koru Code Git operation ran on the session host.",
+                "Which Koru Projects Git operation ran on the session host.",
             ),
             token_attr(
                 "outcome",
@@ -3525,7 +3525,7 @@ pub const REGISTRY: &[EventSpec] = &[
                 "Closed refusal reason when outcome is refused or failed, or none on success.",
             ),
         ],
-        doc: "A Koru Code Git worktree operation finished on the session host. \
+        doc: "A Koru Projects Git worktree operation finished on the session host. \
               Carries only closed tokens and a duration bucket: paths, branch \
               names, task text and repository names have no field.",
     },

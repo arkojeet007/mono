@@ -1235,7 +1235,7 @@ fn a_running_session(id: SessionId, project: Option<ProjectId>) -> SessionSummar
     }
 }
 
-/// Koru Terminal's session menu items, in order (plus Rename for Koru Code).
+/// Koru Terminal's session menu items, in order (plus Rename for Koru Projects).
 #[test]
 fn the_session_menu_offers_the_original_four_items() {
     assert_eq!(
@@ -2007,5 +2007,122 @@ fn closed_project_chats_stay_in_projects_sidebar_until_deleted() {
     assert_eq!(
         v.explore.code_chat_session_id(local_node),
         Some(local_chat.id)
+    );
+}
+
+/// When a worktree chat's managed session transitions from `Running` to
+/// `Completed` (or `Cancelled`) in a `BackendEvent::Sessions` catalog refresh,
+/// `MainView` must immediately re-sync Projects chat rows so the sidebar stops
+/// spinning without waiting for a click or git refresh.
+#[test]
+fn chat_session_catalog_completion_clears_projects_working_spinner_immediately() {
+    use koru_ai_core::{AiProviderId, ChatId, ModelSelection, ReasoningChoice, Timestamp};
+    use koru_session_protocol::{
+        AttentionState, BuiltInProfileKey, CapabilitySet, ChatOriginId, ControllerState,
+        HandoverState, ManagedState, ProcessState, ProjectSummary, ProviderKind, SessionMode,
+        SessionOrigin, SessionProfileKey, SessionSummary, WorktreeHead, WorktreeListOutcome,
+        WorktreeSummary,
+    };
+    use std::str::FromStr;
+
+    let (mut v, _workspace) = container();
+    let project_id = ProjectId::mint();
+    let wt_path = "D:/work/koru-mono/evernote";
+    v.explore.set_agent_projects(vec![ProjectSummary {
+        id: project_id,
+        name: "koru-mono".into(),
+        root_directory: Some("D:/work/koru-mono".into()),
+        workspace_scope: None,
+        created_at_ms: 1,
+    }]);
+    v.code.worktrees.insert(
+        project_id,
+        WorktreeListOutcome::Worktrees {
+            worktrees: vec![WorktreeSummary {
+                path: wt_path.into(),
+                name: "evernote".into(),
+                home: false,
+                locked: false,
+                missing: false,
+                head: WorktreeHead::Branch {
+                    name: "evernote".into(),
+                },
+                koru: None,
+            }],
+            branches: vec!["evernote".into()],
+            default_base: Some("main".into()),
+        },
+    );
+    v.explore.show_agents();
+
+    let chat_id = ChatId::from_uuid(uuid::Uuid::new_v4());
+    v.explore
+        .chats_mut()
+        .take_listing(Ok(koru_chats_ui::Listing {
+            chats: vec![koru_chats_ui::Chat {
+                id: chat_id,
+                title: "build-evernote".into(),
+                private: false,
+                current_model: ModelSelection {
+                    provider: AiProviderId::parse("agent-claude").unwrap(),
+                    requested_model: "default".into(),
+                    default_reasoning: ReasoningChoice::Default,
+                },
+                branched_from: None,
+                agent_working_folder: Some(wt_path.into()),
+                agent_mode: None,
+                agent_fast: None,
+                pinned_at: None,
+                profile_id: None,
+                bot: None,
+                created_at: Timestamp::from_millis(10),
+                updated_at: Timestamp::from_millis(10),
+            }],
+            agents: Vec::new(),
+        }));
+    v.sync_code_surfaces();
+
+    let session_id = SessionId::mint();
+    let origin = SessionOrigin::Chat {
+        chat_id: ChatOriginId::from_str(&chat_id.as_uuid().hyphenated().to_string()).unwrap(),
+    };
+    let make_summary = |managed: ManagedState| SessionSummary {
+        id: session_id,
+        parent_session_id: None,
+        profile: SessionProfileKey::BuiltIn(BuiltInProfileKey::from_str("claude").unwrap()),
+        display_name: "build-evernote".into(),
+        working_directory: Some(wt_path.into()),
+        mode: SessionMode::Managed {
+            provider: ProviderKind::from_str("claude").unwrap(),
+        },
+        process: ProcessState::Running,
+        controller: ControllerState::Controlled,
+        managed: Some(managed),
+        active_turn_id: None,
+        attention: AttentionState::default(),
+        pending_attachment_count: 0,
+        capabilities: CapabilitySet::default(),
+        project_id: Some(project_id),
+        handover: HandoverState::Idle,
+        model: None,
+        origin: origin.clone(),
+        raw_working: false,
+        created_at_ms: 10,
+    };
+
+    v.deliver_test_session_event(BackendEvent::Sessions(vec![make_summary(
+        ManagedState::Running,
+    )]));
+    assert!(
+        v.explore.animating(),
+        "running chat session in catalog spins the Projects row"
+    );
+
+    v.deliver_test_session_event(BackendEvent::Sessions(vec![make_summary(
+        ManagedState::Completed,
+    )]));
+    assert!(
+        !v.explore.animating(),
+        "completed chat session in catalog must clear the Projects spinner immediately"
     );
 }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Pure, host-fed Git layer for Koru Code.
+//! Pure, host-fed Git layer for Koru Projects.
 //!
 //! This crate owns no processes, no filesystem calls and no async runtime.
 //! It constructs hardened `git` invocations, parses Git's machine-readable

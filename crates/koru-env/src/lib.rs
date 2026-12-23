@@ -329,7 +329,7 @@ pub const VARS: &[EnvVar] = &[
     ),
     switch_var(
         name::KORU_CODE_DEBUG,
-        "Log routine Koru Code Git invocations in the session host as argument shapes and durations, without paths, branch names, or task text.",
+        "Log routine Koru Projects Git invocations in the session host as argument shapes and durations, without paths, branch names, or task text.",
         "koru-agent --worker sessions",
     ),
     switch_var(
@@ -610,7 +610,7 @@ pub const VARS: &[EnvVar] = &[
     ),
     switch_var(
         name::KORU_ENABLE_CODE,
-        "Shows Koru Code (the Projects rail view, its projects, Git worktrees, worktree sessions, worktree headers and its files pane), which also needs KORU_ENABLE_AGENTS on. On by default on nightly and local internal/dev builds, off on stable and beta; a release can bake it on or off for koru-release, and a set value overrides the baked one at run time.",
+        "Shows Koru Projects (the Projects rail view, its projects, Git worktrees, worktree sessions, worktree headers and its files pane), which also needs KORU_ENABLE_AGENTS on. On by default in every channel; a release can bake it on or off for koru-release, and a set value overrides the baked one at run time.",
         "koru.exe (product surfaces)",
     ),
     switch_var(

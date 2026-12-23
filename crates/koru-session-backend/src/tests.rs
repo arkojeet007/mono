@@ -498,7 +498,7 @@ fn v10_managed_and_presented_capabilities_are_explicit() {
     // **v25 is strict conditional text steering** and **v26 is initial-only
     // managed input with retained replay**: both are managed-turn verbs a
     // terminal view never sends.
-    // **v27 is Koru Code** (`code`): project-scoped Git worktree management
+    // **v27 is Koru Projects** (`code`): project-scoped Git worktree management
     // routed through the backend's off-thread two-lane worker.
     // **v28 is the worktree creation's progress**: one more read behind the
     // same capability, asked while a creation runs.
@@ -1777,4 +1777,63 @@ fn a_lane_connection_stops_when_closed() {
     }
     thread.join().unwrap();
     drop(host);
+}
+
+/// Launching a session on the main connection must immediately subscribe to its
+/// lifecycle events so working/completed state transitions refresh the catalog
+/// without waiting for a detach or another session's refresh.
+#[test]
+fn launch_subscribes_new_session_to_lifecycle_events() {
+    let root = tempfile::tempdir().unwrap();
+    let mut host = IsolatedHost::start(root.path());
+    let client = Arc::new(host.client());
+    let (event_send, _events) = mpsc::channel();
+    let sink = ChannelSink(event_send);
+    let (_sender, _commands) = channel();
+    let internal = _sender.internal_sender();
+    let attachment_worker = attachments::Worker::spawn(Arc::clone(&client), sink.clone());
+    let mut subscribed = BTreeSet::new();
+    let mut active = None;
+    let mut next_epoch = 1_u64;
+
+    launch(
+        &client,
+        AttachContext {
+            endpoint: &host.endpoint,
+            sink: &sink,
+            internal: &internal,
+            attachment_worker: &attachment_worker,
+            generation: 1,
+        },
+        Some(&mut subscribed),
+        &mut active,
+        &mut next_epoch,
+        LaunchRequest {
+            profile: shell_launch_profile(),
+            display_name: "Shell".into(),
+            size: GridSize::new(80, 24).unwrap(),
+            intent: LaunchIntent::Raw,
+            project_id: None,
+            working_directory: Some(root.path().to_path_buf()),
+            resume: false,
+            resume_session_id: None,
+            resume_config_dir: None,
+            readiness: Vec::new(),
+        },
+    )
+    .unwrap();
+
+    let launched = active
+        .as_ref()
+        .expect("launched session is active")
+        .session_id;
+    assert!(
+        subscribed.contains(&launched),
+        "launch must register a lifecycle event subscription for the new session"
+    );
+
+    let _ = terminate(&client, &mut active);
+    drop(attachment_worker);
+    client.disconnect();
+    host.stop();
 }

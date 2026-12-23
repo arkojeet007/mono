@@ -21,6 +21,7 @@ fn menu() -> CommandMenu {
             task_capable: true,
             task: false,
             voice: true,
+            existing_block: true,
         },
     )
 }

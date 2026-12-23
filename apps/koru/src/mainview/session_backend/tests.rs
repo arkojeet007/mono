@@ -868,7 +868,11 @@ fn an_attached_resume_never_restarts_when_it_later_ends() {
 #[test]
 fn resume_does_not_start_fresh_for_an_unavailable_host_or_controller_conflict() {
     use koru_session_protocol::ErrorCode;
-    for code in [ErrorCode::HostUnavailable, ErrorCode::ControllerConflict] {
+    for code in [
+        ErrorCode::HostUnavailable,
+        ErrorCode::ControllerConflict,
+        ErrorCode::ProviderUnavailable,
+    ] {
         let (mut back, commands) = resume_attempt();
         drained(&commands);
         back.handle_session_event(failed_launch(code));

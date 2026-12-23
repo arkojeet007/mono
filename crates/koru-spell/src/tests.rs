@@ -142,6 +142,25 @@ fn walk(dir: &std::path::Path, visit: &mut dyn FnMut(&std::path::Path)) {
     }
 }
 
+#[test]
+fn shared_words_are_valid_even_when_absent_from_the_language_dictionary() {
+    let provider = crate::engine::SpellbookDictionary::parse("SET UTF-8\n", "1\nhello\n").unwrap();
+    for word in [
+        "koru",
+        "Koru",
+        "KORU",
+        "Maori",
+        "Māori",
+        "MĀORI",
+        "Ma\u{304}ori",
+    ] {
+        assert!(provider.check(word), "{word}");
+    }
+    for typo in ["koruu", "Māroi", "Màori"] {
+        assert!(!provider.check(typo), "{typo}");
+    }
+}
+
 /// The public API exercised end to end with only Koru types in scope — what
 /// "the editor never learns the engine exists" looks like as a call sequence.
 /// The tiny inline dictionary keeps this off the disk.

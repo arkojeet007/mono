@@ -43,7 +43,7 @@ mini-apps. The decision record is ADR-450.
 | `ENABLE_CLOUD_SYNC` | `KORU_ENABLE_CLOUD_SYNC` | **on** | Koru Cloud: account sign-in (email, Google, Apple), the Cloud page, every Cloud pointer |
 | `ENABLE_AGENTS` | `KORU_ENABLE_AGENTS` | **on** | Agent sessions as tabs: the `+` menu's *Agents ▸*, agent tabs and their restore, the tray's Agents submenu. **Shell sessions are always shown** |
 | `ENABLE_AGENT_VIEWS` | `KORU_ENABLE_AGENT_VIEWS` | off | Explore's *Agents* and *Artifacts* views and **Re-run** (with `ENABLE_AI` on). Needs `ENABLE_AGENTS` on as well |
-| `ENABLE_CODE` | `KORU_ENABLE_CODE` | **nightly / dev** (off on stable & beta) | Koru Code: the *Projects* rail view, its projects, Git worktrees, worktree sessions, worktree headers, and its files pane. Needs `ENABLE_AGENTS` on as well |
+| `ENABLE_CODE` | `KORU_ENABLE_CODE` | **on** | Koru Projects: the *Projects* rail view, its projects, Git worktrees, worktree sessions, worktree headers, and its files pane. Needs `ENABLE_AGENTS` on as well |
 | `ENABLE_TASKS` | `KORU_ENABLE_TASKS` | **on** | The Tasks view and every way into it. **`/due` stays** and still creates a task |
 | `ENABLE_AI` | `KORU_ENABLE_AI` | **on** | Koru AI chat, runs, results and schedules. **Re-run** also needs `ENABLE_AGENT_VIEWS` |
 | `ENABLE_REMINDERS` | `KORU_ENABLE_REMINDERS` | off | The reminders UI. The reminder worker still runs, so an existing reminder can still notify |
@@ -65,11 +65,11 @@ whether a link to a chat is delivered — is `ai() || bots()`.
 
 1. **Baked in.** Each `ENABLE_*` constant is `option_env!("KORU_ENABLE_*")`
    read through koru-env's truthiness rule when `koru-features` is compiled.
-   Cloud sync, agents, Tasks and Koru AI are **on** when unset; Code is **on**
-   on `nightly` and local `internal`/`dev` builds and **off** on `stable` and
-   `beta` (from `option_env!("KORU_RELEASE_CHANNEL")`); the other four
-   flags are **off**. This applies to development and release builds on every
-   platform.
+   Cloud sync, agents, Koru Projects, Tasks and Koru AI are **on** when unset,
+   in every release channel; the other four flags are **off**. This applies to
+   development and release builds on every platform. (Koru Projects was
+   nightly-only until 2026-12-20; `KORU_ENABLE_CODE=0` is what is left of
+   that, and the flag and its variable keep the name `CODE`.)
 2. **Overridden at run time.** A `KORU_ENABLE_*` variable that is **set** in the
    process environment wins in both directions: `KORU_ENABLE_AI=1` shows Koru
    AI in a build that baked it off; `KORU_ENABLE_AI=0` hides it in one that

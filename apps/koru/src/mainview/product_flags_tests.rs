@@ -284,17 +284,19 @@ fn assignments_ship_with_bots_while_reruns_require_agent_views() {
     );
 }
 
-/// **Koru Code is hidden on stable (`code: false`) while agents, Chats and
-/// Bots stay on**: the Code rail icon disappears, restoring `"code"` or
-/// `"agents"` falls back to Documents, every Code tab/worktree door refuses,
-/// and Code-only menu actions are hidden while agent/chat/bot actions remain.
+/// **`KORU_ENABLE_CODE=0` hides Koru Projects (`code: false`) while agents,
+/// Chats and Bots stay on**: the Projects rail icon disappears, restoring
+/// `"code"` or `"agents"` falls back to Documents, every project tab/worktree
+/// door refuses, and Projects-only menu actions are hidden while
+/// agent/chat/bot actions remain. No channel ships this way any more; the
+/// switch is what is left of it.
 #[test]
-fn code_is_hidden_on_stable_while_agents_chats_and_bots_stay() {
-    let stable = Features {
+fn projects_switched_off_hide_while_agents_chats_and_bots_stay() {
+    let projects_off = Features {
         code: false,
         ..Features::ALL_ON
     };
-    testing::with(stable, || {
+    testing::with(projects_off, || {
         assert!(!NavigatorMode::Code.shown_in_product());
         assert!(NavigatorMode::Chats.shown_in_product());
         assert!(NavigatorMode::Bots.shown_in_product());
@@ -308,7 +310,7 @@ fn code_is_hidden_on_stable_while_agents_chats_and_bots_stay() {
             assert_eq!(
                 restored.explore.navigator_mode(),
                 NavigatorMode::Documents,
-                "saved {saved_mode:?} must fall back to Documents when Code is hidden"
+                "saved {saved_mode:?} must fall back to Documents when Projects is off"
             );
         }
 
@@ -339,7 +341,7 @@ fn code_is_hidden_on_stable_while_agents_chats_and_bots_stay() {
             assert!(!hidden.shown_in_product(), "{hidden:?} must be hidden");
         }
         for kept in [MenuAction::NewAgent, MenuAction::DeleteAiChat] {
-            assert!(kept.shown_in_product(), "{kept:?} stays on stable");
+            assert!(kept.shown_in_product(), "{kept:?} stays with Projects off");
         }
     });
 }

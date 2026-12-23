@@ -11,6 +11,7 @@ use vello::Scene;
 use vello::kurbo::{Affine, Circle};
 use vello::peniko::Color;
 
+const DOT_COUNT: usize = 3;
 const DOT_R: f32 = 2.5;
 const GAP: f32 = 5.0;
 const STAGGER: f32 = 0.15;
@@ -23,6 +24,9 @@ pub struct PulsingDots {
 }
 
 impl PulsingDots {
+    /// Painted width, from the first dot's left edge to the last dot's right edge.
+    pub const WIDTH: f32 = DOT_COUNT as f32 * (2.0 * DOT_R) + (DOT_COUNT - 1) as f32 * GAP;
+
     pub fn new(now: Instant) -> Self {
         Self { started: now }
     }
@@ -35,7 +39,7 @@ impl PulsingDots {
     pub fn draw(&self, canvas: &mut Scene, root: Affine, rect: Rect, now: Instant, color: Color) {
         let phase = anim::loop_phase(self.started, now, theme::PULSE_LOOP_MS);
         let center_y = rect.y + rect.h * 0.5;
-        for n in 0..3 {
+        for n in 0..DOT_COUNT {
             let center_x = rect.x + DOT_R + n as f32 * (DOT_R * 2.0 + GAP);
             scene::fill(
                 canvas,

@@ -2927,7 +2927,7 @@ struct App<H: Host> {
     transfer_rx: mpsc::Receiver<TransferResult>,
     selection_move_tx: mpsc::Sender<SelectionMoveJob>,
     selection_move_rx: mpsc::Receiver<SelectionMoveResult>,
-    assignment_tx: mpsc::SyncSender<crate::runpill::AssignmentPill>,
+    assignment_tx: mpsc::SyncSender<crate::runpill::OriginJob>,
     assignment_rx: mpsc::Receiver<(
         crate::runpill::AssignmentPill,
         Result<(), koru_store_core::Code>,
@@ -6695,24 +6695,25 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 }
             });
         let (selection_move_tx, selection_move_jobs) = mpsc::channel::<SelectionMoveJob>();
-        let (assignment_tx, assignment_jobs) =
-            mpsc::sync_channel::<crate::runpill::AssignmentPill>(32);
+        let (assignment_tx, assignment_jobs) = mpsc::sync_channel::<crate::runpill::OriginJob>(32);
         let (committed, assignment_rx) = mpsc::channel();
         let assignment_proxy = wake_proxy.clone();
         let assignment_root = gateway_root.clone();
         let segment = koru_workspace::fromstore::segment().to_owned();
-        let _ = std::thread::Builder::new().name("koru-assignment-writer".into())
+        let _ = std::thread::Builder::new()
+            .name("koru-assignment-writer".into())
             .spawn(move || {
-                let factory: koru_workspace::store::ClientFactory = std::sync::Arc::new(move ||
-                    client_at_segment(&segment, assignment_root.as_deref()));
-                while let Ok(pill) = assignment_jobs.recv() {
-                    let result = pill.publish(factory.clone()).map_err(|error| error.code);
-                    if let Err(code) = result {
-                        // Keep Pending for explicit repair. Never replay this
-                        // gesture in response to later observer notifications.
-                        tracing::warn!(thread = %pill.thread, document = %pill.document, ?code, "assignment link pending repair");
+                let factory: koru_workspace::store::ClientFactory =
+                    std::sync::Arc::new(move || {
+                        client_at_segment(&segment, assignment_root.as_deref())
+                    });
+                while let Ok(job) = assignment_jobs.recv() {
+                    // Only an assignment's outcome goes back to a window.
+                    if let Some(outcome) = job.run(factory.clone())
+                        && committed.send(outcome).is_err()
+                    {
+                        break;
                     }
-                    if committed.send((pill, result)).is_err() { break; }
                     let _ = assignment_proxy.send_event(Wake::Store);
                 }
             });
@@ -7576,6 +7577,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             mime,
             width: Some(w),
             height: Some(h),
+            display_size: None,
             name: None,
         })
     }
@@ -7972,9 +7974,14 @@ Nothing was written. The store starts on demand, so this usually means it could 
             .flat_map(|pane| pane.view.take_wants_assignment_pills())
             .collect();
         for pill in assignments {
-            if let Err(error) = self.assignment_tx.try_send(pill) {
-                let (mpsc::TrySendError::Full(pill) | mpsc::TrySendError::Disconnected(pill)) =
-                    error;
+            if let Err(error) = self
+                .assignment_tx
+                .try_send(crate::runpill::OriginJob::Assignment(pill))
+            {
+                let (mpsc::TrySendError::Full(job) | mpsc::TrySendError::Disconnected(job)) = error;
+                let crate::runpill::OriginJob::Assignment(pill) = job else {
+                    continue;
+                };
                 tracing::warn!(thread = %pill.thread, document = %pill.document, "assignment writer unavailable, link pending repair");
                 for pane in self.panes.values_mut() {
                     pane.view.assignment_written(
@@ -7990,6 +7997,23 @@ Nothing was written. The store starts on demand, so this usually means it could 
             for pane in self.panes.values_mut() {
                 pane.view
                     .assignment_written(pill.workspace, pill.document, pill.thread, result);
+            }
+        }
+        // A chat's link to the paragraph it was started from: the same
+        // writer, and nothing comes back — the page shows it when it lands.
+        let chat_origins: Vec<_> = self
+            .panes
+            .values_mut()
+            .flat_map(|pane| pane.view.take_wants_chat_origin_pills())
+            .collect();
+        for pill in chat_origins {
+            tracing::debug!(target: "koru::object_links", chat = %pill.chat, document = %pill.document, "chat link started");
+            if self
+                .assignment_tx
+                .try_send(crate::runpill::OriginJob::Chat(pill.clone()))
+                .is_err()
+            {
+                tracing::warn!(target: "koru::object_links", chat = %pill.chat, document = %pill.document, "chat link not written: writer unavailable");
             }
         }
         let schedule_pills: Vec<crate::schedulepill::SchedulePill> = self
@@ -8477,14 +8501,18 @@ Nothing was written. The store starts on demand, so this usually means it could 
                         crate::clipboard_rtf::RawBlock::Picture(p) => {
                             match self.store_image_bytes(&p.bytes) {
                                 Some(mut img) => {
-                                    // Use the source's display dimensions
-                                    // (`\picwgoal`/`\pichgoal`) when available so
-                                    // the image isn't stretched to full-res.
-                                    if let Some(w) = p.width {
-                                        img.width = Some(w);
-                                    }
-                                    if let Some(h) = p.height {
-                                        img.height = Some(h);
+                                    // Preserve true pixels on the blob and
+                                    // carry any smaller declared display size
+                                    // (`\picwgoal`×`\picscalex`) separately so
+                                    // images are neither stretched to full-res
+                                    // nor enlarged past 1:1 on HiDPI.
+                                    if let (Some(nw), Some(nh)) = (img.width, img.height) {
+                                        img.display_size =
+                                            crate::image_import::resolve_display_size(
+                                                (nw, nh),
+                                                p.width,
+                                                p.height,
+                                            );
                                     }
                                     img.name = p.name.clone();
                                     out.push(RichBlock::Image(img));
@@ -8537,11 +8565,13 @@ Nothing was written. The store starts on demand, so this usually means it could 
                         crate::clipboard_rtf::RawBlock::Picture(p) => {
                             match self.store_image_bytes(&p.bytes) {
                                 Some(mut img) => {
-                                    if let Some(w) = p.width {
-                                        img.width = Some(w);
-                                    }
-                                    if let Some(h) = p.height {
-                                        img.height = Some(h);
+                                    if let (Some(nw), Some(nh)) = (img.width, img.height) {
+                                        img.display_size =
+                                            crate::image_import::resolve_display_size(
+                                                (nw, nh),
+                                                p.width,
+                                                p.height,
+                                            );
                                     }
                                     img.name = p.name.clone();
                                     out.push(RichBlock::Image(img));

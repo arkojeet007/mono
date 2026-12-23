@@ -233,8 +233,7 @@ fn load(source: ImageSource) -> Result<Loaded, Failure> {
         .with_guessed_format()
         .ok()
         .and_then(|reader| reader.into_dimensions().ok())
-        // A declared display size wins, the way it wins for the row.
-        .map(|(w, h)| (width.unwrap_or(w), height.unwrap_or(h)));
+        .map(|(w, h)| resolve_display_size((w, h), width, height).unwrap_or((w, h)));
     Ok(Loaded {
         bytes,
         width,
@@ -242,6 +241,49 @@ fn load(source: ImageSource) -> Result<Loaded, Failure> {
         name,
         header,
     })
+}
+
+/// Resolve an optional source display hint (`\picwgoal`×`\picscalex`, HTML
+/// `<img width/height>`) against the decoded bitmap's true pixel dimensions.
+///
+/// Honors explicit downsizing while keeping the aspect ratio when only one
+/// axis is supplied, and returns `None` when the hint equals or exceeds the
+/// natural pixel dimensions — so unresized sources never enlarge a bitmap past
+/// 1:1 physical pixels on HiDPI screens.
+pub(crate) fn resolve_display_size(
+    natural: (u32, u32),
+    declared_w: Option<u32>,
+    declared_h: Option<u32>,
+) -> Option<(u32, u32)> {
+    let (nw, nh) = natural;
+    if nw == 0 || nh == 0 {
+        return None;
+    }
+    let (rw, rh) = match (declared_w.filter(|&v| v > 0), declared_h.filter(|&v| v > 0)) {
+        (Some(w), Some(h)) => (w, h),
+        (Some(w), None) => (
+            w,
+            ((u64::from(w) * u64::from(nh) + u64::from(nw) / 2) / u64::from(nw)).max(1) as u32,
+        ),
+        (None, Some(h)) => (
+            ((u64::from(h) * u64::from(nw) + u64::from(nh) / 2) / u64::from(nh)).max(1) as u32,
+            h,
+        ),
+        (None, None) => return None,
+    };
+    if rw >= nw && rh >= nh {
+        return None;
+    }
+    let (rw, rh) = if rw > nw || rh > nh {
+        let factor = (f64::from(nw) / f64::from(rw)).min(f64::from(nh) / f64::from(rh));
+        (
+            (f64::from(rw) * factor).round().max(1.0) as u32,
+            (f64::from(rh) * factor).round().max(1.0) as u32,
+        )
+    } else {
+        (rw, rh)
+    };
+    (rw < nw || rh < nh).then_some((rw, rh))
 }
 
 fn prepare(
@@ -259,20 +301,24 @@ fn prepare(
         ))
     })?;
     let hash = blobs.put(&one.bytes).map_err(Failure)?;
-    // The source's display size, when it declared one (`\picwgoal`, an
-    // `<img width>`), so the row is not stretched to full resolution.
-    let width = one.width.unwrap_or(w);
-    let height = one.height.unwrap_or(h);
-    let mip = mip_side.and_then(|side| {
-        let size = koru_draw::image::mip_size(&brush, side(width, height))?;
-        Some((size, koru_draw::image::downscale(&brush, size)?))
-    });
+    // Keep the bitmap's true pixel dimensions on the blob; an explicit smaller
+    // display hint travels separately into `NodeMeta::image_size`.
+    let display_size = resolve_display_size((w, h), one.width, one.height);
+    let mip = if display_size.is_none() {
+        mip_side.and_then(|side| {
+            let size = koru_draw::image::mip_size(&brush, side(w, h))?;
+            Some((size, koru_draw::image::downscale(&brush, size)?))
+        })
+    } else {
+        None
+    };
     Ok(Prepared {
         image: PastedImage {
             hash: hash.0,
             mime,
-            width: Some(width),
-            height: Some(height),
+            width: Some(w),
+            height: Some(h),
+            display_size,
             name: one.name,
         },
         brush,

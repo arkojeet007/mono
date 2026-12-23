@@ -473,7 +473,7 @@ impl ProviderCatalogCache {
             }
             if let ExecutableAvailability::Available { version } = &readiness.availability {
                 match (source, captured) {
-                    (Some(CatalogSource::Probe), Some(models)) => {
+                    (Some(CatalogSource::Probe | CatalogSource::Listing), Some(models)) => {
                         // A walk already done for this version keeps its
                         // levels under the fresh capture.
                         let walked = state.entries.get(&kind).filter(|entry| {

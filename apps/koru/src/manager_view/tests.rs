@@ -150,6 +150,7 @@ fn document_pane_and_manager_view_forward_the_paste_hooks() {
         mime: "image/png".into(),
         width: Some(1),
         height: Some(1),
+        display_size: None,
         name: None,
     };
     View::paste_images(

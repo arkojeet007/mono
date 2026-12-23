@@ -279,6 +279,13 @@ pub(crate) fn available() -> bool {
     service().accounts.is_some()
 }
 
+/// Cheap handle to the device's agent accounts directory for background
+/// workers (such as worktree CLI session discovery).
+#[cfg(not(test))]
+pub(crate) fn accounts_handle() -> Option<koru_agent_accounts::Accounts> {
+    service().accounts.clone()
+}
+
 /// The agents accounts are offered for.
 pub(crate) fn supported(kind: &str) -> bool {
     koru_agent_accounts::supported(kind)

@@ -145,26 +145,36 @@ pub fn format_worktree_metrics(status: Option<&WorktreeStatus>) -> String {
     parts.join(" · ")
 }
 
+/// **Whether a session is a terminal a person can go to** — the one test the
+/// Projects navigator, the launcher and the `@` picker share, so none of them
+/// can offer a session the others would not (ADR-000-objectlinks):
+///
+/// - its process is alive. An ended or failed session is gone (matching tab
+///   reconciliation) and must never linger under a project or fall into
+///   Unassigned when a project is deleted;
+/// - it is not the back end of an AI chat, whose own process is its chat and
+///   stays hidden as a terminal row (C13);
+/// - no Run has claimed it, **where the caller says which Runs have**: a
+///   Run's session stays under its Run (C13) in the navigator and is not
+///   offered to link. The launcher passes none and lists a Run's terminal,
+///   as it always has.
+pub fn terminal_to_go_to(
+    session: &SessionSummary,
+    run_claimed: Option<&HashSet<SessionId>>,
+) -> bool {
+    matches!(
+        session.process,
+        ProcessState::Starting | ProcessState::Running
+    ) && !matches!(session.origin, SessionOrigin::Chat { .. })
+        && !run_claimed.is_some_and(|claimed| claimed.contains(&session.id))
+}
+
 /// Build the Code navigator projection from fixed inputs.
 pub fn project_code(input: &ProjectionInput<'_>) -> CodeProjection {
     // Partition non-run, non-chat sessions by project id (C13).
     let mut sessions_by_project: HashMap<Option<ProjectId>, Vec<SessionSummary>> = HashMap::new();
     for session in input.sessions {
-        // Ended/failed sessions are gone (matching tab reconciliation) and
-        // must never linger under a project or fall into Unassigned when a
-        // project is deleted.
-        if matches!(
-            session.process,
-            ProcessState::Exited { .. } | ProcessState::Failed { .. }
-        ) {
-            continue;
-        }
-        // Run sessions stay under their Run (C13).
-        if input.run_claimed_sessions.contains(&session.id) {
-            continue;
-        }
-        // Chat-origin sessions stay hidden as terminal child rows (C13).
-        if matches!(session.origin, SessionOrigin::Chat { .. }) {
+        if !terminal_to_go_to(session, Some(input.run_claimed_sessions)) {
             continue;
         }
         let group = match session.project_id {

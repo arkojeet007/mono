@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! **Koru Code session chrome** for project `TabView::AiChat` and `TabView::Session`:
+//! **Koru Projects session chrome** for project `TabView::AiChat` and `TabView::Session`:
 //! - Below the chat composer (`FOOTER_HEIGHT = 28`): quiet folder path and Git
 //!   branch line aligned with the composer's centered column (`800px` max).
 //! - Above the chat (only when a worktree has a pending unsent task,

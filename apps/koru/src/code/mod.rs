@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Feature-owned window state and UI for **Koru Code** (TECHNICAL.final §5).
+//! Feature-owned window state and UI for **Koru Projects** (TECHNICAL.final §5).
 //!
 //! Coordinates:
 //! - worktree listings and on-demand status per project, fed by `koru-session-backend`;
@@ -158,7 +158,7 @@ pub struct SessionDiscoveryFinished {
     pub stats: SessionDiscoveryStats,
 }
 
-/// Window-owned state for Koru Code, held by `MainView`.
+/// Window-owned state for Koru Projects, held by `MainView`.
 pub struct CodeState {
     pub worktrees: HashMap<ProjectId, WorktreeListOutcome>,
     pub statuses: HashMap<String, WorktreeStatus>,
@@ -205,6 +205,10 @@ pub struct CodeState {
     /// A project whose folder was just opened: its page is shown as soon as
     /// Git has said what the folder holds.
     pub opening_project: Option<ProjectId>,
+    /// That project was asked for by a link in a page, not by opening its
+    /// folder: its page is shown, and nothing is started on it
+    /// (ADR-000-objectlinks).
+    pub opening_from_link: bool,
     start_agent_rx: Option<mpsc::Receiver<StartAgentFinished>>,
     manual_send_rx: Option<mpsc::Receiver<ManualSendFinished>>,
     session_discovery_rx: Option<mpsc::Receiver<SessionDiscoveryFinished>>,
@@ -227,6 +231,7 @@ impl Default for CodeState {
             row_errors: HashMap::new(),
             remove_dialog: None,
             opening_project: None,
+            opening_from_link: false,
             worktree_sessions_cache: HashMap::new(),
             resumed_external_sessions: HashMap::new(),
             pending_create_req: None,
@@ -632,7 +637,7 @@ impl CodeState {
     }
 
     /// Find the session header data for a chat tab, if that chat belongs to any
-    /// worktree's recorded chat (C1, §5) or a Koru Code project folder.
+    /// worktree's recorded chat (C1, §5) or a Koru Projects project folder.
     pub fn header_for_chat(
         &self,
         chat_id: &str,

@@ -854,6 +854,41 @@ fn a_quote_splits_the_line_at_the_caret() {
     assert_eq!(composer.text(), "before \n\n> passage\n\nXafter");
 }
 
+/// **What the person typed is the words, not what the message is about.**
+/// The page a message leads with and every quoted passage are left out; a
+/// chip inside a sentence is read as its caption; rows become one line.
+#[test]
+fn typed_words_leave_out_the_leading_page_and_the_quotes() {
+    let page = koru_ai_core::DocumentId::new();
+    let other = koru_ai_core::DocumentId::new();
+    let link = |document: koru_ai_core::DocumentId| {
+        format!("[[{}]]", koru_link::document_link(document.as_uuid(), None))
+    };
+    let title = |document: koru_ai_core::DocumentId| {
+        if document == page {
+            "Vendor plan"
+        } else {
+            "Budget"
+        }
+        .to_owned()
+    };
+    let mut composer = ChatComposer::new(None);
+    assert_eq!(composer.typed_words(), "");
+    composer.set_message(&format!("{} ", link(page)), title);
+    assert_eq!(composer.typed_words(), "", "the page alone is not words");
+    assert!(composer.insert_quote("Check the vendor quotes\nand the terms"));
+    assert_eq!(composer.typed_words(), "", "nor is the passage");
+    typed(&mut composer, "Compare  this");
+    assert_eq!(composer.typed_words(), "Compare this");
+
+    let mut composer = ChatComposer::new(None);
+    composer.set_message(
+        &format!("{} Compare this with {} please", link(page), link(other)),
+        title,
+    );
+    assert_eq!(composer.typed_words(), "Compare this with Budget please");
+}
+
 /// **Backspace removes a quote** as it removes a document chip, and undo
 /// brings it back.
 #[test]
@@ -914,15 +949,18 @@ fn bots() -> ExtraSection {
         choices: vec![
             ExtraChoice {
                 id: CFO.into(),
+                face: None,
                 title: "CFO".into(),
                 note: None,
             },
             ExtraChoice {
                 id: LEGAL.into(),
+                face: None,
                 title: "Legal".into(),
                 note: Some("Paused".into()),
             },
         ],
+        ..Default::default()
     }
 }
 

@@ -972,8 +972,7 @@ pub fn mip_wanted(dw: f32, dh: f32, scale: f64) -> u32 {
 
 /// The uniform scale a transform applies: display scale times zoom.
 pub fn root_scale(root: Affine) -> f64 {
-    let [a, b, c, d, _, _] = root.as_coeffs();
-    a.hypot(b).max(c.hypot(d))
+    koru_draw::image::transform_scale(root)
 }
 
 /// **The landing cue on a picture a search result opened** (OCR EXPERIENCE
@@ -990,7 +989,8 @@ pub fn draw_image_flash(scene: &mut Scene, root: Affine, row: &Paragraph, vw: f3
     let Some(img) = row.image.as_ref() else {
         return;
     };
-    let (x, dw, dh) = rowlayout::image_display_box(img, row.align, vw);
+    let display_scale = koru_draw::image::display_scale(root);
+    let (x, dw, dh) = rowlayout::image_display_box(img, row.align, vw, display_scale);
     let outset = IMAGE_FLASH_OUTSET;
     let width = theme::BORDER_W * 2.0;
     let _inspection = koru_draw::inspect::scope(
@@ -1049,7 +1049,8 @@ pub fn draw_image_row(
     dragging: bool,
 ) {
     let img = row.image.as_ref().expect("an image row has an image");
-    let (x, dw, dh) = rowlayout::image_display_box(img, row.align, vw);
+    let display_scale = koru_draw::image::display_scale(root);
+    let (x, dw, dh) = rowlayout::image_display_box(img, row.align, vw, display_scale);
     let _inspection = koru_draw::inspect::scope(
         "Document image",
         "unregistered",
@@ -1172,14 +1173,15 @@ pub fn draw_image_row(
         }
         return;
     };
-    let iw = brush.image.width.max(1) as f64;
-    let ih = brush.image.height.max(1) as f64;
     koru_draw::inspect::current(|record| {
         record.property("render state", "decoded image", "decoded image cache")
     });
-    let transform = root
-        * Affine::translate((x as f64, oy as f64))
-        * Affine::scale_non_uniform(dw as f64 / iw, dh as f64 / ih);
+    let transform = koru_draw::image::fitted_transform(
+        root,
+        koru_draw::geometry::Rect::new(x, oy, dw, dh),
+        brush.image.width,
+        brush.image.height,
+    );
     koru_draw::scene::draw_image(scene, transform, brush.as_ref());
 
     if selected {
@@ -1865,6 +1867,10 @@ pub fn frame(
     // Without this, `body_tone_press` arms on down and is cleared on up as a
     // short click — the strip never opens.
     editor.tick_overlay_press();
+    // Sync the OS display scale before reflow so unresized image rows and
+    // pending-image placeholders size to 1:1 physical pixels on HiDPI screens
+    // on the very first frame and after moving windows across monitors.
+    editor.view_mut().display_scale = koru_draw::image::display_scale(root);
     // The body must be laid out before it is drawn. Most frames arrive with
     // the rows already reflowed (a key ran `settle`, or `adopt` reflowed after
     // a remote change), in which case this is a cheap scan of clean rows. But a
@@ -2845,7 +2851,8 @@ mod tests {
         let node =
             Node::image(BlobHash("b3:aa".into()), "image/png", Some(400), Some(300)).unwrap();
         let row = Paragraph::from_node(&node, 0, Vec::new(), HashMap::new(), None, 0);
-        let (x, w, h) = rowlayout::image_display_box(row.image.as_ref().unwrap(), row.align, 600.0);
+        let (x, w, h) =
+            rowlayout::image_display_box(row.image.as_ref().unwrap(), row.align, 600.0, 1.0);
         let root = Affine::IDENTITY;
         let capture = koru_draw::inspect::Frame::begin(1, root, rect(0.0, 0.0, 600.0, 400.0));
         draw_image_flash(&mut Scene::new(), root, &row, 600.0, 20.0);
@@ -3170,6 +3177,57 @@ mod tests {
                 record.name
             );
         }
+    }
+
+    #[test]
+    fn hidpi_unresized_image_draws_at_1_to_1_physical_pixels() {
+        let node = koru_core::Node::image(
+            koru_core::node::BlobHash("hidpi".into()),
+            "image/png",
+            Some(450),
+            Some(300),
+        )
+        .unwrap();
+        let mut engine = TextEngine::new();
+        let mut row = Paragraph::from_node(&node, 0, Vec::new(), HashMap::new(), None, 0);
+        crate::rowlayout::build_row(&mut engine, &mut row, 900.0);
+        let mut images = koru_draw::image::ImageCache::new();
+        let rgba = vec![128u8; 450 * 300 * 4];
+        let brush = peniko::ImageBrush::new(peniko::ImageData {
+            data: peniko::Blob::new(std::sync::Arc::new(rgba)),
+            format: peniko::ImageFormat::Rgba8,
+            alpha_type: peniko::ImageAlphaType::Alpha,
+            width: 450,
+            height: 300,
+        });
+        images.insert(koru_draw::image::ImageCache::UNSCOPED, "hidpi", brush);
+
+        let mut scene = Scene::new();
+        let root = Affine::scale(1.5);
+        let capture = koru_draw::inspect::Frame::begin(1, root, rect(0.0, 0.0, 900.0, 600.0));
+        draw_image_row(
+            &mut scene,
+            root,
+            &row,
+            &images,
+            &mut engine,
+            900.0,
+            20.0,
+            false,
+            false,
+        );
+        let records = capture.finish().records;
+        let leaf = records
+            .iter()
+            .find(|r| r.name == "Image")
+            .expect("the raster image leaf is captured");
+        let drawn = leaf.rect();
+        // Logical width is 450 / 1.5 = 300 and height is 300 / 1.5 = 200,
+        // meaning 450 × 300 physical pixels under scale 1.5 (1:1, never enlarged).
+        assert!(
+            (drawn.width() - 300.0).abs() < 0.5 && (drawn.height() - 200.0).abs() < 0.5,
+            "expected 300x200 logical (450x300 physical at 1.5x), got {drawn:?}"
+        );
     }
 
     #[test]

@@ -552,26 +552,7 @@ pub fn draw_logo(scene: &mut Scene, root: Affine, area: Rect) {
 }
 
 fn image_transform(root: Affine, area: Rect, width: u32, height: u32) -> Affine {
-    let [a, b, c, d, tx, ty] = root.as_coeffs();
-    let iw = width.max(1) as f64;
-    let ih = height.max(1) as f64;
-    if b == 0.0 && c == 0.0 && a > 0.0 && d > 0.0 {
-        // Snap the origin to whole device pixels so an exact-size mip lands 1:1
-        // on pixel centers instead of half-pixel blurring across bilinear taps.
-        let dev_x = (a * area.x as f64 + tx).round();
-        let dev_y = (d * area.y as f64 + ty).round();
-        Affine::new([
-            a * area.w as f64 / iw,
-            0.0,
-            0.0,
-            d * area.h as f64 / ih,
-            dev_x,
-            dev_y,
-        ])
-    } else {
-        root * Affine::translate((area.x as f64, area.y as f64))
-            * Affine::scale_non_uniform(area.w as f64 / iw, area.h as f64 / ih)
-    }
+    crate::image::fitted_transform(root, area, width, height)
 }
 
 /// Draw the untinted colorful Koru mark, ignoring the Appearance logo tone

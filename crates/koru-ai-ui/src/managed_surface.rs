@@ -50,6 +50,7 @@ impl ChatSurface {
             .filter(|member| member.active && !member.deleted)
             .map(|member| ExtraChoice {
                 id: member.bot_id.to_string(),
+                face: None,
                 title: member.name.clone(),
                 note: None,
             })
@@ -57,6 +58,7 @@ impl ChatSurface {
         if !choices.is_empty() {
             choices.push(ExtraChoice {
                 id: koru_editor::components::entity_picker::ROOM_EVERYONE.into(),
+                face: None,
                 title: koru_i18n::t(self.lang, koru_i18n::Key::RoomMentionEveryone).into(),
                 note: Some("@all".into()),
             });
@@ -67,6 +69,7 @@ impl ChatSurface {
             role: koru_core::attributes::ROLE_BOT.into(),
             icon: Some(koru_draw::icons::ROBOT),
             choices,
+            ..Default::default()
         });
     }
 

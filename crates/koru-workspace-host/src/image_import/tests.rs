@@ -115,7 +115,7 @@ fn bytes_that_are_not_a_picture_never_reach_the_store() {
 }
 
 #[test]
-fn a_declared_display_size_wins_over_the_pixels() {
+fn a_declared_display_size_records_downsizing_without_overwriting_true_pixels() {
     let store = Memory::default();
     let mut events = Vec::new();
     run(
@@ -134,15 +134,45 @@ fn a_declared_display_size_wins_over_the_pixels() {
     let ImportEvent::Sized { sizes, .. } = &events[0] else {
         panic!("sized first");
     };
-    assert_eq!(sizes, &[(20, 10)], "the placeholder takes the row's shape");
+    assert_eq!(
+        sizes,
+        &[(20, 10)],
+        "the placeholder takes the downsized shape"
+    );
     let ImportEvent::Done { images, .. } = &events[1] else {
         panic!("then done");
     };
     assert_eq!(
         (images[0].image.width, images[0].image.height),
-        (Some(20), Some(10))
+        (Some(40), Some(40)),
+        "true pixel dimensions stay on the blob"
     );
+    assert_eq!(images[0].image.display_size, Some((20, 10)));
     assert_eq!(images[0].image.name.as_deref(), Some("chart"));
+}
+
+#[test]
+fn resolve_display_size_keeps_aspect_and_never_enlarges() {
+    // Single-axis downsize preserves aspect ratio.
+    assert_eq!(
+        resolve_display_size((1600, 1000), Some(400), None),
+        Some((400, 250))
+    );
+    assert_eq!(
+        resolve_display_size((1600, 1000), None, Some(250)),
+        Some((400, 250))
+    );
+    // Equal-to-native or larger hints are ignored so HiDPI displays stay 1:1.
+    assert_eq!(resolve_display_size((400, 300), Some(400), Some(300)), None);
+    assert_eq!(resolve_display_size((100, 100), Some(500), Some(500)), None);
+    assert_eq!(resolve_display_size((200, 100), Some(400), None), None);
+    // Zero dimensions are ignored.
+    assert_eq!(resolve_display_size((200, 100), Some(0), Some(0)), None);
+    // Non-uniform hint exceeding one axis is scaled down uniformly.
+    assert_eq!(
+        resolve_display_size((200, 100), Some(400), Some(50)),
+        Some((200, 25))
+    );
 }
 
 #[test]

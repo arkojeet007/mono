@@ -661,8 +661,8 @@ fn parse_img_tag(tag: &str) -> Option<RawPicture> {
     if bytes.is_empty() {
         return None;
     }
-    let width = attr_value(tag, "width").and_then(|w| w.parse::<u32>().ok());
-    let height = attr_value(tag, "height").and_then(|h| h.parse::<u32>().ok());
+    let width = attr_value(tag, "width").and_then(|w| parse_html_px(&w));
+    let height = attr_value(tag, "height").and_then(|h| parse_html_px(&h));
     let name = attr_value(tag, "alt")
         .filter(|s| !s.is_empty())
         .or_else(|| attr_value(tag, "title").filter(|s| !s.is_empty()));
@@ -675,14 +675,60 @@ fn parse_img_tag(tag: &str) -> Option<RawPicture> {
     })
 }
 
+/// Parse an HTML pixel dimension (`"400"` or `"400px"`), rejecting zero and
+/// non-pixel units like `"100%"` or `"auto"`.
+fn parse_html_px(raw: &str) -> Option<u32> {
+    let trimmed = raw.trim();
+    let numeric = trimmed
+        .strip_suffix("px")
+        .or_else(|| trimmed.strip_suffix("PX"))
+        .unwrap_or(trimmed)
+        .trim();
+    numeric.parse::<u32>().ok().filter(|&v| v > 0)
+}
+
 /// Extract the value of a named attribute from an HTML tag string.
+///
+/// Matches whole attribute names preceded by ASCII whitespace so `data-width=`
+/// or `max-width=` is never mistaken for `width=`.
 fn attr_value(tag: &str, name: &str) -> Option<String> {
+    let bytes = tag.as_bytes();
     let lower = tag.to_ascii_lowercase();
-    let needle = format!("{name}=\"");
-    let start = lower.find(&needle)? + needle.len();
-    let rest = &tag[start..]; // original case (for data: payloads)
-    let end = rest.find('"').unwrap_or(rest.len());
-    Some(rest[..end].to_string())
+    let name_lower = name.to_ascii_lowercase();
+    let mut search_from = 0;
+    while let Some(rel) = lower[search_from..].find(&name_lower) {
+        let at = search_from + rel;
+        search_from = at + name_lower.len();
+        // Whole attribute name: must follow whitespace (never `data-width`).
+        if at == 0 || !bytes[at - 1].is_ascii_whitespace() {
+            continue;
+        }
+        let mut cursor = at + name_lower.len();
+        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        if bytes.get(cursor) != Some(&b'=') {
+            continue;
+        }
+        cursor += 1;
+        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        let rest = &tag[cursor..];
+        if let Some(quoted) = rest.strip_prefix('"') {
+            let end = quoted.find('"').unwrap_or(quoted.len());
+            return Some(quoted[..end].to_string());
+        }
+        if let Some(quoted) = rest.strip_prefix('\'') {
+            let end = quoted.find('\'').unwrap_or(quoted.len());
+            return Some(quoted[..end].to_string());
+        }
+        let end = rest
+            .find(|c: char| c.is_ascii_whitespace() || c == '>' || c == '/')
+            .unwrap_or(rest.len());
+        return (!rest[..end].is_empty()).then(|| rest[..end].to_string());
+    }
+    None
 }
 
 fn decode_entities(s: &str) -> String {
@@ -784,6 +830,27 @@ mod tests {
         assert!(matches!(&blocks[0], RawBlock::Picture(p) if p.mime == "image/png"));
         assert!(matches!(&blocks[1], RawBlock::Text(_)));
         assert!(matches!(&blocks[2], RawBlock::Picture(p) if p.mime == "image/jpeg"));
+    }
+
+    #[test]
+    fn ignores_data_width_and_zero_and_parses_px_or_unquoted_width() {
+        let html = format!(
+            r#"<img data-width="1920" data-height="1080" src="data:image/png;base64,{PNG_B64}" width="0" height="240px">"#
+        );
+        let blocks = extract(&html).expect("has a picture");
+        let RawBlock::Picture(p) = &blocks[0] else {
+            panic!("expected Picture");
+        };
+        assert_eq!(p.width, None, "data-width and width=0 must be ignored");
+        assert_eq!(p.height, Some(240));
+
+        let unquoted =
+            format!(r#"<img src="data:image/png;base64,{PNG_B64}" width=320 height='180'>"#);
+        let blocks = extract(&unquoted).expect("has a picture");
+        let RawBlock::Picture(p) = &blocks[0] else {
+            panic!("expected Picture");
+        };
+        assert_eq!((p.width, p.height), (Some(320), Some(180)));
     }
 
     #[test]

@@ -595,6 +595,12 @@ impl MainView {
             Reference::Node(node) => self.open_node_where(ws, node, where_),
             Reference::Document(target) => self.open_document_target(target, where_),
             Reference::Chat(chat) => self.open_chat_where(chat, where_),
+            // A chat object, from the place chooser: the object's own rules,
+            // never a link's (ADR-000-objectlinks).
+            Reference::ChatObject(chat) => self.open_chat_object(chat, where_),
+            // A `koru://bot/…` link opens what a Bot object opens, and says
+            // the same line when it cannot: one tab per Bot, wherever asked.
+            Reference::Bot(bot) => self.open_bot_object(bot),
         }
     }
 
@@ -854,7 +860,7 @@ impl MainView {
     /// Whether this window already lists `chat` as one of its profile's — the
     /// Chats view's list or the Koru AI column's. Unknown is not "another
     /// profile's"; it is "not safe to replace a page with".
-    fn chat_is_listed_here(&self, chat: koru_ai_ui::ChatId) -> bool {
+    pub(super) fn chat_is_listed_here(&self, chat: koru_ai_ui::ChatId) -> bool {
         self.explore.chats().chats().iter().any(|c| c.id == chat)
             || self
                 .ai_chat

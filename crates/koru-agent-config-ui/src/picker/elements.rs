@@ -236,7 +236,7 @@ pub struct ListRow {
     /// down at the older models under it, or along the row while they are
     /// hidden (M4).
     pub legacy: Option<bool>,
-    /// An older model found by a search: its tag.
+    /// A search result's provider or legacy label.
     pub tag: Option<String>,
 }
 

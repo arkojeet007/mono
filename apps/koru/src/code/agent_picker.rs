@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Floating **Agent & Model** picker popover for Koru Code, hosting the shared
+//! Floating **Agent & Model** picker popover for Koru Projects, hosting the shared
 //! agent-configuration control (`koru_ai_ui::agent_catalog::config::picker::ModelPicker`)
 //! used by both Chat and Bots.
 //!
-//! This module owns only Koru Code's off-thread model-discovery bridge and the
+//! This module owns only Koru Projects's off-thread model-discovery bridge and the
 //! translation between `CodeHomeView`'s [`AgentOption`] slice and the control's
 //! plain [`Inputs`]; all layout, rail paging, cross-agent search, Effort strip,
 //! Fast / 1M-context pills, tooltips, keyboard navigation and F12 element
@@ -51,7 +51,7 @@ pub struct AgentModelChoice {
     pub fast: Option<bool>,
 }
 
-/// Local API scopes required by Koru Code's AI gateway calls (matching `koru-ai-ui`).
+/// Local API scopes required by Koru Projects's AI gateway calls (matching `koru-ai-ui`).
 #[cfg(not(test))]
 pub const AI_GATEWAY_SCOPES: &[&str] = &[
     "ai.chat",

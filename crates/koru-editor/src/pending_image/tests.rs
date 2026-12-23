@@ -25,8 +25,17 @@ fn doc(lines: &[&str]) -> (WorkspaceDoc, Body, Vec<NodeId>, TextEngine) {
 }
 
 fn lay_out(body: &mut Body, pending: &[PendingImage], engine: &mut TextEngine) {
-    reserve(body, pending, W);
-    rowlayout::reflow_all(engine, body, W, 0.0);
+    lay_out_scaled(body, pending, engine, 1.0);
+}
+
+fn lay_out_scaled(
+    body: &mut Body,
+    pending: &[PendingImage],
+    engine: &mut TextEngine,
+    display_scale: f32,
+) {
+    reserve(body, pending, W, display_scale);
+    rowlayout::reflow_all_scaled(engine, body, W, 0.0, display_scale);
 }
 
 fn y_of(body: &Body, id: NodeId) -> f32 {
@@ -73,6 +82,40 @@ fn the_picture_lands_in_the_room_its_placeholder_held() {
         two_with_placeholder,
         "and nothing below it moved"
     );
+}
+
+#[test]
+fn a_hidpi_placeholder_reserves_the_exact_1_to_1_room_its_picture_takes() {
+    let (mut ws, mut body, ids, mut engine) = doc(&["one", "two"]);
+    let mut pending = Vec::new();
+    begin(
+        &mut pending,
+        &ws,
+        &body,
+        true,
+        1,
+        Place::After(ids[0]),
+        Instant::now(),
+    );
+    assert!(size(&mut pending, 1, &[(450, 300)]));
+    lay_out_scaled(&mut body, &pending, &mut engine, 1.5);
+    let block = body.reserved[0].blocks().next().unwrap();
+    assert!((block.w - 300.0).abs() < 0.5 && (block.h - 200.0).abs() < 0.5);
+    let two_before = y_of(&body, ids[1]);
+
+    end(&mut pending, 1).unwrap();
+    let image = ws
+        .insert_after(
+            ids[0],
+            Node::image(BlobHash("h".into()), "image/png", Some(450), Some(300)).unwrap(),
+        )
+        .unwrap();
+    body.rebuild(&ws);
+    lay_out_scaled(&mut body, &pending, &mut engine, 1.5);
+    let row = &body.rows[body.index_of(image).unwrap()];
+    assert_eq!(row.y, block.y);
+    assert_eq!(row.height, block.h);
+    assert_eq!(y_of(&body, ids[1]), two_before);
 }
 
 #[test]

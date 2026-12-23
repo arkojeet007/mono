@@ -444,6 +444,7 @@ fn text_strut_box_id() -> u64 {
 const MAX_BAND_PASSES: usize = 8;
 
 /// Rebuild dirty rows and recompute every vertical position.
+#[allow(clippy::too_many_arguments)]
 pub fn reflow(
     engine: &mut TextEngine,
     outline: &mut Body,
@@ -451,6 +452,7 @@ pub fn reflow(
     top_inset: f32,
     scroll: f32,
     viewport_h: f32,
+    display_scale: f32,
 ) {
     let span = koru_core::timing::Span::start("reflow");
     outline.sync_metrics();
@@ -470,7 +472,7 @@ pub fn reflow(
     // it did before, because the first pass shapes nothing and breaks.
     let mut settled = false;
     for _ in 0..MAX_BAND_PASSES {
-        position_rows(outline, viewport_w, top_inset, &engine.pills);
+        position_rows(outline, viewport_w, top_inset, &engine.pills, display_scale);
         let band = shape_band(outline, scroll, viewport_h);
         let mut this_pass = 0usize;
         for i in band {
@@ -491,7 +493,7 @@ pub fn reflow(
     // an O(rows) walk on every idle frame, and this is the function the whole
     // Responsiveness section of AGENTS.md is about not calling twice.
     if !settled {
-        position_rows(outline, viewport_w, top_inset, &engine.pills);
+        position_rows(outline, viewport_w, top_inset, &engine.pills, display_scale);
     }
     let rows = outline.rows.len();
     span.stop_with(|| format!("{shaped} of {rows} rows shaped"));
@@ -506,13 +508,46 @@ pub(crate) fn reflow_all(
     viewport_w: f32,
     top_inset: f32,
 ) {
-    reflow(engine, outline, viewport_w, top_inset, 0.0, f32::INFINITY);
+    reflow(
+        engine,
+        outline,
+        viewport_w,
+        top_inset,
+        0.0,
+        f32::INFINITY,
+        1.0,
+    );
+}
+
+#[cfg(test)]
+pub(crate) fn reflow_all_scaled(
+    engine: &mut TextEngine,
+    outline: &mut Body,
+    viewport_w: f32,
+    top_inset: f32,
+    display_scale: f32,
+) {
+    reflow(
+        engine,
+        outline,
+        viewport_w,
+        top_inset,
+        0.0,
+        f32::INFINITY,
+        display_scale,
+    );
 }
 
 /// Assign every row its `y` and `height`. A shaped row uses its parley layout;
 /// a dirty text row (not yet in the shape band) uses an estimate so the scroll
 /// position and shape band stay approximately right. Cheap — no shaping here.
-fn position_rows(outline: &mut Body, viewport_w: f32, top_inset: f32, pills: &PillCache) {
+fn position_rows(
+    outline: &mut Body,
+    viewport_w: f32,
+    top_inset: f32,
+    pills: &PillCache,
+    display_scale: f32,
+) {
     #[cfg(test)]
     WORK.with(|work| work.set((work.get().0, work.get().1 + 1)));
     // How many callout boxes begin and end at each row. A box's tinted panel
@@ -558,7 +593,7 @@ fn position_rows(outline: &mut Body, viewport_w: f32, top_inset: f32, pills: &Pi
             // air around the rule, short enough not to read as an empty paragraph.
             row.metrics.line
         } else if let Some(img) = &row.image {
-            image_row_height(img, viewport_w)
+            image_row_height(img, viewport_w, display_scale)
         } else if let Some(table) = &row.table {
             if row.table_source_visible {
                 if let Some(error) = &table.error_layout {
@@ -787,18 +822,40 @@ fn content_column(viewport_w: f32) -> (f32, f32, f32) {
     (left, right, column)
 }
 
-/// The width and height an image is drawn at. A user resize wins; otherwise the
-/// content column at the blob's aspect ratio, capped so a single image cannot
-/// swallow the window. Unknown dimensions get a placeholder block.
-pub fn image_display_size(image: &crate::paragraph::ImageRef, viewport_w: f32) -> (f32, f32) {
+/// The width and height an image is drawn at, in logical pixels.
+///
+/// A user resize (`image.display`) wins, scaled proportionally into the
+/// content column if the window narrows past it. Otherwise the blob's pixel
+/// dimensions are divided by `display_scale` (so an unresized bitmap lands at
+/// 1:1 physical pixels on HiDPI displays instead of being enlarged and
+/// displayed pixelated) and clamped to the content column at the blob's aspect
+/// ratio. Unknown dimensions get a placeholder block.
+pub fn image_display_size(
+    image: &crate::paragraph::ImageRef,
+    viewport_w: f32,
+    display_scale: f32,
+) -> (f32, f32) {
     let (_, _, column) = content_column(viewport_w);
-    if let Some((w, h)) = image.display {
-        return ((w as f32).min(column), h as f32);
+    if let Some((w, h)) = image.display
+        && w > 0
+        && h > 0
+    {
+        let (w, h) = (w as f32, h as f32);
+        if w > column {
+            return (column, (h * column / w).max(1.0));
+        }
+        return (w, h);
     }
     match (image.width, image.height) {
         (Some(w), Some(h)) if w > 0 && h > 0 => {
-            let dw = (w as f32).min(column);
-            let dh = dw * h as f32 / w as f32;
+            let scale = if display_scale.is_finite() && display_scale > 1.0 {
+                display_scale
+            } else {
+                1.0
+            };
+            let natural_w = (w as f32 / scale).max(1.0);
+            let dw = natural_w.min(column);
+            let dh = (dw * h as f32 / w as f32).max(1.0);
             (dw, dh)
         }
         _ => (column, theme::FONT_SIZE * theme::LINE_HEIGHT * 6.0),
@@ -812,8 +869,9 @@ pub fn image_display_box(
     image: &crate::paragraph::ImageRef,
     align: Align,
     viewport_w: f32,
+    display_scale: f32,
 ) -> (f32, f32, f32) {
-    let (w, h) = image_display_size(image, viewport_w);
+    let (w, h) = image_display_size(image, viewport_w, display_scale);
     let (left, right, column) = content_column(viewport_w);
     let x = match align {
         Align::Start => left,
@@ -824,8 +882,12 @@ pub fn image_display_box(
 }
 
 /// The height of an image row: its display height, never below a line.
-fn image_row_height(image: &crate::paragraph::ImageRef, viewport_w: f32) -> f32 {
-    image_display_size(image, viewport_w)
+fn image_row_height(
+    image: &crate::paragraph::ImageRef,
+    viewport_w: f32,
+    display_scale: f32,
+) -> f32 {
+    image_display_size(image, viewport_w, display_scale)
         .1
         .max(theme::FONT_SIZE * theme::LINE_HEIGHT)
 }
@@ -1621,20 +1683,20 @@ mod tests {
 
         // A 400×400 image displays at its source size (not force-filled to the
         // column), preserving the aspect ratio.
-        let h = image_row_height(&img(400, 400), viewport_w);
+        let h = image_row_height(&img(400, 400), viewport_w, 1.0);
         assert!(
             (h - 400.0).abs() < 0.5,
             "a 400px image displays at 400px, not the full column: {h}"
         );
 
         // An 800×200 image is 200px tall.
-        assert!((image_row_height(&img(800, 200), viewport_w) - 200.0).abs() < 0.5,);
+        assert!((image_row_height(&img(800, 200), viewport_w, 1.0) - 200.0).abs() < 0.5,);
 
         // An image wider than the column clamps to the column width, preserving
         // the aspect ratio. The column is the text column (prose flush), not the
         // full width between outer margins.
         let column = viewport_w - 2.0 * (theme::MARGIN_X + theme::AFFORDANCE_W);
-        let (dw, dh) = image_display_size(&img(2000, 500), viewport_w);
+        let (dw, dh) = image_display_size(&img(2000, 500), viewport_w, 1.0);
         assert!(
             (dw - column).abs() < 0.5,
             "clamps to column: {dw} ~= {column}"
@@ -1643,6 +1705,19 @@ mod tests {
             (dh - column * 500.0 / 2000.0).abs() < 0.5,
             "preserves aspect after clamp: {dh}"
         );
+
+        // On a HiDPI screen, unresized images size to 1:1 physical pixels so
+        // they are never enlarged past their source resolution.
+        let (dw_150, dh_150) = image_display_size(&img(450, 300), viewport_w, 1.5);
+        assert!((dw_150 - 300.0).abs() < 0.5, "1.5x logical width: {dw_150}");
+        assert!(
+            (dh_150 - 200.0).abs() < 0.5,
+            "1.5x logical height: {dh_150}"
+        );
+
+        let (dw_200, dh_200) = image_display_size(&img(900, 500), viewport_w, 2.0);
+        assert!((dw_200 - 450.0).abs() < 0.5, "2x logical width: {dw_200}");
+        assert!((dh_200 - 250.0).abs() < 0.5, "2x logical height: {dh_200}");
     }
 
     /// A picture whose size is unknown still gets a row, so a not-yet-decoded
@@ -1656,11 +1731,12 @@ mod tests {
             height: None,
             display: None,
         };
-        assert!(image_row_height(&unknown, 1000.0) > 0.0);
+        assert!(image_row_height(&unknown, 1000.0, 1.0) > 0.0);
     }
 
     /// A user resize wins over the natural size: the height is whatever they set,
-    /// regardless of the blob's aspect ratio.
+    /// regardless of the blob's aspect ratio — and on a narrow column both axes
+    /// scale down proportionally instead of squishing vertically.
     #[test]
     fn a_user_resize_overrides_the_natural_height() {
         let mut img = ImageRef {
@@ -1670,12 +1746,22 @@ mod tests {
             height: Some(400),
             display: None,
         };
-        let natural = image_row_height(&img, 1000.0);
+        let natural = image_row_height(&img, 1000.0, 1.0);
         img.display = Some((300, 120));
         assert!(
-            (image_row_height(&img, 1000.0) - 120.0).abs() < 0.5,
+            (image_row_height(&img, 1000.0, 1.0) - 120.0).abs() < 0.5,
             "display height wins, not the natural {natural}"
         );
+        // Explicit user resizes are already in logical pixels and do not shrink
+        // with display_scale.
+        let (dw, dh) = image_display_size(&img, 1000.0, 2.0);
+        assert!((dw - 300.0).abs() < 0.5 && (dh - 120.0).abs() < 0.5);
+        // When the column narrows past the resized width, height scales with it.
+        let narrow = 260.0;
+        let (_, _, col) = content_column(narrow);
+        let (nw, nh) = image_display_size(&img, narrow, 1.0);
+        assert!((nw - col).abs() < 0.5);
+        assert!((nh - 120.0 * col / 300.0).abs() < 0.5);
     }
 
     /// An image is opaque, so `reflow` leaves air above and below it — the same
@@ -1843,13 +1929,13 @@ mod tests {
         let right = vw - theme::MARGIN_X - theme::AFFORDANCE_W;
         let column = right - left;
 
-        let (x, _, _) = image_display_box(&img, Align::Start, vw);
+        let (x, _, _) = image_display_box(&img, Align::Start, vw, 1.0);
         assert!((x - left).abs() < 0.5, "left flush with prose");
 
-        let (x, _, _) = image_display_box(&img, Align::Center, vw);
+        let (x, _, _) = image_display_box(&img, Align::Center, vw, 1.0);
         assert!((x - (left + (column - 200.0) / 2.0)).abs() < 0.5, "centred");
 
-        let (x, _, _) = image_display_box(&img, Align::End, vw);
+        let (x, _, _) = image_display_box(&img, Align::End, vw, 1.0);
         assert!((x - (right - 200.0)).abs() < 0.5, "right flush with prose");
     }
 
@@ -3005,7 +3091,7 @@ mod tests {
             "A paragraph of ordinary prose, long enough to wrap once or twice in the column.",
         );
         let mut engine = TextEngine::new();
-        reflow(&mut engine, &mut o, 900.0, 0.0, 0.0, 700.0);
+        reflow(&mut engine, &mut o, 900.0, 0.0, 0.0, 700.0, 1.0);
         let median = |mut samples: Vec<Duration>| {
             samples.sort();
             samples[samples.len() / 2]
@@ -3019,13 +3105,13 @@ mod tests {
         {
             o.text_scale = crate::body::TextScale::Fixed(px / theme::FONT_SIZE);
             let started = Instant::now();
-            reflow(&mut engine, &mut o, 900.0, 0.0, 0.0, 700.0);
+            reflow(&mut engine, &mut o, 900.0, 0.0, 0.0, 700.0, 1.0);
             if i > 0 {
                 size.push(started.elapsed());
             }
         }
         o.text_scale = crate::body::TextScale::Fixed(1.0);
-        reflow(&mut engine, &mut o, 900.0, 0.0, 0.0, 700.0);
+        reflow(&mut engine, &mut o, 900.0, 0.0, 0.0, 700.0, 1.0);
         let was = theme::body_font();
         let mut font = Vec::new();
         for (i, face) in [
@@ -3047,7 +3133,7 @@ mod tests {
             theme::set_body_font(face);
             o.invalidate();
             let started = Instant::now();
-            reflow(&mut engine, &mut o, 900.0, 0.0, 0.0, 700.0);
+            reflow(&mut engine, &mut o, 900.0, 0.0, 0.0, 700.0, 1.0);
             if i > 0 {
                 font.push(started.elapsed());
             }
@@ -3239,7 +3325,7 @@ mod tests {
         let (w, h) = (900.0_f32, 600.0_f32);
         for scroll in [0.0_f32, 1_000.0, 2_000.0, 5_000.0, 9_000.0] {
             let mut body = Body::new(&ws);
-            reflow(&mut engine, &mut body, w, 0.0, scroll, h);
+            reflow(&mut engine, &mut body, w, 0.0, scroll, h, 1.0);
             let blank: Vec<usize> = body
                 .rows
                 .iter()
@@ -3261,7 +3347,7 @@ mod tests {
         let mut ws = WorkspaceDoc::create(WorkspaceId::new(), "t").unwrap();
         let mut body = body_of(&mut ws, 300, &"the quick brown fox ".repeat(4));
         let mut engine = TextEngine::new();
-        reflow(&mut engine, &mut body, 900.0, 0.0, 0.0, 600.0);
+        reflow(&mut engine, &mut body, 900.0, 0.0, 0.0, 600.0, 1.0);
         let shaped = body.rows.iter().filter(|r| !r.dirty).count();
         assert!(
             shaped < body.rows.len() / 2,
@@ -3271,7 +3357,7 @@ mod tests {
         // A second reflow at the same scroll shapes nothing new — the loop
         // stops on its first pass, which is what keeps an idle frame free.
         let before = shaped;
-        reflow(&mut engine, &mut body, 900.0, 0.0, 0.0, 600.0);
+        reflow(&mut engine, &mut body, 900.0, 0.0, 0.0, 600.0, 1.0);
         assert_eq!(
             before,
             body.rows.iter().filter(|r| !r.dirty).count(),

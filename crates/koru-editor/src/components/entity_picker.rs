@@ -53,16 +53,20 @@ pub struct DocumentChoice {
 pub struct ExtraChoice {
     /// The host's own id for the choice. Never shown.
     pub id: String,
+    /// A Bot's face in place of the section glyph, carried through filtering.
+    pub face: Option<u8>,
     pub title: String,
     /// A short state the row says beside the section's label, such as
     /// *Paused*. `None` for a choice with nothing to say.
     pub note: Option<String>,
 }
 
-/// **The host-fed section above the documents.** Empty by default, and an
-/// empty one is exactly the picker without it: no row, no height, no
-/// keyboard stop.
-#[derive(Clone, PartialEq, Eq, Debug, Default)]
+/// **One host-fed section above the documents.** A host may feed several
+/// ([`EntityPicker::set_extras`]): they are listed in the order given, each
+/// with its own role, kind word and glyph, and the pages follow. Empty by
+/// default, and an empty one is exactly the picker without it: no row, no
+/// height, no keyboard stop.
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ExtraSection {
     /// What every row of the section is, in the person's language: the
     /// quiet word at the row's right, where a document says where it is.
@@ -72,6 +76,33 @@ pub struct ExtraSection {
     /// The glyph every row leads with; the document mark when there is none.
     pub icon: Option<char>,
     pub choices: Vec<ExtraChoice>,
+    /// Whether the section is listed **while nothing is typed**. A section
+    /// that is not appears once the typed text matches one of its choices —
+    /// which is how a long list (every chat, every project) stays out of a
+    /// picker somebody opened to link a page.
+    pub show_when_empty: bool,
+}
+
+/// An empty section that would be listed with nothing typed: what every
+/// section was before a host could feed more than one.
+impl Default for ExtraSection {
+    fn default() -> Self {
+        Self {
+            label: String::new(),
+            role: String::new(),
+            icon: None,
+            choices: Vec::new(),
+            show_when_empty: true,
+        }
+    }
+}
+
+/// One section is a list of one, so a host with a single section — the chat
+/// composer — hands it over as it always has.
+impl From<ExtraSection> for Vec<ExtraSection> {
+    fn from(section: ExtraSection) -> Self {
+        vec![section]
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -119,26 +150,115 @@ pub const ASSIGN_BOT: &str = "assign-bot";
 /// The editor commits ordinary mentions, never this id.
 pub const ROOM_EVERYONE: &str = "room:everyone";
 
+/// **The role of the *New chat* row**: an action, like [`ASSIGN_BOT`], not a
+/// thing a pill can name. Choosing it erases the typed `@…` and asks the
+/// host for a new chat about the row (`ViewState::wants_chat`); nothing is
+/// committed to the document.
+///
+/// The row steps aside: with nothing typed the highlight starts below it,
+/// where it started before the row existed, so `@` then Enter still means
+/// the first Bot or the first page. Typed text that matches it puts it
+/// first, highlighted.
+pub const NEW_CHAT: &str = "new-chat";
+
+/// The name the *New chat* row answers to in every language, as a slash
+/// command answers to its English name everywhere: typed text that is a
+/// prefix of it lists the row.
+const NEW_CHAT_NAME: &str = "chat";
+
+/// **One Bot's conversations**, entered by `#` on a highlighted Bot.
+///
+/// Its first row is ***Link to {Bot}***: the Bot itself, linked without
+/// starting any work (ADR-000-objectlinks). That row is there the moment the
+/// stage opens — while the conversations load, when loading fails, and when
+/// the Bot has none — because linking the Bot needs nothing from that read.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct BotThreads {
     pub anchor: ExtraChoice,
     anchor_row: usize,
     all: Vec<ExtraChoice>,
+    /// The rows listed: the *Link to {Bot}* row when
+    /// [`links_bot`](Self::links_bot) says so, then the conversations that
+    /// match what is typed after the `#`.
     pub shown: Vec<ExtraChoice>,
+    /// Whether row 0 of [`shown`](Self::shown) is the *Link to {Bot}* row.
+    link_shown: bool,
     pub loading: bool,
     pub error: Option<String>,
     requested: bool,
 }
 
 impl BotThreads {
+    fn new(anchor: ExtraChoice, anchor_row: usize, filter: &str) -> Self {
+        let mut threads = Self {
+            anchor,
+            anchor_row,
+            all: Vec::new(),
+            shown: Vec::new(),
+            link_shown: false,
+            requested: false,
+            loading: true,
+            error: None,
+        };
+        threads.filter(filter);
+        threads
+    }
+
+    /// The *Link to {Bot}* row: the Bot's own id under the words that say
+    /// what choosing it does.
+    fn link_row(&self) -> ExtraChoice {
+        ExtraChoice {
+            id: self.anchor.id.clone(),
+            face: self.anchor.face,
+            title: koru_i18n::fill(
+                koru_i18n::t(koru_i18n::current(), koru_i18n::Key::ObjectLinkToBot),
+                &[self.anchor.title.as_str()],
+            ),
+            note: None,
+        }
+    }
+
+    /// Typed text filters the link row like any other: it answers to the
+    /// Bot's name and to its own words.
     fn filter(&mut self, query: &str) {
         let needle = query.trim().to_lowercase();
+        let link = self.link_row();
+        self.link_shown = needle.is_empty()
+            || link.title.to_lowercase().contains(&needle)
+            || self.anchor.title.to_lowercase().contains(&needle);
         self.shown = self
-            .all
-            .iter()
-            .filter(|c| c.title.to_lowercase().contains(&needle))
-            .cloned()
+            .link_shown
+            .then_some(link)
+            .into_iter()
+            .chain(
+                self.all
+                    .iter()
+                    .filter(|c| c.title.to_lowercase().contains(&needle))
+                    .cloned(),
+            )
             .collect();
+    }
+
+    /// Whether `row` of [`shown`](Self::shown) links the Bot itself.
+    pub fn links_bot(&self, row: usize) -> bool {
+        self.link_shown && row == 0
+    }
+
+    /// How many of the listed rows are conversations.
+    fn conversations(&self) -> usize {
+        self.shown.len() - usize::from(self.link_shown)
+    }
+
+    /// **Whether a line under the rows says where the conversations stand**
+    /// — still loading, the read failed, or there are none. It takes a row
+    /// of the panel and is never a choice.
+    pub fn status_row(&self) -> bool {
+        self.conversations() == 0
+    }
+
+    /// The rows the panel lays out: the listed ones and the status line.
+    fn rows(&self) -> usize {
+        self.shown.len() + usize::from(self.status_row())
     }
 }
 
@@ -176,14 +296,19 @@ pub struct EntityPicker {
     pub trigger: Trigger,
     pub query: String,
     pub hits: Vec<DocumentChoice>,
-    /// The host-fed section, whole, as the host last gave it
-    /// ([`set_extras`](Self::set_extras)). Only the mention picker takes
-    /// one: a move and a standalone link choose documents and nothing else.
-    pub extras: ExtraSection,
-    /// The section's choices that match what is typed, in the order they
-    /// are listed: **above the documents**, and the first rows the keyboard
-    /// reaches.
+    /// The host-fed sections, whole, as the host last gave them and in its
+    /// order ([`set_extras`](Self::set_extras)), less any with no choices.
+    /// Only the mention picker takes them: a move and a standalone link
+    /// choose documents and nothing else.
+    pub extras: Vec<ExtraSection>,
+    /// The sections' choices that match what is typed, in the order they
+    /// are listed — section by section, **above the documents**, and the
+    /// first rows the keyboard reaches.
     pub extra_shown: Vec<ExtraChoice>,
+    /// For each row of [`extra_shown`](Self::extra_shown), which of
+    /// [`extras`](Self::extras) it belongs to
+    /// ([`section_of`](Self::section_of)).
+    extra_section: Vec<usize>,
     pub workspaces: Vec<WorkspaceChoice>,
     pub selected_workspaces: Vec<WorkspaceId>,
     pub current_workspace: Option<WorkspaceId>,
@@ -201,6 +326,12 @@ pub struct EntityPicker {
     pub current_document: Option<DocumentChoice>,
     /// An outline is owed for this document.
     pub(super) headings_dirty: Option<DocumentId>,
+    /// **The person moved the highlight with the arrow keys** since the list
+    /// was last laid out for what is typed. What tells `@`, arrow to a Bot,
+    /// `#` (that Bot's conversations) from a bare `@#` (this page's own
+    /// headings), which rests on the first Bot without anyone having chosen
+    /// it.
+    moved: bool,
     pub loading: bool,
     pub unavailable: bool,
     /// Optional host explanation shown instead of "No matches" when results
@@ -252,6 +383,7 @@ impl Clone for EntityPicker {
             hits: self.hits.clone(),
             extras: self.extras.clone(),
             extra_shown: self.extra_shown.clone(),
+            extra_section: self.extra_section.clone(),
             workspaces: self.workspaces.clone(),
             selected_workspaces: self.selected_workspaces.clone(),
             current_workspace: self.current_workspace,
@@ -262,6 +394,7 @@ impl Clone for EntityPicker {
             document_query: self.document_query.clone(),
             current_document: self.current_document.clone(),
             headings_dirty: self.headings_dirty,
+            moved: self.moved,
             loading: self.loading,
             unavailable: self.unavailable,
             empty_note: self.empty_note.clone(),
@@ -283,8 +416,9 @@ impl EntityPicker {
             trigger,
             query: String::new(),
             hits: Vec::new(),
-            extras: ExtraSection::default(),
+            extras: Vec::new(),
             extra_shown: Vec::new(),
+            extra_section: Vec::new(),
             workspaces: Vec::new(),
             selected_workspaces: Vec::new(),
             current_workspace: None,
@@ -295,6 +429,7 @@ impl EntityPicker {
             document_query: String::new(),
             current_document: None,
             headings_dirty: None,
+            moved: false,
             loading: true,
             unavailable: false,
             empty_note: None,
@@ -342,39 +477,82 @@ impl EntityPicker {
         }
     }
 
-    /// **Take the host's section.** Compares first, like the recents: this
-    /// is called from the per-gesture sync, and answering "changed" for an
-    /// identical section would spin the redraw loop.
+    /// The section a listed host row belongs to: its role, kind word and
+    /// glyph. `None` for a row that is a document, and outside the document
+    /// list.
+    pub fn section_of(&self, row: usize) -> Option<&ExtraSection> {
+        if row >= self.lead() {
+            return None;
+        }
+        self.extras.get(*self.extra_section.get(row)?)
+    }
+
+    /// **Where the highlight rests** in the document list: the top row,
+    /// except that with nothing typed it starts below the *New chat* row
+    /// ([`NEW_CHAT`]) — on the first Bot or the first page, where it started
+    /// before that row existed.
+    fn rest_row(&self) -> usize {
+        if !matches!(self.stage, Stage::Documents) || !self.document_query.trim().is_empty() {
+            return 0;
+        }
+        self.extra_section
+            .iter()
+            .take_while(|section| {
+                self.extras
+                    .get(**section)
+                    .is_some_and(|section| section.role == NEW_CHAT)
+            })
+            .count()
+    }
+
+    /// **Take the host's sections**, one or several. Compares first, like
+    /// the recents: this is called from the per-gesture sync, and answering
+    /// "changed" for identical sections would spin the redraw loop. A
+    /// section with no choices is no section, so feeding an empty one is
+    /// feeding nothing.
     ///
     /// The highlight stays on what it was on: a document the person moved
     /// to keeps its place under however many rows now stand above it, and
-    /// a choice of the section is found again by its id. A highlight still
-    /// on the top row stays on the top row.
-    pub fn set_extras(&mut self, section: ExtraSection) -> bool {
-        if self.move_mode || self.link_mode || self.extras == section {
+    /// a choice of a section is found again by its role and id. A highlight
+    /// still at rest stays at rest ([`rest_row`](Self::rest_row)).
+    pub fn set_extras(&mut self, sections: impl Into<Vec<ExtraSection>>) -> bool {
+        let mut sections: Vec<ExtraSection> = sections.into();
+        sections.retain(|section| !section.choices.is_empty());
+        if self.move_mode || self.link_mode || self.extras == sections {
             return false;
         }
         let before = self.lead();
+        let rested = self.sel == self.rest_row();
         let held = self
             .extra_shown
             .get(self.sel)
             .filter(|_| self.sel < before)
-            .map(|choice| choice.id.clone());
-        self.extras = section;
+            .map(|choice| choice.id.clone())
+            .zip(
+                self.section_of(self.sel)
+                    .map(|section| section.role.clone()),
+            );
+        self.extras = sections;
         self.filter_extras();
         let after = self.lead();
         if matches!(self.stage, Stage::Documents) {
-            self.sel = match held {
-                Some(id) => self
-                    .extra_shown
-                    .iter()
-                    .position(|choice| choice.id == id)
-                    .unwrap_or(0),
-                // The top row untouched stays the top row: a section that
-                // arrives as the picker opens is what the person sees first.
-                None if before == 0 && self.sel == 0 => 0,
-                None if self.sel >= before => self.sel - before + after,
-                None => 0,
+            let found = held.as_ref().and_then(|(id, role)| {
+                (0..after).find(|row| {
+                    self.extra_shown[*row].id == *id
+                        && self
+                            .section_of(*row)
+                            .is_some_and(|section| section.role == *role)
+                })
+            });
+            self.sel = match (found, held) {
+                (Some(row), _) => row,
+                // What the highlight was on is gone: back to rest.
+                (None, Some(_)) => self.rest_row(),
+                // At rest, untouched, stays at rest: sections that arrive as
+                // the picker opens are what the person sees first.
+                (None, None) if rested => self.rest_row(),
+                (None, None) if self.sel >= before => self.sel - before + after,
+                (None, None) => self.rest_row(),
             };
             self.sel = self.sel.min(self.total_count().saturating_sub(1));
             self.ensure_selected_visible();
@@ -382,34 +560,60 @@ impl EntityPicker {
         true
     }
 
-    /// The section's choices matching the document half of the query: every
-    /// one while nothing is typed, then titles that start with it before
-    /// titles that only contain it, each group in the host's order. A query
-    /// that narrows the search to one kind (`doc:`, `file:`) asks for
-    /// documents, so it lists none of them.
+    /// The sections' choices matching the document half of the query, one
+    /// section after another in the host's order. Within a section: every
+    /// choice while nothing is typed (if the section shows itself then),
+    /// then titles that start with the query before titles that only
+    /// contain it, each group in the host's order. A query that narrows the
+    /// search to one kind (`doc:`, `file:`) asks for documents, so it lists
+    /// none of them.
     fn filter_extras(&mut self) {
+        self.extra_shown.clear();
+        self.extra_section.clear();
         let query = self.document_query.trim().to_lowercase();
         if query.starts_with("doc:") || query.starts_with("file:") {
-            self.extra_shown.clear();
             return;
         }
-        let mut starts = Vec::new();
-        let mut contains = Vec::new();
-        for choice in &self.extras.choices {
-            let title = choice.title.to_lowercase();
-            if choice.id == ROOM_EVERYONE && matches!(query.as_str(), "all" | "everyone") {
-                starts.insert(0, choice.clone());
-            } else if title.starts_with(&query)
-                || choice.id == ROOM_EVERYONE
-                    && ("all".starts_with(&query) || "everyone".starts_with(&query))
-            {
-                starts.push(choice.clone());
-            } else if title.contains(&query) {
-                contains.push(choice.clone());
+        for (index, section) in self.extras.iter().enumerate() {
+            if query.is_empty() && !section.show_when_empty {
+                continue;
             }
+            // **The New chat row is an action, not a name to search for.**
+            // It answers to the start of its label or of a word in it, and
+            // to its English name typed in any language — never to a letter
+            // somewhere inside it. Matched it takes the top row and with it
+            // the Enter, so the loose rule the names below get would hand
+            // `@a` to a new chat.
+            let action = section.role == NEW_CHAT;
+            let named = action && NEW_CHAT_NAME.starts_with(&query);
+            let mut starts = Vec::new();
+            let mut contains = Vec::new();
+            for choice in &section.choices {
+                let title = choice.title.to_lowercase();
+                let everyone = choice.id == ROOM_EVERYONE;
+                if everyone && matches!(query.as_str(), "all" | "everyone") {
+                    starts.insert(0, choice.clone());
+                } else if title.starts_with(&query)
+                    || everyone && ("all".starts_with(&query) || "everyone".starts_with(&query))
+                {
+                    starts.push(choice.clone());
+                } else if action {
+                    if named
+                        || title
+                            .split_whitespace()
+                            .any(|word| word.starts_with(&query))
+                    {
+                        contains.push(choice.clone());
+                    }
+                } else if title.contains(&query) {
+                    contains.push(choice.clone());
+                }
+            }
+            starts.extend(contains);
+            self.extra_section
+                .extend(std::iter::repeat_n(index, starts.len()));
+            self.extra_shown.extend(starts);
         }
-        starts.extend(contains);
-        self.extra_shown = starts;
     }
 
     /// The document half of the query, and the section filtered by it.
@@ -550,7 +754,7 @@ impl EntityPicker {
             // says so, and choosing it commits the document-level pill. That
             // is what keeps the empty case out of the key handling entirely.
             Stage::Headings(headings) => headings.shown.len().max(1),
-            Stage::BotThreads(threads) => threads.shown.len().max(1),
+            Stage::BotThreads(threads) => threads.rows(),
             // A create row remains available even with no matches.
             Stage::Documents => self.lead() + self.hits.len() + usize::from(self.has_create_row()),
         }
@@ -668,21 +872,19 @@ impl EntityPicker {
             self.sel = 0;
             return;
         }
+        // **A highlighted Bot**: its conversations. With nothing typed the
+        // highlight rests on the first Bot without anyone having put it
+        // there, and a bare `@#` keeps meaning this page's own headings; so
+        // with nothing typed the Bot has to have been arrowed to.
         if matches!(self.stage, Stage::Documents)
-            && !documents.is_empty()
-            && self.extras.role == ASSIGN_BOT
+            && (!documents.is_empty() || self.moved)
+            && self
+                .section_of(self.sel)
+                .is_some_and(|section| section.role == ASSIGN_BOT)
             && self.document_query == documents
             && let Some(anchor) = self.extra_shown.get(self.sel).cloned()
         {
-            self.stage = Stage::BotThreads(BotThreads {
-                anchor,
-                anchor_row: self.sel,
-                all: Vec::new(),
-                shown: Vec::new(),
-                requested: false,
-                loading: true,
-                error: None,
-            });
+            self.stage = Stage::BotThreads(BotThreads::new(anchor, self.sel, filter));
             self.headings_dirty = None;
             self.sel = 0;
             self.first = 0;
@@ -713,7 +915,8 @@ impl EntityPicker {
         let Some(anchor) = anchor else {
             self.stage = Stage::Documents;
             self.set_document_query(documents);
-            self.sel = 0;
+            self.sel = self.rest_row().min(self.total_count().saturating_sub(1));
+            self.moved = false;
             self.first = 0;
             self.loading = true;
             self.dirty = true;
@@ -763,7 +966,8 @@ impl EntityPicker {
             return;
         }
         self.stage = Stage::Documents;
-        self.sel = 0;
+        self.sel = self.rest_row().min(self.total_count().saturating_sub(1));
+        self.moved = false;
         self.first = 0;
         self.loading = true;
         self.dirty = true;
@@ -893,15 +1097,22 @@ impl EntityPicker {
     }
 
     pub fn key(&mut self, named: Option<NamedKey>) -> Outcome {
-        let len = self.total_count();
+        // The line that says where a Bot's conversations stand takes a row
+        // of the panel and is never a stop.
+        let len = match &self.stage {
+            Stage::BotThreads(threads) => threads.shown.len().max(1),
+            _ => self.total_count(),
+        };
         match named {
             Some(NamedKey::ArrowDown) if len > 0 => {
                 self.sel = (self.sel + 1) % len;
+                self.moved = true;
                 self.ensure_selected_visible();
                 Outcome::Consumed
             }
             Some(NamedKey::ArrowUp) if len > 0 => {
                 self.sel = (self.sel + len - 1) % len;
+                self.moved = true;
                 self.ensure_selected_visible();
                 Outcome::Consumed
             }
@@ -931,6 +1142,16 @@ impl EntityPicker {
             let Some(row) = threads.shown.get(i) else {
                 return Outcome::Consumed;
             };
+            // The Bot itself, captioned by its name: a link, and no work.
+            if threads.links_bot(i) {
+                return Outcome::Commit(PillSpec::mention(
+                    threads.anchor.title.clone(),
+                    MentionTarget {
+                        role: koru_core::attributes::ROLE_BOT.into(),
+                        id: threads.anchor.id.clone(),
+                    },
+                ));
+            }
             let mut label = format!("{}#{}", threads.anchor.title, row.title);
             label.truncate(label.floor_char_boundary(96));
             return Outcome::Commit(PillSpec::mention(
@@ -961,13 +1182,14 @@ impl EntityPicker {
         }
         let lead = self.lead();
         if i < lead {
-            let Some(choice) = self.extra_shown.get(i) else {
+            let (Some(choice), Some(section)) = (self.extra_shown.get(i), self.section_of(i))
+            else {
                 return Outcome::Consumed;
             };
             return Outcome::Commit(PillSpec::mention(
                 choice.title.clone(),
                 MentionTarget {
-                    role: self.extras.role.clone(),
+                    role: section.role.clone(),
                     id: choice.id.clone(),
                 },
             ));
@@ -1867,6 +2089,7 @@ mod tests {
     fn extra(id: &str, title: &str, note: Option<&str>) -> ExtraChoice {
         ExtraChoice {
             id: id.to_owned(),
+            face: None,
             title: title.to_owned(),
             note: note.map(str::to_owned),
         }
@@ -1883,6 +2106,7 @@ mod tests {
                 extra("id-legal", "Legal", Some("Paused")),
                 extra("id-chief", "Chief of staff", None),
             ],
+            ..Default::default()
         }
     }
 
@@ -2268,7 +2492,7 @@ mod tests {
         let mut linking = EntityPicker::for_link(&mut engine);
         assert!(!linking.set_extras(section()));
         assert_eq!(linking.lead(), 0);
-        assert!(linking.extras.choices.is_empty());
+        assert!(linking.extras.is_empty());
     }
 
     #[test]
@@ -2332,5 +2556,351 @@ mod tests {
         assert_eq!(picker.lead(), 0, "the heading stage lists headings only");
         picker.refilter(Trigger::at_start(), "l");
         assert_eq!(picker.sel, picker.lead() + 1, "back on Ledger");
+    }
+
+    // ------------------------------------------------ several sections
+
+    /// What a window feeds: the *New chat* row, the Bots, and a list that
+    /// stays out until what is typed asks for it.
+    fn sections() -> Vec<ExtraSection> {
+        vec![
+            ExtraSection {
+                label: "Koru AI".into(),
+                role: NEW_CHAT.into(),
+                icon: Some(koru_draw::icons::SPARKLE),
+                choices: vec![extra("new", "New chat", None)],
+                ..Default::default()
+            },
+            ExtraSection {
+                role: ASSIGN_BOT.into(),
+                ..section()
+            },
+            ExtraSection {
+                label: "Chat".into(),
+                role: koru_core::attributes::ROLE_CHAT.into(),
+                icon: Some(koru_draw::icons::SPARKLE),
+                choices: vec![
+                    extra("chat-pricing", "Pricing review", None),
+                    extra("chat-launch", "Launch plan", None),
+                ],
+                show_when_empty: false,
+            },
+        ]
+    }
+
+    /// The Bot-conversation stage's rows, by title.
+    fn thread_rows(picker: &EntityPicker) -> Vec<&str> {
+        let Stage::BotThreads(threads) = &picker.stage else {
+            panic!("the Bot's conversations are listed")
+        };
+        threads.shown.iter().map(|row| row.title.as_str()).collect()
+    }
+
+    fn link_to(bot: &str) -> String {
+        koru_i18n::fill(
+            koru_i18n::t(koru_i18n::current(), koru_i18n::Key::ObjectLinkToBot),
+            &[bot],
+        )
+    }
+
+    /// **`#` on a Bot the person arrowed to lists that Bot's conversations
+    /// with nothing typed.** A bare `@#`, where the highlight only rests on
+    /// the first Bot, is still this page's own headings.
+    #[test]
+    fn hash_on_an_arrowed_bot_with_nothing_typed_lists_its_conversations() {
+        let here = choice("This page");
+        let document = here.target.document;
+        let mut picker = mention_picker();
+        picker.current_document = Some(here);
+        assert!(picker.set_extras(sections()));
+        assert_eq!(picker.sel, 1, "resting on the first Bot");
+
+        picker.refilter(Trigger::at_start(), "#");
+        assert_eq!(
+            picker.headings().map(|h| h.anchor.target.document),
+            Some(document),
+            "nobody chose a Bot: this page's headings"
+        );
+
+        picker.refilter(Trigger::at_start(), "");
+        picker.key(Some(NamedKey::ArrowDown));
+        assert_eq!(picker.extra_shown[picker.sel].id, "id-legal");
+        picker.refilter(Trigger::at_start(), "#");
+        assert!(matches!(picker.stage, Stage::BotThreads(_)));
+        assert_eq!(
+            picker.take_bot_thread_request().as_deref(),
+            Some("id-legal")
+        );
+
+        // Arrowed onto a page instead: that page's headings, as before.
+        picker.refilter(Trigger::at_start(), "");
+        for _ in 0..3 {
+            picker.key(Some(NamedKey::ArrowDown));
+        }
+        assert!(picker.sel >= picker.lead(), "on a page");
+        picker.refilter(Trigger::at_start(), "#");
+        assert!(picker.headings().is_some());
+    }
+
+    /// ***Link to {Bot}* is row 0 the moment the stage opens**: while the
+    /// conversations load, when the read fails, when the Bot has none, and
+    /// above them when it has some. The line that says where the read
+    /// stands is never a stop, and Enter on the row links the Bot.
+    #[test]
+    fn link_to_bot_is_row_0_in_every_load_state_and_commits_the_bot() {
+        let open = || {
+            let mut picker = mention_picker();
+            picker.set_extras(sections());
+            picker.refilter(Trigger::at_start(), "cf");
+            picker.refilter(Trigger::at_start(), "cf#");
+            assert_eq!(picker.take_bot_thread_request().as_deref(), Some("id-cfo"));
+            picker
+        };
+        let link = link_to("CFO");
+
+        // Loading.
+        let mut picker = open();
+        assert_eq!(thread_rows(&picker), [link.as_str()]);
+        assert_eq!(picker.row_count(), 2, "the row, and the line under it");
+        picker.key(Some(NamedKey::ArrowDown));
+        assert_eq!(picker.sel, 0, "the status line is not a stop");
+        let Outcome::Commit(spec) = picker.key(Some(NamedKey::Enter)) else {
+            panic!("Enter links the Bot while its conversations load")
+        };
+        let mention = spec.mention.expect("a Bot");
+        assert_eq!(
+            (mention.role.as_str(), mention.id.as_str()),
+            (koru_core::attributes::ROLE_BOT, "id-cfo")
+        );
+        assert_eq!(spec.label, "CFO", "captioned by the Bot's name");
+
+        // The read failed.
+        let mut picker = open();
+        assert!(picker.set_bot_threads("id-cfo", Err("unavailable".into())));
+        assert_eq!(thread_rows(&picker), [link.as_str()]);
+        assert_eq!(picker.row_count(), 2);
+
+        // No conversations.
+        let mut picker = open();
+        assert!(picker.set_bot_threads("id-cfo", Ok(Vec::new())));
+        assert_eq!(thread_rows(&picker), [link.as_str()]);
+        assert_eq!(picker.row_count(), 2);
+
+        // Some: the row, then them, and no status line.
+        let mut picker = open();
+        assert!(picker.set_bot_threads(
+            "id-cfo",
+            Ok(vec![
+                extra("first", "Plans", None),
+                extra("second", "Budget", None)
+            ])
+        ));
+        assert_eq!(thread_rows(&picker), [link.as_str(), "Plans", "Budget"]);
+        assert_eq!(picker.row_count(), 3);
+        assert_eq!(picker.sel, 0);
+        picker.key(Some(NamedKey::ArrowDown));
+        let Outcome::Commit(spec) = picker.key(Some(NamedKey::Enter)) else {
+            panic!("Enter chooses the conversation")
+        };
+        assert_eq!(
+            spec.mention.expect("a conversation").role,
+            koru_core::attributes::ROLE_BOT_ASSIGNMENT
+        );
+    }
+
+    /// Text typed after the `#` filters the link row like any other: it
+    /// answers to the Bot's name and to its own words, and to nothing else.
+    #[test]
+    fn text_after_the_hash_filters_the_link_to_bot_row() {
+        let mut picker = mention_picker();
+        picker.set_extras(sections());
+        picker.refilter(Trigger::at_start(), "cf");
+        picker.refilter(Trigger::at_start(), "cf#");
+        picker.take_bot_thread_request();
+        picker.set_bot_threads("id-cfo", Ok(vec![extra("second", "Budget", None)]));
+        let link = link_to("CFO");
+
+        picker.refilter(Trigger::at_start(), "cf#cfo");
+        assert_eq!(thread_rows(&picker), [link.as_str()]);
+        let words = link.to_lowercase();
+        let word = words.split_whitespace().next().expect("a word");
+        picker.refilter(Trigger::at_start(), &format!("cf#{word}"));
+        assert_eq!(thread_rows(&picker)[0], link);
+        picker.refilter(Trigger::at_start(), "cf#bud");
+        assert_eq!(thread_rows(&picker), ["Budget"]);
+        picker.refilter(Trigger::at_start(), "cf#zzz");
+        assert!(thread_rows(&picker).is_empty());
+    }
+
+    fn shown(picker: &EntityPicker) -> Vec<(&str, &str)> {
+        (0..picker.lead())
+            .map(|row| {
+                (
+                    picker.section_of(row).expect("a section row").role.as_str(),
+                    picker.extra_shown[row].title.as_str(),
+                )
+            })
+            .collect()
+    }
+
+    /// **Nothing typed lists New chat, the Bots and the pages**, and the
+    /// highlight starts where it started before the New chat row existed:
+    /// on the first Bot, so `@` and Enter still assigns. New chat is one Up
+    /// arrow away. A list that does not show itself is not there at all.
+    #[test]
+    fn object_picker_with_nothing_typed_lists_new_chat_bots_and_pages() {
+        let mut picker = mention_picker();
+        assert!(picker.set_extras(sections()));
+        assert_eq!(
+            shown(&picker),
+            vec![
+                (NEW_CHAT, "New chat"),
+                (ASSIGN_BOT, "CFO"),
+                (ASSIGN_BOT, "Legal"),
+                (ASSIGN_BOT, "Chief of staff"),
+            ]
+        );
+        assert_eq!(picker.row_count(), 7, "four rows, two pages, the add row");
+        assert_eq!(picker.sel, 1, "the highlight rests on the first Bot");
+        let Outcome::Commit(spec) = picker.key(Some(NamedKey::Enter)) else {
+            panic!("Enter chooses")
+        };
+        let mention = spec.mention.expect("a Bot");
+        assert_eq!(
+            (mention.role.as_str(), mention.id.as_str()),
+            (ASSIGN_BOT, "id-cfo")
+        );
+
+        assert!(matches!(
+            picker.key(Some(NamedKey::ArrowUp)),
+            Outcome::Consumed
+        ));
+        assert_eq!(picker.sel, 0);
+        let Outcome::Commit(spec) = picker.key(Some(NamedKey::Enter)) else {
+            panic!("Enter chooses")
+        };
+        assert_eq!(spec.mention.expect("the action").role, NEW_CHAT);
+
+        // No Bots: the highlight rests on the first page instead.
+        let mut pages = mention_picker();
+        let mut fed = sections();
+        fed.remove(1);
+        assert!(pages.set_extras(fed));
+        assert_eq!(shown(&pages), vec![(NEW_CHAT, "New chat")]);
+        assert_eq!(pages.sel, 1);
+        let Outcome::Commit(spec) = pages.choose(pages.sel) else {
+            panic!("a page commits")
+        };
+        assert_eq!(spec.label, "Charter");
+        assert!(spec.mention.is_none());
+
+        // The same sections again are not a change, and the highlight a
+        // person moved stays on what it was on when a list fills in.
+        assert!(!picker.set_extras(sections()));
+        picker.sel = 2;
+        let mut more = sections();
+        more[1].choices.insert(0, extra("id-ops", "Ops", None));
+        assert!(picker.set_extras(more));
+        assert_eq!(picker.extra_shown[picker.sel].id, "id-legal");
+    }
+
+    /// **Typed text searches every section**, each in the host's order, and
+    /// a row commits under its own section's role — which is what makes a
+    /// chat row a link to that chat and a Bot row an assignment.
+    #[test]
+    fn object_picker_filters_every_section_and_commits_under_each_role() {
+        let mut picker = mention_picker();
+        assert!(picker.set_extras(sections()));
+
+        picker.refilter(Trigger::at_start(), "l");
+        assert_eq!(
+            shown(&picker),
+            vec![
+                (ASSIGN_BOT, "Legal"),
+                (koru_core::attributes::ROLE_CHAT, "Launch plan"),
+            ]
+        );
+        assert_eq!(picker.sel, 0);
+
+        picker.refilter(Trigger::at_start(), "pr");
+        assert_eq!(
+            shown(&picker),
+            vec![(koru_core::attributes::ROLE_CHAT, "Pricing review")],
+            "New chat hides when what is typed is not it"
+        );
+        let Outcome::Commit(spec) = picker.key(Some(NamedKey::Enter)) else {
+            panic!("Enter chooses")
+        };
+        assert_eq!(spec.label, "Pricing review");
+        assert_eq!(
+            spec.mention,
+            Some(MentionTarget {
+                role: koru_core::attributes::ROLE_CHAT.into(),
+                id: "chat-pricing".into()
+            })
+        );
+
+        // `#` looks inside a Bot or a page; on a chat it is a character.
+        picker.refilter(Trigger::at_start(), "pr#");
+        assert!(matches!(picker.stage, Stage::Documents));
+        picker.refilter(Trigger::at_start(), "cf");
+        picker.refilter(Trigger::at_start(), "cf#");
+        assert!(matches!(picker.stage, Stage::BotThreads(_)));
+        assert_eq!(picker.take_bot_thread_request().as_deref(), Some("id-cfo"));
+    }
+
+    /// **The New chat row answers to its label and to `chat`**, and then
+    /// takes the highlight. It answers to the start of a word, never to a
+    /// letter inside one, and to `chat` whatever language its label is in.
+    #[test]
+    fn object_picker_new_chat_answers_to_its_label_and_to_chat_in_any_language() {
+        let mut picker = mention_picker();
+        assert!(picker.set_extras(sections()));
+        for typed in ["c", "ch", "chat", "n", "new", "new chat", "CHAT"] {
+            picker.refilter(Trigger::at_start(), typed);
+            assert_eq!(
+                shown(&picker).first(),
+                Some(&(NEW_CHAT, "New chat")),
+                "{typed:?} did not find New chat"
+            );
+            assert_eq!(picker.sel, 0, "{typed:?}: it takes the highlight");
+        }
+        for typed in ["a", "e", "hat", "ew", "chats", "pr"] {
+            picker.refilter(Trigger::at_start(), typed);
+            assert!(
+                shown(&picker).iter().all(|(role, _)| *role != NEW_CHAT),
+                "{typed:?} listed New chat"
+            );
+        }
+
+        let mut french = mention_picker();
+        let mut fed = sections();
+        fed[0].choices = vec![extra("new", "Nouvelle discussion", None)];
+        assert!(french.set_extras(fed));
+        for typed in ["chat", "ch", "nouv", "disc"] {
+            french.refilter(Trigger::at_start(), typed);
+            assert_eq!(
+                shown(&french).first(),
+                Some(&(NEW_CHAT, "Nouvelle discussion")),
+                "{typed:?} did not find the row"
+            );
+        }
+        french.refilter(Trigger::at_start(), "ouv");
+        assert!(shown(&french).iter().all(|(role, _)| *role != NEW_CHAT));
+    }
+
+    /// **`doc:` and `file:` ask for documents**, so they hide every section,
+    /// the New chat row with them.
+    #[test]
+    fn object_picker_a_kind_query_hides_every_section() {
+        let mut picker = mention_picker();
+        assert!(picker.set_extras(sections()));
+        for typed in ["doc:", "doc:ch", "file:", "file:l", "DOC:pr"] {
+            picker.refilter(Trigger::at_start(), typed);
+            assert_eq!(picker.lead(), 0, "{typed:?} listed a section row");
+        }
+        picker.refilter(Trigger::at_start(), "");
+        assert_eq!(picker.lead(), 4);
+        assert_eq!(picker.sel, 1);
     }
 }

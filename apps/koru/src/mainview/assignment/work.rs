@@ -98,6 +98,7 @@ pub(super) fn threads(client: Client, bot_id: BotId) -> Result<Vec<ExtraChoice>,
         };
         rows.extend(page.chats.into_iter().map(|c| ExtraChoice {
             id: c.chat.id.as_uuid().to_string(),
+            face: None,
             title: c.chat.title,
             note: None,
         }));

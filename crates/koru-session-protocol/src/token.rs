@@ -202,7 +202,7 @@ pub mod capability {
     pub const AGENT_COMMANDS: &str = "agent-commands";
     /// v23 local file and folder paths delivered without copying bytes.
     pub const PATH_REFERENCES: &str = "path-references";
-    /// v25 Koru Code worktree verbs (list, status, create, remove, task custody,
+    /// v25 Koru Projects worktree verbs (list, status, create, remove, task custody,
     /// and project Git settings).
     pub const CODE: &str = "code";
 

@@ -653,7 +653,8 @@ impl TextEngine {
             | PillKind::SchedulePaused
             | PillKind::Quote
             | PillKind::Skill
-            | PillKind::Mention => 0.0,
+            | PillKind::Mention
+            | PillKind::Object(_) => 0.0,
             PillKind::File
             | PillKind::Contact
             | PillKind::Date
@@ -777,6 +778,8 @@ impl TextEngine {
         } else if kind == PillKind::Skill {
             // A skill is something the agent knows how to do: the tool glyph.
             Some(self.icon_layout(crate::icons::WRENCH, icon_slot.max(1.0)))
+        } else if let PillKind::Object(object) = kind {
+            Some(self.icon_layout(object.glyph(), icon_slot.max(1.0)))
         } else {
             None
         };
@@ -831,7 +834,9 @@ impl TextEngine {
         // Parley can wrap an oversized box away from its leading zero-width
         // strut, leaving a blank first line. Fit just the displayed captions,
         // keeping both actions, the full accessible label and the anchor.
-        if matches!(kind, PillKind::Assignment(..)) {
+        // An inline object is fitted the same way: its caption can be the
+        // opening sentence of a chat, wider than a narrow column.
+        if matches!(kind, PillKind::Assignment(..) | PillKind::Object(_)) {
             let budget = (max_width - fixed).max(0.);
             let title_width = artifact.as_ref().map_or(0., Layout::width);
             if label_layout.width() + title_width > budget {
@@ -1729,6 +1734,9 @@ mod tests {
             PillKind::File,
             PillKind::Bot(2),
             PillKind::Skill,
+            PillKind::Object(crate::pill::ObjectGlyph::Chat),
+            PillKind::Object(crate::pill::ObjectGlyph::Project),
+            PillKind::Object(crate::pill::ObjectGlyph::Terminal),
         ] {
             let _ = engine.measure_pill(kind, "Catalog", None);
             let v = engine.pills.get(kind, "Catalog", None).expect("cached");
@@ -1758,6 +1766,99 @@ mod tests {
             .get(PillKind::Date, "Aug 2", None)
             .expect("cached");
         assert_eq!(date.horizontal_padding, theme::PILL_PAD_X);
+    }
+
+    /// **An object pill sits in the sentence like a page link**: no inset of
+    /// its own, its kind's glyph measured into the icon slot, and a positive
+    /// width that is the slot, the gap and the name — in every script a name
+    /// can be written in.
+    #[test]
+    fn an_object_pill_leads_with_its_glyph_and_takes_no_inset() {
+        use crate::pill::ObjectGlyph;
+        let mut engine = TextEngine::new();
+        for object in ObjectGlyph::ALL {
+            let kind = PillKind::Object(object);
+            for name in ["Pricing objections", "定价异议的讨论", "اعتراضات التسعير"]
+            {
+                let (width, ascent) = engine.measure_pill(kind, name, None);
+                let visual = engine.pills.get(kind, name, None).expect("cached");
+                assert_eq!(visual.horizontal_padding, 0.0, "{object:?}");
+                assert!(visual.icon.is_some(), "{object:?} measures its glyph");
+                assert!(visual.avatar.is_none(), "{object:?} wears no face");
+                assert!(visual.icon_slot > 0.0);
+                assert!(visual.label.width() > 0.0, "{name}");
+                assert!(width > visual.label.width(), "{name}: the glyph has room");
+                assert!(ascent > 0.0 && ascent < visual.height);
+            }
+        }
+        let glyphs: std::collections::HashSet<char> = ObjectGlyph::ALL
+            .into_iter()
+            .map(ObjectGlyph::glyph)
+            .collect();
+        assert_eq!(glyphs.len(), 3, "each kind is told apart by its glyph");
+        assert_eq!(
+            ObjectGlyph::Chat.glyph(),
+            crate::icons::for_scheme(Some("koru://chat/0b8f6f0e-3c5e-4d0a-9a51-7d5b7c1f2a11")),
+            "a chat object and a chat link wear the same glyph"
+        );
+        assert_eq!(
+            crate::icons::for_scheme(Some("koru://bot/0b8f6f0e-3c5e-4d0a-9a51-7d5b7c1f2a11#CFO")),
+            crate::icons::ROBOT,
+            "a link to a Bot wears the Bot's mark"
+        );
+        assert_eq!(
+            crate::icons::for_scheme(Some("koru://doc/0b8f6f0e-3c5e-4d0a-9a51-7d5b7c1f2a11")),
+            crate::icons::LINK,
+            "and no other Koru link does"
+        );
+    }
+
+    /// **A dimmed Bot dims whole**: its face is faded with its name. Nothing
+    /// else's avatar is — an assignment in a finished row keeps its face.
+    #[test]
+    fn only_a_dimmed_bot_fades_its_face() {
+        use crate::pill::{AssignmentMark, PillKind, fades_avatar};
+        assert!(fades_avatar(PillKind::Bot(3), true));
+        assert!(!fades_avatar(PillKind::Bot(3), false));
+        assert!(!fades_avatar(
+            PillKind::Assignment(3.into(), AssignmentMark::None),
+            true
+        ));
+        assert!(!fades_avatar(PillKind::Document, true));
+    }
+
+    /// **An object's caption is fitted to the line it is in.** A chat is
+    /// named by the start of its first message, which can be a sentence; left
+    /// whole it is a box wider than a narrow column, and a leading one is
+    /// pushed off the first line. The drawn caption is cut with an ellipsis;
+    /// the label the pill was asked for is still its key, so the full name is
+    /// what a screen reader and a hover are given.
+    #[test]
+    fn an_object_pill_is_fitted_to_the_line_it_is_in() {
+        use crate::pill::{ObjectGlyph, PillTextStyle};
+        let mut engine = TextEngine::new();
+        let label = "Compare the three vendor quotes and tell me which is cheapest over two years";
+        for object in ObjectGlyph::ALL {
+            let kind = PillKind::Object(object);
+            let (whole, ascent) =
+                engine.measure_pill_with_style(kind, label, None, PillTextStyle::body());
+            assert!(whole > 240.0, "the fixture is a long caption: {whole}");
+            for room in [240.0, 160.0, 80.0] {
+                let style = PillTextStyle::body().with_assignment_width(room);
+                let (fitted, fitted_ascent) =
+                    engine.measure_pill_with_style(kind, label, None, style);
+                assert!(fitted <= room + 0.01, "{object:?}: {fitted} in {room}");
+                assert!(fitted > 0.0);
+                assert!(
+                    (fitted_ascent - ascent).abs() < 0.01,
+                    "the line is unchanged"
+                );
+            }
+            // A caption that already fits is not touched.
+            let roomy = PillTextStyle::body().with_assignment_width(whole + 40.0);
+            let (kept, _) = engine.measure_pill_with_style(kind, label, None, roomy);
+            assert!((kept - whole).abs() < 0.01);
+        }
     }
 
     /// A line of Latin and Hangul must resolve **more than one face**: the Latin

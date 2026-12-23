@@ -118,21 +118,21 @@ prompt. Successful session creation alone does not prove the requested model
 was selected. Koru checks the option even when typed optional-field decoding
 would otherwise default malformed content away.
 
-Its `models` CLI command emits provider/model IDs on separate lines. --verbose
-adds JSON after each ID rather than returning one JSON array. IDs may contain
-additional slashes after the provider prefix; preserve the whole value. The
-probe uses the real working directory and provider-owned configuration. A
-preview list is revalidated against the actual ACP session. See
-ADR-393.
+OpenCode 2.4.5 advertises the same IDs in the ACP model selector and in
+`opencode models`. Each flat option pairs a value such as
+`amazon-bedrock/deepseek.v3.2` with a name such as
+`Amazon Bedrock / DeepSeek V3.2`. Split the display name at the first
+` / ` for the provider and model labels. Use the prefix of the value for
+grouping and preserve the entire value for selection, including any additional
+slashes. The readiness probe supplies this list to the cache. A folder-specific
+request starts an empty session in that working directory.
 
+OpenCode 1 supplies variants and deprecation status through `models --verbose`,
+which prints a JSON object after each ID. Koru falls back to plain `models`
+when that listing fails. OpenCode 2.4.5 does not support the verbose flag.
 
-### OpenCode resolved providers include implicit connections
-
-In 1.18.27, `models` and the `/provider` connected set include custom autoload
-providers. Bedrock can activate merely because AWS_PROFILE exists; free OpenCode
-models activate without login. A resolved catalog is not a list of accounts a
-person explicitly connected. The Koru chooser intersects with bounded explicit
-account metadata (ADR-395). The `providers list` CLI prints display names and
-is unsuitable as a stable-ID protocol. OpenCode's `debug paths` resolves its
-data directory; OPENCODE_AUTH_CONTENT takes precedence over auth.json. Credential
-values are discarded while reading the minimum connection shape.
+Both paths use OpenCode's resolved providers, including free models without
+a login and providers such as Bedrock detected through `AWS_PROFILE`. Koru
+no longer filters these results against saved accounts (the earlier ADR-395
+behavior). Each selection is still validated against the actual session
+before the first prompt (ADR-393).

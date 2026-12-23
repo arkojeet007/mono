@@ -426,23 +426,36 @@ impl CanvasView {
     }
 
     /// Put images on the canvas — pasted, dropped or picked — at `at`, one
-    /// beside the next, in one step. Each is at most [`IMAGE_MAX_W`] wide.
+    /// beside the next, in one step. Each is at most [`IMAGE_MAX_W`] wide, and
+    /// unresized bitmaps convert physical pixels to logical canvas units via
+    /// `self.display_scale` so they land at 1:1 physical pixels on HiDPI screens.
     pub(super) fn place_images(
         &mut self,
         ws: &mut WorkspaceDoc,
         at: CanvasPoint,
-        images: &[(String, String, Option<u32>, Option<u32>)],
+        images: &[(String, String, Option<u32>, Option<u32>, Option<u32>)],
     ) -> bool {
         if ws.read(self.root).is_err() || images.is_empty() {
             return false;
         }
+        let scale = if self.display_scale.is_finite() && self.display_scale > 1.0 {
+            self.display_scale
+        } else {
+            1.0
+        };
         ws.checkpoint();
         let root = self.root;
         let placed = ws.edit_group(|ws| {
             let mut x = at.x;
             let mut last = None;
-            for (hash, mime, width, height) in images {
-                let w = width.map_or(IMAGE_MAX_W, |natural| natural.clamp(1, IMAGE_MAX_W)) as i32;
+            for (hash, mime, width, height, display_width) in images {
+                let w = match (*display_width, *width) {
+                    (Some(dw), _) if dw > 0 => dw.clamp(1, IMAGE_MAX_W),
+                    (_, Some(natural)) if natural > 0 => {
+                        ((natural as f32 / scale).round().max(1.0) as u32).clamp(1, IMAGE_MAX_W)
+                    }
+                    _ => IMAGE_MAX_W,
+                } as i32;
                 let node = canvas::add_image(
                     ws,
                     root,

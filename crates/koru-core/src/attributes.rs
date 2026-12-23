@@ -157,14 +157,186 @@ pub const ROLE_SKILL: &str = "koru.skill";
 /// rendering turns it into `/name` at its selected position.
 pub const ROLE_COMMAND: &str = "koru.command";
 
-/// The role of a **Bot mentioned in a message to another Bot**, in the chat
-/// composer's private document: the mentioned Bot's id as text — a
-/// [`Text`](crate::node::AttrValue::Text) record whose label is the name the
-/// chip shows. Like a skill chip it is never stored as a record: the sent
-/// message carries it as a durable `koru://bot/…` link
+/// The role of **a Bot named inline**: the Bot's id as text — a
+/// [`Text`](crate::node::AttrValue::Text) record whose label is the Bot's
+/// name, without the `@` its chip draws.
+///
+/// Two writers use it. In the chat composer's private document it is a Bot
+/// mentioned in a message to another Bot, and it is not stored as a record
+/// there: the sent message carries it as a durable `koru://bot/…` link
 /// (`koru_export_markdown::message_text`), and only the prompt rendering for
-/// the Bot's agent turns that into words.
+/// the Bot's agent turns that into words. In a document it is **a link to the
+/// Bot itself** ([`bot_object`], ADR-000-objectlinks), and there it *is*
+/// stored — so this is a stored name and it never changes, like
+/// [`ROLE_CHAT`]. A Bot's *conversation* is [`ROLE_BOT_ASSIGNMENT`].
 pub const ROLE_BOT: &str = "koru.bot";
+
+/// The role a **Koru AI chat's** inline object is stored under
+/// (`docs/architecture/DATAMODEL.md`; ADR-000-objectlinks).
+///
+/// **This is a stored name and it never changes**, for [`ROLE_RUN`]'s reason:
+/// it is the literal text in the `role` key of a record in every document
+/// that carries the object, on every device and in every export. The value
+/// is the chat's id as text and the label is a readable fallback; both ride
+/// the existing `"text"` storage token, so no content-schema bump is needed
+/// and an older build preserves the record and draws its label.
+///
+/// **Always an ordinary Koru AI chat.** A Bot's conversation is
+/// [`ROLE_BOT_ASSIGNMENT`], and nothing writes one's id under this role.
+/// Pinned by `koru-core/tests/object_links.rs`.
+pub const ROLE_CHAT: &str = "koru.chat";
+
+/// The role a **project's** inline object is stored under: the `ProjectId`
+/// as text. A stored name, like [`ROLE_CHAT`].
+pub const ROLE_PROJECT: &str = "koru.project";
+
+/// The role a **terminal session's** inline object is stored under: the
+/// `SessionId` as text. A stored name, like [`ROLE_CHAT`].
+pub const ROLE_SESSION: &str = "koru.session";
+
+/// The most characters an inline object's stored label holds.
+///
+/// **Characters, not bytes**: a label is what an older build, another device
+/// and the phones draw, and a cut in the middle of a script's letter is not
+/// a shorter label, it is a broken one. [`bot_assignment`] cuts at 96 *bytes*
+/// and is left alone, because labels cut that way are already stored.
+pub const OBJECT_LABEL_CHARS: usize = 96;
+
+/// Which thing an inline object names. One role each ([`Self::role`]); the
+/// role already says what the value holds, so no reader parses a value to
+/// learn its kind.
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
+pub enum ObjectKind {
+    /// An ordinary Koru AI chat.
+    Chat,
+    /// A Bot itself — not one of its conversations, which is
+    /// [`ROLE_BOT_ASSIGNMENT`].
+    Bot,
+    Project,
+    /// A terminal session.
+    Session,
+}
+
+impl ObjectKind {
+    pub const ALL: [Self; 4] = [Self::Chat, Self::Bot, Self::Project, Self::Session];
+
+    /// The stored role of this kind's object.
+    pub const fn role(self) -> &'static str {
+        match self {
+            Self::Chat => ROLE_CHAT,
+            Self::Bot => ROLE_BOT,
+            Self::Project => ROLE_PROJECT,
+            Self::Session => ROLE_SESSION,
+        }
+    }
+
+    /// The kind a stored role names, if it is one of the four.
+    pub fn of_role(role: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.role() == role)
+    }
+
+    /// What the label says when no caller supplied even a kind word. English
+    /// on purpose, like the run pill's belt: the localized word is the one a
+    /// writer passes as `fallback`, and this is the shape of a call that
+    /// passed none.
+    const fn last_resort(self) -> &'static str {
+        match self {
+            Self::Chat => "Chat",
+            Self::Bot => "Bot",
+            Self::Project => "Project",
+            Self::Session => "Terminal",
+        }
+    }
+}
+
+/// **The label an inline object stores**: `name` on one line, cut to
+/// [`OBJECT_LABEL_CHARS`] whole characters; `fallback` (the kind's word in
+/// the writer's language) when the name is blank. Never empty: a phone draws
+/// the stored label as it is, and an empty one is a blank in the sentence.
+pub fn object_label(kind: ObjectKind, name: &str, fallback: &str) -> String {
+    let one_line = |text: &str| {
+        text.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(OBJECT_LABEL_CHARS)
+            .collect::<String>()
+            .trim_end()
+            .to_owned()
+    };
+    let label = one_line(name);
+    if !label.is_empty() {
+        return label;
+    }
+    let label = one_line(fallback);
+    if !label.is_empty() {
+        return label;
+    }
+    kind.last_resort().to_owned()
+}
+
+/// The attribute an inline object is, exactly as it is stored: the id as
+/// text under the kind's role, captioned by [`object_label`]. Every writer
+/// builds the record here — the `@` picker and the write a chat's first
+/// accepted message causes — so a label obeys one rule wherever it came
+/// from.
+pub fn object(kind: ObjectKind, id: &str, name: &str, fallback: &str) -> Attr {
+    Attr::labelled(
+        kind.role(),
+        AttrValue::Text(id.to_owned()),
+        object_label(kind, name, fallback),
+    )
+}
+
+/// A Koru AI chat's object. See [`object`].
+pub fn chat_object(chat: uuid::Uuid, name: &str, fallback: &str) -> Attr {
+    object(ObjectKind::Chat, &chat.to_string(), name, fallback)
+}
+
+/// A Bot's object: `name` is the Bot's name **without** the `@` the pill
+/// draws in front of it. See [`object`].
+pub fn bot_object(bot: uuid::Uuid, name: &str, fallback: &str) -> Attr {
+    object(ObjectKind::Bot, &bot.to_string(), name, fallback)
+}
+
+/// A project's object; `project` is its `ProjectId` as text. See [`object`].
+pub fn project_object(project: &str, name: &str, fallback: &str) -> Attr {
+    object(ObjectKind::Project, project, name, fallback)
+}
+
+/// A terminal session's object; `session` is its `SessionId` as text. See
+/// [`object`].
+pub fn session_object(session: &str, name: &str, fallback: &str) -> Attr {
+    object(ObjectKind::Session, session, name, fallback)
+}
+
+/// **What an attribute names, if it is one of the four objects**: its kind
+/// and the id it stores. `None` for every other role, and for a record of
+/// one of these roles whose value is not text or is blank — which no writer
+/// here produces, and which a reader must not guess a target for.
+pub fn object_target(attr: &Attr) -> Option<(ObjectKind, &str)> {
+    let kind = ObjectKind::of_role(&attr.role)?;
+    match &attr.value {
+        AttrValue::Text(id) if !id.trim().is_empty() => Some((kind, id.as_str())),
+        _ => None,
+    }
+}
+
+/// The chat a `koru.chat` object names.
+pub fn chat_of(attr: &Attr) -> Option<uuid::Uuid> {
+    match object_target(attr)? {
+        (ObjectKind::Chat, id) => uuid::Uuid::parse_str(id).ok(),
+        _ => None,
+    }
+}
+
+/// The Bot a `koru.bot` record names.
+pub fn bot_of(attr: &Attr) -> Option<uuid::Uuid> {
+    match object_target(attr)? {
+        (ObjectKind::Bot, id) => uuid::Uuid::parse_str(id).ok(),
+        _ => None,
+    }
+}
 
 /// The roles whose `"ref"` record means **a reference to a document**, and
 /// which are therefore read back as [`AttrValue::Document`] rather than as a

@@ -490,7 +490,11 @@ fn pieces_for_language(
                         .expect("visible catalog")
                         .models()[index];
                     if previous_group != Some(&model.group) {
-                        let text = model.group.as_str().to_owned();
+                        let text = model
+                            .group_name
+                            .as_ref()
+                            .map_or(model.group.as_str(), |name| name.as_str())
+                            .to_owned();
                         let h = sentence_height(engine, &text, inner);
                         out.push(Piece::Guidance {
                             rect: Rect::new(x, y, inner, h),
@@ -502,7 +506,11 @@ fn pieces_for_language(
                     out.push(Piece::Choice {
                         rect: Rect::new(x, y, inner, ROW_H),
                         hit: Hit::Model(index),
-                        text: model.id.as_str().to_owned(),
+                        text: model
+                            .name
+                            .as_ref()
+                            .map_or(model.id.as_str(), |name| name.as_str())
+                            .to_owned(),
                         detail: None,
                         chosen: modal
                             .models

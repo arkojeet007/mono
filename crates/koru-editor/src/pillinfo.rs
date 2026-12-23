@@ -9,10 +9,11 @@
 //! That is not a stylistic split — `koru-draw` does not depend on `koru-core`,
 //! so the compiler will not let this code back in.
 
+use koru_core::attributes::ObjectKind;
 use koru_core::node::{Attr, AttrValue, Kind};
 use koru_core::schema::WorkspaceDoc;
 use koru_core::{AttrId, DocRef, ResolvedRef};
-use koru_draw::pill::{PillInfo, PillKind};
+use koru_draw::pill::{ObjectGlyph, PillInfo, PillKind};
 
 /// Format a date the way the picker labelled it: `Aug 2`.
 pub fn date_label(d: chrono::NaiveDate) -> String {
@@ -48,6 +49,111 @@ pub fn entity_key(document: &str, node: Option<&str>) -> String {
 /// caption cache.
 pub fn schedule_entity_key(schedule: &str) -> String {
     format!("schedule:{schedule}")
+}
+
+/// **The key an inline object's live name and state are pushed under**
+/// ([`crate::Editing::set_object_pills`]): `chat:{id}`, `project:{id}`,
+/// `session:{id}`, namespaced like [`schedule_entity_key`] so no id of one
+/// kind can answer for another in the shared caption cache.
+///
+/// **A Bot's key is its bare id**, exactly what a `koru.bot` record has
+/// always answered: the chat composer parses that field as a UUID to draw a
+/// Bot chip's face and to open a clicked one, and it must not learn a prefix.
+pub fn object_entity_key(kind: ObjectKind, id: &str) -> String {
+    match kind {
+        ObjectKind::Chat => format!("chat:{id}"),
+        ObjectKind::Bot => id.to_owned(),
+        ObjectKind::Project => format!("project:{id}"),
+        ObjectKind::Session => format!("session:{id}"),
+    }
+}
+
+/// The id inside a key [`object_entity_key`] made for `kind`; `None` when
+/// the key is another kind's.
+pub fn object_id_in_key(kind: ObjectKind, key: &str) -> Option<&str> {
+    match kind {
+        ObjectKind::Chat => key.strip_prefix("chat:"),
+        ObjectKind::Bot => Some(key),
+        ObjectKind::Project => key.strip_prefix("project:"),
+        ObjectKind::Session => key.strip_prefix("session:"),
+    }
+}
+
+/// What an object's kind is called, in the person's language: *Chat*, *Bot*,
+/// *Project*, *Terminal*. The word a writer stores when the thing has no
+/// name, and the kind a screen reader hears before the name.
+pub fn object_kind_word(kind: ObjectKind) -> &'static str {
+    use koru_i18n::Key;
+    koru_i18n::t(
+        koru_i18n::current(),
+        match kind {
+            ObjectKind::Chat => Key::ObjectKindChat,
+            ObjectKind::Bot => Key::ObjectKindBot,
+            ObjectKind::Project => Key::ObjectKindProject,
+            ObjectKind::Session => Key::ObjectKindTerminal,
+        },
+    )
+}
+
+/// A Bot's caption: `@` and its name. **The one place the `@` is added** —
+/// the stored label and the name the window pushes are both bare, so it can
+/// never be doubled.
+pub fn bot_label(name: &str) -> String {
+    format!("@{name}")
+}
+
+/// **What the window knows about one inline object right now**, pushed under
+/// the object's entity key ([`object_entity_key`]). Nothing here is stored:
+/// the document holds an id and a label, and this is this device's view of
+/// what the id names.
+///
+/// An object the window has **not heard about** is simply absent from the
+/// map and keeps drawing what it draws. An entry is a definite answer.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct ObjectPresentation {
+    /// The thing's current name, bare (a Bot's without its `@`). `None`
+    /// keeps the caption already drawn — the stored label, for an object
+    /// this device knows only by its id.
+    pub name: Option<String>,
+    /// A definite answer says this device does not have it: drawn dimmed.
+    pub unavailable: bool,
+    /// A Bot's current avatar choice. `None` for every other kind, and for a
+    /// Bot whose face the window has not resolved.
+    pub face: Option<u8>,
+}
+
+/// The kind of object a drawn pill is, if it is one of the four — read back
+/// from the pill's kind and its entity key, which is what the retained
+/// layout holds once the attribute has been resolved.
+pub fn object_kind_of(info: &PillInfo) -> Option<ObjectKind> {
+    match info.kind {
+        PillKind::Object(ObjectGlyph::Chat) => Some(ObjectKind::Chat),
+        PillKind::Object(ObjectGlyph::Project) => Some(ObjectKind::Project),
+        PillKind::Object(ObjectGlyph::Terminal) => Some(ObjectKind::Session),
+        PillKind::Bot(_) => Some(ObjectKind::Bot),
+        _ => None,
+    }
+}
+
+/// **An inline object's name as a screen reader says it**: the kind and the
+/// name from one translated pattern (*Chat, Pricing objections*), so the
+/// word order and the separator are the translator's. A Bot's caption drops
+/// the `@` it is drawn with: the kind word already says what it is.
+pub fn object_spoken_name(kind: ObjectKind, label: &str) -> String {
+    let name = match kind {
+        ObjectKind::Bot => label.strip_prefix('@').unwrap_or(label),
+        _ => label,
+    };
+    let word = object_kind_word(kind);
+    // An object that was never given a name is captioned with its kind;
+    // said once, not twice.
+    if name.trim().is_empty() || name == word {
+        return word.to_owned();
+    }
+    koru_i18n::fill(
+        koru_i18n::t(koru_i18n::current(), koru_i18n::Key::ObjectNamePattern),
+        &[word, name],
+    )
 }
 
 /// The caption a run pill falls back to when the record carries no label —
@@ -148,7 +254,40 @@ pub fn info_for(ws: &WorkspaceDoc, attr: &Attr) -> PillInfo {
             entity: Some(format!("assignment:{thread}")),
         };
     }
-    // A Bot mentioned in a composer carries the Bot id, not a thread id.
+    // **A chat, a project or a terminal session** (ADR-000-objectlinks),
+    // keyed on its role: its id is text, which would otherwise read as a
+    // document's caption. It draws the label its writer stored until the
+    // window pushes the live name under the same entity key, and **an object
+    // this device has not heard about is not a broken one** — `dangling`
+    // stays false, the run pill's rule — because the thing may live in
+    // another profile or on another device. A record of one of these roles
+    // with no id names nothing and falls through to an ordinary text pill.
+    if let Some((kind, id)) = koru_core::attributes::object_target(attr)
+        && let Some(glyph) = match kind {
+            ObjectKind::Chat => Some(ObjectGlyph::Chat),
+            ObjectKind::Project => Some(ObjectGlyph::Project),
+            ObjectKind::Session => Some(ObjectGlyph::Terminal),
+            // A Bot wears its face: the arm below.
+            ObjectKind::Bot => None,
+        }
+    {
+        return PillInfo {
+            kind: PillKind::Object(glyph),
+            label: attr
+                .label
+                .as_deref()
+                .map(str::trim)
+                .filter(|label| !label.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| object_kind_word(kind).to_owned()),
+            dangling: false,
+            trashed: false,
+            url: None,
+            entity: Some(object_entity_key(kind, id)),
+        };
+    }
+    // A Bot named inline carries the Bot id, not a thread id: a mention in a
+    // composer, or a link to the Bot in a document.
     if attr.role == koru_core::attributes::ROLE_BOT {
         let name = attr
             .label
@@ -158,7 +297,7 @@ pub fn info_for(ws: &WorkspaceDoc, attr: &Attr) -> PillInfo {
             .unwrap_or(MENTION_WITHOUT_A_LABEL);
         return PillInfo {
             kind: PillKind::Bot(0),
-            label: format!("@{name}"),
+            label: bot_label(name),
             dangling: false,
             trashed: false,
             url: None,
@@ -388,6 +527,9 @@ pub fn info_for_node(
 }
 
 #[cfg(test)]
+mod object_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use chrono::NaiveDate;
@@ -471,6 +613,89 @@ mod tests {
         let info = info_for(&ws(), &bare);
         assert_eq!(info.label, "@bot");
         assert!(!info.label.contains(id));
+    }
+
+    /// **Each object is its own kind under its own key** (ADR-000-objectlinks):
+    /// a chat, a project and a terminal draw as the object pill with their
+    /// glyph and a namespaced key; a Bot keeps the Bot chip and its bare id,
+    /// which the chat composer parses.
+    #[test]
+    fn each_object_role_has_its_kind_and_its_key() {
+        let id = "0b8f6f0e-3c5e-4d0a-9a51-7d5b7c1f2a11";
+        for (kind, glyph, key) in [
+            (ObjectKind::Chat, ObjectGlyph::Chat, format!("chat:{id}")),
+            (
+                ObjectKind::Project,
+                ObjectGlyph::Project,
+                format!("project:{id}"),
+            ),
+            (
+                ObjectKind::Session,
+                ObjectGlyph::Terminal,
+                format!("session:{id}"),
+            ),
+        ] {
+            let attr = koru_core::attributes::object(kind, id, "Pricing objections", "x");
+            let info = info_for(&ws(), &attr);
+            assert_eq!(info.kind, PillKind::Object(glyph), "{kind:?}");
+            assert_eq!(info.label, "Pricing objections");
+            assert_eq!(info.entity.as_deref(), Some(key.as_str()));
+            assert_eq!(object_entity_key(kind, id), key);
+            assert_eq!(object_kind_of(&info), Some(kind));
+            assert!(!info.dangling, "not heard yet is not broken");
+            assert!(!info.label.contains(id));
+        }
+        let bot =
+            koru_core::attributes::bot_object(uuid::Uuid::parse_str(id).unwrap(), "CFO", "Bot");
+        let info = info_for(&ws(), &bot);
+        assert_eq!(info.kind, PillKind::Bot(0));
+        assert_eq!(info.label, "@CFO", "the one place the @ is added");
+        assert_eq!(
+            info.entity.as_deref(),
+            Some(id),
+            "the bare id the composer parses"
+        );
+        assert_eq!(object_entity_key(ObjectKind::Bot, id), id);
+        assert_eq!(object_kind_of(&info), Some(ObjectKind::Bot));
+    }
+
+    /// A record of an object's role that somehow carries no label still says
+    /// what it is, and one with no id is an ordinary text pill, not a link to
+    /// nothing.
+    #[test]
+    fn an_object_without_a_label_says_its_kind_and_one_without_an_id_is_text() {
+        let id = "0b8f6f0e-3c5e-4d0a-9a51-7d5b7c1f2a11";
+        let bare = Attr::new(koru_core::attributes::ROLE_CHAT, AttrValue::Text(id.into()));
+        let info = info_for(&ws(), &bare);
+        assert_eq!(info.kind, PillKind::Object(ObjectGlyph::Chat));
+        assert_eq!(info.label, object_kind_word(ObjectKind::Chat));
+        let empty = Attr::labelled(
+            koru_core::attributes::ROLE_PROJECT,
+            AttrValue::Text("  ".into()),
+            "Website",
+        );
+        let info = info_for(&ws(), &empty);
+        assert_eq!(info.kind, PillKind::Document);
+        assert_eq!(info.entity, None);
+    }
+
+    /// The name a screen reader hears is the kind and the name, and a Bot's
+    /// drops the `@` its chip draws.
+    #[test]
+    fn an_object_is_spoken_as_its_kind_and_its_name() {
+        assert_eq!(
+            object_spoken_name(ObjectKind::Chat, "Pricing objections"),
+            "Chat, Pricing objections"
+        );
+        assert_eq!(
+            object_spoken_name(ObjectKind::Project, "Website"),
+            "Project, Website"
+        );
+        assert_eq!(
+            object_spoken_name(ObjectKind::Session, "build"),
+            "Terminal, build"
+        );
+        assert_eq!(object_spoken_name(ObjectKind::Bot, "@CFO"), "Bot, CFO");
     }
 
     /// The key is what `Paragraph::adopt` matches on and what a caption cache

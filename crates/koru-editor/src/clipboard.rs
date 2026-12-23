@@ -59,6 +59,7 @@ pub struct CopiedImage {
     pub mime: String,
     pub width: Option<u32>,
     pub height: Option<u32>,
+    pub display: Option<(u32, u32)>,
     pub name: Option<String>,
 }
 
@@ -773,6 +774,7 @@ fn read_row<E: Editing + ?Sized>(
             mime: mime.clone(),
             width: *width,
             height: *height,
+            display: node.meta.image_size,
             name: node.meta.name.clone(),
         }),
         _ => None,
@@ -1304,10 +1306,14 @@ fn html_image_placeholder(img: &CopiedImage) -> String {
         html_escape(&img.hash),
         html_escape(&img.mime)
     );
-    if let Some(w) = img.width {
+    let (w, h) = match img.display {
+        Some((w, h)) => (Some(w), Some(h)),
+        None => (img.width, img.height),
+    };
+    if let Some(w) = w {
         tag.push_str(&format!(r#" width="{w}""#));
     }
-    if let Some(h) = img.height {
+    if let Some(h) = h {
         tag.push_str(&format!(r#" height="{h}""#));
     }
     if let Some(name) = &img.name {
@@ -2443,6 +2449,9 @@ fn paste_rows<E: Editing + ?Sized>(
             if let Some(img) = &row.image {
                 if let Some(name) = &img.name {
                     let _ = ws.set_name(id, Some(name.as_str()));
+                }
+                if let Some(size) = img.display {
+                    let _ = ws.set_image_size(id, Some(size));
                 }
             }
             if let Some(a) = row.align {
@@ -4124,6 +4133,7 @@ mod tests {
                     mime: "image/png".into(),
                     width: Some(10),
                     height: Some(20),
+                    display: None,
                     name: Some("shot".into()),
                 }),
                 ..empty()
@@ -4159,6 +4169,7 @@ mod tests {
                     mime: "image/png".into(),
                     width: None,
                     height: None,
+                    display: None,
                     name: None,
                 }),
                 ..empty()
@@ -4198,6 +4209,7 @@ mod tests {
                     mime: "image/png".into(),
                     width: Some(1),
                     height: Some(1),
+                    display: None,
                     name: None,
                 }),
                 ..empty()

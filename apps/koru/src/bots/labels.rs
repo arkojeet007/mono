@@ -72,6 +72,12 @@ pub(crate) struct ChatLabels {
     known: HashMap<ChatId, Known>,
     /// Asked and not answered yet.
     asking: HashSet<ChatId>,
+    /// **Chats the owner's reader said it cannot find** (`not_found`). Still
+    /// learned as ordinary, which is all a door needs; kept apart as well
+    /// because a link drawn in a page says something different about a chat
+    /// this device does not have than about one it has
+    /// (ADR-000-objectlinks). Forgotten when a later read finds the chat.
+    missing: HashSet<ChatId>,
     link: Option<BotsLink>,
     started: bool,
     work: Work,
@@ -105,6 +111,12 @@ impl ChatLabels {
     /// *not a Bot's*.
     pub(crate) fn known(&self, chat: ChatId) -> Option<&Known> {
         self.known.get(&chat)
+    }
+
+    /// Whether a read of `chat` came back *not found*: this device does not
+    /// have it. `false` is *not known to be missing*, never *it exists*.
+    pub(crate) fn missing(&self, chat: ChatId) -> bool {
+        self.missing.contains(&chat)
     }
 
     /// `chat` is `bot`'s conversation, learned from a read that said so.
@@ -269,12 +281,14 @@ impl ChatLabels {
             self.asking.remove(&chat);
             let resolved = match result {
                 Ok(label) => {
+                    self.missing.remove(&chat);
                     self.learn_label(chat, label.as_ref());
                     Resolved::Known(self.known[&chat].clone())
                 }
                 // The owner's reader cannot find it either: not a Bot
                 // conversation this person can open.
                 Err(Failure::Refused(code)) if code == "not_found" => {
+                    self.missing.insert(chat);
                     self.learn_ordinary(chat);
                     Resolved::Known(Known::Ordinary)
                 }

@@ -347,7 +347,7 @@ impl MainView {
     pub(super) fn place_opening_tabs(&mut self) -> bool {
         let root = crate::search::gateway_root();
         let answered = self.bot_labels.poll();
-        let held = self.open_held_chats(&answered);
+        let held = self.open_held_chats(&answered) | self.open_held_chat_objects(&answered);
         let failed: Vec<koru_ai_ui::ChatId> = answered
             .iter()
             .filter(|(_, resolved)| *resolved == Resolved::Unavailable)

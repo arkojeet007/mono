@@ -347,6 +347,12 @@ pub(crate) struct BotsRoster {
     bots: Vec<RosterBot>,
     workspace: Option<WorkspaceId>,
     shown: bool,
+    /// **Something other than the navigator needs the listing**: a page on
+    /// screen links to a Bot, or the window holds a click on one
+    /// (ADR-000-objectlinks). A roster that is needed and not shown keeps
+    /// its listing current and does nothing else — no activity, no Archived
+    /// filter, no team pause, no Room form ([`Self::maintain`]).
+    needed: bool,
     /// The service has been asked since the roster was last shown, or its
     /// workspace last changed. `false` — the default — means what is on
     /// screen may be older than the service: the next pass that shows it asks.
@@ -722,6 +728,29 @@ impl BotsRoster {
         true
     }
 
+    /// **Whether the listing is needed while the roster is not shown.**
+    /// Letting go of it while hidden ends the listening, as hiding does, so
+    /// a roster nobody needs asks for nothing. `true` when it changed.
+    pub(crate) fn set_needed(&mut self, needed: bool) -> bool {
+        if self.needed == needed {
+            return false;
+        }
+        self.needed = needed;
+        if !needed && !self.shown {
+            self.disconnect();
+            self.fresh = false;
+            self.in_flight = false;
+            self.list_next = None;
+            self.vouching.reset();
+        }
+        true
+    }
+
+    /// The workspace the listing is about.
+    pub(crate) fn workspace(&self) -> Option<WorkspaceId> {
+        self.workspace
+    }
+
     pub(crate) fn set_scope(&mut self, scope: Option<Scope>) -> bool {
         if self.scope == scope {
             return false;
@@ -853,10 +882,15 @@ impl BotsRoster {
     }
 
     /// The pass the window runs on its wake path. A hidden roster returns
-    /// at once: no request, no answer folded. `true` when a repaint is owed.
+    /// at once: no request, no answer folded — unless a page needs its
+    /// listing ([`Self::set_needed`]), which is then all it keeps.
+    /// `true` when a repaint is owed.
     pub(crate) fn maintain(&mut self) -> bool {
-        if !self.shown || self.suspended {
+        if self.suspended {
             return false;
+        }
+        if !self.shown {
+            return self.needed && self.maintain_listing();
         }
         // A moving creation’s clock came due: list again.
         if self
@@ -918,6 +952,26 @@ impl BotsRoster {
             false
         };
         asked || answered || activity || archived || team || room || allowance_changed
+    }
+
+    /// **The listing alone**, for a roster that is needed and not shown: the
+    /// Bots and what they are called, kept current the way a shown roster
+    /// keeps them, and none of what only the navigator draws.
+    fn maintain_listing(&mut self) -> bool {
+        if self
+            .list_next
+            .is_some_and(|at| at <= std::time::Instant::now())
+        {
+            self.list_next = None;
+            self.fresh = false;
+        }
+        let shared = self.listener.is_some() || !cfg!(test);
+        let asked = if shared {
+            self.maintain_shared()
+        } else {
+            !self.fresh && self.refresh()
+        };
+        asked | self.poll()
     }
 
     /// Pending action from the Global Bots pane allowance strip (`+` or `Switch to …`).
@@ -1654,14 +1708,23 @@ impl BotsRoster {
     /// When the shown roster next wants a bounded activity re-read while a Bot
     /// is reported `Running` (`None` whenever hidden or nothing runs).
     pub(crate) fn activity_deadline(&self) -> Option<std::time::Instant> {
-        (self.shown && !self.suspended)
-            .then_some(self.collect_at.or(self.activity_next))
-            .flatten()
+        if self.suspended {
+            return None;
+        }
+        if self.shown {
+            return self.collect_at.or(self.activity_next);
+        }
+        // Needed and not shown: the listing's own collection, nothing else.
+        self.needed.then_some(self.collect_at).flatten()
     }
 
     /// Whether an answer is owed — the one reason the window keeps a wake
     /// clock for the roster.
     pub(crate) fn awaiting(&self) -> bool {
+        // Needed and not shown, only the listing can be owed.
+        if !self.shown {
+            return self.needed && !self.suspended && (self.in_flight || self.list_next.is_some());
+        }
         self.shown
             && (self.room_pending()
                 || self.inbox.pending_change.is_some()

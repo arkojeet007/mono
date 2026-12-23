@@ -227,6 +227,7 @@ fn harness_with(
         launch: SessionLaunch::Raw(SpawnRequest::new(["fake"], cwd, size)),
         created_at_ms: 10,
         origin: Default::default(),
+        resume_config_dir: None,
     };
     let owner = SessionOwner::start(
         create,
@@ -1098,6 +1099,31 @@ fn raw_title_and_osc_progress_drive_working_then_completed_until_attach() {
     assert!(!summary.raw_working);
     assert_eq!(summary.attention, AttentionState::default());
 
+    // Multi-row idle TUI redraw while `✳` stays the active title must not re-arm working.
+    harness.feeder.send(b"row1\r\nrow2\r\nrow3\r\n".to_vec());
+    eventually(|| {
+        handle
+            .snapshot(
+                ViewportGeneration::new(3).unwrap(),
+                RowRange {
+                    first: koru_session_protocol::RowIndex(0),
+                    count: 6,
+                },
+                20,
+            )
+            .unwrap()
+            .rows
+            .iter()
+            .any(|r| {
+                r.cells
+                    .iter()
+                    .map(|c| c.text.as_str())
+                    .collect::<String>()
+                    .contains("row3")
+            })
+    });
+    assert!(!handle.summary().raw_working);
+
     // OSC 9;4;3 -> OSC 9;4;0 works while attached (Idle on finish, not Completed).
     harness.feeder.send(b"\x1b]9;4;3\x07".to_vec());
     eventually(|| handle.summary().raw_working);
@@ -1106,6 +1132,55 @@ fn raw_title_and_osc_progress_drive_working_then_completed_until_attach() {
     assert_eq!(handle.summary().attention, AttentionState::default());
 
     handle.detach(reattached.lease.token).unwrap();
+    harness.owner.shutdown();
+}
+
+#[test]
+fn managed_turn_lifecycle_publishes_attention_invalidation_while_controller_held() {
+    use koru_session_protocol::{AgentEvent, ManagedState};
+
+    let mut harness = harness();
+    let handle = harness.owner.handle();
+    {
+        let mut state = handle.shared.lock();
+        state.summary.mode = SessionMode::Managed {
+            provider: ProviderKind::from_str("claude").unwrap(),
+        };
+        state.summary.managed = Some(ManagedState::Idle);
+        state.terminal = None;
+    }
+    let attached = handle.attach(viewport(1, 0, 1), 10).unwrap();
+    let lifecycle = handle.subscribe_events();
+    let turn_id = koru_session_protocol::AgentTurnId::mint();
+
+    // Starting a turn notifies lifecycle subscribers so catalogs see `Running`.
+    handle
+        .shared
+        .apply_agent_event(AgentEvent::TurnStarted { turn_id });
+    assert_eq!(handle.summary().managed, Some(ManagedState::Running));
+    assert!(matches!(
+        lifecycle.recv_timeout(Duration::from_millis(50)),
+        Ok(SessionEventUpdate::Event(SequencedSessionEvent {
+            event: SessionEvent::AttentionChanged { .. },
+            ..
+        }))
+    ));
+
+    // Completing while a controller (e.g. the AI chat worker) still holds the
+    // lease must still publish an invalidation event so catalogs clear `Running`.
+    handle
+        .shared
+        .apply_agent_event(AgentEvent::TurnCompleted { turn_id });
+    assert_eq!(handle.summary().managed, Some(ManagedState::Completed));
+    assert!(matches!(
+        lifecycle.recv_timeout(Duration::from_millis(50)),
+        Ok(SessionEventUpdate::Event(SequencedSessionEvent {
+            event: SessionEvent::AttentionChanged { .. },
+            ..
+        }))
+    ));
+
+    handle.detach(attached.lease.token).unwrap();
     harness.owner.shutdown();
 }
 
@@ -1188,4 +1263,150 @@ fn paste_attachment_writes_bracketed_path_without_newline_and_clears_pending() {
     assert!(handle.attachments().is_empty());
 
     harness.owner.shutdown();
+}
+
+#[test]
+fn resuming_with_config_dir_targets_that_home_instead_of_active_account() {
+    use koru_agent_accounts::{Accounts, CLAUDE, CODEX, State};
+
+    let dir = tempfile::tempdir().unwrap();
+    let person = dir.path().join("person");
+    std::fs::create_dir_all(person.join(CLAUDE)).unwrap();
+    std::fs::create_dir_all(person.join(CODEX)).unwrap();
+    let accounts = Accounts::in_root(&dir.path().join("root")).with_person_homes(person.clone());
+
+    let make_ready = |kind: &str| {
+        let acc = accounts.add(kind).unwrap();
+        let id = acc.id.clone();
+        accounts
+            .update(|reg| {
+                reg.accounts.iter_mut().find(|a| a.id == id).unwrap().state = State::Ready;
+            })
+            .unwrap();
+        acc
+    };
+    let claude_a = make_ready(CLAUDE);
+    let claude_b = make_ready(CLAUDE);
+    accounts.set_active(CLAUDE, Some(&claude_b.id)).unwrap();
+    let codex_a = make_ready(CODEX);
+    accounts.set_active(CODEX, Some(&codex_a.id)).unwrap();
+
+    let config = SessionRuntimeConfig::default().with_accounts(accounts.clone());
+    let claude_profile = SessionProfileKey::BuiltIn(BuiltInProfileKey::from_str("claude").unwrap());
+    let codex_profile =
+        SessionProfileKey::BuiltIn(BuiltInProfileKey::from_str("codex-cli").unwrap());
+
+    // Preserve a bridge env var across resolution to make sure nothing drops it.
+    let base_env = || {
+        let mut set = BTreeMap::new();
+        set.insert(OsString::from("KORU_TAB_BRIDGE"), OsString::from("1"));
+        crate::command::EnvironmentPolicy::InheritWith {
+            set,
+            remove: BTreeSet::new(),
+        }
+    };
+
+    // 1. Ordinary raw Claude launch (no resume_config_dir) follows active account `b`.
+    let active_env = config
+        .resolve_raw_environment(&claude_profile, SessionOrigin::Manual, None, base_env())
+        .unwrap();
+    let crate::command::EnvironmentPolicy::InheritWith { set, remove } = active_env else {
+        panic!("expected InheritWith");
+    };
+    assert_eq!(
+        set.get(&OsString::from("CLAUDE_CONFIG_DIR")),
+        Some(&accounts.home(CLAUDE, &claude_b.id).into_os_string())
+    );
+    assert!(remove.contains(&OsString::from("ANTHROPIC_API_KEY")));
+    assert_eq!(
+        set.get(&OsString::from("KORU_TAB_BRIDGE")),
+        Some(&OsString::from("1"))
+    );
+
+    // 2. Resuming a System default Claude session while managed account `b` is active:
+    //    must unset CLAUDE_CONFIG_DIR (D1) and must NOT overwrite with `b`.
+    let default_env = config
+        .resolve_raw_environment(
+            &claude_profile,
+            SessionOrigin::Manual,
+            Some(&person.join(CLAUDE)),
+            base_env(),
+        )
+        .unwrap();
+    let crate::command::EnvironmentPolicy::InheritWith { set, remove } = default_env else {
+        panic!("expected InheritWith");
+    };
+    assert!(!set.contains_key(&OsString::from("CLAUDE_CONFIG_DIR")));
+    assert!(remove.contains(&OsString::from("CLAUDE_CONFIG_DIR")));
+    assert!(!remove.contains(&OsString::from("ANTHROPIC_API_KEY")));
+    assert_eq!(
+        set.get(&OsString::from("KORU_TAB_BRIDGE")),
+        Some(&OsString::from("1"))
+    );
+
+    // 3. Resuming managed account `a`'s session while `b` is active targets `a`.
+    let home_a = accounts.home(CLAUDE, &claude_a.id);
+    let pinned_a_env = config
+        .resolve_raw_environment(
+            &claude_profile,
+            SessionOrigin::Manual,
+            Some(&home_a),
+            base_env(),
+        )
+        .unwrap();
+    let crate::command::EnvironmentPolicy::InheritWith { set, remove } = pinned_a_env else {
+        panic!("expected InheritWith");
+    };
+    assert_eq!(
+        set.get(&OsString::from("CLAUDE_CONFIG_DIR")),
+        Some(&home_a.clone().into_os_string())
+    );
+    assert!(remove.contains(&OsString::from("ANTHROPIC_API_KEY")));
+
+    // 4. Resuming a custom non-default directory sets CLAUDE_CONFIG_DIR to it.
+    let custom = dir.path().join("custom-claude");
+    std::fs::create_dir_all(&custom).unwrap();
+    let custom_env = config
+        .resolve_raw_environment(
+            &claude_profile,
+            SessionOrigin::Manual,
+            Some(&custom),
+            base_env(),
+        )
+        .unwrap();
+    let crate::command::EnvironmentPolicy::InheritWith { set, remove } = custom_env else {
+        panic!("expected InheritWith");
+    };
+    assert_eq!(
+        set.get(&OsString::from("CLAUDE_CONFIG_DIR")),
+        Some(&custom.into_os_string())
+    );
+    assert!(!remove.contains(&OsString::from("CLAUDE_CONFIG_DIR")));
+
+    // 5. Resuming a managed account that needs sign-in refuses with ProviderUnavailable.
+    accounts.mark_needs_sign_in(&claude_a.id).unwrap();
+    let err = config
+        .resolve_raw_environment(
+            &claude_profile,
+            SessionOrigin::Manual,
+            Some(&home_a),
+            base_env(),
+        )
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::ProviderUnavailable);
+
+    // 6. Codex System default resume unsets CODEX_HOME even with an active managed Codex account.
+    let codex_default = config
+        .resolve_raw_environment(
+            &codex_profile,
+            SessionOrigin::Manual,
+            Some(&person.join(CODEX)),
+            base_env(),
+        )
+        .unwrap();
+    let crate::command::EnvironmentPolicy::InheritWith { set, remove } = codex_default else {
+        panic!("expected InheritWith");
+    };
+    assert!(!set.contains_key(&OsString::from("CODEX_HOME")));
+    assert!(remove.contains(&OsString::from("CODEX_HOME")));
 }

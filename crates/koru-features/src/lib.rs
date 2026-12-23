@@ -3,7 +3,7 @@
 //! **Which product surfaces this build shows.**
 //!
 //! Koru shows documents, files and terminal/shell sessions. Cloud sync, agent
-//! sessions, Tasks and Koru AI are on by default; agent views, reminders,
+//! sessions, Koru Projects, Tasks and Koru AI are on by default; agent views, reminders,
 //! canvases and Socials are hidden until switched on. Each flag can be overridden:
 //!
 //! | Flag | Env var | Hides |
@@ -11,7 +11,7 @@
 //! | [`ENABLE_CLOUD_SYNC`] | `KORU_ENABLE_CLOUD_SYNC` | Koru Cloud: sign-in, OAuth, the Cloud page, subscribe pointers |
 //! | [`ENABLE_AGENTS`] | `KORU_ENABLE_AGENTS` | agent sessions as tabs (shell sessions stay); **on unless set off** |
 //! | [`ENABLE_AGENT_VIEWS`] | `KORU_ENABLE_AGENT_VIEWS` | Explore's Agents and Artifacts views (need agents on as well), and re-runs ([`delegate`]) |
-//! | [`ENABLE_CODE`] | `KORU_ENABLE_CODE` | Koru Code (projects, Git worktrees, worktree sessions, files pane; needs agents); **on on nightly/internal, off on stable/beta** |
+//! | [`ENABLE_CODE`] | `KORU_ENABLE_CODE` | Koru Projects (projects, Git worktrees, worktree sessions, files pane; needs agents); **on unless set off** |
 //! | [`ENABLE_TASKS`] | `KORU_ENABLE_TASKS` | the Tasks view and its entry points (`/due` stays) |
 //! | [`ENABLE_AI`] | `KORU_ENABLE_AI` | Koru AI chat and run history (including re-runs with agent views on) |
 //! | [`ENABLE_REMINDERS`] | `KORU_ENABLE_REMINDERS` | the reminders UI (the worker still runs) |
@@ -24,8 +24,8 @@
 //! ## Baked in, with an environment override
 //!
 //! A flag's default is decided when *this crate* is compiled, from
-//! `option_env!` on each `KORU_ENABLE_*` name: Cloud sync, agents, Tasks and
-//! Koru AI are **on** when unset; the other four flags are **off**. The release
+//! `option_env!` on each `KORU_ENABLE_*` name: Cloud sync, agents, Koru
+//! Projects, Tasks and Koru AI are **on** when unset; the other four flags are **off**. The release
 //! tool forwards each of the eight that is set, as `1` or `0`, to
 //! `cargo build` (`koru-release::package::run_cargo`), so a release bakes a
 //! surface on or off by setting it in its environment or in
@@ -76,10 +76,10 @@ pub struct Features {
     /// the Artifacts column. Shown only with [`Self::agents`] on as well —
     /// see [`agent_views`]. With [`Self::ai`] on too, re-runs are available.
     pub agent_views: bool,
-    /// Koru Code: the Code rail view, projects, Git worktrees, worktree
-    /// sessions, worktree headers, and the Code files pane. Shown only with
-    /// [`Self::agents`] on as well — see [`code`]. On by default on nightly
-    /// and local internal/dev builds; hidden on stable and beta.
+    /// Koru Projects: the Projects rail view, projects, Git worktrees,
+    /// worktree sessions, worktree headers, and the files pane. Shown only
+    /// with [`Self::agents`] on as well — see [`code`]. On by default in
+    /// every channel.
     pub code: bool,
     /// The Tasks view and every way into it.
     pub tasks: bool,
@@ -223,14 +223,12 @@ pub const ENABLE_AGENTS: bool = switch_value_or(option_env!("KORU_ENABLE_AGENTS"
 /// `KORU_ENABLE_AGENT_VIEWS=1` shows them. Re-runs and the
 /// "Delete project" menu item follow it too.
 pub const ENABLE_AGENT_VIEWS: bool = switch_value(option_env!("KORU_ENABLE_AGENT_VIEWS"));
-/// Koru Code (projects, Git worktrees, worktree sessions, files pane), as
-/// baked into this build. **On on nightly and local internal/dev builds, off
-/// on stable and beta** when unset; `KORU_ENABLE_CODE=1|0` overrides the
-/// channel default at compile time or run time.
-pub const ENABLE_CODE: bool = switch_value_or(
-    option_env!("KORU_ENABLE_CODE"),
-    channel_enables_code(option_env!("KORU_RELEASE_CHANNEL")),
-);
+/// Koru Projects (projects, Git worktrees, worktree sessions, files pane),
+/// as baked into this build. **On when unset, in every channel** (the user,
+/// 2026-12-20: "it is more than just code"); `KORU_ENABLE_CODE=0` turns it
+/// off at compile time or run time. The switch and the `code` identifiers
+/// keep their names: scripts and release configurations already set them.
+pub const ENABLE_CODE: bool = switch_value_or(option_env!("KORU_ENABLE_CODE"), true);
 /// The Tasks view and its entry points, as baked into this build. **On when
 /// unset** (the review's note, 2026-10-26, QUESTIONS.md E52): the view ships;
 /// `KORU_ENABLE_TASKS=0` bakes it off.
@@ -283,9 +281,9 @@ pub fn agent_views() -> bool {
     let features = features();
     features.agents && features.agent_views
 }
-/// Koru Code (the Code rail view, projects, Git worktrees, worktree sessions,
-/// worktree headers, and the Code files pane) is shown. Needs agents on as
-/// well; defaults on in nightly and local dev builds, off in stable and beta.
+/// Koru Projects (the Projects rail view, projects, Git worktrees, worktree
+/// sessions, worktree headers, and the files pane) is shown. Needs agents on
+/// as well; on by default in every channel.
 pub fn code() -> bool {
     let features = features();
     features.agents && features.code
@@ -410,28 +408,6 @@ pub const fn switch_value(value: Option<&str>) -> bool {
         || eq_ignore_case(bytes, start, len, b"false")
         || eq_ignore_case(bytes, start, len, b"no")
         || eq_ignore_case(bytes, start, len, b"off"))
-}
-
-/// Whether the build channel enables Koru Code when `KORU_ENABLE_CODE` is
-/// unset. Nightly and local internal/dev builds show Code; stable and beta
-/// hide it.
-pub const fn channel_enables_code(channel: Option<&str>) -> bool {
-    let Some(channel) = channel else {
-        return true;
-    };
-    let bytes = channel.as_bytes();
-    let mut start = 0;
-    let mut end = bytes.len();
-    while start < end && bytes[start].is_ascii_whitespace() {
-        start += 1;
-    }
-    while end > start && bytes[end - 1].is_ascii_whitespace() {
-        end -= 1;
-    }
-    let len = end - start;
-    eq_ignore_case(bytes, start, len, b"nightly")
-        || eq_ignore_case(bytes, start, len, b"internal")
-        || eq_ignore_case(bytes, start, len, b"dev")
 }
 
 /// [`switch_value`] with the answer for an unset variable chosen by the

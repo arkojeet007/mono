@@ -3466,7 +3466,13 @@ fn move_to_split_takes_the_right_clicked_tab_to_the_side_its_arrow_names() {
             .expect("the Notes tab");
         assert_ne!(v.tabs().active(), at);
         right_click_tab(&mut v, &mut workspace.ws, at);
-        assert!(v.menu_key(&ch("m")), "its letter opens the sides");
+        // The row has no letter of its own (the stray `M` went when the tab
+        // menu became text-only), so its sides are opened from the row.
+        let menu = v.menu.clone().expect("the menu opened");
+        assert!(
+            v.open_submenu(item_of(&menu, MenuAction::Move)),
+            "Move to split opens its sides"
+        );
         assert!(v.submenu.is_some());
         assert!(v.menu_key(&Key::Named(arrow)));
         let panes: Vec<Vec<String>> = v

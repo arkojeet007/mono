@@ -201,7 +201,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 serde.workspace = true
 serde_json.workspace = true
 # Read-only discovery of local external CLI agent sessions (Codex / Antigravity)
-# for Koru Code's worktree session picker.
+# for Koru Projects's worktree session picker.
 rusqlite.workspace = true
 
 [target.'cfg(windows)'.dependencies]

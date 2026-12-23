@@ -231,6 +231,27 @@ fn a_persisted_list_is_served_while_checking_and_fresh_again_on_the_same_version
 }
 
 #[test]
+fn opencode_capture_replaces_a_filtered_listing_even_on_the_same_version() {
+    let world = World::new(true);
+    let store = Arc::new(MemoryCatalogStore::with_bytes(file(serde_json::json!({
+        "opencode": entry(KORU_VERSION, "2.4.5", &["deepseek/chat"]),
+    }))));
+    let cache = world.cache(store, true);
+    let resolved = [
+        "deepseek/chat",
+        "opencode/beam-free",
+        "amazon-bedrock/deepseek.v3.2",
+    ];
+    observe(
+        &cache,
+        &available("opencode", "2.4.5"),
+        Some(catalog(&resolved)),
+    );
+    assert_eq!(ids(&cache.serve(&kind("opencode")).unwrap()), resolved);
+    assert_eq!(world.calls(), 0);
+}
+
+#[test]
 fn a_new_agent_version_drops_its_entry_and_lists_it_again() {
     let world = World::new(true);
     let store = Arc::new(MemoryCatalogStore::with_bytes(file(serde_json::json!({

@@ -81,7 +81,7 @@ pub(super) enum ColumnPlace {
     /// An AI chat, in the Chats view (AGENTUX I5): `Ctrl+Shift+E` in a chat
     /// tab shows the list with that chat selected and the keyboard on it.
     Chat(koru_ai_ui::ChatId),
-    /// A terminal session or project chat connected to a Koru Code project:
+    /// A terminal session or project chat connected to a Koru Projects project:
     /// `Ctrl+Shift+E` switches to the Code view, expands the project/worktree,
     /// and selects the row in the Code tree.
     CodeItem {
@@ -867,7 +867,7 @@ impl MainView {
     }
 
     /// Resolve a tab's non-document place in the explore column, preferring
-    /// Koru Code for sessions and chats connected to a project.
+    /// Koru Projects for sessions and chats connected to a project.
     fn column_place(&self, view: &TabView) -> Option<ColumnPlace> {
         if let Some((project, worktree_path, session)) = self.code_place_of_tab(view) {
             return Some(ColumnPlace::CodeItem {

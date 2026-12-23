@@ -957,6 +957,7 @@ fn dropped_images_land_under_the_pointer_in_one_step() {
                 mime: "image/png".into(),
                 width: Some(1600),
                 height: Some(900),
+                display_size: None,
                 name: None,
             },
             koru_workspace_host::PastedImage {
@@ -964,6 +965,7 @@ fn dropped_images_land_under_the_pointer_in_one_step() {
                 mime: "image/png".into(),
                 width: Some(200),
                 height: Some(100),
+                display_size: None,
                 name: None,
             },
         ],

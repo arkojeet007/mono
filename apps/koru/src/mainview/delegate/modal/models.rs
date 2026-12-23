@@ -54,7 +54,18 @@ impl ModelPicker {
                     .models()
                     .iter()
                     .enumerate()
-                    .filter(|(_, model)| model.id.as_str().to_lowercase().contains(query.trim()))
+                    .filter(|(_, model)| {
+                        query.trim().is_empty()
+                            || [
+                                Some(model.id.as_str()),
+                                Some(model.group.as_str()),
+                                model.name.as_ref().map(|name| name.as_str()),
+                                model.group_name.as_ref().map(|name| name.as_str()),
+                            ]
+                            .into_iter()
+                            .flatten()
+                            .any(|field| field.to_lowercase().contains(query.trim()))
+                    })
                     .map(|(index, _)| index)
                     .collect()
             })

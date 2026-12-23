@@ -172,6 +172,9 @@ pub struct CanvasView {
     image_at: Option<CanvasPoint>,
     /// Ctrl+V: the host's clipboard image read is wanted.
     wants_paste: bool,
+    /// The OS display scale (DPI, with app zoom factored out) seen on the last
+    /// draw, so pasted images land at 1:1 physical pixels on HiDPI displays.
+    display_scale: f32,
 }
 
 impl CanvasView {
@@ -203,6 +206,7 @@ impl CanvasView {
             wants_image: None,
             image_at: None,
             wants_paste: false,
+            display_scale: 1.0,
         };
         // **The workflow half is the agents' surface** (ENABLE_AGENTS,
         // koru-features): with agents
@@ -479,7 +483,11 @@ impl CanvasView {
         height: Option<u32>,
     ) -> bool {
         let at = self.image_at.take().unwrap_or_else(|| self.drop_point());
-        self.place_images(ws, at, &[(hash.to_owned(), mime.to_owned(), width, height)])
+        self.place_images(
+            ws,
+            at,
+            &[(hash.to_owned(), mime.to_owned(), width, height, None)],
+        )
     }
 
     /// Images dropped on the window or pasted: where the pointer is, when it
@@ -487,7 +495,7 @@ impl CanvasView {
     pub fn insert_images(
         &mut self,
         ws: &mut WorkspaceDoc,
-        images: &[(String, String, Option<u32>, Option<u32>)],
+        images: &[(String, String, Option<u32>, Option<u32>, Option<u32>)],
     ) -> bool {
         let at = self.drop_point();
         self.place_images(ws, at, images)
@@ -948,6 +956,7 @@ impl View for CanvasView {
         _caret_on: bool,
         _pointer: (f32, f32),
     ) {
+        self.display_scale = koru_draw::image::display_scale(root);
         // The document this tab is over, wherever it is open: the active one,
         // or a background document when this tab is in another pane.
         if let Some(doc) = ws

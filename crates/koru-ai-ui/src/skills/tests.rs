@@ -835,9 +835,11 @@ fn bot_mention_send_stores_the_link_in_the_markdown_and_no_new_field() {
         icon: None,
         choices: vec![crate::ExtraChoice {
             id: cfo.into(),
+            face: None,
             title: "CFO".into(),
             note: None,
         }],
+        ..Default::default()
     });
     for ch in "Ask @".chars() {
         let s = ch.to_string();

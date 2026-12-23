@@ -2062,7 +2062,7 @@ payload!(TerminalTabOpened, "terminal.tab.opened", |self| {
         .attr("kind", AttrValue::Token(self.kind.token().to_string()))
 });
 
-/// Which Koru Code Git operation ran — `terminal.code.operation`'s `operation`
+/// Which Koru Projects Git operation ran — `terminal.code.operation`'s `operation`
 /// vocabulary.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TerminalCodeOp {
@@ -2087,7 +2087,7 @@ impl TerminalCodeOp {
     }
 }
 
-/// Outcome of a Koru Code Git operation — `terminal.code.operation`'s `outcome`
+/// Outcome of a Koru Projects Git operation — `terminal.code.operation`'s `outcome`
 /// vocabulary.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TerminalCodeOutcome {
@@ -2135,7 +2135,7 @@ impl TerminalCodeRefusalReason {
     }
 }
 
-/// `terminal.code.operation`: one Koru Code Git operation reached its answer.
+/// `terminal.code.operation`: one Koru Projects Git operation reached its answer.
 /// Paths, branch names, task text and repository names deliberately have no
 /// field.
 pub struct TerminalCodeOperation {

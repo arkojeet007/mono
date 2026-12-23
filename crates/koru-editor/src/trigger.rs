@@ -427,6 +427,9 @@ pub fn open_for_pill(
         // A mention is a choice from the host's list: nothing to edit in
         // place, and Backspace removes it whole.
         PillKind::Mention | PillKind::Bot(_) | PillKind::Assignment(..) => Overlay::None,
+        // A link to a chat, a project or a terminal session opens what it
+        // names; a caption prompt would overwrite the reference with text.
+        PillKind::Object(_) => Overlay::None,
         // Fall back to today only if the pill somehow has no stored date.
         PillKind::Date => Overlay::Date(DatePicker::for_pill(
             trigger,
@@ -547,6 +550,10 @@ pub fn for_command(engine: &mut TextEngine, trigger: Trigger, cmd: Command) -> O
         // `Dictate` has no sub-picker for a different reason again: it opens no
         // panel at all, ever. It is intercepted with Image and the rest.
         | Command::Dictate
+        // `Assign` hands the row to the window's assignment box, which is
+        // not an overlay of this editor's, and `Chat` to its chat tab.
+        | Command::Assign
+        | Command::Chat
         | Command::Heading(_) => Overlay::None,
     }
 }
@@ -608,6 +615,7 @@ mod tests {
         task_capable: true,
         task: true,
         voice: true,
+        existing_block: true,
     };
     use crate::body::Body;
     use koru_core::WorkspaceId;

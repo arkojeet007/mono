@@ -193,6 +193,7 @@ pub fn animating(pending: &[PendingImage], reduced_motion: bool) -> bool {
 pub fn mip_side(view: &ViewState) -> impl Fn(u32, u32) -> u32 + Send + Sync + 'static {
     let layout_w = view.view_mode.effective_w(view.viewport.0);
     let scale = view.drawn_scale;
+    let display_scale = view.display_scale;
     move |width, height| {
         let image = ImageRef {
             hash: BlobHash(String::new()),
@@ -201,7 +202,7 @@ pub fn mip_side(view: &ViewState) -> impl Fn(u32, u32) -> u32 + Send + Sync + 's
             height: Some(height),
             display: None,
         };
-        let (dw, dh) = rowlayout::image_display_size(&image, layout_w);
+        let (dw, dh) = rowlayout::image_display_size(&image, layout_w, display_scale);
         crate::draw::mip_wanted(dw, dh, scale)
     }
 }
@@ -237,7 +238,7 @@ fn before_row(body: &Body, pending: &PendingImage) -> usize {
 
 /// Resolve every pending image to the room it holds, before the rows are
 /// positioned. Free when nothing is loading.
-pub fn reserve(body: &mut Body, pending: &[PendingImage], layout_w: f32) {
+pub fn reserve(body: &mut Body, pending: &[PendingImage], layout_w: f32, display_scale: f32) {
     if pending.is_empty() {
         body.reserved.clear();
         return;
@@ -246,10 +247,11 @@ pub fn reserve(body: &mut Body, pending: &[PendingImage], layout_w: f32) {
     let mut reserved: Vec<Reserved> = pending
         .iter()
         .map(|one| {
-            let sizes: &[(u32, u32)] = if one.sizes.is_empty() {
-                &[UNSIZED]
+            let (sizes, scale): (&[(u32, u32)], f32) = if one.sizes.is_empty() {
+                // `UNSIZED` is a logical guess until real pixel dimensions arrive.
+                (&[UNSIZED], 1.0)
             } else {
-                &one.sizes
+                (&one.sizes, display_scale)
             };
             let mut y = 0.0;
             let mut blocks = Vec::with_capacity(sizes.len());
@@ -264,7 +266,7 @@ pub fn reserve(body: &mut Body, pending: &[PendingImage], layout_w: f32) {
                     height: Some(height),
                     display: None,
                 };
-                let (x, w, h) = rowlayout::image_display_box(&image, Align::Start, layout_w);
+                let (x, w, h) = rowlayout::image_display_box(&image, Align::Start, layout_w, scale);
                 y += theme::IMAGE_PAD;
                 blocks.push(Rect::new(x, y, w, h));
                 y += h.max(line) + theme::TASK_GAP + theme::IMAGE_PAD;

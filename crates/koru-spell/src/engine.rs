@@ -38,7 +38,7 @@ impl SpellProvider for SpellbookDictionary {
         if word.len() > spellbook::MAX_WORD_LEN {
             return true;
         }
-        self.dictionary.check(word)
+        is_koru_word(word) || self.dictionary.check(word)
     }
 
     fn suggest(&self, word: &str, limit: usize) -> Vec<String> {
@@ -47,4 +47,14 @@ impl SpellProvider for SpellbookDictionary {
         suggestions.truncate(limit);
         suggestions
     }
+}
+
+/// Shared vocabulary across languages, independent of downloaded dictionaries.
+/// Accept both Unicode forms of the macron without normalizing every token.
+fn is_koru_word(word: &str) -> bool {
+    word.eq_ignore_ascii_case("koru")
+        || word.eq_ignore_ascii_case("maori")
+        || word.eq_ignore_ascii_case("Māori")
+        || word.eq_ignore_ascii_case("MĀORI")
+        || word.eq_ignore_ascii_case("ma\u{304}ori")
 }

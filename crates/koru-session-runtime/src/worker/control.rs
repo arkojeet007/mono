@@ -45,6 +45,12 @@ pub(super) fn control_loop(
         loop {
             match receiver.next() {
                 ControlAction::Resize(size) => {
+                    {
+                        let mut state = shared.lock();
+                        if let Some(terminal) = state.terminal.as_mut() {
+                            terminal.activity.on_control_redraw(Instant::now());
+                        }
+                    }
                     if transport.resize(size).is_err() {
                         let _ = transport.terminate();
                         shared.finish(
