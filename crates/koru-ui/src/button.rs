@@ -654,6 +654,65 @@ pub fn draw_failed_outline(scene: &mut Scene, root: Affine, r: Rect) {
     );
 }
 
+/// The three browser sign-in methods offered by Cloud account surfaces.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SignInMethod {
+    Google,
+    Apple,
+    Email,
+}
+
+impl SignInMethod {
+    pub const ALL: [Self; 3] = [Self::Google, Self::Apple, Self::Email];
+
+    pub fn label(self, lang: koru_i18n::Lang) -> &'static str {
+        use koru_i18n::Key;
+        koru_i18n::t(
+            lang,
+            match self {
+                Self::Google => Key::CloudSignInAction,
+                Self::Apple => Key::A11yFirstRunSignInApple,
+                Self::Email => Key::WelcomeModalEmailSignInLink,
+            },
+        )
+    }
+
+    /// Both account surfaces measure the same branded buttons. A dialog keeps
+    /// email on a separate line; the Settings page can use the rest of its row.
+    pub fn rects(
+        engine: &mut TextEngine,
+        lang: koru_i18n::Lang,
+        area: Rect,
+        inline_email: bool,
+    ) -> [Rect; 3] {
+        let gap = 8.0;
+        let width = (button_width(engine, Self::Google.label(lang))
+            .max(button_width(engine, Self::Apple.label(lang)))
+            + 28.0)
+            .min(area.w);
+        let pair_fits = 2.0 * width + gap <= area.w;
+        let google = Rect::new(area.x, area.y, width, H);
+        let apple = if pair_fits {
+            Rect::new(area.x + width + gap, area.y, width, H)
+        } else {
+            Rect::new(area.x, area.y + H + gap, width, H)
+        };
+        let style = theme::role::meta();
+        let email_w = engine
+            .simple_layout(Self::Email.label(lang), style)
+            .width()
+            .min(area.w);
+        let email_h = style.metrics.line_height;
+        let x = apple.x + apple.w + gap;
+        let email = if inline_email && pair_fits && x + email_w <= area.x + area.w {
+            Rect::new(x, area.y + (H - email_h) * 0.5, email_w, email_h)
+        } else {
+            Rect::new(area.x, apple.y + H + gap, email_w, email_h)
+        };
+        [google, apple, email]
+    }
+}
+
 /// Draw the provider-neutral secondary button with Google's required colored
 /// `G` mark. The provider decoration lives with the shared button recipe so an
 /// onboarding or account surface cannot grow its own almost-matching copy.

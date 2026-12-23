@@ -717,54 +717,23 @@ impl ManageView {
 
     fn lay_cloud_providers(&mut self, column: Rect, y: &mut f32, controls: &mut Vec<Placed>) {
         let lang = crate::format::lang();
-        let google = koru_i18n::t(lang, TextKey::CloudSignInAction);
-        let apple = koru_i18n::t(lang, TextKey::A11yFirstRunSignInApple);
-        let email = koru_i18n::t(lang, TextKey::WelcomeModalEmailSignInLink);
-        // Both provider buttons include an 18px brand mark and a 10px gap.
-        let w = (button::button_width(&mut self.engine, google)
-            .max(button::button_width(&mut self.engine, apple))
-            + 28.0)
-            .min(column.w);
-        let side_by_side = 2.0 * w + BUTTON_GAP <= column.w;
-        let mut x = column.x;
-        *y += GAP;
-        for (control, label, look) in [
-            (Control::CloudGoogle, google, Look::Google),
-            (Control::CloudApple, apple, Look::Apple),
-        ] {
-            if !side_by_side && control == Control::CloudApple {
-                *y += button::H + BUTTON_GAP;
-            }
+        let area = Rect::new(column.x, *y + GAP, column.w, 0.0);
+        let rects = button::SignInMethod::rects(&mut self.engine, lang, area, true);
+        for ((method, rect), (control, look)) in
+            button::SignInMethod::ALL.into_iter().zip(rects).zip([
+                (Control::CloudGoogle, Look::Google),
+                (Control::CloudApple, Look::Apple),
+                (Control::CloudEmail, Look::Link),
+            ])
+        {
+            *y = (*y).max(rect.y + rect.h);
             controls.push(Placed {
                 control,
-                rect: Rect::new(x, *y, w, button::H),
-                label: label.into(),
+                rect,
+                label: method.label(lang).into(),
                 look,
             });
-            if side_by_side {
-                x += w + BUTTON_GAP;
-            }
         }
-        let style = theme::role::meta();
-        let link_w = self
-            .engine
-            .simple_layout(email, style)
-            .width()
-            .min(column.w);
-        let line = style.metrics.line_height;
-        let inline = side_by_side && x + link_w <= column.x + column.w;
-        let rect = if inline {
-            Rect::new(x, *y + (button::H - line) * 0.5, link_w, line)
-        } else {
-            Rect::new(column.x, *y + button::H + BUTTON_GAP, link_w, line)
-        };
-        *y = (*y + button::H).max(rect.y + rect.h);
-        controls.push(Placed {
-            control: Control::CloudEmail,
-            rect,
-            label: email.into(),
-            look: Look::Link,
-        });
     }
 
     /// While a subscription is offered: a captioned card of what it brings,

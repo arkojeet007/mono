@@ -17057,6 +17057,10 @@ impl View for MainView {
         &mut self,
         failure: koru_workspace_host::account_ui::CommandFailure,
     ) -> bool {
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        if self.cloud_account_command_failed(failure) {
+            return true;
+        }
         self.each_tab_mut(|tab| match &mut tab.view {
             TabView::Settings(crate::settings_view::SettingsView { manage: view, .. }) => {
                 view.delegate(|c| c.account_command_failed(failure))
@@ -17069,6 +17073,10 @@ impl View for MainView {
         &mut self,
         admission: koru_workspace_host::account_ui::CommandAdmission,
     ) -> bool {
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        if self.cloud_account_command_admitted(admission) {
+            return true;
+        }
         let changed = self.each_tab_mut(|tab| match &mut tab.view {
             TabView::Settings(crate::settings_view::SettingsView { manage: view, .. }) => {
                 view.delegate(|c| c.account_command_admitted(admission))
@@ -17156,6 +17164,8 @@ impl View for MainView {
                 owner_scope: self.account_scope,
                 command: koru_agent_wire::AccountCommand::ReconcileProfileLifecycles,
             });
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        let changed = changed | self.update_cloud_account_prompt();
         changed | explore_changed | reconciled | self.drain_manage_profiles_request()
     }
 
@@ -18941,7 +18951,8 @@ impl View for MainView {
             // The same for the Bots roster: only while an answer is owed to
             // a roster that is showing.
             ((self.explore.showing_bots() || self.object_links_want_bots())
-                && self.explore.bots_awaiting() || self.explore.bots().room_change_pending())
+                && self.explore.bots_awaiting()
+                || self.explore.bots().room_change_pending())
             .then(|| {
                 (
                     Instant::now() + std::time::Duration::from_millis(50),

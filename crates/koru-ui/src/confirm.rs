@@ -122,6 +122,8 @@ enum Hit {
 }
 
 pub struct Confirm {
+    signin_lang: Option<koru_i18n::Lang>,
+    chosen_method: Option<button::SignInMethod>,
     review: Option<Box<Review>>,
     options: Option<Box<Options>>,
     title: String,
@@ -230,6 +232,9 @@ impl Confirm {
     }
 
     pub fn option_enabled(&self, i: usize) -> bool {
+        if self.signin_lang.is_some() {
+            return i < button::SignInMethod::ALL.len();
+        }
         if self.picker_page().is_some() {
             return self.review_enabled(i);
         }
@@ -256,6 +261,10 @@ impl Confirm {
     }
 
     pub fn activate_option(&mut self, i: usize) -> bool {
+        if self.signin_lang.is_some() {
+            self.chosen_method = button::SignInMethod::ALL.get(i).copied();
+            return self.chosen_method.is_some();
+        }
         if !self.option_enabled(i) {
             return false;
         }
@@ -297,6 +306,16 @@ impl Confirm {
         engine: &mut TextEngine,
         viewport: (f32, f32),
     ) -> Vec<(&str, Option<bool>, Rect)> {
+        if let Some(lang) = self.signin_lang {
+            let body = self.body_rect(engine, viewport);
+            let area = Rect::new(body.x, body.y + body.h + 12.0, body.w, 0.0);
+            let rects = button::SignInMethod::rects(engine, lang, area, false);
+            return button::SignInMethod::ALL
+                .into_iter()
+                .zip(rects)
+                .map(|(method, rect)| (method.label(lang), None, rect))
+                .collect();
+        }
         if self.review.is_none() && self.options.is_none() {
             return vec![];
         }
@@ -343,6 +362,8 @@ impl Confirm {
         cancel_label: impl Into<String>,
     ) -> Self {
         Self {
+            signin_lang: None,
+            chosen_method: None,
             review: None,
             options: None,
             title: title.into(),
@@ -516,6 +537,24 @@ impl Confirm {
             .collect()
     }
 
+    /// The Cloud provider controls stand inside the existing modal and participate
+    /// in its normal keyboard, hit-testing and accessibility order.
+    pub fn for_sign_in(title: &str, body: &str, lang: koru_i18n::Lang) -> Self {
+        let mut dialog = Self::asking(
+            title,
+            body,
+            "",
+            koru_i18n::t(lang, koru_i18n::Key::RunCancelAction),
+        )
+        .declaring_no_default();
+        dialog.signin_lang = Some(lang);
+        dialog
+    }
+
+    pub fn take_sign_in_method(&mut self) -> Option<button::SignInMethod> {
+        self.chosen_method.take()
+    }
+
     pub fn title(&self) -> &str {
         &self.title
     }
@@ -559,7 +598,25 @@ impl Confirm {
                 .simple_layout_wrapped(s, theme::role::meta(), Self::body_w(panel_w))
                 .height()
         });
-        PAD + title + 8.0 + body + self.review_height() + options + notice + 18.0 + button::H + PAD
+        let providers = self.signin_lang.map_or(0.0, |lang| {
+            let [_, _, email] = button::SignInMethod::rects(
+                engine,
+                lang,
+                Rect::new(0.0, 0.0, Self::body_w(panel_w), 0.0),
+                false,
+            );
+            12.0 + email.y + email.h
+        });
+        PAD + providers
+            + title
+            + 8.0
+            + body
+            + self.review_height()
+            + options
+            + notice
+            + 18.0
+            + button::H
+            + PAD
     }
 
     pub fn panel(&self, engine: &mut TextEngine, viewport: (f32, f32)) -> Rect {
@@ -573,6 +630,9 @@ impl Confirm {
     /// leftmost and the corner answer always rightmost; the alternative,
     /// when there is one, sits between them.
     fn hits(&self) -> Vec<Hit> {
+        if self.confirm_label.is_empty() {
+            return vec![Hit::Cancel];
+        }
         match self.alternative_label {
             Some(_) => vec![Hit::Cancel, Hit::Alternative, Hit::Confirm],
             None => vec![Hit::Cancel, Hit::Confirm],
@@ -640,7 +700,8 @@ impl Confirm {
             | Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown) => {
                 let mut hits = self.hits();
                 hits.retain(|h| *h != Hit::Confirm || self.confirm_enabled());
-                let count = self.review_count()
+                let count = self.signin_lang.map_or(0, |_| 3)
+                    + self.review_count()
                     + self
                         .visible_options()
                         .map_or(0, |o| o.visible() + o.actions.len());
@@ -798,6 +859,41 @@ impl Confirm {
             );
         }
 
+        if let Some(lang) = self.signin_lang {
+            for (i, (label, _, rect)) in self
+                .option_controls(engine, viewport)
+                .into_iter()
+                .enumerate()
+            {
+                let hot = self.hover == Some(Hit::Option(i));
+                let focused = self.focused_option() == Some(i);
+                match button::SignInMethod::ALL[i] {
+                    button::SignInMethod::Google => {
+                        button::draw_google_button(scene, root, engine, rect, label, hot, focused)
+                    }
+                    button::SignInMethod::Apple => button::draw_apple_button(
+                        scene, root, engine, rect, label, hot, focused, true,
+                    ),
+                    button::SignInMethod::Email => {
+                        let line = engine.simple_layout(
+                            button::SignInMethod::Email.label(lang),
+                            theme::role::meta(),
+                        );
+                        scene::draw_layout_first_line(
+                            scene,
+                            root,
+                            &line,
+                            rect.x,
+                            rect.y,
+                            Some(p.accent),
+                        );
+                        if focused {
+                            button::focus_stroke(scene, root, p, rect, 4.0, 1.0);
+                        }
+                    }
+                }
+            }
+        }
         self.draw_review(scene, root, engine, viewport);
         if let Some(o) = self.visible_options() {
             let controls = self.option_controls(engine, viewport);

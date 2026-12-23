@@ -122,8 +122,10 @@ impl Confirm {
         self.picker().filter(|p| p.open).map(|p| p.start / PAGE)
     }
     pub fn confirm_enabled(&self) -> bool {
-        self.picker()
-            .is_none_or(|p| !p.open && p.selected.is_some())
+        !self.confirm_label.is_empty()
+            && self
+                .picker()
+                .is_none_or(|p| !p.open && p.selected.is_some())
     }
     pub(in crate::confirm) fn picker_controls(
         &self,

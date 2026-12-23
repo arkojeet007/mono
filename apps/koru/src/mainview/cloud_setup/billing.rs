@@ -245,7 +245,7 @@ impl MainView {
             return false;
         }
         let Some(owner) = self.move_account() else {
-            self.cloud_choice_signed_in();
+            self.cloud_choice_signed_in(super::CloudEntry::Checkout);
             return true;
         };
         let sandbox = self.cloud_watch.billing.as_mut().unwrap();

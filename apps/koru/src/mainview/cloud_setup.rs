@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! Windows operator preview. Preparing a runtime does not change Bot ownership.
+mod account;
 pub(super) mod billing;
 pub(super) mod grok;
 mod pod_names;
 mod signin;
+pub(super) use account::CloudEntry;
 mod timeline;
 use super::{Instant, MainView, ToastPayload};
 use crate::cloud_desktop::routes::Routes;
@@ -522,6 +524,8 @@ pub(super) enum Check {
 }
 
 pub(super) struct Watch {
+    account_prompt: Option<account::Prompt>,
+    cancelled_starts: Vec<koru_workspace_host::account_ui::CommandSubmissionId>,
     // Targeted session display data only. Never place this in a route or ticket.
     sync_email: Option<((u64, String), String)>,
     billing: Option<billing::Sandbox>,
@@ -736,6 +740,8 @@ impl Watch {
             changes,
             billing: billing::Sandbox::configured(),
             moves: Default::default(),
+            account_prompt: None,
+            cancelled_starts: Vec::new(),
             move_accounts: Default::default(),
             sync_email: None,
             attempts: Default::default(),
@@ -792,7 +798,11 @@ impl MainView {
         Some((account.active_scope, id.clone()))
     }
 
-    pub(super) fn authorize_cloud_move(&mut self, bot: uuid::Uuid) -> bool {
+    pub(super) fn authorize_cloud_move(
+        &mut self,
+        bot: uuid::Uuid,
+        action: super::MenuAction,
+    ) -> bool {
         if let Some(account) = self.move_account() {
             if self.sync_email().is_none() {
                 self.ask_pane(koru_workspace_host::PaneRequest::AccountOwned {
@@ -804,7 +814,7 @@ impl MainView {
             return true;
         }
         self.cloud_watch.move_accounts.remove(&bot);
-        self.cloud_choice_signed_in()
+        self.cloud_choice_signed_in(CloudEntry::Move(bot, action))
     }
 
     fn sync_email(&self) -> Option<&str> {
@@ -835,39 +845,6 @@ impl MainView {
         {
             dialog.update_detail(0, email.to_owned());
             return true;
-        }
-        false
-    }
-
-    pub(super) fn cloud_choice_signed_in(&mut self) -> bool {
-        use crate::cloud_desktop::words::{self, word};
-        if self.move_account().is_some() {
-            return true;
-        }
-        if self.confirm.is_none() {
-            use koru_agent_wire::AccountStage;
-            let (title, body, action) = match self.account_state.stage {
-                AccountStage::Restoring | AccountStage::Refreshing | AccountStage::Unavailable => (
-                    "Check your Koru Cloud connection",
-                    "Koru couldn’t verify your account yet. Your bot will stay on this computer.",
-                    "Cloud settings",
-                ),
-                _ => (
-                    word(&words::SETUP),
-                    word(&words::SETUP_BODY),
-                    word(&words::OPEN_SYNC),
-                ),
-            };
-            self.confirm = Some((
-                koru_ui::Confirm::asking(
-                    title,
-                    body,
-                    action,
-                    koru_i18n::t(crate::format::lang(), koru_i18n::Key::RunCancelAction),
-                )
-                .declaring_no_default(),
-                super::trash::ConfirmSubject::SignInForCloudMove,
-            ));
         }
         false
     }
@@ -1117,7 +1094,7 @@ impl MainView {
             if authorized.is_none() || authorized != self.move_account().as_ref() {
                 if let Some(id) = bot {
                     self.cloud_watch.stage(id, Stage::Failed);
-                    if !self.authorize_cloud_move(id) {
+                    if !self.authorize_cloud_move(id, super::MenuAction::RouteGrokChat) {
                         return true;
                     }
                 }

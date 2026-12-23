@@ -751,7 +751,8 @@ impl MainView {
             && let Some(i) = menus::confirm_option(self, target)
             && let Some((dialog, _)) = self.confirm.as_mut()
         {
-            return dialog.activate_option(i);
+            let activated = dialog.activate_option(i);
+            return activated | self.settle_confirm_outcome(koru_ui::confirm::Outcome::Keep);
         }
         // **An answer of the window's confirmation**, clicked: answered as a
         // press on it is, and the drain that follows a press runs too.

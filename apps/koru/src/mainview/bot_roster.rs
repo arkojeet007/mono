@@ -130,7 +130,7 @@ impl MainView {
         };
         let Some(bot) = view.bot() else { return false };
         let tab = tab.id;
-        if !self.authorize_cloud_move(bot.as_uuid()) {
+        if !self.authorize_cloud_move(bot.as_uuid(), MenuAction::RouteGrokChat) {
             return true;
         }
         if !self.chat_move_enabled(bot.as_uuid(), MenuAction::RouteGrokChat) {
@@ -314,7 +314,7 @@ impl MainView {
             return self.begin_plan_test();
         }
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
-        if preparing && !self.authorize_cloud_move(bot.as_uuid()) {
+        if preparing && !self.authorize_cloud_move(bot.as_uuid(), action) {
             return true;
         }
         #[cfg(all(windows, feature = "cloud-bot-preview"))]

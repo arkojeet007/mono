@@ -8159,7 +8159,8 @@ connections separately.
 In the Windows preview, choose **Move to cloud** from the Bot’s menu or
 from **Profile** in its context pane. Check the source workspace, Koru
 Cloud sync account and destination Pod. If Koru asks for a Koru account,
-open sync settings to sign in or create a free account, then start the move again. Signing in to
+choose Google, Apple, or email in the dialog. Complete sign-in in your browser
+and return to Koru to continue with the same Bot. Signing in to
 an agent such as Claude leaves your Koru account unchanged.
 
 For OpenCode, pick an integration and a named model in the Bot's main

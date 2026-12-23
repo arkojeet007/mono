@@ -385,9 +385,14 @@ fn cloud_choice_preserves_the_offline_draft_and_requires_sign_in() {
     let draft = v.first_bot.dialog.as_ref().unwrap();
     assert_eq!(draft.name(), "Scout");
     assert!(!draft.cloud);
-    v.account_state.stage = AccountStage::SignedIn;
-    v.account_state.active_account_id = Some("test".into());
     assert!(v.settle_new_bot(Outcome::ChooseCloud));
+    assert!(v.start_cloud_account_method(koru_ui::button::SignInMethod::Google));
+    let mut signed_in = v.account_state.clone();
+    signed_in.stage = AccountStage::SignedIn;
+    signed_in.active_account_id = Some("test".into());
+    koru_workspace_host::View::set_account_state(&mut v, signed_in);
+    assert!(v.confirm.is_none());
+    assert_eq!(v.first_bot.dialog.as_ref().unwrap().name(), "Scout");
     assert!(v.first_bot.dialog.as_ref().unwrap().cloud);
     assert!(v.first_bot.dialog.as_ref().unwrap().checkout);
 }

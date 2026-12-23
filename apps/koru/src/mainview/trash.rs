@@ -557,6 +557,12 @@ impl MainView {
 
     /// Turn the dialog's answer into an action, and drop the dialog.
     pub(super) fn settle_confirm_outcome(&mut self, out: koru_ui::confirm::Outcome) -> bool {
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        if let Some((dialog, ConfirmSubject::SignInForCloudMove)) = self.confirm.as_mut()
+            && let Some(method) = dialog.take_sign_in_method()
+        {
+            return self.start_cloud_account_method(method);
+        }
         match out {
             koru_ui::confirm::Outcome::Keep => false,
             koru_ui::confirm::Outcome::Cancel => self.settle_confirm(false),
@@ -1041,11 +1047,8 @@ impl MainView {
             return true;
         }
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
-        if subject == ConfirmSubject::SignInForCloudMove
-            && std::mem::take(&mut self.first_bot.cloud_prompt)
-            && !confirmed
-        {
-            return self.open_new_bot_dialog();
+        if subject == ConfirmSubject::SignInForCloudMove {
+            return self.answer_cloud_account(confirmed);
         }
         if !confirmed {
             // Cancelling clears the request as well as the dialog — a pending
@@ -1066,7 +1069,7 @@ impl MainView {
         match subject {
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             ConfirmSubject::SignInForCloudMove => {
-                return self.open_manage(crate::manage::Page::Cloud);
+                unreachable!("handled above");
             }
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             ConfirmSubject::TestBotPlan(prompt) => return self.answer_plan_test(prompt, false),

@@ -120,31 +120,47 @@ fn pod_choice_binds_the_visible_identity_without_granting_tools() {
 }
 
 #[test]
-fn signed_out_move_offers_the_welcome_cloud_page_before_any_preparation() {
-    use crate::mainview::{MenuAction, TabView, trash::ConfirmSubject};
-    let (mut view, _) = crate::mainview::harness::on_document();
-    let bot = BotId::mint();
-    view.account_state.stage = koru_agent_wire::AccountStage::SignedOut;
-    for accept in [false, true] {
+fn signed_out_move_offers_each_browser_method_without_leaving_the_bot() {
+    use crate::mainview::{MenuAction, trash::ConfirmSubject};
+    use koru_agent_wire::AccountCommand;
+    for index in 0..3 {
+        let (mut view, _) = crate::mainview::harness::on_document();
+        let bot = BotId::mint();
+        view.account_state.stage = koru_agent_wire::AccountStage::SignedOut;
         let before = view.tabs().active_tab().id;
         assert!(view.choose_bot_roster_action(Some(bot), MenuAction::RouteGrokChat));
-        assert!(matches!(
-            view.confirm,
-            Some((_, ConfirmSubject::SignInForCloudMove))
-        ));
-        assert_eq!(
-            view.confirm.as_ref().unwrap().0.title(),
-            "Koru Cloud needs a Koru account"
-        );
-        assert!(view.settle_confirm(accept));
-        if accept {
-            assert!(matches!(
-                view.tabs().active_tab().view,
-                TabView::Settings(_)
-            ));
-        } else {
-            assert_eq!(view.tabs().active_tab().id, before);
-        }
+        let (dialog, ConfirmSubject::SignInForCloudMove) = view.confirm.as_mut().unwrap() else {
+            panic!()
+        };
+        let controls = dialog.option_controls(&mut view.engine, view.viewport);
+        assert_eq!(controls.len(), 3);
+        assert_eq!(controls[0].2.y, controls[1].2.y);
+        assert!(controls[2].2.y >= controls[0].2.y + controls[0].2.h);
+        assert!(dialog.activate_option(index));
+        assert!(view.settle_confirm_outcome(koru_ui::confirm::Outcome::Keep));
+        assert!(view.pane_requests.iter().any(|req| matches!(
+            (index, req),
+            (
+                0,
+                koru_workspace_host::PaneRequest::AccountTracked {
+                    command: AccountCommand::StartGoogle { .. },
+                    ..
+                }
+            ) | (
+                1,
+                koru_workspace_host::PaneRequest::AccountTracked {
+                    command: AccountCommand::StartApple { .. },
+                    ..
+                }
+            ) | (
+                2,
+                koru_workspace_host::PaneRequest::AccountTracked {
+                    command: AccountCommand::StartEmailBrowser { .. },
+                    ..
+                }
+            )
+        )));
+        assert_eq!(view.tabs().active_tab().id, before);
         assert!(view.bot_roster_action.is_none());
         assert!(view.cloud_check.is_none() && view.cloud_watch.moves.is_empty());
     }
@@ -262,7 +278,9 @@ fn cloud_move_cannot_cross_accounts_between_confirmation_and_launch() {
     );
     view.account_state.stage = koru_agent_wire::AccountStage::SignedIn;
     view.account_state.active_account_id = Some("first".into());
-    assert!(view.authorize_cloud_move(bot.id.as_uuid()));
+    assert!(
+        view.authorize_cloud_move(bot.id.as_uuid(), crate::mainview::MenuAction::RouteGrokChat)
+    );
     view.account_state.active_account_id = Some("second".into());
     view.start_check(Ok(selector), Some((1, Box::new(bot))), false, None);
     assert!(view.cloud_check.is_none() && view.cloud_watch.moves.is_empty());
@@ -282,7 +300,7 @@ fn shared_cloud_signin_rechecks_the_approved_bot_after_switching_tabs() {
     let id = bot.id.as_uuid();
     view.account_state.stage = koru_agent_wire::AccountStage::SignedIn;
     view.account_state.active_account_id = Some("original".into());
-    assert!(view.authorize_cloud_move(id));
+    assert!(view.authorize_cloud_move(id, crate::mainview::MenuAction::RouteGrokChat));
     assert!(view.open_bot_tab(bot.clone().into()));
     let tab = view.tabs().active_tab().id;
     let original = view.asking_bot_tab_mut(tab, bot.id).unwrap();
