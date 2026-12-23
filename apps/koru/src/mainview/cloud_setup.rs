@@ -3,6 +3,7 @@
 //! Windows operator preview. Preparing a runtime does not change Bot ownership.
 mod account;
 pub(super) mod billing;
+pub(super) mod bulk;
 pub(super) mod grok;
 mod pod_names;
 mod signin;
@@ -524,6 +525,7 @@ pub(super) enum Check {
 }
 
 pub(super) struct Watch {
+    batch: Option<bulk::Batch>,
     account_prompt: Option<account::Prompt>,
     cancelled_starts: Vec<koru_workspace_host::account_ui::CommandSubmissionId>,
     // Targeted session display data only. Never place this in a route or ticket.
@@ -738,6 +740,7 @@ impl Watch {
         }
         Self {
             changes,
+            batch: None,
             billing: billing::Sandbox::configured(),
             moves: Default::default(),
             account_prompt: None,
@@ -1229,7 +1232,10 @@ impl MainView {
     }
 
     pub(super) fn maintain_cloud_check(&mut self) -> bool {
-        self.maintain_foreground_check() | self.maintain_shared_moves() | self.finish_pod_return()
+        self.maintain_foreground_check()
+            | self.maintain_shared_moves()
+            | self.finish_pod_return()
+            | self.advance_bulk_move()
     }
 
     fn maintain_shared_moves(&mut self) -> bool {

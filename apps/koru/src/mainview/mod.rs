@@ -5395,6 +5395,8 @@ impl MainView {
                         && self.chat_move_enabled(bot.as_uuid(), action)
                 }
                 #[cfg(all(windows, feature = "cloud-bot-preview"))]
+                (None, MenuAction::MoveAllBots { local }) => self.bulk_move_available(local),
+                #[cfg(all(windows, feature = "cloud-bot-preview"))]
                 (None, MenuAction::BotTeamPause(_)) if !self.cloud_watch.routes.is_empty() => false,
                 #[cfg(all(windows, feature = "cloud-bot-preview"))]
                 (

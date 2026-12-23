@@ -396,6 +396,10 @@ pub enum MenuAction {
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
     MoveLocal,
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    MoveAllBots {
+        local: bool,
+    },
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
     SwitchCloudMode {
         light: bool,
     },
@@ -1393,6 +1397,10 @@ impl MenuAction {
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             MenuAction::MoveLocal => "Move local",
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            MenuAction::MoveAllBots { local: true } => "Move all bots to this device",
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            MenuAction::MoveAllBots { local: false } => "Move all bots to the cloud",
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
             MenuAction::SwitchCloudMode { light: true } => "Downgrade to Light",
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             MenuAction::SwitchCloudMode { light: false } => "Upgrade to Desktop",
@@ -2023,7 +2031,9 @@ impl MenuAction {
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             MenuAction::ControlCloud => Some(koru_draw::icons::CURSOR),
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
-            MenuAction::MoveLocal => Some(koru_draw::icons::DESKTOP),
+            MenuAction::MoveLocal | MenuAction::MoveAllBots { local: true } => {
+                Some(koru_draw::icons::DESKTOP)
+            }
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             MenuAction::SwitchCloudMode { light } => Some(if light {
                 koru_draw::icons::CLOUD
@@ -2031,7 +2041,9 @@ impl MenuAction {
                 koru_draw::icons::DESKTOP
             }),
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
-            MenuAction::RouteGrokChat => Some(koru_draw::icons::CLOUD),
+            MenuAction::RouteGrokChat | MenuAction::MoveAllBots { local: false } => {
+                Some(koru_draw::icons::CLOUD)
+            }
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             MenuAction::TestPodCheckout => Some(koru_draw::icons::CLOUD),
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
@@ -2238,6 +2250,7 @@ impl koru_ui::MenuItem for MenuAction {
             self,
             Self::ControlCloud
                 | Self::MoveLocal
+                | Self::MoveAllBots { .. }
                 | Self::RouteGrokChat
                 | Self::TestPodCheckout
                 | Self::RouteLocalVm
@@ -2521,6 +2534,12 @@ pub(super) fn bots_menu_items(archived: bool, team: Option<koru_i18n::Key>) -> V
         BotArchived(archived),
         OpenTrash,
     ];
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    items.extend([
+        Divider,
+        MoveAllBots { local: true },
+        MoveAllBots { local: false },
+    ]);
     if let Some(words) = team {
         items.extend([Divider, BotTeamPause(words)]);
     }

@@ -947,6 +947,61 @@ fn one_cloud_check_per_window_with_an_in_app_result() {
 
 #[cfg(all(windows, feature = "cloud-bot-preview"))]
 #[test]
+fn bulk_return_confirms_scope_and_stops_after_a_failed_bot() {
+    use crate::cloud_desktop::routes::Routes;
+    use crate::mainview::cloud_setup::{Check, Progress, Stage};
+    let (mut v, _) = on_bots();
+    let alpha = a_bot(&v, "Alpha");
+    let beta = a_bot(&v, "Beta");
+    let local = a_bot(&v, "Already local");
+    let foreign =
+        crate::bots::tests::bot(BotId::mint(), WorkspaceId::new(), "Other workspace", false);
+    let ids = [alpha.id.as_uuid(), beta.id.as_uuid(), foreign.id.as_uuid()];
+    listed(
+        &mut v,
+        vec![alpha.into(), local.into(), foreign.into(), beta.into()],
+    );
+    v.cloud_watch.routes = Routes::shared_fixture(uuid::Uuid::new_v4(), &ids);
+    let action = MenuAction::MoveAllBots { local: true };
+    assert!(v.choose_bot_roster_action(None, action));
+    assert_eq!(
+        v.confirm.as_ref().unwrap().0.title(),
+        "Move 2 bots to this device?"
+    );
+    assert!(v.settle_confirm(false));
+    assert!(v.cloud_check.is_none());
+    assert!(v.choose_bot_roster_action(None, action));
+    assert!(v.settle_confirm(true));
+    for (id, stage) in [(ids[0], Stage::ChatStopped), (ids[1], Stage::ChatFailed)] {
+        let Some(Check::Startup { bot, receiver, .. }) = &mut v.cloud_check else {
+            panic!("expected a return")
+        };
+        assert_eq!(*bot, Some(id));
+        let (send, events) = std::sync::mpsc::channel();
+        *receiver = events;
+        send.send(Progress::Stage(stage)).unwrap();
+        assert!(v.maintain_cloud_check());
+    }
+    assert!(v.cloud_check.is_none());
+    assert!(!v.chat_connected(ids[0]));
+    assert!(v.chat_connected(ids[1]) && v.chat_connected(ids[2]));
+    assert!(
+        v.toast
+            .as_ref()
+            .unwrap()
+            .0
+            .message()
+            .contains("Stopped at Beta. 1 of 2 moved.")
+    );
+    assert!(v.choose_bot_roster_action(None, action));
+    assert_eq!(
+        v.confirm.as_ref().unwrap().0.title(),
+        "Move 1 bot to this device?"
+    );
+}
+
+#[cfg(all(windows, feature = "cloud-bot-preview"))]
+#[test]
 fn existing_pod_move_and_checkout_test_are_separate_actions() {
     use crate::cloud_desktop::routes::Routes;
     use crate::mainview::trash::ConfirmSubject;

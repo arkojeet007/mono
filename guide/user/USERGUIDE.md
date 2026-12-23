@@ -8163,6 +8163,13 @@ choose Google, Apple, or email in the dialog. Complete sign-in in your browser
 and return to Koru to continue with the same Bot. Signing in to
 an agent such as Claude leaves your Koru account unchanged.
 
+To move a group, open the **…** menu beside the **Bots** heading. Choose
+**Move all bots to this device** to bring back the workspace’s hosted bots,
+or **Move all bots to the cloud** to choose one Pod and mode for its eligible
+local bots. The group move skips archived bots and asks for sign-in as each
+provider needs it. If a move stops, completed bots keep their new location.
+Run the same action again to move the remaining bots.
+
 For OpenCode, pick an integration and a named model in the Bot's main
 chat. For Antigravity, pick a named model. If the Bot uses **Default**,
 the move opens the model picker. After choosing, select **Move to cloud**

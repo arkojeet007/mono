@@ -367,6 +367,9 @@ impl Watch {
         self.move_stage(id, stage, None)
     }
     pub(super) fn move_stage(&mut self, id: Uuid, stage: Stage, selector: Option<&str>) {
+        if let Some(batch) = &mut self.batch {
+            batch.receipt(id, stage);
+        }
         if let Some(h) = self.timeline.bots.get_mut(&id) {
             h.move_stage(stage, selector)
         }
@@ -536,6 +539,9 @@ impl Watch {
                 && !self.routes.contains(id)
             {
                 h.stage(Stage::ChatStopped);
+                if let Some(batch) = &mut self.batch {
+                    batch.receipt(id, Stage::ChatStopped);
+                }
             }
         }
     }

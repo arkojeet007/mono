@@ -339,6 +339,34 @@ fn light_selection(chosen: &str) -> String {
     format!("{base}.light{suffix}")
 }
 
+/// Reuse the destination the user picked only while that exact Pod can still
+/// accept the chosen mode. PC tool grants are specific to individual bots.
+fn batch_selection(
+    selection: &str,
+    pods: &[koru_agent_wire::BotPod],
+    pod: Uuid,
+    light: bool,
+    modes: MoveModes,
+) -> Result<String> {
+    let id = pod.to_string();
+    let available = pods
+        .iter()
+        .any(|p| p.id == id && p.status == "online" && (light || p.desktop));
+    let supported = matches!(
+        (light, modes),
+        (_, MoveModes::Both) | (true, MoveModes::Light) | (false, MoveModes::Desktop)
+    );
+    if !available || !supported {
+        return Err("The selected Pod has no available slot for this mode.");
+    }
+    let base = catalog(selection).0;
+    Ok(if light {
+        light_selection(base)
+    } else {
+        base.to_owned()
+    })
+}
+
 fn select_tools(selection: &str, dialog: &koru_ui::Confirm) -> String {
     let (base, offered) = catalog(selection);
     let chosen: Vec<_> = dialog
@@ -770,6 +798,37 @@ impl MainView {
                         routes.desktop_full()
                     },
                 );
+                let batch = self
+                    .cloud_watch
+                    .batch
+                    .as_ref()
+                    .and_then(|b| b.cloud_review(p.selected.id));
+                let mut name = p.selected.config.name.clone();
+                let mut selection = selection;
+                if let Some((count, destination)) = batch {
+                    if !selection.starts_with("s1.") || !routes.account_pod() {
+                        return self.open_cloud_setup(Err(
+                            "Choose an account Pod to move these bots to the cloud.",
+                        ));
+                    }
+                    if let Some((pod, light)) = destination {
+                        let chosen = match batch_selection(&selection, &pods, pod, light, modes) {
+                            Ok(chosen) => chosen,
+                            Err(reason) => return self.open_cloud_setup(Err(reason)),
+                        };
+                        return self.confirm_grok_reply(
+                            p.tab,
+                            p.selected.id,
+                            p.profile,
+                            chosen,
+                            Some(pod),
+                        );
+                    }
+                    selection = catalog(&selection).0.to_owned();
+                    if count > 1 {
+                        name = format!("{count} bots");
+                    }
+                }
                 let mut pod_ids = Vec::new();
                 self.toast = None;
                 self.confirm = Some((
@@ -789,7 +848,7 @@ impl MainView {
                             .map(|w| w.name.as_str())
                             .unwrap_or("—");
                         let dialog = review_move(
-                            &p.selected.config.name,
+                            &name,
                             &selection,
                             modes,
                             Some((
@@ -797,6 +856,11 @@ impl MainView {
                                 self.sync_email().unwrap_or_else(|| word(&words::SIGNED_IN)),
                             )),
                         );
+                        let dialog = if let Some((count, _)) = batch {
+                            dialog.with_review_notice(format!("Koru will move {count} eligible {} from this workspace to this Pod, one at a time. Each bot uses the selected mode and may ask you to sign in. Files and tools from this PC stay on this device.", if count == 1 { "bot" } else { "bots" }))
+                        } else {
+                            dialog
+                        };
                         match destinations(dialog, pods, modes) {
                             Ok((dialog, ids)) => {
                                 pod_ids = ids;

@@ -70,6 +70,12 @@ fn bots_menu_keeps_the_archive_check_and_team_control_in_their_own_groups() {
                 Divider,
                 BotArchived(on),
                 OpenTrash,
+                #[cfg(all(windows, feature = "cloud-bot-preview"))]
+                Divider,
+                #[cfg(all(windows, feature = "cloud-bot-preview"))]
+                MoveAllBots { local: true },
+                #[cfg(all(windows, feature = "cloud-bot-preview"))]
+                MoveAllBots { local: false },
                 Divider,
                 BotTeamPause(Key::BotsTeamPauseAll)
             ]
@@ -77,7 +83,14 @@ fn bots_menu_keeps_the_archive_check_and_team_control_in_their_own_groups() {
         assert_eq!(items[5].checked(), Some(on));
         assert_eq!(items[5].label(), BotArchived(!on).label());
         assert!(!OpenTrash.destructive());
-        assert_eq!(items[8].icon(), Some(koru_draw::icons::PAUSE));
+        assert_eq!(items.last().unwrap().icon(), Some(koru_draw::icons::PAUSE));
+        let enabled = vec![true; items.len()];
+        let selectable: Vec<_> = items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| **item != Divider)
+            .map(|(i, _)| i)
+            .collect();
         let mut menu = ContextMenu::aligned(
             &mut engine,
             MenuSubject::BotRoster { bot: None },
@@ -88,13 +101,17 @@ fn bots_menu_keeps_the_archive_check_and_team_control_in_their_own_groups() {
         let panel = menu.panel((1000.0, 800.0));
         assert!(panel.w >= 208.0);
         widths.push(panel.w);
-        for index in [0, 2, 3, 5, 6, 8, 0] {
-            menu.step(&[true; 9], 1);
+        for index in selectable.into_iter().chain([0]) {
+            menu.step(&enabled, 1);
             assert_eq!(menu.hover, Some(index));
         }
     }
     assert_eq!(widths[0], widths[1]);
-    assert_eq!(bots_menu_items(false, None).last(), Some(&OpenTrash));
+    assert!(
+        !bots_menu_items(false, None)
+            .iter()
+            .any(|item| matches!(item, BotTeamPause(_)))
+    );
     assert_eq!(
         BotTeamPause(Key::BotsTeamResumeAll).icon(),
         Some(koru_draw::icons::PLAY)

@@ -244,6 +244,10 @@ impl Routes {
         self.bots.values().any(|s| matches!(s, State::Held))
     }
 
+    pub(crate) fn awaiting_stamp(&self, bot: Uuid) -> bool {
+        matches!(self.bots.get(&bot), Some(State::Acknowledged))
+    }
+
     pub(crate) fn mark(&mut self, bot: Uuid, placed: bool) {
         if placed {
             self.bots.entry(bot).or_insert(State::Acknowledged);

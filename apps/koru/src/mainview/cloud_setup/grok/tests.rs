@@ -7,6 +7,35 @@ use koru_ai_core::{
 use koru_store_core::ids::WorkspaceId;
 
 #[test]
+fn bulk_cloud_move_keeps_the_selected_pod_and_mode_as_capacity_changes() {
+    let id = Uuid::new_v4();
+    let mut pod = koru_agent_wire::BotPod {
+        bots: Vec::new(),
+        id: id.to_string(),
+        name: "Pod B".into(),
+        status: "online".into(),
+        region: "us".into(),
+        desktop: true,
+    };
+    let select = |pod: &_, target, light| {
+        batch_selection(
+            r#"s1.current.catalog:[{"id":"koru","label":"Koru"}]"#,
+            std::slice::from_ref(pod),
+            target,
+            light,
+            MoveModes::Both,
+        )
+    };
+    assert_eq!(select(&pod, id, false), Ok("s1.current".into()));
+    assert!(select(&pod, Uuid::new_v4(), false).is_err());
+    pod.desktop = false;
+    assert!(select(&pod, id, false).is_err());
+    assert_eq!(select(&pod, id, true), Ok("s1.current.light".into()));
+    pod.status = "full".into();
+    assert!(select(&pod, id, true).is_err());
+}
+
+#[test]
 fn pod_choice_binds_the_visible_identity_without_granting_tools() {
     use koru_ui::confirm::Outcome;
     use winit::keyboard::{Key, NamedKey};

@@ -15,6 +15,7 @@ use koru_workspace_host::{
 #[derive(Clone, Copy)]
 pub(in crate::mainview) enum CloudEntry {
     Draft,
+    Bulk,
     Move(uuid::Uuid, MenuAction),
     Checkout,
 }
@@ -275,6 +276,9 @@ impl MainView {
                         dialog.checkout = checkout;
                     }
                 }
+            }
+            CloudEntry::Bulk if signed_in => {
+                self.ask_bulk_move(false);
             }
             CloudEntry::Move(id, action) if signed_in => {
                 self.choose_bot_roster_action(Some(BotId::from_uuid(id)), action);

@@ -265,6 +265,8 @@ impl MainView {
         }
         let Some(bot) = bot else {
             return match action {
+                #[cfg(all(windows, feature = "cloud-bot-preview"))]
+                MenuAction::MoveAllBots { local } => self.ask_bulk_move(local),
                 MenuAction::BotTeamPause(_) => self.explore.bots_mut().press_team(),
                 MenuAction::BotArchived(_) => self.explore.bots_mut().toggle_archived(),
                 MenuAction::BotRooms => self.open_workspace_rooms(false),

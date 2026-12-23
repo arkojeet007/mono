@@ -43,6 +43,8 @@ pub(super) enum ConfirmSubject {
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
     SignInForCloudMove,
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    ReturnAllBots(super::cloud_setup::bulk::Batch),
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
     ReviewPodPlans(koru_ai_core::bots::BotId),
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
     TestBotPlan(super::cloud_setup::billing::Prompt),
@@ -1014,7 +1016,15 @@ impl MainView {
             if !destinations.is_empty() && destination.is_none() {
                 return true;
             }
+            self.remember_bulk_destination(bot, destination, &chosen);
             return self.confirm_grok_reply(tab, bot, profile, chosen, destination);
+        }
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        if let ConfirmSubject::ReturnAllBots(batch) = subject {
+            if confirmed {
+                self.start_bulk_move(batch);
+            }
+            return true;
         }
         if subject == ConfirmSubject::VoiceConsent {
             self.ask_pane(koru_workspace_host::PaneRequest::VoiceConsent(confirmed));
@@ -1154,7 +1164,7 @@ impl MainView {
             // Answered above, before the cancel path — it is the one subject
             // whose *no* is as much of an answer as its *yes*.
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
-            ConfirmSubject::SendGrokTest { .. } => {
+            ConfirmSubject::ReturnAllBots(_) | ConfirmSubject::SendGrokTest { .. } => {
                 unreachable!()
             }
             ConfirmSubject::VoiceConsent | ConfirmSubject::RoutineStartup => {}

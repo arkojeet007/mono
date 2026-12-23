@@ -526,7 +526,22 @@ impl PendingApproval {
     }
 }
 
+const TURN_TIMEOUT: Duration = Duration::from_secs(320);
+
 impl Guest {
+    fn turn_failure(
+        &self,
+        turn: AgentTurnId,
+        reason: &'static str,
+        diagnostic: ProviderDiagnostic,
+    ) -> ProviderFailure {
+        tracing::warn!(target: "koru::bots", event = "cloud.turn_failed", bot = %self.bot,
+            thread = %self.thread, %turn, provider = %self.ticket.provider, room = self.room,
+            reason, elapsed_ms = self.deadline.checked_sub(TURN_TIMEOUT)
+                .map_or(0, |start| start.elapsed().as_millis() as u64));
+        ProviderFailure::new(ErrorCode::ProviderFailed, ProviderStage::Read, diagnostic)
+    }
+
     fn local_reply(&mut self, answer: &str) -> Result<(), ProviderFailure> {
         for frame in [json!({"delta":answer}), json!({"complete":answer})] {
             writeln!(self.partial, "{frame}").map_err(|_| failure())?;
@@ -784,9 +799,19 @@ pub(crate) fn project(
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Frame {
+    Error(GuestError),
     Delta(String),
     Complete(String),
     Approval { nonce: Uuid, tool: String },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum GuestError {
+    Provider,
+    Timeout,
+    Signin,
+    Interrupted,
 }
 #[cfg(test)]
 fn decode(
@@ -848,7 +873,7 @@ impl AgentControl for Guest {
         }
         let d = &data.delivery;
         self.turn = Some(input.turn_id);
-        self.deadline = Instant::now() + Duration::from_secs(320);
+        self.deadline = Instant::now() + TURN_TIMEOUT;
         // A text-only guest must never act on the caption in isolation.
         // Complete locally so the next message isn't stuck behind a retry.
         if !input.attachments.is_empty() || d.work.iter().any(|m| !m.content.attachments.is_empty())
@@ -927,8 +952,11 @@ impl AgentControl for Guest {
     }
     fn next_event(&mut self, timeout: Duration) -> Result<Option<AgentEvent>, ProviderFailure> {
         let turn = self.turn.ok_or_else(failure)?;
-        if self.done || Instant::now() >= self.deadline {
+        if self.done {
             return Err(failure());
+        }
+        if Instant::now() >= self.deadline {
+            return Err(self.turn_failure(turn, "desktop_deadline", ProviderDiagnostic::Timeout));
         }
         // The chat projection needs this boundary before it can safely
         // append live text. A delta without it could follow a stream gap.
@@ -994,12 +1022,14 @@ impl AgentControl for Guest {
                 .map_err(|_| failure())?;
             let mut buf = [0; 8192];
             match socket.read(&mut buf) {
-                Ok(0) => return Err(failure()),
+                Ok(0) => return Err(self.turn_failure(turn, "relay_eof", ProviderDiagnostic::Io)),
                 Ok(n) => self.partial.extend_from_slice(&buf[..n]),
                 Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
                     return Ok(None);
                 }
-                Err(_) => return Err(failure()),
+                Err(_) => {
+                    return Err(self.turn_failure(turn, "relay_read", ProviderDiagnostic::Io));
+                }
             }
         }
         if self.partial.len() > 262144 {
@@ -1008,8 +1038,21 @@ impl AgentControl for Guest {
         let Some(end) = self.partial.iter().position(|b| *b == b'\n') else {
             return Ok(None);
         };
-        let frame = serde_json::from_slice(&self.partial[..end]).map_err(|_| failure())?;
+        let frame = serde_json::from_slice(&self.partial[..end]).map_err(|_| {
+            self.turn_failure(turn, "malformed_frame", ProviderDiagnostic::MalformedFrame)
+        })?;
         let event = match frame {
+            Frame::Error(error) => {
+                let (reason, diagnostic) = match error {
+                    GuestError::Provider => ("guest_provider", ProviderDiagnostic::Io),
+                    GuestError::Timeout => ("guest_timeout", ProviderDiagnostic::Timeout),
+                    GuestError::Signin => {
+                        ("guest_signin", ProviderDiagnostic::AuthenticationRequired)
+                    }
+                    GuestError::Interrupted => ("guest_interrupted", ProviderDiagnostic::Io),
+                };
+                return Err(self.turn_failure(turn, reason, diagnostic));
+            }
             Frame::Approval { nonce, tool } => {
                 if !self.owner_chat || self.partial.len() != end + 1 {
                     return Err(failure());
