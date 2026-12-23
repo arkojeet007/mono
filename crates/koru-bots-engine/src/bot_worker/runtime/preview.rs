@@ -113,14 +113,19 @@ impl Ticket {
             || ticket.thread.is_nil()
             || ticket.port == 0
             || ((ticket.light || ticket.chat_models) && !ticket.remote)
-            || (ticket.chat_threads && (!ticket.chat_models || ticket.provider != "grok"))
+            || (ticket.chat_threads
+                && (!ticket.chat_models
+                    || !matches!(ticket.provider.as_str(), "grok" | "antigravity")))
             || ticket.remote != ticket.key.starts_with("a3700001")
             || ticket.key.len() != 64
             || !ticket
                 .key
                 .bytes()
                 .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-            || !matches!(ticket.provider.as_str(), "grok" | "claude" | "codex")
+            || !matches!(
+                ticket.provider.as_str(),
+                "grok" | "claude" | "codex" | "antigravity" | "opencode"
+            )
         {
             return Err(());
         }
@@ -634,8 +639,8 @@ pub(crate) fn project(
         if context && peers::skip_context(message, bot, thread) {
             continue;
         }
-        // Permission cards remain in the Windows ledger after the turn ends.
-        // An old question is neither user input nor consent for a later call.
+        // Old provider questions and their answers stay in the local ledger.
+        // Neither a past choice nor its private contents belong in a new turn.
         // Like tool receipts and setup failures it has no text to send.
         // Never drop a work item or serialize a notice or page reference.
         if context
@@ -667,6 +672,7 @@ pub(crate) fn project(
                             | "operation_applied"
                             | "turn_stopped"
                             | "model_switched"
+                            | "handoff_note"
                     )
                 )
             {
@@ -685,16 +691,26 @@ pub(crate) fn project(
                 .and_then(|v| v.as_str())
                 .and_then(|s| Uuid::parse_str(s).ok())
             {
-                if message.sender == assistant
-                    && reference["notice"] == "question"
-                    && reference["prompt"]["kind"] == "approval"
-                {
-                    cards.insert(id);
-                    continue;
+                if message.sender == assistant && reference["notice"] == "question" {
+                    let kind = reference["prompt"]["kind"].as_str()?;
+                    if kind == "approval"
+                        || matches!(
+                            serde_json::from_value(reference["prompt"].clone()),
+                            Ok(crate::questions::Prompt::Questions { .. })
+                        )
+                    {
+                        cards.insert((id, kind));
+                        continue;
+                    }
                 }
                 if message.sender == sender
-                    && reference["answer"]["kind"] == "approval"
-                    && cards.remove(&id)
+                    && let Some(kind) = reference["answer"]["kind"].as_str()
+                    && cards.remove(&(id, kind))
+                    && (kind == "approval"
+                        || matches!(
+                            serde_json::from_value(reference["answer"].clone()),
+                            Ok(crate::questions::Answer::Questions { .. })
+                        ))
                 {
                     continue;
                 }

@@ -482,7 +482,7 @@ fn the_explore_column_starts_shut_and_ctrl_e_opens_it() {
     assert_eq!(v.rail_area().w, 0.0, "rail hides with the collapsed pane");
     assert_eq!(
         v.content().x,
-        theme::EDGE_LANE_W,
+        theme::LEFT_EDGE_LANE_W,
         "left ground margin frames the content card"
     );
 
@@ -502,7 +502,7 @@ fn the_explore_column_starts_shut_and_ctrl_e_opens_it() {
     assert!(!v.sidebar.is_open());
     assert_eq!(
         v.content().x,
-        theme::EDGE_LANE_W,
+        theme::LEFT_EDGE_LANE_W,
         "and took the explorer and rail space back"
     );
 }
@@ -1210,12 +1210,12 @@ fn the_content_rect_sits_below_the_caption() {
     assert_eq!(r.y, v.regions.caption.h);
     assert_eq!(
         r.x,
-        theme::EDGE_LANE_W,
+        theme::LEFT_EDGE_LANE_W,
         "collapsed explorer hides the rail and keeps the left ground lane"
     );
     assert_eq!(
         r.w,
-        1200.0 - theme::EDGE_LANE_W * 2.0,
+        1200.0 - theme::LEFT_EDGE_LANE_W - theme::EDGE_LANE_W,
         "left and right margins carved by the ground lanes"
     );
 }
@@ -1435,17 +1435,20 @@ fn the_window_content_is_flush_with_its_edges() {
     assert_eq!(edge.x + edge.w, v.viewport.0);
     assert_eq!(v.content().x + v.content().w, edge.x);
     let verge = v.regions.left_edge;
-    assert_eq!(verge, Rect::new(0.0, edge.y, theme::EDGE_LANE_W, edge.h));
+    assert_eq!(
+        verge,
+        Rect::new(0.0, edge.y, theme::LEFT_EDGE_LANE_W, edge.h)
+    );
     assert_eq!(
         v.content().x,
-        theme::EDGE_LANE_W,
+        theme::LEFT_EDGE_LANE_W,
         "collapsed sidebar hides the rail and leaves the left ground lane"
     );
     assert!(v.toggle_sidebar());
     assert_eq!(v.regions.left_edge.w, 0.0, "the pane is the window's left");
     assert_eq!(v.content().x, v.regions.sidebar.w);
     assert!(v.toggle_sidebar());
-    assert_eq!(v.regions.left_edge.w, theme::EDGE_LANE_W);
+    assert_eq!(v.regions.left_edge.w, theme::LEFT_EDGE_LANE_W);
     v.adopt(&mut workspace.ws);
     let foot = v.regions.foot;
     assert_eq!(foot.h, theme::EDGE_LANE_W);

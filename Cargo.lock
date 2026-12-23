@@ -5219,6 +5219,7 @@ dependencies = [
  "koru-session-observability",
  "koru-session-profiles",
  "koru-session-protocol",
+ "koru-session-runtime",
  "koru-session-view",
  "koru-settings",
  "koru-settings-ui",

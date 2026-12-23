@@ -7470,7 +7470,9 @@ turned off animations in Windows. A dot on the corner means there’s
 an unread reply. A count takes its place when cards are waiting.
 
 At 600 pixels wide, the floating conversation and Inbox show the Bots list on
-the left if the display scale leaves room for both columns. Widening the
+the left if the display scale leaves room for both columns. The list highlights
+the Bot you're chatting with, or the open thread if its row is visible under
+that Bot. Widening the
 list alone opens the most recently active Bot beside it. If the list is
 filtered or no Bot is available, Inbox fills the right pane. Double-click the
 divider to switch between the list and a narrow rail of avatars. You can
@@ -8075,9 +8077,18 @@ connections separately.
 
 In the Windows preview, choose **Move to cloud** from the Bot’s menu or
 from **Profile** in its context pane. Check the source workspace, Koru
-Cloud sync account and destination Pod. If Koru asks you to set up sync,
-open sync settings and sign in, then start the move again. Signing in to
+Cloud sync account and destination Pod. If Koru asks for a Koru account,
+open sync settings to sign in or create a free account, then start the move again. Signing in to
 an agent such as Claude leaves your Koru account unchanged.
+
+For OpenCode, pick an integration and a named model in the Bot's main
+chat. For Antigravity, pick a named model. If the Bot uses **Default**,
+the move opens the model picker. After choosing, select **Move to cloud**
+again. Complete the selected integration's sign-in in the move card.
+For DeepSeek, choose **Use DeepSeek connection from this device** to save
+your active local OpenCode API key for this Bot on the selected Pod. You
+can also copy a DeepSeek key and choose **Paste API key**.
+The Pod verifies the model before the Bot moves.
 
 Open **Destination Pod** to choose where this Bot should run. Check the
 name, status, region and short ID. Pods marked **Offline**, **On hold**,

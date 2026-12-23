@@ -124,31 +124,51 @@ impl History {
     pub(super) fn challenge(&mut self, signin: &SignIn, error: Option<&str>) {
         let provider = signin.provider_name();
         self.signed = Some(provider);
-        let paste = signin.opened && provider == "Claude";
-        let title = if paste {
-            "Finish signing in to Claude".into()
+        let paste = signin.key_for.is_some()
+            || (signin.opened && matches!(provider, "Claude" | "Antigravity"));
+        let deepseek = signin.key_for.as_deref() == Some("deepseek");
+        let title = if deepseek {
+            "DeepSeek API key".to_owned()
+        } else if let Some(integration) = &signin.key_for {
+            format!("{integration} API key")
+        } else if paste {
+            format!("Finish signing in to {provider}")
         } else {
             format!("Sign in to {provider}")
         };
         let mut card = event(&title, icons::KEY);
         card.card = true;
         card.provider = Some(signin.profile_key());
-        card.body = if paste {
-            "If Claude gives you a code, copy it in your browser and paste it here. Otherwise, wait for verification.".into()
+        card.body = if signin.device_key_failed {
+            "Couldn’t read an active DeepSeek API key from OpenCode on this device. Copy your key and paste it here.".into()
+        } else if deepseek {
+            "Use your active OpenCode connection from this device or paste a key. The selected Pod will save the key for this bot.".into()
+        } else if signin.key_for.is_some() {
+            "Copy your API key and paste it here. OpenCode will save it for this bot on the selected Pod.".into()
+        } else if paste {
+            format!(
+                "If {provider} gives you a code, copy it in your browser and paste it here. Otherwise, wait for verification."
+            )
         } else if let Some(code) = &signin.device {
-            format!("Open ChatGPT and enter {code}. Keep this code private.")
+            format!("Open the sign-in page and enter {code}. Keep this code private.")
         } else if signin.opened {
             "Finish signing in using your browser. Koru will continue the move.".into()
         } else if provider == "Grok" {
             "Grok uses Cursor for sign-in. Sign in using your browser, then return here.".into()
         } else {
-            "Connect Claude on your bot’s cloud computer. Sign in using your browser, then return here.".into()
+            format!(
+                "Connect {provider} on your bot’s cloud computer. Sign in using your browser, then return here."
+            )
         };
         if let Some(error) = error {
             card.body.push(' ');
             card.body.push_str(error);
         }
-        card.primary = Some(if paste {
+        card.primary = Some(if deepseek && !signin.device_key_failed {
+            Action::UseDeepSeek
+        } else if signin.key_for.is_some() {
+            Action::PasteApiKey
+        } else if paste {
             Action::Paste
         } else {
             Action::Browser
@@ -156,8 +176,10 @@ impl History {
         card.expires = Some(signin.deadline);
         self.label(
             Badge::SignIn,
-            if paste {
-                "Waiting for your Claude code"
+            if signin.key_for.is_some() {
+                "Waiting for the API key"
+            } else if paste {
+                "Waiting for your sign-in code"
             } else {
                 "Waiting for sign-in"
             },
@@ -378,7 +400,12 @@ impl MainView {
         }
         if matches!(
             action,
-            Action::Browser | Action::Paste | Action::Cancel | Action::CopyCode
+            Action::Browser
+                | Action::Paste
+                | Action::PasteApiKey
+                | Action::UseDeepSeek
+                | Action::Cancel
+                | Action::CopyCode
         ) {
             let Some(current) = h.ui.events.last().filter(|e| e.expires.is_some()) else {
                 return false;
@@ -388,7 +415,9 @@ impl MainView {
                     && (current.primary != Some(Action::Browser)
                         || current.provider != Some("codex")))
                 || (!matches!(action, Action::Cancel | Action::CopyCode)
-                    && current.primary != Some(action))
+                    && current.primary != Some(action)
+                    && !(action == Action::PasteApiKey
+                        && current.primary == Some(Action::UseDeepSeek)))
             {
                 return false;
             }
@@ -440,15 +469,42 @@ impl MainView {
                     "Couldn’t copy the code. Enter it manually."
                 })
             }
-            Action::Paste if current.opened && current.provider == "claude" => {
-                if let koru_clipboard::TextPayload::Text(text) = koru_clipboard::system().text()
-                    && super::signin::valid_code(text.trim())
-                    && current.answers.send(text.trim().to_owned()).is_ok()
+            Action::UseDeepSeek
+                if current.provider == "opencode"
+                    && current.key_for.as_deref() == Some("deepseek")
+                    && !current.device_key_failed =>
+            {
+                if current
+                    .answers
+                    .send(super::signin::Answer::UseDeepSeek)
+                    .is_ok()
                 {
                     h.consume(false);
                     return true;
                 }
-                Some("Copy the Claude sign-in code first.")
+                Some("Sign-in ended. Try the move again.")
+            }
+            Action::Paste | Action::PasteApiKey
+                if current.key_for.is_some()
+                    || (current.opened
+                        && matches!(current.provider.as_str(), "claude" | "antigravity")) =>
+            {
+                if let koru_clipboard::TextPayload::Text(text) = koru_clipboard::system().text()
+                    && (super::signin::valid_code(&current.provider, text.trim())
+                        || (current.key_for.is_some() && super::signin::valid_api_key(text.trim())))
+                    && current
+                        .answers
+                        .send(super::signin::Answer::Paste(text.trim().to_owned()))
+                        .is_ok()
+                {
+                    h.consume(false);
+                    return true;
+                }
+                Some(if current.key_for.is_some() {
+                    "Copy the API key first."
+                } else {
+                    "Copy the sign-in code from your browser first."
+                })
             }
             Action::Browser => {
                 if koru_editor::browser::open(&current.url).is_ok() {

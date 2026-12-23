@@ -238,18 +238,18 @@ try {
     $buildBin = $bin
     $offline = $Root -eq $offlineRoot
     $cloudRoot = $Root -eq [IO.Path]::GetFullPath((Join-Path $repo '.dev-data\root-cloud'))
-    $isolated = $offline -or $cloudRoot
+    $rootName = Split-Path -Leaf $Root
+    $testRoot = (Split-Path -Parent $Root) -eq (Join-Path $repo '.dev-data') -and $rootName -match '^root-test[0-9]+$'
+    $isolated = $offline -or $cloudRoot -or $testRoot
     if ($isolated) {
         # Keep the separate device's companion tickets beside its own binaries.
         # Never sign out an existing account or copy the normal root's data.
-        $output = if ($offline) { 'target\offline-preview' } else { 'target\cloud-preview' }
+        $output = if ($testRoot) { "target\$rootName-preview" } elseif ($offline) { 'target\offline-preview' } else { 'target\cloud-preview' }
         $bin = Join-Path $repo $output
         $bridge = Join-Path $bin 'koru-mcp.exe'
     }
     $agent = Join-Path $bin "koru-agent.exe"
     $app = Join-Path $bin "koru.exe"
-    $reader = Join-Path $bin "koru-read-worker.exe"
-    $voice = Join-Path $bin "koru-voice-worker.exe"
     # An optional, locally provisioned companion. Ordinary checkouts need
     # neither the operator tools nor the experimental routing features.
     $companion = Join-Path $repo ".dev-data\cloud-bot-preview"
@@ -354,7 +354,15 @@ try {
         # Windows executable locks. The exact-path helper waits for all of them
         # to exit; installed Koru and other worktrees are outside its target set.
         Write-Host "[Koru] stopping shared debug binaries across this checkout's roots before rebuilding"
-        & (Join-Path $PSScriptRoot "stop-exact-exe.ps1") -ExecutablePath @($app, $agent, $reader, $voice, $bridge)
+        # An isolated root runs copies in $bin, but Cargo replaces the
+        # originals in $buildBin. Either directory can have a live process.
+        $rootExecutables = 'koru.exe', 'koru-agent.exe', 'koru-read-worker.exe', 'koru-voice-worker.exe', 'koru-mcp.exe'
+        $rebuildImages = foreach ($directory in (@($bin, $buildBin) | Select-Object -Unique)) {
+            foreach ($name in $rootExecutables) {
+                Join-Path $directory $name
+            }
+        }
+        & (Join-Path $PSScriptRoot "stop-exact-exe.ps1") -ExecutablePath $rebuildImages
 
         # Agent hosts the gateway and session roles, while the Store's reader
         # and the dictation worker are separate executables resolved beside
@@ -375,7 +383,7 @@ try {
         }
         if ($isolated) {
             [IO.Directory]::CreateDirectory($bin) | Out-Null
-            foreach ($name in 'koru.exe','koru-agent.exe','koru-mcp.exe','koru-read-worker.exe','koru-voice-worker.exe') {
+            foreach ($name in $rootExecutables) {
                 Copy-Item -LiteralPath (Join-Path $buildBin $name) -Destination $bin -Force
             }
         }

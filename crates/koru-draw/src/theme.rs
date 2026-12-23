@@ -3345,13 +3345,10 @@ pub const CONTEXT_MAX_W: f32 = 450.0;
 /// The narrowest the active view may become before a side column is dropped.
 /// Content is what the window is for; the panels give way first.
 pub const CONTENT_MIN_W: f32 = 320.0;
-/// The ground's lanes at the window's right edge and along its foot, in the
-/// rail's colour, that the cards stop short of (the review's artboard: the
-/// explore pane and the document are cards on the window's ground, and a
-/// card needs ground around it). The main window's `Regions::with_ground`
-/// carves them. 4 px since 2026-12-12 ("half the size"): enough ground to
-/// read the cards as cards without spending width on it.
-pub const EDGE_LANE_W: f32 = 4.0;
+/// Ground visible along the right and bottom edges of the workspace cards.
+pub const EDGE_LANE_W: f32 = 8.0;
+/// Ground visible on the left when the explorer is collapsed.
+pub const LEFT_EDGE_LANE_W: f32 = 4.0;
 /// How long a side column takes to slide in or out.
 pub const PANEL_SLIDE_MS: f32 = 140.0;
 

@@ -75,17 +75,31 @@ impl Inspector {
                 );
                 self.source_pointer = Some(pointer);
                 if self.picking {
-                    self.select(self.snapshot.pick(pointer.0 as f64, pointer.1 as f64));
+                    if !self.over_hint(pointer) {
+                        self.select(self.snapshot.pick(pointer.0 as f64, pointer.1 as f64));
+                    }
                     result.consumed = true;
                     result.redraw = true;
                 }
             }
             WindowEvent::CursorLeft { .. } => self.source_pointer = None,
-            WindowEvent::MouseInput { state, .. } => {
+            WindowEvent::MouseInput { state, button, .. } => {
+                if state.is_pressed()
+                    && *button == MouseButton::Left
+                    && self.source_pointer.is_some_and(|at| self.over_hint(at))
+                {
+                    self.hint_below = !self.hint_below;
+                    self.pause_refresh();
+                    self.captured_press = true;
+                    result.consumed = true;
+                    result.redraw = true;
+                    return result;
+                }
                 result.consumed = self.picking || self.captured_press;
                 self.captured_press = state.is_pressed() && result.consumed;
                 if state.is_pressed() && self.picking {
                     self.pause_refresh();
+                    self.hint_below = true;
                     self.dirty_semantics = true;
                     result.redraw = true;
                 } else if state.is_pressed() {

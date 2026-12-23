@@ -175,6 +175,33 @@ fn host(b: &Bot, other: &Bot) -> (BotsRoster, BotView) {
 }
 
 #[test]
+fn the_active_bot_stays_highlighted_until_its_selected_thread_is_visible() {
+    let _theme = crate::tests::lock_theme();
+    let home = WorkspaceId::new();
+    let bot_a = bot(BotId::mint(), home, "Agy", false);
+    let bot_b = bot(BotId::mint(), home, "Deep", false);
+    let (mut roster, mut view) = host(&bot_a, &bot_b);
+    let thread = ChatId::new();
+    roster.thread_fixture(&mut view, &bot_a, thread);
+    let highlighted = |roster: &BotsRoster, bot: BotId| {
+        frame_of(roster).node(row_key(bot)).unwrap().state.selected
+    };
+    assert!(highlighted(&roster, bot_a.id));
+    assert!(!highlighted(&roster, bot_b.id));
+    roster.set_current_conversation(Some((bot_a.id, thread)));
+    activate(&mut roster, "thread-toggle");
+    assert!(!highlighted(&roster, bot_a.id));
+    assert!(
+        frame_of(&roster)
+            .nodes
+            .iter()
+            .any(|n| n.name == "Recent thread" && n.state.selected)
+    );
+    activate(&mut roster, "thread-toggle");
+    assert!(highlighted(&roster, bot_a.id));
+}
+
+#[test]
 fn ranked_activity_uses_the_sidebar_directory_and_routes_rooms_separately() {
     use crate::bots::view::{
         context_library::{Action, Surface},

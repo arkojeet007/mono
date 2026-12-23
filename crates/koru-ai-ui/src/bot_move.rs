@@ -14,6 +14,8 @@ pub enum Action {
     Browser,
     CopyCode,
     Paste,
+    PasteApiKey,
+    UseDeepSeek,
     Cancel,
     Retry,
 }
@@ -292,7 +294,9 @@ impl ChatSurface {
             if e.primary.is_some() {
                 height += ActionButton::H
                     + 12.
-                    + if e.copy_code() && inner < 460. {
+                    + if e.primary == Some(Action::UseDeepSeek) {
+                        ActionButton::H + 8. + if inner < 350. { 22. } else { 0. }
+                    } else if e.copy_code() && inner < 460. {
                         ActionButton::H + 8.
                     } else if inner < 350. && e.expires.is_some() {
                         22.
@@ -365,7 +369,9 @@ impl ChatSurface {
             }
             let time = self.engine.simple_layout(&e.time, role::hint());
             let room = (w - 36. - time.width()).max(1.);
-            let style = if e.card {
+            let style = if matches!(e.primary, Some(Action::UseDeepSeek | Action::PasteApiKey)) {
+                role::row().with_weight(koru_draw::theme::FontWeight::Bold)
+            } else if e.card {
                 role::row().with_weight(koru_draw::theme::FontWeight::SemiBold)
             } else {
                 role::meta()
@@ -398,7 +404,8 @@ impl ChatSurface {
             }
             if let Some(action) = e.primary {
                 let by = y + r.height - 14. - ActionButton::H;
-                let stacked = e.copy_code() && w < 460.;
+                let local_key = action == Action::UseDeepSeek;
+                let stacked = local_key || (e.copy_code() && w < 460.);
                 if let Some(end) = e.expires {
                     let left = end.saturating_duration_since(Instant::now()).as_secs();
                     let label = self.engine.simple_layout(
@@ -410,7 +417,9 @@ impl ChatSurface {
                         root,
                         &label,
                         x,
-                        if stacked {
+                        if local_key && w < 350. {
+                            by - ActionButton::H - 30.
+                        } else if stacked {
                             by - ActionButton::H - 2.
                         } else if w < 350. {
                             by - 22.
@@ -420,15 +429,22 @@ impl ChatSurface {
                         Some(p.text_dim),
                     );
                 }
-                let cancel = matches!(action, Action::Browser | Action::Paste);
-                let buttons = if e.copy_code() {
+                let cancel = matches!(
+                    action,
+                    Action::Browser | Action::Paste | Action::PasteApiKey
+                );
+                let buttons = if local_key {
+                    vec![Action::Cancel, Action::PasteApiKey, action]
+                } else if e.copy_code() {
                     vec![Action::Cancel, Action::CopyCode, action]
                 } else if cancel {
                     vec![Action::Cancel, action]
                 } else {
                     vec![action]
                 };
-                let rows: &[&[Action]] = if stacked {
+                let rows: &[&[Action]] = if local_key {
+                    &[&buttons[..2], &buttons[2..]]
+                } else if stacked {
                     &[&buttons[..1], &buttons[1..]]
                 } else {
                     &[&buttons]
@@ -440,7 +456,7 @@ impl ChatSurface {
                         .items_center()
                         .child(el::boxed("Space").fill());
                     for a in *buttons {
-                        let button = a.button();
+                        let button = a.button(action);
                         tree = tree.child(
                             el::boxed(a.label())
                                 .w(Length::Runtime(
@@ -464,7 +480,7 @@ impl ChatSurface {
                     frame.paint_host(&tree, canvas, root, |node, canvas, root| {
                         if let Some(a) = buttons.iter().find(|a| a.label() == node.name) {
                             let b = node.rect;
-                            a.button().draw_focused(
+                            a.button(action).draw_focused(
                                 canvas,
                                 root,
                                 &mut self.engine,
@@ -590,18 +606,20 @@ impl Action {
             Self::Cancel => "Cancel move",
             Self::Browser => "Open browser",
             Self::CopyCode => "Copy code",
-            Self::Paste => "Paste code",
+            Self::Paste => "Paste",
+            Self::PasteApiKey => "Paste API key",
+            Self::UseDeepSeek => "Use DeepSeek connection from this device",
             Self::Retry => "Try again",
             Self::TakeControl => "Take control",
         }
     }
-    fn button(self) -> ActionButton<'static> {
+    fn button(self, primary: Action) -> ActionButton<'static> {
         ActionButton::new(
             self.label(),
-            if matches!(self, Self::Cancel | Self::CopyCode) {
-                ActionStyle::Secondary
-            } else {
+            if self == primary {
                 ActionStyle::Primary
+            } else {
+                ActionStyle::Secondary
             },
             None,
         )

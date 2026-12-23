@@ -2232,7 +2232,7 @@ impl BotsRoster {
             name: &bot.display_name(self.lang),
             preview,
             label: self.accessible_name(bot),
-            selected: selected && !nested,
+            selected: selected && !(nested && self.inline_thread_selected()),
             stale: self.writes_blocked(),
             rtl: self.lang.is_rtl(),
         }

@@ -753,7 +753,7 @@ fn text_history_only_from_the_selected_owner_and_bot() {
             .get("supersedes")
             .is_none()
     );
-    for notice in ["session_setup_failed", "operation_applied"] {
+    for notice in ["session_setup_failed", "operation_applied", "handoff_note"] {
         let mut receipt = message(bot.to_string(), 2, "");
         receipt.content.references = vec![json!({"notice":notice,"reference":"private-page"})];
         d.context.insert(1, receipt);
@@ -798,6 +798,26 @@ fn text_history_only_from_the_selected_owner_and_bot() {
         .references[0]["prompt"]["kind"] = json!("questions");
     assert!(project(&after_permission, bot, owner, thread).is_none());
     after_permission.context.pop();
+    let mut question = card.clone();
+    question.content.references[0]["prompt"] = json!({
+        "kind":"questions", "blocking":true, "delivery":"in_turn",
+        "questions":[{"id":"q","question":"private question"}]
+    });
+    let mut answered = d.clone();
+    answered.context.push(question.clone());
+    let mut answer = message(format!("person:{owner}"), 3, "");
+    answer.content.references.push(json!({
+        "question":question.content.references[0]["question"],
+        "answer":{"kind":"questions","answers":null}
+    }));
+    answered.context.push(answer);
+    assert_eq!(
+        project(&answered, bot, owner, thread),
+        project(&d, bot, owner, thread)
+    );
+    answered.context.last_mut().unwrap().content.references[0]["answer"] =
+        json!({"kind":"approval","decision":"approve"});
+    assert!(project(&answered, bot, owner, thread).is_none());
     card.sender = format!("person:{owner}");
     after_permission.context.push(card);
     assert!(project(&after_permission, bot, owner, thread).is_none());

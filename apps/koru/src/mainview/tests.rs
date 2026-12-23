@@ -31,7 +31,7 @@ fn collapsed_chord_slides_preview_without_resizing_content_and_hides_after_pick(
     assert!(!view.sidebar.is_open());
     assert_eq!(view.content(), content);
     let panel = view.explore_preview_rect();
-    assert_eq!(panel.x, theme::EDGE_LANE_W);
+    assert_eq!(panel.x, theme::LEFT_EDGE_LANE_W);
     assert_eq!(view.hit_at(panel.x + 10.0, panel.y + 10.0), Hit::Sidebar);
     view.preview_pointer(panel.x + 10.0, panel.y + 10.0);
     assert!(view.explore_preview_deadline.is_none());

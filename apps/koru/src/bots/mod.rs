@@ -83,7 +83,10 @@ pub(crate) mod trash;
 pub(crate) mod view;
 
 pub(crate) fn cloud_provider(provider: &str) -> bool {
-    matches!(provider, "agent-grok" | "agent-claude" | "agent-codex")
+    matches!(
+        provider,
+        "agent-grok" | "agent-claude" | "agent-codex" | "agent-opencode" | "agent-antigravity"
+    )
 }
 
 pub(crate) use roster::BotsRoster;

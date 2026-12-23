@@ -70,11 +70,35 @@ fn device() -> SignIn {
         provider: "codex".into(),
         url: "https://auth.openai.com/codex/device".into(),
         device: Some("TEST-1234".into()),
+        key_for: None,
+        device_key_failed: false,
         answers: mpsc::channel().0,
         opened: false,
         deadline: Instant::now() + Duration::from_secs(300),
     }
 }
+#[test]
+fn deepseek_offers_the_device_connection_and_keeps_paste_after_a_failed_lookup() {
+    let mut h = History::default();
+    h.begin(false, Some(Uuid::new_v4()), 1, "Deep");
+    let mut signin = device();
+    signin.provider = "opencode".into();
+    signin.device = None;
+    signin.key_for = Some("deepseek".into());
+    h.challenge(&signin, None);
+    let card = h.ui.events.last().unwrap();
+    assert_eq!(card.title, "DeepSeek API key");
+    assert_eq!(card.primary, Some(Action::UseDeepSeek));
+    h.consume(false);
+    signin.device_key_failed = true;
+    h.challenge(&signin, None);
+    assert_eq!(h.ui.events.len(), 2);
+    assert_eq!(
+        h.ui.events.last().unwrap().primary,
+        Some(Action::PasteApiKey)
+    );
+}
+
 #[test]
 fn cloud_card_replaces_secrets_then_local_return_appends_to_history() {
     let mut h = History::default();

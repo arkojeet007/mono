@@ -673,6 +673,10 @@ placement tickets in `target\offline-preview`. It still reads the checkout's
 Cloud configuration and keeps any account you sign in to on later launches.
 Close the normal root before rebuilding. Use one device per pilot host.
 To reopen without rebuilding use `koru.bat root-open .dev-data\root-offline`.
+For another first-run walkthrough, use a fresh numbered root such as
+`koru.bat root .dev-data\root-test1`. Each numbered root under `.dev-data`
+gets a separate preview directory and starts signed out. Reopen the same
+root with `koru.bat root-open .dev-data\root-test1` to keep its account.
 When rebuilding either isolated preview with live Bots, existing connections
 keep their running session helper. New connections use the rebuilt helper.
 Windows may retain the old image as `koru-bot-session.exe.<id>.old` until

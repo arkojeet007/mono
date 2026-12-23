@@ -47,10 +47,9 @@ pub struct Regions {
     ///
     /// [`with_ground`]: Self::with_ground
     pub foot: Rect,
-    /// The lane at the window's **left** edge, `edge`'s mirror, carved by
+    /// The lane at the window's **left** edge, carved by
     /// [`with_ground`] only while the explore column is shut: the content is
-    /// then the window's left-most card and keeps the same air off the
-    /// window as off the right (the review's note, E71). With the column open
+    /// then the window's left-most card and keeps a margin there (the review's note, E71). With the column open
     /// its card is the window's left and this is zero-width.
     ///
     /// [`with_ground`]: Self::with_ground
@@ -66,7 +65,12 @@ impl Regions {
     /// every column gives up the foot. The caption keeps its full width —
     /// the window buttons sit over the right lane, which is theirs to sit
     /// over, and the leading chain over the left.
-    pub fn with_ground(mut self, w: f32) -> Self {
+    pub fn with_ground(self, w: f32) -> Self {
+        self.with_ground_margins(w, w)
+    }
+
+    /// Set the collapsed explorer margin independently of the right and bottom lanes.
+    pub fn with_ground_margins(mut self, left: f32, w: f32) -> Self {
         let w = w.max(0.0).min(self.content.w).min(self.content.h);
         self.content.w -= w;
         self.context.x -= w;
@@ -84,7 +88,7 @@ impl Regions {
         let left = if self.sidebar.w > 0.0 {
             0.0
         } else {
-            w.min(self.content.w)
+            left.max(0.0).min(w).min(self.content.w)
         };
         self.content.x += left;
         self.content.w -= left;

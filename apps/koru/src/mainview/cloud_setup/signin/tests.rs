@@ -3,6 +3,29 @@ use super::super::{Check, MainView};
 use super::*;
 
 #[test]
+fn device_connection_requires_one_active_deepseek_key() {
+    use serde_json::json;
+    let key = |provider: &str, active: bool, value: &str| json!({"integrationID":provider, "active":active, "value":{"type":"key", "key":value}});
+    let selected = key("deepseek", true, "selected-fixture");
+    let inactive = key("deepseek", false, "unused-fixture");
+    let read = |rows: serde_json::Value| active_deepseek_key(&serde_json::to_vec(&rows).unwrap());
+    assert_eq!(
+        read(json!([inactive, selected])).as_deref(),
+        Some("selected-fixture")
+    );
+    for rows in [
+        json!([]),
+        json!([inactive]),
+        json!([selected, selected]),
+        json!([selected, key("other", false, "unrelated-fixture")]),
+        json!([key("deepseek", true, "short")]),
+        json!([{"integrationID":"deepseek","active":true,"value":{"type":"oauth"}}]),
+    ] {
+        assert!(read(rows).is_none());
+    }
+}
+
+#[test]
 fn concurrent_cloud_moves_offer_independent_cards_and_cancel_only_the_selected_bot() {
     use crate::mainview::{MenuAction, cloud_setup::SharedMove};
     use uuid::Uuid;
@@ -47,6 +70,8 @@ fn concurrent_cloud_moves_offer_independent_cards_and_cancel_only_the_selected_b
             provider: "claude".into(),
             url: format!("https://claude.ai/oauth/authorize?bot={name}"),
             device: None,
+            key_for: None,
+            device_key_failed: false,
             answers,
             opened: false,
             deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
@@ -64,8 +89,11 @@ fn concurrent_cloud_moves_offer_independent_cards_and_cancel_only_the_selected_b
     let gen_b = view.cloud_watch.timeline.bots[&b].ui.generation;
     assert!(view.move_action(a, gen_a, koru_ai_ui::bot_move::Action::Cancel));
     assert!(!view.move_action(a, gen_a, koru_ai_ui::bot_move::Action::Browser));
-    assert_eq!(first.try_recv(), Err(mpsc::TryRecvError::Disconnected));
-    assert_eq!(second.try_recv(), Err(mpsc::TryRecvError::Empty));
+    assert!(matches!(
+        first.try_recv(),
+        Err(mpsc::TryRecvError::Disconnected)
+    ));
+    assert!(matches!(second.try_recv(), Err(mpsc::TryRecvError::Empty)));
     assert!(!view.maintain_cloud_check());
     assert!(view.cloud_watch.moves[&b].signin.is_some());
     one.send(Progress::Stage(Stage::Cancelled)).unwrap();
@@ -103,6 +131,8 @@ fn challenge_opens_only_on_click_and_cancel_never_marks_the_bot_connected() {
         provider: "grok".into(),
         url: url.into(),
         device: None,
+        key_for: None,
+        device_key_failed: false,
         answers,
         opened: false,
         deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
@@ -119,7 +149,10 @@ fn challenge_opens_only_on_click_and_cancel_never_marks_the_bot_connected() {
     koru_editor::browser::clear_last_launch();
     let generation = view.cloud_watch.timeline.bots[&bot].ui.generation;
     assert!(view.move_action(bot, generation, koru_ai_ui::bot_move::Action::Cancel));
-    assert_eq!(input.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    assert!(matches!(
+        input.try_recv(),
+        Err(mpsc::TryRecvError::Disconnected)
+    ));
     send.send(Progress::Stage(Stage::Cancelled)).unwrap();
     assert!(view.maintain_cloud_check());
     assert!(view.confirm.is_none() && view.cloud_check.is_none());
@@ -150,5 +183,7 @@ fn browser_challenges_are_bound_to_the_selected_provider() {
     }
     assert!(device("XY12-ABCD"));
     assert!(!device("abcd-1234"));
-    assert!(!valid_code("do not paste a password here"));
+    assert!(!valid_code("claude", "do not paste a password here"));
+    assert!(valid_code("antigravity", "4/abcdefghijklmnopqr"));
+    assert!(!valid_code("claude", "4/abcdefghijklmnopqr"));
 }

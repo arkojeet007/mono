@@ -19839,6 +19839,13 @@ Nothing was written. The store starts on demand, so this usually means it could 
         let Some(renderer) = self.renderers.get_mut(&surface.dev_id) else {
             return;
         };
+        // The native bubble region includes partially covered edge pixels.
+        // Back its accent ring with the same color at fractional display scales.
+        let base_color = if cfg!(windows) && pane.needs_shape() {
+            theme::p().accent
+        } else {
+            theme::p().bg
+        };
         let retained = partial_render::RetainedFrame::ensure(
             &mut pane.retained,
             &device.device,
@@ -19856,7 +19863,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 &self.scene,
                 &retained.view,
                 &vello::RenderParams {
-                    base_color: theme::p().bg,
+                    base_color,
                     width,
                     height,
                     antialiasing_method: koru_window::renderer::window_antialiasing(),

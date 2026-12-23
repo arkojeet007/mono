@@ -267,7 +267,11 @@ async fn run() -> io::Result<()> {
         let (pipe, out) = tokio::io::duplex(16384);
         let forward = link.sign_in(
             pipe,
-            (selector.split('.').nth(3) == Some("claude")).then(tokio::io::stdin),
+            matches!(
+                selector.split('.').nth(3),
+                Some("claude" | "antigravity" | "opencode")
+            )
+            .then(tokio::io::stdin),
         );
         let report = async {
             let mut input = tokio::io::BufReader::new(out.take(32769));
@@ -280,7 +284,11 @@ async fn run() -> io::Result<()> {
                 }
                 if line == "KORU_SIGNED_IN\n" {
                     verified = true;
-                } else if line.starts_with("KORU_LINK ") || line.starts_with("KORU_DEVICE ") {
+                } else if line.starts_with("KORU_LINK ")
+                    || line.starts_with("KORU_DEVICE ")
+                    || (line == "KORU_KEY_REQUIRED\n"
+                        && selector.split('.').nth(3) == Some("opencode"))
+                {
                     output.write_all(line.as_bytes()).await?;
                     output.flush().await?;
                 } else {

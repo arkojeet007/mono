@@ -169,7 +169,7 @@ impl MainView {
             sidebar_w,
             ai_w.max(self.context.layout_width()),
         )
-        .with_ground(theme::EDGE_LANE_W);
+        .with_ground_margins(theme::LEFT_EDGE_LANE_W, theme::EDGE_LANE_W);
     }
 
     pub(super) fn content(&self) -> Rect {
@@ -515,7 +515,7 @@ impl MainView {
 
     pub(super) fn explore_preview_rect(&self) -> Rect {
         let gap = theme::EDGE_LANE_W;
-        let x = gap;
+        let x = theme::LEFT_EDGE_LANE_W;
         let y = theme::CAPTION_H;
         Rect::new(
             x,

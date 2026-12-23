@@ -843,13 +843,13 @@ fn hint_stays_in_view_and_outside_the_target_at_every_edge() {
         scene::rect(0.0, 0.0, 100.0, 700.0),
         scene::rect(700.0, 0.0, 100.0, 700.0),
     ] {
-        let hint = hint_bounds(target, (900.0, 700.0), 440.0, 48.0).unwrap();
+        let hint = hint_bounds(target, (900.0, 700.0), 440.0, 48.0, false).unwrap();
         let rect = scene::rect(hint.x, hint.y, hint.w, hint.h);
         assert!(rect.intersect(target).area() <= 0.0);
         assert!(rect.x0 >= 0.0 && rect.y0 >= 0.0 && rect.x1 <= 900.0 && rect.y1 <= 700.0);
     }
     let target = scene::rect(0.0, 0.0, 900.0, 700.0);
-    assert!(hint_bounds(target, (900.0, 700.0), 440.0, 48.0).is_none());
+    assert!(hint_bounds(target, (900.0, 700.0), 440.0, 48.0, false).is_none());
 }
 
 #[test]

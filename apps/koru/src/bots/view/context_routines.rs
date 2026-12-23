@@ -408,7 +408,6 @@ impl Data {
                 fill(t(lang, Words::BotsRoutinesCount), &[&count.to_string()])
             };
             super::context_library::list_heading("Routine list heading", "Routines count", &label)
-                .pad_start(Space::S2)
                 .child(link(
                     ADD,
                     t(lang, Words::BotsRoutineAddShort),

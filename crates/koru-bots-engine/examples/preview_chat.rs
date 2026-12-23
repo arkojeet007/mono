@@ -6,7 +6,7 @@ fn main() {
     panic!("Windows preview only")
 }
 #[cfg(windows)]
-use koru_bots_engine::messages;
+use koru_bots_engine::{messages, questions};
 #[cfg(windows)]
 #[path = "../src/bot_worker/runtime/preview.rs"]
 mod preview;

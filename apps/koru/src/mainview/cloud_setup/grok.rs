@@ -11,6 +11,8 @@ use uuid::Uuid;
 
 type Result<T> = std::result::Result<T, &'static str>;
 const CHANGED: &str = "The bot or workspace changed. Try moving it again.";
+const CHOOSE_MODEL: &str =
+    "Choose the model for this Bot in its main chat, then select Move to cloud again.";
 const UNAVAILABLE: &str = "Could not read the Bot’s conversation and Routines. Try again.";
 
 enum Action {
@@ -129,6 +131,20 @@ fn selector(bot: &Bot, profile: Uuid, s: &thread::Snapshot, routines: usize) -> 
         return Err("The main conversation uses a different runtime.");
     }
     let kind = super::runtime(chat.current_model.provider.as_str()).ok_or(CHANGED)?;
+    let model = chat.current_model.requested_model.as_str();
+    if (kind == "opencode"
+        && !model.split_once('/').is_some_and(|(integration, id)| {
+            !integration.is_empty()
+                && !integration.starts_with('-')
+                && !id.is_empty()
+                && integration
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        }))
+        || (kind == "antigravity" && model == "default")
+    {
+        return Err(CHOOSE_MODEL);
+    }
     let mut effective = bot.clone();
     effective.config.model = chat.current_model.clone();
     let selection = request(&effective)?;
@@ -671,6 +687,13 @@ impl MainView {
         }
         let (selection, pods) = match result {
             Ok(selection) => selection,
+            Err(CHOOSE_MODEL) if matches!(p.action, Action::Route { .. }) => {
+                self.cloud_watch.stage(id, super::Stage::Failed);
+                if let Some(view) = self.asking_bot_tab_mut(p.tab, p.selected.id) {
+                    view.switch_model();
+                }
+                return self.open_cloud_setup(Err(CHOOSE_MODEL));
+            }
             Err(reason) => {
                 self.cloud_watch.stage(id, super::Stage::Failed);
                 return self.open_cloud_setup(Err(reason));
@@ -688,6 +711,13 @@ impl MainView {
                 }
                 let routes = &self.cloud_watch.routes;
                 let bot = p.selected.id.as_uuid();
+                if matches!(
+                    super::runtime(p.selected.config.model.provider.as_str()),
+                    Some("antigravity" | "opencode")
+                ) && (local_vm || !routes.account_pod())
+                {
+                    return self.open_cloud_setup(Err("Choose an account Pod for this provider."));
+                }
                 let allow_local = !selection.starts_with("s1.")
                     && self.cloud_watch.moves.is_empty()
                     && routes.allows_move(bot, "m1");

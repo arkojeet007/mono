@@ -81,6 +81,8 @@ pub(crate) struct Inspector {
     drag: Option<(f32, f32)>,
     scrollbar_drag: Option<f32>,
     captured_press: bool,
+    hint_rect: Option<Rect>,
+    hint_below: bool,
     focus_index: usize,
     scroll: usize,
     details_cache: scrolling::DetailsCache,
@@ -133,6 +135,8 @@ impl Inspector {
             drag: None,
             scrollbar_drag: None,
             captured_press: false,
+            hint_rect: None,
+            hint_below: false,
             focus_index: 0,
             scroll: 0,
             details_cache: scrolling::DetailsCache::default(),
@@ -240,7 +244,11 @@ impl Inspector {
         self.snapshot = snapshot;
         let selection_changed = if self.picking && self.pointer_over_source() {
             let pointer = self.source_pointer.unwrap_or(self.pointer);
-            self.select(self.snapshot.pick(pointer.0 as f64, pointer.1 as f64))
+            if self.over_hint(pointer) {
+                false
+            } else {
+                self.select(self.snapshot.pick(pointer.0 as f64, pointer.1 as f64))
+            }
         } else {
             false
         };
@@ -253,6 +261,8 @@ impl Inspector {
     fn select(&mut self, selected: Option<usize>) -> bool {
         let changed = self.selected != selected;
         if changed {
+            self.hint_rect = None;
+            self.hint_below = false;
             self.selected = selected;
             self.scroll = 0;
             self.semantic_details.clear();
@@ -296,6 +306,7 @@ impl Inspector {
                     self.dirty_semantics = true;
                 } else if !self.detached
                     && self.picking
+                    && !self.over_hint(self.pointer)
                     && !self.bounds.contains(self.pointer.0, self.pointer.1)
                 {
                     self.select(
@@ -321,6 +332,18 @@ impl Inspector {
                     return result;
                 }
                 self.captured_press = result.consumed;
+                if !self.detached
+                    && !inside
+                    && *button == MouseButton::Left
+                    && self.over_hint(self.pointer)
+                {
+                    self.hint_below = !self.hint_below;
+                    self.pause_refresh();
+                    self.captured_press = true;
+                    result.redraw = true;
+                    result.consumed = true;
+                    return result;
+                }
                 // The mouse's thumb buttons walk the panel's history, as
                 // they walk a browser's.
                 if inside && matches!(button, MouseButton::Back | MouseButton::Forward) {
@@ -431,6 +454,7 @@ impl Inspector {
                             .pick(self.pointer.0 as f64, self.pointer.1 as f64),
                     );
                     self.pause_refresh();
+                    self.hint_below = true;
                     self.focus = true;
                     self.focus_index = if self.show_hierarchy { 4 } else { 5 };
                     result.redraw = true;
@@ -806,7 +830,13 @@ impl Inspector {
             .map(|(_, part)| *part)
     }
 
+    fn over_hint(&self, pointer: (f32, f32)) -> bool {
+        self.hint_rect
+            .is_some_and(|rect| rect.contains(pointer.0, pointer.1))
+    }
+
     pub fn draw_overlay(&mut self, canvas: &mut Scene, root: Affine) {
+        self.hint_rect = None;
         if self.spacing_rays {
             self.draw_spacing_rays(canvas, root);
         }
@@ -842,7 +872,8 @@ impl Inspector {
             let extra_lines = usize::from(pad_line.is_some()) + usize::from(font.is_some());
             let width = self.viewport.0.min(440.0);
             let height = ROW * (1 + extra_lines) as f32 + 4.0;
-            if let Some(hint) = hint_bounds(r, self.viewport, width, height) {
+            if let Some(hint) = hint_bounds(r, self.viewport, width, height, self.hint_below) {
+                self.hint_rect = Some(hint);
                 let (x, y) = (hint.x, hint.y);
                 scene::floating_panel(
                     canvas,
@@ -1865,6 +1896,7 @@ fn hint_bounds(
     viewport: (f32, f32),
     width: f32,
     height: f32,
+    below: bool,
 ) -> Option<Rect> {
     let gap = 6.0;
     if width > viewport.0 || height > viewport.1 {
@@ -1872,14 +1904,18 @@ fn hint_bounds(
     }
     let x = (target.x0 as f32).clamp(0.0, viewport.0 - width);
     let y = (target.y0 as f32).clamp(0.0, viewport.1 - height);
-    [
+    let mut candidates = [
         Rect::new(x, target.y0 as f32 - height - gap, width, height),
         Rect::new(x, target.y1 as f32 + gap, width, height),
         Rect::new(target.x0 as f32 - width - gap, y, width, height),
         Rect::new(target.x1 as f32 + gap, y, width, height),
-    ]
-    .into_iter()
-    .find(|r| r.x >= 0.0 && r.y >= 0.0 && r.x + r.w <= viewport.0 && r.y + r.h <= viewport.1)
+    ];
+    if below {
+        candidates.swap(0, 1);
+    }
+    candidates
+        .into_iter()
+        .find(|r| r.x >= 0.0 && r.y >= 0.0 && r.x + r.w <= viewport.0 && r.y + r.h <= viewport.1)
 }
 
 #[cfg(test)]

@@ -983,7 +983,7 @@ impl NewBotDialog {
                 if self.cloud && self.checkout {
                     "Choose a Koru Pod size in your browser. New subscribers get 7 days free. Test checkout simulates monthly billing and keeps your bots here.".into()
                 } else if !self.cloud_supported() {
-                    "Choose Grok, Claude or Codex to run in the cloud.".into()
+                    "Choose a provider that supports cloud Bots.".into()
                 } else if self.cloud {
                     "After you create your bot, review its cloud options. It stays on this device until the move finishes.".into()
                 } else {
@@ -1038,7 +1038,7 @@ impl NewBotDialog {
                 plans = plans.child(Self::sentence(
                     "New bot provider requirement",
                     Key::surface(SURFACE, "provider-required"),
-                    "Choose Grok, Claude or Codex to run in the cloud.".into(),
+                    "Choose a provider that supports cloud Bots.".into(),
                     Ink::Secondary,
                 ));
             }

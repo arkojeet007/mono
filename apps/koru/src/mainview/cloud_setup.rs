@@ -273,7 +273,11 @@ impl<'a> MoveSelection<'a> {
                 .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
         };
         if !matches!(target, "m1" | "a1" | "s1")
-            || !matches!(*provider, "codex" | "claude" | "grok")
+            || !matches!(
+                *provider,
+                "codex" | "claude" | "grok" | "opencode" | "antigravity"
+            )
+            || (matches!(*provider, "opencode" | "antigravity") && target != "s1")
             || scope.len() != 160
             || !hex(scope)
             || thread.len() != 32
@@ -314,7 +318,9 @@ impl<'a> MoveSelection<'a> {
         let Ok(owner) = uuid::Uuid::parse_str(&self.scope[..32]) else {
             return false;
         };
-        routes.allows_move(bot, self.target) && routes.accepts_identity(owner, self.thread)
+        (!matches!(self.provider, "opencode" | "antigravity") || routes.account_pod())
+            && routes.allows_move(bot, self.target)
+            && routes.accepts_identity(owner, self.thread)
     }
 
     fn signin(&self) -> (&'static str, String) {
@@ -943,7 +949,7 @@ impl MainView {
             return Some(job.stage.text());
         }
         if !placed && !can_move(provider) {
-            return Some("Move to cloud supports Grok, Claude and Codex.");
+            return Some("This provider does not yet support moving to a Pod.");
         }
         if self.cloud_check.is_some() {
             return Some("Wait for the current cloud operation to finish, then reopen this menu.");

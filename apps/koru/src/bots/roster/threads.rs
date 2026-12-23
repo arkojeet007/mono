@@ -666,6 +666,14 @@ impl BotsRoster {
         Some(self.row_action(key, Words::BotThreads, Some(caret), false))
     }
 
+    pub(super) fn inline_thread_selected(&self) -> bool {
+        self.threads.inline_open
+            && self
+                .threads
+                .entries()
+                .any(|entry| Some(entry.chat) == self.navigation.current)
+    }
+
     pub(super) fn nested_threads(&self) -> Option<El> {
         if !self.threads.inline_open {
             return None;

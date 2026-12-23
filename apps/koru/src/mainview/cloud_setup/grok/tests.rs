@@ -134,7 +134,7 @@ fn signed_out_move_offers_the_welcome_cloud_page_before_any_preparation() {
         ));
         assert_eq!(
             view.confirm.as_ref().unwrap().0.title(),
-            "Set up Koru Cloud sync first"
+            "Koru Cloud needs a Koru account"
         );
         assert!(view.settle_confirm(accept));
         if accept {
