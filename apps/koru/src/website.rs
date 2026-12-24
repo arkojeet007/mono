@@ -40,6 +40,7 @@ pub fn origin_from(value: Option<&str>) -> Option<String> {
 pub enum Page {
     Pricing,
     Dashboard,
+    CloudBotsDashboard,
 }
 pub fn page_url(origin: &str, lang: Lang, page: Page) -> String {
     format!(
@@ -48,6 +49,7 @@ pub fn page_url(origin: &str, lang: Lang, page: Page) -> String {
         match page {
             Page::Pricing => "pricing",
             Page::Dashboard => "dashboard",
+            Page::CloudBotsDashboard => "dashboard/cloud-bots",
         }
     )
 }

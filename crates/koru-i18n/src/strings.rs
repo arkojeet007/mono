@@ -6799,13 +6799,35 @@ pub enum Key {
     CloudPodsLowDiskWarning,
     /// Warning body when a Pod is below the free-disk floor (`{} only has {} free...`).
     CloudPodsLowDiskBody,
+    /// Cloud Pods header summary line when exactly 1 Pod is online.
+    CloudPodsSummaryOne,
+    /// Button dismissing a Pod warning card and clearing the header warning plate.
+    CloudPodsDismissWarning,
+    /// Button to start renaming the selected Pod.
+    CloudPodsRenameAction,
+    /// Placeholder text in the inline Pod rename field.
+    CloudPodsRenamePlaceholder,
+    /// Button saving a Pod rename.
+    CloudPodsRenameSave,
+    /// Button label while a Pod rename is in flight.
+    CloudPodsRenameSaving,
+    /// Toast confirmation after renaming a Pod (`Renamed Pod to {}`).
+    CloudPodsRenamedToast,
+    /// Inline validation error when a Pod name is empty, too long, or contains control characters.
+    CloudPodsRenameInvalid,
+    /// Error shown when the server does not yet support renaming Pods (HTTP 404).
+    CloudPodsRenameUnavailable,
+    /// Generic error shown when renaming a Pod fails.
+    CloudPodsRenameFailed,
+    /// Bots `…` menu item that opens the Cloud Bots subscription dashboard in the browser.
+    BotsMenuManageCloudSubscription,
 }
 
 impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 5028] = [
+    pub const ALL: [Key; 5039] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -11834,6 +11856,17 @@ impl Key {
         Key::CloudPodsMoreOverlapsAt,
         Key::CloudPodsLowDiskWarning,
         Key::CloudPodsLowDiskBody,
+        Key::CloudPodsSummaryOne,
+        Key::CloudPodsDismissWarning,
+        Key::CloudPodsRenameAction,
+        Key::CloudPodsRenamePlaceholder,
+        Key::CloudPodsRenameSave,
+        Key::CloudPodsRenameSaving,
+        Key::CloudPodsRenamedToast,
+        Key::CloudPodsRenameInvalid,
+        Key::CloudPodsRenameUnavailable,
+        Key::CloudPodsRenameFailed,
+        Key::BotsMenuManageCloudSubscription,
     ];
 }
 
@@ -30906,4 +30939,15 @@ Row { key: Key::MiniAppPreviousPins, en: "Previous pins", es: "Accesos anteriore
     Row { key: Key::CloudPodsMoreOverlapsAt, en: "+ {} more at {}", es: "+ {} más a las {}", pt_br: "+ {} mais às {}", de: "+ {} weitere um {}", fr: "+ {} de plus à {}", ar: "+ {} أخرى عند {}", zh_hans: "另有 {} 个在 {}", ja: "{} に他 {} 件" },
     Row { key: Key::CloudPodsLowDiskWarning, en: "Low disk space on {}", es: "Poco espacio en disco en {}", pt_br: "Pouco espaço em disco em {}", de: "Wenig Speicherplatz auf {}", fr: "Espace disque faible sur {}", ar: "مساحة القرص منخفضة على {}", zh_hans: "{} 磁盘空间不足", ja: "{} のディスク空き容量が不足しています" },
     Row { key: Key::CloudPodsLowDiskBody, en: "{} only has {} free. Move a bot to this device, free disk space, or add another Pod.", es: "{} solo tiene {} libres. Mueve un bot a este dispositivo, libera espacio o añade otro Pod.", pt_br: "{} só tem {} livres. Mova um bot para este dispositivo, libere espaço ou adicione outro Pod.", de: "{} hat nur noch {} frei. Verschiebe einen Bot auf dieses Gerät, gib Speicher frei oder füge einen weiteren Pod hinzu.", fr: "{} n’a plus que {} libre. Déplacez un bot sur cet appareil, libérez de l’espace ou ajoutez un autre Pod.", ar: "لا يتبقى على {} سوى {}. انقل بوتًا إلى هذا الجهاز أو فرّغ مساحة أو أضف Pod آخر.", zh_hans: "{} 仅剩 {} 可用空间。请将机器人移回本设备、清理磁盘或添加另一个 Pod。", ja: "{} の空き容量は {} のみです。Bot をこのデバイスへ戻すか、空き容量を確保するか、別の Pod を追加してください。" },
+    Row { key: Key::CloudPodsSummaryOne, en: "1 Pod online · {} bots hosted · {} active · {} queued", es: "1 Pod en línea · {} bots alojados · {} activos · {} en cola", pt_br: "1 Pod on-line · {} bots hospedados · {} ativos · {} na fila", de: "1 Pod online · {} Bots gehostet · {} aktiv · {} in Warteschlange", fr: "1 Pod en ligne · {} bots hébergés · {} actifs · {} en file", ar: "1 Pod متصل · {} بوتات مستضافة · {} نشطة · {} في الانتظار", zh_hans: "1 个 Pod 在线 · 托管 {} 个机器人 · {} 个运行中 · {} 个排队中", ja: "1 台オンライン・{} 体の Bot をホスト・{} 件実行中・{} 件待機中" },
+    Row { key: Key::CloudPodsDismissWarning, en: "Dismiss", es: "Descartar", pt_br: "Dispensar", de: "Ausblenden", fr: "Ignorer", ar: "تجاهل", zh_hans: "忽略", ja: "閉じる" },
+    Row { key: Key::CloudPodsRenameAction, en: "Rename", es: "Renombrar", pt_br: "Renomear", de: "Umbenennen", fr: "Renommer", ar: "إعادة التسمية", zh_hans: "重命名", ja: "名前を変更" },
+    Row { key: Key::CloudPodsRenamePlaceholder, en: "Pod name", es: "Nombre del Pod", pt_br: "Nome do Pod", de: "Pod-Name", fr: "Nom du Pod", ar: "اسم Pod", zh_hans: "Pod 名称", ja: "Pod 名" },
+    Row { key: Key::CloudPodsRenameSave, en: "Save", es: "Guardar", pt_br: "Salvar", de: "Speichern", fr: "Enregistrer", ar: "حفظ", zh_hans: "保存", ja: "保存" },
+    Row { key: Key::CloudPodsRenameSaving, en: "Saving…", es: "Guardando…", pt_br: "Salvando…", de: "Speichern…", fr: "Enregistrement…", ar: "جارٍ الحفظ…", zh_hans: "正在保存…", ja: "保存中…" },
+    Row { key: Key::CloudPodsRenamedToast, en: "Renamed Pod to {}", es: "Pod renombrado a {}", pt_br: "Pod renomeado para {}", de: "Pod umbenannt in {}", fr: "Pod renommé en {}", ar: "تمت إعادة تسمية Pod إلى {}", zh_hans: "已将 Pod 重命名为 {}", ja: "Pod の名前を「{}」に変更しました" },
+    Row { key: Key::CloudPodsRenameInvalid, en: "Pod name must be 1 to 48 characters.", es: "El nombre del Pod debe tener entre 1 y 48 caracteres.", pt_br: "O nome do Pod deve ter de 1 a 48 caracteres.", de: "Der Pod-Name muss 1 bis 48 Zeichen lang sein.", fr: "Le nom du Pod doit contenir entre 1 et 48 caractères.", ar: "يجب أن يتراوح طول اسم Pod بين 1 و48 حرفًا.", zh_hans: "Pod 名称必须为 1 至 48 个字符。", ja: "Pod 名は 1〜48 文字で入力してください。" },
+    Row { key: Key::CloudPodsRenameUnavailable, en: "Renaming Pods isn’t supported by this server yet.", es: "Este servidor aún no admite cambiar el nombre de los Pods.", pt_br: "Este servidor ainda não permite renomear Pods.", de: "Das Umbenennen von Pods wird von diesem Server noch nicht unterstützt.", fr: "Le renommage des Pods n’est pas encore pris en charge par ce serveur.", ar: "لا يدعم هذا الخادم إعادة تسمية Pods بعد.", zh_hans: "当前服务器尚不支持重命名 Pod。", ja: "このサーバーはまだ Pod 名の変更に対応していません。" },
+    Row { key: Key::CloudPodsRenameFailed, en: "Couldn’t rename this Pod. Try again.", es: "No se pudo cambiar el nombre de este Pod. Inténtalo de nuevo.", pt_br: "Não foi possível renomear este Pod. Tente novamente.", de: "Dieser Pod konnte nicht umbenannt werden. Versuche es erneut.", fr: "Impossible de renommer ce Pod. Réessayez.", ar: "تعذّرت إعادة تسمية هذا Pod. حاول مرة أخرى.", zh_hans: "无法重命名此 Pod，请重试。", ja: "この Pod の名前を変更できませんでした。もう一度お試しください。" },
+    Row { key: Key::BotsMenuManageCloudSubscription, en: "Manage cloud subscription", es: "Gestionar suscripción en la nube", pt_br: "Gerenciar assinatura na nuvem", de: "Cloud-Abo verwalten", fr: "Gérer l’abonnement cloud", ar: "إدارة اشتراك السحابة", zh_hans: "管理云端订阅", ja: "クラウドサブスクリプションを管理" },
 ];

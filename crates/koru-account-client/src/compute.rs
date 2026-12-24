@@ -69,6 +69,22 @@ pub struct Pod {
     pub disk_free_mb: Option<u32>,
 }
 
+/// Validate and trim a Compute Pod display name (`1..=48` non-control chars).
+pub fn validate_pod_name(raw: &str) -> Result<String, ClientError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 48 || trimmed.chars().any(char::is_control) {
+        return Err(ClientError::InvalidRequest);
+    }
+    Ok(trimmed.to_owned())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RenamedPod {
+    pub id: ReadUuid,
+    pub name: String,
+}
+
 fn is_bad_request<T>(result: &Result<T, ClientError>) -> bool {
     matches!(
         result,
@@ -130,6 +146,32 @@ impl AccountClient {
             last = p.id.0;
         }
         Ok(pods)
+    }
+
+    /// Rename an existing Compute Pod owned by the active account.
+    /// Sends `POST /v1/account/compute/pods/{id}/rename` with `{"name": "<trimmed>"}`.
+    pub fn rename_compute_pod(
+        &self,
+        authorization: &AccountAuthorization<'_>,
+        pod_id: ReadUuid,
+        name: &str,
+    ) -> Result<RenamedPod, ClientError> {
+        if pod_id.0.is_nil() {
+            return Err(ClientError::InvalidRequest);
+        }
+        let trimmed = validate_pod_name(name)?;
+        let reply: RenamedPod = self.send_json_at(
+            RouteId::CreateProfile,
+            format!("/v1/account/compute/pods/{}/rename", pod_id.0),
+            &serde_json::json!({ "name": trimmed }),
+            authorization,
+        )?;
+        let confirmed =
+            validate_pod_name(&reply.name).map_err(|_| ClientError::ContractMismatch)?;
+        if reply.id != pod_id || confirmed != reply.name {
+            return Err(ClientError::ContractMismatch);
+        }
+        Ok(reply)
     }
 
     /// Retain the same request ID for a rejoin. Each new connection

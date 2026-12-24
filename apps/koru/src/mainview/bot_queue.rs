@@ -326,8 +326,10 @@ impl MainView {
     pub(super) fn sync_queue(&mut self) -> bool {
         let scope = self.current_workspace().and_then(|w| self.bots_scope(w));
         let active = self.tabs().active_tab().id;
+        let queue_open = matches!(self.tabs().active_tab().view, TabView::BotQueue(_));
         let mut target = None;
-        let mut changed = self.poll_card_editor(scope, active);
+        let mut changed = self.poll_card_editor(scope, active)
+            | self.explore.bots_mut().set_queue_open(queue_open);
         if self.queue.instruction_scope != scope {
             self.queue.instruction_scope = scope;
             self.queue.instruction_pages = None;

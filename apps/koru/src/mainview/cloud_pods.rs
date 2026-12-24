@@ -11,18 +11,30 @@
 use super::*;
 use crate::bots::cloud_pods::CloudPodsView;
 use crate::bots::cloud_pods::overlap::{
-    OverlapWarning, PodRoutine, detect_overlap, format_disk_gb, pod_active_limit, pod_hosted_count,
-    pod_is_full, pod_low_disk,
+    OverlapWarning, PodRoutine, WarningFingerprint, WarningKind, detect_overlap, format_disk_gb,
+    format_pods_summary, pod_active_limit, pod_hosted_count, pod_warning_fingerprint,
 };
 use crate::bots::cloud_pods::state::{
     BotLiveState, CloudPodsAction, CloudPodsSnapshot, HostedBotRow,
 };
 use crate::bots::roster::{BotCloudStatus, CloudPodsIndicator, CloudPodsTone};
-use koru_agent_wire::BotPod;
+use koru_agent_wire::{AccountCommand, AccountOperationResult, AccountStage, BotPod};
 use koru_ai_core::bots::BotId;
 use koru_i18n::{Key as Words, Lang, fill, t};
-use std::collections::HashMap;
+use koru_workspace_host::{
+    PaneRequest,
+    account_ui::{CommandAdmission, CommandFailure, CommandSubmissionId},
+};
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 use uuid::Uuid;
+
+struct PendingPodRename {
+    submission: CommandSubmissionId,
+    owner_scope: u64,
+    generation: Option<u64>,
+    pod_id: String,
+}
 
 #[derive(Clone, PartialEq, Eq)]
 struct BotLiveKey {
@@ -51,6 +63,7 @@ struct SyncKey {
     utc_minute: i64,
     pods: Vec<BotPod>,
     routines_rev: u64,
+    dismissed_rev: u64,
     can_billing: bool,
     tab_ids: Vec<u64>,
     bot_live: Vec<BotLiveKey>,
@@ -61,6 +74,11 @@ pub(super) struct SyncCache {
     zone: Option<koru_time_zone::SystemZone>,
     last_overlap: Option<OverlapKey>,
     overlaps: HashMap<String, OverlapWarning>,
+    dismissed_warnings: HashSet<WarningFingerprint>,
+    dismissed_rev: u64,
+    pending_rename: Option<PendingPodRename>,
+    renamed_overrides: HashMap<String, (String, Instant)>,
+    last_account: Option<String>,
     last_sync: Option<SyncKey>,
     #[cfg(test)]
     overlap_recomputes: usize,
@@ -119,27 +137,30 @@ impl MainView {
         true
     }
 
-    /// Open the Cloud Bots subscriptions dashboard in the browser when
-    /// configured; otherwise surface an honest localized notice.
+    /// Open the Cloud Bots subscriptions dashboard in the browser.
     pub(super) fn open_manage_subscriptions(&mut self) -> bool {
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
-        {
-            if self.offers_pod_plans() {
-                let url = format!(
-                    "{}/en/dashboard/cloud-bots",
-                    super::cloud_setup::billing::checkout_origin()
-                );
-                if koru_editor::browser::open(&url).is_ok() {
-                    return true;
-                }
-            }
-        }
-        let msg = t(crate::format::lang(), Words::CloudPodsNotConfigured).to_owned();
-        self.toast = Some((
-            koru_ui::Toast::new(msg, None, Instant::now()),
-            ToastPayload::None,
-        ));
+        let origin = super::cloud_setup::billing::checkout_origin();
+        #[cfg(not(all(windows, feature = "cloud-bot-preview")))]
+        let origin = crate::website::origin();
+        self.ask_pane(PaneRequest::OpenWebsite(crate::website::page_url(
+            &origin,
+            crate::format::lang(),
+            crate::website::Page::CloudBotsDashboard,
+        )));
         true
+    }
+
+    fn signed_in_pod_account(&self) -> Option<(u64, String)> {
+        let account = &self.account_state;
+        if account.stage != AccountStage::SignedIn {
+            return None;
+        }
+        let id = account
+            .active_account_id
+            .as_ref()
+            .filter(|s| !s.is_empty())?;
+        Some((account.active_scope, id.clone()))
     }
 
     fn current_cloud_pods(&self) -> &[BotPod] {
@@ -209,7 +230,8 @@ impl MainView {
                 }
             }
         }
-        let mut changed = false;
+        let cloud_pods_open = matches!(self.tabs().active_tab().view, TabView::CloudPods(_));
+        let mut changed = self.explore.bots_mut().set_cloud_pods_open(cloud_pods_open);
         if let Some(action) = pending_action {
             changed |= self.handle_cloud_pods_action(action);
         }
@@ -218,6 +240,37 @@ impl MainView {
         let can_billing = self.can_manage_cloud_billing();
         let routines_rev = self.explore.bots().pod_routines_revision();
         let has_routines = !self.explore.bots().pod_routines_map().is_empty();
+        let now = Instant::now();
+
+        let active_account = self.signed_in_pod_account().map(|(_, id)| id);
+        if self.cloud_pods_sync.last_account != active_account {
+            self.cloud_pods_sync.last_account = active_account;
+            self.cloud_pods_sync.renamed_overrides.clear();
+            self.cloud_pods_sync.pending_rename = None;
+        }
+        if !self.cloud_pods_sync.renamed_overrides.is_empty() {
+            let live_ids: HashSet<String> = self
+                .current_cloud_pods()
+                .iter()
+                .map(|p| p.id.clone())
+                .collect();
+            self.cloud_pods_sync
+                .renamed_overrides
+                .retain(|id, (_, exp)| now < *exp && live_ids.contains(id));
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            {
+                let active: Vec<(String, String)> = self
+                    .cloud_pods_sync
+                    .renamed_overrides
+                    .iter()
+                    .map(|(id, (name, _))| (id.clone(), name.clone()))
+                    .collect();
+                for (id, name) in active {
+                    self.cloud_watch.routes.rename_pod(&id, &name);
+                }
+            }
+        }
+        let dismissed_rev = self.cloud_pods_sync.dismissed_rev;
 
         // Fast path when 0 Pods are configured: zero heap/cron/timezone work on idle polls.
         if self.current_cloud_pods().is_empty() {
@@ -225,6 +278,7 @@ impl MainView {
                 && prev.pods.is_empty()
                 && prev.lang == lang
                 && prev.routines_rev == routines_rev
+                && prev.dismissed_rev == dismissed_rev
                 && prev.can_billing == can_billing
                 && prev.tab_ids == tab_ids
             {
@@ -252,6 +306,7 @@ impl MainView {
                     pods: Vec::new(),
                     bots: Vec::new(),
                     overlaps: HashMap::new(),
+                    dismissed_warnings: self.cloud_pods_sync.dismissed_warnings.clone(),
                     loading: false,
                     can_subscribe: true,
                     can_manage_subscriptions: can_billing,
@@ -269,6 +324,7 @@ impl MainView {
                 utc_minute: 0,
                 pods: Vec::new(),
                 routines_rev,
+                dismissed_rev,
                 can_billing,
                 tab_ids,
                 bot_live: Vec::new(),
@@ -312,11 +368,28 @@ impl MainView {
             }
         }
 
+        let hosted_bot_ids: Vec<BotId> = bot_live.iter().map(|b| b.id).collect();
+        // Ensure the Bots link is started before requesting routines for hosted bots
+        // (maintain_bot_roster_actions runs before explore.start_bots in maintain_bots),
+        // and honor retry backoff if an earlier per-bot read timed out.
+        if !hosted_bot_ids.is_empty()
+            && self
+                .explore
+                .bots()
+                .pod_routines_needs_request(&hosted_bot_ids, now)
+        {
+            self.explore.start_bots(crate::search::gateway_root());
+            self.explore
+                .bots_mut()
+                .request_pod_routines(&hosted_bot_ids);
+        }
+
         // Compare against last sync key before cloning pods or rebuilding maps/snapshots.
         if let Some(prev) = &self.cloud_pods_sync.last_sync
             && prev.lang == lang
             && prev.utc_minute == utc_minute
             && prev.routines_rev == routines_rev
+            && prev.dismissed_rev == dismissed_rev
             && prev.can_billing == can_billing
             && prev.tab_ids == tab_ids
             && prev.bot_live == bot_live
@@ -326,10 +399,9 @@ impl MainView {
         }
 
         let pods = self.current_cloud_pods().to_vec();
-        let hosted_bot_ids: Vec<BotId> = bot_live.iter().map(|b| b.id).collect();
-        self.explore
-            .bots_mut()
-            .request_pod_routines(&hosted_bot_ids);
+        if hosted_bot_ids.is_empty() {
+            self.explore.bots_mut().request_pod_routines(&[]);
+        }
 
         // Build quiet roster status map (`Pod A`, `Pod A · Working`, `Pod A · Queued (#n)`, `Pod A · Paused`).
         let mut roster_statuses: HashMap<BotId, BotCloudStatus> = HashMap::new();
@@ -414,6 +486,7 @@ impl MainView {
             lang,
             &pods,
             &self.cloud_pods_sync.overlaps,
+            &self.cloud_pods_sync.dismissed_warnings,
             &queued_by_bot,
             self.explore.bots(),
         );
@@ -472,6 +545,7 @@ impl MainView {
                 pods: pods.clone(),
                 bots: hosted_rows,
                 overlaps: self.cloud_pods_sync.overlaps.clone(),
+                dismissed_warnings: self.cloud_pods_sync.dismissed_warnings.clone(),
                 loading: false,
                 can_subscribe: true,
                 can_manage_subscriptions: can_billing,
@@ -491,6 +565,7 @@ impl MainView {
             utc_minute,
             pods,
             routines_rev,
+            dismissed_rev,
             can_billing,
             tab_ids,
             bot_live,
@@ -504,6 +579,18 @@ impl MainView {
                 self.open_pod_plans_or_notice(None)
             }
             CloudPodsAction::ManageSubscriptions => self.open_manage_subscriptions(),
+            CloudPodsAction::DismissWarning(fp) => {
+                if self.cloud_pods_sync.dismissed_warnings.insert(fp) {
+                    self.cloud_pods_sync.dismissed_rev =
+                        self.cloud_pods_sync.dismissed_rev.wrapping_add(1);
+                    self.cloud_pods_sync.last_sync = None;
+                    return true;
+                }
+                false
+            }
+            CloudPodsAction::RenamePod { pod_id, name } => {
+                self.start_cloud_pod_rename(pod_id, name)
+            }
             CloudPodsAction::OpenBot(bot_id) => {
                 if let Some(row) = self.explore.bots().row(bot_id).cloned() {
                     self.open_bot_tab(row)
@@ -532,12 +619,126 @@ impl MainView {
             ),
         }
     }
+
+    fn start_cloud_pod_rename(&mut self, pod_id: String, name: String) -> bool {
+        let Some((owner_scope, account)) = self.signed_in_pod_account() else {
+            return self.finish_cloud_pod_rename_err(&pod_id, Words::CloudPodsRenameFailed);
+        };
+        let submission = CommandSubmissionId::next();
+        self.cloud_pods_sync.pending_rename = Some(PendingPodRename {
+            submission,
+            owner_scope,
+            generation: None,
+            pod_id: pod_id.clone(),
+        });
+        self.ask_pane(PaneRequest::AccountTracked {
+            submission,
+            owner_scope,
+            command: AccountCommand::RenameComputePod {
+                account,
+                pod_id,
+                name,
+            },
+        });
+        true
+    }
+
+    fn finish_cloud_pod_rename_err(&mut self, pod_id: &str, err: Words) -> bool {
+        let _ = self.each_tab_mut(|tab| match &mut tab.view {
+            TabView::CloudPods(view) => view.finish_rename_err(pod_id, err),
+            _ => false,
+        });
+        let msg = t(crate::format::lang(), err).to_owned();
+        self.toast = Some((
+            koru_ui::Toast::new(msg, None, Instant::now()),
+            ToastPayload::None,
+        ));
+        true
+    }
+
+    pub(super) fn cloud_pod_rename_admitted(&mut self, admission: CommandAdmission) -> bool {
+        if let Some(pending) = &mut self.cloud_pods_sync.pending_rename
+            && pending.submission == admission.submission
+        {
+            pending.generation = Some(admission.generation);
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn cloud_pod_rename_failed(&mut self, failure: CommandFailure) -> bool {
+        let matches = self
+            .cloud_pods_sync
+            .pending_rename
+            .as_ref()
+            .is_some_and(|p| p.submission == failure.submission);
+        if !matches {
+            return false;
+        }
+        let pending = self.cloud_pods_sync.pending_rename.take().unwrap();
+        self.finish_cloud_pod_rename_err(&pending.pod_id, Words::CloudPodsRenameFailed)
+    }
+
+    pub(super) fn cloud_pod_rename_result(
+        &mut self,
+        owner_scope: u64,
+        generation: u64,
+        result: &AccountOperationResult,
+    ) -> bool {
+        let matches = self
+            .cloud_pods_sync
+            .pending_rename
+            .as_ref()
+            .is_some_and(|p| p.owner_scope == owner_scope && p.generation == Some(generation));
+        if !matches {
+            return false;
+        }
+        let pending = self.cloud_pods_sync.pending_rename.take().unwrap();
+        match result {
+            AccountOperationResult::ComputePodRenamed { pod_id, name } => {
+                #[cfg(all(windows, feature = "cloud-bot-preview"))]
+                {
+                    self.cloud_watch.routes.rename_pod(pod_id, name);
+                }
+                self.cloud_pods_sync.renamed_overrides.insert(
+                    pod_id.clone(),
+                    (name.clone(), Instant::now() + Duration::from_secs(90)),
+                );
+                self.cloud_pods_sync.last_sync = None;
+                self.cloud_pods_sync.last_overlap = None;
+                self.each_tab_mut(|tab| match &mut tab.view {
+                    TabView::CloudPods(view) => view.finish_rename_ok(pod_id),
+                    _ => false,
+                });
+                let _ = self.sync_cloud_pods();
+                let msg = fill(
+                    t(crate::format::lang(), Words::CloudPodsRenamedToast),
+                    &[name.as_str()],
+                );
+                self.toast = Some((
+                    koru_ui::Toast::new(msg, None, Instant::now()),
+                    ToastPayload::None,
+                ));
+                true
+            }
+            AccountOperationResult::Failed { code } => {
+                let err = match code.as_str() {
+                    "invalid_pod_name" => Words::CloudPodsRenameInvalid,
+                    "pod_rename_unavailable" => Words::CloudPodsRenameUnavailable,
+                    _ => Words::CloudPodsRenameFailed,
+                };
+                self.finish_cloud_pod_rename_err(&pending.pod_id, err)
+            }
+            _ => self.finish_cloud_pod_rename_err(&pending.pod_id, Words::CloudPodsRenameFailed),
+        }
+    }
 }
 
 fn build_cloud_pods_indicator(
     lang: Lang,
     pods: &[BotPod],
     overlaps: &HashMap<String, OverlapWarning>,
+    dismissed_warnings: &HashSet<WarningFingerprint>,
     queued_by_bot: &HashMap<BotId, u32>,
     roster: &crate::bots::BotsRoster,
 ) -> CloudPodsIndicator {
@@ -585,38 +786,46 @@ fn build_cloud_pods_indicator(
         }
     }
 
-    let summary = fill(
-        t(lang, Words::CloudPodsSummary),
-        &[
-            &online_pods.to_string(),
-            &total_hosted.to_string(),
-            &total_active.to_string(),
-            &total_queued.to_string(),
-        ],
-    );
+    let summary = format_pods_summary(lang, online_pods, total_hosted, total_active, total_queued);
 
     // Walk `pods` in stable display order so the tooltip never flickers across HashMap iteration.
-    if let Some((pod, warning)) = pods
-        .iter()
-        .find_map(|p| overlaps.get(&p.id).map(|w| (p, w)))
-    {
-        let title = fill(
-            t(lang, Words::CloudPodsNotEnoughCapacityAt),
-            &[&warning.time_label],
-        );
-        return CloudPodsIndicator {
-            pod_count: pods.len(),
-            tone: CloudPodsTone::Warning,
-            tooltip: format!("{} · {title}", pod.name),
+    // Overlap warnings take priority over capacity/disk warnings; dismissed fingerprints are skipped.
+    for pod in pods {
+        let Some(fp) = pod_warning_fingerprint(pod, overlaps.get(&pod.id)) else {
+            continue;
         };
+        if dismissed_warnings.contains(&fp) {
+            continue;
+        }
+        if matches!(fp.kind, WarningKind::Overlap { .. })
+            && let Some(warning) = overlaps.get(&pod.id)
+        {
+            let title = fill(
+                t(lang, Words::CloudPodsNotEnoughCapacityAt),
+                &[&warning.time_label],
+            );
+            return CloudPodsIndicator {
+                pod_count: pods.len(),
+                tone: CloudPodsTone::Warning,
+                tooltip: format!("{} · {title}", pod.name),
+            };
+        }
     }
-    if let Some(full) = pods.iter().find(|p| pod_is_full(p)) {
-        let detail = if pod_low_disk(full) {
-            let free = full.disk_free_mb.map(format_disk_gb).unwrap_or_default();
-            let free_label = fill(t(lang, Words::CloudPodsDiskFree), &[&free]);
-            format!("{} · {free_label}", full.name)
-        } else {
-            fill(t(lang, Words::CloudPodsPodFullWarning), &[&full.name])
+    for pod in pods {
+        let Some(fp) = pod_warning_fingerprint(pod, overlaps.get(&pod.id)) else {
+            continue;
+        };
+        if dismissed_warnings.contains(&fp) {
+            continue;
+        }
+        let detail = match fp.kind {
+            WarningKind::LowDisk { .. } => {
+                let free = pod.disk_free_mb.map(format_disk_gb).unwrap_or_default();
+                let free_label = fill(t(lang, Words::CloudPodsDiskFree), &[&free]);
+                format!("{} · {free_label}", pod.name)
+            }
+            WarningKind::Full { .. } => fill(t(lang, Words::CloudPodsPodFullWarning), &[&pod.name]),
+            WarningKind::Overlap { .. } => continue,
         };
         return CloudPodsIndicator {
             pod_count: pods.len(),
@@ -660,27 +869,41 @@ mod tests {
         let (mut view, _) = crate::mainview::harness::on_document();
         let before_tabs = view.tabs().len();
 
-        // Entry point 1: Bots → … → Cloud Pods menu action
-        assert!(view.choose_bot_roster_action(None, MenuAction::CloudPods { count: 0 }));
+        // Bots → … → Manage cloud subscription opens the Cloud Bots dashboard URL via OpenWebsite.
+        let items = crate::mainview::context_menu::bots_menu_items(false, None);
+        assert!(items.contains(&MenuAction::ManageCloudSubscription));
+        assert_eq!(
+            MenuAction::ManageCloudSubscription.label().as_ref(),
+            "Manage cloud subscription"
+        );
+        while View::take_pane_request(&mut view).is_some() {}
+        assert!(view.choose_bot_roster_action(None, MenuAction::ManageCloudSubscription));
+        let opened = View::take_pane_request(&mut view);
+        assert!(
+            matches!(
+                opened,
+                Some(PaneRequest::OpenWebsite(ref url)) if url.ends_with("/dashboard/cloud-bots")
+            ),
+            "expected OpenWebsite to /dashboard/cloud-bots, got {opened:?}"
+        );
+        assert_eq!(view.tabs().len(), before_tabs);
+
+        // Internal Cloud Pods tab still opens and reuses a single tab when invoked directly.
+        assert!(view.open_cloud_pods());
         assert_eq!(view.tabs().len(), before_tabs + 1);
         assert!(matches!(
             view.tabs().active_tab().view,
             TabView::CloudPods(_)
         ));
-
-        // Entry point 2: Bots header `☁` icon button focuses the same tab instead of duplicating
         assert!(view.open_cloud_pods());
         assert_eq!(view.tabs().len(), before_tabs + 1);
 
-        // Clicking Add Pod / Manage Subscriptions without configured billing gives a clean notice
+        // Clicking Add Pod without configured billing gives a clean notice.
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
         {
             view.cloud_watch.clear_billing_for_test();
         }
         assert!(view.open_pod_plans_or_notice(None));
-        assert!(view.toast.is_some());
-        view.toast = None;
-        assert!(view.open_manage_subscriptions());
         assert!(view.toast.is_some());
     }
 
@@ -884,10 +1107,159 @@ mod tests {
         pod.disk_free_mb = Some(256);
         view.cloud_watch
             .routes
-            .set_pods_for_test(&view.account_state, vec![pod]);
+            .set_pods_for_test(&view.account_state, vec![pod.clone()]);
         view.sync_cloud_pods();
         let disk_warn = view.explore.bots().cloud_pods_indicator();
         assert_eq!(disk_warn.tone, CloudPodsTone::Warning);
         assert!(disk_warn.tooltip.contains("Pod A · 0.2 GB free"));
+
+        // 8. Dismissing the low-disk warning clears Warning tone (falling back to Ready
+        // with proper singular "1 Pod online"), and a further disk drop resurfaces it.
+        let fp = pod_warning_fingerprint(&pod, None).unwrap();
+        assert!(view.handle_cloud_pods_action(CloudPodsAction::DismissWarning(fp)));
+        view.sync_cloud_pods();
+        let cleared = view.explore.bots().cloud_pods_indicator();
+        assert_eq!(cleared.tone, CloudPodsTone::Ready);
+        assert!(
+            cleared.tooltip.starts_with("1 Pod online · "),
+            "tooltip={}",
+            cleared.tooltip
+        );
+
+        // Disk drops into a lower 128 MiB bucket (256 -> 120 MiB) -> Warning resurfaces!
+        pod.disk_free_mb = Some(120);
+        view.cloud_watch
+            .routes
+            .set_pods_for_test(&view.account_state, vec![pod]);
+        view.sync_cloud_pods();
+        assert_eq!(
+            view.explore.bots().cloud_pods_indicator().tone,
+            CloudPodsTone::Warning
+        );
+    }
+
+    #[test]
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    fn cloud_pod_rename_dispatches_account_command_updates_routes_and_handles_errors() {
+        let (mut view, _) = crate::mainview::harness::on_document();
+        let ws = view.current_workspace().unwrap();
+        let home = koru_store_core::ids::WorkspaceId::from_uuid(ws.as_uuid());
+
+        let account_id = Uuid::new_v4().to_string();
+        view.account_state.stage = AccountStage::SignedIn;
+        view.account_state.active_scope = 11;
+        view.account_state.active_account_id = Some(account_id.clone());
+
+        let bot1 = crate::bots::tests::bot(BotId::mint(), home, "Claudio", false);
+        view.explore
+            .bots_mut()
+            .listed_for_test(vec![bot1.clone().into()]);
+
+        let pod_id = Uuid::new_v4().to_string();
+        let pod = BotPod {
+            id: pod_id.clone(),
+            name: "Pod A".into(),
+            status: "online".into(),
+            region: "us".into(),
+            desktop: true,
+            bots: vec![bot1.id.as_uuid().to_string()],
+            hosted_count: Some(1),
+            hosted_limit: Some(30),
+            active_limit: Some(3),
+            ..Default::default()
+        };
+        view.cloud_watch
+            .routes
+            .set_pods_for_test(&view.account_state, vec![pod.clone()]);
+        assert!(view.open_cloud_pods());
+        view.pane_requests.clear();
+
+        // Dispatch rename -> emits AccountTracked(RenameComputePod).
+        assert!(view.handle_cloud_pods_action(CloudPodsAction::RenamePod {
+            pod_id: pod_id.clone(),
+            name: "Studio".into(),
+        }));
+        let submission = view
+            .pane_requests
+            .drain(..)
+            .find_map(|req| match req {
+                PaneRequest::AccountTracked {
+                    submission,
+                    owner_scope,
+                    command:
+                        AccountCommand::RenameComputePod {
+                            account,
+                            pod_id: got_pod,
+                            name,
+                        },
+                } => {
+                    assert_eq!(owner_scope, 11);
+                    assert_eq!(account, account_id);
+                    assert_eq!(got_pod, pod_id);
+                    assert_eq!(name, "Studio");
+                    Some(submission)
+                }
+                _ => None,
+            })
+            .expect("expected RenameComputePod request");
+
+        assert!(view.cloud_pod_rename_admitted(CommandAdmission {
+            submission,
+            owner_scope: 11,
+            generation: 5,
+        }));
+        assert!(view.cloud_pod_rename_result(
+            11,
+            5,
+            &AccountOperationResult::ComputePodRenamed {
+                pod_id: pod_id.clone(),
+                name: "Studio".into(),
+            },
+        ));
+        assert_eq!(view.current_cloud_pods()[0].name, "Studio");
+        assert_eq!(
+            view.explore
+                .bots()
+                .bot_cloud_status(bot1.id)
+                .map(|s| s.pod_name.as_str()),
+            Some("Studio")
+        );
+        assert!(view.toast.is_some());
+
+        // Even if the background PodNames cache replays the old name briefly,
+        // sync_cloud_pods keeps the renamed name without flickering back.
+        view.cloud_watch
+            .routes
+            .set_pods_for_test(&view.account_state, vec![pod]);
+        view.sync_cloud_pods();
+        assert_eq!(view.current_cloud_pods()[0].name, "Studio");
+
+        // Error case (older server returning 404 -> pod_rename_unavailable) shows clean error toast.
+        view.toast = None;
+        assert!(view.handle_cloud_pods_action(CloudPodsAction::RenamePod {
+            pod_id: pod_id.clone(),
+            name: "Studio 2".into(),
+        }));
+        let submission = view
+            .pane_requests
+            .drain(..)
+            .find_map(|req| match req {
+                PaneRequest::AccountTracked { submission, .. } => Some(submission),
+                _ => None,
+            })
+            .unwrap();
+        assert!(view.cloud_pod_rename_admitted(CommandAdmission {
+            submission,
+            owner_scope: 11,
+            generation: 6,
+        }));
+        assert!(view.cloud_pod_rename_result(
+            11,
+            6,
+            &AccountOperationResult::Failed {
+                code: "pod_rename_unavailable".into(),
+            },
+        ));
+        assert!(view.toast.is_some());
     }
 }

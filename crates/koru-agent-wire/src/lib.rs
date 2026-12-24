@@ -1563,6 +1563,11 @@ pub enum AccountCommand {
         account: String,
         after: Option<String>,
     },
+    RenameComputePod {
+        account: String,
+        pod_id: String,
+        name: String,
+    },
 }
 
 impl std::fmt::Debug for AccountCommand {
@@ -1596,6 +1601,7 @@ impl std::fmt::Debug for AccountCommand {
             Self::InspectCloudSubscription { .. } => "AccountCommand::InspectCloudSubscription",
             Self::InspectCloudAccess { .. } => "AccountCommand::InspectCloudAccess",
             Self::ListBotPods { .. } => "AccountCommand::ListBotPods",
+            Self::RenameComputePod { .. } => "AccountCommand::RenameComputePod(<redacted>)",
             Self::OpenBotSession { .. } => "AccountCommand::OpenBotSession",
             Self::StartCheckout { .. } => "AccountCommand::StartCheckout(<redacted>)",
             Self::SetProfileCloudSync { .. } => "AccountCommand::SetProfileCloudSync(<redacted>)",
@@ -2111,6 +2117,10 @@ pub enum AccountOperationResult {
     BotPods {
         pods: Vec<BotPod>,
     },
+    ComputePodRenamed {
+        pod_id: String,
+        name: String,
+    },
     SignedOut,
     Cancelled,
     Failed {
@@ -2129,6 +2139,7 @@ impl std::fmt::Debug for AccountOperationResult {
             Self::CloudSubscription { .. } => "CloudSubscription(<redacted>)",
             Self::CloudAccess { .. } => "CloudAccess(<redacted>)",
             Self::BotPods { .. } => "BotPods(<redacted>)",
+            Self::ComputePodRenamed { .. } => "ComputePodRenamed(<redacted>)",
             Self::BotSession { .. } => "BotSession(<redacted>)",
             Self::CheckoutFinished { .. } => "CheckoutFinished(<redacted>)",
             Self::CloudSync { .. } => "CloudSync(<redacted>)",

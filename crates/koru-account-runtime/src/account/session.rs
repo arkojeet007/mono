@@ -1017,6 +1017,7 @@ fn hosted_command(command: &AccountCommand) -> bool {
             | AccountCommand::InspectCloudSubscription { .. }
             | AccountCommand::InspectCloudAccess { .. }
             | AccountCommand::ListBotPods { .. }
+            | AccountCommand::RenameComputePod { .. }
             | AccountCommand::OpenBotSession { .. }
             | AccountCommand::StartCheckout { .. }
             | AccountCommand::InspectCloudPlan { .. }

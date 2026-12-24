@@ -326,7 +326,7 @@ impl MainView {
                 MenuAction::BotTeamPause(_) => self.explore.bots_mut().press_team(),
                 MenuAction::BotArchived(_) => self.explore.bots_mut().toggle_archived(),
                 MenuAction::BotRooms => self.open_workspace_rooms(false),
-                MenuAction::CloudPods { .. } => self.open_cloud_pods(),
+                MenuAction::ManageCloudSubscription => self.open_manage_subscriptions(),
                 MenuAction::OpenTrash => self.open_trash_tab(),
                 _ => false,
             };
@@ -705,7 +705,6 @@ impl MainView {
                 let mut items = context_menu::bots_menu_items(
                     roster.archived_open(),
                     roster.team().control().map(|control| control.words),
-                    roster.cloud_pods_indicator().pod_count,
                 );
                 items.splice(0..1, self.window_commands());
                 if roster.has_chat_header() {

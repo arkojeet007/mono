@@ -378,10 +378,13 @@ pub(crate) enum Answer {
         failed: usize,
         counts: Vec<(BotId, BotRoutineCounts)>,
     },
-    /// What a [`Command::ReadPodRoutines`] answered.
+    /// What a [`Command::ReadPodRoutines`] answered. Per-bot failures never
+    /// discard the rows collected for the remaining bots; `had_errors` asks
+    /// the roster to retry after a brief backoff.
     PodRoutines {
         seq: u64,
-        result: Result<Vec<(BotId, Vec<PodRoutineRecord>)>, Failure>,
+        rows: Vec<(BotId, Vec<PodRoutineRecord>)>,
+        had_errors: bool,
     },
     /// **A [`Command::List`]'s second answer** (S8): the workspace's
     /// unfinished creations (`ListBotCreations`, every page), oldest first.
@@ -1733,31 +1736,50 @@ fn run(root: Option<PathBuf>, commands: Receiver<Command>, answers: SyncSender<A
                 if client.is_none() {
                     client = connect(root.as_deref());
                 }
-                let result = match &client {
-                    Some(connected) => {
-                        let mut out = Vec::with_capacity(bots.len());
-                        let mut failure = None;
-                        for bot in bots {
-                            match list_active_pod_routines(connected, bot) {
-                                Ok(rows) => out.push((bot, rows)),
-                                Err(Failure::Unanswered) => {
-                                    failure = Some(Failure::Unanswered);
-                                    break;
+                let mut rows = Vec::with_capacity(bots.len());
+                let mut had_errors = false;
+                let mut reconnected = false;
+                for bot in bots {
+                    let Some(connected) = client.as_ref() else {
+                        had_errors = true;
+                        break;
+                    };
+                    match list_active_pod_routines(connected, bot) {
+                        Ok(entries) => rows.push((bot, entries)),
+                        Err(Failure::Refused(_)) => rows.push((bot, Vec::new())),
+                        Err(Failure::Unanswered) => {
+                            if !reconnected {
+                                reconnected = true;
+                                client = connect(root.as_deref());
+                                if let Some(fresh) = client.as_ref() {
+                                    match list_active_pod_routines(fresh, bot) {
+                                        Ok(entries) => {
+                                            rows.push((bot, entries));
+                                            continue;
+                                        }
+                                        Err(Failure::Refused(_)) => {
+                                            rows.push((bot, Vec::new()));
+                                            continue;
+                                        }
+                                        Err(Failure::Unanswered) => {}
+                                    }
                                 }
-                                Err(Failure::Refused(_)) => out.push((bot, Vec::new())),
+                            }
+                            had_errors = true;
+                            if client.is_none() {
+                                break;
                             }
                         }
-                        match failure {
-                            Some(err) => Err(err),
-                            None => Ok(out),
-                        }
                     }
-                    None => Err(Failure::Unanswered),
-                };
-                if matches!(&result, Err(Failure::Unanswered)) {
-                    client = None;
                 }
-                if answers.send(Answer::PodRoutines { seq, result }).is_err() {
+                if answers
+                    .send(Answer::PodRoutines {
+                        seq,
+                        rows,
+                        had_errors,
+                    })
+                    .is_err()
+                {
                     return;
                 }
             }

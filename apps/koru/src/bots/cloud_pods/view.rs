@@ -5,10 +5,11 @@
 //! `FaceLeaf`, and `ButtonLeaf`.
 
 use super::overlap::{
-    format_disk_gb, pod_active_limit, pod_hosted_count, pod_is_full, pod_low_disk,
+    WarningKind, format_disk_gb, format_pods_summary, pod_active_limit, pod_hosted_count,
+    pod_low_disk, pod_tier_label,
 };
 use super::state::{BotLiveState, HostedBotRow, State};
-use super::{Control, LIST};
+use super::{Control, LIST, RenameDraft};
 use crate::bots::{faces::FaceLeaf, view::controls::ButtonLeaf};
 use koru_draw::{
     el::{
@@ -21,7 +22,7 @@ use koru_draw::{
     theme::{FontWeight, IconSize, Ink, Line, Metric, Radius, Space, Surface, roles},
 };
 use koru_i18n::{Key as Words, Lang, fill, t};
-use koru_ui::button::ActionStyle;
+use koru_ui::{button::ActionStyle, el_leaves::TextInputLeaf, text_input::InputStyle};
 use vello::{Scene, kurbo::Affine};
 
 const BOT_FACE: Metric = Metric::new("CLOUD_PODS_BOT_FACE", 30.);
@@ -176,6 +177,8 @@ fn region_label(region: &str) -> String {
 
 pub(super) fn build(
     state: &State,
+    rename: Option<&RenameDraft>,
+    caret_on: bool,
     engine: &mut TextEngine,
     lang: Lang,
     width: f32,
@@ -214,15 +217,7 @@ pub(super) fn build(
                 .count(),
         );
 
-    let summary = fill(
-        t(lang, Words::CloudPodsSummary),
-        &[
-            &online_pods.to_string(),
-            &total_hosted.to_string(),
-            &total_active.to_string(),
-            &total_queued.to_string(),
-        ],
-    );
+    let summary = format_pods_summary(lang, online_pods, total_hosted, total_active, total_queued);
 
     let mut header_actions = row("Cloud Pods header actions")
         .gap(Space::S2)
@@ -344,7 +339,7 @@ pub(super) fn build(
 
     let left = build_pods_rail(state, lang, &mut controls);
     let center = build_bots_column(state, engine, lang, &mut controls, cx);
-    let right = build_capacity_column(state, engine, lang, &mut controls, cx);
+    let right = build_capacity_column(state, rename, caret_on, engine, lang, &mut controls, cx);
 
     let body = if width >= 980. {
         row("Cloud Pods columns")
@@ -404,12 +399,11 @@ fn build_pods_rail(state: &State, lang: Lang, controls: &mut Vec<Control>) -> El
 
     for pod in &snap.pods {
         let selected = state.selected_pod.as_deref() == Some(pod.id.as_str());
-        let full = pod_is_full(pod);
-        let overlap = snap.overlaps.get(&pod.id);
-        let dot = if pod.status != "online" && !full {
-            DotTone::Muted
-        } else if full || overlap.is_some() {
+        let active_warning = snap.active_warning(pod);
+        let dot = if active_warning.is_some() {
             DotTone::Notice
+        } else if pod.status != "online" && pod.status != "full" {
+            DotTone::Muted
         } else {
             DotTone::Success
         };
@@ -450,18 +444,14 @@ fn build_pods_rail(state: &State, lang: Lang, controls: &mut Vec<Control>) -> El
             )
         };
 
-        let tier = t(
-            lang,
-            if pod.desktop || pod.desktop_limit.is_some_and(|n| n > 0) {
-                Words::CloudPodsModeFullVm
-            } else {
-                Words::CloudPodsModeLight
-            },
-        );
         let active_at_once = fill(
             t(lang, Words::CloudPodsActiveAtOnce),
             &[&active_limit.to_string()],
         );
+        let subtitle = match pod_tier_label(lang, pod) {
+            Some(tier) => format!("{tier} · {active_at_once}"),
+            None => active_at_once,
+        };
         let mut card = col("Pod card")
             .radius(Radius::L)
             .pad(Space::S3)
@@ -488,7 +478,7 @@ fn build_pods_rail(state: &State, lang: Lang, controls: &mut Vec<Control>) -> El
                     ),
             )
             .child(
-                text(format!("{tier} · {active_at_once}"))
+                text(subtitle)
                     .role(roles::META)
                     .ink(Ink::Secondary)
                     .truncate(),
@@ -508,58 +498,65 @@ fn build_pods_rail(state: &State, lang: Lang, controls: &mut Vec<Control>) -> El
                     )),
             );
 
-        if let Some(warning) = overlap {
-            card = card.child(
-                row("Pod overlap badge")
-                    .bg(Surface::Chip)
-                    .radius(Radius::S)
-                    .pad_x(Space::S2)
-                    .pad_y(Space::S1)
-                    .gap(Space::S1)
-                    .items_center()
-                    .child(
-                        icon(icons::WARNING, IconSize::S)
-                            .decorative()
-                            .ink(Ink::Notice),
-                    )
-                    .child(
-                        text(fill(
-                            t(lang, Words::CloudPodsOverlapBadge),
-                            &[&warning.routines.len().to_string(), &warning.time_label],
-                        ))
-                        .role(roles::META)
-                        .ink(Ink::Notice)
-                        .truncate(),
-                    ),
-            );
-        } else if full {
-            card = card.child(
-                row("Pod full badge")
-                    .bg(Surface::Chip)
-                    .radius(Radius::S)
-                    .pad_x(Space::S2)
-                    .pad_y(Space::S1)
-                    .gap(Space::S1)
-                    .items_center()
-                    .child(
-                        icon(icons::WARNING, IconSize::S)
-                            .decorative()
-                            .ink(Ink::Notice),
-                    )
-                    .child(
-                        text(t(
-                            lang,
-                            if pod_low_disk(pod) {
-                                Words::CloudPodsLowDiskBadge
-                            } else {
-                                Words::CloudPodsPodFullBadge
-                            },
-                        ))
-                        .role(roles::META)
-                        .ink(Ink::Notice)
-                        .truncate(),
-                    ),
-            );
+        if let Some(warning_fp) = &active_warning {
+            match warning_fp.kind {
+                WarningKind::Overlap { .. } => {
+                    if let Some(warning) = snap.overlaps.get(&pod.id) {
+                        card = card.child(
+                            row("Pod overlap badge")
+                                .bg(Surface::Chip)
+                                .radius(Radius::S)
+                                .pad_x(Space::S2)
+                                .pad_y(Space::S1)
+                                .gap(Space::S1)
+                                .items_center()
+                                .child(
+                                    icon(icons::WARNING, IconSize::S)
+                                        .decorative()
+                                        .ink(Ink::Notice),
+                                )
+                                .child(
+                                    text(fill(
+                                        t(lang, Words::CloudPodsOverlapBadge),
+                                        &[&warning.routines.len().to_string(), &warning.time_label],
+                                    ))
+                                    .role(roles::META)
+                                    .ink(Ink::Notice)
+                                    .truncate(),
+                                ),
+                        );
+                    }
+                }
+                WarningKind::LowDisk { .. } | WarningKind::Full { .. } => {
+                    card = card.child(
+                        row("Pod full badge")
+                            .bg(Surface::Chip)
+                            .radius(Radius::S)
+                            .pad_x(Space::S2)
+                            .pad_y(Space::S1)
+                            .gap(Space::S1)
+                            .items_center()
+                            .child(
+                                icon(icons::WARNING, IconSize::S)
+                                    .decorative()
+                                    .ink(Ink::Notice),
+                            )
+                            .child(
+                                text(t(
+                                    lang,
+                                    if matches!(warning_fp.kind, WarningKind::LowDisk { .. }) {
+                                        Words::CloudPodsLowDiskBadge
+                                    } else {
+                                        Words::CloudPodsPodFullBadge
+                                    },
+                                ))
+                                .role(roles::META)
+                                .ink(Ink::Notice)
+                                .truncate(),
+                            ),
+                    );
+                }
+            }
         }
 
         rail = rail.child(target(
@@ -860,6 +857,8 @@ fn build_bot_card(
 
 fn build_capacity_column(
     state: &State,
+    rename: Option<&RenameDraft>,
+    caret_on: bool,
     engine: &mut TextEngine,
     lang: Lang,
     controls: &mut Vec<Control>,
@@ -949,191 +948,310 @@ fn build_capacity_column(
         ));
     }
 
-    let mut column = col("Capacity & Schedules column")
-        .gap(Space::S3)
-        .child(
-            row("Capacity heading").items_center().child(
-                text(fill(t(lang, Words::CloudPodsCapacityTitle), &[&pod.name]))
-                    .role(roles::POPOVER_HEADING)
-                    .weight(FontWeight::SemiBold)
-                    .fill()
-                    .truncate(),
-            ),
+    let mut column = col("Capacity & Schedules column").gap(Space::S3);
+    if let Some(draft) = rename.filter(|d| d.pod_id == pod.id) {
+        let field_key = Control::RenameField.key();
+        let focused = cx.focused == Some(field_key);
+        let placeholder = t(lang, Words::CloudPodsRenamePlaceholder);
+        let mut style = InputStyle::form(focused).caret_shown(caret_on && !draft.saving);
+        if draft.error.is_some() {
+            style = style.invalid();
+        }
+        controls.push(Control::RenameField);
+        let field = leaf(
+            "Pod rename input",
+            TextInputLeaf {
+                input: draft.input.clone(),
+                style,
+                focused: focused && !draft.saving,
+                placeholder: placeholder.to_owned(),
+                height: 34.,
+            },
         )
-        .child(meters);
+        .semantic()
+        .id(field_key)
+        .hit()
+        .focusable()
+        .disabled(draft.saving)
+        .semantics(Role::TextInput)
+        .name_text(placeholder);
 
-    if let Some(warning) = state.snapshot.overlaps.get(&pod.id) {
-        let count_s = warning.routines.len().to_string();
-        let limit_s = warning.active_limit.to_string();
-        let warn_card = col("Routine overlap warning")
-            .bg(Surface::Chip)
+        let save_label = t(
+            lang,
+            if draft.saving {
+                Words::CloudPodsRenameSaving
+            } else {
+                Words::CloudPodsRenameSave
+            },
+        )
+        .to_owned();
+        let mut rename_card = col("Pod rename form")
+            .bg(Surface::Raised)
             .radius(Radius::L)
             .pad(Space::S3)
             .gap(Space::S2)
             .child(
-                row("Overlap warning title")
-                    .gap(Space::S1_5)
-                    .items_center()
-                    .child(
-                        icon(icons::WARNING, IconSize::M)
-                            .decorative()
-                            .ink(Ink::Notice),
-                    )
-                    .child(
-                        text(fill(
-                            t(lang, Words::CloudPodsNotEnoughCapacityAt),
-                            &[&warning.time_label],
-                        ))
-                        .role(roles::ROW)
-                        .weight(FontWeight::SemiBold)
-                        .ink(Ink::Notice)
-                        .wrap(),
-                    ),
+                text(t(lang, Words::CloudPodsRenameAction))
+                    .role(roles::META)
+                    .ink(Ink::Secondary)
+                    .weight(FontWeight::SemiBold),
             )
+            .child(field)
             .child(
-                text(fill(
-                    t(lang, Words::CloudPodsOverlapBody),
-                    &[
-                        &count_s,
-                        &pod.name,
-                        &warning.time_label,
-                        &pod.name,
-                        &limit_s,
-                    ],
-                ))
-                .role(roles::META)
-                .ink(Ink::Notice)
-                .wrap(),
-            )
-            .child(
-                row("Overlap warning actions")
+                row("Pod rename actions")
                     .gap(Space::S2)
                     .child(button(
                         engine,
-                        Control::UpgradePod(pod.id.clone()),
-                        t(lang, Words::CloudPodsUpgradePod).into(),
+                        Control::SubmitRename,
+                        save_label,
                         ActionStyle::Primary,
                         controls,
                         cx,
                     ))
                     .child(button(
                         engine,
-                        Control::AddPod,
-                        format!("+ {}", t(lang, Words::CloudPodsAddPod)),
+                        Control::CancelRename,
+                        t(lang, Words::BotsDialogCancel).into(),
                         ActionStyle::Secondary,
                         controls,
                         cx,
                     )),
             );
-        column = column.child(warn_card);
-
-        let mut list = col("Overlapping routines list").gap(Space::S1_5).child(
-            text(
-                fill(
-                    t(lang, Words::CloudPodsOverlappingAt),
-                    &[&warning.time_label, &count_s],
+        if let Some(err) = draft.error {
+            rename_card =
+                rename_card.child(text(t(lang, err)).role(roles::META).ink(Ink::Notice).wrap());
+        }
+        column = column.child(rename_card);
+    } else {
+        column = column.child(
+            row("Capacity heading")
+                .gap(Space::S2)
+                .items_center()
+                .child(
+                    text(fill(t(lang, Words::CloudPodsCapacityTitle), &[&pod.name]))
+                        .role(roles::POPOVER_HEADING)
+                        .weight(FontWeight::SemiBold)
+                        .fill()
+                        .truncate(),
                 )
-                .to_uppercase(),
-            )
-            .role(roles::META)
-            .ink(Ink::Secondary)
-            .weight(FontWeight::SemiBold),
+                .child(button(
+                    engine,
+                    Control::StartRename(pod.id.clone()),
+                    t(lang, Words::CloudPodsRenameAction).into(),
+                    ActionStyle::Secondary,
+                    controls,
+                    cx,
+                )),
         );
-        for item in warning.routines.iter().take(6) {
-            let status = match &item.wait_label {
-                None => text(t(lang, Words::CloudPodsRunsFirst))
-                    .role(roles::META)
-                    .ink(Ink::Secondary),
-                Some(wait) => text(fill(t(lang, Words::CloudPodsQueuesApprox), &[wait]))
-                    .role(roles::META)
-                    .ink(Ink::Notice),
-            };
-            list = list.child(
-                row("Overlapping routine row")
-                    .gap(Space::S2)
-                    .items_center()
-                    .child(
-                        text(format!("{} · {}", item.bot_name, item.routine_name))
-                            .role(roles::ROW)
-                            .fill()
-                            .truncate(),
-                    )
-                    .child(status),
-            );
-        }
-        if warning.routines.len() > 6 {
-            let more = warning.routines.len() - 6;
-            list = list.child(
-                text(fill(
-                    t(lang, Words::CloudPodsMoreOverlapsAt),
-                    &[&more.to_string(), &warning.time_label],
-                ))
-                .role(roles::META)
-                .ink(Ink::Secondary),
-            );
-        }
-        column = column.child(list);
-    } else if pod_is_full(pod) {
-        let (title_text, body_text) = if pod_low_disk(pod) {
-            let free = format_disk_gb(pod.disk_free_mb.unwrap_or(0));
-            (
-                fill(t(lang, Words::CloudPodsLowDiskWarning), &[&pod.name]),
-                fill(t(lang, Words::CloudPodsLowDiskBody), &[&pod.name, &free]),
-            )
-        } else {
-            let limit = pod.hosted_limit.unwrap_or(hosted);
-            (
-                fill(t(lang, Words::CloudPodsPodFullWarning), &[&pod.name]),
-                fill(
-                    t(lang, Words::CloudPodsPodFullBody),
-                    &[&pod.name, &hosted.to_string(), &limit.to_string()],
-                ),
-            )
-        };
-        let full_card = col("Pod full warning")
-            .bg(Surface::Chip)
-            .radius(Radius::L)
-            .pad(Space::S3)
-            .gap(Space::S2)
-            .child(
-                row("Full warning title")
-                    .gap(Space::S1_5)
-                    .items_center()
-                    .child(
-                        icon(icons::WARNING, IconSize::M)
-                            .decorative()
-                            .ink(Ink::Notice),
-                    )
-                    .child(
-                        text(title_text)
-                            .role(roles::ROW)
-                            .weight(FontWeight::SemiBold)
+    }
+    column = column.child(meters);
+
+    if let Some(warning_fp) = state.snapshot.active_warning(pod) {
+        match warning_fp.kind {
+            WarningKind::Overlap { .. } => {
+                if let Some(warning) = state.snapshot.overlaps.get(&pod.id) {
+                    let count_s = warning.routines.len().to_string();
+                    let limit_s = warning.active_limit.to_string();
+                    let warn_card = col("Routine overlap warning")
+                        .bg(Surface::Chip)
+                        .radius(Radius::L)
+                        .pad(Space::S3)
+                        .gap(Space::S2)
+                        .child(
+                            row("Overlap warning title")
+                                .gap(Space::S1_5)
+                                .items_center()
+                                .child(
+                                    icon(icons::WARNING, IconSize::M)
+                                        .decorative()
+                                        .ink(Ink::Notice),
+                                )
+                                .child(
+                                    text(fill(
+                                        t(lang, Words::CloudPodsNotEnoughCapacityAt),
+                                        &[&warning.time_label],
+                                    ))
+                                    .role(roles::ROW)
+                                    .weight(FontWeight::SemiBold)
+                                    .ink(Ink::Notice)
+                                    .wrap(),
+                                ),
+                        )
+                        .child(
+                            text(fill(
+                                t(lang, Words::CloudPodsOverlapBody),
+                                &[
+                                    &count_s,
+                                    &pod.name,
+                                    &warning.time_label,
+                                    &pod.name,
+                                    &limit_s,
+                                ],
+                            ))
+                            .role(roles::META)
                             .ink(Ink::Notice)
                             .wrap(),
-                    ),
-            )
-            .child(text(body_text).role(roles::META).ink(Ink::Notice).wrap())
-            .child(
-                row("Full warning actions")
+                        )
+                        .child(
+                            col("Overlap warning actions")
+                                .gap(Space::S1_5)
+                                .child(
+                                    row("Overlap warning primary actions")
+                                        .gap(Space::S2)
+                                        .child(button(
+                                            engine,
+                                            Control::UpgradePod(pod.id.clone()),
+                                            t(lang, Words::CloudPodsUpgradePod).into(),
+                                            ActionStyle::Primary,
+                                            controls,
+                                            cx,
+                                        ))
+                                        .child(button(
+                                            engine,
+                                            Control::AddPod,
+                                            format!("+ {}", t(lang, Words::CloudPodsAddPod)),
+                                            ActionStyle::Secondary,
+                                            controls,
+                                            cx,
+                                        )),
+                                )
+                                .child(row("Overlap warning dismiss").child(button(
+                                    engine,
+                                    Control::DismissWarning(warning_fp),
+                                    t(lang, Words::CloudPodsDismissWarning).into(),
+                                    ActionStyle::Secondary,
+                                    controls,
+                                    cx,
+                                ))),
+                        );
+                    column = column.child(warn_card);
+
+                    let mut list = col("Overlapping routines list").gap(Space::S1_5).child(
+                        text(
+                            fill(
+                                t(lang, Words::CloudPodsOverlappingAt),
+                                &[&warning.time_label, &count_s],
+                            )
+                            .to_uppercase(),
+                        )
+                        .role(roles::META)
+                        .ink(Ink::Secondary)
+                        .weight(FontWeight::SemiBold),
+                    );
+                    for item in warning.routines.iter().take(6) {
+                        let status = match &item.wait_label {
+                            None => text(t(lang, Words::CloudPodsRunsFirst))
+                                .role(roles::META)
+                                .ink(Ink::Secondary),
+                            Some(wait) => {
+                                text(fill(t(lang, Words::CloudPodsQueuesApprox), &[wait]))
+                                    .role(roles::META)
+                                    .ink(Ink::Notice)
+                            }
+                        };
+                        list = list.child(
+                            row("Overlapping routine row")
+                                .gap(Space::S2)
+                                .items_center()
+                                .child(
+                                    text(format!("{} · {}", item.bot_name, item.routine_name))
+                                        .role(roles::ROW)
+                                        .fill()
+                                        .truncate(),
+                                )
+                                .child(status),
+                        );
+                    }
+                    if warning.routines.len() > 6 {
+                        let more = warning.routines.len() - 6;
+                        list = list.child(
+                            text(fill(
+                                t(lang, Words::CloudPodsMoreOverlapsAt),
+                                &[&more.to_string(), &warning.time_label],
+                            ))
+                            .role(roles::META)
+                            .ink(Ink::Secondary),
+                        );
+                    }
+                    column = column.child(list);
+                }
+            }
+            WarningKind::LowDisk { .. } | WarningKind::Full { .. } => {
+                let (title_text, body_text) =
+                    if matches!(warning_fp.kind, WarningKind::LowDisk { .. }) {
+                        let free = format_disk_gb(pod.disk_free_mb.unwrap_or(0));
+                        (
+                            fill(t(lang, Words::CloudPodsLowDiskWarning), &[&pod.name]),
+                            fill(t(lang, Words::CloudPodsLowDiskBody), &[&pod.name, &free]),
+                        )
+                    } else {
+                        let limit = pod.hosted_limit.unwrap_or(hosted);
+                        (
+                            fill(t(lang, Words::CloudPodsPodFullWarning), &[&pod.name]),
+                            fill(
+                                t(lang, Words::CloudPodsPodFullBody),
+                                &[&pod.name, &hosted.to_string(), &limit.to_string()],
+                            ),
+                        )
+                    };
+                let full_card = col("Pod full warning")
+                    .bg(Surface::Chip)
+                    .radius(Radius::L)
+                    .pad(Space::S3)
                     .gap(Space::S2)
-                    .child(button(
-                        engine,
-                        Control::UpgradePod(pod.id.clone()),
-                        t(lang, Words::CloudPodsUpgradePod).into(),
-                        ActionStyle::Primary,
-                        controls,
-                        cx,
-                    ))
-                    .child(button(
-                        engine,
-                        Control::AddPod,
-                        format!("+ {}", t(lang, Words::CloudPodsAddPod)),
-                        ActionStyle::Secondary,
-                        controls,
-                        cx,
-                    )),
-            );
-        column = column.child(full_card);
+                    .child(
+                        row("Full warning title")
+                            .gap(Space::S1_5)
+                            .items_center()
+                            .child(
+                                icon(icons::WARNING, IconSize::M)
+                                    .decorative()
+                                    .ink(Ink::Notice),
+                            )
+                            .child(
+                                text(title_text)
+                                    .role(roles::ROW)
+                                    .weight(FontWeight::SemiBold)
+                                    .ink(Ink::Notice)
+                                    .wrap(),
+                            ),
+                    )
+                    .child(text(body_text).role(roles::META).ink(Ink::Notice).wrap())
+                    .child(
+                        col("Full warning actions")
+                            .gap(Space::S1_5)
+                            .child(
+                                row("Full warning primary actions")
+                                    .gap(Space::S2)
+                                    .child(button(
+                                        engine,
+                                        Control::UpgradePod(pod.id.clone()),
+                                        t(lang, Words::CloudPodsUpgradePod).into(),
+                                        ActionStyle::Primary,
+                                        controls,
+                                        cx,
+                                    ))
+                                    .child(button(
+                                        engine,
+                                        Control::AddPod,
+                                        format!("+ {}", t(lang, Words::CloudPodsAddPod)),
+                                        ActionStyle::Secondary,
+                                        controls,
+                                        cx,
+                                    )),
+                            )
+                            .child(row("Full warning dismiss").child(button(
+                                engine,
+                                Control::DismissWarning(warning_fp),
+                                t(lang, Words::CloudPodsDismissWarning).into(),
+                                ActionStyle::Secondary,
+                                controls,
+                                cx,
+                            ))),
+                    );
+                column = column.child(full_card);
+            }
+        }
     }
 
     column

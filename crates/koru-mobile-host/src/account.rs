@@ -1000,6 +1000,7 @@ fn operation_result(
         AccountOperationResult::CloudSubscription { .. }
         | AccountOperationResult::CloudAccess { .. }
         | AccountOperationResult::BotPods { .. }
+        | AccountOperationResult::ComputePodRenamed { .. }
         | AccountOperationResult::BotSession { .. }
         | AccountOperationResult::CheckoutFinished { .. } => "completed",
         AccountOperationResult::AccountCreationRequired => "account_creation_required",

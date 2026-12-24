@@ -5478,7 +5478,7 @@ impl MainView {
                     MenuAction::BotArchived(_)
                     | MenuAction::OpenTrash
                     | MenuAction::BotRooms
-                    | MenuAction::CloudPods { .. },
+                    | MenuAction::ManageCloudSubscription,
                 ) => true,
                 (
                     Some(bot),
@@ -7601,11 +7601,12 @@ impl MainView {
         let needed = self.object_links_want_bots();
         self.explore.bots_mut().set_needed(needed);
         let shown = self.explore.showing_bots();
-        if !shown && !needed && !self.explore.bots().room_change_pending() {
+        let pods_reading = self.explore.bots().pod_routines_loading();
+        if !shown && !needed && !pods_reading && !self.explore.bots().room_change_pending() {
             return navigation_changed;
         }
         // A Room tab can submit changes while another sidebar is showing.
-        let mut changed = if shown || needed {
+        let mut changed = if shown || needed || pods_reading {
             self.explore.start_bots(crate::search::gateway_root());
             self.explore.bots_mut().maintain()
         } else {
@@ -17041,6 +17042,9 @@ impl View for MainView {
         generation: u64,
         result: koru_agent_wire::AccountOperationResult,
     ) -> bool {
+        if self.cloud_pod_rename_result(owner_scope, generation, &result) {
+            return true;
+        }
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
         let identity_changed = matches!(&result,
             koru_agent_wire::AccountOperationResult::SignedInIdentity { verified_email, .. }
@@ -17093,6 +17097,9 @@ impl View for MainView {
         &mut self,
         failure: koru_workspace_host::account_ui::CommandFailure,
     ) -> bool {
+        if self.cloud_pod_rename_failed(failure) {
+            return true;
+        }
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
         if self.cloud_account_command_failed(failure) {
             return true;
@@ -17109,6 +17116,9 @@ impl View for MainView {
         &mut self,
         admission: koru_workspace_host::account_ui::CommandAdmission,
     ) -> bool {
+        if self.cloud_pod_rename_admitted(admission) {
+            return true;
+        }
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
         if self.cloud_account_command_admitted(admission) {
             return true;

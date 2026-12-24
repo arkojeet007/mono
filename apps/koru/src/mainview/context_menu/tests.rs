@@ -59,7 +59,7 @@ fn bots_menu_keeps_the_archive_check_and_team_control_in_their_own_groups() {
     let mut engine = TextEngine::new();
     let mut widths = Vec::new();
     for on in [false, true] {
-        let items = bots_menu_items(on, Some(Key::BotsTeamPauseAll), 2);
+        let items = bots_menu_items(on, Some(Key::BotsTeamPauseAll));
         assert_eq!(
             items,
             [
@@ -67,7 +67,7 @@ fn bots_menu_keeps_the_archive_check_and_team_control_in_their_own_groups() {
                 Divider,
                 BotMetrics,
                 BotRooms,
-                CloudPods { count: 2 },
+                ManageCloudSubscription,
                 Divider,
                 BotArchived(on),
                 OpenTrash,
@@ -81,9 +81,8 @@ fn bots_menu_keeps_the_archive_check_and_team_control_in_their_own_groups() {
                 BotTeamPause(Key::BotsTeamPauseAll)
             ]
         );
-        assert_eq!(items[4].label(), "Cloud Pods (2)");
+        assert_eq!(items[4].label(), "Manage cloud subscription");
         assert_eq!(items[4].icon(), Some(koru_draw::icons::CLOUD));
-        assert_eq!(CloudPods { count: 0 }.label(), "Cloud Pods");
         assert_eq!(items[6].checked(), Some(on));
         assert_eq!(items[6].label(), BotArchived(!on).label());
         assert!(!OpenTrash.destructive());
@@ -112,7 +111,7 @@ fn bots_menu_keeps_the_archive_check_and_team_control_in_their_own_groups() {
     }
     assert_eq!(widths[0], widths[1]);
     assert!(
-        !bots_menu_items(false, None, 0)
+        !bots_menu_items(false, None)
             .iter()
             .any(|item| matches!(item, BotTeamPause(_)))
     );

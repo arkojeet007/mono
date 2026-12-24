@@ -364,6 +364,29 @@ impl Routes {
         self.pods = pods;
     }
 
+    /// Apply a confirmed Pod rename immediately to cached inventory and bot
+    /// display names before the next background `PodNames` refresh arrives.
+    pub(crate) fn rename_pod(&mut self, pod_id: &str, name: &str) -> bool {
+        let mut updated = false;
+        for pod in &mut self.pods {
+            if pod.id == pod_id {
+                if pod.name != name {
+                    pod.name = name.to_owned();
+                    updated = true;
+                }
+                for raw in &pod.bots {
+                    if let Ok(bot) = Uuid::parse_str(raw)
+                        && self.pod_names.get(&bot).map(String::as_str) != Some(name)
+                    {
+                        self.pod_names.insert(bot, name.to_owned());
+                        updated = true;
+                    }
+                }
+            }
+        }
+        updated
+    }
+
     pub(crate) fn pods(
         &self,
         account: &koru_agent_wire::AccountState,

@@ -1479,3 +1479,41 @@ fn bot_pod_round_trips_extended_capacity_and_decodes_legacy_six_fields() {
     let bad = r#"{"id":"11111111-1111-4111-8111-111111111111","bots":[],"status":"online","name":"Pod A","region":"us","desktop":true,"unexpected":1}"#;
     assert!(serde_json::from_str::<BotPod>(bad).is_err());
 }
+
+#[test]
+fn rename_compute_pod_command_and_result_round_trip_and_redact_debug() {
+    let command = AccountCommand::RenameComputePod {
+        account: "11111111-1111-4111-8111-111111111111".into(),
+        pod_id: "22222222-2222-4222-8222-222222222222".into(),
+        name: "Secret Studio Pod".into(),
+    };
+    let encoded = json(&command);
+    assert!(
+        encoded.contains(r#""kind":"rename_compute_pod""#),
+        "{encoded}"
+    );
+    assert_eq!(
+        serde_json::from_str::<AccountCommand>(&encoded).unwrap(),
+        command
+    );
+    let debug = format!("{command:?}");
+    assert!(!debug.contains("Secret Studio Pod"));
+    assert!(!debug.contains("22222222-2222-4222-8222-222222222222"));
+
+    let result = AccountOperationResult::ComputePodRenamed {
+        pod_id: "22222222-2222-4222-8222-222222222222".into(),
+        name: "Secret Studio Pod".into(),
+    };
+    let encoded = json(&result);
+    assert!(
+        encoded.contains(r#""kind":"compute_pod_renamed""#),
+        "{encoded}"
+    );
+    assert_eq!(
+        serde_json::from_str::<AccountOperationResult>(&encoded).unwrap(),
+        result
+    );
+    let debug = format!("{result:?}");
+    assert!(!debug.contains("Secret Studio Pod"));
+    assert!(!debug.contains("22222222-2222-4222-8222-222222222222"));
+}

@@ -222,3 +222,122 @@ fn only_pinned_peers_and_the_active_session() {
         assert!(matches!(send(bad), Err(ClientError::ContractMismatch)));
     }
 }
+
+#[test]
+fn validate_pod_name_enforces_trimmed_length_and_forbids_control_chars() {
+    assert_eq!(validate_pod_name("  Pod Studio  ").unwrap(), "Pod Studio");
+    assert_eq!(validate_pod_name(&"a".repeat(48)).unwrap().len(), 48);
+    assert!(matches!(
+        validate_pod_name(""),
+        Err(ClientError::InvalidRequest)
+    ));
+    assert!(matches!(
+        validate_pod_name("   \t  "),
+        Err(ClientError::InvalidRequest)
+    ));
+    assert!(matches!(
+        validate_pod_name(&"a".repeat(49)),
+        Err(ClientError::InvalidRequest)
+    ));
+    assert!(matches!(
+        validate_pod_name("Pod\nA"),
+        Err(ClientError::InvalidRequest)
+    ));
+    assert!(matches!(
+        validate_pod_name("Pod\u{0007}A"),
+        Err(ClientError::InvalidRequest)
+    ));
+}
+
+#[test]
+fn rename_compute_pod_sends_trimmed_name_and_maps_server_statuses() {
+    let pod_id = ReadUuid(uuid::Uuid::from_u128(42));
+    let auth = AccountAuthorization::Bearer(&AccessToken("test-token".into()));
+
+    struct RenameFixture {
+        status: u16,
+        reply_id: ReadUuid,
+        reply_name: String,
+    }
+    impl Transport for RenameFixture {
+        fn send(&self, request: HttpRequest) -> Result<HttpResponse, TransportError> {
+            assert_eq!(request.method, HttpMethod::Post);
+            assert_eq!(
+                request.path_and_query,
+                format!(
+                    "/v1/account/compute/pods/{}/rename",
+                    uuid::Uuid::from_u128(42)
+                )
+            );
+            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+            assert_eq!(body, serde_json::json!({ "name": "Studio Pod" }));
+            Ok(HttpResponse {
+                status: self.status,
+                document_removal: false,
+                body: if self.status == 200 {
+                    serde_json::to_vec(&serde_json::json!({
+                        "id": self.reply_id,
+                        "name": self.reply_name,
+                    }))
+                    .unwrap()
+                } else {
+                    vec![]
+                },
+            })
+        }
+    }
+
+    let ok = AccountClient::with_transport(Arc::new(RenameFixture {
+        status: 200,
+        reply_id: pod_id,
+        reply_name: "Studio Pod".into(),
+    }))
+    .rename_compute_pod(&auth, pod_id, "  Studio Pod  ")
+    .unwrap();
+    assert_eq!(ok.id, pod_id);
+    assert_eq!(ok.name, "Studio Pod");
+
+    // 400 / 404 / 503 surface cleanly with status preserved.
+    for status in [400, 404, 503] {
+        let err = AccountClient::with_transport(Arc::new(RenameFixture {
+            status,
+            reply_id: pod_id,
+            reply_name: "Studio Pod".into(),
+        }))
+        .rename_compute_pod(&auth, pod_id, "Studio Pod")
+        .unwrap_err();
+        assert_eq!(err, ClientError::ApiWithoutCode { status });
+    }
+
+    // Mismatched id in 200 response fails contract validation.
+    let mismatch = AccountClient::with_transport(Arc::new(RenameFixture {
+        status: 200,
+        reply_id: ReadUuid(uuid::Uuid::from_u128(99)),
+        reply_name: "Studio Pod".into(),
+    }))
+    .rename_compute_pod(&auth, pod_id, "Studio Pod")
+    .unwrap_err();
+    assert_eq!(mismatch, ClientError::ContractMismatch);
+
+    // Invalid local requests fail before hitting transport.
+    assert_eq!(
+        AccountClient::with_transport(Arc::new(RenameFixture {
+            status: 200,
+            reply_id: pod_id,
+            reply_name: "Studio Pod".into(),
+        }))
+        .rename_compute_pod(&auth, ReadUuid(uuid::Uuid::nil()), "Studio Pod")
+        .unwrap_err(),
+        ClientError::InvalidRequest
+    );
+    assert_eq!(
+        AccountClient::with_transport(Arc::new(RenameFixture {
+            status: 200,
+            reply_id: pod_id,
+            reply_name: "Studio Pod".into(),
+        }))
+        .rename_compute_pod(&auth, pod_id, "   ")
+        .unwrap_err(),
+        ClientError::InvalidRequest
+    );
+}

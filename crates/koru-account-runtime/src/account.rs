@@ -2741,6 +2741,7 @@ impl AccountService for ProductionAccountService {
                 | AccountCommand::InspectCloudSubscription { .. }
                 | AccountCommand::InspectCloudAccess { .. }
                 | AccountCommand::ListBotPods { .. }
+                | AccountCommand::RenameComputePod { .. }
                 | AccountCommand::OpenBotSession { .. }
                 | AccountCommand::StartCheckout { .. }
                 | AccountCommand::InspectCloudPlan { .. }
@@ -2760,6 +2761,7 @@ impl AccountService for ProductionAccountService {
                 | AccountCommand::InspectCloudSubscription { .. }
                 | AccountCommand::InspectCloudAccess { .. }
                 | AccountCommand::ListBotPods { .. }
+                | AccountCommand::RenameComputePod { .. }
                 | AccountCommand::OpenBotSession { .. }
                 | AccountCommand::StartCheckout { .. }
                 | AccountCommand::InspectCloudPlan { .. }
@@ -2957,6 +2959,48 @@ impl AccountService for ProductionAccountService {
                     state: self.state(generation, AccountStage::SignedIn),
                     credential: CredentialChange::Keep,
                     result: AccountOperationResult::BotPods { pods },
+                    follow_up: None,
+                })
+            }
+            AccountCommand::RenameComputePod {
+                account,
+                pod_id,
+                name,
+            } => {
+                if self.unacknowledged_session_id.is_some()
+                    || cancel.cancelled()
+                    || !self
+                        .durable_owner
+                        .is_some_and(|o| o.account.to_string() == account)
+                {
+                    return Err(ServiceError::terminal("bot_session_unavailable"));
+                }
+                let pod_uuid = cloud_inventory::read_uuid(&pod_id)?;
+                let renamed = self
+                    .client
+                    .rename_compute_pod(&self.authorization()?, pod_uuid, &name)
+                    .map_err(|err| match err {
+                        koru_account_client::ClientError::InvalidRequest
+                        | koru_account_client::ClientError::Api { status: 400, .. }
+                        | koru_account_client::ClientError::ApiWithoutCode { status: 400 } => {
+                            ServiceError::terminal("invalid_pod_name")
+                        }
+                        koru_account_client::ClientError::Api { status: 404, .. }
+                        | koru_account_client::ClientError::ApiWithoutCode { status: 404 } => {
+                            ServiceError::terminal("pod_rename_unavailable")
+                        }
+                        _ => ServiceError::terminal("bot_session_unavailable"),
+                    })?;
+                if cancel.cancelled() {
+                    return Err(ServiceError::terminal("cancelled"));
+                }
+                Ok(ServiceOutcome {
+                    state: self.state(generation, AccountStage::SignedIn),
+                    credential: CredentialChange::Keep,
+                    result: AccountOperationResult::ComputePodRenamed {
+                        pod_id: renamed.id.0.to_string(),
+                        name: renamed.name,
+                    },
                     follow_up: None,
                 })
             }
@@ -4077,6 +4121,17 @@ fn validate_command(command: &AccountCommand) -> Result<(), ServiceError> {
         AccountCommand::ListBotPods { account, after } => {
             cloud_inventory::read_uuid(account)?;
             after.as_deref().map(cloud_inventory::read_uuid).transpose().map(|_| ())
+        }
+        AccountCommand::RenameComputePod {
+            account,
+            pod_id,
+            name,
+        } => {
+            cloud_inventory::read_uuid(account)?;
+            cloud_inventory::read_uuid(pod_id)?;
+            koru_account_client::compute::validate_pod_name(name)
+                .map_err(|_| ServiceError::terminal("invalid_pod_name"))
+                .map(|_| ())
         }
         AccountCommand::OpenBotSession { account, selector, desktop, client, pod_id, intent } => {
             if let Some(id) = pod_id {

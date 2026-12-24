@@ -388,6 +388,7 @@ struct PodRoutinesCache {
     rev: u64,
     for_bots: Vec<BotId>,
     loading: bool,
+    retry_at: Option<std::time::Instant>,
     by_bot: std::collections::HashMap<BotId, Vec<super::link::PodRoutineRecord>>,
 }
 
@@ -995,7 +996,10 @@ impl BotsRoster {
             return false;
         }
         if !self.shown {
-            return self.needed && self.maintain_listing();
+            if self.needed {
+                return self.maintain_listing();
+            }
+            return self.pod_routines.loading && self.poll();
         }
         // A moving creation’s clock came due: list again.
         if self
@@ -1681,17 +1685,27 @@ impl BotsRoster {
                     });
                     changed = true;
                 }
-                Answer::PodRoutines { seq, result } => {
+                Answer::PodRoutines {
+                    seq,
+                    rows,
+                    had_errors,
+                } => {
                     if seq != self.pod_routines.seq {
                         continue;
                     }
                     self.pod_routines.loading = false;
-                    self.pod_routines.by_bot.clear();
-                    if let Ok(rows) = result {
-                        for (bot_id, entries) in rows {
+                    let requested: std::collections::HashSet<BotId> =
+                        self.pod_routines.for_bots.iter().copied().collect();
+                    self.pod_routines
+                        .by_bot
+                        .retain(|id, _| requested.contains(id));
+                    for (bot_id, entries) in rows {
+                        if requested.contains(&bot_id) {
                             self.pod_routines.by_bot.insert(bot_id, entries);
                         }
                     }
+                    self.pod_routines.retry_at = had_errors
+                        .then(|| std::time::Instant::now() + std::time::Duration::from_secs(10));
                     self.pod_routines.rev = self.pod_routines.rev.wrapping_add(1);
                     changed = true;
                 }
@@ -2366,6 +2380,7 @@ impl BotsRoster {
         sorted.dedup();
         if sorted.is_empty() {
             self.pod_routines.for_bots.clear();
+            self.pod_routines.retry_at = None;
             if !self.pod_routines.by_bot.is_empty() {
                 self.pod_routines.by_bot.clear();
                 self.pod_routines.rev = self.pod_routines.rev.wrapping_add(1);
@@ -2373,21 +2388,56 @@ impl BotsRoster {
             self.pod_routines.loading = false;
             return;
         }
-        if self.pod_routines.for_bots == sorted {
+        let retry_due = self
+            .pod_routines
+            .retry_at
+            .is_some_and(|at| std::time::Instant::now() >= at);
+        if self.pod_routines.for_bots == sorted && !retry_due {
             return;
         }
-        self.pod_routines.for_bots = sorted.clone();
+        // Never lock `for_bots` until the command actually leaves over a live link.
         let Some(link) = &self.link else {
             self.pod_routines.loading = false;
             return;
         };
         self.pod_routines.seq = self.pod_routines.seq.wrapping_add(1);
         let seq = self.pod_routines.seq;
-        self.pod_routines.loading = link.send(Command::ReadPodRoutines { seq, bots: sorted });
+        if link.send(Command::ReadPodRoutines {
+            seq,
+            bots: sorted.clone(),
+        }) {
+            self.pod_routines.for_bots = sorted;
+            self.pod_routines.retry_at = None;
+            self.pod_routines.loading = true;
+        } else {
+            self.pod_routines.loading = false;
+        }
     }
 
     pub(crate) fn invalidate_pod_routines(&mut self) {
         self.pod_routines.for_bots.clear();
+        self.pod_routines.retry_at = None;
+    }
+
+    pub(crate) fn pod_routines_loading(&self) -> bool {
+        self.pod_routines.loading
+    }
+
+    pub(crate) fn pod_routines_needs_request(
+        &self,
+        bots: &[BotId],
+        now: std::time::Instant,
+    ) -> bool {
+        if bots.is_empty() {
+            return !self.pod_routines.for_bots.is_empty() || !self.pod_routines.by_bot.is_empty();
+        }
+        if self.pod_routines.retry_at.is_some_and(|at| now >= at) {
+            return true;
+        }
+        let mut sorted: Vec<BotId> = bots.to_vec();
+        sorted.sort_by_key(|id| id.as_uuid());
+        sorted.dedup();
+        self.pod_routines.for_bots != sorted
     }
 
     pub(crate) fn pod_routines_revision(&self) -> u64 {
@@ -3063,6 +3113,7 @@ impl BotsRoster {
             .id(ALL_THREADS)
             .items_center()
             .states(&BOT_ROW_STATES)
+            .selected(self.inbox.queue_open)
             .hit()
             .focusable()
             .action(Action::Click)
@@ -3892,6 +3943,8 @@ impl BotsRoster {
         }
         self.can_start_room_with(&self.multi_selection).hash(&mut h);
         self.waiting_count().hash(&mut h);
+        self.inbox.queue_open.hash(&mut h);
+        self.inbox.cloud_pods_open.hash(&mut h);
         self.cloud_pods.hash(&mut h);
         let mut cloud_keys: Vec<_> = self.bot_cloud_statuses.keys().copied().collect();
         cloud_keys.sort_by_key(|id| id.as_uuid());

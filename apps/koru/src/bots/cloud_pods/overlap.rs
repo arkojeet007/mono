@@ -50,6 +50,109 @@ pub(crate) struct OverlapWarning {
     pub routines: Vec<OverlappingRoutine>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum WarningKind {
+    /// Routine schedule overlap at a 1-minute UTC bucket (`bucket_ms`, `routine_count`).
+    Overlap {
+        bucket_ms: i64,
+        routine_count: usize,
+    },
+    /// Free disk below the 512 MiB floor, bucketed in 128 MiB steps so a
+    /// further drop re-triggers a previously dismissed warning.
+    LowDisk { free_bucket_128mb: u32 },
+    /// Hosted bot limit reached or Pod reporting `status == "full"`.
+    Full { hosted: u16, limit: u16 },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct WarningFingerprint {
+    pub pod_id: String,
+    pub kind: WarningKind,
+}
+
+/// Compute a deterministic fingerprint for the active warning on `pod`, if any.
+/// Priority matches UI precedence: schedule overlap > low disk > Pod full.
+pub(crate) fn pod_warning_fingerprint(
+    pod: &BotPod,
+    overlap: Option<&OverlapWarning>,
+) -> Option<WarningFingerprint> {
+    if let Some(w) = overlap {
+        return Some(WarningFingerprint {
+            pod_id: pod.id.clone(),
+            kind: WarningKind::Overlap {
+                bucket_ms: w.bucket_ms,
+                routine_count: w.routines.len(),
+            },
+        });
+    }
+    if pod_low_disk(pod) {
+        return Some(WarningFingerprint {
+            pod_id: pod.id.clone(),
+            kind: WarningKind::LowDisk {
+                free_bucket_128mb: pod.disk_free_mb.unwrap_or(0) / 128,
+            },
+        });
+    }
+    if pod_is_full(pod) {
+        let hosted = pod_hosted_count(pod);
+        let limit = pod.hosted_limit.unwrap_or(hosted);
+        return Some(WarningFingerprint {
+            pod_id: pod.id.clone(),
+            kind: WarningKind::Full { hosted, limit },
+        });
+    }
+    None
+}
+
+/// Format the Pods online summary using proper singular/plural forms across all locales.
+pub(crate) fn format_pods_summary(
+    lang: Lang,
+    online_pods: usize,
+    total_hosted: usize,
+    total_active: usize,
+    total_queued: usize,
+) -> String {
+    let hosted = total_hosted.to_string();
+    let active = total_active.to_string();
+    let queued = total_queued.to_string();
+    if online_pods == 1 {
+        fill(
+            t(lang, Words::CloudPodsSummaryOne),
+            &[&hosted, &active, &queued],
+        )
+    } else {
+        let online = online_pods.to_string();
+        fill(
+            t(lang, Words::CloudPodsSummary),
+            &[&online, &hosted, &active, &queued],
+        )
+    }
+}
+
+/// Return `"Full VM"` or `"Light"` only when unambiguous. On legacy `v2` servers
+/// (`desktop_limit.is_none()`), a full Full-VM Pod reports `status == "full"` and
+/// `desktop == false`, so return `None` rather than mislabeling it `"Light"`.
+pub(crate) fn pod_tier_label(lang: Lang, pod: &BotPod) -> Option<&'static str> {
+    if pod.desktop || pod.desktop_limit.is_some_and(|n| n > 0) {
+        Some(t(lang, Words::CloudPodsModeFullVm))
+    } else if pod.desktop_limit == Some(0)
+        || (pod.desktop_limit.is_none() && pod.status == "online" && !pod.desktop)
+    {
+        Some(t(lang, Words::CloudPodsModeLight))
+    } else {
+        None
+    }
+}
+
+/// Validate and trim a Pod display name (`1..=48` non-control chars).
+pub(crate) fn validate_pod_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 48 || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
 /// Format megabytes as human-readable GB with 1 decimal (e.g. `3584` -> `"3.5 GB"`).
 pub(crate) fn format_disk_gb(mb: u32) -> String {
     let tenths = ((mb as u64) * 10) / 1024;

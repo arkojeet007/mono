@@ -432,9 +432,7 @@ pub enum MenuAction {
     BotMetrics,
     BotArchived(bool),
     BotRooms,
-    CloudPods {
-        count: usize,
-    },
+    ManageCloudSubscription,
     ChatsWindow,
     ChatList(koru_i18n::Key),
     ChatStatus(bool),
@@ -1585,13 +1583,11 @@ impl MenuAction {
                     koru_i18n::Key::RoomPaneRooms,
                 ));
             }
-            MenuAction::CloudPods { count } => {
-                let title = koru_i18n::t(crate::format::lang(), koru_i18n::Key::CloudPodsTitle);
-                return if count > 0 {
-                    Cow::Owned(format!("{title} ({count})"))
-                } else {
-                    Cow::Borrowed(title)
-                };
+            MenuAction::ManageCloudSubscription => {
+                return Cow::Borrowed(koru_i18n::t(
+                    crate::format::lang(),
+                    koru_i18n::Key::BotsMenuManageCloudSubscription,
+                ));
             }
             MenuAction::BotArchived(_) => {
                 return Cow::Borrowed(koru_i18n::t(
@@ -2127,7 +2123,7 @@ impl MenuAction {
             }
             MenuAction::ChatsWindow => Some(koru_draw::icons::POP_OUT),
             MenuAction::BotRooms => Some(koru_draw::icons::CHATS_CIRCLE),
-            MenuAction::CloudPods { .. } => Some(koru_draw::icons::CLOUD),
+            MenuAction::ManageCloudSubscription => Some(koru_draw::icons::CLOUD),
             MenuAction::BotArchived(_) | MenuAction::ArchiveBot => Some(koru_draw::icons::ARCHIVE),
             MenuAction::UnarchiveBot => Some(koru_draw::icons::UNARCHIVE),
             MenuAction::OpenTrash => Some(koru_draw::icons::TRASH),
@@ -2345,7 +2341,7 @@ impl koru_ui::MenuItem for MenuAction {
                 | Self::BotSettingsPage(_)
                 | Self::BotMetrics
                 | Self::BotRooms
-                | Self::CloudPods { .. }
+                | Self::ManageCloudSubscription
                 | Self::BotsStartRoom
                 | Self::SetSelectedRoutines { .. }
                 | Self::ChatsWindow
@@ -2595,18 +2591,14 @@ impl koru_ui::MenuItem for MenuAction {
 }
 
 /// The team control is absent until its state is known.
-pub(super) fn bots_menu_items(
-    archived: bool,
-    team: Option<koru_i18n::Key>,
-    cloud_pods: usize,
-) -> Vec<MenuAction> {
+pub(super) fn bots_menu_items(archived: bool, team: Option<koru_i18n::Key>) -> Vec<MenuAction> {
     use MenuAction::*;
     let mut items = vec![
         ChatsWindow,
         Divider,
         BotMetrics,
         BotRooms,
-        CloudPods { count: cloud_pods },
+        ManageCloudSubscription,
         Divider,
         BotArchived(archived),
         OpenTrash,

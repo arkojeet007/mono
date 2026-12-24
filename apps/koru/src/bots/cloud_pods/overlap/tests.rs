@@ -99,3 +99,138 @@ fn capacity_helpers_handle_full_low_disk_desktop_full_and_legacy_pods() {
     assert!(pod_is_full(&low_disk));
     assert_eq!(format_disk_gb(307), "0.2 GB");
 }
+
+#[test]
+fn pod_tier_label_never_mislabels_full_legacy_pod_as_light() {
+    let base = BotPod {
+        id: uuid::Uuid::new_v4().to_string(),
+        bots: vec![],
+        status: "online".into(),
+        name: "Pod A".into(),
+        region: "us".into(),
+        desktop: true,
+        ..Default::default()
+    };
+    // Online Full VM (legacy v2) -> Full VM
+    assert_eq!(pod_tier_label(Lang::En, &base), Some("Full VM"));
+
+    // Online Light-only legacy v2 -> Light
+    let legacy_light = BotPod {
+        desktop: false,
+        ..base.clone()
+    };
+    assert_eq!(pod_tier_label(Lang::En, &legacy_light), Some("Light"));
+
+    // Full legacy v2 Pod (`desktop_limit == None`, `status == "full"`, `desktop == false`)
+    // -> omit family label rather than mislabeling a full Full-VM Pod as Light!
+    let legacy_full = BotPod {
+        status: "full".into(),
+        desktop: false,
+        ..base.clone()
+    };
+    assert_eq!(pod_tier_label(Lang::En, &legacy_full), None);
+
+    // Explicit `desktop_limit == Some(0)` -> Light even when full
+    let explicit_light_full = BotPod {
+        status: "full".into(),
+        desktop: false,
+        desktop_limit: Some(0),
+        ..base.clone()
+    };
+    assert_eq!(
+        pod_tier_label(Lang::En, &explicit_light_full),
+        Some("Light")
+    );
+
+    // Explicit `desktop_limit == Some(3)` -> Full VM even when full
+    let explicit_vm_full = BotPod {
+        status: "full".into(),
+        desktop: false,
+        desktop_limit: Some(3),
+        ..base
+    };
+    assert_eq!(pod_tier_label(Lang::En, &explicit_vm_full), Some("Full VM"));
+}
+
+#[test]
+fn format_pods_summary_uses_singular_for_one_and_plural_otherwise() {
+    assert_eq!(
+        format_pods_summary(Lang::En, 1, 5, 1, 0),
+        "1 Pod online · 5 bots hosted · 1 active · 0 queued"
+    );
+    assert_eq!(
+        format_pods_summary(Lang::En, 2, 5, 1, 2),
+        "2 Pods online · 5 bots hosted · 1 active · 2 queued"
+    );
+    assert_eq!(
+        format_pods_summary(Lang::En, 0, 0, 0, 0),
+        "0 Pods online · 0 bots hosted · 0 active · 0 queued"
+    );
+}
+
+#[test]
+fn pod_warning_fingerprint_tracks_kind_and_changes_on_escalation() {
+    let mut pod = BotPod {
+        id: "pod-1".into(),
+        bots: vec![],
+        status: "online".into(),
+        name: "Pod A".into(),
+        region: "us".into(),
+        desktop: true,
+        hosted_count: Some(5),
+        hosted_limit: Some(30),
+        disk_free_mb: Some(1024),
+        ..Default::default()
+    };
+    assert_eq!(pod_warning_fingerprint(&pod, None), None);
+
+    // Low disk at 400 MiB vs 200 MiB produces distinct 128 MiB buckets so a further drop resurfaces.
+    pod.disk_free_mb = Some(400);
+    let fp_400 = pod_warning_fingerprint(&pod, None).unwrap();
+    assert_eq!(
+        fp_400,
+        WarningFingerprint {
+            pod_id: "pod-1".into(),
+            kind: WarningKind::LowDisk {
+                free_bucket_128mb: 3
+            },
+        }
+    );
+    pod.disk_free_mb = Some(200);
+    let fp_200 = pod_warning_fingerprint(&pod, None).unwrap();
+    assert_ne!(fp_400, fp_200);
+
+    // Full Pod fingerprint captures hosted and limit.
+    pod.disk_free_mb = Some(2048);
+    pod.hosted_count = Some(30);
+    let fp_full = pod_warning_fingerprint(&pod, None).unwrap();
+    assert_eq!(
+        fp_full,
+        WarningFingerprint {
+            pod_id: "pod-1".into(),
+            kind: WarningKind::Full {
+                hosted: 30,
+                limit: 30
+            },
+        }
+    );
+
+    // Overlap takes precedence over full/low-disk and changes if routine count changes.
+    let overlap_a = OverlapWarning {
+        bucket_ms: 1_000_000,
+        time_label: "9:00 AM".into(),
+        active_limit: 3,
+        routines: vec![OverlappingRoutine {
+            bot_id: BotId::mint(),
+            bot_name: "A".into(),
+            routine_name: "R".into(),
+            queue_slot: 0,
+            wait_label: None,
+        }],
+    };
+    let mut overlap_b = overlap_a.clone();
+    overlap_b.routines.push(overlap_a.routines[0].clone());
+    let fp_ov_a = pod_warning_fingerprint(&pod, Some(&overlap_a)).unwrap();
+    let fp_ov_b = pod_warning_fingerprint(&pod, Some(&overlap_b)).unwrap();
+    assert_ne!(fp_ov_a, fp_ov_b);
+}

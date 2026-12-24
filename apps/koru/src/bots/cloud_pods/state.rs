@@ -2,10 +2,10 @@
 
 //! Snapshot and intent model for the unified Cloud Pods Manager tab (`07` + `05`).
 
-use super::overlap::OverlapWarning;
+use super::overlap::{OverlapWarning, WarningFingerprint, pod_warning_fingerprint};
 use koru_agent_wire::BotPod;
 use koru_ai_core::bots::BotId;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BotLiveState {
@@ -31,6 +31,8 @@ pub(crate) enum CloudPodsAction {
     AddPod,
     ManageSubscriptions,
     UpgradePod(String),
+    DismissWarning(WarningFingerprint),
+    RenamePod { pod_id: String, name: String },
     OpenBot(BotId),
     MoveBotLocal(BotId),
     ToggleBotPause { bot: BotId, pause: bool },
@@ -41,9 +43,18 @@ pub(crate) struct CloudPodsSnapshot {
     pub pods: Vec<BotPod>,
     pub bots: Vec<HostedBotRow>,
     pub overlaps: HashMap<String, OverlapWarning>,
+    pub dismissed_warnings: HashSet<WarningFingerprint>,
     pub loading: bool,
     pub can_subscribe: bool,
     pub can_manage_subscriptions: bool,
+}
+
+impl CloudPodsSnapshot {
+    /// Active, undismissed warning fingerprint for `pod`, if any.
+    pub(crate) fn active_warning(&self, pod: &BotPod) -> Option<WarningFingerprint> {
+        let fp = pod_warning_fingerprint(pod, self.overlaps.get(&pod.id))?;
+        (!self.dismissed_warnings.contains(&fp)).then_some(fp)
+    }
 }
 
 #[derive(Default)]
@@ -65,17 +76,14 @@ impl State {
             .as_ref()
             .is_some_and(|id| self.snapshot.pods.iter().any(|p| &p.id == id));
         if !still_present {
-            // Prefer selecting a Pod that currently has an overlap/capacity
-            // warning so clicking the amber header indicator lands directly on it.
+            // Prefer selecting a Pod that currently has an undismissed
+            // overlap/capacity warning so clicking the amber header indicator
+            // lands directly on it.
             self.selected_pod = self
                 .snapshot
                 .pods
                 .iter()
-                .find(|p| {
-                    self.snapshot.overlaps.contains_key(&p.id)
-                        || super::overlap::pod_is_full(p)
-                        || super::overlap::pod_low_disk(p)
-                })
+                .find(|p| self.snapshot.active_warning(p).is_some())
                 .or_else(|| self.snapshot.pods.first())
                 .map(|p| p.id.clone());
         }

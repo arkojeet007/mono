@@ -2691,18 +2691,33 @@ fn all_threads_exposes_card_count_to_the_keyboard_and_native_roster_tree() {
     assert_eq!(roster.waiting_count(), Some(6));
     roster.with_input_frame(area(), top(), |_, frame| {
         // Option A compact sidebar: no dedicated Inbox row below the scope chips;
-        // the compact Inbox icon-chip sits right-aligned on the scope chip row.
+        // the compact Inbox icon-chip sits to the RIGHT of `All / Bots / Rooms`,
+        // unhighlighted unless Inbox is the active tab even when waiting > 0.
         assert!(frame.rect_of("Threads avatar").is_none());
         assert!(frame.rect_of("Thread activity").is_none());
-        let all = frame.node(inbox::ALL).unwrap().rect;
-        let inbox = frame.node(ALL_THREADS).unwrap().rect;
-        assert!((inbox.y - all.y).abs() < 2.0, "{inbox:?} {all:?}");
-        assert!(inbox.x > all.x + all.w);
+        let rooms = frame.node(inbox::ROOMS).unwrap().rect;
+        let inbox_node = frame.node(ALL_THREADS).unwrap();
+        let inbox = inbox_node.rect;
+        assert!((inbox.y - rooms.y).abs() < 2.0, "{inbox:?} {rooms:?}");
+        assert!(rooms.x + rooms.w <= inbox.x + 0.5, "{rooms:?} {inbox:?}");
+        assert!(!inbox_node.state.selected);
+        assert!(frame.node(inbox::CLOUD_PODS).is_none());
         assert!(frame.rect_of("Inbox count").is_some());
+    });
+    // Activating the Inbox tab highlights the Inbox chip; deactivating clears it.
+    assert!(roster.set_queue_open(true));
+    assert!(!roster.set_queue_open(true));
+    roster.with_input_frame(area(), top(), |_, frame| {
+        assert!(frame.node(ALL_THREADS).unwrap().state.selected);
+    });
+    assert!(roster.set_queue_open(false));
+    roster.with_input_frame(area(), top(), |_, frame| {
+        assert!(!frame.node(ALL_THREADS).unwrap().state.selected);
     });
     let stops = roster.keyboard_stops();
     let rooms_idx = stops.iter().position(|k| *k == inbox::ROOMS).unwrap();
     assert_eq!(stops.get(rooms_idx + 1), Some(&ALL_THREADS));
+    assert!(!stops.contains(&inbox::CLOUD_PODS));
     assert!(roster.focus_queue());
     let tree = crate::panes::explore::accessibility::roster_tree(&roster);
     crate::bots::tests::assert_publishable("Inbox", &tree);
@@ -2874,16 +2889,19 @@ fn zero_waiting_still_has_one_queue_row_and_only_unread_never_hides_it() {
         assert!(frame.node(inbox::NEW_ROOM).is_none());
         assert!(frame.node(inbox::FILTER).is_none());
         let add = frame.node(inbox::ADD).unwrap().rect;
-        let cloud = frame.node(inbox::CLOUD_PODS).unwrap().rect;
         let options = frame.node(inbox::OPTIONS).unwrap().rect;
         let all = frame.node(inbox::ALL).unwrap().rect;
         let bots = frame.node(inbox::BOTS).unwrap().rect;
-        let inbox = frame.node(ALL_THREADS).unwrap().rect;
+        let rooms = frame.node(inbox::ROOMS).unwrap().rect;
+        let inbox_node = frame.node(ALL_THREADS).unwrap();
+        let inbox = inbox_node.rect;
+        assert!(frame.node(inbox::CLOUD_PODS).is_none());
         assert_eq!(all.x, frame.node(inbox::TITLE).unwrap().rect.x);
-        assert!(add.x + add.w <= cloud.x && cloud.x + cloud.w <= options.x);
+        assert!(add.x + add.w <= options.x);
         assert!(add.y + add.h <= all.y);
         assert!((inbox.y - all.y).abs() < 2.0);
-        assert!(inbox.x > bots.x + bots.w);
+        assert!(rooms.x + rooms.w <= inbox.x + 0.5, "{rooms:?} {inbox:?}");
+        assert!(!inbox_node.state.selected);
         assert!(
             all.w > 30. && all.w < bots.w && all.h == 30.,
             "{all:?} {bots:?}"
@@ -2894,7 +2912,6 @@ fn zero_waiting_still_has_one_queue_row_and_only_unread_never_hides_it() {
     });
     for (key, words) in [
         (inbox::ADD, Words::ChatsNew),
-        (inbox::CLOUD_PODS, Words::CloudPodsTitle),
         (inbox::OPTIONS, Words::A11yMoreActions),
     ] {
         let (x, y) = roster.with_input_frame(area(), top(), |_, frame| {
@@ -3246,7 +3263,8 @@ fn compact_bots_header_cloud_button_and_quiet_live_statuses() {
         0,
     );
 
-    // Cloud Pods header button renders left of `…` in all tones, carries tooltip, and triggers open.
+    // Cloud Pods icon-chip is hidden from the sidebar while SHOW_CLOUD_PODS_BUTTON is off;
+    // Cloud Pods remains reachable from the `…` menu and the roster keeps indicator state cleanly.
     for (tone, tip) in [
         (CloudPodsTone::Empty, "No Cloud Pods · Click to add a Pod"),
         (CloudPodsTone::Ready, "1 Pod online · 4 bots hosted"),
@@ -3262,22 +3280,16 @@ fn compact_bots_header_cloud_button_and_quiet_live_statuses() {
             tone,
             tooltip: tip.into(),
         });
-        let (x, y) = roster.with_input_frame(area(), top(), |_, frame| {
-            let add = frame.node(inbox::ADD).unwrap().rect;
-            let cloud = frame.node(inbox::CLOUD_PODS).unwrap().rect;
-            let options = frame.node(inbox::OPTIONS).unwrap().rect;
-            assert!(add.x + add.w <= cloud.x && cloud.x + cloud.w <= options.x);
-            cloud.centre()
+        roster.with_input_frame(area(), top(), |_, frame| {
+            assert!(frame.node(inbox::CLOUD_PODS).is_none());
         });
-        let (_, _, label) = roster.rail_tooltip(area(), top(), x, y).unwrap();
-        assert_eq!(label, tip);
         let mut scene = Scene::new();
         crate::input_engine::with(|engine| {
             roster.draw(&mut scene, Affine::IDENTITY, engine, area(), top());
         });
     }
-    assert!(roster.press_key(inbox::CLOUD_PODS));
-    assert!(roster.take_cloud_pods());
+    assert!(!roster.keyboard_stops().contains(&inbox::CLOUD_PODS));
+    assert!(!roster.press_key(inbox::CLOUD_PODS));
     assert!(!roster.take_cloud_pods());
 
     // Quiet human statuses for hosted bots (`Pod A`, `Pod A · Working`, `Pod A · Queued (#2)`, `Pod A · Paused`).
@@ -3349,4 +3361,80 @@ fn compact_bots_header_cloud_button_and_quiet_live_statuses() {
             4
         );
     });
+}
+
+#[test]
+fn pod_routines_request_waits_for_live_link_merges_partial_rows_and_retries_after_errors() {
+    use crate::bots::link::PodRoutineRecord;
+    use koru_delegate_core::ScheduleId;
+    use koru_recurrence::RecurrenceRule;
+    use std::time::{Duration, Instant};
+
+    let bot_a = BotId::mint();
+    let bot_b = BotId::mint();
+    let mut roster = BotsRoster::default();
+
+    // Bug A regression: calling request_pod_routines before `link` exists must NOT
+    // permanently lock `for_bots` to `[bot_a, bot_b]` at 0 routines.
+    roster.request_pod_routines(&[bot_a, bot_b]);
+    assert!(roster.pod_routines_needs_request(&[bot_a, bot_b], Instant::now()));
+    assert!(!roster.pod_routines_loading());
+
+    // Once a link is attached, the request goes out and loads.
+    let (link, commands, answers) = BotsLink::test_pair();
+    roster.link = Some(link);
+    roster.request_pod_routines(&[bot_a, bot_b]);
+    assert!(roster.pod_routines_loading());
+    assert!(!roster.pod_routines_needs_request(&[bot_a, bot_b], Instant::now()));
+    let (seq, requested) = match commands.try_recv().unwrap() {
+        Command::ReadPodRoutines { seq, bots } => (seq, bots),
+        _ => panic!("expected ReadPodRoutines command"),
+    };
+    assert_eq!(requested.len(), 2);
+
+    // Partial answer (`had_errors: true`) keeps bot_a's routines and schedules a retry.
+    let rule = RecurrenceRule::zoned("0 9 * * *".parse().unwrap(), "UTC").unwrap();
+    answers
+        .send(Answer::PodRoutines {
+            seq,
+            rows: vec![(
+                bot_a,
+                vec![PodRoutineRecord {
+                    schedule_id: ScheduleId::mint(),
+                    name: "Morning digest".into(),
+                    recurrence: rule,
+                }],
+            )],
+            had_errors: true,
+        })
+        .unwrap();
+    assert!(roster.maintain());
+    assert!(!roster.pod_routines_loading());
+    assert_eq!(roster.pod_routines_map().get(&bot_a).map(Vec::len), Some(1));
+    assert!(roster.pod_routines.retry_at.is_some());
+    assert!(!roster.pod_routines_needs_request(&[bot_a, bot_b], Instant::now()));
+    assert!(
+        roster
+            .pod_routines_needs_request(&[bot_a, bot_b], Instant::now() + Duration::from_secs(11))
+    );
+
+    // When the retry timer expires, request_pod_routines re-sends and clears retry_at on success.
+    roster.pod_routines.retry_at = Some(Instant::now() - Duration::from_secs(1));
+    roster.request_pod_routines(&[bot_a, bot_b]);
+    let seq2 = match commands.try_recv().unwrap() {
+        Command::ReadPodRoutines { seq, .. } => seq,
+        _ => panic!("expected retry ReadPodRoutines command"),
+    };
+    assert_ne!(seq2, seq);
+    answers
+        .send(Answer::PodRoutines {
+            seq: seq2,
+            rows: vec![(bot_b, vec![])],
+            had_errors: false,
+        })
+        .unwrap();
+    assert!(roster.maintain());
+    assert!(roster.pod_routines.retry_at.is_none());
+    // bot_a's routines remain preserved when bot_b answers cleanly!
+    assert_eq!(roster.pod_routines_map().get(&bot_a).map(Vec::len), Some(1));
 }

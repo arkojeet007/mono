@@ -376,6 +376,7 @@ impl ProfilesController {
             | AccountOperationResult::CloudSubscription { .. }
             | AccountOperationResult::CloudAccess { .. }
             | AccountOperationResult::BotPods { .. }
+            | AccountOperationResult::ComputePodRenamed { .. }
             | AccountOperationResult::BotSession { .. }
             | AccountOperationResult::CheckoutFinished { .. }
             | AccountOperationResult::CloudSync { .. } => return false,
