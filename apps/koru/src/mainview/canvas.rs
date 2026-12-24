@@ -74,6 +74,10 @@ impl MainView {
         document: Option<DocumentId>,
     ) -> TabView {
         match document {
+            // A folder opens as the grid of what it holds (Library P1).
+            Some(document) if self.is_folder_document(document) => {
+                self.library_view(document, root)
+            }
             Some(document) if self.is_canvas_document(document) => {
                 TabView::Canvas(CanvasView::over(document, root, ws))
             }
@@ -98,6 +102,9 @@ impl MainView {
         root: NodeId,
         document: DocumentId,
     ) -> Option<TabView> {
+        if let Some(folder) = self.restored_folder(workspace, root, document) {
+            return Some(folder);
+        }
         let canvas = self.listed_canvas(document).unwrap_or_else(|| {
             workspace
                 .document_kind(document)

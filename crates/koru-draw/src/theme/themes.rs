@@ -172,7 +172,7 @@ impl Theme {
         // The person's accent for this theme's appearance, when they chose
         // one: every palette read goes through here, so nothing else needs
         // to know (2026-11-10).
-        match super::accent_color(self.is_dark()) {
+        match super::rendered_accent_color(self.is_dark()) {
             Some(rgb) => super::accented(base, rgb),
             None => base,
         }

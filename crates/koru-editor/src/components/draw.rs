@@ -1099,26 +1099,33 @@ fn draw_entity_panel(
             );
             draw_row_bg(scene, root, px, ry, pw, on);
             let section = picker.section_of(index);
-            let extra_label = section.map_or("", |s| s.label.as_str());
+            // A folder of the host's wears the folder mark in its own color
+            // and says where it is kept; any other row is its section's.
+            let (label, folder_mark) = match &choice.folder {
+                Some(folder) => (
+                    folder.label.as_str(),
+                    Some(folder.tint.color().unwrap_or(theme::p().row_hint)),
+                ),
+                None => (section.map_or("", |s| s.label.as_str()), None),
+            };
             if let Some(face) = choice.face {
                 draw_face(scene, engine, face, &choice.title, ry);
             } else {
-                let icon = section.and_then(|s| s.icon).unwrap_or(icons::DOCUMENT);
+                let (icon, icon_color) = match folder_mark {
+                    Some(color) => (icons::FOLDER, color),
+                    None => (
+                        section.and_then(|s| s.icon).unwrap_or(icons::DOCUMENT),
+                        theme::p().row_hint,
+                    ),
+                };
                 let glyph = engine.icon_layout(icon, 15.0);
-                draw_layout(
-                    scene,
-                    root,
-                    &glyph,
-                    px + 10.0,
-                    ry + 7.0,
-                    Some(theme::p().row_hint),
-                );
+                draw_layout(scene, root, &glyph, px + 10.0, ry + 7.0, Some(icon_color));
             }
             // What the row is, then its state: `Bot · Paused`.
             let meta = match &choice.note {
-                Some(note) if extra_label.is_empty() => note.clone(),
-                Some(note) => format!("{extra_label} \u{b7} {note}"),
-                None => extra_label.to_owned(),
+                Some(note) if label.is_empty() => note.clone(),
+                Some(note) => format!("{label} \u{b7} {note}"),
+                None => label.to_owned(),
             };
             let meta = engine.elided(&meta, theme::role::meta(), 110.0);
             let meta = engine.simple_layout(&meta, theme::role::meta());
@@ -1156,19 +1163,19 @@ fn draw_entity_panel(
                 icons::CHECK_SQUARE
             } else if hit.is_file {
                 icons::FILE
+            } else if hit.folder.is_some() {
+                icons::FOLDER
             } else {
                 icons::DOCUMENT
             },
             15.0,
         );
-        draw_layout(
-            scene,
-            root,
-            &glyph,
-            px + 10.0,
-            ry + 7.0,
-            Some(theme::p().row_hint),
-        );
+        // A folder's mark wears the color its row does in the workspace tree.
+        let glyph_color = hit
+            .folder
+            .and_then(koru_draw::pill::FolderTint::color)
+            .unwrap_or(theme::p().row_hint);
+        draw_layout(scene, root, &glyph, px + 10.0, ry + 7.0, Some(glyph_color));
         let fitted = engine.elided(&hit.title, theme::role::ui(), pw - 118.0);
         let title = engine.simple_layout(
             &fitted,

@@ -118,7 +118,7 @@ pub use key_quarantine::KeyQuarantine;
 pub use multi::{MultiWindowApp, WindowKey, run_windows};
 pub use non_activating::WindowActivation;
 pub use open_bytes::{OpenAs, open_bytes_as_file};
-pub use open_uri::{FEEDBACK_ADDRESS, FEEDBACK_MAILTO, open_uri};
+pub use open_uri::{FEEDBACK_ADDRESS, FEEDBACK_MAILTO, open_path, open_uri};
 pub use renderer::{
     RendererBackend, build_renderer, configured_backends, context_with, default_backends,
 };

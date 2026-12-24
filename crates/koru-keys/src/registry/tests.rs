@@ -228,7 +228,11 @@ fn saving_a_snapshot_is_the_unshifted_s_and_leaves_strikethrough_alone() {
         "these must stay two chords — the container resolves first, so one chord \
          would mean Strikethrough never fires"
     );
-    assert!(save.shares_chord_with.is_none());
+    let local_file = get(ShortcutId::SaveDirectoryFile);
+    assert_eq!(local_file.layer, Layer::View);
+    assert_eq!(local_file.chord, save.chord);
+    assert_eq!(save.shares_chord_with, Some(local_file.id));
+    assert_eq!(local_file.shares_chord_with, Some(save.id));
 }
 
 /// **Assign to Bot is `PRIMARY_SHIFT`+`A`, leaving `SelectAll` (`PRIMARY`+`A`)

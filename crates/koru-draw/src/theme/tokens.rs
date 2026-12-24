@@ -439,7 +439,7 @@ impl Surface {
         let palette = theme.palette(contrast);
         match self {
             Self::Ground => {
-                super::base_color(theme.is_dark()).map_or(palette.ground, super::rgb_hex)
+                super::rendered_base_color(theme.is_dark()).map_or(palette.ground, super::rgb_hex)
             }
             other => other.of(palette),
         }

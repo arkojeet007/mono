@@ -115,7 +115,9 @@ impl TextEngine {
         Self::from_font_cx(prototype().clone())
     }
 
-    pub(crate) fn from_font_cx(font_cx: FontContext) -> Self {
+    /// An engine over a font context of the caller's — a test's that skips
+    /// system font discovery, say. Views use [`new`](Self::new).
+    pub fn from_font_cx(font_cx: FontContext) -> Self {
         Self {
             font_cx,
             layout_cx: LayoutContext::new(),
@@ -647,6 +649,7 @@ impl TextEngine {
             // No inset for the pills that sit inside a sentence: the space
             // around them belongs to the document's own text.
             PillKind::Document
+            | PillKind::Folder(_)
             | PillKind::Link
             | PillKind::Run
             | PillKind::Schedule
@@ -758,6 +761,8 @@ impl TextEngine {
             Some(self.icon_layout(crate::icons::for_scheme(url), icon_slot.max(1.0)))
         } else if kind == PillKind::File {
             Some(self.icon_layout(crate::icons::FILE, icon_slot.max(1.0)))
+        } else if matches!(kind, PillKind::Folder(_)) {
+            Some(self.icon_layout(crate::icons::FOLDER, icon_slot.max(1.0)))
         } else if let PillKind::Assignment(
             _,
             crate::pill::AssignmentMark::Glyph(glyph)
@@ -985,6 +990,31 @@ impl TextEngine {
                 size: style.metrics.size,
                 line_height: LineHeight::Absolute(style.metrics.line_height),
                 weight: style.weight.value(),
+                wrap: Some((max_w, OverflowWrap::Anywhere)),
+                brush: theme::p().text,
+            },
+        )
+    }
+
+    /// Wrapped text in an explicit font stack at a **raw** wght position: a
+    /// document's body weight is its family's own, and no chrome role's (see
+    /// [`simple_layout_at_weight`](Self::simple_layout_at_weight)). What a
+    /// plain editor needs to set a file's text the way a page sets prose.
+    pub fn wrapped_layout_at_weight(
+        &mut self,
+        text: &str,
+        metrics: theme::TextMetrics,
+        stack: &str,
+        weight: f32,
+        max_w: f32,
+    ) -> Layout<Brush> {
+        self.shaped(
+            text,
+            stack,
+            Setting {
+                size: metrics.size,
+                line_height: LineHeight::Absolute(metrics.line_height),
+                weight,
                 wrap: Some((max_w, OverflowWrap::Anywhere)),
                 brush: theme::p().text,
             },
@@ -1746,6 +1776,33 @@ mod tests {
             assert!(v.inline_ascent < v.height);
             assert!(v.icon_slot <= v.height);
         }
+    }
+
+    /// **A folder pill sits in a sentence as a page's does**, with the folder
+    /// mark where the page's is, and its color is the tree's: an accent the
+    /// person chose, or none for the quiet default — never a guess for a
+    /// token this build does not know.
+    #[test]
+    fn a_folder_pill_is_a_document_pill_with_the_folder_mark() {
+        use crate::pill::FolderTint;
+        let mut engine = TextEngine::new();
+        let blue = FolderTint::of(Some("blue"));
+        let kind = PillKind::Folder(blue);
+        let _ = engine.measure_pill(kind, "Files", None);
+        let visual = engine.pills.get(kind, "Files", None).expect("cached");
+        assert_eq!(visual.horizontal_padding, 0.0);
+        assert!(visual.icon.is_some(), "it leads with a mark");
+        assert!(visual.icon_slot > 1.0);
+
+        assert_eq!(blue.color(), theme::accent_tone("blue").map(|t| t.swatch));
+        assert_eq!(FolderTint::of(None), FolderTint::PLAIN);
+        assert_eq!(FolderTint::of(Some("chartreuse")), FolderTint::PLAIN);
+        assert_eq!(FolderTint::PLAIN.color(), None);
+        assert_ne!(
+            PillKind::Folder(blue),
+            PillKind::Folder(FolderTint::of(Some("red"))),
+            "a color change is a new pill to measure and draw"
+        );
     }
 
     #[test]

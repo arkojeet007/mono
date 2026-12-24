@@ -145,6 +145,9 @@ impl Body {
         node: &Node,
     ) -> HashMap<AttrId, koru_draw::pill::PillInfo> {
         let mut pills = crate::pillinfo::info_for_node(ws, node);
+        if !self.entity_folders.is_empty() {
+            crate::pillinfo::mark_folders(&mut pills, &self.entity_folders);
+        }
         if !self.assignment_captions.is_empty() {
             for attr in node.content.attrs() {
                 if let Some(thread) = koru_core::attributes::assignment_thread(attr)

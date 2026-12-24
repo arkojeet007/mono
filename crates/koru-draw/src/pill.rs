@@ -23,6 +23,12 @@ pub enum PillKind {
     Document,
     /// A workspace file referenced from a body (attachment / `@file:`).
     File,
+    /// **A folder**, referenced like a page and opened like one: the folder
+    /// mark in the color the workspace tree draws that folder's in, and the
+    /// document pill's ink for its name. The saved reference does not say it
+    /// is a folder — the host does, once it knows what the reference names —
+    /// so a pill becomes one after it is resolved, never when it is read.
+    Folder(FolderTint),
     Contact,
     Date,
     Link,
@@ -82,6 +88,35 @@ impl ObjectGlyph {
             Self::Project => crate::icons::CUBE,
             Self::Terminal => crate::icons::TERMINAL,
         }
+    }
+}
+
+/// **The color a folder's mark is drawn in**: the one the workspace tree
+/// gives the same folder — the color the person chose for it, the fixed one
+/// of a folder kept on disk, or none, which is the tree's quiet default.
+///
+/// An index into the theme's accents rather than a color, so it can sit in a
+/// pill's cache key and the mark follows the theme when it changes.
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug, Default)]
+pub struct FolderTint(u8);
+
+impl FolderTint {
+    /// No color of its own: the quiet ink of an unpainted row's icon.
+    pub const PLAIN: Self = Self(0);
+
+    /// The tint behind an accent storage token (`"blue"`). Plain for `None`,
+    /// and for a token from a newer build's palette, as
+    /// [`theme::accent_tone`] answers.
+    pub fn of(token: Option<&str>) -> Self {
+        token
+            .and_then(|token| theme::ACCENT_TOKENS.iter().position(|t| *t == token))
+            .map_or(Self::PLAIN, |i| Self(i as u8 + 1))
+    }
+
+    /// The color to draw the mark in, or `None` for the quiet default.
+    pub fn color(self) -> Option<Color> {
+        let i = usize::from(self.0).checked_sub(1)?;
+        theme::p().accents.get(i).map(|tone| tone.swatch)
     }
 }
 
@@ -161,6 +196,7 @@ impl PillKind {
         let mut palette = match self {
             Self::Document
             | Self::File
+            | Self::Folder(_)
             | Self::Quote
             | Self::Skill
             | Self::Mention
@@ -499,6 +535,9 @@ pub fn draw(
         } else {
             draw_broken_file_icon(scene, root, icon_x, baseline_y, slot, icon_color);
         }
+    } else if matches!(kind, PillKind::Folder(_)) && trashed {
+        // A folder in the bin says so before it says which folder it was.
+        draw_trash_icon(scene, root, icon_x, baseline_y, slot, icon_color);
     } else if let Some(icon) = &visual.icon {
         let gx = icon_x + (slot - icon.width()) * 0.5;
         let gy = if kind == PillKind::Document {
@@ -511,8 +550,16 @@ pub fn draw(
         } else {
             baseline_y - icon.height()
         };
-        // Links and file glyphs inherit the pill foreground; document emoji keep theirs.
-        let brush = (kind != PillKind::Document).then_some(icon_color);
+        // Links and file glyphs inherit the pill foreground; document emoji
+        // keep theirs; a folder's mark wears the color its tree row does.
+        let brush = match kind {
+            PillKind::Document => None,
+            PillKind::Folder(tint) => Some(
+                tint.color()
+                    .map_or(icon_color, |color| color.multiply_alpha(alpha)),
+            ),
+            _ => Some(icon_color),
+        };
         draw_layout(scene, root, icon, gx, gy, brush);
     } else if kind == PillKind::Document && trashed {
         draw_trash_icon(scene, root, icon_x, baseline_y, slot, icon_color);
@@ -703,6 +750,7 @@ pub fn draw_icon(
         // and the page mark is the honest fallback for "a reference".
         PillKind::Document
         | PillKind::File
+        | PillKind::Folder(_)
         | PillKind::Run
         | PillKind::Schedule
         | PillKind::SchedulePaused

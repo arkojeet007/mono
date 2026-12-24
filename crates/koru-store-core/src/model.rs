@@ -670,6 +670,10 @@ pub enum Scope {
     /// able to cause. Its own variant, so a credential can be given exactly one
     /// of the three.
     MigrateWorkspaces,
+    /// Read device-local directory bindings. Explicit first-party grants only.
+    ReadDirectoryRoots,
+    /// Change device-local directory bindings, independently of workspace management.
+    EditDirectoryRoots,
 }
 
 impl Scope {
@@ -681,6 +685,8 @@ impl Scope {
             Self::ManageWorkspaces => "manage_workspaces",
             Self::DestroyWorkspaces => "destroy_workspaces",
             Self::MigrateWorkspaces => "migrate_workspaces",
+            Self::ReadDirectoryRoots => "read_directory_roots",
+            Self::EditDirectoryRoots => "edit_directory_roots",
         }
     }
 
@@ -692,6 +698,8 @@ impl Scope {
             "manage_workspaces" => Some(Self::ManageWorkspaces),
             "destroy_workspaces" => Some(Self::DestroyWorkspaces),
             "migrate_workspaces" => Some(Self::MigrateWorkspaces),
+            "read_directory_roots" => Some(Self::ReadDirectoryRoots),
+            "edit_directory_roots" => Some(Self::EditDirectoryRoots),
             _ => None,
         }
     }
@@ -703,6 +711,8 @@ impl Scope {
         Self::ManageWorkspaces,
         Self::DestroyWorkspaces,
         Self::MigrateWorkspaces,
+        Self::ReadDirectoryRoots,
+        Self::EditDirectoryRoots,
     ];
 }
 

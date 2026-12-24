@@ -391,6 +391,7 @@ debug = false
 # third-party/patches/sherpa-onnx.md. Fetched and patched, not committed:
 # third-party/README.md.
 [patch.crates-io]
+parley = { path = "third-party/crates/parley" }
 # Glyph-only coverage controls; neutral for scenes that do not opt in.
 vello = { path = "third-party/crates/vello" }
 vello_encoding = { path = "third-party/crates/vello_encoding" }

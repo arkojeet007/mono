@@ -61,7 +61,13 @@ use std::collections::HashMap;
 /// answer 7: one where a scoped tasks page costs 14 ms and one where it costs
 /// 220 ms, told apart only by `EXPLAIN QUERY PLAN`. A number that cannot
 /// distinguish those is not doing its job.
-pub const PROJECTION_SCHEMA_VERSION: i64 = 8;
+///
+/// **8 -> 9 adds where a canvas puts a node**: `nodes.at_x`, `at_y`, `ext_w`
+/// and `ext_h` ([`ProjectedNode::place`]). A Library card draws a canvas as a
+/// miniature of its layout (Library PLAN.final §5.4, Q9), and a node's place
+/// is the one thing that layout needs that no column held. Every node of a
+/// page leaves them null.
+pub const PROJECTION_SCHEMA_VERSION: i64 = 9;
 
 /// Manifest kinds the projection does not follow: a delegated run and a
 /// schedule (`docs/architecture/DATAMODEL.md`, ADR-343).
@@ -333,8 +339,23 @@ pub struct ProjectedNode {
     /// rows — see `store.rs`, "two notions of trash", for which query answers
     /// which way.
     pub in_trash: bool,
+    /// **Where a canvas puts this node**, when it does: its top-left corner
+    /// and its width, and its height when the person set one. `None` for every
+    /// node of a page.
+    pub place: Option<NodePlace>,
     pub runs: Vec<ProjectedRun>,
     pub attrs: Vec<ProjectedAttr>,
+}
+
+/// A node's place on a canvas, in canvas units (`koru_core::canvas`): its
+/// top-left corner, its width, and its height when one was set (a card left to
+/// size itself has none).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub struct NodePlace {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: Option<i32>,
 }
 
 /// One heading of a document, in reading order.

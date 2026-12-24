@@ -53,6 +53,7 @@ impl ChatSurface {
                 face: None,
                 title: member.name.clone(),
                 note: None,
+                folder: None,
             })
             .collect();
         if !choices.is_empty() {
@@ -61,6 +62,7 @@ impl ChatSurface {
                 face: None,
                 title: koru_i18n::t(self.lang, koru_i18n::Key::RoomMentionEveryone).into(),
                 note: Some("@all".into()),
+                folder: None,
             });
         }
         self.set_bot_faces(self.bot_faces.clone());

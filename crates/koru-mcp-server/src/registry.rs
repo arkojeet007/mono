@@ -59,6 +59,10 @@ pub enum HandlerFamily {
     MiniApp,
     View,
     HostedClaim,
+    /// Folders on disk a workspace holds, reached through the Agent's gateway
+    /// (`external_folders`): the local MCP bridge over its own connection,
+    /// Koru chats and Bots in process. A host with no disk leaves it out.
+    DiskFolders,
 }
 
 impl HandlerFamily {
@@ -82,6 +86,7 @@ impl HandlerFamilies {
     pub const MINI_APP: Self = Self(HandlerFamily::MiniApp.bit());
     pub const VIEW: Self = Self(HandlerFamily::View.bit());
     pub const HOSTED_CLAIM: Self = Self(HandlerFamily::HostedClaim.bit());
+    pub const DISK_FOLDERS: Self = Self(HandlerFamily::DiskFolders.bit());
 
     pub const fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)
@@ -97,6 +102,7 @@ impl HandlerFamilies {
             .union(Self::CHAT)
             .union(Self::MINI_APP)
             .union(Self::VIEW)
+            .union(Self::DISK_FOLDERS)
     }
 
     /// Local desktop MCP with M3 Bot service adapters enabled.
@@ -121,9 +127,14 @@ impl HandlerFamilies {
         Self::WORKSPACE.union(Self::HOSTED_CLAIM).union(Self::VIEW)
     }
 
-    /// Native Bot workspace/chat/engine surface.
+    /// Native Bot workspace/chat/engine surface, and the folders on disk of
+    /// the workspace a Bot works in: a native Bot runs in the gateway that
+    /// holds them.
     pub const fn bot_native() -> Self {
-        Self::WORKSPACE.union(Self::CHAT).union(Self::BOT_DOMAIN)
+        Self::WORKSPACE
+            .union(Self::CHAT)
+            .union(Self::BOT_DOMAIN)
+            .union(Self::DISK_FOLDERS)
     }
 }
 
@@ -202,6 +213,14 @@ impl CatalogSelection {
             families: HandlerFamilies::koru_ai_store(),
             toolsets: Toolsets::all(),
         }
+    }
+
+    /// The same selection on a host that holds folders on disk: the folder
+    /// tools join it. A Koru AI host with no disk keeps the selection it had
+    /// and lists nothing it cannot answer.
+    pub const fn with_disk_folders(mut self) -> Self {
+        self.families = self.families.union(HandlerFamilies::DISK_FOLDERS);
+        self
     }
 
     pub const fn hosted(capabilities: HostCapabilities) -> Self {
@@ -495,6 +514,85 @@ pub const REGISTRY: &[ToolSpec] = &[
         family: HandlerFamily::Workspace,
         policy: EDIT_ONE,
         safety: WRITE_IDEMPOTENT,
+        bot_supported: true,
+    },
+    // ── folders on disk ─────────────────────────────────────────────────────
+    // Reached through the Agent's gateway. Their own family keeps them out
+    // of a host with no disk (hosted MCP, a Koru AI host that holds no
+    // folders); the bridge, Koru chats and Bots on the desktop select it.
+    ToolSpec {
+        name: crate::external_folders::LIST_FOLDERS,
+        group: Toolset::Folders,
+        callers: Callers::Both,
+        family: HandlerFamily::DiskFolders,
+        policy: READ_ONE,
+        safety: READ_SAFETY,
+        bot_supported: true,
+    },
+    ToolSpec {
+        name: crate::external_folders::LIST_ENTRIES,
+        group: Toolset::Folders,
+        callers: Callers::Both,
+        family: HandlerFamily::DiskFolders,
+        policy: READ_ONE,
+        safety: READ_SAFETY,
+        bot_supported: true,
+    },
+    ToolSpec {
+        name: crate::external_folders::SEARCH,
+        group: Toolset::Folders,
+        callers: Callers::Both,
+        family: HandlerFamily::DiskFolders,
+        policy: READ_ONE,
+        safety: READ_SAFETY,
+        bot_supported: true,
+    },
+    ToolSpec {
+        name: crate::external_folders::READ,
+        group: Toolset::Folders,
+        callers: Callers::Both,
+        family: HandlerFamily::DiskFolders,
+        policy: READ_ONE,
+        safety: READ_SAFETY,
+        bot_supported: true,
+    },
+    // The four that change something on disk. A caller needs the edit scope
+    // and the workspace to ask; whether the folder takes the change is its
+    // owner's setting, which the gateway checks.
+    ToolSpec {
+        name: crate::external_folders::WRITE,
+        group: Toolset::Folders,
+        callers: Callers::Both,
+        family: HandlerFamily::DiskFolders,
+        policy: EDIT_ONE,
+        safety: DESTRUCTIVE_NON_IDEMPOTENT,
+        bot_supported: true,
+    },
+    ToolSpec {
+        name: crate::external_folders::CREATE_FOLDER,
+        group: Toolset::Folders,
+        callers: Callers::Both,
+        family: HandlerFamily::DiskFolders,
+        policy: EDIT_ONE,
+        safety: CREATE_NON_IDEMPOTENT,
+        bot_supported: true,
+    },
+    ToolSpec {
+        name: crate::external_folders::RENAME,
+        group: Toolset::Folders,
+        callers: Callers::Both,
+        family: HandlerFamily::DiskFolders,
+        policy: EDIT_ONE,
+        safety: CREATE_NON_IDEMPOTENT,
+        bot_supported: true,
+    },
+    ToolSpec {
+        name: crate::external_folders::RECYCLE,
+        group: Toolset::Folders,
+        callers: Callers::Both,
+        family: HandlerFamily::DiskFolders,
+        policy: EDIT_ONE,
+        safety: DESTRUCTIVE_NON_IDEMPOTENT,
         bot_supported: true,
     },
     // ── versions ────────────────────────────────────────────────────────────
@@ -975,7 +1073,17 @@ pub(crate) fn empty_task_page() -> Value {
 /// into Koru AI as unroutable chat tools, and mini-app definitions are included
 /// once without duplicate append paths.
 pub fn koru_ai_tool_catalog() -> Vec<WorkspaceTool> {
-    let selection = CatalogSelection::koru_ai();
+    koru_ai_tool_catalog_for(false)
+}
+
+/// [`koru_ai_tool_catalog`] for a host that does (`true`) or does not hold
+/// folders on disk: the folder tools are listed only where they can answer.
+pub fn koru_ai_tool_catalog_for(disk_folders: bool) -> Vec<WorkspaceTool> {
+    let selection = if disk_folders {
+        CatalogSelection::koru_ai().with_disk_folders()
+    } else {
+        CatalogSelection::koru_ai()
+    };
     let mut tools: Vec<WorkspaceTool> = workspace_tool_catalog()
         .into_iter()
         .filter(|tool| spec(&tool.name).is_some_and(|entry| is_eligible(entry, &selection)))
@@ -1009,7 +1117,17 @@ pub fn koru_ai_tool_catalog() -> Vec<WorkspaceTool> {
 /// Provider-neutral catalog for Koru AI's `StoreToolAdapter` alone (`Workspace`
 /// handler family only).
 pub fn koru_ai_store_catalog() -> Vec<WorkspaceTool> {
-    let selection = CatalogSelection::koru_ai_store();
+    koru_ai_store_catalog_for(false)
+}
+
+/// [`koru_ai_store_catalog`] for a host that does (`true`) or does not hold
+/// folders on disk.
+pub fn koru_ai_store_catalog_for(disk_folders: bool) -> Vec<WorkspaceTool> {
+    let selection = if disk_folders {
+        CatalogSelection::koru_ai_store().with_disk_folders()
+    } else {
+        CatalogSelection::koru_ai_store()
+    };
     workspace_tool_catalog()
         .into_iter()
         .filter(|tool| spec(&tool.name).is_some_and(|entry| is_eligible(entry, &selection)))

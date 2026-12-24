@@ -1429,6 +1429,11 @@ async fn run(
         if let Some(port) = crate::tasks::task_port(&derived, sweeps.clone(), &state) {
             let _ = state.set_task_service(port);
         }
+        // The Library's previews and times: the same read model, its own
+        // connection, no sweep (a card shows what is already projected).
+        if let Some(port) = crate::previews::preview_port(&derived, &state) {
+            let _ = state.set_preview_service(port);
+        }
     }
     // The blob transfer engine, after the read model it walks and before the
     // listener that serves the window's first `GET /blobs`. A device whose

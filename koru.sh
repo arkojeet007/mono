@@ -343,11 +343,12 @@ usage: ./koru.sh <command> [cargo args...]
              (run and run-all read .env.production; with none, Koru Cloud is not configured)
   stop-all   stop this worktree's Agent, services, voice worker and Koru
   root       build and start Agent + API Gateway + Koru on one isolated root;
-             root [path] [--mcp]; --mcp registers the bridge with agent CLIs
-             as koru_<branch>. The root defaults to KORU_ROOT, then
-             .dev-data/root-mode; services keep running after this returns
-  root-open  open an isolated root using built binaries, without rebuilding
-  root-stop  stop that root's Agent and services (close windows first)
+             root [path...] [--mcp]; --mcp registers the bridge with agent CLIs
+             as koru_<branch> (one path only). The root defaults to KORU_ROOT,
+             then .dev-data/root-mode; services keep running after this returns.
+             Several paths start several roots side by side: root A B
+  root-open  open isolated roots using built binaries, without rebuilding
+  root-stop  stop those roots' Agents and services (close windows first)
   jank       ...with the stall watch on, logging to koru-jank.log
   ui         open the UI Lab in its own window: Koru's real components over
              synthetic data, no profile or services; ui [--window-size WxH]
@@ -783,9 +784,12 @@ mcp_remove_verb() {
 # ask that Agent to open Koru. Unlike run-all it does not stay attached: the
 # Agent keeps running after this script returns, and `root-stop` ends it.
 #
-#   ./koru.sh root [path] [--mcp]   build, (re)start the root, open a window
-#   ./koru.sh root-open [path]      the built binaries, no rebuild; peers keep running
-#   ./koru.sh root-stop [path]      stop that root's Agent and services
+#   ./koru.sh root [path...] [--mcp]   build, (re)start the root, open a window
+#   ./koru.sh root-open [path...]      the built binaries, no rebuild; peers keep running
+#   ./koru.sh root-stop [path...]      stop that root's Agent and services
+#
+# Several paths are several roots side by side: `root A B` builds and starts A,
+# then opens B the way root-open would. --mcp takes one path.
 #
 # The root defaults to KORU_ROOT, then .dev-data/root-mode in this checkout. A
 # relative path is read from the checkout, as on Windows.
@@ -794,8 +798,9 @@ mcp_remove_verb() {
 # a stop — so a typo costs nothing. A leading dash is always an option; use
 # ./--mcp for a literal directory.
 ROOT_PATH="" ROOT_MCP=0
+ROOT_PATHS=()
 parse_root_args() {
-  local verb="$1" arg path_seen=0
+  local verb="$1" arg
   shift
   for arg in "$@"; do
     if [ -z "$arg" ]; then
@@ -810,20 +815,42 @@ parse_root_args() {
     elif [ "${arg#-}" != "$arg" ]; then
       echo "koru: $verb: unknown option '$arg'." >&2
       exit 2
-    elif [ "$path_seen" = 1 ]; then
-      echo "koru: $verb: takes at most one path." >&2
-      exit 2
     else
-      ROOT_PATH="$arg"
-      path_seen=1
+      ROOT_PATHS+=("$arg")
     fi
   done
-  [ -n "$ROOT_PATH" ] || ROOT_PATH="${KORU_ROOT:-.dev-data/root-mode}"
+  if [ "$ROOT_MCP" = 1 ] && [ "${#ROOT_PATHS[@]}" -gt 1 ]; then
+    echo "koru: root: --mcp registers one root; give it one path." >&2
+    exit 2
+  fi
+  [ "${#ROOT_PATHS[@]}" -gt 0 ] || ROOT_PATHS=("${KORU_ROOT:-.dev-data/root-mode}")
   # **Resolved once, and the same spelling handed to every process.** Endpoint
   # isolation hashes the text, so `./x`, `x/` and `/abs/x` must not become
   # three roots. Lexical, like GetFullPath, so a root that does not exist yet
   # resolves without being created.
-  ROOT_PATH="$(absolute_path "$ROOT_PATH")"
+  local index
+  for index in "${!ROOT_PATHS[@]}"; do
+    ROOT_PATHS[index]="$(absolute_path "${ROOT_PATHS[index]}")"
+  done
+  ROOT_PATH="${ROOT_PATHS[0]}"
+}
+
+# **Several roots: one at a time, each in a subshell.** The first `root` builds
+# and starts; every later one is `root-open`, which starts a stopped root from
+# the binaries just built. A subshell per root because a root's own .env.local
+# is exported into the environment, where values already set win — so a second
+# root in the same shell would quietly take the first root's settings.
+root_verbs() {
+  local verb="$1" index each
+  for index in "${!ROOT_PATHS[@]}"; do
+    each="$verb"
+    [ "$verb" = root ] && [ "$index" -gt 0 ] && each=root-open
+    ( ROOT_PATH="${ROOT_PATHS[index]}"; root_verb "$each" ) || {
+      local status=$?
+      echo "koru: $each ${ROOT_PATHS[index]} failed; the roots after it were left as they were." >&2
+      exit "$status"
+    }
+  done
 }
 
 absolute_path() {
@@ -1104,7 +1131,7 @@ case "$sub" in
     fi
     ;;
   run-all)  run_all_verb "$@" ;;
-  root|root-open|root-stop) root_verb "$sub" ;;
+  root|root-open|root-stop) root_verbs "$sub" ;;
   stop-all) stop_all_verb "$@" ;;
   # The UI Lab: this binary as `koru --ui`, in its own process. Not a kind of
   # `run`: no .env.production is read, because the Lab opens no profile, Store

@@ -142,6 +142,13 @@ fn one(ws: &WorkspaceDoc, id: NodeId, depth: usize) -> Result<ProjectedNode, Str
         // Set by the caller, which is the only place that knows: the answer is
         // a fact about where this node sits in the walk, not about the node.
         in_trash: false,
+        // A canvas card's corner and size; a page's nodes have neither.
+        place: meta.at.map(|at| crate::model::NodePlace {
+            x: at.x,
+            y: at.y,
+            w: meta.extent.map_or(0, |e| e.w),
+            h: meta.extent.and_then(|e| e.h),
+        }),
         attrs: attrs(&node.content, &runs),
         runs: runs.iter().map(run).collect(),
     })

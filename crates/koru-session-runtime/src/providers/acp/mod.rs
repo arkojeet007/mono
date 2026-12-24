@@ -107,6 +107,12 @@ pub struct AcpControl {
     /// The native ids of calls whose start is held back, oldest first.
     unstarted: Vec<String>,
     approvals: BTreeMap<ApprovalId, PendingApproval>,
+    /// **Requests the person chose Koru's *Always allow* for**, by
+    /// [`events::remembered_key`]: answered *allow* without asking again for
+    /// the rest of this session (the user, 2026-12-23: "This chat"). Only
+    /// for an agent that offered no remembered choice of its own; nothing
+    /// of it is saved.
+    remembered_allows: std::collections::BTreeSet<String>,
     /// Forms the agent asked (`elicitation/create`) and nobody has
     /// answered: each one a question set (D108).
     elicitations:
@@ -169,6 +175,9 @@ struct PendingApproval {
     turn_id: AgentTurnId,
     choices: Vec<koru_session_protocol::ApprovalChoice>,
     native_options: BTreeMap<koru_session_protocol::ApprovalChoiceId, String>,
+    /// Koru's own *Always allow*, added where the agent offered no
+    /// remembered choice: its id, and the request it remembers when chosen.
+    koru_always: Option<(koru_session_protocol::ApprovalChoiceId, String)>,
 }
 
 impl AcpControl {
@@ -210,6 +219,7 @@ impl AcpControl {
             tools: BTreeMap::new(),
             unstarted: Vec::new(),
             approvals: BTreeMap::new(),
+            remembered_allows: Default::default(),
             elicitations: BTreeMap::new(),
             events: Default::default(),
             diagnostics: ProviderDiagnostics::default(),
@@ -1386,6 +1396,11 @@ impl AgentControl for AcpControl {
         };
         let decision = selected.intent.decision();
         let choice = Some(selected.id);
+        if let Some((always, key)) = &pending.koru_always
+            && *always == selected.id
+        {
+            self.remembered_allows.insert(key.clone());
+        }
         self.reply_permission(
             pending.request_id,
             Some(&pending.native_options[&selected.id]),

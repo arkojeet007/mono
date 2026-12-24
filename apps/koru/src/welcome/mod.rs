@@ -41,7 +41,9 @@ use std::collections::BTreeSet;
 use koru_core::schema::WorkspaceDoc;
 use koru_draw::geometry::Rect;
 use koru_draw::text::TextEngine;
+use koru_draw::theme::preview::{Preview, PreviewSlot};
 use koru_draw::{ImageCache, theme};
+use koru_ui::{ColorPopover, ColorPopoverMode, ColorPopoverOutcome, PopoverAlign};
 use koru_workspace::Workspace;
 use koru_workspace_host::View;
 use vello::Scene;
@@ -340,15 +342,37 @@ pub(crate) mod quick {
         ICONS.iter().position(|pack| *pack == now).unwrap_or(0)
     }
 
-    /// The accent chosen, by the light theme's choice: a quick pick sets the
-    /// light and dark accents as one pair, so either names the pair.
+    /// The accent chosen for the active theme: a preset index `0..ACCENTS`,
+    /// or `None` when a custom accent outside the built-in presets is active.
     pub fn accent_now() -> Option<usize> {
-        match theme::accent_color(false) {
+        let dark = theme::is_dark();
+        let choices = if dark {
+            theme::ACCENT_CHOICES_DARK
+        } else {
+            theme::ACCENT_CHOICES_LIGHT
+        };
+        match theme::rendered_accent_color(dark) {
             None => Some(0),
-            Some(rgb) => theme::ACCENT_CHOICES_LIGHT
+            Some(rgb) => choices
                 .iter()
                 .position(|choice| *choice == rgb)
                 .map(|i| i + 1),
+        }
+    }
+
+    /// The active theme's custom accent, even while a preset is selected.
+    pub fn custom_accent() -> Option<vello::peniko::Color> {
+        let dark = theme::is_dark();
+        let choices = if dark {
+            theme::ACCENT_CHOICES_DARK
+        } else {
+            theme::ACCENT_CHOICES_LIGHT
+        };
+        match theme::rendered_accent_color(dark) {
+            Some(rgb) if !choices.contains(&rgb) => Some(theme::rgb_hex(rgb)),
+            _ => koru_ui::ColorPopoverMode::Accent { dark }
+                .last_custom()
+                .map(theme::rgb_hex),
         }
     }
 
@@ -437,6 +461,9 @@ pub(crate) enum Target {
     /// that line's list in [`quick`].
     QuickTheme(u8),
     QuickAccent(u8),
+    /// Trailing custom-accent swatch (`+` or active custom color) opening the
+    /// color popover for the active theme.
+    QuickAccentCustom,
     QuickFont(u8),
     QuickSize(u8),
     QuickIcon(u8),
@@ -478,6 +505,22 @@ impl Target {
     }
 }
 
+struct OpenAccentPopover {
+    popover: ColorPopover,
+    preview: Option<Preview>,
+}
+
+impl OpenAccentPopover {
+    fn set_preview(&mut self, rgb: u32) {
+        let slot = PreviewSlot::AccentColor(self.popover.mode().is_dark());
+        let encoded = theme::encode_optional_rgb(Some(rgb));
+        match self.preview.as_mut() {
+            Some(preview) if preview.slot() == slot => preview.set(encoded),
+            _ => self.preview = Some(Preview::new(slot, encoded)),
+        }
+    }
+}
+
 pub struct WelcomeView {
     identity: WelcomeIdentity,
     /// Ticked rows. Machine-wide: seeded from the Store by the container.
@@ -509,6 +552,9 @@ pub struct WelcomeView {
     agents_scroll: f32,
     /// Whether Koru Cloud keeps this computer's devices in step.
     cloud: WelcomeCloud,
+    /// Open custom accent color popover anchored to the Customize card's
+    /// trailing `+` / custom swatch.
+    accent_popover: Option<OpenAccentPopover>,
 }
 
 impl Default for WelcomeView {
@@ -536,6 +582,7 @@ impl WelcomeView {
             mcp_command: mcp::command(mcp::Agent::ClaudeCode),
             agents_scroll: 0.0,
             cloud: WelcomeCloud::default(),
+            accent_popover: None,
         }
     }
 
@@ -716,6 +763,9 @@ impl WelcomeView {
                 // The chosen option moves, and a font or size moves every
                 // measurement on the page.
                 self.laid = None;
+            }
+            Target::QuickAccentCustom => {
+                self.open_accent_popover();
             }
             Target::CloudSignup => {
                 self.wants.push(WelcomeWant::CloudSignup);
@@ -914,8 +964,81 @@ impl WelcomeView {
     }
 
     fn hot(&self) -> Option<Target> {
+        if self.accent_popover.is_some() {
+            return None;
+        }
         let laid = self.laid.as_ref()?;
         Self::target_at(laid, self.pointer.0, self.pointer.1 + self.scroll)
+    }
+
+    fn open_accent_popover(&mut self) {
+        let Some(rect) = self
+            .ensure_laid()
+            .hits
+            .iter()
+            .find(|(target, _)| *target == Target::QuickAccentCustom)
+            .map(|(_, rect)| *rect)
+        else {
+            return;
+        };
+        let anchor = Rect::new(rect.x, rect.y - self.scroll, rect.w, rect.h);
+        let dark = theme::is_dark();
+        let initial = ColorPopoverMode::Accent { dark }.theme_swatch();
+        let popover = ColorPopover::open(
+            &mut self.engine,
+            ColorPopoverMode::Accent { dark },
+            anchor,
+            self.viewport,
+            PopoverAlign::Start,
+            initial,
+        );
+        self.accent_popover = Some(OpenAccentPopover {
+            popover,
+            preview: None,
+        });
+    }
+
+    fn handle_accent_popover_outcome(&mut self, outcome: ColorPopoverOutcome) -> bool {
+        match outcome {
+            ColorPopoverOutcome::None => false,
+            ColorPopoverOutcome::Redraw => true,
+            ColorPopoverOutcome::Preview(rgb) => {
+                if let Some(open) = self.accent_popover.as_mut() {
+                    open.set_preview(rgb);
+                }
+                self.laid = None;
+                true
+            }
+            ColorPopoverOutcome::Commit(rgb) => {
+                if let Some(open) = self.accent_popover.take() {
+                    let dark = open.popover.mode().is_dark();
+                    drop(open);
+                    ColorPopoverMode::Accent { dark }.remember(rgb);
+                    theme::set_accent_color(dark, Some(rgb));
+                    self.laid = None;
+                }
+                true
+            }
+            ColorPopoverOutcome::Reset => {
+                if let Some(open) = self.accent_popover.take() {
+                    let dark = open.popover.mode().is_dark();
+                    drop(open);
+                    theme::set_accent_color(dark, None);
+                    self.laid = None;
+                }
+                true
+            }
+            ColorPopoverOutcome::Cancel => {
+                self.accent_popover = None;
+                self.laid = None;
+                true
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn accent_popover_open(&self) -> bool {
+        self.accent_popover.is_some()
     }
 }
 
@@ -928,9 +1051,18 @@ impl View for WelcomeView {
         &mut self,
         _ws: &mut WorkspaceDoc,
         key: &Key,
-        _text: Option<&str>,
+        text: Option<&str>,
         mods: ModifiersState,
     ) -> bool {
+        if self.accent_popover.is_some() {
+            let outcome = self
+                .accent_popover
+                .as_mut()
+                .expect("checked above")
+                .popover
+                .key(&mut self.engine, key, text, mods);
+            return self.handle_accent_popover_outcome(outcome);
+        }
         match key {
             Key::Named(NamedKey::Tab) if mods == ModifiersState::SHIFT => {
                 self.move_focus(false);
@@ -956,6 +1088,17 @@ impl View for WelcomeView {
     }
 
     fn mouse_down(&mut self, _ws: &mut WorkspaceDoc, x: f32, y: f32, _ctrl: bool) -> bool {
+        if self.accent_popover.is_some() {
+            let viewport = self.viewport;
+            let outcome = self
+                .accent_popover
+                .as_mut()
+                .expect("checked above")
+                .popover
+                .mouse_down(&mut self.engine, viewport, x, y);
+            self.handle_accent_popover_outcome(outcome);
+            return true;
+        }
         // The column scrolls, so hit-tests compare against content-space y.
         let cy = y + self.scroll;
         let Some(target) = Self::target_at(self.ensure_laid(), x, cy) else {
@@ -967,21 +1110,42 @@ impl View for WelcomeView {
     }
 
     fn mouse_move(&mut self, x: f32, y: f32) -> bool {
-        let before = self.hot();
         let moved = self.pointer != (x, y);
         self.pointer = (x, y);
+        if self.accent_popover.is_some() {
+            let viewport = self.viewport;
+            let outcome = self
+                .accent_popover
+                .as_mut()
+                .expect("checked above")
+                .popover
+                .mouse_move(&mut self.engine, viewport, x, y);
+            return self.handle_accent_popover_outcome(outcome) || moved;
+        }
+        let before = self.hot();
         moved && (before != self.hot() || self.max_scroll() > 0.0)
     }
 
     fn mouse_up(&mut self, _ws: &mut WorkspaceDoc) -> bool {
+        if let Some(open) = self.accent_popover.as_mut() {
+            return open.popover.mouse_up();
+        }
         false
     }
 
-    fn mouse_double_click(&mut self, _ws: &WorkspaceDoc, _x: f32, _y: f32) -> bool {
+    fn mouse_double_click(&mut self, _ws: &WorkspaceDoc, x: f32, y: f32) -> bool {
+        if let Some(open) = self.accent_popover.as_mut() {
+            return open
+                .popover
+                .mouse_double_click(&mut self.engine, self.viewport, x, y);
+        }
         false
     }
 
     fn scroll_by(&mut self, delta: MouseScrollDelta) {
+        if self.accent_popover.is_some() {
+            return;
+        }
         let step = theme::text_metrics::DOC_BODY.line_height * WHEEL_LINES;
         let (across, lines) = match delta {
             MouseScrollDelta::LineDelta(x, y) => (x * step, y * step),
@@ -1013,6 +1177,9 @@ impl View for WelcomeView {
     }
 
     fn cursor_icon(&self) -> CursorIcon {
+        if let Some(open) = self.accent_popover.as_ref() {
+            return open.popover.cursor_icon();
+        }
         // Koru does not use the hand cursor (`docs/features/design/DESIGN.md`).
         if self.hot().is_some() {
             koru_ui::cursor::PRESS

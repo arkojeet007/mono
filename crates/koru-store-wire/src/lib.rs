@@ -53,6 +53,16 @@
 pub const DOCUMENT_SEQ_HEADER: &str = "x-koru-document-seq";
 
 pub mod attributes;
+/// Internal local directory contract, shared with the first-party gateway.
+pub mod directory_roots {
+    pub use koru_store_core::directory_roots::*;
+    pub use koru_store_core::ids::WorkspaceId;
+}
+pub use koru_store_core::directory_roots::{
+    AddDirectoryRoot, DirectoryMcpAccess, DirectoryPath, DirectoryRoot, DirectoryRootId,
+    DirectoryRootIdentity, DirectoryRootState, DirectoryRootStatus, DirectoryRootsSnapshot,
+    RemoveDirectoryRoot, SetDirectoryRootAccess,
+};
 mod availability;
 pub use availability::*;
 mod replacement;
@@ -68,6 +78,7 @@ mod creation;
 pub use creation::{CreateProfileWithWorkspace, CreatedProfile, FirstWorkspace};
 pub mod cloud_document;
 pub mod internal;
+pub mod previews;
 pub mod profile_lifecycle;
 pub mod readings;
 pub mod search;

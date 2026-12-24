@@ -200,8 +200,56 @@ pub fn draw_layout(
     oy: f32,
     color: Option<Color>,
 ) {
+    draw_layout_visible(
+        scene,
+        root,
+        layout,
+        ox,
+        oy,
+        color,
+        f32::NEG_INFINITY..f32::INFINITY,
+    );
+}
+
+/// Whether a line of a layout drawn at `oy` reaches the vertical band
+/// `visible_y`, both in the caller's local scene coordinates.
+///
+/// **A frame costs what is on screen.** A layout can be far taller than the
+/// band it is shown in — a file's text, a code block of two thousand lines —
+/// and every glyph encoded is a glyph the renderer flattens, clipped away or
+/// not. Whoever draws a layout line by line asks this first; the caller's
+/// clip still owns the exact edge.
+///
+/// One line of overscan either side keeps a glyph that overhangs its own line
+/// box from being cut at the band's edge.
+pub fn line_reaches(
+    lm: &parley::layout::LineMetrics,
+    oy: f32,
+    visible_y: &core::ops::Range<f32>,
+) -> bool {
+    let top = oy + lm.baseline - lm.ascent - lm.leading * 0.5;
+    let bottom = top + lm.line_height;
+    bottom + lm.line_height >= visible_y.start && top - lm.line_height <= visible_y.end
+}
+
+/// Encode only lines intersecting this vertical range in local scene coordinates.
+/// The caller's scene clip still owns exact clipping.
+#[track_caller]
+#[allow(clippy::too_many_arguments)]
+pub fn draw_layout_visible(
+    scene: &mut Scene,
+    root: Affine,
+    layout: &Layout<Brush>,
+    ox: f32,
+    oy: f32,
+    color: Option<Color>,
+    visible_y: core::ops::Range<f32>,
+) {
     for line in layout.lines() {
         let lm = line.metrics();
+        if !line_reaches(lm, oy, &visible_y) {
+            continue;
+        }
         let _inspection_line = crate::inspect::scope(
             "text line",
             "part",
@@ -1336,6 +1384,63 @@ mod tests {
     fn a_flat_panel_occupies_only_itself() {
         let flat = panel_bounds(10.0, 20.0, 100.0, 40.0, Elevation::Flat);
         assert_eq!((flat.x, flat.y, flat.w, flat.h), (10.0, 20.0, 100.0, 40.0));
+    }
+
+    /// **A tall layout drawn through a band encodes the lines that reach
+    /// it**, with a line of overscan either side for a glyph that overhangs
+    /// its own line box — not the two hundred lines it is made of.
+    #[test]
+    fn a_tall_layout_encodes_only_the_lines_that_reach_its_band() {
+        let mut engine = crate::text::TextEngine::new();
+        let text = (0..200)
+            .map(|line| format!("line {line:03}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let layout = engine.simple_layout_wrapped(&text, theme::role::body(), 400.0);
+        assert!(layout.len() >= 200, "a line each: {}", layout.len());
+        let line_h = layout.get(0).expect("a first line").metrics().line_height;
+        // Four lines of window, a hundred lines down.
+        let band = 100.0 * line_h..104.0 * line_h;
+        let reaching = layout
+            .lines()
+            .filter(|line| line_reaches(line.metrics(), 0.0, &band))
+            .count();
+        assert!(
+            (4..=8).contains(&reaching),
+            "the four in the band and the overscan: {reaching}"
+        );
+        // The same band, with the layout drawn a hundred lines up: `oy` moves
+        // the lines, and the answer with them.
+        let moved = 0.0..4.0 * line_h;
+        assert_eq!(
+            layout
+                .lines()
+                .filter(|line| line_reaches(line.metrics(), -100.0 * line_h, &moved))
+                .count(),
+            reaching
+        );
+
+        let glyphs = |scene: &Scene| scene.encoding().resources.glyphs.len();
+        let mut whole = Scene::new();
+        draw_layout(&mut whole, Affine::IDENTITY, &layout, 0.0, 0.0, None);
+        let mut banded = Scene::new();
+        draw_layout_visible(&mut banded, Affine::IDENTITY, &layout, 0.0, 0.0, None, band);
+        assert!(
+            glyphs(&whole) >= 200 * 8,
+            "every line when nothing bounds it: {}",
+            glyphs(&whole)
+        );
+        assert!(
+            glyphs(&banded) >= 4 * 8,
+            "the lines in the band are all drawn: {}",
+            glyphs(&banded)
+        );
+        assert!(
+            glyphs(&banded) * 10 < glyphs(&whole),
+            "and the rest are not: {} of {}",
+            glyphs(&banded),
+            glyphs(&whole)
+        );
     }
 
     /// A raised one has to contain its shadow, or the fade clips it off square.

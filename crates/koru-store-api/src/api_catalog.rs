@@ -62,6 +62,9 @@ use koru_store_wire::attributes::{AttributeQuery, AttributeQueryResponse};
 use koru_store_wire::internal::{
     CloudSyncStatus, DocumentReport, Metrics, StoreReport, WorkspaceReport,
 };
+use koru_store_wire::previews::{
+    ModifiedTimesQuery, ModifiedTimesResponse, PreviewQuery, PreviewResponse,
+};
 use koru_store_wire::reader::{ImportFinished, InstallReader, ReaderItems, ReaderState};
 use koru_store_wire::readings::{ReadRequested, ReadingAnswer};
 use koru_store_wire::reminders::{
@@ -291,6 +294,50 @@ pub const ROUTES: &[Route] = &[
         scope: Some(Scope::ReadDocuments),
         summary: "Which Welcome page rows are ticked on this installation; ?rows=a,b,c names at most 32",
         returns: "done: the asked-about rows that are ticked, in the order asked; shared by every Profile here and never replicated",
+    },
+    Route {
+        method: "GET",
+        audience: Audience::Internal,
+        path: "/v1/internal/directory-roots",
+        handler: || get(routes::directory_roots::list),
+        request: None,
+        response: Some(|g| g.subschema_for::<koru_store_wire::DirectoryRootsSnapshot>()),
+        scope: Some(Scope::ReadDirectoryRoots),
+        summary: "Read this installation's directory bindings and current workspace lifecycle",
+        returns: "revision and bindings; paths remain local and grant no filesystem access",
+    },
+    Route {
+        method: "POST",
+        audience: Audience::Internal,
+        path: "/v1/internal/directory-roots",
+        handler: || post(routes::directory_roots::add),
+        request: Some(|g| g.subschema_for::<koru_store_wire::AddDirectoryRoot>()),
+        response: Some(|g| g.subschema_for::<koru_store_wire::DirectoryRootsSnapshot>()),
+        scope: Some(Scope::EditDirectoryRoots),
+        summary: "Attach a native-validated directory to an available workspace",
+        returns: "updated snapshot, or revision/overlap conflict; never changes files",
+    },
+    Route {
+        method: "POST",
+        audience: Audience::Internal,
+        path: "/v1/internal/directory-roots/{id}/remove",
+        handler: || post(routes::directory_roots::remove),
+        request: Some(|g| g.subschema_for::<koru_store_wire::RemoveDirectoryRoot>()),
+        response: Some(|g| g.subschema_for::<koru_store_wire::DirectoryRootsSnapshot>()),
+        scope: Some(Scope::EditDirectoryRoots),
+        summary: "Detach a device-local directory binding",
+        returns: "updated snapshot; directory contents remain untouched",
+    },
+    Route {
+        method: "POST",
+        audience: Audience::Internal,
+        path: "/v1/internal/directory-roots/{id}/access",
+        handler: || post(routes::directory_roots::set_access),
+        request: Some(|g| g.subschema_for::<koru_store_wire::SetDirectoryRootAccess>()),
+        response: Some(|g| g.subschema_for::<koru_store_wire::DirectoryRootsSnapshot>()),
+        scope: Some(Scope::EditDirectoryRoots),
+        summary: "Set what Bots and agents may do in one attached directory",
+        returns: "updated snapshot; read, or read and write; directory contents remain untouched",
     },
     Route {
         method: "PUT",
@@ -1500,6 +1547,28 @@ pub const ROUTES: &[Route] = &[
                   continues and `restarted` says the cursor named a row the filter no longer \
                   matches. `updating_workspaces` names any workspace the answer may be \
                   behind on rather than waiting for it",
+    },
+    Route {
+        method: "POST",
+        audience: Audience::Public,
+        path: "/v1/previews",
+        handler: || post(routes::previews::previews),
+        request: Some(|g| g.subschema_for::<PreviewQuery>()),
+        response: Some(|g| g.subschema_for::<PreviewResponse>()),
+        scope: Some(Scope::ReadDocuments),
+        summary: "What a Library card draws, from the read model",
+        returns: "for each document named — the cards in view, at most 120 — its first nodes in reading order with a card's worth of their text, heading level, list style, checkbox, image blob and, on a canvas, each card's place; the read model's revision to cache on; and when its content last changed. No document is opened. A document the read model has not reached is absent, and `projected: false` says this store has no read model at all",
+    },
+    Route {
+        method: "POST",
+        audience: Audience::Public,
+        path: "/v1/previews/times",
+        handler: || post(routes::previews::modified_times),
+        request: Some(|g| g.subschema_for::<ModifiedTimesQuery>()),
+        response: Some(|g| g.subschema_for::<ModifiedTimesResponse>()),
+        scope: Some(Scope::ReadDocuments),
+        summary: "When every document of a workspace last changed, from the read model",
+        returns: "every document the read model holds in the workspace, with when its content last changed in milliseconds — what a grid sorts by before it knows which cards are in view. One indexed scan; no node is read",
     },
     Route {
         method: "POST",

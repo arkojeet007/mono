@@ -229,6 +229,7 @@ fn tui_snapshot() -> RenderSnapshot {
                 })
                 .collect(),
             wrapped_to_next: false,
+            hyperlinks: Vec::new(),
         })
         .collect();
     RenderSnapshot {

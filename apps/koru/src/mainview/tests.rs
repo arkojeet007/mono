@@ -109,7 +109,7 @@ fn entering_a_keyboard_preview_returns_to_normal_hover_dismissal() {
 fn keyboard_navigation_refreshes_the_preview_deadline() {
     let (mut view, mut workspace) = super::harness::on_document();
     view.pointer = (900.0, 400.0);
-    view.show_rail_slot(2);
+    view.show_rail_slot(1);
     let old = Instant::now() + Duration::from_millis(100);
     view.explore_preview_deadline = Some(old);
     assert!(view.key(
@@ -410,7 +410,7 @@ fn import_completion_actions_name_and_route_the_imported_root() {
     assert!(v.sidebar.is_open());
     assert_eq!(
         v.explore.navigator_mode(),
-        crate::panes::explore::NavigatorMode::Documents
+        crate::panes::explore::NavigatorMode::Library
     );
     assert_eq!(
         v.explore.selected(),
@@ -446,7 +446,7 @@ fn import_completion_actions_name_and_route_the_imported_root() {
     assert!(v.sidebar.is_open());
     assert_eq!(
         v.explore.navigator_mode(),
-        crate::panes::explore::NavigatorMode::Files
+        crate::panes::explore::NavigatorMode::Library
     );
     v.refresh_explore(&workspace.ws, true);
     assert_eq!(
@@ -519,15 +519,41 @@ fn import_progress_updates_in_place_and_stays_closed_when_dismissed() {
     );
 }
 
+/// The Library's empty space: what its `+` lists — the one Import list as a
+/// submenu among them. The reader's settings are the column `…`'s.
 #[test]
 fn the_library_background_opens_import_as_a_submenu() {
     let (mut v, _workspace) = on_document();
     assert!(v.open_library_menu((120.0, 300.0)));
-    assert_eq!(v.menu.as_ref().unwrap().items(), &[MenuAction::ImportAs]);
-    assert!(v.open_submenu(0));
+    let expected = context_menu::library_add_items(v.explore.directory_tree.available);
+    assert_eq!(v.menu.as_ref().unwrap().items(), expected.as_slice());
+    let import = expected
+        .iter()
+        .position(|action| *action == MenuAction::ImportAs)
+        .unwrap();
+    assert!(v.open_submenu(import));
     assert_eq!(
         v.submenu.as_ref().unwrap().1.items(),
         context_menu::import_menu_items()
+    );
+}
+
+/// A listed workspace file, as the shell pushes one.
+fn a_listed_file(v: &mut MainView, file: koru_core::NodeId) {
+    View::set_entries(
+        v,
+        vec![koru_core::explore::ExploreEntry {
+            id: koru_core::DocumentId::from_uuid(file.as_uuid()),
+            parent: None,
+            ordinal: 0,
+            title: "Report.pdf".into(),
+            kind: koru_core::explore::KIND_FILE.into(),
+            mime: Some("application/pdf".into()),
+            note: None,
+            trashed_at: None,
+            trashed_by: None,
+        }],
+        None,
     );
 }
 
@@ -535,9 +561,10 @@ fn the_library_background_opens_import_as_a_submenu() {
 fn file_rows_offer_open_in_app_and_save_as() {
     let (mut v, _workspace) = on_document();
     let file = koru_core::NodeId::new();
-    v.explore.show_files();
+    v.explore.show_library();
+    a_listed_file(&mut v, file);
     assert!(v.open_node_menu(vec![file], (120.0, 300.0), false));
-    let mut expected = context_menu::file_items(1, None);
+    let mut expected = context_menu::file_items(1, Some(false));
     expected.extend([MenuAction::Divider, MenuAction::ViewExtractedText]);
     assert_eq!(v.menu.as_ref().unwrap().items(), expected);
     // Opening a file's menu asks the shell what its reading offers (OCR Plan
@@ -568,7 +595,7 @@ fn a_files_note_goes_through_the_shell_either_way() {
     let file = koru_core::NodeId::new();
     let file_doc = koru_core::DocumentId::from_uuid(file.as_uuid());
     let note = koru_core::DocumentId::new();
-    v.explore.show_files();
+    v.explore.show_library();
     View::set_entries(
         &mut v,
         vec![koru_core::explore::ExploreEntry {
@@ -625,7 +652,8 @@ fn a_files_reading_offers_reach_its_menu_without_a_fetch_on_open() {
     let (mut v, _workspace) = on_document();
     let file = koru_core::NodeId::new();
     let file_doc = koru_core::DocumentId::from_uuid(file.as_uuid());
-    v.explore.show_files();
+    v.explore.show_library();
+    a_listed_file(&mut v, file);
 
     assert!(v.open_node_menu(vec![file], (120.0, 300.0), false));
     let first = v.menu.as_ref().unwrap().items().to_vec();
@@ -717,7 +745,7 @@ fn file_rows_rename_opens_the_inline_field() {
         }],
         None,
     );
-    v.explore.show_files();
+    v.explore.show_library();
 
     assert!(v.run_menu_action(MenuSubject::Files(vec![node]), MenuAction::Rename));
     assert!(
@@ -886,7 +914,7 @@ fn a_body_attachment_reveal_opens_files_mode_and_restore_issues_a_pane_request()
     v.refresh_explore(&workspace.ws, true);
     assert_eq!(
         v.explore.navigator_mode(),
-        crate::panes::explore::NavigatorMode::Files
+        crate::panes::explore::NavigatorMode::Library
     );
     assert_eq!(v.explore.selection_nodes(), vec![node]);
 
@@ -1655,6 +1683,25 @@ fn escape_cancels_a_child_draft() {
         NONE,
     ));
     assert_eq!(v.tabs().len(), tabs, "Escape closes the draft");
+}
+
+/// **The folds are the column's only while it has the keyboard**: with the
+/// text focused, Ctrl+Shift+− stays the editor's Subscript.
+#[test]
+fn ctrl_shift_minus_folds_the_library_only_while_it_has_the_keyboard() {
+    let (mut v, mut workspace) = on_document();
+    View::adopt(&mut v, &workspace.ws);
+    v.refresh_explore(&workspace.ws, true);
+    v.explore.show_library();
+    if !v.sidebar.is_open() {
+        assert!(v.toggle_sidebar());
+    }
+    v.explore.clear_focus();
+    assert!(!v.library_folds_here(), "the text has the keyboard");
+    assert!(v.explore.focus_tree(v.regions.sidebar));
+    assert!(v.library_folds_here());
+    assert!(v.key(&mut workspace.ws, &ch("_"), Some("_"), PRIMARY_SHIFT));
+    assert!(v.key(&mut workspace.ws, &ch("+"), Some("+"), PRIMARY_SHIFT));
 }
 
 /// Pressing `+` was a sidebar press, which took the keyboard; the new draft is
@@ -6589,7 +6636,7 @@ fn f2_over_a_file_row_renames_that_file() {
         }],
         None,
     );
-    v.explore.show_files();
+    v.explore.show_library();
     v.refresh_explore(&workspace.ws, true);
 
     let sb = v.explore_area();
@@ -9221,7 +9268,7 @@ fn following_a_link_in_place_is_recorded_in_the_history() {
 fn home_is_hidden_and_every_way_in_lands_on_documents() {
     use crate::panes::explore::NavigatorMode;
     assert!(!koru_features::HOME_SHOWN);
-    assert_eq!(NavigatorMode::visible()[0], NavigatorMode::Documents);
+    assert_eq!(NavigatorMode::visible()[0], NavigatorMode::Library);
     assert!(!NavigatorMode::visible().contains(&NavigatorMode::Home));
     let alt = koru_keys::VIEW;
     assert_eq!(
@@ -9237,7 +9284,7 @@ fn home_is_hidden_and_every_way_in_lands_on_documents() {
     let (v, _) = container();
     assert_eq!(
         v.explore.rail_mode_at(0),
-        Some(NavigatorMode::Documents),
+        Some(NavigatorMode::Library),
         "and Documents is in it: a hidden Home takes no slot"
     );
     assert_eq!(
@@ -9248,7 +9295,7 @@ fn home_is_hidden_and_every_way_in_lands_on_documents() {
 
     let (mut view, mut workspace) = container();
     view.show_navigator(NavigatorMode::Home);
-    assert_eq!(view.explore.navigator_mode(), NavigatorMode::Documents);
+    assert_eq!(view.explore.navigator_mode(), NavigatorMode::Library);
     let before = view.tabs().len();
     assert!(!view.apply(&mut workspace.ws, Outcome::OpenHome));
     assert_eq!(view.tabs().len(), before, "no Home tab");
@@ -9389,7 +9436,7 @@ fn ctrl_shift_f_opens_global_search_inside_the_app() {
 fn successful_search_navigation_retains_the_surface_for_the_next_ctrl_p() {
     let (mut view, mut workspace) = container();
     let document = a_document(&mut workspace.ws, "Search target");
-    view.explore.show_files();
+    view.explore.show_library();
     assert!(view.open_search());
 
     assert!(View::open_search_target(
@@ -9404,7 +9451,7 @@ fn successful_search_navigation_retains_the_surface_for_the_next_ctrl_p() {
     ));
     assert_eq!(
         view.explore.navigator_mode(),
-        crate::panes::explore::NavigatorMode::Files,
+        crate::panes::explore::NavigatorMode::Library,
         "opening a page leaves the sidebar's view where the person had it"
     );
     assert!(view.search.is_none());
@@ -9935,7 +9982,7 @@ fn dragging_a_list_on_the_rail_writes_the_move() {
     );
 }
 
-/// **`Alt+1..3` show the views in the rail's first three slots**, preserving
+/// **`Alt+1` and `Alt+2` show the views in the rail's first two slots**, preserving
 /// the collapsed column, and each icon's tooltip names its view and
 /// teaches its slot's chord from the registry.
 #[test]
@@ -9945,7 +9992,7 @@ fn alt_digits_show_the_views_and_the_icons_teach_them() {
     assert!(!v.sidebar.is_open());
     // The view modifier: Alt, or ⌃⌘ on a Mac (M42).
     let alt = koru_keys::VIEW;
-    assert!(v.key(&mut w.ws, &Key::Character("3".into()), Some("3"), alt));
+    assert!(v.key(&mut w.ws, &Key::Character("2".into()), Some("2"), alt));
     assert!(
         !v.sidebar.is_open(),
         "app selection does not dock the explorer"
@@ -9955,10 +10002,8 @@ fn alt_digits_show_the_views_and_the_icons_teach_them() {
         "the requested view is available in the preview"
     );
     assert!(v.explore.showing_tasks());
-    assert!(v.key(&mut w.ws, &Key::Character("2".into()), Some("2"), alt));
-    assert_eq!(v.explore.navigator_mode(), NavigatorMode::Files);
     assert!(v.key(&mut w.ws, &Key::Character("1".into()), Some("1"), alt));
-    assert_eq!(v.explore.navigator_mode(), NavigatorMode::Documents);
+    assert_eq!(v.explore.navigator_mode(), NavigatorMode::Library);
 
     // Open the sidebar to check the rail icons' tooltips (the collapsed rail
     // is hidden). The tooltips wait for the column's slide to end, as the
@@ -9990,9 +10035,9 @@ fn alt_digits_show_the_views_and_the_icons_teach_them() {
         // The registry's label, in the platform's own spelling.
         // ⌃⌘ on a Mac, where ⌥digit types a character (M42).
         if cfg!(target_os = "macos") {
-            "⌃⌘3"
+            "⌃⌘2"
         } else {
-            "Alt+3"
+            "Alt+2"
         }
     );
     // Hovering the icon raises it through the one interaction clock.
@@ -10011,7 +10056,7 @@ fn app_clicks_and_slot_shortcuts_preserve_the_explorer_docking_state() {
         let content = view.content();
         if expanded {
             for mode in [
-                NavigatorMode::Files,
+                NavigatorMode::Library,
                 NavigatorMode::Tasks,
                 NavigatorMode::Chats,
             ] {
@@ -10058,7 +10103,7 @@ fn no_tooltip_shows_while_a_rail_view_is_carried() {
     assert!(!v.tooltip.is_present(), "the press takes it down");
     // Up the rail to the top, a few pixels at a time, and back down past
     // where it started: over every square the run has.
-    let top = mode_icon(&v, NavigatorMode::Documents).y;
+    let top = mode_icon(&v, NavigatorMode::Library).y;
     let mut at = y;
     while at > top {
         at -= 3.0;
@@ -10073,11 +10118,11 @@ fn no_tooltip_shows_while_a_rail_view_is_carried() {
     v.mouse_up(&mut w.ws);
     assert!(!v.explore.rail_dragging());
     assert!(!v.tooltip.is_present(), "the release asks for none");
-    let (fx, fy) = mode_icon(&v, NavigatorMode::Files).centre();
+    let (fx, fy) = mode_icon(&v, NavigatorMode::Library).centre();
     View::mouse_move(&mut v, fx, fy);
     assert_eq!(
         v.tooltip.label(),
-        Some(NavigatorMode::Files.label()),
+        Some(NavigatorMode::Library.label()),
         "a move after the release asks again"
     );
 }
@@ -11508,14 +11553,20 @@ fn revealing_a_document_tab_from_the_tasks_rail_shows_the_documents_view() {
     use crate::panes::explore::NavigatorMode;
     let (mut v, w) = on_tasks();
     assert!(v.explore.showing_tasks(), "the column is on the rail");
-    // The document tab in front is a listed document, as every real one is.
+    // Switch back to the document tab while the sidebar stays on the Tasks rail.
+    let doc_tab = v
+        .tabs()
+        .iter()
+        .position(|t| matches!(t.view, TabView::Leaf(_)))
+        .expect("document tab");
+    v.select(doc_tab);
     v.tabs_mut().active_mut().document = Some(koru_core::DocumentId::new());
     assert!(matches!(v.tabs().active_tab().view, TabView::Leaf(_)));
 
     assert!(v.focus_or_toggle_sidebar(&w.ws), "the shortcut is answered");
     assert_eq!(
         v.explore.navigator_mode(),
-        NavigatorMode::Documents,
+        NavigatorMode::Library,
         "the document's own view, not the rail it was behind"
     );
     assert!(
@@ -11588,6 +11639,7 @@ fn ctrl_shift_e_in_project_session_switches_to_code_and_selects_session() {
         Default::default(),
         Default::default(),
         Default::default(),
+        Default::default(),
     );
     v.explore.set_agent_sessions(vec![SessionSummary {
         id: session_id,
@@ -11616,7 +11668,7 @@ fn ctrl_shift_e_in_project_session_switches_to_code_and_selects_session() {
     let project_node = koru_core::NodeId::from_uuid(project_id.as_uuid());
     let session_node = koru_core::NodeId::from_uuid(session_id.as_uuid());
     v.explore.collapse_code_node(project_node);
-    v.explore.show_documents();
+    v.explore.show_library();
     if v.sidebar.is_open() {
         v.toggle_sidebar();
     }
@@ -11647,7 +11699,7 @@ fn ctrl_shift_e_in_project_session_switches_to_code_and_selects_session() {
     );
 
     // A standalone session not connected to any project stays on Documents.
-    v.explore.show_documents();
+    v.explore.show_library();
     v.explore.clear_focus();
     let standalone_view =
         crate::session_tab::SessionView::new(&crate::session_tab::SessionSender(sender), None);
@@ -11656,7 +11708,7 @@ fn ctrl_shift_e_in_project_session_switches_to_code_and_selects_session() {
     assert!(v.focus_or_toggle_sidebar(&w.ws));
     assert_eq!(
         v.explore.navigator_mode(),
-        NavigatorMode::Documents,
+        NavigatorMode::Library,
         "standalone session does not switch to Code"
     );
 }
@@ -11935,17 +11987,17 @@ fn the_tasks_icon_swaps_the_column_and_documents_comes_back() {
     v.toggle_sidebar();
     v.refresh_explore(&w.ws, true);
     let before = v.explore.navigator_mode();
-    assert_eq!(before, crate::panes::explore::NavigatorMode::Documents);
+    assert_eq!(before, crate::panes::explore::NavigatorMode::Library);
 
     let (x, y) = mode_icon(&v, crate::panes::explore::NavigatorMode::Tasks).centre();
     assert!(v.mouse_down(&mut w.ws, x, y, false), "the press landed");
     assert!(v.explore.showing_tasks());
 
-    let (x, y) = mode_icon(&v, crate::panes::explore::NavigatorMode::Documents).centre();
+    let (x, y) = mode_icon(&v, crate::panes::explore::NavigatorMode::Library).centre();
     v.mouse_down(&mut w.ws, x, y, false);
     assert_eq!(
         v.explore.navigator_mode(),
-        crate::panes::explore::NavigatorMode::Documents
+        crate::panes::explore::NavigatorMode::Library
     );
     assert!(!v.explore.showing_tasks());
 }
@@ -11970,7 +12022,12 @@ fn the_tasks_mode_survives_a_capture_and_a_restore() {
 #[test]
 fn pressing_a_bucket_records_the_selection_for_the_tasks_tab() {
     let (mut v, mut w) = on_tasks();
-    assert_eq!(v.tasks_selection(), None);
+    assert_eq!(
+        v.tasks_selection(),
+        Some(crate::panes::explore::rail::RailTarget::Bucket(
+            crate::panes::explore::rail::Bucket::Today
+        ))
+    );
     let r = rail_row(
         &v,
         crate::panes::explore::rail::RailRow::Bucket(crate::panes::explore::rail::Bucket::Upcoming),
@@ -12220,7 +12277,7 @@ fn a_second_bucket_re_points_the_one_tasks_tab() {
         let (x, y) = rail_row(&v, RailRow::Bucket(bucket)).centre();
         v.mouse_down(&mut w.ws, x, y, false);
     }
-    assert_eq!(v.tabs().len(), before + 1, "one tab, not two");
+    assert_eq!(v.tabs().len(), before, "one tab, not two");
     let TabView::Tasks(tab) = &v.tabs().active_tab().view else {
         panic!("still a Tasks tab");
     };
@@ -13533,7 +13590,9 @@ fn an_alt_click_on_a_rail_row_opens_its_page_where_it_is_chosen() {
     use koru_ui::place_chooser::Place;
     let upcoming = RailTarget::Bucket(Bucket::Upcoming);
     for place in Place::ALL {
-        let (mut v, mut w) = on_tasks();
+        let (mut v, mut w) = on_document();
+        v.toggle_sidebar();
+        v.explore.show_tasks();
         let notes = v.document_root().expect("a document in front");
         let tabs = v.tabs().len();
         let at = rail_row(&v, RailRow::Bucket(Bucket::Upcoming)).centre();
@@ -15854,7 +15913,7 @@ fn a_press_on_the_rail_shuts_the_popover_and_still_acts() {
     let (x, y) = rects
         .apps
         .iter()
-        .find(|(mode, _)| *mode == crate::panes::explore::NavigatorMode::Files)
+        .find(|(mode, _)| *mode == crate::panes::explore::NavigatorMode::Library)
         .unwrap()
         .1
         .centre();
@@ -15864,7 +15923,7 @@ fn a_press_on_the_rail_shuts_the_popover_and_still_acts() {
         "a press outside the popover shuts it"
     );
     assert!(
-        v.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Files,
+        v.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Library,
         "and still acts"
     );
     settle(&mut v);
@@ -16434,6 +16493,8 @@ fn add_existing_opens_the_link_picker_on_the_page_in_front() {
 
     let list = koru_core::ids::ListId::new();
     let page = PageKey::List(list);
+    // Switch back to the document tab so no Tasks page is in front.
+    v.select(0);
     assert!(
         !v.run_menu_action_for_test(MenuSubject::Page(page), MenuAction::PageAddExisting),
         "no Tasks page in front, nothing to open the picker on"
@@ -17245,5 +17306,238 @@ fn restart_now_relaunches_and_later_leaves_it_for_the_next_start() {
             [koru_workspace_host::PaneRequest::Relaunch]
         ),
         "Restart now relaunches"
+    );
+}
+
+/// **The window tells its editors which links name folders, and in what
+/// color** (the user, 2026-12-20: "@ reference folders… use the icon color to
+/// match the workspace view"): the listing's own folders, each in the color
+/// chosen for it in the tree or in none, and a folder a search found in
+/// another workspace. A page is never one.
+#[test]
+fn the_window_names_folders_and_their_colors_for_links() {
+    use koru_core::explore::{ExploreEntry, KIND_FOLDER};
+    use koru_draw::pill::FolderTint;
+
+    fn entry(id: koru_core::DocumentId, title: &str, kind: &str) -> ExploreEntry {
+        ExploreEntry {
+            id,
+            parent: None,
+            ordinal: 0,
+            title: title.into(),
+            kind: kind.into(),
+            mime: None,
+            note: None,
+            trashed_at: None,
+            trashed_by: None,
+        }
+    }
+
+    let (mut v, _workspace) = container();
+    let folder = koru_core::DocumentId::new();
+    let page = koru_core::DocumentId::new();
+    View::set_entries(
+        &mut v,
+        vec![
+            entry(folder, "Files", KIND_FOLDER),
+            entry(page, "Notes", "page"),
+        ],
+        None,
+    );
+    assert_eq!(
+        v.entity_folders.get(&folder.to_storage()),
+        Some(&FolderTint::PLAIN),
+        "an unpainted folder wears the tree's quiet ink"
+    );
+    assert!(!v.entity_folders.contains_key(&page.to_storage()));
+
+    // The color chosen for it in the tree is the color its links wear.
+    v.document_appearances.rows.insert(
+        NodeId::from_uuid(folder.as_uuid()),
+        crate::panes::explore::DocumentAppearance {
+            color: Some("green".into()),
+            priority: None,
+        },
+    );
+    v.refresh_entity_folders();
+    assert_eq!(
+        v.entity_folders.get(&folder.to_storage()),
+        Some(&FolderTint::of(Some("green")))
+    );
+
+    // A folder in another workspace, named by a search or a saved link.
+    let elsewhere = koru_core::DocumentId::new();
+    let before = v.entity_folders.clone();
+    v.entity_folder_ids.insert(elsewhere);
+    v.refresh_entity_folders();
+    assert!(v.entity_folders.contains_key(&elsewhere.to_storage()));
+    assert!(
+        !std::sync::Arc::ptr_eq(&before, &v.entity_folders),
+        "a new answer is a new map, so every editor takes it"
+    );
+    let same = v.entity_folders.clone();
+    v.refresh_entity_folders();
+    assert!(
+        std::sync::Arc::ptr_eq(&same, &v.entity_folders),
+        "and an unchanged one is the same map, a pointer test to hand over"
+    );
+}
+
+#[test]
+fn clicking_a_koru_link_in_a_terminal_tab_navigates_to_the_document() {
+    use koru_session_protocol::{
+        AttentionState, CellWidth, ColumnIndex, CursorShape, CursorState, GridSize, RenderSnapshot,
+        RenderUpdate, RowIndex, RowRange, SessionId, StreamSequence, TerminalCell,
+        TerminalGeneration, TerminalModes, TerminalRow, ViewportGeneration,
+    };
+
+    let (mut v, mut workspace) = super::harness::on_document();
+    View::set_viewport(&mut v, 1000.0, 700.0);
+
+    let target_doc = koru_core::DocumentId::new();
+    let koru_url = koru_link::document_link(target_doc.as_uuid(), None);
+    let line = format!("See {koru_url} here");
+
+    let (sender, _commands) = koru_session_backend::channel();
+    let mut sess =
+        crate::session_tab::SessionView::new(&crate::session_tab::SessionSender(sender), None);
+    sess.surface.status = koru_agents_ui::PaneStatus::Running;
+    sess.activated();
+    let mut engine = koru_draw::text::TextEngine::new();
+    sess.surface.view.prepare_style(&mut engine, 1.0);
+    let (cell_w, cell_h) = sess.surface.view.cell_size().expect("measured cell");
+    sess.surface
+        .view
+        .apply(RenderUpdate::Snapshot {
+            snapshot: RenderSnapshot {
+                session_id: SessionId::mint(),
+                terminal_generation: TerminalGeneration::new(1).unwrap(),
+                viewport_generation: ViewportGeneration::new(1).unwrap(),
+                sequence: StreamSequence::new(1).unwrap(),
+                size: GridSize::new(80, 10).unwrap(),
+                viewport: RowRange {
+                    first: RowIndex(0),
+                    count: 1,
+                },
+                rows: vec![TerminalRow {
+                    index: RowIndex(0),
+                    wrapped_to_next: false,
+                    hyperlinks: Vec::new(),
+                    cells: line
+                        .chars()
+                        .enumerate()
+                        .map(|(col, ch)| TerminalCell {
+                            column: ColumnIndex(col as u16),
+                            text: ch.to_string(),
+                            width: CellWidth::One,
+                            style: Default::default(),
+                        })
+                        .collect(),
+                }],
+                cursor: CursorState {
+                    row: RowIndex(0),
+                    column: ColumnIndex(0),
+                    shape: CursorShape::Block,
+                    blinking: false,
+                },
+                modes: TerminalModes::default(),
+                attention: AttentionState::default(),
+            },
+        })
+        .expect("apply snapshot");
+
+    v.tabs_mut()
+        .push(crate::mainview::tab::Tab::session(sess, "Shell"));
+    let tab_index = v.tabs().len() - 1;
+    v.select(tab_index);
+    View::set_viewport(&mut v, 1000.0, 700.0);
+    let _ = drain_pane_requests(&mut v);
+
+    let content = v.content();
+    let click_x = content.x + koru_session_view::CONTENT_INSET_X + 10.5 * cell_w;
+    let click_y = content.y + 0.5 * cell_h;
+
+    assert!(View::mouse_move(&mut v, click_x, click_y));
+    assert_eq!(View::cursor_icon(&v), winit::window::CursorIcon::Pointer);
+    assert!(View::mouse_down(
+        &mut v,
+        &mut workspace.ws,
+        click_x,
+        click_y,
+        false
+    ));
+    assert!(View::mouse_up(&mut v, &mut workspace.ws));
+
+    let requests = drain_pane_requests(&mut v);
+    assert!(
+        requests.iter().any(|req| matches!(
+            req,
+            koru_workspace_host::PaneRequest::Navigate {
+                target: koru_workspace_host::NavigationTarget::Document { document, node: None },
+                ..
+            } if *document == target_doc
+        )),
+        "expected Navigate request for {target_doc:?}, got {requests:?}"
+    );
+}
+
+#[test]
+fn open_terminal_in_opens_a_new_tab_without_splitting_and_folder_attachments_reveal() {
+    let (mut v, _workspace) = super::harness::on_document();
+    View::set_viewport(&mut v, 1000.0, 700.0);
+    let _ = drain_pane_requests(&mut v);
+
+    let dir = std::env::temp_dir();
+    assert!(dir.is_dir());
+
+    let groups_before = v.panes.iter_groups().count();
+    let tabs_before = v.tabs().len();
+    assert!(v.open_terminal_in(&dir, ""));
+    assert_eq!(
+        v.panes.iter_groups().count(),
+        groups_before,
+        "opening a terminal from a folder link must not create a split pane"
+    );
+    assert_eq!(
+        v.tabs().len(),
+        tabs_before + 1,
+        "terminal opens as a new tab in the active tab strip"
+    );
+    let TabView::Session(session) = &v.tabs().active_tab().view else {
+        panic!("expected active tab to be the newly opened terminal");
+    };
+    assert_eq!(
+        session
+            .pending_launch
+            .as_ref()
+            .and_then(|launch| launch.working_directory.as_ref()),
+        Some(&dir)
+    );
+
+    // Defensive host guard: a local folder attachment request reveals the
+    // folder in Explorer/Finder rather than opening a CodeFile tab.
+    let tabs_before_reveal = v.tabs().len();
+    let _ = drain_pane_requests(&mut v);
+    let handled = crate::mainview::chat_requests::ChatHost::handle_chat_request(
+        &mut v,
+        crate::mainview::chat_requests::ChatRequest::Attachment(
+            koru_ai_ui::AttachmentOpenRequest {
+                chat: koru_ai_ui::ChatId::new(),
+                id: koru_ai_core::ChatAttachmentId::new(),
+                name: "folder".into(),
+                reference_path: Some(dir.clone()),
+                preview: koru_ai_ui::AttachmentPreview::Unsupported,
+                owned: false,
+            },
+        ),
+    );
+    assert!(handled);
+    assert_eq!(v.tabs().len(), tabs_before_reveal);
+    let requests = drain_pane_requests(&mut v);
+    assert!(
+        requests
+            .iter()
+            .any(|req| matches!(req, koru_workspace_host::PaneRequest::RevealPath(p) if p == &dir)),
+        "expected RevealPath for {dir:?}, got {requests:?}"
     );
 }

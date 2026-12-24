@@ -674,16 +674,16 @@ fn a_canvas_row_dragged_onto_a_pane_opens_as_a_canvas() {
 }
 
 /// **The section a window was showing comes back with it**: a session saved
-/// on Canvases reopens on Canvases, and `Alt+7` reaches it — opening the
+/// on Canvases reopens on Canvases, and `Alt+6` reaches it — opening the
 /// column when it is shut.
 #[test]
-fn the_canvases_section_survives_a_restart_and_answers_alt_7() {
+fn the_canvases_section_survives_a_restart_and_answers_alt_6() {
     let (mut v, mut workspace) = container();
     assert!(!v.sidebar.is_open());
     v.key(
         &mut workspace.ws,
-        &Key::Character("7".into()),
-        Some("7"),
+        &Key::Character("6".into()),
+        Some("6"),
         // The view modifier: Alt, or ⌃⌘ on a Mac (M42).
         koru_keys::VIEW,
     );
@@ -712,7 +712,7 @@ fn the_canvases_section_survives_a_restart_and_answers_alt_7() {
 /// **No door opens a canvas when the build hides canvases**
 /// (`ENABLE_CANVAS` off, koru-features): *New canvas* and the empty section's
 /// button ask the shell for nothing, a landing on a canvas the shell
-/// announces builds no tab, a background open inserts none, and Alt+7 does
+/// announces builds no tab, a background open inserts none, and Alt+6 does
 /// not show the Canvases view.
 #[test]
 fn with_canvases_hidden_no_door_opens_one() {
@@ -746,8 +746,8 @@ fn with_canvases_hidden_no_door_opens_one() {
 
         v.key(
             &mut workspace.ws,
-            &Key::Character("7".into()),
-            Some("7"),
+            &Key::Character("6".into()),
+            Some("6"),
             koru_keys::VIEW,
         );
         assert_ne!(
@@ -787,7 +787,7 @@ fn a_restored_session_drops_canvas_tabs_when_canvases_are_hidden() {
                 assert!(find_canvas(&back, canvas).is_none());
                 assert_eq!(
                     back.explore.navigator_mode(),
-                    crate::panes::explore::NavigatorMode::Documents
+                    crate::panes::explore::NavigatorMode::Library
                 );
             }
         }

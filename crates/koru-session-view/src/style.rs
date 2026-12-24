@@ -109,11 +109,8 @@ impl TerminalStyle {
         engine: &mut koru_draw::text::TextEngine,
         epoch: StyleEpoch,
     ) -> Self {
-        let base = match epoch.density {
-            Density::Compact => theme::text_metrics::SM,
-            Density::Normal | Density::Comfortable => theme::text_metrics::UI_BODY,
-        };
-        let app_scaled = theme::app_metrics_at(base, f32::from_bits(epoch.app_text_size_bits));
+        let app_scaled =
+            theme::ui_metrics_at(epoch.density, f32::from_bits(epoch.app_text_size_bits));
         // This is terminal text zoom on top of the app text size. The host's
         // display zoom is still applied exactly once by its root transform.
         let zoom = f32::from_bits(epoch.zoom_bits);

@@ -31,6 +31,29 @@ pub(super) struct ProfileRemovalCleanup {
     pub(super) result: Result<(), String>,
 }
 
+/// A durable removal can finish while independent file buffers keep its window
+/// alive. Cancellation does not certify that navigation has completed.
+#[derive(Default)]
+pub(super) struct DeferredRemovalNavigation(Option<koru_core::ProfileId>);
+
+impl DeferredRemovalNavigation {
+    fn begin(&mut self, removed: koru_core::ProfileId) {
+        self.0 = Some(removed);
+    }
+
+    fn complete(
+        &mut self,
+        current: Option<koru_core::ProfileId>,
+        exiting: bool,
+    ) -> Option<koru_core::ProfileId> {
+        let removed = self.0?;
+        if !exiting && current == Some(removed) {
+            return None;
+        }
+        self.0.take()
+    }
+}
+
 pub(super) struct ProfileCascadeCompletion {
     pub(super) profile: koru_core::ProfileId,
     pub(super) result: Result<CascadeReady, CascadeFailure>,
@@ -893,20 +916,15 @@ impl<H: Host> App<H> {
             );
             self.runtime.request_catalog_refresh();
             self.invalidate_everywhere();
-            let mut navigation_settled = true;
             if removed_current {
+                if hosted_source.is_some() {
+                    self.deferred_removal_navigation.begin(completion.profile);
+                }
                 if let Some(next) = next {
-                    navigation_settled = false;
                     if let Some(source) = self.primary.or_else(|| self.panes.keys().copied().next())
                     {
                         self.begin_profile_switch_after_removal(source, next, completion.profile);
                     }
-                } else {
-                    // The same empty-catalog launch as first run: workspace
-                    // chrome with the setup modal, never the removed content.
-                    startup::launch(&self.runtime.profile_dir, None);
-                    self.primary = None;
-                    event_loop.exit();
                 }
             }
             if hosted_source == Some(HostedProfileRemovalSource::Peer) {
@@ -941,31 +959,42 @@ impl<H: Host> App<H> {
                     pane.window.request_redraw();
                 }
             }
-            // **After the notice, never before it**, and for a hosted removal
-            // not until the Agent's journal holds the last boundary
-            // ([`Self::service_cleanup_acknowledgements`]). A Profile that is
-            // gone from this device must not leave its name behind — but the
-            // name was dropped here unconditionally, the journal had not
-            // recorded anything, and every replayed notice then read "its
-            // name is not known here" about a Profile this device had named a
-            // moment earlier. A removal nothing will announce again, and a
-            // window about to relaunch, forget now; `forget` waits for the
-            // disk for that second case (see [`crate::profile_names`]).
-            let relaunching = removed_current && next.is_none();
+            // Retain the Profile name for any replayed hosted notice until
+            // the Agent records the navigation acknowledgement.
             if hosted_source.is_some() {
                 self.cleaned_hosted_profiles.insert(completion.profile);
                 self.stalled_cleanup_notices.remove(&completion.profile);
             }
-            if hosted_source.is_none() || relaunching {
+            if hosted_source.is_none() {
                 self.runtime.profile_names.forget(completion.profile);
             }
-            if hosted_source.is_some() && navigation_settled {
+            if removed_current && next.is_none() {
+                // Relaunch into the empty catalog only after every buffer is settled.
+                self.deliberate_exit(event_loop, true);
+            }
+            if hosted_source.is_some() && !removed_current {
                 self.acknowledge_profile_cleanup(
                     completion.profile,
                     koru_agent_wire::ProfileCleanupStage::NavigationSettled,
                 );
                 self.hosted_profile_removals.remove(&completion.profile);
             }
+        }
+    }
+
+    pub(super) fn settle_removed_profile_navigation(&mut self, exiting: bool) {
+        let Some(profile) = self
+            .deferred_removal_navigation
+            .complete(self.runtime.profile.id(), exiting)
+        else {
+            return;
+        };
+        if self.hosted_profile_removals.contains_key(&profile) {
+            self.acknowledge_profile_cleanup(
+                profile,
+                koru_agent_wire::ProfileCleanupStage::NavigationSettled,
+            );
+            self.hosted_profile_removals.remove(&profile);
         }
     }
 

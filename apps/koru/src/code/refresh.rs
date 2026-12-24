@@ -10,10 +10,20 @@
 //!   older requests, removed projects, or a closed view are dropped so a slow
 //!   answer never replaces newer rows.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
+use koru_session_backend::{CodeRequest, InteractionSender};
 use koru_session_protocol::ProjectId;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Discovery {
+    Loading(Instant),
+    Slow(Instant),
+    Failed,
+}
+
+const SLOW_AFTER: Duration = Duration::from_secs(5);
 
 /// Periodic refresh cadence while the Code view is visible (§5: 60 s).
 pub const VISIBLE_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
@@ -26,6 +36,11 @@ pub struct RefreshCoordinator {
     follow_up: bool,
     visible: bool,
     last_completed: Option<Instant>,
+    // The backend has one serial read lane. Keep waiting work here so a
+    // project the user opens can jump ahead of background status reads.
+    queue: VecDeque<CodeRequest>,
+    listing: Option<(u64, ProjectId)>,
+    pub discovery: HashMap<ProjectId, Discovery>,
 }
 
 impl RefreshCoordinator {
@@ -40,6 +55,9 @@ impl RefreshCoordinator {
             // Drop any pending follow-up and ignore late replies from before close.
             self.active_epoch = None;
             self.in_flight_requests.clear();
+            self.queue.clear();
+            self.listing = None;
+            self.discovery.clear();
             self.follow_up = false;
         }
     }
@@ -72,6 +90,97 @@ impl RefreshCoordinator {
         Some(epoch)
     }
 
+    pub fn schedule(&mut self, project: ProjectId, priority: bool, now: Instant) {
+        if !self.visible || self.listing.is_some_and(|(_, id)| id == project) {
+            return;
+        }
+        if self.active_epoch.is_none() {
+            self.trigger();
+        }
+        if matches!(
+            self.discovery.get(&project),
+            Some(Discovery::Loading(_) | Discovery::Slow(_))
+        ) {
+            if !priority {
+                return;
+            }
+            self.queue.retain(
+                |req| !matches!(req, CodeRequest::ListWorktrees {project: id} if *id == project),
+            );
+        } else {
+            self.discovery.insert(project, Discovery::Loading(now));
+        }
+        let request = CodeRequest::ListWorktrees { project };
+        if priority {
+            self.queue.push_front(request);
+        } else {
+            self.queue.push_back(request);
+        }
+    }
+
+    pub fn schedule_statuses(
+        &mut self,
+        project: ProjectId,
+        rows: &[koru_session_protocol::WorktreeSummary],
+    ) {
+        self.queue.retain(
+            |req| !matches!(req, CodeRequest::WorktreeStatus {project: id, ..} if *id == project),
+        );
+        self.queue
+            .extend(
+                rows.iter()
+                    .filter(|wt| !wt.missing)
+                    .map(|wt| CodeRequest::WorktreeStatus {
+                        project,
+                        path: wt.path.clone(),
+                    }),
+            );
+    }
+
+    pub fn dispatch(&mut self, sender: Option<&InteractionSender>) -> bool {
+        while self.in_flight_requests.is_empty() {
+            let Some(request) = self.queue.pop_front() else {
+                return self.finish_if_empty(Instant::now());
+            };
+            let id = self.alloc_request_id();
+            if let CodeRequest::ListWorktrees { project } = &request {
+                self.listing = Some((id, *project));
+            }
+            if sender.is_some_and(|sender| sender.code_request(id, request)) {
+                break;
+            }
+            self.complete_listing(id, false);
+            self.in_flight_requests.remove(&id);
+        }
+        false
+    }
+
+    pub fn complete_listing(&mut self, request: u64, success: bool) {
+        if let Some((id, project)) = self.listing
+            && id == request
+        {
+            self.listing = None;
+            if success {
+                self.discovery.remove(&project);
+            } else {
+                self.discovery.insert(project, Discovery::Failed);
+            }
+        }
+    }
+
+    pub fn accepts(&self, id: u64) -> bool {
+        self.visible && self.in_flight_requests.contains(&id)
+    }
+
+    pub fn retain_projects(&mut self, live: &HashSet<ProjectId>) {
+        self.discovery.retain(|id, _| live.contains(id));
+        self.queue.retain(|req| match req {
+            CodeRequest::ListWorktrees { project }
+            | CodeRequest::WorktreeStatus { project, .. } => live.contains(project),
+            _ => false,
+        });
+    }
+
     /// Allocate a per-RPC request id belonging to the active refresh epoch.
     pub fn alloc_request_id(&mut self) -> u64 {
         self.next_id = self.next_id.saturating_add(1);
@@ -101,7 +210,7 @@ impl RefreshCoordinator {
         if !self.visible || !self.in_flight_requests.remove(&request_id) {
             return (false, false);
         }
-        if self.in_flight_requests.is_empty() {
+        if self.in_flight_requests.is_empty() && self.queue.is_empty() {
             self.active_epoch = None;
             self.last_completed = Some(now);
             let follow_up = std::mem::take(&mut self.follow_up);
@@ -113,7 +222,10 @@ impl RefreshCoordinator {
 
     /// Complete an empty refresh (e.g. zero projects to query).
     pub fn finish_if_empty(&mut self, now: Instant) -> bool {
-        if self.active_epoch.is_some() && self.in_flight_requests.is_empty() {
+        if self.active_epoch.is_some()
+            && self.in_flight_requests.is_empty()
+            && self.queue.is_empty()
+        {
             self.active_epoch = None;
             self.last_completed = Some(now);
             return std::mem::take(&mut self.follow_up);
@@ -127,6 +239,26 @@ impl RefreshCoordinator {
             return None;
         }
         self.last_completed.map(|t| t + VISIBLE_REFRESH_INTERVAL)
+    }
+
+    pub fn slow_deadline(&self) -> Option<Instant> {
+        self.discovery
+            .values()
+            .filter_map(|state| match state {
+                Discovery::Loading(start) => Some(*start + SLOW_AFTER),
+                _ => None,
+            })
+            .min()
+    }
+
+    pub fn mark_slow(&mut self, now: Instant) {
+        for state in self.discovery.values_mut() {
+            if let Discovery::Loading(start) = *state
+                && now >= start + SLOW_AFTER
+            {
+                *state = Discovery::Slow(start);
+            }
+        }
     }
 
     /// Whether a project id is still valid for accepting status/list answers.

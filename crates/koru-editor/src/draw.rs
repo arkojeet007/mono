@@ -35,7 +35,9 @@ use koru_core::NodeId;
 use koru_draw::geometry::{checkbox_x, marker_right_x_in};
 use koru_draw::pill::{PillCache, draw as draw_pill_component};
 use koru_draw::scene::draw_status_bar;
-use koru_draw::scene::{draw_decorations, draw_glyph_run, draw_layout, fill, rect, rrect, stroke};
+use koru_draw::scene::{
+    draw_decorations, draw_glyph_run, draw_layout, fill, line_reaches, rect, rrect, stroke,
+};
 use koru_draw::text::TextEngine;
 use koru_draw::theme::{self, ViewMode};
 use koru_draw::{ImageCache, icons};
@@ -159,6 +161,9 @@ pub fn draw_document(
     // document. The index is the *real* one, since a row's identity — focus,
     // hover — is its position in the body rather than its position in the loop.
     let visible = rowlayout::visible_range(outline, scroll, vh);
+    // The same rule one level down: of a row taller than the window, only
+    // the lines in it (`draw_row_content`).
+    let band = 0.0..vh;
     // Callout boxes go down first, under everything the rows inside them draw.
     draw_callout_boxes(scene, root, outline, engine, scroll, vw, &visible);
     for i in visible.clone() {
@@ -493,6 +498,7 @@ pub fn draw_document(
             selected_pill,
             search_highlights,
             spelling,
+            &band,
         );
         // A diagram whose text is showing — open for editing, or closed and
         // not drawing: the hint in an emptied block, the reason the current
@@ -1636,6 +1642,7 @@ pub fn draw_row_content(
     selected_pill: Option<AttrId>,
     search_highlights: &[SearchHighlight],
     spelling: &[SpellingUnderline],
+    band: &Range<f32>,
 ) {
     // Backgrounds go down first, as bands behind the glyphs. parley has no
     // background-colour property — it draws text, not boxes — so this is the
@@ -1645,7 +1652,15 @@ pub fn draw_row_content(
     draw_highlights(scene, root, row, ox, oy);
     draw_search_highlights(scene, root, row, pills, ox, oy, search_highlights);
 
+    // **Only the lines in the window.** A row is one layout however long its
+    // text is, and a code block is one row: a file's two-thousand-line listing
+    // encoded 145,000 glyphs a frame to show forty lines of them, and every
+    // one was flattened by the renderer before the clip threw it away. `band`
+    // is the window in the coordinates `oy` is in.
     for line in row.layout.lines() {
+        if !line_reaches(line.metrics(), oy, band) {
+            continue;
+        }
         for item in line.items() {
             if let PositionedLayoutItem::GlyphRun(gr) = item {
                 draw_glyph_run(scene, root, &gr, ox, oy, gr.style().brush.0);
@@ -2182,6 +2197,51 @@ pub fn frame(
             draw_plus_tooltip(scene, root, editor.view_mut(), anchor, progress);
         }
     }
+    // **A document link's hover card** (Steven, 2026-12-08): the page's
+    // first screen as its Library card, with Open in new tab, Open in new
+    // window and Remove. Up while the pointer rests on the link or has moved
+    // onto the card; a web link's card takes the place when both could.
+    let over_document_card = editor
+        .view()
+        .document_card
+        .as_ref()
+        .filter(|card| card.rect.contains(f.pointer.0, f.pointer.1))
+        .map(|card| (card.row, card.attr, card.document));
+    let document_card = if tooltip.is_some() || editor.view().overlay.is_open() {
+        None
+    } else {
+        editor
+            .pill_at(cx, f.pointer.1)
+            .and_then(|(row, attr)| {
+                editor
+                    .document_card_target(row, attr)
+                    .map(|document| (row, attr, document))
+            })
+            .or(over_document_card)
+    };
+    match document_card {
+        Some((row, attr, document)) if editor.tooltip_progress() > 0.0 => {
+            let anchor = editor.pill_viewport_rect(row, attr);
+            let label = editor
+                .body()
+                .rows
+                .get(row)
+                .and_then(|r| r.pills.get(&attr))
+                .map(|info| info.label.clone())
+                .unwrap_or_default();
+            draw_document_card(
+                scene,
+                root,
+                editor.view_mut(),
+                (row, attr, document),
+                &label,
+                anchor,
+                f.pointer,
+            );
+        }
+        Some(_) => {}
+        None => editor.view_mut().document_card = None,
+    }
     if let Some((row, attr, url)) = tooltip {
         if editor.tooltip_progress() > 0.0 {
             let anchor = editor.pill_viewport_rect(row, attr);
@@ -2537,16 +2597,196 @@ pub fn link_card_geom_with(
     let buttons_w = link_card_buttons_w(if shell { 3 } else { 2 });
     let w = (label_w + buttons_w + LINK_CHIP_PAD * 3.0).max(120.0);
     let h = label_h.max(LINK_CHIP_BTN) + LINK_CHIP_PAD * 2.0;
+    LinkCardGeom::in_rect_with(hover_card_rect(w, h, anchor, bounds), shell)
+}
+
+/// **Where a card that hangs off a pill goes**: centred under it, inside
+/// `bounds`, above it when there is no room below. It overlaps the pill a
+/// little, so the pointer never crosses a gap that would dismiss it.
+pub fn hover_card_rect(
+    w: f32,
+    h: f32,
+    anchor: koru_draw::geometry::Rect,
+    bounds: koru_draw::geometry::Rect,
+) -> koru_draw::geometry::Rect {
     let (left, right) = (bounds.x + 8.0, bounds.x + bounds.w - w - 8.0);
     let x = (anchor.x + anchor.w * 0.5 - w * 0.5).clamp(left, right.max(left));
-    // Overlap the link so the pointer never falls in a gap that dismisses the card.
     let below = anchor.y + anchor.h - 4.0;
     let y = if below + h > bounds.y + bounds.h {
         (anchor.y - h + 4.0).max(bounds.y + 8.0)
     } else {
         below
     };
-    LinkCardGeom::in_rect_with(koru_draw::geometry::Rect::new(x, y, w, h), shell)
+    koru_draw::geometry::Rect::new(x, y, w, h)
+}
+
+/// A document link's hover card: as wide as a Library card. Public so the
+/// host lays the page's first screen out in the card's proportions.
+pub const DOCUMENT_CARD_W: f32 = 260.0;
+pub const DOCUMENT_CARD_PREVIEW_H: f32 = 132.0;
+const DOCUMENT_CARD_FOOTER_H: f32 = 34.0;
+const DOCUMENT_CARD_BTN: f32 = 26.0;
+const DOCUMENT_CARD_PAD: f32 = 6.0;
+
+/// The card's three buttons, right-aligned in its footer: Open in new tab,
+/// Open in new window, Remove.
+fn document_card_buttons(footer: koru_draw::geometry::Rect) -> [koru_draw::geometry::Rect; 3] {
+    let y = footer.y + (footer.h - DOCUMENT_CARD_BTN) * 0.5 - 2.0;
+    let at = |i: f32| {
+        koru_draw::geometry::Rect::new(
+            footer.x + footer.w
+                - DOCUMENT_CARD_PAD
+                - DOCUMENT_CARD_BTN * (3.0 - i)
+                - LINK_CHIP_GAP * (2.0 - i),
+            y,
+            DOCUMENT_CARD_BTN,
+            DOCUMENT_CARD_BTN,
+        )
+    };
+    [at(0.0), at(1.0), at(2.0)]
+}
+
+/// **Draw a document link's hover card** — the shared
+/// [`PreviewTile`](koru_ui::preview_tile::PreviewTile) the Library's cards
+/// are, its preview the first screen the host drew
+/// ([`PagePreview`](crate::view_state::PagePreview)), and a footer with the
+/// card's buttons, the one under `pointer` lit. Until the host has drawn
+/// the page, the preview shows grey lines and the host is asked for it.
+pub fn draw_document_card(
+    scene: &mut Scene,
+    root: Affine,
+    view: &mut ViewState,
+    (row, attr, document): (usize, koru_core::AttrId, koru_core::DocumentId),
+    label: &str,
+    anchor: Option<koru_draw::geometry::Rect>,
+    pointer: (f32, f32),
+) {
+    use koru_ui::preview_tile::PreviewTile;
+    let preview = view.page_previews.get(&document).cloned();
+    if preview.is_none() {
+        view.wants_page_preview = Some(document);
+    }
+    let glyph = if preview.as_ref().is_some_and(|p| p.canvas) {
+        icons::CANVAS
+    } else {
+        icons::DOCUMENT
+    };
+    let tile = PreviewTile::new(label, false)
+        .with_preview_height(DOCUMENT_CARD_PREVIEW_H)
+        .with_glyph(glyph)
+        .with_footer(DOCUMENT_CARD_FOOTER_H);
+    let h = tile.height();
+    let reuse = view
+        .document_card
+        .as_ref()
+        .filter(|card| card.row == row && card.attr == attr && card.document == document)
+        .map(|card| card.rect);
+    let rect = reuse.unwrap_or_else(|| {
+        let anchor = anchor.unwrap_or(koru_draw::geometry::Rect::new(
+            pointer.0, pointer.1, 1.0, 1.0,
+        ));
+        let (vw, vh) = view.viewport;
+        hover_card_rect(
+            DOCUMENT_CARD_W,
+            h,
+            anchor,
+            koru_draw::geometry::Rect::new(0.0, 0.0, vw, vh - view.status_h),
+        )
+    });
+    let [open_tab, open_window, remove] = document_card_buttons(tile.footer_rect(rect));
+    let card = crate::view_state::DocumentCard {
+        rect,
+        open_tab,
+        open_window,
+        remove,
+        row,
+        attr,
+        document,
+    };
+    let hit = card.hit(pointer.0, pointer.1);
+    let pal = theme::p();
+    // The tile is a card in a grid; floating, it wears a tooltip's shadow.
+    let mut panel = koru_draw::scene::Panel::tooltip(10.0);
+    panel.elevation = koru_draw::scene::Elevation::Raised;
+    koru_draw::scene::floating_panel(scene, root, rect.x, rect.y, rect.w, rect.h, &panel);
+    tile.draw(
+        scene,
+        root,
+        &mut view.engine,
+        rect,
+        hit == crate::view_state::DocumentCardHit::Body,
+        1.0,
+        |scene, root, area| {
+            scene.push_clip_layer(
+                vello::peniko::Fill::NonZero,
+                root,
+                &koru_draw::scene::rect(area.x, area.y, area.w, area.h),
+            );
+            match &preview {
+                Some(page) if page.sheet_w > 0.0 => {
+                    let k = f64::from(area.w / page.sheet_w);
+                    scene.append(
+                        &page.scene,
+                        Some(
+                            root * Affine::translate((f64::from(area.x), f64::from(area.y)))
+                                * Affine::scale(k),
+                        ),
+                    );
+                }
+                _ => {
+                    // A heading's bar and three lines, until the page comes.
+                    let (x, w) = (area.x + 18.0, (area.w - 36.0).max(1.0));
+                    let mut y = area.y + 18.0;
+                    for (fraction, h, color) in [
+                        (0.5, 10.0, pal.control_border),
+                        (1.0, 8.0, pal.panel_border),
+                        (0.92, 8.0, pal.panel_border),
+                        (0.7, 8.0, pal.panel_border),
+                    ] {
+                        fill(scene, root, color, &rrect(x, y, w * fraction, h, h * 0.5));
+                        y += h + 9.0;
+                    }
+                }
+            }
+            scene.pop_layer();
+        },
+    );
+    for (at, glyph, lit) in [
+        (
+            open_tab,
+            icons::TABS,
+            hit == crate::view_state::DocumentCardHit::OpenTab,
+        ),
+        (
+            open_window,
+            icons::POP_OUT,
+            hit == crate::view_state::DocumentCardHit::OpenWindow,
+        ),
+        (
+            remove,
+            icons::LINK_SIMPLE_BREAK,
+            hit == crate::view_state::DocumentCardHit::Remove,
+        ),
+    ] {
+        if lit {
+            fill(
+                scene,
+                root,
+                pal.hover_tint,
+                &rrect(at.x, at.y, at.w, at.h, 6.0),
+            );
+        }
+        let icon = view.engine.icon_layout(glyph, LINK_CHIP_ICON + 2.0);
+        draw_layout(
+            scene,
+            root,
+            &icon,
+            at.x + (at.w - icon.width()) * 0.5,
+            at.y + (at.h - icon.height()) * 0.5,
+            Some(if lit { pal.text } else { pal.text_dim }),
+        );
+    }
+    view.document_card = Some(card);
 }
 
 /// Draw a link card: its panel, its label, and copy and `action`, the one
@@ -2971,6 +3211,82 @@ mod tests {
         );
     }
 
+    /// **A document link's hover card** (2026-12-08): a Library card under
+    /// the pill, asking the host for the page's first screen until it has
+    /// one, with Open in new tab, Open in new window and Remove right-aligned
+    /// in its footer.
+    #[test]
+    fn a_document_links_card_asks_for_its_page_and_lays_out_its_buttons() {
+        use koru_draw::geometry::Rect as Box;
+        let mut view = ViewState::default();
+        view.viewport = (800.0, 600.0);
+        view.status_h = 24.0;
+        let attr = AttrId::new();
+        let document = koru_core::DocumentId::new();
+        let mut scene = Scene::new();
+        let pill = Box::new(300.0, 100.0, 60.0, 20.0);
+        draw_document_card(
+            &mut scene,
+            Affine::IDENTITY,
+            &mut view,
+            (0, attr, document),
+            "Collab Testing Notes",
+            Some(pill),
+            (310.0, 110.0),
+        );
+        assert_eq!(view.wants_page_preview, Some(document), "asks for the page");
+        let card = view.document_card.clone().expect("the card is kept");
+        assert_eq!(card.rect.w, DOCUMENT_CARD_W);
+        assert_eq!(card.rect.x, 330.0 - DOCUMENT_CARD_W * 0.5);
+        assert_eq!(card.rect.y, 116.0, "overlapping the pill");
+        assert!(card.open_tab.x < card.open_window.x && card.open_window.x < card.remove.x);
+        assert!(card.remove.x + card.remove.w <= card.rect.x + card.rect.w);
+        assert!(
+            card.open_tab.y > card.rect.y + DOCUMENT_CARD_PREVIEW_H,
+            "in the footer"
+        );
+        use crate::view_state::DocumentCardHit;
+        let centre = |r: Box| (r.x + r.w * 0.5, r.y + r.h * 0.5);
+        for (at, want) in [
+            (card.open_tab, DocumentCardHit::OpenTab),
+            (card.open_window, DocumentCardHit::OpenWindow),
+            (card.remove, DocumentCardHit::Remove),
+        ] {
+            let (x, y) = centre(at);
+            assert_eq!(card.hit(x, y), want);
+        }
+        assert_eq!(
+            card.hit(card.rect.x + 20.0, card.rect.y + 20.0),
+            DocumentCardHit::Body
+        );
+
+        // Once the host has drawn it, nothing more is asked.
+        view.wants_page_preview = None;
+        view.page_previews.insert(
+            document,
+            crate::view_state::PagePreview {
+                scene: std::sync::Arc::new(Scene::new()),
+                sheet_w: 380.0,
+                canvas: false,
+            },
+        );
+        draw_document_card(
+            &mut scene,
+            Affine::IDENTITY,
+            &mut view,
+            (0, attr, document),
+            "Collab Testing Notes",
+            Some(pill),
+            (310.0, 110.0),
+        );
+        assert_eq!(view.wants_page_preview, None);
+        assert_eq!(
+            view.document_card.unwrap().rect,
+            card.rect,
+            "and it stays put"
+        );
+    }
+
     #[test]
     fn the_placeholder_stays_generic_until_a_device_is_named() {
         assert_eq!(
@@ -3276,6 +3592,64 @@ mod tests {
 
     /// A `mermaid` row shaped for real, with `state` mirrored onto it the way
     /// a frame's `diagram::sync` would.
+    /// **A block taller than the window draws the lines in the window.**
+    ///
+    /// A code block is one row however long its listing is. A Markdown file
+    /// with a two-thousand-line fence encoded 145,000 glyphs on every frame
+    /// the block was on screen, and scrolling it ran at a fraction of the
+    /// speed of a page of ordinary paragraphs.
+    #[test]
+    fn a_block_taller_than_the_window_draws_only_the_lines_in_it() {
+        let mut engine = TextEngine::new();
+        let listing = (0..600)
+            .map(|line| format!("entry {line:04}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let node = koru_core::Node::code(listing).unwrap();
+        let mut row = Paragraph::from_node(&node, 0, Vec::new(), HashMap::new(), None, 0);
+        crate::rowlayout::build_row(&mut engine, &mut row, 600.0);
+        assert!(row.layout.len() >= 600, "a line each: {}", row.layout.len());
+        let line_h = row
+            .layout
+            .get(0)
+            .expect("a first line")
+            .metrics()
+            .line_height;
+
+        let drawn = |oy: f32, band: Range<f32>| {
+            let mut scene = Scene::new();
+            draw_row_content(
+                &mut scene,
+                Affine::IDENTITY,
+                &row,
+                &engine.pills,
+                0.0,
+                oy,
+                None,
+                None,
+                &[],
+                &[],
+                &band,
+            );
+            scene.encoding().resources.glyphs.len()
+        };
+        // `entry 0000` is ten glyphs; a line may carry one more for its break.
+        let whole = drawn(0.0, f32::NEG_INFINITY..f32::INFINITY);
+        assert!(whole >= 600 * 10, "the whole listing: {whole}");
+        // A window of twenty lines, the block scrolled three hundred lines up.
+        let shown = drawn(-300.0 * line_h, 0.0..20.0 * line_h);
+        assert!(
+            shown >= 20 * 10,
+            "every line in the window is drawn: {shown}"
+        );
+        assert!(
+            shown <= 24 * 11,
+            "with a line of overscan either side and no more: {shown} of {whole}"
+        );
+        // Scrolled past its end, the block draws nothing.
+        assert_eq!(drawn(-700.0 * line_h, 0.0..20.0 * line_h), 0);
+    }
+
     fn diagram_row(engine: &mut TextEngine, state: crate::diagram::DiagramRowState) -> Paragraph {
         let node = koru_core::Node::code("flowchart LR\n  A --> B").unwrap();
         let mut row = Paragraph::from_node(&node, 0, Vec::new(), HashMap::new(), None, 0);

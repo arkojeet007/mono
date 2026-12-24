@@ -38,6 +38,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             })
             .collect(),
         wrapped_to_next: false,
+        hyperlinks: Vec::new(),
     };
     let snapshot = RenderSnapshot {
         session_id: SessionId::mint(),

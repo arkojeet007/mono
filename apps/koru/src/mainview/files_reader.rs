@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! Read recognition state off the UI thread, once per Files-menu opening.
-//! Always show OCR settings and readiness; enabled readers also offer a re-scan.
+//! An enabled reader offers a re-scan; its settings are the Library `…`'s.
 
 use super::{ContextMenu, MainView, MenuAction, MenuSubject, TabView};
 use crate::settings_view::reader_link::{Command, ReaderLink};
@@ -24,7 +24,6 @@ impl FilesReader {
             let enabled = self.state.as_ref().map(|state| {
                 state.installed.is_some() && !state.turned_off && state.unavailable.is_none()
             });
-            items.push(MenuAction::OcrSettings(enabled));
             if enabled == Some(true) {
                 items.push(MenuAction::RescanAllFiles);
             }
@@ -69,7 +68,7 @@ impl MainView {
         let Some(old) = self.menu.as_ref().filter(|menu| menu.instance == instance) else {
             return false;
         };
-        let items = self.files_reader.menu_items(true);
+        let items = self.library_menu_items();
         if old.items() == items.as_slice() {
             return false;
         }

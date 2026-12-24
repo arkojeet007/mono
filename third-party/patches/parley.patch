@@ -1,0 +1,76 @@
+diff --git a/src/analysis/mod.rs b/src/analysis/mod.rs
+index f21d24bd..efe09999 100644
+--- a/src/analysis/mod.rs
++++ b/src/analysis/mod.rs
+@@ -481,7 +481,7 @@ pub(crate) fn analyze_text<B: Brush>(
+         // characters (like '\n') exist at an index position one higher than the respective
+         // character's index, but we need our iterators to align, and the rest are simply
+         // character-indexed.
+-        .fold(false, |is_mandatory_linebreak, (boundary, ch)| {
++        .fold((false, false), |(is_mandatory_linebreak, previous_cr), (boundary, ch)| {
+             let properties = properties(ch);
+             let script = properties.script();
+             let grapheme_cluster_break = properties.grapheme_cluster_break();
+@@ -492,7 +492,9 @@ pub(crate) fn analyze_text<B: Brush>(
+             let is_region_indicator = properties.is_region_indicator();
+             let next_mandatory_linebreak = properties.is_mandatory_linebreak();
+ 
+-            let boundary = if is_mandatory_linebreak {
++            // UAX #14 LB5: CR x LF is one mandatory separator. Retain both
++            // bytes, but do not insert another hard break between them.
++            let boundary = if is_mandatory_linebreak && !(previous_cr && ch == '\n') {
+                 Boundary::Mandatory
+             } else {
+                 boundary
+@@ -532,7 +534,7 @@ pub(crate) fn analyze_text<B: Brush>(
+                 0, // Style index is populated later
+             ));
+ 
+-            next_mandatory_linebreak
++            (next_mandatory_linebreak, ch == '\r')
+         });
+ 
+     if needs_bidi_resolution {
+diff --git a/src/bidi.rs b/src/bidi.rs
+index 1229a32c..fd39ecf8 100644
+--- a/src/bidi.rs
++++ b/src/bidi.rs
+@@ -889,6 +889,10 @@ impl BracketStack {
+     }
+ }
+ 
++#[expect(
++    deprecated,
++    reason = "ICU4X 2.3 has no const replacement; these masks require const evaluation."
++)]
+ const fn mask(t: BidiClass) -> u32 {
+     1 << (t.to_icu4c_value() as u32)
+ }
+diff --git a/src/layout/line_break.rs b/src/layout/line_break.rs
+index c06032ad..ff84273d 100644
+--- a/src/layout/line_break.rs
++++ b/src/layout/line_break.rs
+@@ -560,7 +560,10 @@ impl<'a, B: Brush> BreakLines<'a, B> {
+                         // Retrieve metadata about the cluster
+                         let is_ligature_continuation = cluster.is_ligature_continuation();
+                         let whitespace = cluster.info().whitespace();
+-                        let is_newline = whitespace == Whitespace::Newline;
++                        let crlf_lead = cluster.info().source_char() == '\r'
++                            && self.layout.data.clusters.get(self.state.cluster_idx + 1)
++                                .is_some_and(|next| next.info.source_char() == '\n');
++                        let is_newline = whitespace == Whitespace::Newline && !crlf_lead;
+                         let is_space = whitespace.is_space_or_nbsp();
+                         let boundary = cluster.info().boundary();
+                         let line_height = run.metrics().line_height;
+@@ -786,7 +789,10 @@ impl<'a, B: Brush> BreakLines<'a, B> {
+                         }
+ 
+                         let whitespace = cluster.info().whitespace();
+-                        let is_newline = whitespace == Whitespace::Newline;
++                        let crlf_lead = cluster.info().source_char() == '\r'
++                            && self.layout.data.clusters.get(self.state.cluster_idx + 1)
++                                .is_some_and(|next| next.info.source_char() == '\n');
++                        let is_newline = whitespace == Whitespace::Newline && !crlf_lead;
+                         let is_space = whitespace.is_space_or_nbsp();
+                         let advance = cluster.advance();
+ 

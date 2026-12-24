@@ -342,3 +342,65 @@ fn a_version_that_is_not_markdown_keeps_the_tabs_own_lines() {
     assert!(shown.contains("application/pdf"), "{shown}");
     assert!(shown.contains("4.2 MB"), "{shown}");
 }
+
+/// **A notch of the wheel on a result's page gets its frames from the tab.**
+///
+/// The page glides to where a notch sends it and moves only when drawn. This
+/// view has always said when its page is moving; the tab answered *not
+/// animating* over it, so the glide waited for a frame somebody else caused.
+#[test]
+fn a_result_tab_asks_for_the_frames_its_page_glides_in() {
+    let long: String = (0..300)
+        .map(|line| format!("Paragraph {line}.\n\n"))
+        .collect();
+    let mut view = ResultView::new();
+    View::set_viewport(&mut view, 1_200.0, 800.0);
+    let opened = a_result(0x91);
+    let version = opened.version;
+    view.open(opened);
+    view.take_content(
+        version,
+        Some(a_place()),
+        Content::Document(Box::new(MarkdownDocument::of(&long).expect("a document"))),
+    );
+    // The window's workspace, which the page must not touch.
+    let window = koru_workspace::Workspace::new(unread());
+    let images = koru_draw::ImageCache::new();
+    let mut tab = crate::mainview::tab::TabView::Result(view);
+    let frame = |tab: &mut crate::mainview::tab::TabView| {
+        let crate::mainview::tab::TabView::Result(view) = tab else {
+            unreachable!("a result tab");
+        };
+        View::draw(
+            view,
+            &mut vello::Scene::new(),
+            &window,
+            &images,
+            vello::kurbo::Affine::IDENTITY,
+            true,
+            (0.0, 0.0),
+        );
+    };
+
+    frame(&mut tab);
+    assert!(!tab.is_animating(), "a page at rest asks for nothing");
+
+    let crate::mainview::tab::TabView::Result(view) = &mut tab else {
+        unreachable!("a result tab");
+    };
+    View::scroll_by(view, winit::event::MouseScrollDelta::LineDelta(0.0, -1.0));
+    assert!(
+        tab.is_animating(),
+        "the glide moves only when drawn, so the tab asks for its frames"
+    );
+
+    // Past the glide's length: the next frame is the one it lands on.
+    std::thread::sleep(std::time::Duration::from_millis(
+        koru_draw::tween::GLIDE_MS as u64 + 50,
+    ));
+    frame(&mut tab);
+    assert!(
+        !tab.is_animating(),
+        "and it asks for nothing once it has landed"
+    );
+}

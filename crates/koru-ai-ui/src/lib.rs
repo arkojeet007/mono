@@ -3916,9 +3916,13 @@ impl ChatSurface {
         false
     }
 
-    /// Open a local file directly in Koru: pictures in the chat's viewer,
-    /// other files in the host's file tab / preview.
+    /// Open a local file directly in Koru: folders reveal in the OS file
+    /// manager, pictures open in the chat's viewer, and other files open in
+    /// the host's file tab / preview.
     pub(crate) fn open_local_file_in_koru(&mut self, path: std::path::PathBuf) -> bool {
+        if link_card::is_local_folder(&path) {
+            return self.reveal_local_path(path);
+        }
         if let Some(chat) = self.shown_chat_id()
             && let Err(path) = self.open_local_picture(chat, path)
         {
@@ -6676,9 +6680,9 @@ impl ChatSurface {
     }
 
     /// **No chat yet, and none on its way from a link**: the chat view is
-    /// waiting for a model. Its chip asks for one, send is off, and Enter
-    /// opens the picker.
-    fn awaiting_model(&self) -> bool {
+    /// waiting for a model. Send and dictation are off, and Enter opens
+    /// the picker.
+    pub fn awaiting_model(&self) -> bool {
         self.transcript.is_none() && self.pending_link_chat.is_none()
     }
 
@@ -7964,6 +7968,7 @@ impl ChatSurface {
             inline,
             koru_i18n::t(self.lang, koru_i18n::Key::AiComposerAddContext),
             self.send_button_name(),
+            self.awaiting_model(),
             right,
             review_name
                 .as_ref()
@@ -8323,14 +8328,11 @@ impl ChatSurface {
         }
     }
 
-    /// The Manual/Automatic chip, left of the model chip. **Not on an agent
-    /// chat**: the policy is enforced only by Koru's own tool loop, and an
-    /// agent asks through its own choices, so there the chip would do
-    /// nothing.
+    /// Only a chosen model using Koru's tool loop has a Manual/Automatic
+    /// policy. Agents have their own approval choices.
     fn tool_mode_button(&self) -> Option<Rect> {
-        if self.transcript.as_ref().is_some_and(|transcript| {
-            agents::is_agent_provider(&transcript.chat.current_model.provider)
-        }) {
+        let transcript = self.transcript.as_ref()?;
+        if agents::is_agent_provider(&transcript.chat.current_model.provider) {
             return None;
         }
         let toolbar = self.composer_toolbar_rect();
@@ -9323,10 +9325,7 @@ impl ChatSurface {
             return false;
         }
         self.composer_rect();
-        if self.dictation.microphone.offered
-            && !self.dictating()
-            && self.mic_button().is_some_and(|mic| mic.contains(x, y))
-        {
+        if self.microphone_choice_at(x, y) {
             self.response_menu = None;
             self.response_menu_anchor = None;
             self.dismiss_review_menu();
@@ -9386,9 +9385,7 @@ impl ChatSurface {
         {
             return None;
         }
-        if self.dictation.microphone.offered
-            && self.mic_button().is_some_and(|mic| mic.contains(x, y))
-        {
+        if self.microphone_choice_at(x, y) {
             return Some(ComposerDwellTarget::Microphone);
         }
         if self
@@ -17277,7 +17274,7 @@ pub(crate) mod tests {
         // A composer line is a line of the app's text; a break is a new
         // paragraph, with the editor's small gap between paragraphs.
         let line = chat_line_height();
-        let gaps = theme::TASK_GAP * (COMPOSER_MAX_LINES - 1) as f32;
+        let gaps = theme::DocMetrics::chat().row_gap * (COMPOSER_MAX_LINES - 1) as f32;
         assert!(grown > base);
         assert!(
             grown

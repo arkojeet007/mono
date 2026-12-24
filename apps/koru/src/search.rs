@@ -52,6 +52,8 @@ pub(crate) struct Feed {
     /// The pins: what each is called, the document, its workspace, and
     /// whether it shows its title.
     pub pins: Vec<(String, koru_core::DocumentId, WorkspaceId, bool)>,
+    /// The files on disk this window opened lately, most recent first.
+    pub files: Vec<koru_search_ui::DirectoryRecent>,
 }
 
 /// What a person chose, for the window to do. Where it opens travels beside
@@ -99,6 +101,8 @@ pub(crate) enum Choice {
     Command(koru_search_ui::Command),
     /// The list of open tabs.
     OpenTabs,
+    /// The Library's Home: the cards of the workspace's top level.
+    LibraryHome,
 }
 
 impl Choice {
@@ -129,6 +133,11 @@ impl Choice {
 }
 
 impl SearchSurface {
+    /// The host's reason folder search cannot answer — see
+    /// [`koru_search_ui::LauncherSurface::set_directory_warning`].
+    pub(crate) fn set_directory_warning(&mut self, warning: Option<String>) {
+        self.surface.set_directory_warning(warning);
+    }
     /// The query box and its engine — see
     /// [`koru_search_ui::LauncherSurface::dictation_field`]. Forwarded rather
     /// than inherited, because this newtype inherits nothing.
@@ -163,12 +172,14 @@ impl SearchSurface {
     }
 
     pub(crate) fn for_workspace(profile: ProfileId, workspace: WorkspaceId, name: String) -> Self {
-        Self::over(koru_search_ui::LauncherSurface::for_workspace_at(
+        let mut surface = koru_search_ui::LauncherSurface::for_workspace_at(
             store_profile(profile),
             store_workspace(workspace),
             name,
             gateway_root(),
-        ))
+        );
+        surface.enable_directory_results();
+        Self::over(surface)
     }
 
     fn over(surface: koru_search_ui::LauncherSurface) -> Self {
@@ -223,6 +234,7 @@ impl SearchSurface {
             })
             .collect();
         self.surface.set_pinned(&pins);
+        self.surface.set_directory_recents(feed.files.clone());
         self.fed = Some(feed.clone());
         true
     }
@@ -269,6 +281,19 @@ impl SearchSurface {
                 }
             };
         }
+        // A match in the workspace's folders on disk opens here, at what was
+        // searched for.
+        if let Some(selection) = self.surface.take_directory_target() {
+            return Some((
+                Choice::Ask(PaneRequest::OpenDirectoryTarget {
+                    workspace: WorkspaceId::from_uuid(selection.workspace.as_uuid()),
+                    target: selection.target,
+                    kind: selection.kind,
+                    match_text: selection.match_text,
+                }),
+                koru_search_ui::Disposition::CurrentWindow,
+            ));
+        }
         let target = self.surface.take_target()?;
         let disposition = disposition_of(&target);
         let koru_search_ui::Target::Place { id, .. } = target else {
@@ -285,6 +310,8 @@ impl SearchSurface {
             Choice::Project(project)
         } else if let Some(token) = id.strip_prefix(SETTINGS_PREFIX) {
             Choice::Settings(token.to_owned())
+        } else if id == LIBRARY_HOME {
+            Choice::LibraryHome
         } else {
             let (profile, workspace) = self.home?;
             Choice::Ask(PaneRequest::Navigate {
@@ -401,6 +428,7 @@ impl SearchSurface {
     ) {
         self.surface
             .resume_in_workspace(store_profile(profile), store_workspace(workspace), name);
+        self.surface.enable_directory_results();
     }
 
     /// Which workspace this surface is scoped to, in *this app's* ids.
@@ -459,6 +487,22 @@ const BOT_PREFIX: &str = "bot:";
 const SESSION_PREFIX: &str = "session:";
 const PROJECT_PREFIX: &str = "project:";
 const SETTINGS_PREFIX: &str = "settings:";
+/// The Library's Home, the one place of its kind.
+const LIBRARY_HOME: &str = "library:home";
+
+/// **Home is a place a person looks for by name** (the user, 2026-12-20):
+/// with the last tab now leaving a New Tab, this and the Library's heading
+/// are the ways to it.
+pub(crate) fn library_home_place(workspace: WorkspaceId) -> koru_search_ui::Place {
+    koru_search_ui::Place {
+        id: LIBRARY_HOME.to_owned(),
+        workspace: Some(store_workspace(workspace)),
+        detail: String::new(),
+        name: koru_i18n::t(crate::format::lang(), koru_i18n::Key::HomeTitle).to_owned(),
+        glyph: koru_draw::icons::HOUSE,
+        face: None,
+    }
+}
 
 fn place_after<T: std::str::FromStr>(id: &str, prefix: &str) -> Option<T> {
     id.strip_prefix(prefix)?.parse().ok()

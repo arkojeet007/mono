@@ -19,6 +19,8 @@ use windows_sys::Win32::System::Registry::{
 
 pub const SUPPORTED: bool = true;
 
+pub(crate) mod directory;
+
 pub fn unsupported() -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,

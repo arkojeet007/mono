@@ -39,6 +39,8 @@ $ErrorActionPreference = "Stop"
 # A leading dash is always an option; use .\--mcp for a literal directory.
 try {
     $mcpName = 'koru'
+    # Several paths are several roots, side by side (`koru.bat root A B`).
+    $roots = New-Object System.Collections.Generic.List[string]
     if ($LauncherCommand) {
         if ($LauncherCommand -eq 'root-offline' -and [int]$env:ROOT_COMMAND_COUNT -ne 0) {
             throw 'root-offline takes no arguments.'
@@ -54,14 +56,17 @@ try {
                 $flagSeen = $true
             } elseif ($value.StartsWith('-')) {
                 throw "${LauncherCommand}: unknown option '$value'."
-            } elseif ($pathSeen) {
-                throw "${LauncherCommand}: takes at most one $(if ($LauncherCommand -eq 'mcp-add') { 'name' } else { 'path' })."
-            } else {
-                if ($LauncherCommand -eq 'mcp-add') { $mcpName = $value }
-                else { $Root = $value }
+            } elseif ($LauncherCommand -eq 'mcp-add') {
+                if ($pathSeen) { throw 'mcp-add: takes at most one name.' }
+                $mcpName = $value
                 $pathSeen = $true
+            } else {
+                $roots.Add($value)
             }
         }
+        if ($roots.Count -gt 0) { $Root = $roots[0] }
+        # One registration name per checkout, so it can point at one root.
+        if ($RegisterMcp -and $roots.Count -gt 1) { throw 'root: --mcp registers one root; give it one path.' }
         switch ($LauncherCommand) {
             'root-open' { $Action = 'Open' }
             'root-stop' { $Action = 'Stop' }
@@ -74,6 +79,29 @@ try {
     exit 2
 }
 if ($ValidateOnly) { exit 0 }
+
+# **Several roots: one at a time, each in its own process.** The first `root`
+# builds and starts; every later one is `root-open`, which starts a stopped root
+# from the binaries just built without stopping the one before it (a second
+# `root` would rebuild, and on Windows that stops every root in this checkout).
+# A child per root because a root's own .env.local is imported into the process
+# environment, where the shell's values win - so a second root sharing this
+# process would quietly take the first root's settings. Each child gets its one
+# path through the same environment transport koru.bat uses.
+if ($roots.Count -gt 1) {
+    for ($index = 0; $index -lt $roots.Count; $index++) {
+        $verb = $LauncherCommand
+        if ($verb -eq 'root' -and $index -gt 0) { $verb = 'root-open' }
+        [Environment]::SetEnvironmentVariable('ROOT_COMMAND_COUNT', '1', 'Process')
+        [Environment]::SetEnvironmentVariable('ROOT_COMMAND_ARG_0', $roots[$index], 'Process')
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath -LauncherCommand $verb
+        if ($LASTEXITCODE -ne 0) {
+            [Console]::Error.WriteLine("koru: ${verb} $($roots[$index]) failed; the roots after it were left as they were.")
+            exit $LASTEXITCODE
+        }
+    }
+    exit 0
+}
 
 function Install-BotSessionHelper([string] $Source, [string] $Directory) {
     $target = Join-Path $Directory 'koru-bot-session.exe'

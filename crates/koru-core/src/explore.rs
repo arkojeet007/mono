@@ -151,6 +151,17 @@ pub const KIND_NOTE: &str = "note";
 /// **A stored name.** It is the value in every workspace manifest's open
 /// `kind` string on every device and never changes.
 pub const KIND_CANVAS: &str = "canvas";
+/// The token `ExploreEntry::kind` carries for a **folder** — a container that
+/// holds pages, canvases, files and other folders, and opens as a grid of its
+/// contents rather than as a page (docs/features/library/PLAN.final.md §4).
+/// Behind it sits a title-only document, exactly as a canvas is a document
+/// drawn another way: it syncs, trashes and moves like a page, and a trashed
+/// folder takes its subtree with it.
+///
+/// **A stored name.** It is the value in every workspace manifest's open
+/// `kind` string on every device and never changes. A build that predates it
+/// does not list it, and draws everything inside a folder at the root.
+pub const KIND_FOLDER: &str = "folder";
 /// The token for the per-workspace **system document** — custom attribute
 /// definitions and the tag table ([`crate::system::SystemDoc`], ADR-176).
 ///
@@ -209,7 +220,31 @@ pub const KIND_SOCIAL_CHANNEL: &str = "koru-social-channel";
 pub const KIND_READING: &str = "koru-reading";
 
 /// The kinds a person browses: [`listed`]'s whole answer.
-pub const LISTED_KINDS: [&str; 4] = [KIND_DOCUMENT, KIND_FILE, KIND_NOTE, KIND_CANVAS];
+pub const LISTED_KINDS: [&str; 5] = [
+    KIND_DOCUMENT,
+    KIND_FILE,
+    KIND_NOTE,
+    KIND_CANVAS,
+    KIND_FOLDER,
+];
+
+/// Whether an entry of `parent_kind` may hold one of `child_kind` — the
+/// Library's nesting rule (PLAN.final §4, Q11), asked by every drop and every
+/// *Move to* so the rule lives in one place.
+///
+/// A folder holds pages, canvases, files and folders. A page holds pages only.
+/// Nothing is put into a file (its one note is attached, not dropped), a
+/// canvas, or a kind this build does not know.
+pub fn may_hold(parent_kind: &str, child_kind: &str) -> bool {
+    match parent_kind {
+        KIND_FOLDER => matches!(
+            child_kind,
+            KIND_DOCUMENT | KIND_CANVAS | KIND_FILE | KIND_FOLDER
+        ),
+        KIND_DOCUMENT => child_kind == KIND_DOCUMENT,
+        _ => false,
+    }
+}
 
 /// Whether an entry of this kind belongs in a listing a person sees.
 ///
@@ -217,7 +252,7 @@ pub const LISTED_KINDS: [&str; 4] = [KIND_DOCUMENT, KIND_FILE, KIND_NOTE, KIND_C
 /// trash is one exclusion in `children`: a check at each surface is a check
 /// somebody forgets to add to the eighth.
 ///
-/// **An allowlist** ([`LISTED_KINDS`]): a page, a file, a note, a canvas, and
+/// **An allowlist** ([`LISTED_KINDS`]): a page, a file, a note, a canvas, a folder, and
 /// nothing else. It was a list of what to hide until the reading document
 /// (OCR TECHNICAL §12), and an unknown token was listed then, so that a newer
 /// build's documents were not silently invisible on an older one. The cost of

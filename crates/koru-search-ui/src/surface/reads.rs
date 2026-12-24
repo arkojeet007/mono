@@ -133,6 +133,7 @@ impl LauncherSurface {
     }
 
     pub(crate) fn refresh(&mut self) {
+        self.refresh_directory_results();
         // The words are a note about something pasted: nothing is looked for.
         if self.pasted.is_some() {
             return;

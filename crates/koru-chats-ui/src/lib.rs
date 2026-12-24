@@ -220,6 +220,9 @@ pub struct ChatsSurface {
     /// `Some` doubles as *this surface holds the keyboard*.
     pub(crate) focus: Option<Focus>,
     pub(crate) hover: Option<Row>,
+    /// Hit rect of the empty-state *New chat* button laid out by the last draw.
+    pub(crate) empty_cta: Option<koru_draw::geometry::Rect>,
+    pub(crate) empty_cta_hover: bool,
     pub(crate) deleting: HashMap<ChatId, Deleting>,
     /// A chat the host asked to show before the list had arrived with it.
     /// Applied when a listing holds it — `Ctrl+Shift+E` on a chat made a
@@ -366,6 +369,8 @@ impl ChatsSurface {
             current: None,
             focus: None,
             hover: None,
+            empty_cta: None,
+            empty_cta_hover: false,
             deleting: HashMap::new(),
             pending_reveal: None,
             reveal_owed: false,
@@ -397,6 +402,11 @@ impl ChatsSurface {
 
     pub fn lang(&self) -> Lang {
         self.lang
+    }
+
+    /// Hit rect of the empty-state *New chat* button from the last draw, if shown.
+    pub fn empty_cta_rect(&self) -> Option<koru_draw::geometry::Rect> {
+        self.empty_cta
     }
 
     pub fn set_lang(&mut self, lang: Lang) -> bool {

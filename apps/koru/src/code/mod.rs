@@ -17,6 +17,7 @@ pub mod file_view;
 pub mod files_pane;
 pub mod header;
 pub mod home;
+pub mod order;
 pub mod projection;
 pub mod refresh;
 pub mod remove;
@@ -253,6 +254,7 @@ impl CodeState {
     /// Drop cached per-project state and modals for projects removed from the
     /// session host's registry. Returns true if anything changed.
     pub fn prune_deleted_projects(&mut self, live: &HashSet<ProjectId>) -> bool {
+        self.refresh.retain_projects(live);
         let mut changed = false;
         let before = self.worktrees.len();
         self.worktrees.retain(|pid, _| live.contains(pid));
@@ -310,14 +312,12 @@ impl CodeState {
         if self.refresh.trigger().is_none() {
             return;
         }
-        if project_ids.is_empty() {
-            let _ = self.refresh.finish_if_empty(Instant::now());
-            return;
-        }
+        let now = Instant::now();
         for &project in project_ids {
-            let req_id = self.refresh.alloc_request_id();
-            sender.code_request(req_id, CodeRequest::ListWorktrees { project });
+            self.refresh
+                .schedule(project, self.opening_project == Some(project), now);
         }
+        self.refresh.dispatch(Some(sender));
     }
 
     /// Dispatch a `CreateWorktree` request.
@@ -862,36 +862,22 @@ impl CodeState {
         }
 
         // Otherwise this is a refresh read (`ListWorktrees` or `WorktreeStatus`).
-        let (accepted, follow_up) = self.refresh.finish_request(request_id, Instant::now());
-        if !accepted {
+        if !self.refresh.accepts(request_id) {
             return CodeEventAction::None;
         }
-
+        self.refresh.complete_listing(
+            request_id,
+            matches!(&result, Ok(CodeResponse::Worktrees { .. })),
+        );
         match result {
-            Ok(CodeResponse::Worktrees { project, outcome }) => {
-                if !RefreshCoordinator::project_is_known(project, known_projects) {
-                    return if follow_up {
-                        CodeEventAction::NeedsRefresh
-                    } else {
-                        CodeEventAction::None
-                    };
-                }
-                // Queue on-demand status reads for each live worktree in this project.
-                if let WorktreeListOutcome::Worktrees { ref worktrees, .. } = outcome
-                    && let Some(sender) = sender
-                {
-                    for wt in worktrees {
-                        if !wt.missing {
-                            let status_id = self.refresh.alloc_request_id();
-                            sender.code_request(
-                                status_id,
-                                CodeRequest::WorktreeStatus {
-                                    project,
-                                    path: wt.path.clone(),
-                                },
-                            );
-                        }
-                    }
+            Ok(CodeResponse::Worktrees { project, outcome })
+                if known_projects.contains(&project) =>
+            {
+                // Publish the list independently of its slower per-row metrics.
+                if let WorktreeListOutcome::Worktrees { ref worktrees, .. } = outcome {
+                    self.refresh.schedule_statuses(project, worktrees);
+                } else {
+                    self.refresh.schedule_statuses(project, &[]);
                 }
                 self.worktrees.insert(project, outcome);
             }
@@ -908,7 +894,8 @@ impl CodeState {
             _ => {}
         }
 
-        if follow_up {
+        let (_, follow_up) = self.refresh.finish_request(request_id, Instant::now());
+        if self.refresh.dispatch(sender) || follow_up {
             CodeEventAction::NeedsRefresh
         } else {
             CodeEventAction::Redraw

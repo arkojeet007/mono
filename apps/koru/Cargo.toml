@@ -52,6 +52,9 @@ koru-search-ui = { path = "../../crates/koru-search-ui" }
 # node and no workspace document, hosted here as a mode of the explore
 # column (ADR-352).
 koru-artifacts-ui = { path = "../../crates/koru-artifacts-ui" }
+# A Markdown file in an attached folder, shown as a page: built from the
+# file, and saved back with only the edited blocks rewritten (`splice`).
+koru-markdown-view = { path = "../../crates/koru-markdown-view" }
 # The Chats view (AGENTUX I5): every AI chat, newest first.
 koru-chats-ui = { path = "../../crates/koru-chats-ui" }
 # Talking to the Koru Agent: the endpoint and the framing (`koru-ipc`), and

@@ -1976,6 +1976,9 @@ impl BotsRoster {
         if self.inbox.rail.get() || self.is_filtered() {
             return stops;
         }
+        if self.shows_empty_state() && !self.writes_blocked() {
+            stops.push(CREATE);
+        }
         if self
             .abandoned
             .as_ref()
@@ -3273,20 +3276,27 @@ impl BotsRoster {
             &self.bots,
             self.lang,
         ));
-        if self.load == Load::Ready
-            && self.bots.is_empty()
-            && self.listed_rooms().next().is_none()
-            && !self.is_filtered()
-        {
-            // No active Bot: one short line (O155: the pitch and *New bot*
-            // are the main area's, and the heading keeps its `+`), what has
-            // not finished, and the Archived filter (S14).
+        if self.shows_empty_state() {
             return root
-                .child(Self::sentence(
-                    "Bots empty",
-                    EMPTY,
-                    t(self.lang, Words::BotsNoneYet),
-                ))
+                .child(
+                    koru_ui::SidebarEmptyState::new(
+                        icons::ROBOT,
+                        t(self.lang, Words::BotsNoneYet),
+                        t(self.lang, Words::BotsEmptyBody),
+                    )
+                    .with_action(t(self.lang, Words::BotsCreateAction))
+                    .compact_top()
+                    .el(
+                        engine,
+                        area.w,
+                        koru_ui::EmptyStateKeys {
+                            container: EMPTY,
+                            action: Some(CREATE),
+                        },
+                        Some(Words::BotsCreateAction),
+                        self.writes_blocked(),
+                    ),
+                )
                 .children(self.unfinished_section())
                 .child(self.archived_section());
         }
@@ -3315,6 +3325,13 @@ impl BotsRoster {
                 )
                 .children((!self.is_filtered()).then(|| self.archived_section())),
         )
+    }
+
+    fn shows_empty_state(&self) -> bool {
+        self.load == Load::Ready
+            && self.bots.is_empty()
+            && self.listed_rooms().next().is_none()
+            && !self.is_filtered()
     }
 
     /// A quiet text action in the roster's own row treatment: the empty

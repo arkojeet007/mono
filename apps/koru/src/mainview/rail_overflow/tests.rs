@@ -38,7 +38,7 @@ fn resizing_folds_focus_to_overflow_then_restores_the_same_view() {
             .unwrap();
         view.chrome_focus = Some(chrome_focus::ChromeStop::Apps(index));
         let order = view.explore.rail_order_storage();
-        view.set_viewport(720.0, 600.0);
+        view.set_viewport(720.0, 560.0);
         assert_eq!(view.focused_rail_identity(), Some(Hit::Overflow));
         assert!(view.open_rail_overflow());
         let menu = view.menu.as_ref().unwrap();
@@ -58,10 +58,10 @@ fn resizing_folds_focus_to_overflow_then_restores_the_same_view() {
 fn promoted_keyboard_move_enters_the_saved_visible_range_without_changing_shortcut_rules() {
     koru_features::testing::with(koru_features::Features::ALL_ON, || {
         let mut view = prepared();
-        view.set_viewport(720.0, 600.0);
+        view.set_viewport(720.0, 560.0);
         let modes = view.explore.rail_modes();
         let active = *modes.last().unwrap();
-        assert_ne!(active, NavigatorMode::Documents);
+        assert_ne!(active, NavigatorMode::Library);
         view.show_navigator(active);
         let projection = view.explore.view_projection(view.rail_area().h);
         assert_eq!(projection.promoted, Some(active));
@@ -85,7 +85,7 @@ fn promoted_keyboard_move_enters_the_saved_visible_range_without_changing_shortc
 fn unfolding_the_focused_menu_item_returns_focus_to_that_view() {
     koru_features::testing::with(koru_features::Features::ALL_ON, || {
         let mut view = prepared();
-        view.set_viewport(720.0, 600.0);
+        view.set_viewport(720.0, 560.0);
         assert!(view.open_rail_overflow());
         let menu = view.menu.as_mut().unwrap();
         let index = menu.items().len() - 1;

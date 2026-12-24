@@ -407,17 +407,17 @@ fn cross_consumer_catalogs_agree_on_common_tools_and_account_for_every_differenc
     let bot_catalog = crate::native::native_tool_catalog();
     let bot_names: BTreeSet<&str> = bot_catalog.iter().map(|t| t.name.as_str()).collect();
 
-    // Every difference between external MCP and Koru AI is strictly the 3 View tools.
+    // Every difference between external MCP and Koru AI is strictly the 3 View
+    // tools and the 4 that read folders on disk through the Agent's gateway.
     let ext_only_vs_ai: BTreeSet<&str> =
         external_names.difference(&koru_ai_names).copied().collect();
-    assert_eq!(
-        ext_only_vs_ai,
-        BTreeSet::from([
-            crate::apps::SHOW_DOCUMENT,
-            crate::apps::READ_IMAGE,
-            crate::apps::WATCH_DOCUMENT,
-        ])
-    );
+    let mut expected = BTreeSet::from([
+        crate::apps::SHOW_DOCUMENT,
+        crate::apps::READ_IMAGE,
+        crate::apps::WATCH_DOCUMENT,
+    ]);
+    expected.extend(crate::external_folders::NAMES);
+    assert_eq!(ext_only_vs_ai, expected);
     assert!(koru_ai_names.difference(&external_names).next().is_none());
 
     // Common tools between Bot and Koru AI share identical names and schemas except
@@ -462,6 +462,7 @@ fn cross_consumer_catalogs_agree_on_common_tools_and_account_for_every_differenc
 
     // Every external-only tool vs Bot is explicitly accounted for:
     // Rung-4 writes (5) + Versions (4) + MiniApps (3) + Views (3) = 15 tools.
+    // The eight for folders on disk are a Bot's too since 2026-12-22.
     let ext_only_vs_bot: BTreeSet<&str> = external_names.difference(&bot_names).copied().collect();
     assert_eq!(ext_only_vs_bot.len(), 15);
     for name in &ext_only_vs_bot {
@@ -510,8 +511,8 @@ fn waiting_cards_are_read_only_and_exclusive_to_global_bots() {
     let global = crate::native::global_bot_tool_catalog();
     let ordinary: BTreeSet<_> = regular.iter().map(|t| t.name.as_str()).collect();
     let all: BTreeSet<_> = global.iter().map(|t| t.name.as_str()).collect();
-    assert_eq!(ordinary.len(), 43);
-    assert_eq!(all.len(), 53);
+    assert_eq!(ordinary.len(), 51);
+    assert_eq!(all.len(), 61);
     assert!(ordinary.is_subset(&all));
     assert_eq!(
         all.difference(&ordinary).copied().collect::<Vec<_>>(),

@@ -460,6 +460,9 @@ impl LauncherSurface {
                 return self.press_offer(action);
             }
             Press::ClearRecent => self.clear_recent(),
+            Press::RefreshFolders => {
+                self.refresh_directory_index();
+            }
             Press::Command(command) => {
                 self.action = Some(LauncherAction::Command {
                     command,
@@ -469,7 +472,9 @@ impl LauncherSurface {
             Press::OpenTabs => self.action = Some(LauncherAction::OpenTabs),
             Press::Stop(stop) => {
                 // An older answer's row: see `open_selected`.
-                if matches!(stop, Stop::Hit(_)) && self.replacing_results() {
+                if (matches!(stop, Stop::Hit(_)) && self.replacing_results())
+                    || matches!(stop, Stop::Folder(at) if !self.directory_openable(at))
+                {
                     return true;
                 }
                 self.select(stop);
@@ -599,6 +604,7 @@ impl LauncherSurface {
         }
         if self.list_left_below() <= Self::row_height() * 5.0 {
             self.load_more();
+            self.load_more_directories();
         }
     }
 

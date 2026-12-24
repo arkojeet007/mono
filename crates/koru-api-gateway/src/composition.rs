@@ -24,6 +24,8 @@
 //!   `apps/koru-agent/tests/gateway_host_parity.rs` is what fails if that
 //!   changes.
 
+mod directory_fs;
+mod directory_search;
 mod instructions;
 mod settings;
 
@@ -126,8 +128,15 @@ pub(crate) fn open(
     let store_context = Arc::new(koru_ai_server::StoreContextAdapter::new(
         store_client.clone(),
     ));
+    // A Koru chat's folder tools answer through the gateway's own folder
+    // routes. The chat tools are composed before the gateway state exists, so
+    // the port is made here, on the runtime, and bound to the state below.
+    let chat_folders = koru_api_gateway_core::directory_roots::InProcessFolders::unbound();
     let tools = Arc::new(koru_ai_server::AiToolDispatcher::new(
-        koru_ai_server::StoreToolAdapter::new(store_client.clone()),
+        koru_ai_server::StoreToolAdapter::with_external_folders(
+            store_client.clone(),
+            Arc::new(chat_folders.clone()),
+        ),
         koru_ai_server::ChatToolAdapter::new(ai_root.clone()),
     ));
     let ai_config = if config.deterministic_ai_test {
@@ -266,6 +275,23 @@ pub(crate) fn open(
     report_settings_fault(settings_fault);
 
     settings::install_authority(&config.channel_root, &state);
+    let directory_fs = Arc::new(directory_fs::NativeDirectoryFs);
+    state.set_directory_fs(directory_fs.clone());
+    chat_folders.bind(&state);
+    // Background no-hydration/path-safety policy is implemented for Windows.
+    // Other hosts keep the shared API vocabulary but do not advertise search.
+    #[cfg(windows)]
+    match directory_search::DirectorySearchService::open(
+        &config.channel_root.join("directory-search.db"),
+        directory_fs,
+    ) {
+        Ok(search) => {
+            state.set_directory_search(Arc::new(search));
+        }
+        Err(_) => tracing::error!(
+            "local directory index could not open; local file search is unavailable"
+        ),
+    }
 
     Ok(Composition {
         state,

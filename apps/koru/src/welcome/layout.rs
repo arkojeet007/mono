@@ -94,6 +94,7 @@ pub(super) struct QuickOption {
 pub(super) enum QuickLook {
     Chip(String),
     Swatch(Color),
+    CustomSwatch(Option<Color>),
 }
 
 /// The quick lines' label column, and the air between lines.
@@ -844,20 +845,33 @@ fn measure_quick(
     y += chip_h + QUICK_LINE_GAP;
 
     let accent_now = quick::accent_now();
-    let dots = Swatch::row(options_x, y + (chip_h - Swatch::SIZE) * 0.5, quick::ACCENTS);
+    let custom_accent = quick::custom_accent();
+    let dots = Swatch::row(
+        options_x,
+        y + (chip_h - Swatch::SIZE) * 0.5,
+        quick::ACCENTS + 1,
+    );
+    let mut accent_options: Vec<QuickOption> = dots[..quick::ACCENTS]
+        .iter()
+        .copied()
+        .enumerate()
+        .map(|(i, rect)| QuickOption {
+            target: Target::QuickAccent(i as u8),
+            rect,
+            chosen: accent_now == Some(i),
+            look: QuickLook::Swatch(quick::accent_color(i)),
+        })
+        .collect();
+    accent_options.push(QuickOption {
+        target: Target::QuickAccentCustom,
+        rect: dots[quick::ACCENTS],
+        chosen: accent_now.is_none(),
+        look: QuickLook::CustomSwatch(custom_accent),
+    });
     lines.push(QuickLine {
         label: super::QUICK_ACCENT,
         label_at: (left, y),
-        options: dots
-            .into_iter()
-            .enumerate()
-            .map(|(i, rect)| QuickOption {
-                target: Target::QuickAccent(i as u8),
-                rect,
-                chosen: accent_now == Some(i),
-                look: QuickLook::Swatch(quick::accent_color(i)),
-            })
-            .collect(),
+        options: accent_options,
     });
     y += chip_h + QUICK_LINE_GAP;
 

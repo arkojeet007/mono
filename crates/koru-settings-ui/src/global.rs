@@ -362,7 +362,7 @@ fn base_row(b: &mut Builder<'_>, lang: Lang, dark: bool) {
             theme::BASE_TINTS_LIGHT,
         )
     };
-    let now = theme::base_color(dark);
+    let now = theme::rendered_base_color(dark);
     let mut swatches = vec![(Action::BaseColor(dark, None), Some(own), now.is_none())];
     swatches.extend(tints.iter().map(|&rgb| {
         (
@@ -371,7 +371,20 @@ fn base_row(b: &mut Builder<'_>, lang: Lang, dark: bool) {
             now == Some(rgb),
         )
     }));
-    b.row_swatches(koru_i18n::t(lang, label), None, swatches);
+    let is_custom = now.is_some_and(|rgb| !tints.contains(&rgb));
+    b.row_swatches_with_custom(
+        koru_i18n::t(lang, label),
+        None,
+        swatches,
+        crate::page::CustomSwatchSpec {
+            mode: koru_ui::ColorPopoverMode::Base { dark },
+            active: now
+                .filter(|_| is_custom)
+                .or_else(|| koru_ui::ColorPopoverMode::Base { dark }.last_custom())
+                .map(theme::rgb_hex),
+            selected: is_custom,
+        },
+    );
 }
 
 /// The accent for one theme (2026-11-10): the theme's own first, then the
@@ -391,7 +404,7 @@ fn accent_row(b: &mut Builder<'_>, lang: Lang, dark: bool) {
             theme::ACCENT_CHOICES_LIGHT,
         )
     };
-    let now = theme::accent_color(dark);
+    let now = theme::rendered_accent_color(dark);
     let mut swatches = vec![(Action::AccentColor(dark, None), Some(own), now.is_none())];
     swatches.extend(choices.iter().map(|&rgb| {
         (
@@ -400,7 +413,20 @@ fn accent_row(b: &mut Builder<'_>, lang: Lang, dark: bool) {
             now == Some(rgb),
         )
     }));
-    b.row_swatches(koru_i18n::t(lang, label), None, swatches);
+    let is_custom = now.is_some_and(|rgb| !choices.contains(&rgb));
+    b.row_swatches_with_custom(
+        koru_i18n::t(lang, label),
+        None,
+        swatches,
+        crate::page::CustomSwatchSpec {
+            mode: koru_ui::ColorPopoverMode::Accent { dark },
+            active: now
+                .filter(|_| is_custom)
+                .or_else(|| koru_ui::ColorPopoverMode::Accent { dark }.last_custom())
+                .map(theme::rgb_hex),
+            selected: is_custom,
+        },
+    );
 }
 
 /// The document body size in *Document fonts*, labelled in px.

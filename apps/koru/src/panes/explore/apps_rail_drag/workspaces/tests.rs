@@ -170,21 +170,27 @@ fn switching_to_another_pinned_workspace_leaves_every_square_where_it_was() {
         "the open one is the one drawn selected"
     );
 
-    // A press on the open square answers nothing: it is already open.
+    // A click on the open square opens Home without switching workspaces.
     let (x, y) = after.workspaces[2].1.centre();
     assert_eq!(view.apps_rail_mouse_down(rail(), x, y), Outcome::Consumed);
-    assert_eq!(view.release_workspace_drag(rail()), Some(Outcome::Consumed));
+    assert_eq!(
+        view.release_workspace_drag(rail()),
+        Some(Outcome::LibraryHome)
+    );
 }
 
 #[test]
-fn an_unpinned_open_workspace_follows_the_run_and_a_press_on_it_starts_nothing() {
+fn an_unpinned_open_workspace_follows_the_run_and_a_press_on_it_opens_home() {
     let mut view = view();
     let open = view.workspaces[0].id;
     let rects = view.apps_rail_rects(rail());
     let (last, square) = *rects.workspaces.last().unwrap();
     assert_eq!(last, Some(open));
     let (x, y) = square.centre();
-    assert_eq!(view.apps_rail_mouse_down(rail(), x, y), Outcome::Consumed);
+    assert_eq!(
+        view.apps_rail_mouse_down(rail(), x, y),
+        Outcome::LibraryHome
+    );
     assert!(!view.rail_dragging(), "it is not carried");
     assert_eq!(view.release_workspace_drag(rail()), None, "nor switched to");
 }

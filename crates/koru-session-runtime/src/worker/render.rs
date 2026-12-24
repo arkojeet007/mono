@@ -243,9 +243,7 @@ pub(super) fn apply_emulator_update(
                 })
             && let Some(mut terminal_row) = window.rows.into_iter().next()
         {
-            terminal_row
-                .cells
-                .truncate(usize::from(render.request.columns));
+            terminal_row.truncate_columns(render.request.columns);
             rows.push(terminal_row);
         }
     }
@@ -322,7 +320,7 @@ pub(super) fn snapshot(
         .map_err(map_emulator)?
         .rows;
     for row in &mut rows {
-        row.cells.truncate(usize::from(request.columns));
+        row.truncate_columns(request.columns);
     }
     stats.add(Counter::SnapshotPageRows, rows.len() as u64);
     stats.record_timing_micros(

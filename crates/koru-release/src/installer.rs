@@ -7,7 +7,7 @@
 //! the same signed executables. The script is checked in at [`SCRIPT`]; this
 //! module writes a wrapper beside the stage that defines the values the
 //! script needs and includes it, runs `makensis`, and signs the result. The
-//! installer is for the first install only: the feed keeps naming the zip,
+//! installer can also upgrade an installation. The feed keeps naming the zip,
 //! and the installed Koru updates itself from it.
 
 use std::path::{Path, PathBuf};
@@ -51,6 +51,7 @@ pub(crate) struct Defines {
     pub icon: PathBuf,
     pub identity: String,
     pub autostart: String,
+    pub channel: String,
     /// `KORU_SIGNTOOL_COMMAND` with NSIS's `%1` for the file; `None` leaves
     /// the uninstaller unsigned, as the rest of an unsigned build is.
     pub uninstall_sign_command: Option<String>,
@@ -83,6 +84,7 @@ impl Defines {
                 .name
                 .into(),
             autostart: koru_autostart::entry_for_segment(koru_autostart::KORU_ENTRY, segment),
+            channel: segment.into(),
             uninstall_sign_command: signtool_command
                 .filter(|command| !command.trim().is_empty())
                 .map(|command| command.replace("{file}", "\"%1\"")),
@@ -114,6 +116,7 @@ pub(crate) fn wrapper(defines: &Defines, script: &Path) -> Result<String, String
         ("ICON", path(&defines.icon)),
         ("IDENTITY", defines.identity.clone()),
         ("AUTOSTART", defines.autostart.clone()),
+        ("CHANNEL", defines.channel.clone()),
     ];
     if let Some(command) = &defines.uninstall_sign_command {
         values.push(("UNINSTALL_SIGN_COMMAND", command.clone()));
@@ -254,6 +257,7 @@ mod tests {
         assert_eq!(defines.product, "Koru Nightly");
         assert_eq!(defines.identity, "Koru.Desktop.Nightly");
         assert_eq!(defines.autostart, "Koru (nightly)");
+        assert_eq!(defines.channel, "nightly");
         assert!(defines.icon.ends_with("assets/koru-nightly.ico"));
         assert_eq!(product_name("stable"), "Koru");
     }
@@ -276,6 +280,7 @@ mod tests {
         let unsigned = wrapper(&nightly(None), script).unwrap();
         assert!(!unsigned.contains("UNINSTALL_SIGN_COMMAND"));
         assert!(unsigned.contains("!define PRODUCT `Koru Nightly`\n"));
+        assert!(unsigned.contains("!define CHANNEL `nightly`\n"));
         assert!(
             unsigned.ends_with("!include `D:\\a\\mono\\scripts\\release\\koru-installer.nsi`\n")
         );

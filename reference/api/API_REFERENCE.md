@@ -2,6 +2,114 @@
 
 Generated from the route catalog. Do not edit.
 
+## POST `/v1/directory-roots/inspect-entry`
+
+Inspect an included local item's native identity before renaming
+
+Requires explicitly requested `directory_roots.read`. Desktop-local only; unavailable to mobile and hosted gateways.
+
+## POST `/v1/directory-roots/create-entry`
+
+Create an empty included file or folder exclusively; requires directory read and write access
+
+Requires `directory_roots.read` with either the Agent-vouched first-party `directory_roots.write`, or an explicitly requested `directory_roots.agent_write` in a folder whose MCP access is read and write. Desktop-local only; unavailable to mobile and hosted gateways.
+
+## POST `/v1/directory-roots/rename-entry`
+
+Rename the reviewed native object in its current folder without replacing another item; requires directory read and write access
+
+Requires `directory_roots.read` with either the Agent-vouched first-party `directory_roots.write`, or an explicitly requested `directory_roots.agent_write` in a folder whose MCP access is read and write. Desktop-local only; unavailable to mobile and hosted gateways.
+
+## POST `/v1/directory-roots/recycle-entry`
+
+Move the reviewed native item to the operating system's Recycle Bin, never deleting it outright; requires directory read and write access
+
+Requires `directory_roots.read` with either the Agent-vouched first-party `directory_roots.write`, or an explicitly requested `directory_roots.agent_write` in a folder whose MCP access is read and write. Desktop-local only; unavailable to mobile and hosted gateways.
+
+## POST `/v1/directory-roots/search`
+
+Search included local file names and supported text without exposing them to native AI or MCP search
+
+Requires explicitly requested `directory_roots.read`. Desktop-local only; unavailable to mobile and hosted gateways.
+
+## POST `/v1/directory-roots/refresh`
+
+Queue a bounded background rescan; requires directory read and write access
+
+Requires explicitly requested `directory_roots.write` and Agent-vouched first-party admission. Desktop-local only; unavailable to MCP, mobile and hosted gateways.
+
+## POST `/v1/directory-roots/index-stats`
+
+Read local index row count, cache bytes including sidecars, and scan progress
+
+Requires explicitly requested `directory_roots.read`. Desktop-local only; unavailable to mobile and hosted gateways.
+
+## POST `/v1/directory-roots/check-file`
+
+Check bounded local text without hydrating placeholders
+
+Requires explicitly requested `directory_roots.read`. Desktop-local only; unavailable to mobile and hosted gateways.
+
+## POST `/v1/directory-roots/save-file`
+
+Save bounded text only against its unchanged disk baseline; requires directory read and write access
+
+Requires `directory_roots.read` with either the Agent-vouched first-party `directory_roots.write`, or an explicitly requested `directory_roots.agent_write` in a folder whose MCP access is read and write. Desktop-local only; unavailable to mobile and hosted gateways.
+
+## POST `/v1/directory-roots/copy-file`
+
+Create a new included file exclusively; requires directory read and write access
+
+Requires `directory_roots.read` with either the Agent-vouched first-party `directory_roots.write`, or an explicitly requested `directory_roots.agent_write` in a folder whose MCP access is read and write. Desktop-local only; unavailable to mobile and hosted gateways.
+
+## GET `/v1/directory-roots`
+
+Read this device's directory bindings and current workspace lifecycle
+
+Requires explicitly requested `directory_roots.read`. Desktop-local only; unavailable to mobile and hosted gateways.
+
+## POST `/v1/directory-roots`
+
+Attach a local folder after explicit selection and overlap validation
+
+Requires explicitly requested `directory_roots.write` and Agent-vouched first-party admission. Desktop-local only; unavailable to MCP, mobile and hosted gateways.
+
+## POST `/v1/directory-roots/remove`
+
+Remove a directory binding without changing its files
+
+Requires explicitly requested `directory_roots.write` and Agent-vouched first-party admission. Desktop-local only; unavailable to MCP, mobile and hosted gateways.
+
+## POST `/v1/directory-roots/access`
+
+Set what Bots and agents may do in one attached folder: read, or read and write
+
+Requires explicitly requested `directory_roots.write` and Agent-vouched first-party admission. Desktop-local only; unavailable to MCP, mobile and hosted gateways.
+
+## POST `/v1/directory-roots/resolve`
+
+Resolve a selected path without scanning its contents
+
+Requires explicitly requested `directory_roots.read`. Desktop-local only; unavailable to mobile and hosted gateways.
+
+## POST `/v1/directory-roots/entries`
+
+List included children of one local folder
+
+Requires explicitly requested `directory_roots.read`. Desktop-local only; unavailable to mobile and hosted gateways.
+
+## POST `/v1/directory-roots/read-file`
+
+Read bounded UTF-8 text from an included file
+
+Requires explicitly requested `directory_roots.read`. Desktop-local only; unavailable to mobile and hosted gateways.
+
+## POST `/v1/directory-roots/external-path`
+
+Validate a local path for explicit Open in app
+
+Requires explicitly requested `directory_roots.read`. Desktop-local only; unavailable to mobile and hosted gateways.
+
 ## POST `/v1/search`
 
 Search Store content and finalized AI chats concurrently, retaining typed source identity and partial-failure status.
@@ -589,6 +697,18 @@ Returns: every live list with its name, color, the live list it sits under and i
 What is outstanding, across workspaces, from the read model
 
 Returns: a page of tasks — each carrying workspace, document and node together, the `task:` reference that is both its identity and the page cursor, its lifecycle, its title, the breadcrumb that says where it lives, both trash answers under their own names, and every attribute the node holds — plus the attribute definitions and tag tables in scope, so a row draws without a second request. A POST for the same reason the attribute query is one: the filter travels in the body rather than in a URL that is written to the access log. Paging is a keyset on the task reference, so `next_after` continues and `restarted` says the cursor named a row the filter no longer matches. `updating_workspaces` names any workspace the answer may be behind on rather than waiting for it
+
+## POST `/v1/previews`
+
+What a Library card draws, from the read model
+
+Returns: for each document named — the cards in view, at most 120 — its first nodes in reading order with a card's worth of their text, heading level, list style, checkbox, image blob and, on a canvas, each card's place; the read model's revision to cache on; and when its content last changed. No document is opened. A document the read model has not reached is absent, and `projected: false` says this store has no read model at all
+
+## POST `/v1/previews/times`
+
+When every document of a workspace last changed, from the read model
+
+Returns: every document the read model holds in the workspace, with when its content last changed in milliseconds — what a grid sorts by before it knows which cards are in view. One indexed scan; no node is read
 
 ## POST `/v1/search/navigated`
 

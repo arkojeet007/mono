@@ -3,9 +3,9 @@
 //! Whether this build is the one that opens `koru://` links.
 //!
 //! Registration is **per user** — `HKEY_CURRENT_USER\Software\Classes` — which
-//! needs no elevation and no installer. Koru ships as a zip extracted anywhere
-//! ([ADR-112](../../../docs/decisions/README.md)), so there is no install step to hang
-//! this off; it is a thing a person switches on from the agent's tray icon.
+//! needs no elevation. URL handling is selected from the Agent tray. The
+//! installer and tray share [`directory_integration`] for terminal PATH and
+//! folder-menu integration; setup offers its checked-by-default option.
 //!
 //! **Last registered wins, and nothing is ever registered without being
 //! asked.** Every channel installs side by side and shares nothing on disk, but
@@ -19,6 +19,8 @@
 //! be a bug that outlived the nightly that wrote it.
 
 use std::path::Path;
+
+pub mod directory_integration;
 
 /// Where the four keys live, relative to `HKEY_CURRENT_USER`.
 ///

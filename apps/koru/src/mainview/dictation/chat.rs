@@ -395,6 +395,11 @@ impl MainView {
 mod tests;
 
 pub(crate) fn compose_chat(surface: &mut ChatSurface, action: &DictationAction) -> bool {
+    // A keyboard shortcut bypasses the microphone button. Only gate the
+    // start so an existing composition can still be committed or canceled.
+    if matches!(action, DictationAction::Begin { .. }) && surface.awaiting_model() {
+        return false;
+    }
     let handled = {
         let mut compose = ComposeInto::Held(surface.dictation_composer());
         match action {

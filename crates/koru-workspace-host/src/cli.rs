@@ -17,7 +17,8 @@
 //! flag cannot be accepted without being documented or documented without being
 //! accepted.
 
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use crate::settings::MIN_WINDOW_SIZE;
@@ -32,6 +33,8 @@ static SELECTED_ROOT: OnceLock<PathBuf> = OnceLock::new();
 pub enum Command {
     /// Open the app, which is nearly always the answer.
     Run,
+    /// Open a directory or file after resolving it through the local root registry.
+    OpenPath(PathBuf),
     Help,
     Version,
     /// `--backup [<path>]`. `None` is the default destination.
@@ -415,8 +418,7 @@ impl Rejected {
             }
             Why::MissingValue => format!("`{}` needs a value after it", self.arg),
             Why::Unexpected => format!(
-                "unexpected argument `{}` - Koru takes options only, \
-                 and opens the workspace it was pointed at",
+                "unexpected argument `{}` - Koru accepts one file or directory path",
                 self.arg
             ),
             Why::InvalidValue { expected } => {
@@ -478,10 +480,20 @@ impl Rejected {
 ///
 /// `--help` and `--version` win wherever they appear: somebody who mistyped a
 /// flag and reached for `--help` in the same breath should get help.
-pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, Rejected> {
-    let args: Vec<String> = args.into_iter().skip(1).collect();
+pub fn parse<I, S>(args: I) -> Result<Command, Rejected>
+where
+    I: IntoIterator<Item = S>,
+    S: Into<OsString>,
+{
+    let raw: Vec<OsString> = args.into_iter().skip(1).map(Into::into).collect();
+    // Only option spelling and diagnostics use a display representation. The
+    // positional path retains every native code unit through activation.
+    let args: Vec<String> = raw
+        .iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
 
-    for a in &args {
+    for a in args.iter().take_while(|arg| arg.as_str() != "--") {
         if a == "--help" || a == "-h" {
             return Ok(Command::Help);
         }
@@ -491,6 +503,9 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, Rejecte
     }
 
     let mut command = Command::Run;
+    let mut path = None;
+    let mut other_launch = None;
+    let mut positional = false;
     // Every flag this line named, in order, once each token has been accepted
     // on its own terms. `--ui` is judged against the whole of it afterwards,
     // so it makes no difference which side of `--ui` a conflict was written.
@@ -499,6 +514,22 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, Rejecte
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].as_str();
+        if !positional && arg == "--" {
+            positional = true;
+            i += 1;
+            continue;
+        }
+        if positional || !arg.starts_with('-') {
+            if path.is_some() || arg.is_empty() {
+                return Err(Rejected {
+                    arg: arg.to_owned(),
+                    why: Why::Unexpected,
+                });
+            }
+            path = Some(PathBuf::from(&raw[i]));
+            i += 1;
+            continue;
+        }
         // `--flag=value`, which every value-taking flag accepts alongside the
         // separated form, because both spellings turn up in launcher scripts.
         let (name, inline) = match arg.split_once('=') {
@@ -564,6 +595,9 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, Rejecte
             "--where" => command = Command::Where,
             "--profiles" => command = Command::Profiles,
             "--envs" => command = Command::Envs,
+            "--search" | "--new-document" | "--open" | "--open-document" | "--open-trash" => {
+                other_launch = Some(flag.name);
+            }
             WINDOW_SIZE_FLAG => {
                 // `Value::Required` means a value is always here by now.
                 let size = value.as_deref().and_then(parse_window_size);
@@ -583,9 +617,47 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, Rejecte
         i += step;
     }
     if seen.contains(&UI_FLAG) {
-        return ui_command(&seen, window_size).map(Command::Ui);
+        let ui = ui_command(&seen, window_size)?;
+        if let Some(path) = path {
+            return Err(Rejected {
+                arg: path.to_string_lossy().into_owned(),
+                why: Why::NotWithUi,
+            });
+        }
+        return Ok(Command::Ui(ui));
     }
-    Ok(command)
+    if path.is_some()
+        && let Some(flag) = other_launch
+    {
+        return Err(Rejected {
+            arg: flag.to_owned(),
+            why: Why::InvalidValue {
+                expected: "a launch without a file or directory argument",
+            },
+        });
+    }
+    match (command, path) {
+        (Command::Run, Some(path)) => Ok(Command::OpenPath(path)),
+        (command, None) => Ok(command),
+        (_, Some(path)) => Err(Rejected {
+            arg: path.to_string_lossy().into_owned(),
+            why: Why::Unexpected,
+        }),
+    }
+}
+
+/// Resolve against the invoking process's working directory before any IPC.
+/// This performs no metadata lookup, directory scan, or content access.
+pub fn absolute_launch_path(path: &Path) -> std::io::Result<PathBuf> {
+    std::path::absolute(path)
+}
+
+/// Legacy option readers must not panic on a lossless positional path, and a
+/// path following `--` must never be mistaken for an application option.
+pub fn option_args() -> impl Iterator<Item = String> {
+    std::env::args_os()
+        .take_while(|arg| arg != "--")
+        .map(|arg| arg.to_string_lossy().into_owned())
 }
 
 /// The UI Lab's flag. Named once because the parser, the conflict messages
@@ -677,7 +749,7 @@ pub fn program_name() -> String {
 /// The usage block, built from [`FLAGS`] so it cannot drift from what parses.
 pub fn help(program: &str) -> String {
     let mut out = format!(
-        "Koru {} - a task outline on a CRDT\n\nUsage: {program} [options]\n\n",
+        "Koru {} - a task outline on a CRDT\n\nUsage: {program} [options] [--] [file-or-directory]\n\n",
         version()
     );
     // One column wide enough for the widest spelling, so the descriptions line
@@ -691,9 +763,12 @@ pub fn help(program: &str) -> String {
     }
     out.push_str(
         r#"
-A profile is a folder: the document, its backups, the images and this install's
-window layout all live in it. The first run asks where; after that, the last
-profile you opened reopens until you hold Shift or pass --profile.
+Open one file or directory with `koru .` or `koru path/to/file.txt`.
+Use `--` before a path that starts with a dash. Relative paths are resolved
+against the invoking terminal's current directory.
+
+A plain launch reopens your selected Store profile and workspace. An unknown
+directory asks which workspace should include it before reading its contents.
 
 Two binaries share one workspace:
   koru                 the manager - documents in one process
@@ -712,6 +787,18 @@ mod tests {
             .chain(list.iter().copied())
             .map(str::to_string)
             .collect()
+    }
+
+    /// What an isolated agent's right-click menu runs: its root, then the
+    /// folder (`koru_url_scheme::directory_integration`).
+    #[test]
+    fn a_rooted_menu_command_opens_its_path() {
+        let args = argv(&["--root", "D:\\work\\root", "--", "C:\\notes\\."]);
+        assert_eq!(
+            parse(args.clone()),
+            Ok(Command::OpenPath(PathBuf::from("C:\\notes\\.")))
+        );
+        assert_eq!(root_from(args), Some(PathBuf::from("D:\\work\\root")));
     }
 
     #[test]
@@ -894,8 +981,8 @@ mod tests {
     }
 
     #[test]
-    fn a_bare_word_is_refused() {
-        let bad = parse(argv(&["notes.md"])).unwrap_err();
+    fn a_second_path_is_refused() {
+        let bad = parse(argv(&["first.md", "notes.md"])).unwrap_err();
         assert_eq!(bad.why, Why::Unexpected);
         assert!(bad.message().contains("notes.md"), "{}", bad.message());
     }
@@ -932,6 +1019,19 @@ mod tests {
             Value::Required if flag.name == WINDOW_SIZE_FLAG => vec![flag.name, "1024x768"],
             Value::Required => vec![flag.name, "x"],
             _ => vec![flag.name],
+        }
+    }
+
+    #[test]
+    fn a_path_conflicts_with_ui_in_either_order() {
+        for args in [
+            ["--ui", "notes.txt"].as_slice(),
+            ["notes.txt", "--ui"].as_slice(),
+            ["--ui", "--", "notes.txt"].as_slice(),
+        ] {
+            let rejected = parse(argv(args)).unwrap_err();
+            assert_eq!(rejected.arg, "notes.txt");
+            assert_eq!(rejected.why, Why::NotWithUi);
         }
     }
 
@@ -1048,13 +1148,18 @@ mod tests {
                 did_you_mean: Some("--ui")
             }
         );
-        for args in [vec!["--ui", "button"], vec!["ui"], vec!["button", "--ui"]] {
+        for args in [vec!["--ui", "button"], vec!["button", "--ui"]] {
             assert_eq!(
                 parse(argv(&args)).unwrap_err().why,
-                Why::Unexpected,
+                Why::NotWithUi,
                 "for {args:?}"
             );
         }
+        // A bare name is now a filesystem path; only --ui selects the Lab.
+        assert_eq!(
+            parse(argv(&["ui"])),
+            Ok(Command::OpenPath(PathBuf::from("ui")))
+        );
         for args in [
             vec!["--ui", "--window-size"],
             vec!["--window-size", "--ui"],
@@ -1110,7 +1215,7 @@ mod tests {
 
 /// The `--profile <name|id>` flag, if it was given.
 pub fn profile_from_args() -> Option<String> {
-    profile_from(std::env::args())
+    profile_from(option_args())
 }
 
 /// The testable half of [`profile_from_args`].
@@ -1131,7 +1236,7 @@ pub fn profile_from<I: IntoIterator<Item = String>>(args: I) -> Option<String> {
 
 /// The Store profile selected by an in-app profile switch.
 pub fn store_profile_from_args() -> Option<koru_core::ProfileId> {
-    store_profile_from(std::env::args())
+    store_profile_from(option_args())
 }
 
 /// The testable half of [`store_profile_from_args`].
@@ -1181,7 +1286,7 @@ pub fn selected_root() -> Option<PathBuf> {
 }
 
 pub fn root_from_args() -> Option<PathBuf> {
-    root_from(std::env::args()).or_else(selected_root)
+    root_from(option_args()).or_else(selected_root)
 }
 
 /// The store inside the `--root` this launch was given (or chose at startup).
@@ -1219,7 +1324,7 @@ pub fn root_from<I: IntoIterator<Item = String>>(args: I) -> Option<PathBuf> {
 
 /// Whether this launch was told to ask which profile to open.
 pub fn pick_profile_from_args() -> bool {
-    pick_profile_from(std::env::args())
+    pick_profile_from(option_args())
 }
 
 /// The testable half of [`pick_profile_from_args`].
@@ -1245,7 +1350,7 @@ const MAX_WINDOW_SIZE: f32 = 20_000.0;
 /// out-of-range value is `None` here because [`parse`] has already refused it
 /// on the way in.
 pub fn window_size_from_args() -> Option<(f32, f32)> {
-    window_size_from(std::env::args())
+    window_size_from(option_args())
 }
 
 /// The testable half of [`window_size_from_args`].
@@ -1287,13 +1392,13 @@ fn parse_window_edge(value: &str, min: f32) -> Option<f32> {
 /// already accepted the *flag*, and what it names is looked up in the profile's
 /// list, which is where an id that means nothing here is refused.
 pub fn workspace_from_args() -> Option<koru_core::WorkspaceId> {
-    workspace_from(std::env::args())
+    workspace_from(option_args())
 }
 
 /// Whether this launch should become a tray/background process after its
 /// initial state is loaded.
 pub fn background_from_args() -> bool {
-    std::env::args().any(|arg| arg == "--background")
+    option_args().any(|arg| arg == "--background")
 }
 
 /// The testable half of [`workspace_from_args`].
@@ -1314,7 +1419,7 @@ pub fn workspace_from<I: IntoIterator<Item = String>>(args: I) -> Option<koru_co
 /// generates. Rejecting path punctuation keeps remote or hand-edited arguments
 /// from choosing where the health file is written.
 pub fn update_health_token_from_args() -> Option<String> {
-    update_health_token_from(std::env::args())
+    update_health_token_from(option_args())
 }
 
 fn update_health_token_from<I: IntoIterator<Item = String>>(args: I) -> Option<String> {
@@ -1334,3 +1439,7 @@ fn update_health_token_from<I: IntoIterator<Item = String>>(args: I) -> Option<S
     }
     None
 }
+
+#[cfg(test)]
+#[path = "cli/launch_tests.rs"]
+mod launch_tests;

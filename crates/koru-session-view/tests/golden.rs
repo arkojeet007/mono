@@ -98,6 +98,7 @@ fn snapshot() -> RenderSnapshot {
             ),
         ],
         wrapped_to_next: false,
+        hyperlinks: Vec::new(),
     };
     RenderSnapshot {
         session_id: SessionId::mint(),
@@ -353,6 +354,7 @@ fn contrast_snapshot() -> RenderSnapshot {
             ),
         ],
         wrapped_to_next: false,
+        hyperlinks: Vec::new(),
     }];
     snapshot
 }

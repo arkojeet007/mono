@@ -269,6 +269,7 @@ impl MainView {
             Choice::StopSaving => false,
             Choice::Command(command) => self.run_command(command),
             Choice::OpenTabs => self.cycle_tab(1),
+            Choice::LibraryHome => self.open_library_home(),
         }
     }
 

@@ -44,19 +44,29 @@ pub fn adopt(section: &TerminalSettings) {
     }
 }
 
-/// Moves when the section does, **or when the editor caret's color or app text
-/// size does**: a cursor matching the editor caret takes that color, and
-/// terminal cells follow app text size, so an open tab has to re-read when any
-/// of them changes.
+/// Moves when the section does, **or when the editor caret's color, app text
+/// size, or density does**: a cursor matching the editor caret takes that
+/// color, and terminal cells follow app text size and density, so an open tab
+/// has to re-read when any of them changes.
 pub fn version() -> u64 {
-    let editor = koru_draw::theme::caret_color().key();
-    let editor = editor.bytes().fold(0u64, |hash, b| {
+    version_of(
+        VERSION.load(Ordering::Relaxed),
+        koru_draw::theme::caret_color().key(),
+        koru_draw::theme::app_text_size(),
+        koru_draw::theme::density(),
+    )
+}
+
+fn version_of(seq: u64, caret_key: &str, app_px: f32, density: koru_draw::theme::Density) -> u64 {
+    let editor = caret_key.bytes().fold(0u64, |hash, b| {
         hash.wrapping_mul(31).wrapping_add(u64::from(b))
     });
-    let app_px = u64::from(koru_draw::theme::app_text_size().to_bits());
-    VERSION.load(Ordering::Relaxed).wrapping_mul(1_000_003)
+    let app_px = u64::from(app_px.to_bits());
+    let density = u64::from(density as u8);
+    seq.wrapping_mul(1_000_003)
         ^ editor
-        ^ app_px.wrapping_mul(2654435761)
+        ^ app_px.wrapping_mul(2_654_435_761)
+        ^ density.wrapping_mul(0x9E37_79B9_7F4A_7C15)
 }
 
 /// The cursor a terminal tab should draw: the stored one, or the built-in
@@ -344,5 +354,15 @@ mod tests {
         assert_eq!(cursor.width, TerminalCursorWidth::X4);
         assert_eq!(cursor.height, TerminalCursorHeight::Tall);
         assert_eq!(cursor.blink, TerminalCursorBlink::Off);
+    }
+
+    #[test]
+    fn version_changes_when_app_text_size_or_density_moves() {
+        use koru_draw::theme::Density;
+        let normal = version_of(1, "default", 14.0, Density::Normal);
+        let compact = version_of(1, "default", 14.0, Density::Compact);
+        let larger = version_of(1, "default", 16.0, Density::Normal);
+        assert_ne!(normal, compact);
+        assert_ne!(normal, larger);
     }
 }

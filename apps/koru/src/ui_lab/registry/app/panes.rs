@@ -29,11 +29,12 @@ pub(super) const RECORDS: &[Entry] = &[
         Kind::AppLocal,
         None,
         &[],
-        source(KORU, "koru::panes::explore", EXPLORE),
+        source(KORU, "koru::panes", EXPLORE),
         DESKTOP_PHONES_PARTIAL,
         &[
             painter("koru::panes::explore::ExploreView"),
             painter("koru::panes::explore::ExploreView::draw"),
+            support("koru::panes::directory_tree::Row"),
             painter("koru::panes::explore::actions::draw_dots"),
             support("koru::panes::explore::actions::Action"),
             support_with(
@@ -45,8 +46,7 @@ pub(super) const RECORDS: &[Entry] = &[
                     Declared::Enum,
                     &[
                         literal("Home"),
-                        literal("Documents"),
-                        literal("Files"),
+                        literal("Library"),
                         literal("Tasks"),
                         literal("Chats"),
                         literal("Code"),

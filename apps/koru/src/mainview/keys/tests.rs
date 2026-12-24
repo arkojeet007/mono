@@ -552,3 +552,23 @@ fn option_digits_type_on_a_mac_and_control_command_digits_switch() {
         Some(Chord::ShowRailSlot(1))
     );
 }
+
+/// **Ctrl+Shift+− and Ctrl+Shift++ are the Library's folds**, however the
+/// keyboard reports the shifted key. `MainView::key` keeps them only while the
+/// column has the keyboard; the editor's Subscript and Superscript have them
+/// everywhere else.
+#[test]
+fn ctrl_shift_minus_and_plus_are_the_library_folds() {
+    for (key, expand) in [("-", false), ("_", false), ("+", true), ("=", true)] {
+        assert_eq!(
+            resolve(&ch(key), Some(key), PRIMARY_SHIFT),
+            Some(Chord::LibraryFold(expand)),
+            "Ctrl+Shift+{key}"
+        );
+    }
+    assert_eq!(
+        resolve(&ch("-"), Some("-"), PRIMARY),
+        None,
+        "Ctrl+- is zoom"
+    );
+}

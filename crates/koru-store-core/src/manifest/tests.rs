@@ -544,6 +544,35 @@ fn a_child_of_a_trashed_document_is_trashed_too() {
     assert!(!m.is_trashed(child), "the child did not come back with it");
 }
 
+/// **The store treats a folder as it treats a page** (Library PLAN.final
+/// §5.1): `kind` is opaque, so a `folder` entry is added, holds a page and a
+/// file, takes a move, and carries its subtree into the trash and back out
+/// with no kind check anywhere on the way. The kind checks the store does make
+/// — a file's note, a reading — are deliberately not taught about folders.
+#[test]
+fn a_folder_is_an_opaque_kind_that_holds_moves_and_trashes_its_subtree() {
+    let mut m = Manifest::create(WorkspaceId::new(), "W", at()).unwrap();
+    let folder = DocumentId::new();
+    let page = DocumentId::new();
+    let file = DocumentId::new();
+    m.add_document(folder, "Trips", "folder", None).unwrap();
+    m.add_document(page, "Packing", "page", None).unwrap();
+    m.add_document(file, "map.png", "file", Some(folder))
+        .unwrap();
+
+    m.move_document(page, Some(folder), 0).unwrap();
+    let entries = m.entries();
+    let entry = |id| entries.iter().find(|e| e.id == id).unwrap();
+    assert_eq!(entry(folder).kind, "folder");
+    assert_eq!(entry(page).parent, Some(folder));
+    assert_eq!(entry(file).parent, Some(folder));
+
+    m.trash_document(folder, at(), Some("Tester")).unwrap();
+    assert!(m.is_trashed(page) && m.is_trashed(file));
+    m.restore_document(folder).unwrap();
+    assert!(!m.is_trashed(page) && !m.is_trashed(file));
+}
+
 #[test]
 fn explicitly_restoring_an_inherited_child_detaches_it_from_the_trashed_parent() {
     let mut m = Manifest::create(WorkspaceId::new(), "W", at()).unwrap();

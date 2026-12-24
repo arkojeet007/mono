@@ -81,6 +81,7 @@ pub mod schedules;
 #[cfg(feature = "delegate")]
 pub use schedules::{ScheduleSubscription, SchedulesClient, SchedulesResult};
 pub mod catalog;
+pub mod directory_roots;
 pub use catalog::{
     CatalogClient, WORKSPACE_IN_USE, WorkspaceApiFailure, WorkspaceError, WorkspaceResult,
 };

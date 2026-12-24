@@ -103,6 +103,15 @@ pub enum Chord {
     AssignToBot,
     /// Ctrl+Shift+T - bring back the tab closed last.
     ReopenClosedTab,
+    /// Ctrl+Shift+− / Ctrl+Shift++ — the Library column's *Collapse all* /
+    /// *Expand all* (`true`), while the column holds the keyboard.
+    ///
+    /// **The editor's Subscript and Superscript are the same keys.** The
+    /// container resolves first, so `MainView::key` keeps this chord only
+    /// while the column has focus; anywhere else it falls through to the
+    /// text as if nothing here were bound. A keyboard reports the shifted
+    /// key as `_` / `+` or as `-` / `=`; both count.
+    LibraryFold(bool),
 }
 
 impl Chord {
@@ -232,6 +241,11 @@ fn resolve_any(key: &Key, text: Option<&str>, mods: ModifiersState) -> Option<Ch
     // remove Narrow. `ctrl_shift_w_closes_every_tab` is what catches that; do
     // not "fix" a failure there by relaxing the assertion.
     if mods.shift_key() {
+        match koru_keys::letter(key, text) {
+            Some('-' | '_') => return Some(Chord::LibraryFold(false)),
+            Some('+' | '=') => return Some(Chord::LibraryFold(true)),
+            _ => {}
+        }
         return match ctrl_letter(key, text)? {
             'w' => Some(Chord::CloseOtherTabs),
             'e' => Some(Chord::ToggleSidebar),

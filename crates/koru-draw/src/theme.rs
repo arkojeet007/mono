@@ -824,20 +824,38 @@ static BASE_COLOR: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
 pub const BASE_TINTS_LIGHT: [u32; 6] = [0xE4E9F0, 0xDDE7F6, 0xDCEFE4, 0xF2E9DA, 0xEAE2F4, 0xF6E0E3];
 pub const BASE_TINTS_DARK: [u32; 6] = [0x232832, 0x293750, 0x294435, 0x3F2F50, 0x444444, 0x493235];
 
+/// Encode an optional `0xRRGGBB` color for storage or preview slots: `0` means
+/// the theme default (`None`), otherwise `0xFF00_0000 | rgb`.
+pub fn encode_optional_rgb(rgb: Option<u32>) -> u32 {
+    rgb.map_or(0, |rgb| 0xFF00_0000 | (rgb & 0xFF_FFFF))
+}
+
+/// Decode a value produced by [`encode_optional_rgb`].
+pub fn decode_optional_rgb(raw: u32) -> Option<u32> {
+    match raw {
+        0 => None,
+        value => Some(value & 0xFF_FFFF),
+    }
+}
+
 /// Set the base colour for the light or the dark theme, or `None` for the
 /// theme's own.
 pub fn set_base_color(dark: bool, rgb: Option<u32>) {
-    BASE_COLOR[usize::from(dark)].store(
-        rgb.map_or(0, |rgb| 0xFF00_0000 | (rgb & 0xFF_FFFF)),
-        Ordering::Relaxed,
-    );
+    preview::clear(preview::PreviewSlot::BaseColor(dark));
+    BASE_COLOR[usize::from(dark)].store(encode_optional_rgb(rgb), Ordering::Relaxed);
 }
 
 /// The base colour chosen for the light or the dark theme, if any.
 pub fn base_color(dark: bool) -> Option<u32> {
-    match BASE_COLOR[usize::from(dark)].load(Ordering::Relaxed) {
-        0 => None,
-        value => Some(value & 0xFF_FFFF),
+    decode_optional_rgb(BASE_COLOR[usize::from(dark)].load(Ordering::Relaxed))
+}
+
+/// The base color drawn for the light or the dark theme: an open color
+/// picker's live preview if present, otherwise the saved [`base_color`].
+pub fn rendered_base_color(dark: bool) -> Option<u32> {
+    match preview::previewed(preview::PreviewSlot::BaseColor(dark)) {
+        Some(raw) => decode_optional_rgb(raw),
+        None => base_color(dark),
     }
 }
 
@@ -864,31 +882,44 @@ pub const ACCENT_CHOICES_DARK: [u32; 6] =
 /// Set the accent for the light or the dark theme, or `None` for the
 /// theme's own. Text drawn in it is laid out again by the host.
 pub fn set_accent_color(dark: bool, rgb: Option<u32>) {
-    ACCENT_COLOR[usize::from(dark)].store(
-        rgb.map_or(0, |rgb| 0xFF00_0000 | (rgb & 0xFF_FFFF)),
-        Ordering::Relaxed,
-    );
+    preview::clear(preview::PreviewSlot::AccentColor(dark));
+    ACCENT_COLOR[usize::from(dark)].store(encode_optional_rgb(rgb), Ordering::Relaxed);
 }
 
 /// The accent chosen for the light or the dark theme, if any.
 pub fn accent_color(dark: bool) -> Option<u32> {
-    match ACCENT_COLOR[usize::from(dark)].load(Ordering::Relaxed) {
-        0 => None,
-        value => Some(value & 0xFF_FFFF),
+    decode_optional_rgb(ACCENT_COLOR[usize::from(dark)].load(Ordering::Relaxed))
+}
+
+/// The accent drawn for the light or the dark theme: an open color picker's
+/// live preview if present, otherwise the saved [`accent_color`].
+pub fn rendered_accent_color(dark: bool) -> Option<u32> {
+    match preview::previewed(preview::PreviewSlot::AccentColor(dark)) {
+        Some(raw) => decode_optional_rgb(raw),
+        None => accent_color(dark),
     }
 }
 
 /// `base` with its accent replaced by `rgb`. Each palette and colour pair
-/// is made once and kept for the life of the process — a handful at most,
-/// one per swatch tried per theme — so `palette()` can stay `&'static`
-/// and every caller of it keeps working unchanged.
+/// is made once and kept for the life of the process so `palette()` can stay
+/// `&'static` and every caller of it keeps working unchanged. The most
+/// recently returned entry stays at the end so repeated lookups within a frame
+/// (and across live color-picker drags) resolve in O(1).
 pub(crate) fn accented(base: &'static Palette, rgb: u32) -> &'static Palette {
     use std::sync::Mutex;
     static MADE: Mutex<Vec<(usize, u32, &'static Palette)>> = Mutex::new(Vec::new());
     let key = std::ptr::from_ref(base) as usize;
     let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, _, palette)) = made.iter().find(|(p, c, _)| *p == key && *c == rgb) {
+    if let Some(&(last_key, last_rgb, palette)) = made.last()
+        && last_key == key
+        && last_rgb == rgb
+    {
         return palette;
+    }
+    if let Some(pos) = made.iter().position(|(p, c, _)| *p == key && *c == rgb) {
+        let last = made.len() - 1;
+        made.swap(pos, last);
+        return made[last].2;
     }
     let mut palette = base.clone();
     palette.accent = rgb_hex(rgb);
@@ -919,10 +950,10 @@ pub fn rgb_hex(value: u32) -> Color {
 }
 
 /// The window's ground now — the rail, the header, the side lanes, the foot
-/// and the masks behind the cards' corners, one tint: the colour chosen for
-/// the theme on screen, or the theme's own ground.
+/// and the masks behind the cards' corners, one tint: the colour chosen (or
+/// being previewed) for the theme on screen, or the theme's own ground.
 pub fn base_fill() -> Color {
-    base_color(is_dark()).map_or(p().ground, rgb_hex)
+    rendered_base_color(is_dark()).map_or(p().ground, rgb_hex)
 }
 
 /// Whether the host's root theme is a dark one: derived from the theme's
@@ -1790,12 +1821,19 @@ pub fn zoom_percent(zoom: f32) -> String {
 // --------------------------------------------------------------- density
 //
 // A user-facing display density, held as a process global for the same reason
-// the theme, UI font and zoom are: `role::ui()` and `role::body()` read it at
-// layout time from a dozen leaf calls that have no setting to be handed, and a
-// toggle must reflow like a font change. Only the UI and document-body roles
-// respond; hint/meta/row/subtitle/section_heading are fixed across densities.
+// the theme, UI font and zoom are: `role::ui()`, `role::terminal()`,
+// `role::body()`, and document layout read it at layout time from leaf calls
+// that have no setting to be handed, and a toggle must reflow like a font
+// change. Density controls spacing and leading only — never font size, which
+// stays at the person's configured App text size or Document text size.
 
-/// The three display densities a user can pick. `Normal` is the default.
+/// The display density a user can pick. `Normal` is the default.
+///
+/// `Compact` tightens vertical leading and spacing across app UI, terminals,
+/// and documents while preserving configured font sizes. `Comfortable` is
+/// retired from Settings and behaves identically to `Normal`, kept here so an
+/// existing stored preference still parses and round-trips without changing
+/// the settings format.
 ///
 /// Variant order fixes the discriminants: `Normal` is 0 (the static's initial
 /// value), `Compact` 1, `Comfortable` 2 — `density()`'s match relies on this.
@@ -1823,6 +1861,55 @@ impl Density {
             "compact" => Self::Compact,
             "comfortable" => Self::Comfortable,
             _ => Self::Normal,
+        }
+    }
+
+    /// Whether compact vertical spacing is active.
+    pub const fn is_compact(self) -> bool {
+        matches!(self, Self::Compact)
+    }
+
+    /// Document line-height multiplier for this density.
+    ///
+    /// Keeps the font size unchanged; `Compact` removes 40% of the extra
+    /// leading above `1.0` (1.50 body → 1.30, 1.25 H1 → 1.15), packing more
+    /// lines on screen without risking glyph overlap.
+    pub const fn doc_leading(self, leading: f32) -> f32 {
+        match self {
+            Self::Compact => 1.0 + (leading - 1.0) * 0.6,
+            Self::Normal | Self::Comfortable => leading,
+        }
+    }
+
+    /// Heading `space_above` multiplier for this density.
+    pub const fn doc_space_above_scale(self) -> f32 {
+        match self {
+            Self::Compact => 0.70,
+            Self::Normal | Self::Comfortable => 1.0,
+        }
+    }
+
+    /// Title-to-first-paragraph gap multiplier for this density.
+    pub const fn doc_title_gap_scale(self) -> f32 {
+        match self {
+            Self::Compact => 0.65,
+            Self::Normal | Self::Comfortable => 1.0,
+        }
+    }
+
+    /// Vertical block-padding (`CODE_PAD`) multiplier for this density.
+    pub const fn doc_block_pad_scale(self) -> f32 {
+        match self {
+            Self::Compact => 0.75,
+            Self::Normal | Self::Comfortable => 1.0,
+        }
+    }
+
+    /// Vertical gap between document rows (`TASK_GAP`) for this density.
+    pub const fn doc_row_gap(self) -> f32 {
+        match self {
+            Self::Compact => TASK_GAP * 0.5,
+            Self::Normal | Self::Comfortable => TASK_GAP,
         }
     }
 }
@@ -2392,7 +2479,7 @@ pub fn highlight_names() -> [&'static str; 4] {
     p().highlights.map(|(n, _)| n)
 }
 
-/// A workspace colour by the name the profile stores.
+/// A workspace or profile color stored as a preset name or a custom `#RRGGBB`.
 ///
 /// `None` for a name this build does not know — the opposite of
 /// [`highlight`], and deliberately. A highlight falls back to the first swatch
@@ -2401,10 +2488,31 @@ pub fn highlight_names() -> [&'static str; 4] {
 /// different workspace than it is, which is worse than showing none. The caller
 /// draws a neutral dot instead, and a build that knows the name draws it right.
 pub fn workspace_color(name: &str) -> Option<Color> {
-    p().workspace_colors
+    workspace_color_in(name, p())
+}
+
+pub fn workspace_color_in(name: &str, palette: &Palette) -> Option<Color> {
+    if let Some(hex) = name.strip_prefix('#') {
+        return (hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| u32::from_str_radix(hex, 16).ok().map(rgb_hex))
+            .flatten();
+    }
+    palette
+        .workspace_colors
         .iter()
         .find(|(n, _)| *n == name)
         .map(|(_, c)| *c)
+}
+
+/// Pick a readable letter color on an arbitrary tile background.
+pub fn tile_ink(background: Color) -> Color {
+    let black = rgb_hex(0);
+    let white = rgb_hex(0xffffff);
+    if crate::inspect::contrast(black, background) >= crate::inspect::contrast(white, background) {
+        black
+    } else {
+        white
+    }
 }
 
 /// The workspace swatch names, in the order the picker offers them.
@@ -2526,18 +2634,26 @@ pub fn type_step(heading: Option<u8>) -> TypeStep {
 }
 
 /// [`type_step`] at a document's text scale: the body size over
-/// [`FONT_SIZE`].
+/// [`FONT_SIZE`], at [`Density::Normal`].
 ///
 /// **One factor for the whole ramp.** Size and the space above scale; leading
 /// is a ratio and does not, so H1 stays 1.875 × the body at every size and the
 /// rhythm between blocks holds. Not rounded: parley sets fractional sizes, and
 /// rounding would bend the ramp at the odd sizes.
 pub fn type_step_at(heading: Option<u8>, scale: f32) -> TypeStep {
+    type_step_for(heading, scale, Density::Normal)
+}
+
+/// [`type_step_at`] with `density` applied to vertical spacing and leading.
+///
+/// Font `size` is never changed by `density`; `Compact` tightens only
+/// `line_height` and `space_above`.
+pub fn type_step_for(heading: Option<u8>, scale: f32, density: Density) -> TypeStep {
     let step = type_step(heading);
     TypeStep {
         size: step.size * scale,
-        line_height: step.line_height,
-        space_above: step.space_above * scale,
+        line_height: density.doc_leading(step.line_height),
+        space_above: step.space_above * scale * density.doc_space_above_scale(),
     }
 }
 
@@ -2631,6 +2747,22 @@ pub fn app_metrics_at(metrics: TextMetrics, px: f32) -> TextMetrics {
     )
 }
 
+/// Application UI and terminal metrics at `density` and `app_px` (before any
+/// per-terminal zoom).
+///
+/// Font size always matches the configured app text size (`app_px`); `Compact`
+/// tightens line height only (`14/18` vs `14/20` at the 14 px base, scaled to
+/// whole pixels).
+pub fn ui_metrics_at(density: Density, app_px: f32) -> TextMetrics {
+    let base = match density {
+        Density::Compact => {
+            TextMetrics::new(text_metrics::UI_BODY.size, text_metrics::SM.line_height)
+        }
+        Density::Normal | Density::Comfortable => text_metrics::UI_BODY,
+    };
+    app_metrics_at(base, app_px)
+}
+
 /// The document measurements that grow with its text.
 ///
 /// Whose font an editor's text is set in.
@@ -2650,12 +2782,18 @@ pub enum TextFace {
 /// indent per level, the page width, the affordance lane — stays put, so a
 /// larger size gets fewer words per line, as a larger font does anywhere.
 ///
+/// `density` tightens vertical rhythm (`line`, `title_gap`, `code_pad`,
+/// `row_gap`, and heading `space_above`) without changing font sizes or
+/// glyph-scaled horizontal geometry.
+///
 /// Paint, hit-testing and accessibility bounds all read one of these, so a
 /// checkbox cannot be drawn at one size and answer clicks at another.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct DocMetrics {
     /// The body size over [`FONT_SIZE`].
     pub scale: f32,
+    /// Display density applied to vertical leading and block spacing.
+    pub density: Density,
     /// Whose font the text is set in: the document's, or the app's.
     pub face: TextFace,
     pub checkbox: f32,
@@ -2670,44 +2808,52 @@ pub struct DocMetrics {
     /// One line of body text.
     pub line: f32,
     pub title_gap: f32,
+    /// Vertical gap between consecutive document rows.
+    pub row_gap: f32,
 }
 
 impl DocMetrics {
     /// The measurements at the base size — every document before this
-    /// setting existed, and the chat composer always.
+    /// setting existed, and `TextScale::Fixed(1.0)`.
     pub const BASE: Self = Self::at(1.0);
 
     pub const fn at(scale: f32) -> Self {
+        Self::at_density(scale, Density::Normal)
+    }
+
+    pub const fn at_density(scale: f32, density: Density) -> Self {
         Self {
             scale,
+            density,
             face: TextFace::Document,
             checkbox: CHECKBOX_SIZE * scale,
             gutter: GUTTER * scale,
             bullet_r: BULLET_R * scale,
             marker_gap: MARKER_GAP * scale,
-            code_pad: CODE_PAD * scale,
+            code_pad: CODE_PAD * scale * density.doc_block_pad_scale(),
             code_pad_x: CODE_PAD_X * scale,
             glyph: FONT_SIZE * scale,
-            line: FONT_SIZE * LINE_HEIGHT * scale,
-            title_gap: TITLE_GAP_BELOW * scale,
+            line: FONT_SIZE * density.doc_leading(LINE_HEIGHT) * scale,
+            title_gap: TITLE_GAP_BELOW * scale * density.doc_title_gap_scale(),
+            row_gap: density.doc_row_gap(),
         }
     }
 
     /// **The chat's own text**, for the chat composer: the chat font, at
-    /// the app's text size for the current density ([`role::ui`]), so what
-    /// is typed reads like the messages above it. The face follows the
-    /// document body font; the size stays the app's (Steven, 2026-12-01:
-    /// "it should be 14px like the app does").
+    /// the app's text size and density ([`role::ui`]), so what is typed reads
+    /// like the messages above it. The face follows the document body font;
+    /// the size stays the app's (Steven, 2026-12-01: "it should be 14px like
+    /// the app does"), and Compact tightens leading only.
     pub fn chat() -> Self {
         Self {
             face: TextFace::Chat,
-            ..Self::at(role::ui().metrics.size / FONT_SIZE)
+            ..Self::at_density(role::ui().metrics.size / FONT_SIZE, density())
         }
     }
 
-    /// The step a block is set at, at these metrics' scale.
+    /// The step a block is set at, at these metrics' scale and density.
     pub fn step(&self, heading: Option<u8>) -> TypeStep {
-        type_step_at(heading, self.scale)
+        type_step_for(heading, self.scale, self.density)
     }
 }
 
@@ -2722,9 +2868,11 @@ impl DocMetrics {
 // return a `TextStyle` (metrics + a typed `FontWeight`), so a layout call never
 // receives a bare `f32` size or a `weight_bold: bool`.
 //
-// `role::ui()` and `role::body()` are density-aware (they read `density()`);
-// every chrome role — all but `body`, `terminal` and `page_title` — is set
-// from the app text size ([`app_metrics`]); the rest are stable. See `docs/features/design/TYPOGRAPHY.md` for the full reference.
+// `role::ui()`, `role::terminal()` and `role::body()` are density-aware (they
+// read `density()` for leading only, never font size); every chrome role — all
+// but `body` and `page_title` — is set from the app text size
+// ([`app_metrics`] / [`ui_metrics_at`]); the rest are stable. See
+// `docs/features/design/TYPOGRAPHY.md` for the full reference.
 
 /// A size and an absolute line height, the way Tailwind pairs `text-sm` with
 /// `leading`. A tier is a value of this type, not a bare `f32`.
@@ -2788,9 +2936,8 @@ impl TextStyle {
 /// Layer 1 — the size/leading scale.
 ///
 /// Named by domain so the two "bases" cannot be confused: `UI_BODY` (the
-/// default application UI, 14/20) and `DOC_BODY` (the document body, 16/24).
-/// `DOC_BODY_COMPACT` and `DOC_BODY_COMFORTABLE` are the density variants of
-/// the document body, named explicitly rather than inlined.
+/// default application UI, 14/20) and `DOC_BODY` (the body-sized chrome role,
+/// 16/24). Density adjusts leading and spacing without altering font size.
 pub mod text_metrics {
     use super::TextMetrics;
 
@@ -2805,8 +2952,6 @@ pub mod text_metrics {
     /// Home square (E74; 18 after 22 read too large on screen, E77).
     pub const UI_TITLE: TextMetrics = TextMetrics::new(18.0, 24.0);
     pub const DOC_BODY: TextMetrics = TextMetrics::new(16.0, 24.0);
-    pub const DOC_BODY_COMPACT: TextMetrics = TextMetrics::new(14.0, 21.0);
-    pub const DOC_BODY_COMFORTABLE: TextMetrics = TextMetrics::new(18.0, 27.0);
     pub const LG: TextMetrics = TextMetrics::new(18.0, 26.0);
     pub const XL: TextMetrics = TextMetrics::new(20.0, 28.0);
     pub const _2XL: TextMetrics = TextMetrics::new(24.0, 32.0);
@@ -2890,30 +3035,28 @@ pub mod role {
         TextStyle::new(app_metrics(text_metrics::UI_HEADING), MEDIUM)
     }
     /// The default application UI — dialogs, settings, prominent controls.
-    /// Compact steps it down to `SM` (13/18); Normal and Comfortable keep
-    /// `UI_BODY` (14/20).
+    /// Keeps the configured app text size across densities; Compact tightens
+    /// line height (`14/18` vs `14/20` at the 14 px default).
     pub fn ui() -> TextStyle {
-        let m = match density() {
-            Density::Compact => text_metrics::SM,
-            Density::Normal | Density::Comfortable => text_metrics::UI_BODY,
-        };
-        TextStyle::new(app_metrics(m), MEDIUM)
+        TextStyle::new(ui_metrics_at(density(), app_text_size()), MEDIUM)
     }
-    /// Fixed-grid terminal cells. Follows application density and the chosen
-    /// app text size, while remaining regular weight; SGR owns bold/italic.
+    /// Fixed-grid terminal cells. Follows the configured app text size across
+    /// densities (regular weight; SGR owns bold/italic); Compact tightens cell
+    /// line height (`14/18` vs `14/20` at the 14 px default).
     pub fn terminal() -> TextStyle {
-        let m = match density() {
-            Density::Compact => text_metrics::SM,
-            Density::Normal | Density::Comfortable => text_metrics::UI_BODY,
-        };
-        TextStyle::new(app_metrics(m), FontWeight::Regular)
+        TextStyle::new(
+            ui_metrics_at(density(), app_text_size()),
+            FontWeight::Regular,
+        )
     }
-    /// The document body. Compact 14/21, Normal 16/24, Comfortable 18/27.
+    /// Body-sized chrome fields and document previews (diff view, prompt
+    /// inputs). Font size stays fixed at `DOC_BODY.size` (16 px); Compact
+    /// tightens leading only (`16/21` vs `16/24`). Document editor rows use
+    /// [`DocMetrics`] and [`doc_text_size`] instead.
     pub fn body() -> TextStyle {
         let m = match density() {
-            Density::Compact => text_metrics::DOC_BODY_COMPACT,
-            Density::Normal => text_metrics::DOC_BODY,
-            Density::Comfortable => text_metrics::DOC_BODY_COMFORTABLE,
+            Density::Compact => TextMetrics::new(text_metrics::DOC_BODY.size, 21.0),
+            Density::Normal | Density::Comfortable => text_metrics::DOC_BODY,
         };
         TextStyle::new(m, MEDIUM)
     }
@@ -3606,9 +3749,7 @@ mod tests {
     /// The size scale is monotonic: each tier's size and line height step up.
     /// Two ladders, because the chrome and the document tiers are named by
     /// domain and keep their own leading — `UI_HEADING` is 16/22 beside
-    /// `DOC_BODY`'s 16/24 (E74). `DOC_BODY_COMPACT` and
-    /// `DOC_BODY_COMFORTABLE` are density variants of the document body,
-    /// checked separately rather than as rungs on the ladder.
+    /// `DOC_BODY`'s 16/24 (E74).
     #[test]
     fn text_metrics_form_a_monotonic_scale() {
         use text_metrics::*;
@@ -3627,10 +3768,6 @@ mod tests {
             UI_HEADING.line_height < DOC_BODY.line_height,
             "chrome leading is tighter than the document's at the same size"
         );
-        // Document-body density variants: compact is smaller than normal,
-        // comfortable is larger.
-        assert!(DOC_BODY_COMPACT.size < DOC_BODY.size);
-        assert!(DOC_BODY.size < DOC_BODY_COMFORTABLE.size);
     }
 
     /// The four named weights map to the numbers `push_axes` hands to parley.
@@ -3673,8 +3810,9 @@ mod tests {
         assert_eq!(s.weight, FontWeight::Bold);
     }
 
-    /// The density-aware roles land on the documented tiers for each mode, and
-    /// the stable roles never move.
+    /// The density-aware roles preserve configured font size across densities
+    /// and tighten only leading under Compact; stored Comfortable matches
+    /// Normal, and the stable roles never move.
     #[test]
     fn roles_match_their_documented_tiers() {
         let _g = lock_density();
@@ -3690,19 +3828,14 @@ mod tests {
             set_density(d);
             match d {
                 Density::Compact => {
-                    assert_eq!(role::ui().metrics, text_metrics::SM);
-                    assert_eq!(role::terminal().metrics, text_metrics::SM);
-                    assert_eq!(role::body().metrics, text_metrics::DOC_BODY_COMPACT);
+                    assert_eq!(role::ui().metrics, TextMetrics::new(14.0, 18.0));
+                    assert_eq!(role::terminal().metrics, TextMetrics::new(14.0, 18.0));
+                    assert_eq!(role::body().metrics, TextMetrics::new(16.0, 21.0));
                 }
-                Density::Normal => {
+                Density::Normal | Density::Comfortable => {
                     assert_eq!(role::ui().metrics, text_metrics::UI_BODY);
                     assert_eq!(role::terminal().metrics, text_metrics::UI_BODY);
                     assert_eq!(role::body().metrics, text_metrics::DOC_BODY);
-                }
-                Density::Comfortable => {
-                    assert_eq!(role::ui().metrics, text_metrics::UI_BODY);
-                    assert_eq!(role::terminal().metrics, text_metrics::UI_BODY);
-                    assert_eq!(role::body().metrics, text_metrics::DOC_BODY_COMFORTABLE);
                 }
             }
         }
@@ -3710,10 +3843,11 @@ mod tests {
         set_density(Density::Normal);
     }
 
-    /// Cycling density moves `body()` every step and `ui()` only Compact↔
-    /// non-Compact; the stable roles never move.
+    /// Density tightens leading only (never font size) on `ui()`, `terminal()`,
+    /// and `body()` between Compact and Normal; stored Comfortable matches
+    /// Normal, and the stable roles never move.
     #[test]
-    fn density_switch_moves_ui_and_body_only() {
+    fn density_switch_moves_leading_only_and_never_font_size() {
         let _g = lock_density();
         let stable = [
             role::hint().metrics,
@@ -3725,23 +3859,31 @@ mod tests {
 
         set_density(Density::Compact);
         let ui_c = role::ui().metrics;
+        let term_c = role::terminal().metrics;
         let body_c = role::body().metrics;
 
         set_density(Density::Normal);
         let ui_n = role::ui().metrics;
+        let term_n = role::terminal().metrics;
         let body_n = role::body().metrics;
 
         set_density(Density::Comfortable);
         let ui_f = role::ui().metrics;
+        let term_f = role::terminal().metrics;
         let body_f = role::body().metrics;
 
-        // body changes at every step.
-        assert_ne!(body_c, body_n);
-        assert_ne!(body_n, body_f);
-        assert_ne!(body_c, body_f);
-        // ui differs only between Compact and the others.
-        assert_ne!(ui_c, ui_n);
+        // Font size never moves with density.
+        assert_eq!(ui_c.size, ui_n.size);
+        assert_eq!(term_c.size, term_n.size);
+        assert_eq!(body_c.size, body_n.size);
+        // Compact tightens leading relative to Normal.
+        assert!(ui_c.line_height < ui_n.line_height);
+        assert!(term_c.line_height < term_n.line_height);
+        assert!(body_c.line_height < body_n.line_height);
+        // Stored Comfortable behaves identically to Normal.
         assert_eq!(ui_n, ui_f);
+        assert_eq!(term_n, term_f);
+        assert_eq!(body_n, body_f);
         // Stable roles never moved (re-read after cycling).
         assert_eq!(
             [

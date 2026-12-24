@@ -360,7 +360,7 @@ impl MainView {
             .as_mut()
             .and_then(|m| m.routine_creation.as_mut());
         let documents_visible = self.sidebar.is_open()
-            && self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Documents
+            && self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Library
             && self
                 .entries
                 .as_ref()

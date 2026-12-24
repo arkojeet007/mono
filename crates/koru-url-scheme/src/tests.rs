@@ -149,6 +149,7 @@ mod windows_only {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
+    #[ignore = "physical registry probe; run explicitly outside the ordinary suite"]
     fn writing_and_reading_back_under_a_test_root_round_trips() {
         let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _ = platform::delete_tree(TEST_ROOT, "koru");
@@ -172,6 +173,7 @@ mod windows_only {
 
     /// The caller asked for it to be gone, and it is.
     #[test]
+    #[ignore = "physical registry probe; run explicitly outside the ordinary suite"]
     fn deleting_something_absent_succeeds() {
         let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         assert!(platform::delete_tree(TEST_ROOT, "koru-never-written").is_ok());

@@ -921,7 +921,24 @@ fn a_folder_opened_from_open_project_becomes_a_project_at_once() {
         } else {
             WorktreeListOutcome::NotARepository
         };
-        v.code.worktrees.insert(created.0, answer);
+        v.maintain_code(std::time::Instant::now());
+        let request_id = drain(&commands)
+            .into_iter()
+            .find_map(|command| match command {
+                BackendCommand::Code {
+                    request_id,
+                    request: koru_session_backend::CodeRequest::ListWorktrees { project },
+                } if project == created.0 => Some(request_id),
+                _ => None,
+            })
+            .expect("the newly listed project is requested");
+        v.handle_code_backend_event(
+            request_id,
+            Ok(koru_session_backend::CodeResponse::Worktrees {
+                project: created.0,
+                outcome: answer,
+            }),
+        );
         v.maintain_code(std::time::Instant::now());
 
         match &v.tabs().active_tab().view {
@@ -963,6 +980,127 @@ fn opening_a_folder_that_is_already_a_project_makes_no_second_one() {
         "nothing was created"
     );
     assert_eq!(v.code.opening_project, Some(id));
+}
+
+/// Clicking the dashed "No projects yet" empty-state card (or `+` in the
+/// Projects heading) immediately triggers the Open project folder picker —
+/// even when the Open project (`CodeHome`) tab is already open and active.
+#[test]
+fn clicking_empty_projects_card_requests_open_project_folder() {
+    use crate::mainview::ProjectFolderAsk;
+    use koru_workspace_host::{PaneRequest, View};
+    use vello::Scene;
+    use vello::kurbo::Affine;
+
+    let (mut v, mut workspace) = container();
+    v.reduced_motion = true;
+    v.set_viewport(1280.0, 800.0);
+    v.toggle_sidebar();
+    v.explore.show_agents();
+    v.explore.set_agent_projects(Vec::new());
+    // Mirror the default empty-Projects state where switching to Projects
+    // already opened and focused the `Open project` (`CodeHome`) tab.
+    assert!(v.open_code_home_tab(false));
+    while View::take_pane_request(&mut v).is_some() {}
+
+    // Draw one frame so `CodeEmptyProjectsCard` lays out its click target.
+    let mut scene = Scene::new();
+    let images = koru_draw::ImageCache::new();
+    v.draw(
+        &mut scene,
+        &workspace,
+        &images,
+        Affine::IDENTITY,
+        false,
+        (0.0, 0.0),
+    );
+    let card = v
+        .explore
+        .empty_cta_rect()
+        .expect("empty Projects card laid out");
+    let (card_x, card_y) = card.centre();
+    assert!(v.mouse_down(&mut workspace.ws, card_x, card_y, false));
+    assert_eq!(v.project_folder_ask, Some(ProjectFolderAsk::OpenProject));
+    assert!(matches!(
+        View::take_pane_request(&mut v),
+        Some(PaneRequest::ChooseProjectFolder { start: None, .. })
+    ));
+
+    // Clicking `+` in the Projects heading triggers the exact same action.
+    v.project_folder_ask = None;
+    assert!(v.apply(&workspace.ws, Outcome::NewAgentProject));
+    assert_eq!(v.project_folder_ask, Some(ProjectFolderAsk::OpenProject));
+    assert!(matches!(
+        View::take_pane_request(&mut v),
+        Some(PaneRequest::ChooseProjectFolder { start: None, .. })
+    ));
+}
+
+/// The Projects heading `…` opens a Bots-style `ContextMenu` (padded action
+/// rows with icons, checkmark toggle, and divider) and runs its actions.
+#[test]
+fn projects_heading_menu_uses_bots_style_and_runs_actions() {
+    let (mut v, workspace) = container();
+    v.reduced_motion = true;
+    v.set_viewport(1280.0, 800.0);
+    v.toggle_sidebar();
+    v.explore.show_agents();
+
+    let project = a_project_summary("Alpha");
+    let pid = project.id;
+    v.explore.set_agent_projects(vec![project]);
+    v.code.worktrees.insert(
+        pid,
+        koru_session_protocol::WorktreeListOutcome::Worktrees {
+            worktrees: vec![koru_session_protocol::WorktreeSummary {
+                path: "C:/repos/alpha".into(),
+                name: "main".into(),
+                home: true,
+                locked: false,
+                missing: false,
+                head: koru_session_protocol::WorktreeHead::Branch {
+                    name: "main".into(),
+                },
+                koru: None,
+            }],
+            branches: vec!["main".into()],
+            default_base: Some("main".into()),
+        },
+    );
+    v.sync_code_surfaces();
+
+    assert!(v.apply(&workspace.ws, Outcome::LibraryMenu { at: (200.0, 60.0) }));
+    let menu = v.menu.as_ref().expect("Projects heading menu opened");
+    assert_eq!(menu.subject, MenuSubject::CodeActions);
+    assert!(
+        menu.shows_icons(),
+        "Projects heading menu renders icons like Bots"
+    );
+    assert_eq!(
+        menu.items(),
+        &[
+            MenuAction::CodeHideInactiveWorktrees(false),
+            MenuAction::Divider,
+            MenuAction::CodeCollapseAll,
+            MenuAction::CodeExpandAll,
+        ]
+    );
+
+    // Toggling Hide inactive worktrees flips the setting and checkmark state.
+    assert!(v.run_menu_action(
+        MenuSubject::CodeActions,
+        MenuAction::CodeHideInactiveWorktrees(false),
+    ));
+    assert!(v.explore.code_hide_inactive());
+    assert!(v.apply(&workspace.ws, Outcome::LibraryMenu { at: (200.0, 60.0) }));
+    assert_eq!(
+        v.menu.as_ref().unwrap().items()[0],
+        MenuAction::CodeHideInactiveWorktrees(true)
+    );
+
+    // Collapse all and Expand all fold/unfold the Projects tree immediately.
+    assert!(v.run_menu_action(MenuSubject::CodeActions, MenuAction::CodeCollapseAll));
+    assert!(v.run_menu_action(MenuSubject::CodeActions, MenuAction::CodeExpandAll));
 }
 
 /// *New session ▸* from a project row launches **into that project**: the
@@ -1095,7 +1233,7 @@ fn remove_project_with_running_sessions_asks_to_stop_them_then_removes() {
         &mut v.engine,
         MenuSubject::AgentTree { project: Some(id) },
         (100.0, 100.0),
-        crate::mainview::context_menu::agent_tree_items(true, false, false),
+        crate::mainview::context_menu::agent_tree_items(true, false, false, false, false),
     );
     let delete = menu
         .items()
@@ -1826,27 +1964,27 @@ fn rail_square(
 /// comes back on the next launch.
 #[test]
 fn a_rail_order_dragged_with_the_pointer_survives_a_restart() {
-    use crate::panes::explore::NavigatorMode::{Documents, Files};
+    use crate::panes::explore::NavigatorMode::{Library, Tasks};
     let (mut v, mut workspace) = on_document();
     v.toggle_sidebar();
-    let (x, y) = rail_square(&v, Files).centre();
+    let (x, y) = rail_square(&v, Tasks).centre();
     v.mouse_down(&mut workspace.ws, x, y, false);
     assert_eq!(
         v.explore.navigator_mode(),
-        Files,
+        Tasks,
         "the press shows the view"
     );
-    // Half a square and the gap above it: Files is half over Documents.
+    // Half a square and the gap above it: Tasks is half over Library.
     let half =
         crate::panes::sidebar::apps_rail::SQUARE * 0.5 + crate::panes::sidebar::apps_rail::GAP;
     v.mouse_move(x, y - half);
     v.mouse_up(&mut workspace.ws);
-    assert_eq!(&v.explore.rail_modes()[..2], &[Files, Documents]);
+    assert_eq!(&v.explore.rail_modes()[..2], &[Tasks, Library]);
 
     let mut settings = Settings::default();
     v.capture(&mut settings);
     assert!(
-        settings.rail_order.contains("files,documents"),
+        settings.rail_order.contains("tasks,library"),
         "{}",
         settings.rail_order
     );
@@ -1857,14 +1995,14 @@ fn a_rail_order_dragged_with_the_pointer_survives_a_restart() {
 /// **Esc mid-drag puts the view back**, and the session has nothing to save.
 #[test]
 fn escape_mid_drag_leaves_the_rail_as_it_was() {
-    use crate::panes::explore::NavigatorMode::Files;
+    use crate::panes::explore::NavigatorMode::Tasks;
     let (mut v, mut workspace) = on_document();
     v.toggle_sidebar();
     let before = v.explore.rail_modes();
-    let (x, y) = rail_square(&v, Files).centre();
+    let (x, y) = rail_square(&v, Tasks).centre();
     v.mouse_down(&mut workspace.ws, x, y, false);
     v.mouse_move(x, y - 60.0);
-    assert_ne!(v.explore.rail_modes(), before, "carried past Documents");
+    assert_ne!(v.explore.rail_modes(), before, "carried past Library");
     assert!(v.key(
         &mut workspace.ws,
         &winit::keyboard::Key::Named(winit::keyboard::NamedKey::Escape),

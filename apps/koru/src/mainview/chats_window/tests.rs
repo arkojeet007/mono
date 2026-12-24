@@ -1962,7 +1962,7 @@ fn compact_nested_room_keeps_the_members_own_sidebar() {
 fn view_all_threads_reveals_the_bots_sidebar_from_another_navigator() {
     let _theme = crate::tests::lock_theme();
     let (mut main, _, _, row) = launch();
-    main.explore.show_documents();
+    main.explore.show_library();
     assert!(main.choose_bot_roster_action(Some(row.id), MenuAction::BotViewAllThreads));
     assert!(main.explore.showing_bots());
     assert!(

@@ -168,6 +168,7 @@ fn library_picker_edits_knowledge_without_editing_access() {
             title: "Research notes".into(),
             breadcrumb: String::new(),
             is_file: false,
+            folder: None,
         }],
         false,
     );
@@ -432,6 +433,7 @@ fn memory_picker_explains_hidden_knowledge_page_and_names_home_workspace() {
         title: "Memory Page".into(),
         breadcrumb: "Alpha".into(),
         is_file: false,
+        folder: None,
     };
     f.view.set_picker_results(vec![hit], false);
     let picker = f.view.picker.as_deref().unwrap();

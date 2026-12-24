@@ -264,6 +264,7 @@ fn create_document_follows_the_task_and_rechecks_at_the_store() {
         store: memory.client(),
         attachments: None,
         chats: None,
+        folders: None,
         incarnation: Uuid::new_v4(),
     };
     let (resolver, secret, binding, _) = super::super::tests::fixture();

@@ -117,6 +117,12 @@ fn row_bytes(row: &TerminalRow) -> usize {
     std::mem::size_of::<TerminalRow>()
         + row.cells.len() * std::mem::size_of::<koru_session_protocol::TerminalCell>()
         + row.cells.iter().map(|cell| cell.text.len()).sum::<usize>()
+        + row.hyperlinks.len() * std::mem::size_of::<koru_session_protocol::TerminalHyperlink>()
+        + row
+            .hyperlinks
+            .iter()
+            .map(|link| link.uri.len() + link.id.as_deref().map_or(0, str::len))
+            .sum::<usize>()
 }
 
 #[cfg(test)]
@@ -144,6 +150,7 @@ mod tests {
                     index: RowIndex(index),
                     cells: Vec::new(),
                     wrapped_to_next: false,
+                    hyperlinks: Vec::new(),
                 })
                 .collect(),
             has_earlier: first > 0,

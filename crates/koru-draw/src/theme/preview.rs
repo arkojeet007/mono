@@ -34,10 +34,16 @@ pub enum PreviewSlot {
     TextOffset(bool),
     TextGamma(bool),
     TextCutoff(bool),
+    /// The window frame's base color for light (`false`) or dark (`true`),
+    /// encoded as `0` for the theme default or `0xFF00_0000 | rgb`.
+    BaseColor(bool),
+    /// The primary accent color for light (`false`) or dark (`true`), encoded
+    /// as `0` for the theme default or `0xFF00_0000 | rgb`.
+    AccentColor(bool),
 }
 
 impl PreviewSlot {
-    const COUNT: usize = 16;
+    const COUNT: usize = 20;
 
     fn index(self) -> usize {
         match self {
@@ -49,6 +55,8 @@ impl PreviewSlot {
             Self::TextOffset(dark) => 9 + usize::from(dark) * 4,
             Self::TextGamma(dark) => 10 + usize::from(dark) * 4,
             Self::TextCutoff(dark) => 11 + usize::from(dark) * 4,
+            Self::BaseColor(dark) => 16 + usize::from(dark),
+            Self::AccentColor(dark) => 18 + usize::from(dark),
         }
     }
 }
@@ -145,6 +153,10 @@ mod tests {
             PreviewSlot::TextOffset(true),
             PreviewSlot::TextGamma(true),
             PreviewSlot::TextCutoff(true),
+            PreviewSlot::BaseColor(false),
+            PreviewSlot::BaseColor(true),
+            PreviewSlot::AccentColor(false),
+            PreviewSlot::AccentColor(true),
         ];
         let mut indices = slots.map(PreviewSlot::index).to_vec();
         indices.sort_unstable();

@@ -35,6 +35,16 @@ fn offered(
     (h, turn, id, choices)
 }
 
+/// The choices the agent itself offered: Koru's own *Always allow* is the
+/// one with no label.
+fn agents_own(choices: &[ApprovalChoice]) -> Vec<ApprovalChoice> {
+    choices
+        .iter()
+        .filter(|choice| !choice.label.is_empty())
+        .cloned()
+        .collect()
+}
+
 fn answers(h: &Harness, id: &str) -> Vec<Value> {
     h.state
         .lock()
@@ -76,6 +86,9 @@ fn every_asymmetric_and_remembered_choice_roundtrips_and_normalizes_history() {
                 })
                 .collect();
             let (mut h, turn, id, choices) = offered(options);
+            // The agent's own choices; Koru's *Always allow* (no label) is
+            // added beside an *Allow* when the agent offers no "always".
+            let choices = agents_own(&choices);
             assert_eq!(choices.len(), kinds.len());
             for (i, choice) in choices.iter().enumerate() {
                 assert_eq!(choice.label, format!("<label-{i}>"));
@@ -122,6 +135,7 @@ fn duplicate_intents_are_distinct_options_and_each_new_client_choice_selects_cor
         for selected in [0, 1] {
             let (mut h, _, id, choices) =
                 offered(vec![option("<first>", intent), option("<second>", intent)]);
+            let choices = agents_own(&choices);
             assert_ne!(choices[0].id, choices[1].id);
             h.control
                 .answer_approval(id, ApprovalDecision::Approve, Some(choices[selected].id))
@@ -487,4 +501,117 @@ fn koru_read_only_mcp_tools_auto_approve_while_mutations_and_other_servers_promp
             "tool {tool_name} must not auto-reply before the user decides"
         );
     }
+}
+
+/// **Always allow where the agent offers no "always"** (the user,
+/// 2026-12-23: "Add the option to allow always, not sure why I keep getting
+/// asked"). Antigravity asks with *Allow* and *Deny* only. Koru adds its own
+/// *Always allow* right after *Allow*, answers it with the agent's *Allow*,
+/// and answers the same request itself for the rest of the session — never
+/// a request with another title, or another command under the same title.
+/// An agent that offers its own "always" gets nothing added.
+#[test]
+fn koru_adds_always_allow_when_the_agent_offers_none_and_remembers_it_for_the_session() {
+    let options = json!([
+        {"optionId": "<allow>", "name": "Allow", "kind": "allow_once"},
+        {"optionId": "<deny>", "name": "Deny", "kind": "reject_once"}
+    ]);
+    let ask = |h: &Harness, id: &str, title: &str, command: Option<&str>, options: &Value| {
+        let mut tool = json!({"toolCallId": format!("call-{id}"), "title": title, "kind": "other"});
+        if let Some(command) = command {
+            tool["rawInput"] = json!({"command": command});
+        }
+        h.injected.lock().unwrap().push_back(json!({
+            "jsonrpc": "2.0", "id": id, "method": "session/request_permission",
+            "params": {"sessionId": SESSION, "toolCall": tool, "options": options}
+        }));
+    };
+    let asked = |events: &[AgentEvent]| {
+        events.iter().find_map(|event| match event {
+            AgentEvent::ApprovalRequired {
+                approval_id,
+                choices,
+                ..
+            } => Some((*approval_id, choices.clone())),
+            _ => None,
+        })
+    };
+    let mut h = harness(FakeAcpConfig::default(), None, None);
+    start(&mut h.control);
+    h.control.submit(input(AgentTurnId::mint())).unwrap();
+    drain(&mut h.control);
+
+    ask(&h, "first", "Run update_steps", None, &options);
+    let (id, choices) = asked(&drain(&mut h.control)).expect("it asks the first time");
+    let intents: Vec<_> = choices.iter().map(|choice| choice.intent).collect();
+    assert_eq!(
+        intents,
+        [
+            ApprovalIntent::Allow,
+            ApprovalIntent::AllowRemembered,
+            ApprovalIntent::Reject
+        ]
+    );
+    assert!(choices[1].label.is_empty(), "the surface words it");
+    h.control
+        .answer_approval(id, ApprovalDecision::Approve, Some(choices[1].id))
+        .unwrap();
+    assert_eq!(
+        answers(&h, "first")[0]["result"]["outcome"],
+        json!({"outcome": "selected", "optionId": "<allow>"})
+    );
+    drain(&mut h.control);
+
+    ask(&h, "again", "Run update_steps", None, &options);
+    assert!(
+        asked(&drain(&mut h.control)).is_none(),
+        "the same request is not asked again"
+    );
+    assert_eq!(
+        answers(&h, "again")[0]["result"]["outcome"],
+        json!({"outcome": "selected", "optionId": "<allow>"})
+    );
+
+    ask(&h, "other", "Run delete_steps", None, &options);
+    assert!(asked(&drain(&mut h.control)).is_some(), "another tool asks");
+    assert!(answers(&h, "other").is_empty());
+
+    // A command: allowing one never allows another under the same title.
+    ask(&h, "cmd-1", "Run command", Some("git status"), &options);
+    let (id, choices) = asked(&drain(&mut h.control)).unwrap();
+    h.control
+        .answer_approval(id, ApprovalDecision::Approve, Some(choices[1].id))
+        .unwrap();
+    drain(&mut h.control);
+    ask(&h, "cmd-2", "Run command", Some("git status"), &options);
+    assert!(asked(&drain(&mut h.control)).is_none());
+    ask(
+        &h,
+        "cmd-3",
+        "Run command",
+        Some("git push --force"),
+        &options,
+    );
+    assert!(asked(&drain(&mut h.control)).is_some());
+
+    // *Allow* alone remembers nothing.
+    ask(&h, "once-1", "Run plan", None, &options);
+    let (id, choices) = asked(&drain(&mut h.control)).unwrap();
+    h.control
+        .answer_approval(id, ApprovalDecision::Approve, Some(choices[0].id))
+        .unwrap();
+    drain(&mut h.control);
+    ask(&h, "once-2", "Run plan", None, &options);
+    assert!(asked(&drain(&mut h.control)).is_some());
+
+    // An agent with its own "always" gets nothing added.
+    let own = json!([
+        {"optionId": "<allow>", "name": "Allow", "kind": "allow_once"},
+        {"optionId": "<always>", "name": "Always", "kind": "allow_always"},
+        {"optionId": "<deny>", "name": "Deny", "kind": "reject_once"}
+    ]);
+    ask(&h, "own", "Run edit", None, &own);
+    let (_, choices) = asked(&drain(&mut h.control)).unwrap();
+    assert_eq!(choices.len(), 3);
+    assert!(choices.iter().all(|choice| !choice.label.is_empty()));
 }

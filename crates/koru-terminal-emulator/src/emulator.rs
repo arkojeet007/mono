@@ -214,16 +214,20 @@ impl TerminalEmulator {
 
     fn row(&self, index: RowIndex) -> TerminalRow {
         let line = self.line_for(index);
-        let cells = (0..self.term.columns())
-            .map(|column| convert::cell(column, &self.term.grid()[line][Column(column)]))
+        let grid_row = &self.term.grid()[line];
+        let columns = self.term.columns();
+        let cells = (0..columns)
+            .map(|column| convert::cell(column, &grid_row[Column(column)]))
             .collect();
-        let wrapped_to_next = self.term.grid()[line][Column(self.term.columns() - 1)]
+        let hyperlinks = convert::hyperlinks(columns, |column| &grid_row[Column(column)]);
+        let wrapped_to_next = grid_row[Column(columns - 1)]
             .flags
             .contains(Flags::WRAPLINE);
         TerminalRow {
             index,
             cells,
             wrapped_to_next,
+            hyperlinks,
         }
     }
 

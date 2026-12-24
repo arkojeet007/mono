@@ -280,18 +280,23 @@ impl LinkCard {
     }
 
     /// The card's buttons and their names, for a screen reader: copy, then
-    /// open, then — for a local folder — open in a terminal.
+    /// open (or reveal in the file manager for a local folder), then — for a
+    /// local folder — open in a terminal.
     pub fn buttons(&self, lang: Lang, now: Instant) -> Vec<(Rect, &'static str)> {
-        let Some(card) = self
-            .visible(now)
-            .then(|| self.hovered.as_ref()?.drawn)
-            .flatten()
-        else {
+        let Some(hovered) = self.visible(now).then(|| self.hovered.as_ref()).flatten() else {
             return Vec::new();
+        };
+        let Some(card) = hovered.drawn else {
+            return Vec::new();
+        };
+        let open_label = if hovered.folder.is_some() {
+            t(lang, reveal_label_key())
+        } else {
+            t(lang, Key::AiLinkOpen)
         };
         let mut buttons = vec![
             (card.copy, t(lang, Key::AiLinkCopy)),
-            (card.action, t(lang, Key::AiLinkOpen)),
+            (card.action, open_label),
         ];
         if let Some(shell) = card.shell {
             buttons.push((shell, t(lang, Key::AiLinkOpenInTerminal)));
@@ -378,7 +383,7 @@ pub(crate) fn set_test_existing_dirs(dirs: Option<Vec<PathBuf>>) {
     });
 }
 
-fn is_local_folder(path: &Path) -> bool {
+pub(crate) fn is_local_folder(path: &Path) -> bool {
     #[cfg(test)]
     {
         if let Some(found) =

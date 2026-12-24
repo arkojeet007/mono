@@ -23,6 +23,9 @@ fn full() -> MenuState {
             reminders: true,
             backup: true,
             links: true,
+            // Off here so the layout tests below hold the menu as drawn;
+            // `the_folder_menu_rows_*` turn it on.
+            folders: false,
         },
         shortcut: Shortcut::Chord("Ctrl+Shift+K".to_owned()),
         store_running: Some(true),
@@ -47,6 +50,8 @@ fn full() -> MenuState {
             host: "relay.example".to_owned(),
         },
         links: Registration::ThisBuild,
+        folders: None,
+        folders_busy: false,
         about: about_line("0.3.1", 42, "release"),
         about_enabled: true,
     }
@@ -126,6 +131,7 @@ fn quit_is_last_and_offered_in_every_state() {
         reminders: false,
         backup: false,
         links: false,
+        folders: false,
     };
     bare.voice = voice(VoiceRow::Unavailable(koru_voice::Off::Platform));
     bare.workspaces.clear();
@@ -227,6 +233,7 @@ fn what_cannot_be_done_here_has_no_row() {
         reminders: false,
         backup: false,
         links: false,
+        folders: false,
     };
     let rows = tray_menu(&state);
     assert!(!offers(&state, &TrayAsk::Reminders));
@@ -604,4 +611,109 @@ fn the_menu_is_worded_in_its_language() {
 fn an_underscore_in_a_label_survives_dbusmenu() {
     assert_eq!(linux::escape("my_notes"), "my__notes");
     assert_eq!(linux::escape("Search"), "Search");
+}
+
+#[test]
+fn directory_rows_preserve_unknown_state_and_disable_isolated_roots() {
+    use koru_url_scheme::directory_integration::{Handler, State};
+    let state = Ok(State {
+        path_present: true,
+        path_owned: false,
+        path_needed: true,
+        folders: [Handler::Absent, Handler::Absent],
+        file: Handler::Absent,
+    });
+    let isolated = directory_integration_rows(koru_i18n::Lang::En, false, &state);
+    assert!(!isolated.enable && !isolated.disable);
+    let external_path = directory_integration_rows(koru_i18n::Lang::En, true, &state);
+    assert!(external_path.enable && !external_path.disable);
+    assert!(external_path.path.contains("included"));
+    let failed =
+        directory_integration_rows(koru_i18n::Lang::En, true, &Err("access denied".into()));
+    assert!(failed.path.contains("access denied"));
+    assert!(failed.enable && !failed.disable);
+    let owned = Ok(State {
+        path_present: true,
+        path_owned: true,
+        path_needed: true,
+        folders: [Handler::ThisBuild, Handler::ThisBuild],
+        file: Handler::ThisBuild,
+    });
+    let owned = directory_integration_rows(koru_i18n::Lang::En, true, &owned);
+    assert!(!owned.enable && owned.disable);
+    // An isolated agent: the menus are its to switch, PATH is not its line.
+    let rooted = Ok(State {
+        path_present: false,
+        path_owned: false,
+        path_needed: false,
+        folders: [Handler::Absent, Handler::Absent],
+        file: Handler::Absent,
+    });
+    let rooted = directory_integration_rows(koru_i18n::Lang::En, true, &rooted);
+    assert!(rooted.enable && !rooted.disable);
+    assert!(
+        rooted.path.contains("isolated data root"),
+        "{}",
+        rooted.path
+    );
+}
+
+fn folder_rows(state: &MenuState) -> Vec<(String, bool, Option<TrayAsk>)> {
+    let rows = tray_menu(state);
+    let advanced = rows
+        .iter()
+        .find_map(|row| match row {
+            MenuRow::Submenu { label, rows } if label == "Advanced" => Some(rows.clone()),
+            _ => None,
+        })
+        .expect("an Advanced submenu");
+    advanced
+        .into_iter()
+        .filter_map(|row| match row {
+            MenuRow::Item {
+                label,
+                enabled,
+                ask,
+                ..
+            } => Some((label, enabled, ask)),
+            _ => None,
+        })
+        .skip_while(|(label, ..)| label != "Terminal and right-click menus")
+        .collect()
+}
+
+#[test]
+fn the_folder_menu_rows_wait_for_the_registry_and_then_offer_the_switch() {
+    let mut state = full();
+    state.surfaces.folders = true;
+    let loading = folder_rows(&state);
+    assert!(!loading.is_empty(), "the rows are under Advanced");
+    assert!(
+        loading
+            .iter()
+            .filter(|(_, _, ask)| ask.is_some())
+            .all(|(_, enabled, _)| !enabled),
+        "nothing to switch before the registry answers: {loading:?}"
+    );
+    use koru_url_scheme::directory_integration::{Handler, State};
+    state.folders = Some(Ok(State {
+        path_present: true,
+        path_owned: false,
+        path_needed: true,
+        folders: [Handler::Absent, Handler::Absent],
+        file: Handler::Absent,
+    }));
+    let read = folder_rows(&state);
+    assert!(read.iter().any(|(_, enabled, ask)| {
+        *enabled && *ask == Some(TrayAsk::RegisterDirectoryIntegration)
+    }));
+    state.folders_busy = true;
+    assert!(
+        folder_rows(&state)
+            .iter()
+            .filter(|(_, _, ask)| ask.is_some())
+            .all(|(_, enabled, _)| !enabled)
+    );
+    state.surfaces.folders = false;
+    assert!(folder_rows(&state).is_empty());
 }

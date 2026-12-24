@@ -28,6 +28,44 @@ fn the_panel_is_centred_and_stays_on_screen() {
 }
 
 #[test]
+fn custom_tile_colors_preview_cancel_and_save_for_both_identity_types() {
+    for profile in [false, true] {
+        let mut engine = TextEngine::new();
+        let mut m = if profile {
+            EmojiColorPanel::for_profile_draft(&mut engine, "Test", None, None)
+        } else {
+            EmojiColorPanel::for_draft(&mut engine, "Test", None, None)
+        };
+        let custom = m
+            .swatch_rect(m.panel(VP), EmojiColorPanel::swatch_count() - 1)
+            .unwrap();
+        press(&mut m, &mut engine, custom);
+        let layout = m.color_popover.as_ref().unwrap().layout(&mut engine, VP);
+        press(&mut m, &mut engine, layout.sv);
+        let preview = m.color_preview.clone().unwrap();
+        assert!(preview.starts_with('#'));
+        assert!(m.color.is_none());
+        m.key(
+            &mut engine,
+            &Key::Named(NamedKey::Escape),
+            None,
+            ModifiersState::empty(),
+        );
+        assert!(m.color_popover.is_none() && m.color_preview.is_none() && m.color.is_none());
+        press(&mut m, &mut engine, custom);
+        press(&mut m, &mut engine, layout.sv);
+        press(&mut m, &mut engine, layout.done_button);
+        assert_eq!(m.color.as_deref(), Some(preview.as_str()));
+        assert!(theme::workspace_color(&preview).is_some());
+        let Outcome::Save { color, .. } = m.take() else {
+            panic!("save")
+        };
+        assert_eq!(color, Some(preview));
+        koru_ui::color_popover::ColorHistory::default().restore();
+    }
+}
+
+#[test]
 fn every_swatch_hits_back_to_itself() {
     let (m, mut engine) = modal();
     let panel = m.panel(VP);

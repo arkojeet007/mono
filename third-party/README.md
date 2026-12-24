@@ -13,11 +13,12 @@ The manifest has two kinds of entry:
 
 - **`crate`**: a crates.io release that Koru changes. `onenote_parser` 2.0.0,
   `sherpa-onnx` / `sherpa-onnx-sys` 1.13.6, `merman-render` 0.9.0, `winit`
-  0.30.13, and [`oar-ocr` 0.10.2](patches/oar-ocr.md). Each is
+  0.30.13, [`oar-ocr` 0.10.2](patches/oar-ocr.md), and `parley` 0.11.1
+  ([CRLF and ICU4X patch notes](patches/parley.md)). Each is
   placed, patched, in `third-party/crates/<name>/`, and the workspace
   `Cargo.toml` names it there by path (`onenote_parser`) or through
   `[patch.crates-io]` (the sherpa-onnx pair, `merman-render`, `winit` and
-  `oar-ocr`).
+  `oar-ocr` and `parley`).
 - **`file`**: an upstream file used as it is, placed at its own path in the
   tree, which is gitignored. The TypeScript grammar `koru-blocks` compiles in
   (`crates/koru-blocks/assets/TypeScript.sublime-syntax`, from bat v0.24.0) and
@@ -102,7 +103,8 @@ jar's sha256 must equal the one Gradle publishes beside the release
 
 Each crate keeps its own license, which its `.crate` carries:
 `onenote_parser` is MPL-2.0, the sherpa-onnx crates are Apache-2.0 and
-`merman-render` is MIT OR Apache-2.0; `winit` and `oar-ocr` are Apache-2.0. Koru's patches are under the license of
+`merman-render` and `parley` are MIT OR Apache-2.0; `winit` and `oar-ocr` are
+Apache-2.0. Koru's patches are under the license of
 the code they change. The grammar and the
 Gradle wrapper are Apache-2.0. The license texts that ship in every package are
 in `crates/koru-release/licences/`;

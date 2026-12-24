@@ -362,9 +362,24 @@ impl Tray {
             relay: super::relay_state(),
             relay_status: super::relay_connection(),
             links: super::url_scheme_state(),
+            folders: None,
+            folders_busy: false,
             about: super::about_line(info.version, info.build_number, info.build_label()),
             about_enabled: super::release_notes_url().is_some(),
         };
+        // The registry read for the folder menus is off this thread; its
+        // answer comes back as an event. An isolated agent owns the menus
+        // too, with its `--root` in them, so a right-click opens its own
+        // stack (the user's note of 2026-12-03).
+        if state.surfaces.folders && !cfg!(test) {
+            let waker = waker.clone();
+            let root = root.map(std::path::Path::to_path_buf);
+            std::thread::spawn(move || {
+                waker.wake(AgentEvent::DirectoryIntegrationChanged(
+                    super::directory_integration_state(root.as_deref()),
+                ))
+            });
+        }
         let menu = Menu::new();
         let mut level = Level::default();
         let mut routes = Routes::new();
@@ -496,6 +511,19 @@ impl Tray {
         if &self.state.links != state {
             self.state.links = state.clone();
         }
+    }
+
+    pub fn set_directory_integration(
+        &mut self,
+        state: &Result<koru_url_scheme::directory_integration::State, String>,
+    ) {
+        self.state.folders = Some(state.clone());
+        self.state.folders_busy = false;
+    }
+
+    /// An enable or disable was asked for: both rows wait for its answer.
+    pub fn directory_integration_pending(&mut self) {
+        self.state.folders_busy = true;
     }
 }
 

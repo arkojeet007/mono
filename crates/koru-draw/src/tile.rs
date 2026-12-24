@@ -43,10 +43,7 @@ fn appearance(color: Option<&str>, p: &theme::Palette) -> (Color, bool) {
     match color {
         None => (p.panel_bg, true),
         Some(name) => (
-            p.workspace_colors
-                .iter()
-                .find(|(n, _)| *n == name)
-                .map_or(p.chip_bg, |(_, c)| *c),
+            theme::workspace_color_in(name, p).unwrap_or(p.chip_bg),
             false,
         ),
     }
@@ -115,9 +112,11 @@ impl Tile<'_> {
                     .unwrap_or('W')
                     .to_uppercase()
                     .to_string(),
-                // The panel's own foreground rather than a guess at contrast
-                // with a colour the user picked.
-                Some(p.text),
+                Some(if self.color.is_some_and(|c| c.starts_with('#')) {
+                    theme::tile_ink(tint)
+                } else {
+                    p.text
+                }),
                 theme::FontWeight::SemiBold,
                 MONOGRAM_OF_TILE,
             ),

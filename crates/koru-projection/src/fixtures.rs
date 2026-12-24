@@ -548,6 +548,7 @@ fn bare(id: &str, text: &str, parent: Option<&str>, ordinal: usize, depth: usize
         mime: None,
         embed: None,
         in_trash: false,
+        place: None,
         runs: Vec::new(),
         attrs: Vec::new(),
     }

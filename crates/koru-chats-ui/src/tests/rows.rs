@@ -36,6 +36,32 @@ fn an_empty_answer_is_the_empty_notice() {
     assert_eq!(rows_of(&mut surface), [Row::Notice(Notice::Empty)]);
 }
 
+#[test]
+fn empty_chats_state_offers_clickable_new_chat_button() {
+    let mut surface = showing(Vec::new());
+    let area = Rect::new(0.0, 0.0, 252.0, 420.0);
+    let mut scene = vello::Scene::new();
+    let mut engine = koru_draw::text::TextEngine::new();
+    surface.draw(
+        &mut scene,
+        vello::kurbo::Affine::IDENTITY,
+        &mut engine,
+        area,
+        TOP,
+    );
+
+    let cta = surface
+        .empty_cta_rect()
+        .expect("empty Chats column lays out a New chat button");
+    assert!(surface.mouse_move(area, TOP, cta.centre().0, cta.centre().1));
+    assert!(surface.mouse_down(area, TOP, cta.centre().0, cta.centre().1));
+    assert!(
+        surface.take_wants_new(),
+        "clicking New chat requests a new chat"
+    );
+    assert!(!surface.take_wants_new(), "one-shot drain");
+}
+
 /// **A service that stops answering is not an empty list.** What was on
 /// screen stays, under a sentence saying why it may be old.
 #[test]

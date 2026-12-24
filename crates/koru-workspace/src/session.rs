@@ -620,7 +620,11 @@ pub struct Instance {
 
 impl Instance {
     pub fn from_args() -> Self {
-        Self::from(std::env::args())
+        Self::from(
+            std::env::args_os()
+                .take_while(|arg| arg != "--")
+                .map(|arg| arg.to_string_lossy().into_owned()),
+        )
     }
 
     /// The testable half of [`Instance::from_args`].
@@ -686,7 +690,11 @@ fn auto_peer() -> String {
 /// Kept for callers that only care about the window slot. New code should ask
 /// for an [`Instance`], which distinguishes the two.
 pub fn peer_from_args() -> String {
-    peer_from(std::env::args())
+    peer_from(
+        std::env::args_os()
+            .take_while(|arg| arg != "--")
+            .map(|arg| arg.to_string_lossy().into_owned()),
+    )
 }
 
 /// The testable half of [`peer_from_args`].

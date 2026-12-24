@@ -1088,7 +1088,6 @@ fn every_published_control_has_a_name_and_answers_a_click() {
     let keys: Vec<Key> = all.iter().filter_map(|node| node.key).collect();
     for key in [
         ROOT,
-        TITLE,
         CLOSE,
         PREVIEW,
         NAME,

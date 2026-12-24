@@ -58,6 +58,15 @@ pub mod bot_tools;
 mod capabilities;
 mod chat_tools;
 pub mod effects;
+mod external_folders;
+pub use external_folders::{
+    ExternalFolders, READ_NAMES as EXTERNAL_FOLDER_READ_TOOLS,
+    WRITE_NAMES as EXTERNAL_FOLDER_WRITE_TOOLS,
+};
+/// What an [`ExternalFolders`] answers when it cannot do what was asked.
+pub use koru_api_client::directory_roots::{
+    PublicError as FolderError, PublicFailure as FolderFailure,
+};
 pub mod hosted;
 pub mod relay_session;
 pub mod relay_wire;
@@ -1337,6 +1346,16 @@ pub struct LocalBackend {
     /// it: `StoreSession::join` re-discovers on each call, which is why
     /// reading a document recovered while listing workspaces did not.
     client: Arc<Mutex<Option<Client>>>,
+    /// **A second connection, for folders on disk** (`external_folders`):
+    /// it names the two folder scopes an agent may hold and nothing else, so
+    /// the main connection keeps the scopes it is given by default. Dialled
+    /// on the first folder tool and dropped when spent, as `client` is.
+    folders: Arc<Mutex<Option<Client>>>,
+    /// **The folders on disk, for a host that is the gateway**: Koru chats
+    /// and Bots run inside the process that holds them, and reach them here
+    /// rather than over a connection to themselves. `None` on the bridge,
+    /// which dials, and on a host with no disk.
+    folder_port: Option<Arc<dyn external_folders::ExternalFolders>>,
     dialer: Option<koru_workspace::store::ClientFactory>,
     embedded: Option<Arc<dyn EmbeddedStore>>,
     /// The install's saved Loro peer this process writes on, so an edit does
@@ -1505,6 +1524,8 @@ impl LocalBackend {
             segment,
             root: root.map(Path::to_path_buf),
             client: Arc::new(Mutex::new(None)),
+            folders: Arc::new(Mutex::new(None)),
+            folder_port: None,
             dialer: None,
             embedded: None,
             uploads: ImageUploads::new(),
@@ -1526,6 +1547,8 @@ impl LocalBackend {
             segment: String::new(),
             root: None,
             client: Arc::new(Mutex::new(None)),
+            folders: Arc::new(Mutex::new(None)),
+            folder_port: None,
             dialer: Some(dialer),
             embedded: None,
             peers: peers::Peers::new(None),
@@ -1561,12 +1584,21 @@ impl LocalBackend {
         self
     }
 
+    /// Answer the folder tools from `port` rather than over a dialled
+    /// connection: for a host that holds the folders on disk itself.
+    pub fn with_external_folders(mut self, port: Arc<dyn ExternalFolders>) -> Self {
+        self.folder_port = Some(port);
+        self
+    }
+
     /// Use the same semantic backend over an in-process bounded Store worker.
     pub fn with_embedded(store: Arc<dyn EmbeddedStore>) -> Self {
         Self {
             segment: String::new(),
             root: None,
             client: Arc::new(Mutex::new(None)),
+            folders: Arc::new(Mutex::new(None)),
+            folder_port: None,
             dialer: None,
             embedded: Some(store),
             peers: peers::Peers::new(None),
@@ -2206,7 +2238,7 @@ impl LocalBackend {
             .into_iter()
             .find(|blob| blob.hash.as_str() == hash.0)
             .map(|blob| blob.size);
-        Ok(json!({
+        let mut file = json!({
             "file_id": entry.id.to_storage(),
             "name": entry.title,
             "mime": mime,
@@ -2216,7 +2248,13 @@ impl LocalBackend {
             // The file's one note as a document id, so `list_files`,
             // `search_files` and `get_file` reveal the link; null when none.
             "note_id": entry.note.map(|note| note.to_storage()),
-        }))
+        });
+        // Where it is kept, as a document says it: the Koru folder it is in,
+        // named by `list_documents`' `folders`; absent at the top.
+        if let Some(parent) = entry.parent {
+            file["parent"] = json!(parent.to_storage());
+        }
+        Ok(file)
     }
 
     /// Mark the document's history at `at`, a frontier the Store holds: the
@@ -3878,11 +3916,20 @@ impl Backend for LocalBackend {
             "list_documents" => {
                 let a: WorkspaceRequest = from(arguments)?;
                 let ws = workspace(&a.workspace_id)?;
-                Ok(json!({
-                    "documents": self.documents(ws)?
-                        .into_iter().filter(|entry| entry.kind == koru_core::explore::KIND_DOCUMENT)
-                        .collect::<Vec<_>>()
-                }))
+                // **The Library's folders are listed, not inferred.** A page's
+                // `parent` names its folder, but a folder with no page in it
+                // was named by nothing, and a folder's own name by nothing at
+                // all (the user, 2026-12-22). `documents` stays what it was:
+                // pages only.
+                let (mut documents, mut folders) = (Vec::new(), Vec::new());
+                for entry in self.documents(ws)? {
+                    match entry.kind.as_str() {
+                        koru_core::explore::KIND_DOCUMENT => documents.push(entry),
+                        koru_core::explore::KIND_FOLDER => folders.push(entry),
+                        _ => {}
+                    }
+                }
+                Ok(json!({ "documents": documents, "folders": folders }))
             }
             "search_documents" => {
                 let a: SearchDocumentsRequest = from(arguments)?;
@@ -3994,6 +4041,14 @@ impl Backend for LocalBackend {
                 let entry = self.ensure_file(ws, id)?;
                 self.file_json(ws, entry)
             }
+            external_folders::LIST_FOLDERS
+            | external_folders::LIST_ENTRIES
+            | external_folders::READ
+            | external_folders::SEARCH
+            | external_folders::WRITE
+            | external_folders::CREATE_FOLDER
+            | external_folders::RENAME
+            | external_folders::RECYCLE => self.invoke_external_folders(tool, arguments),
             "read_file" => {
                 use base64::Engine as _;
                 let a: ReadFileRequest = from(arguments)?;
@@ -7846,7 +7901,7 @@ impl KoruMcp {
     }
     #[tool(
         title = "List Koru documents",
-        description = "List a workspace's documents without opening their content.",
+        description = "List a workspace's documents without opening their content, and its Koru folders (folders, empty ones included); a document's parent is its folder or parent document.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -7992,6 +8047,127 @@ impl KoruMcp {
     )]
     fn read_file(&self, Parameters(a): Parameters<ReadFileRequest>) -> CallToolResult {
         self.call("read_file", a)
+    }
+    #[tool(
+        title = "List folders on disk",
+        description = "List the folders on this computer that a workspace holds (added in Koru as External folder): folder_id, name, path, access. access is read, or read_write where the owner set the folder's MCP access to Read and write. Koru's own folders are in list_documents.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
+    )]
+    fn list_external_folders(&self, Parameters(a): Parameters<WorkspaceRequest>) -> CallToolResult {
+        self.call(external_folders::LIST_FOLDERS, a)
+    }
+    #[tool(
+        title = "List a folder on disk",
+        description = "List what is in a folder on disk: name, path, kind (folder, file, link), bytes. path is relative to the folder with / between names; empty is the folder itself.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
+    )]
+    fn list_external_folder(
+        &self,
+        Parameters(a): Parameters<external_folders::FolderRequest>,
+    ) -> CallToolResult {
+        self.call(external_folders::LIST_ENTRIES, a)
+    }
+    #[tool(
+        title = "Search folders on disk",
+        description = "Search a workspace's folders on disk by name and file text. limit is at most 100 (default 50). Each hit has folder_id and path for read_external_file.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
+    )]
+    fn search_external_files(
+        &self,
+        Parameters(a): Parameters<external_folders::SearchRequest>,
+    ) -> CallToolResult {
+        self.call(external_folders::SEARCH, a)
+    }
+    #[tool(
+        title = "Read a file on disk",
+        description = "Read up to 1 MiB of a file in a folder on disk from offset (default 0): text when it is UTF-8, else base64. Continue from the next offset until eof. fingerprint names the file as read, for write_external_file.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
+    )]
+    fn read_external_file(
+        &self,
+        Parameters(a): Parameters<external_folders::ReadRequest>,
+    ) -> CallToolResult {
+        self.call(external_folders::READ, a)
+    }
+    #[tool(
+        title = "Write a file on disk",
+        description = "Write a whole UTF-8 text file, at most 1 MiB, in a folder whose access is read_write. Without fingerprint it creates a new file and refuses a name that exists. To save over a file, pass the fingerprint read_external_file answered; a file changed since then is refused (changed_on_disk): read it again.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    fn write_external_file(
+        &self,
+        Parameters(a): Parameters<external_folders::WriteRequest>,
+    ) -> CallToolResult {
+        self.call(external_folders::WRITE, a)
+    }
+    #[tool(
+        title = "Create a folder on disk",
+        description = "Create an empty folder at path, in a folder whose access is read_write. The folder it goes in must exist.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    fn create_external_folder(
+        &self,
+        Parameters(a): Parameters<external_folders::EntryRequest>,
+    ) -> CallToolResult {
+        self.call(external_folders::CREATE_FOLDER, a)
+    }
+    #[tool(
+        title = "Rename a file or folder on disk",
+        description = "Rename a file or folder, in a folder whose access is read_write. It stays in the folder it is in and never replaces another item.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    fn rename_external_entry(
+        &self,
+        Parameters(a): Parameters<external_folders::RenameRequest>,
+    ) -> CallToolResult {
+        self.call(external_folders::RENAME, a)
+    }
+    #[tool(
+        title = "Move a file or folder on disk to the Recycle Bin",
+        description = "Move a file or folder to the operating system's Recycle Bin, in a folder whose access is read_write. Nothing is deleted permanently.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    fn recycle_external_entry(
+        &self,
+        Parameters(a): Parameters<external_folders::EntryRequest>,
+    ) -> CallToolResult {
+        self.call(external_folders::RECYCLE, a)
     }
     #[tool(
         title = "Read a Koru document",
@@ -8770,10 +8946,18 @@ mod tests {
             "list_chats",
             "search_chats",
             "read_chat",
+            "list_external_folders",
+            "list_external_folder",
+            "search_external_files",
+            "read_external_file",
+            "write_external_file",
+            "create_external_folder",
+            "rename_external_entry",
+            "recycle_external_entry",
         ] {
             assert!(names.contains(expected), "missing MCP tool {expected}");
         }
-        assert_eq!(names.len(), 30);
+        assert_eq!(names.len(), 38);
     }
 
     fn an_arg(key: &str, op: &str, values: &[&str], kinds: &[&str]) -> AttrFilterArg {
@@ -8898,6 +9082,10 @@ mod tests {
             "search_files",
             "get_file",
             "read_file",
+            "list_external_folders",
+            "list_external_folder",
+            "search_external_files",
+            "read_external_file",
             "read_document",
             "list_document_versions",
             "compare_document_versions",
@@ -8912,6 +9100,10 @@ mod tests {
             "restore_document_version",
             "update_task",
             "delete_task",
+            // Saving over a file replaces its text; the Recycle Bin takes an
+            // item out of its folder.
+            "write_external_file",
+            "recycle_external_entry",
         ];
         let non_idempotent = [
             "add_image",
@@ -8921,6 +9113,12 @@ mod tests {
             "create_task",
             "extract_to_document",
             "save_document_version",
+            // Each of the four answers differently the second time: the name
+            // is taken, the fingerprint is spent, the item is gone.
+            "write_external_file",
+            "create_external_folder",
+            "rename_external_entry",
+            "recycle_external_entry",
         ];
 
         for tool in server.tool_router.list_all() {
@@ -9022,9 +9220,10 @@ mod tests {
             .expect("tools/list over stdio");
         server_task.abort();
 
-        // The router's 30, three view tools, three live mini-app tools, and
-        // eight Person Bot-domain tools (routines: 1, memory: 2, bots: 5).
-        assert_eq!(listed.tools.len(), 44);
+        // The router's 38 (eight of them for folders on disk), three view
+        // tools, three live mini-app tools, and eight Person Bot-domain tools
+        // (routines: 1, memory: 2, bots: 5).
+        assert_eq!(listed.tools.len(), 52);
         assert!(listed.next_cursor.is_none(), "one page when paging is off");
         let line = serde_json::to_string(&json!({"jsonrpc": "2.0", "id": 2, "result": &listed}))
             .expect("reply JSON");
@@ -9163,7 +9362,7 @@ mod tests {
             .map(|tool| tool.name.to_string())
             .collect();
         expected.sort();
-        assert_eq!(expected.len(), 36);
+        assert_eq!(expected.len(), 44);
         assert_eq!(seen, expected, "each tool once, in the router's order");
     }
 
@@ -9346,7 +9545,7 @@ mod tests {
             .into_iter()
             .map(|tool| tool.name)
             .collect();
-        assert_eq!(names.len(), 30);
+        assert_eq!(names.len(), 38);
         let routed: HashSet<String> = KoruMcp::new(Arc::new(Fake), RequestContext::local())
             .tool_router
             .list_all()
@@ -11580,6 +11779,23 @@ mod tests {
             published_node(&doc, block)["diagram"],
             json!({"status": "kind_not_drawn", "kind": "gantt"})
         );
+    }
+
+    /// **A host with no disk has no folders on it**: the hosted, embedded
+    /// Store answers the folder tools plainly rather than dialling a gateway
+    /// it does not have.
+    #[test]
+    fn an_embedded_host_has_no_folders_on_disk() {
+        let store = MemoryStore::new();
+        let backend = store.backend();
+        let error = backend
+            .invoke(
+                &RequestContext::local(),
+                external_folders::LIST_FOLDERS,
+                json!({"workspace_id": store.workspace.to_storage()}),
+            )
+            .unwrap_err();
+        assert_eq!(error.code, "external_folders_unavailable");
     }
 
     /// The whole path an agent takes, through the embedded store: `insert` a
@@ -13976,7 +14192,7 @@ mod tests {
             .await
             .expect("tools/list over stdio");
 
-        assert_eq!(tools.len(), 36);
+        assert_eq!(tools.len(), 44);
         assert!(
             tools
                 .iter()
@@ -14584,6 +14800,8 @@ mod tests {
             hits.push(a_search_hit(koru_core::explore::KIND_DOCUMENT));
             hits.push(a_search_hit(koru_core::explore::KIND_NOTE));
             hits.push(a_search_hit(koru_core::explore::KIND_FILE));
+            // A folder is named by `list_documents`; it has no nodes to find.
+            hits.push(a_search_hit(koru_core::explore::KIND_FOLDER));
             let mut workspace_hit = a_search_hit("");
             workspace_hit.document = None;
             hits.push(workspace_hit);
@@ -15880,3 +16098,5 @@ pub mod native;
 
 #[cfg(test)]
 mod content_projection_tests;
+#[cfg(test)]
+mod koru_folders_tests;

@@ -157,6 +157,16 @@ generates notes. The publisher checks the checkout before building and again
 before signing; it refuses if the source changes or `HEAD` moves. The packaged
 notice names that commit, which must be available in the public repository.
 Local experiments use `dist-local`, which permits uncommitted changes.
+On Windows, `koru.bat dist-local beta 0.0.0-local --installer` also builds
+`dist/cloud/koru-0.0.0-local-windows-x86_64-setup.exe` from the same staged files
+as the ZIP. It requires NSIS 3.08 or later; set `MAKENSIS` to `makensis.exe`
+if it is not in the default install location or on `PATH`. The installer is
+unsigned unless `KORU_SIGNTOOL_COMMAND` is configured; release credentials are
+not required. `--installer` is rejected on other platforms before building.
+Without the flag, local packaging keeps its usual archive output. Rebuilding
+the same version removes its previous installer and update sidecars too.
+The installer does not enable signed updates: `--sign-update` remains the
+separate local updater rehearsal option.
 
 Rust is pinned in `rust-toolchain.toml`, and packaging uses the checked-in
 `Cargo.lock` with `--locked`. CI packages a build without private configuration

@@ -9,7 +9,8 @@
 //! "none" value and is drawn hollow.
 
 use koru_draw::geometry::Rect;
-use koru_draw::{inspect, scene, theme};
+use koru_draw::text::TextEngine;
+use koru_draw::{icons, inspect, scene, theme};
 use vello::Scene;
 use vello::kurbo::Affine;
 use vello::peniko::Color;
@@ -100,6 +101,88 @@ impl Swatch {
                 theme::BORDER_W,
                 &shape,
             ),
+        }
+        Self::draw_rings(
+            canvas,
+            root,
+            rect,
+            Self::RADIUS,
+            selected,
+            hovered,
+            focused,
+            alpha,
+        );
+    }
+
+    /// Show the last custom color or a bordered `+` if none is saved.
+    /// The selection ring is independent so a preset can be active.
+    #[allow(clippy::too_many_arguments)]
+    #[track_caller]
+    pub fn draw_custom(
+        canvas: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        rect: Rect,
+        custom_color: Option<Color>,
+        selected: bool,
+        hovered: bool,
+        focused: bool,
+        alpha: f32,
+    ) {
+        let _component = inspect::scope(
+            "KoruSwatch",
+            "component",
+            root,
+            scene::rect(rect.x, rect.y, rect.w, rect.h),
+            |r| {
+                r.property(
+                    "implementation",
+                    "koru_ui::swatch::Swatch",
+                    "shared implementation",
+                );
+                r.property(
+                    "color",
+                    custom_color.map_or("custom (+)", |_| "custom").to_owned(),
+                    "caller value",
+                );
+                r.property(
+                    "selected / hovered / focused",
+                    format!("{selected} / {hovered} / {focused}"),
+                    "instance state",
+                );
+                r.property("docs", "docs/features/koruui/COMPONENTS.md", "catalog");
+            },
+        );
+        let p = theme::p();
+        let shape = scene::rrect(rect.x, rect.y, rect.w, rect.h, Self::RADIUS);
+        match custom_color {
+            Some(color) => {
+                scene::fill(canvas, root, color.multiply_alpha(alpha), &shape);
+                // Subtle hairline so very light or dark custom colors stay
+                // bounded against the card background.
+                scene::stroke(
+                    canvas,
+                    root,
+                    p.text.multiply_alpha(0.14 * alpha),
+                    theme::BORDER_W,
+                    &shape,
+                );
+            }
+            None => {
+                let bg = if hovered { p.hover_tint } else { p.panel_bg };
+                scene::fill(canvas, root, bg.multiply_alpha(alpha), &shape);
+                scene::stroke(
+                    canvas,
+                    root,
+                    p.control_border.multiply_alpha(alpha),
+                    theme::BORDER_W,
+                    &shape,
+                );
+                let plus = engine.icon_layout(icons::PLUS, 12.0);
+                let (x, y) = scene::centre_in(&plus, rect);
+                let ink = if hovered { p.text } else { p.text_dim };
+                scene::draw_layout(canvas, root, &plus, x, y, Some(ink.multiply_alpha(alpha)));
+            }
         }
         Self::draw_rings(
             canvas,

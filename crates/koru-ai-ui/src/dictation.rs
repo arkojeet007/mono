@@ -873,10 +873,15 @@ impl ChatSurface {
             return;
         }
         let p = theme::p();
-        let hovered = mic.contains(self.pointer.0, self.pointer.1);
+        let disabled = self.awaiting_model();
         let shape = scene::rrect(mic.x, mic.y, mic.w, mic.h, mic.h * 0.5);
-        scene::fill(canvas, root, p.code_bg, &shape);
-        if hovered {
+        let (fill, ink) = if disabled {
+            (p.row_selected, p.text_dim)
+        } else {
+            (p.code_bg, p.text)
+        };
+        scene::fill(canvas, root, fill, &shape);
+        if !disabled && mic.contains(self.pointer.0, self.pointer.1) {
             scene::fill(canvas, root, p.hover_tint, &shape);
         }
         let glyph = self
@@ -888,7 +893,7 @@ impl ChatSurface {
             &glyph,
             mic.x + (mic.w - glyph.width()) * 0.5,
             mic.y + (mic.h - glyph.height()) * 0.5,
-            Some(p.text),
+            Some(ink),
         );
     }
 
@@ -921,6 +926,9 @@ impl ChatSurface {
         let mic = self.mic_button()?;
         if !mic.contains(x, y) {
             return None;
+        }
+        if self.awaiting_model() {
+            return Some(true);
         }
         self.dictation.wants = true;
         self.dictation.tooltip.clear();
@@ -965,6 +973,11 @@ impl ChatSurface {
         let after = self.dictation_target_at(x, y);
         let lang = self.lang;
         let tip = after.map(|(key, anchor)| match key {
+            TIP_MIC if self.awaiting_model() => TooltipContent::new(
+                key,
+                anchor,
+                koru_i18n::t(lang, koru_i18n::Key::AiSelectModelFirst),
+            ),
             TIP_MIC => {
                 TooltipContent::new(key, anchor, koru_i18n::t(lang, koru_i18n::Key::AiDictate))
                     .with_optional_shortcut(koru_keys::show_hint(

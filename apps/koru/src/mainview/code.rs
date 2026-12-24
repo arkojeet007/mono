@@ -266,6 +266,7 @@ impl MainView {
         }
         let mut changed = false;
         self.sync_code_visibility();
+        self.code.refresh.mark_slow(now);
 
         // 1. Poll off-thread *Start agent* completion.
         if let Some(finished) = self.code.poll_start_agent() {
@@ -381,22 +382,20 @@ impl MainView {
         changed
     }
 
-    /// Whether the focused group already has a Koru Projects tab open
-    /// (`CodeHome`, a Code project/worktree `AiChat`, or a project-linked `Session`).
-    pub(super) fn has_open_code_tab(&self) -> bool {
-        self.tabs().iter().any(|tab| match &tab.view {
-            TabView::CodeHome(_) => true,
-            TabView::AiChat(chat) => chat.shown_chat_id().is_some_and(|cid| {
-                let s = cid.to_string();
-                self.code
-                    .header_for_chat(&s, |pid| {
-                        self.explore.agent_project_name(pid).map(str::to_owned)
-                    })
-                    .is_some()
-            }),
-            TabView::Session(sess) => self.session_project_and_folder(sess).is_some(),
-            _ => false,
-        })
+    /// Ask the shell for a folder to open as a project — the single action
+    /// behind *Open a folder*, the `Projects` heading's `+`, and the empty
+    /// `No projects yet` card.
+    pub(super) fn request_open_project_folder(&mut self) -> bool {
+        if !koru_features::code() {
+            return false;
+        }
+        self.project_folder_ask = Some(ProjectFolderAsk::OpenProject);
+        self.ask_pane(koru_workspace_host::PaneRequest::ChooseProjectFolder {
+            title: koru_i18n::code::t(crate::format::lang(), koru_i18n::code::Key::OpenFolder)
+                .to_owned(),
+            start: None,
+        });
+        true
     }
 
     /// Open or focus the singleton **Open project** (`CodeHomeView`) tab.
@@ -637,6 +636,14 @@ impl MainView {
             Some(id) => id,
             None => {
                 let Some(sender) = self.session_verbs() else {
+                    if !self.panes.iter_groups().any(|(_, group)| {
+                        group
+                            .tabs()
+                            .iter()
+                            .any(|tab| matches!(tab.view, TabView::CodeHome(_)))
+                    }) {
+                        self.open_code_home_tab(true);
+                    }
                     self.deliver_code_home_error(
                         koru_i18n::code::t(
                             crate::format::lang(),
@@ -663,13 +670,21 @@ impl MainView {
         if self.explore.navigator_mode() != NavigatorMode::Code {
             self.show_navigator(NavigatorMode::Code);
         }
-        // Asked for again: what Git said about it before may be stale, and a
-        // new project has not been asked about at all.
-        self.code.worktrees.remove(&project);
         self.code.opening_project = Some(project);
         self.code.opening_from_link = false;
+        self.explore.reveal_code_item(project, None, None);
+        if known.is_some() {
+            self.refresh_opened_project(project);
+        }
+        true
+    }
+
+    pub(super) fn refresh_opened_project(&mut self, project: ProjectId) -> bool {
+        self.code.refresh.set_visible(true);
+        self.code.refresh.schedule(project, true, Instant::now());
+        let sender = self.session_verbs();
+        self.code.refresh.dispatch(sender.as_ref());
         self.sync_code_surfaces();
-        self.trigger_code_refresh();
         true
     }
 
@@ -694,10 +709,8 @@ impl MainView {
         }
         self.code.opening_project = Some(project);
         self.code.opening_from_link = true;
-        self.sync_code_surfaces();
-        if !self.code.worktrees.contains_key(&project) {
-            self.trigger_code_refresh();
-        }
+        self.explore.reveal_code_item(project, None, None);
+        self.refresh_opened_project(project);
         let _ = self.show_opened_project();
         true
     }
@@ -709,15 +722,25 @@ impl MainView {
         let Some(project) = self.code.opening_project else {
             return false;
         };
+        if !self.code.refresh.is_visible() {
+            return false;
+        }
         let Some(root) = self.explore.agent_project_root(project).map(str::to_owned) else {
             // Not in the catalog yet: the session service has not answered.
             return false;
         };
+        // Cached rows are usable while refreshing. Don't auto-start a task
+        // based on stale folder metadata, or retry a failed read every frame.
+        if self.code.refresh.discovery.contains_key(&project)
+            && (!self.code.opening_from_link || !self.code.worktrees.contains_key(&project))
+        {
+            return false;
+        }
         let home = match self.code.worktrees.get(&project) {
             None => {
                 // Known, and not asked about: a refresh that left before the
                 // project existed did not include it.
-                self.trigger_code_refresh();
+                self.refresh_opened_project(project);
                 return false;
             }
             Some(WorktreeListOutcome::Worktrees { worktrees, .. }) => worktrees
@@ -826,15 +849,7 @@ impl MainView {
             changed = true;
             match action {
                 CodeHomeAction::OpenFolder => {
-                    self.project_folder_ask = Some(ProjectFolderAsk::OpenProject);
-                    self.ask_pane(koru_workspace_host::PaneRequest::ChooseProjectFolder {
-                        title: koru_i18n::code::t(
-                            crate::format::lang(),
-                            koru_i18n::code::Key::OpenFolder,
-                        )
-                        .to_owned(),
-                        start: None,
-                    });
+                    self.request_open_project_folder();
                 }
                 CodeHomeAction::ChangeWorktreeFolder { start } => {
                     self.project_folder_ask = Some(ProjectFolderAsk::WorktreeFolder);
@@ -1409,13 +1424,14 @@ impl MainView {
             return None;
         }
         // A creation in flight is asked about sooner than the list is reread.
-        match (
+        [
             self.code.refresh.next_deadline(),
+            self.code.refresh.slow_deadline(),
             self.code.create_poll_deadline(),
-        ) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     /// Push Code worktrees, statuses and open-chat activity to `ExploreView` and
@@ -1815,6 +1831,7 @@ impl MainView {
         }
         if self.explore.set_code_projection_inputs(
             self.code.worktrees.clone(),
+            self.code.refresh.discovery.clone(),
             self.code.statuses.clone(),
             chat_activity,
             self.code.row_errors.clone(),
@@ -2299,7 +2316,16 @@ impl MainView {
             && matches!(wt.head, koru_session_protocol::WorktreeHead::Branch { .. });
         let can_remove = !wt.home && !wt.locked;
         let has_github = self.project_github_url(project_id).is_some();
-        let items = context_menu::worktree_items(!wt.missing, can_rename, can_remove, has_github);
+        let can_reset_sessions = self
+            .explore
+            .has_custom_code_worktree_session_order(project_id, &path);
+        let items = context_menu::worktree_items(
+            !wt.missing,
+            can_rename,
+            can_remove,
+            has_github,
+            can_reset_sessions,
+        );
         if items.is_empty() {
             return false;
         }

@@ -529,6 +529,7 @@ impl Case {
                 authority: secret.clone(),
             },
             store: memory.client(),
+            folders: Some(Arc::new(matrix::Disk::attached_to(home))),
             incarnation: Uuid::new_v4(),
         };
         let mut args = json!({"workspace_id":ws,"document_id":page,"operation_id":operation,"base_revision":revision(&doc)});

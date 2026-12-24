@@ -277,6 +277,21 @@ pub enum ShortcutId {
     /// The plain primary `S` is free at every layer: the editor binds only its
     /// shifted form, which is Strikethrough.
     SaveSnapshot,
+    /// Save a local text file from the notepad pane. The container yields its
+    /// snapshot action while this pane owns keyboard focus.
+    SaveDirectoryFile,
+    DirectoryRootMenu,
+    DirectoryRootMenuKey,
+    /// Fold every row of the Library column, while it holds the keyboard.
+    ///
+    /// **The editor's Subscript is the same keys.** Only one of them has the
+    /// keyboard: the column's folds while focus is in the column, the
+    /// editor's mark while it is in the text.
+    LibraryCollapseAll,
+    /// Open every row of the Library column, while it holds the keyboard:
+    /// `Ctrl+Shift++`, the key the editor's Superscript is on, for the same
+    /// reason as [`LibraryCollapseAll`](Self::LibraryCollapseAll).
+    LibraryExpandAll,
     /// Open the **Move to…** picker. Resolved from the **physical** `KeyM` in
     /// the shell: on Windows Ctrl+M is the same ASCII byte as Enter (`0x0D`),
     /// so a logical-key binding would steal Ctrl+Enter.
@@ -924,11 +939,55 @@ pub const REGISTRY: &[Shortcut] = &[
         "Assign to Bot",
         Chord::new(On::Letter('a'), PRIMARY_SHIFT),
     ),
+    Shortcut {
+        shares_chord_with: Some(ShortcutId::SaveDirectoryFile),
+        ..s(
+            ShortcutId::SaveSnapshot,
+            Layer::Container,
+            "Save or rename a snapshot",
+            Chord::new(On::Letter('s'), PRIMARY),
+        )
+    },
+    Shortcut {
+        // The focused local-file pane receives Save before the container's
+        // native document snapshot action. Only one target is active.
+        shares_chord_with: Some(ShortcutId::SaveSnapshot),
+        ..s(
+            ShortcutId::SaveDirectoryFile,
+            Layer::View,
+            "Save local text file",
+            Chord::new(On::Letter('s'), PRIMARY),
+        )
+    },
     s(
-        ShortcutId::SaveSnapshot,
+        ShortcutId::DirectoryRootMenu,
+        Layer::View,
+        "Local file or folder context menu",
+        Chord::new(named(NamedKey::F10), SHIFT),
+    ),
+    s(
+        ShortcutId::DirectoryRootMenuKey,
+        Layer::View,
+        "Local file or folder context menu",
+        Chord::new(named(NamedKey::ContextMenu), NONE),
+    ),
+    Shortcut {
+        // The Library column and the text never hold the keyboard at once.
+        shares_chord_with: Some(ShortcutId::Subscript),
+        ..s(
+            ShortcutId::LibraryCollapseAll,
+            Layer::Container,
+            "Collapse all",
+            Chord::new(On::Letter('-'), PRIMARY_SHIFT),
+        )
+    },
+    // `+` as Shift turns `=` into it — how a person names the chord. The
+    // physical key is Superscript's `=`; see `LibraryExpandAll`.
+    s(
+        ShortcutId::LibraryExpandAll,
         Layer::Container,
-        "Save or rename a snapshot",
-        Chord::new(On::Letter('s'), PRIMARY),
+        "Expand all",
+        Chord::new(On::Letter('+'), PRIMARY_SHIFT),
     ),
     s(
         ShortcutId::MoveDocument,

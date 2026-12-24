@@ -1455,7 +1455,7 @@ fn ctrl_shift_e_on_a_bot_tab_reveals_its_bot_in_the_roster() {
         .bots_mut()
         .listed_for_test(vec![other.clone(), scout.clone()]);
     assert!(v.open_bot_tab(scout.clone()));
-    v.explore.show_documents();
+    v.explore.show_library();
 
     assert!(v.focus_or_toggle_sidebar(&w.ws), "the shortcut is answered");
     assert_eq!(v.explore.navigator_mode(), NavigatorMode::Bots);

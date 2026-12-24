@@ -255,7 +255,7 @@ fn the_lab_is_dispatched_before_every_piece_of_ordinary_startup() {
 #[test]
 fn the_dispatch_is_the_parsers_answer_and_never_falls_through() {
     let body = main_body();
-    let parse = position("koru_workspace_host::cli::parse(std::env::args())");
+    let parse = position("koru_workspace_host::cli::parse(std::env::args_os())");
     let dispatch = position("ui_lab::run(");
     assert!(parse < dispatch);
     assert_eq!(

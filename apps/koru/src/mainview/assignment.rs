@@ -244,30 +244,36 @@ impl MainView {
     }
 
     /// **Feed the `@` picker everything the window can link to**: the *New
-    /// chat* row, this workspace's Bots, and the window's chats
-    /// (ADR-000-objectlinks), in that order. Each section is fed only while
-    /// its product is on, so a picker with Bots off and Koru AI on still
-    /// offers chats, and the other way round.
+    /// chat* row, this workspace's Bots, the window's chats, its projects and
+    /// terminals (ADR-000-objectlinks), and the folders kept on disk, in that
+    /// order. Each section is fed only while its product is on, so a picker
+    /// with Bots off and Koru AI on still offers chats, and the other way
+    /// round; a folder on disk is offered wherever one is attached.
     pub(super) fn sync_assignment_picker(&mut self) -> bool {
+        // First, so a mention made on the keystroke that closed the picker
+        // is kept whatever follows.
+        let kept = self.keep_folder_mentions();
         if !self.object_picker_open() {
             self.assignments.picker_open = false;
             self.assignments.threads = None;
-            return false;
+            return kept;
         }
         let (new_chat, chats) = self.chat_picker_sections();
         let bots = self.assignment_picker_section();
         let (projects, terminals) = self.place_picker_sections();
+        let folders = self.folder_picker_section();
         let sections: Vec<ExtraSection> = new_chat
             .into_iter()
             .chain(bots)
             .chain(chats)
             .chain(projects)
             .chain(terminals)
+            .chain(folders)
             .collect();
         let Some(leaf) = self.active_editing_leaf() else {
-            return false;
+            return kept;
         };
-        let changed = leaf.set_entity_extras(sections);
+        let changed = leaf.set_entity_extras(sections) | kept;
         if !koru_features::bots() {
             return changed;
         }
@@ -331,6 +337,7 @@ impl MainView {
                     face: Some(bot.avatar),
                     title: bot.name.clone(),
                     note: None,
+                    folder: None,
                 })
                 .collect(),
             ..Default::default()

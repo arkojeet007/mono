@@ -116,6 +116,8 @@ pub enum LocalDictationGesture {
 /// agent's own idea and a shell has no business naming one.
 #[derive(Clone, Debug)]
 pub enum AgentEvent {
+    /// Off-thread registry work completed; this is a read-back, not an optimistic toggle.
+    DirectoryIntegrationChanged(Result<koru_url_scheme::directory_integration::State, String>),
     /// One of Agent's two named global actions was pressed. Search carries a
     /// physical trigger so the overlay can quarantine the chord that gave it
     /// focus; Dictation carries the registered virtual key so the active-hold
@@ -413,6 +415,10 @@ pub enum TrayAsk {
     /// Stop opening `koru://` links. Offered only when this build is the one
     /// registered: removing somebody else's is not ours to do.
     UnregisterUrlScheme,
+    /// Explicit per-user PATH and single-folder menu integration.
+    RegisterDirectoryIntegration,
+    /// Remove only this installation's owned PATH/menu entries.
+    UnregisterDirectoryIntegration,
     /// Act on the **Voice input** row, whatever it currently says.
     ///
     /// **One ask for four labels**, and the loop re-reads the state rather than
@@ -465,6 +471,7 @@ impl AgentEvent {
             Self::Hotkey(..) => "Hotkey",
             Self::GlobalDictationChanged(_) => "GlobalDictationChanged",
             Self::SettingsChanged => "SettingsChanged",
+            Self::DirectoryIntegrationChanged(_) => "DirectoryIntegrationChanged",
             Self::GlobalConsentRefreshed { .. } => "GlobalConsentRefreshed",
             Self::LocalDictation(..) => "LocalDictation",
             Self::HotkeyRegistered { .. } => "HotkeyRegistered",

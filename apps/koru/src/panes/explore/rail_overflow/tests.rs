@@ -103,7 +103,7 @@ fn short_rail_keeps_fixed_controls_and_promotion_does_not_save_or_drag() {
         let original = view.rail_modes();
         let active = *original.last().unwrap();
         view.set_navigator_mode(active);
-        for height in [554.0, 600.0, 900.0] {
+        for height in [514.0, 600.0, 900.0] {
             let rail = Rect::new(0.0, 46.0, theme::RAIL_W, height);
             let controls = view.rail_controls(rail);
             // The pins in their saved order, the unpinned open workspace
@@ -126,7 +126,7 @@ fn short_rail_keeps_fixed_controls_and_promotion_does_not_save_or_drag() {
             );
             assert_eq!(view.rail_modes(), original);
             assert_eq!(view.rail_order_storage(), "");
-            if height == 554.0 {
+            if height == 514.0 {
                 assert!(controls.contains(&apps_rail::Hit::Overflow));
                 let square = rects
                     .apps

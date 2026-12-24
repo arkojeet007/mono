@@ -219,6 +219,7 @@ impl MainView {
             })
             .collect();
         if let Some(workspace) = workspace {
+            places.push(crate::search::library_home_place(workspace));
             if koru_features::tasks() {
                 places.extend(crate::search::queue_places(workspace));
             }
@@ -254,7 +255,48 @@ impl MainView {
                 agent_terminal: label(ProfileKind::Agent),
             }),
             pins: self.pinned_rows(),
+            files: self.recent_directory_files(),
         }
+    }
+
+    /// The files on disk this window opened lately, for Recent, each with the
+    /// workspace its folder belongs to. A file whose folder the registry no
+    /// longer lists is left out.
+    pub(super) fn recent_directory_files(&self) -> Vec<koru_search_ui::DirectoryRecent> {
+        let Some(snapshot) = &self.directory_ui.snapshot else {
+            return Vec::new();
+        };
+        self.directory_files
+            .recents
+            .as_slice()
+            .iter()
+            .filter_map(|file| {
+                let root = snapshot
+                    .roots
+                    .iter()
+                    .find(|binding| binding.root.id == file.root())?;
+                let target = koru_api_client::directory_roots::DirectoryTarget {
+                    root: file.root(),
+                    relative: file.relative_path().clone(),
+                };
+                let place = root
+                    .root
+                    .path
+                    .to_path_buf()
+                    .ok()
+                    .and_then(|path| {
+                        path.file_name()
+                            .map(|name| name.to_string_lossy().into_owned())
+                    })
+                    .unwrap_or_default();
+                Some(koru_search_ui::DirectoryRecent {
+                    workspace: root.root.workspace,
+                    name: super::directory_files::file_name(&target),
+                    target,
+                    place,
+                })
+            })
+            .collect()
     }
 
     /// The shells and agents running for this window to go to: the

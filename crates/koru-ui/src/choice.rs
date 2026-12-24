@@ -99,6 +99,25 @@ impl Choice {
         &self.labels
     }
 
+    /// The same answer the keyboard and drawn focus ring currently address.
+    pub fn focused_answer(&self) -> Option<usize> {
+        self.focus
+    }
+
+    /// Focus a real answer, including for native accessibility actions.
+    pub fn focus_answer(&mut self, index: usize) -> bool {
+        if index >= self.labels.len() {
+            return false;
+        }
+        self.focus = Some(index);
+        true
+    }
+
+    /// Answer rectangles shared by drawing, hit testing, and semantic projection.
+    pub fn answer_bounds(&self, engine: &mut TextEngine, viewport: (f32, f32)) -> Vec<Rect> {
+        self.targets(engine, viewport)
+    }
+
     // ---------------------------------------------------------- geometry
 
     fn text_w(panel_w: f32) -> f32 {
@@ -298,6 +317,20 @@ impl Choice {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accessibility_focus_uses_keyboard_answer_and_rejects_missing_button() {
+        let mut choice = Choice::new("Choose", "A folder")
+            .answer("Add")
+            .answer("Cancel");
+        assert!(choice.focus_answer(1));
+        assert_eq!(choice.focused_answer(), Some(1));
+        assert!(!choice.focus_answer(2));
+        assert_eq!(
+            choice.key(&Key::Named(NamedKey::Enter)),
+            ChoiceOutcome::Chosen(1)
+        );
+    }
 
     fn three() -> Choice {
         Choice::new("Close support?", "What should happen to the chat?")

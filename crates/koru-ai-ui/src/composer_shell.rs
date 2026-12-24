@@ -100,6 +100,7 @@ pub(crate) fn layout_with_controls(
     inline: bool,
     plus_name: &str,
     send_name: &str,
+    awaiting_model: bool,
     right: RightControls<'_>,
     review: Option<(&str, f32)>,
 ) -> Shell {
@@ -171,6 +172,7 @@ pub(crate) fn layout_with_controls(
                     .w(Length::Runtime(BUTTON_H, "action button height"))
                     .h(Length::Runtime(BUTTON_H, "action button height"))
                     .id(MICROPHONE)
+                    .disabled(awaiting_model)
                     .hit()
                     .action(Action::Click)
                     .semantics(Role::Button)
@@ -203,6 +205,7 @@ pub(crate) fn layout_with_controls(
         .w(Length::Runtime(BUTTON_H, "send action width"))
         .h(Length::Runtime(BUTTON_H, "action button height"))
         .id(SEND)
+        .disabled(awaiting_model)
         .hit()
         .focusable()
         .action(Action::Click)
@@ -245,6 +248,7 @@ pub(crate) fn layout_with_review(
         inline,
         plus_name,
         send_name,
+        false,
         RightControls::Idle {
             microphone: microphone_name,
         },

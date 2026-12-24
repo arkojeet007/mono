@@ -55,6 +55,26 @@ pub fn native_store_backend(
     })))
 }
 
+/// [`native_store_backend`] on a host that holds folders on disk: the same
+/// checked Store, and the folder tools answered by `folders`. The authority
+/// decides which workspace a call may name; the gateway behind `folders`
+/// decides what a folder takes.
+pub fn native_folder_store_backend(
+    client: StoreWorkerClient,
+    authority: NativeStoreAuthority,
+    folders: Arc<dyn koru_mcp_server::ExternalFolders>,
+) -> Arc<LocalBackend> {
+    Arc::new(
+        LocalBackend::with_embedded(Arc::new(NativeStore {
+            client,
+            authority,
+            required_tags: Vec::new(),
+            task_writes: None,
+        }))
+        .with_external_folders(folders),
+    )
+}
+
 /// Only the trusted page executor supplies the resolved tags. A live
 /// recheck at the fence keeps a deleted tag out of the page.
 pub fn native_page_store_backend(

@@ -324,6 +324,8 @@ impl SearchReader {
                                                 document: entry.id,
                                                 title: entry.title,
                                                 is_file: entry.kind == "file",
+                                                is_folder: entry.kind
+                                                    == super::entity_search::FOLDER_KIND,
                                             },
                                         )
                                     }));

@@ -59,6 +59,11 @@ pub enum TabView {
     /// Link dialog's Linked devices tab (ADR-449-onemanagetab).
     /// Send feedback — a form, never a document.
     Feedback(crate::feedback::FeedbackView),
+    /// A **folder**, opened as the grid of what it holds (Library PLAN.final
+    /// §5.3). A document tab like a canvas's — `document_view` builds it from
+    /// the manifest kind — with an arm of its own for the Trash's reason: it
+    /// has no body and no rows to edit.
+    Library(Box<crate::library_page::LibraryPage>),
     /// Koru Projects home (*Open a project* / *Set up project*).
     CodeHome(crate::code::home::CodeHomeView),
     /// Koru Projects Worktree Overview (*Worktree · Sessions* / *No sessions*).
@@ -80,6 +85,8 @@ pub enum TabView {
     /// arm for the module docs' reason: it has no rows and no `Body`, so
     /// `Editing::parts` could only panic below.
     Diff(crate::diff::DiffView),
+    /// A live file buffer, identified by a device-local directory target.
+    Notepad(crate::notepad_view::NotepadView),
     /// Koru AI, hosted as a tab rather than in the right-hand pane.
     AiChat(AiChatView),
     /// **A Bot's tab** (Bots P1.8 S4): a header over the Bot's own
@@ -221,6 +228,7 @@ impl TabView {
             | Self::NewTab(_)
             | Self::Reminders(_)
             | Self::Trash(_)
+            | Self::Library(_)
             | Self::Bot(_)
             | Self::Run(_)
             | Self::Feedback(_)
@@ -244,6 +252,7 @@ impl TabView {
             Self::Socials(view) => view.is_dragging(),
             Self::Settings(view) => view.manage_visible() && view.manage.is_dragging(),
             Self::Diff(d) => d.is_dragging(),
+            Self::Notepad(view) => view.is_dragging(),
             // A pan, a card move, a resize, an arrow being drawn, or a text
             // drag in the name prompt or the dialog.
             Self::Canvas(c) => c.is_dragging(),
@@ -275,8 +284,10 @@ impl TabView {
     /// — so a pointer parked over the sidebar would otherwise leave a row lit
     /// underneath it.
     pub fn clear_hover(&mut self) {
-        if let Self::Leaf(l) = self {
-            l.view_mut().hover = None;
+        match self {
+            Self::Leaf(l) => l.view_mut().hover = None,
+            Self::Session(s) => s.clear_hover(),
+            _ => {}
         }
     }
 
@@ -301,6 +312,7 @@ impl TabView {
             Self::MiniApp(app) => app.adopt_cheap(ws),
             Self::Welcome(w) => w.adopt(ws),
             Self::Trash(t) => koru_workspace_host::View::adopt(t, ws),
+            Self::Library(l) => koru_workspace_host::View::adopt(l.as_mut(), ws),
             Self::Tasks(t) => koru_workspace_host::View::adopt(t, ws),
             // The page's rows are fed presentation data, not a document:
             // nothing under it can have changed.
@@ -318,7 +330,7 @@ impl TabView {
             | Self::NewTab(_) => {}
             // A diff is over two retained snapshots; the live document
             // changing does not change what was compared.
-            Self::Diff(_) => {}
+            Self::Diff(_) | Self::Notepad(_) => {}
             // The AI chat surface reads its own state through the background
             // reader; live document changes do not alter what it shows.
             Self::AiChat(_) | Self::Bot(_) => {}
@@ -374,6 +386,7 @@ impl TabView {
             Self::Welcome(_)
             | Self::Settings(_)
             | Self::Home(_)
+            | Self::Notepad(_)
             | Self::NewTab(_)
             | Self::Diff(_)
             | Self::AiChat(_)
@@ -397,6 +410,8 @@ impl TabView {
             // The one arm that is not `false`: the Trash reads its listing here,
             // which is what makes a background Trash tab cost a bool.
             Self::Trash(t) => t.catch_up(ws),
+            // A folder page is fed by the container from each listing push.
+            Self::Library(_) => false,
             // …and the second: the Tasks tab folds its answered page here, so
             // a background one costs a bool exactly as the Trash tab does.
             Self::Tasks(t) => t.catch_up(ws),
@@ -425,6 +440,7 @@ impl TabView {
             Self::MiniApp(app) => View::reseat(app.as_mut(), ws),
             Self::Welcome(w) => koru_workspace_host::View::reseat(w, ws),
             Self::Trash(t) => koru_workspace_host::View::reseat(t, ws),
+            Self::Library(l) => koru_workspace_host::View::reseat(l.as_mut(), ws),
             Self::Tasks(t) => koru_workspace_host::View::reseat(t, ws),
             Self::Reminders(r) => koru_workspace_host::View::reseat(r, ws),
             Self::Settings(s) => koru_workspace_host::View::reseat(s, ws),
@@ -438,6 +454,7 @@ impl TabView {
             Self::CodeWorktree(c) => koru_workspace_host::View::reseat(c, ws),
             Self::CodeFile(c) => koru_workspace_host::View::reseat(c, ws),
             Self::Diff(d) => koru_workspace_host::View::reseat(d, ws),
+            Self::Notepad(view) => View::reseat(view, ws),
             Self::AiChat(a) => koru_workspace_host::View::reseat(a, ws),
             Self::Bot(b) => koru_workspace_host::View::reseat(b, ws),
             Self::Socials(a) => koru_workspace_host::View::reseat(a, ws),
@@ -459,6 +476,7 @@ impl TabView {
     pub fn icon(&self) -> Option<char> {
         match self {
             Self::Trash(_) => Some(koru_draw::icons::TRASH),
+            Self::Library(_) => Some(koru_draw::icons::FOLDER),
             Self::Home(_) => Some(koru_draw::icons::HOUSE),
             Self::NewTab(n) if n.searching() => Some(koru_draw::icons::SEARCH),
             Self::NewTab(_) => Some(koru_draw::icons::PLUS),
@@ -472,6 +490,7 @@ impl TabView {
             Self::CodeWorktree(_) => Some(koru_draw::icons::GIT_BRANCH),
             Self::CodeFile(f) => Some(crate::code::files_pane::file_icon_for_name(f.title())),
             Self::Diff(_) => Some(crate::diff::tab_icon()),
+            Self::Notepad(_) => Some(koru_draw::icons::FILE),
             // A chat tab wears its agent once the chat has started (D22),
             // the way a session tab wears its program: a vector brand mark
             // through [`brand`], a glyph mark here, and the chats glyph for a
@@ -562,6 +581,7 @@ impl TabView {
             | Self::Trash(_)
             | Self::Tasks(_)
             | Self::Reminders(_)
+            | Self::Notepad(_)
             | Self::Diff(_)
             | Self::AiChat(_)
             | Self::Bot(_)
@@ -579,6 +599,7 @@ impl TabView {
             | Self::BotMetrics(_)
             | Self::CloudPods(_) => None,
             Self::Canvas(c) => Some(c.root()),
+            Self::Library(l) => View::document_root(l.as_ref()),
             Self::Leaf(l) => View::document_root(l),
         }
     }
@@ -598,8 +619,10 @@ impl TabView {
             | Self::Home(_)
             | Self::NewTab(_)
             | Self::Trash(_)
+            | Self::Library(_)
             | Self::Tasks(_)
             | Self::Reminders(_)
+            | Self::Notepad(_)
             | Self::Diff(_)
             | Self::AiChat(_)
             | Self::Bot(_)
@@ -631,8 +654,10 @@ impl TabView {
             | Self::Home(_)
             | Self::NewTab(_)
             | Self::Trash(_)
+            | Self::Library(_)
             | Self::Tasks(_)
             | Self::Reminders(_)
+            | Self::Notepad(_)
             | Self::Diff(_)
             | Self::AiChat(_)
             | Self::Bot(_)
@@ -665,8 +690,10 @@ impl TabView {
             | Self::Home(_)
             | Self::NewTab(_)
             | Self::Trash(_)
+            | Self::Library(_)
             | Self::Tasks(_)
             | Self::Reminders(_)
+            | Self::Notepad(_)
             | Self::Diff(_)
             | Self::AiChat(_)
             | Self::Bot(_)
@@ -700,8 +727,10 @@ impl TabView {
             | Self::Home(_)
             | Self::NewTab(_)
             | Self::Trash(_)
+            | Self::Library(_)
             | Self::Tasks(_)
             | Self::Reminders(_)
+            | Self::Notepad(_)
             | Self::Diff(_)
             | Self::AiChat(_)
             | Self::Bot(_)
@@ -733,8 +762,10 @@ impl TabView {
             | Self::Home(_)
             | Self::NewTab(_)
             | Self::Trash(_)
+            | Self::Library(_)
             | Self::Tasks(_)
             | Self::Reminders(_)
+            | Self::Notepad(_)
             | Self::Diff(_)
             | Self::AiChat(_)
             | Self::Bot(_)
@@ -774,8 +805,10 @@ impl TabView {
             | Self::Home(_)
             | Self::NewTab(_)
             | Self::Trash(_)
+            | Self::Library(_)
             | Self::Tasks(_)
             | Self::Reminders(_)
+            | Self::Notepad(_)
             | Self::Diff(_)
             | Self::AiChat(_)
             | Self::Bot(_)
@@ -820,8 +853,10 @@ impl TabView {
             | Self::Home(_)
             | Self::NewTab(_)
             | Self::Trash(_)
+            | Self::Library(_)
             | Self::Tasks(_)
             | Self::Reminders(_)
+            | Self::Notepad(_)
             | Self::Diff(_)
             | Self::AiChat(_)
             | Self::Bot(_)
@@ -861,8 +896,10 @@ impl TabView {
             | Self::Home(_)
             | Self::NewTab(_)
             | Self::Trash(_)
+            | Self::Library(_)
             | Self::Tasks(_)
             | Self::Reminders(_)
+            | Self::Notepad(_)
             | Self::Diff(_)
             | Self::AiChat(_)
             | Self::Bot(_)
@@ -900,8 +937,10 @@ impl TabView {
             | Self::Home(_)
             | Self::NewTab(_)
             | Self::Trash(_)
+            | Self::Library(_)
             | Self::Tasks(_)
             | Self::Reminders(_)
+            | Self::Notepad(_)
             | Self::Diff(_)
             | Self::AiChat(_)
             | Self::Bot(_)
@@ -945,6 +984,8 @@ impl TabView {
             | Self::Home(_)
             | Self::NewTab(_)
             | Self::Trash(_)
+            | Self::Library(_)
+            | Self::Notepad(_)
             | Self::Diff(_)
             | Self::Tasks(_)
             | Self::Reminders(_)
@@ -977,8 +1018,10 @@ impl TabView {
             Self::Home(_)
             | Self::NewTab(_)
             | Self::Trash(_)
+            | Self::Library(_)
             | Self::Tasks(_)
             | Self::Reminders(_)
+            | Self::Notepad(_)
             | Self::Diff(_)
             | Self::AiChat(_)
             | Self::Bot(_)
@@ -1034,6 +1077,7 @@ impl TabView {
             | Self::Settings(_)
             | Self::Home(_)
             | Self::Trash(_)
+            | Self::Library(_)
             | Self::Tasks(_)
             | Self::Reminders(_)
             | Self::Feedback(_)
@@ -1046,9 +1090,17 @@ impl TabView {
             // The run views animate nothing: they draw what a run is, and a
             // run changes when the worker says so, not on a timer.
             | Self::Run(_)
-            | Self::Result(_)
-            | Self::RoutineNote(_)
             | Self::Diff(_) => false,
+            // **A page that scrolls says when it is moving.** A result and a
+            // routine's note are read as a page, and a page glides on a wheel
+            // notch and scrolls under a dragged selection. Each view already
+            // answered for its page; the tab answered `false` over it, and
+            // the glide waited for somebody else's frame.
+            Self::Result(r) => View::animating(r),
+            Self::RoutineNote(n) => View::animating(n.as_ref()),
+            // A file: its page in motion, or its text laid out a few blocks
+            // a frame until it all is.
+            Self::Notepad(n) => View::animating(n),
             Self::NewTab(n) => View::animating(n.as_ref()),
             Self::AiChat(a) => View::animating(a),
             Self::Bot(b) => View::animating(b),
@@ -1065,6 +1117,8 @@ impl TabView {
             Self::Ocr(o) => View::maintenance_deadline(o).map(|at| (at, "tab:ocr")),
             Self::Welcome(_)
             | Self::Trash(_)
+            | Self::Library(_)
+            | Self::Notepad(_)
             | Self::Diff(_)
             // A run view wakes on what its worker sends, so it asks for no
             // deadline of its own — an idle run costs no wake.
@@ -1120,6 +1174,8 @@ impl TabView {
             Self::Ocr(o) => View::maintain(o, ws, now),
             Self::Welcome(_)
             | Self::Trash(_)
+            | Self::Library(_)
+            | Self::Notepad(_)
             | Self::Diff(_)
             | Self::Run(_)
             | Self::Result(_)
@@ -1387,6 +1443,37 @@ fn mint_tab_id() -> u64 {
 }
 
 impl Tab {
+    pub fn notepad(view: crate::notepad_view::NotepadView) -> Self {
+        Self {
+            id: mint_tab_id(),
+            label: view.name().to_owned(),
+            view: TabView::Notepad(view),
+            document: None,
+            icon: None,
+            sized: None,
+            draft: None,
+            whats_new: None,
+            home: None,
+            pinned: None,
+            show_title: false,
+            place: None,
+        }
+    }
+
+    pub fn notepad_view(&self) -> Option<&crate::notepad_view::NotepadView> {
+        match &self.view {
+            TabView::Notepad(view) => Some(view),
+            _ => None,
+        }
+    }
+
+    pub fn notepad_view_mut(&mut self) -> Option<&mut crate::notepad_view::NotepadView> {
+        match &mut self.view {
+            TabView::Notepad(view) => Some(view),
+            _ => None,
+        }
+    }
+
     /// What a window opens on, and what is left when the last tab closes.
     ///
     /// There is no permanent tab any more. The outline used to be one, because
@@ -2177,7 +2264,8 @@ impl Tab {
     /// running process with a scrollback, not a view over a document, so
     /// clicking a document while it is active opens the document in a tab of
     /// its own and the session stays exactly as it was. AI chats likewise
-    /// keep their conversation when a document is opened. Trash, Manage,
+    /// keep their conversation when a document is opened. A live file keeps its
+    /// buffer until its explicit close guard runs. Trash, Manage,
     /// What's new and ordinary document tabs are reusable.
     pub fn is_reusable(&self) -> bool {
         !self.is_pinned()
@@ -2188,6 +2276,7 @@ impl Tab {
                     | TabView::Socials(_)
                     | TabView::Session(_)
                     | TabView::AiChat(_)
+                    | TabView::Notepad(_)
                     | TabView::Bot(_)
                     | TabView::MiniApp(_)
                     | TabView::Ocr(_)
@@ -2290,10 +2379,12 @@ impl Tab {
         match &mut self.view {
             TabView::Welcome(v) => v.set_viewport(w, h),
             TabView::Trash(v) => v.set_viewport(w, h),
+            TabView::Library(l) => View::set_viewport(l.as_mut(), w, h),
             TabView::Tasks(v) => v.set_viewport(w, h),
             TabView::MiniApp(app) => View::set_viewport(app.as_mut(), w, h),
             TabView::Reminders(v) => v.set_viewport(w, h),
             TabView::Diff(v) => View::set_viewport(v, w, h),
+            TabView::Notepad(v) => View::set_viewport(v, w, h),
             TabView::Settings(v) => View::set_viewport(v, w, h),
             TabView::Home(v) => View::set_viewport(v, w, h),
             TabView::NewTab(v) => View::set_viewport(v.as_mut(), w, h),

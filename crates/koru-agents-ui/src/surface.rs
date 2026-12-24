@@ -858,6 +858,37 @@ impl<I: SurfaceInteraction> SessionSurface<I> {
         ))
     }
 
+    /// Bounding rectangle of a single-row cell span inside `terminal`, sharing
+    /// the exact `content_rect` and `GridGeometry` arithmetic as
+    /// [`terminal_point`](Self::terminal_point) and [`draw_pane`](Self::draw_pane).
+    pub fn terminal_span_rect(
+        &self,
+        terminal: Rect,
+        row: RowIndex,
+        first_column: u16,
+        columns: u16,
+    ) -> Option<Rect> {
+        if self.raw_switch_pending || columns == 0 {
+            return None;
+        }
+        let content = Self::content_rect(terminal);
+        let geometry = self.view.geometry()?;
+        let left = geometry.cell_rect(CellPoint {
+            row,
+            column: koru_session_protocol::ColumnIndex(first_column),
+        })?;
+        let right = geometry.cell_rect(CellPoint {
+            row,
+            column: koru_session_protocol::ColumnIndex(first_column.saturating_add(columns - 1)),
+        })?;
+        Some(Rect::new(
+            content.x + left.x0 as f32,
+            content.y + left.y0 as f32,
+            (right.x1 - left.x0) as f32,
+            (right.y1 - left.y0) as f32,
+        ))
+    }
+
     /// Draw whichever of the three presentations this surface currently owns.
     /// The order is the invariant: while a raw switch is pending the previous
     /// frame stays on screen — the managed transcript that was there, or the

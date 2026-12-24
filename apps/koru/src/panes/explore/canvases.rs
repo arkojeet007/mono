@@ -52,6 +52,7 @@ impl ExploreView {
         let span = koru_core::timing::Span::start("explore rebuild (canvases)");
         self.rows.clear();
         self.slides.clear();
+        self.row_kinds.clear();
         let keep = self.focus.take();
         let untitled = koru_i18n::t(crate::format::lang(), koru_i18n::Key::DocUntitled);
         for entry in self

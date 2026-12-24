@@ -44,6 +44,7 @@
 //! this. Skipping it is quiet: results from before the restart, and no error
 //! anywhere.
 
+pub mod directory_files;
 pub mod fragments;
 mod fuzzy;
 pub mod lists;

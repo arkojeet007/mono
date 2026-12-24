@@ -97,6 +97,16 @@ fn answer_part(outcome: koru_ui::confirm::Outcome) -> Option<ControlPart> {
 impl MainView {
     /// The blocking surface, alone.
     pub(super) fn blocker_semantics(&self, cx: &Shell, blockers: Blockers) -> SemanticNode {
+        if blockers == Blockers::Prompt(koru_workspace_host::routing::PromptKind::NewDocument)
+            && let Some(node) = self.directory_name_semantics(cx)
+        {
+            return node;
+        }
+        if blockers == Blockers::Modal(koru_workspace_host::routing::ModalKind::Confirm)
+            && let Some(node) = self.directory_modal_semantics(cx)
+        {
+            return node;
+        }
         if blockers == Blockers::Prompt(koru_workspace_host::routing::PromptKind::Delegate)
             && let Some(node) = self
                 .assignment_semantics(cx)
@@ -239,6 +249,16 @@ impl MainView {
         }
         if blockers == Blockers::Modal(koru_workspace_host::routing::ModalKind::ContextMenu)
             && let Some(focus) = self.pin_menu_focus(cx)
+        {
+            return focus;
+        }
+        if blockers == Blockers::Prompt(koru_workspace_host::routing::PromptKind::NewDocument)
+            && let Some(target) = self.directory_name_focus(cx)
+        {
+            return target;
+        }
+        if blockers == Blockers::Modal(koru_workspace_host::routing::ModalKind::Confirm)
+            && let Some(focus) = self.directory_modal_focus(cx)
         {
             return focus;
         }
@@ -425,6 +445,16 @@ impl MainView {
                 if let Some(on) = checked {
                     node = node.with_toggled(on);
                 }
+                // The line above an external folder's removal, which says
+                // its files stay, is no control: a reader hears it as what
+                // the removal is described by.
+                if *action == context_menu::MenuAction::DirectoryRemove {
+                    node = node.with_description(
+                        context_menu::MenuAction::DirectoryRemoveHint
+                            .label()
+                            .to_string(),
+                    );
+                }
                 index += 1;
                 node
             })
@@ -603,6 +633,12 @@ fn prompt_keyword(kind: koru_workspace_host::routing::PromptKind) -> &'static st
 /// id from before the menu opened, and performing it would be the shell acting
 /// on a control the keyboard cannot currently reach.
 pub(super) fn is_blocker_target(view: &MainView, target: Occurrence) -> bool {
+    if view.directory_name_target(target) {
+        return true;
+    }
+    if view.directory_ui.modal() {
+        return view.directory_modal_target(target);
+    }
     if view.assignment_is_target(target)
         || view.routine_creation_is_target(target)
         || view.artifact_is_target(target)

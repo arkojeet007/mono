@@ -5,8 +5,8 @@ mod native;
 pub mod pinned;
 pub use native::{
     NativePageEditScope, NativeStoreAuthority, PageProof, apply_page_edit, native_document_title,
-    native_page_store_backend, native_store_backend, native_task_store_backend, page_present,
-    prove_page_edit,
+    native_folder_store_backend, native_page_store_backend, native_store_backend,
+    native_task_store_backend, page_present, prove_page_edit,
 };
 
 use std::sync::Arc;
@@ -17,7 +17,7 @@ use koru_ai_core::{
 };
 use koru_mcp_server::{
     EmbeddedSeedDocument, EmbeddedSeededDocument, EmbeddedStore, LocalBackend, RequestContext,
-    ToolError, WorkspaceToolExecutor, registry::koru_ai_store_catalog,
+    ToolError, WorkspaceToolExecutor, registry::koru_ai_store_catalog_for,
 };
 use koru_store_core::ids::{DocumentId, HistoryEntryId, WorkspaceId};
 use koru_store_core::model::{Blob, BlobHash, DocumentEntry, Scope, Workspace};
@@ -38,16 +38,46 @@ pub struct StoreToolAdapter {
     definitions: Vec<AiToolDefinition>,
     /// The same Store, for which profile owns a granted workspace.
     store: Arc<WorkerEmbeddedStore>,
+    /// Whether this host holds folders on disk, and so lists their tools.
+    disk_folders: bool,
 }
 
 impl StoreToolAdapter {
     pub fn new(client: StoreWorkerClient) -> Self {
+        Self::build(client, None)
+    }
+
+    /// **For a host that holds folders on disk**: a chat then lists, searches
+    /// and reads the folders of the workspaces it was granted, and changes
+    /// one whose owner set it to read and write. A host given no port lists
+    /// no folder tool, rather than one that can only answer "unavailable".
+    pub fn with_external_folders(
+        client: StoreWorkerClient,
+        folders: Arc<dyn koru_mcp_server::ExternalFolders>,
+    ) -> Self {
+        Self::build(client, Some(folders))
+    }
+
+    pub fn has_external_folders(&self) -> bool {
+        self.disk_folders
+    }
+
+    fn build(
+        client: StoreWorkerClient,
+        folders: Option<Arc<dyn koru_mcp_server::ExternalFolders>>,
+    ) -> Self {
         let store = Arc::new(WorkerEmbeddedStore { client });
-        let backend = Arc::new(LocalBackend::with_embedded(store.clone()));
+        let disk_folders = folders.is_some();
+        let backend = LocalBackend::with_embedded(store.clone());
+        let backend = Arc::new(match folders {
+            Some(folders) => backend.with_external_folders(folders),
+            None => backend,
+        });
         Self {
             store,
+            disk_folders,
             executor: WorkspaceToolExecutor::new(backend),
-            definitions: koru_ai_store_catalog()
+            definitions: koru_ai_store_catalog_for(disk_folders)
                 .into_iter()
                 .map(|tool| AiToolDefinition {
                     name: tool.name,
@@ -445,6 +475,124 @@ mod tests {
             arguments,
             thought_signatures: Vec::new(),
         }
+    }
+
+    /// **A chat is told a workspace's folders, empty ones included**, from
+    /// the real Store: the Library's own folders, with their names and where
+    /// they sit, beside the pages. Before, a chat could only guess at them
+    /// from the pages inside (the user, 2026-12-22).
+    #[test]
+    fn a_chat_lists_the_library_folders_of_a_workspace() {
+        let root = tempfile::tempdir().unwrap();
+        let worker = koru_store_server::StoreWorker::new(
+            koru_store_server::WorkerConfig::embedded(root.path().to_owned(), "internal-debug"),
+        )
+        .spawn()
+        .unwrap();
+        let client = worker.client();
+        let (profile, workspace, research, empty, page) = client
+            .with_store(|store| {
+                let at = Timestamp::from_millis(1);
+                let profile =
+                    store.create_profile("Test", None, None, Locale::parse("en").unwrap(), at)?;
+                let workspace = store.create_workspace(profile.id, "Workspace", at)?.id;
+                let folder = koru_core::explore::KIND_FOLDER;
+                let (research, _) =
+                    store.create_document(workspace, "Research", folder, None, None, at)?;
+                let (empty, _) = store.create_document(
+                    workspace,
+                    "Someday",
+                    folder,
+                    Some(research),
+                    None,
+                    at,
+                )?;
+                let (page, _) = store.create_document(
+                    workspace,
+                    "Findings",
+                    koru_core::explore::KIND_DOCUMENT,
+                    Some(research),
+                    None,
+                    at,
+                )?;
+                Ok::<_, koru_store_core::Error>((profile.id, workspace, research, empty, page))
+            })
+            .unwrap()
+            .unwrap();
+        let adapter = StoreToolAdapter::new(client);
+        let context = execution_context(vec![workspace], Some(profile));
+        let cancellation = Cancellation::default();
+        let listed = adapter
+            .invoke(
+                &context,
+                &call("list_documents", json!({ "workspace_id": workspace })),
+                &cancellation,
+            )
+            .unwrap()
+            .content;
+        let named = |key: &str| {
+            listed[key]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| {
+                    (
+                        entry["title"].as_str().unwrap().to_owned(),
+                        entry
+                            .get("parent")
+                            .map(|parent| parent.as_str().unwrap().to_owned()),
+                    )
+                })
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        let inside = Some(json!(research).as_str().unwrap().to_owned());
+        assert_eq!(
+            named("folders"),
+            [
+                ("Research".to_owned(), None),
+                ("Someday".to_owned(), inside.clone()),
+            ]
+            .into_iter()
+            .collect()
+        );
+        assert_eq!(
+            named("documents"),
+            [("Findings".to_owned(), inside)].into_iter().collect()
+        );
+        let _ = (empty, page);
+
+        // A new page goes into a folder by naming the folder as its parent.
+        let created = adapter
+            .invoke(
+                &context,
+                &call(
+                    "create_document",
+                    json!({
+                        "workspace_id": workspace,
+                        "title": "Later",
+                        "parent_document_id": empty,
+                        "idempotency_key": uuid::Uuid::new_v4(),
+                    }),
+                ),
+                &cancellation,
+            )
+            .unwrap()
+            .content;
+        let listed = adapter
+            .invoke(
+                &context,
+                &call("list_documents", json!({ "workspace_id": workspace })),
+                &cancellation,
+            )
+            .unwrap()
+            .content;
+        let later = listed["documents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["id"] == created["document_id"])
+            .expect("the new page is listed");
+        assert_eq!(later["parent"], json!(empty));
     }
 
     #[test]

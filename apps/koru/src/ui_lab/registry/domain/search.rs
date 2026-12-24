@@ -132,6 +132,9 @@ pub(super) const RECORDS: &[Entry] = &[
             support("koru_search_ui::LauncherSurface::set_availability_warning"),
             support("koru_search_ui::LauncherSurface::set_host_warning"),
             support("koru_search_ui::LauncherSurface::dictation_field"),
+            support("koru_search_ui::LauncherSurface::enable_directory_results"),
+            support("koru_search_ui::LauncherSurface::set_directory_warning"),
+            support("koru_search_ui::LauncherSurface::take_directory_target"),
             support("koru_search_ui::LauncherSurface::take_target"),
             support("koru_search_ui::LauncherSurface::take_window_request"),
             support_with(

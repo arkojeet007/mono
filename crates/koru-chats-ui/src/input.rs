@@ -44,6 +44,13 @@ impl ChatsSurface {
         ctrl: bool,
         shift: bool,
     ) -> bool {
+        if self.chats.is_empty()
+            && self.load == crate::Load::Ready
+            && self.empty_cta.is_some_and(|cta| cta.contains(x, y))
+        {
+            self.ask_new();
+            return true;
+        }
         let Some((row @ Row::Chat(index), rect)) = self.row_at(area, top, x, y) else {
             return true;
         };
@@ -133,6 +140,10 @@ impl ChatsSurface {
     /// A pointer move. `true` when the hover changed — the row, or the
     /// row's button under it.
     pub fn mouse_move(&mut self, area: Rect, top: f32, x: f32, y: f32) -> bool {
+        let on_cta = self.chats.is_empty()
+            && self.load == crate::Load::Ready
+            && self.empty_cta.is_some_and(|cta| cta.contains(x, y));
+        let cta_moved = std::mem::replace(&mut self.empty_cta_hover, on_cta) != on_cta;
         let at = self
             .row_at(area, top, x, y)
             .filter(|(row, _)| row.pressable());
@@ -142,13 +153,14 @@ impl ChatsSurface {
         let button = at.and_then(|(row, rect)| self.button_at(row, rect, x, y));
         let pressed_on = self.hover_button != button;
         self.hover_button = button;
-        moved || pressed_on
+        moved || pressed_on || cta_moved
     }
 
     /// The pointer has left the list.
     pub fn clear_hover(&mut self) -> bool {
         self.hover_button = None;
-        self.hover.take().is_some()
+        let had_cta = std::mem::replace(&mut self.empty_cta_hover, false);
+        self.hover.take().is_some() || had_cta
     }
 
     pub fn hover(&self) -> Option<Row> {

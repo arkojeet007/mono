@@ -812,13 +812,49 @@ impl Workspace {
         &mut self,
         title: &str,
     ) -> Result<koru_core::DocumentId, koru_store_core::errors::Error> {
-        let id = self.register_document_placed(
-            title,
-            (None, None),
-            None,
-            koru_core::explore::KIND_CANVAS,
-        )?;
-        self.seed_new_document(title, koru_core::explore::KIND_CANVAS);
+        self.create_kind_in(title, koru_core::explore::KIND_CANVAS, None)
+    }
+
+    /// Create a **canvas inside `parent`** (a folder the Library has in
+    /// front), or at the root's end when `parent` is `None` — the Library's
+    /// one placement rule (PLAN.final §5.1, Q6).
+    pub fn create_canvas_in(
+        &mut self,
+        title: &str,
+        parent: Option<koru_core::DocumentId>,
+    ) -> Result<koru_core::DocumentId, koru_store_core::errors::Error> {
+        self.create_kind_in(title, koru_core::explore::KIND_CANVAS, parent)
+    }
+
+    /// Create a **folder** — a container that opens as a grid of its contents
+    /// ([`KIND_FOLDER`](koru_core::explore::KIND_FOLDER)) — as the last child
+    /// of `parent`, or at the root's end when `parent` is `None`.
+    ///
+    /// The same registration a page gets, seeded with its title root alone: a
+    /// folder has no body, and the paragraph a page gets would be text nobody
+    /// can see (PLAN.final §4).
+    pub fn create_folder(
+        &mut self,
+        title: &str,
+        parent: Option<koru_core::DocumentId>,
+    ) -> Result<koru_core::DocumentId, koru_store_core::errors::Error> {
+        self.create_kind_in(title, koru_core::explore::KIND_FOLDER, parent)
+    }
+
+    /// Register and seed a document of `kind` as the last child of `parent`,
+    /// or appended at the root.
+    fn create_kind_in(
+        &mut self,
+        title: &str,
+        kind: &str,
+        parent: Option<koru_core::DocumentId>,
+    ) -> Result<koru_core::DocumentId, koru_store_core::errors::Error> {
+        let placement = parent.map_or((None, None), |parent| self.placement_in(parent));
+        let id = self.register_document_placed(title, placement, None, kind)?;
+        if let Some(parent) = parent {
+            self.note_pending_parent(id, parent);
+        }
+        self.seed_new_document(title, kind);
         Ok(id)
     }
 
@@ -1375,6 +1411,16 @@ impl Workspace {
         parent: Option<koru_core::DocumentId>,
         index: usize,
     ) -> Result<bool, koru_store_core::errors::Error> {
+        // **Take what the manifest room has already said first.** A drop names
+        // entries from the last listing pushed; a row that has reached the
+        // socket but not this replica would read as stale below and the drop
+        // would change nothing. The same opportunistic grab
+        // `register_document_placed` makes.
+        if let (Some(session), Some(manifest)) = (&mut self.manifest_session, &mut self.manifest)
+            && session.drain(manifest).unwrap_or(false)
+        {
+            self.entries_changed = true;
+        }
         let manifest = self.manifest.as_mut().ok_or_else(|| {
             koru_store_core::errors::Error::new(
                 koru_store_core::errors::Code::InvalidRequest,
@@ -3284,7 +3330,8 @@ pub fn document(ws: &mut WorkspaceDoc, title: &str) -> Option<NodeId> {
 ///
 /// **A canvas is seeded with its root alone.** Its body is what is put on the
 /// surface, card by card; an empty paragraph under the root would be a card
-/// nobody made, waiting at no position (CANVAS §5). Every other kind that
+/// nobody made, waiting at no position (CANVAS §5). **So is a folder**, which
+/// has no body at all: it opens as a grid of what it holds. Every other kind that
 /// reaches a seed is a page-shaped document — a page, a note — and gets the
 /// paragraph, which is what both seeding paths wrote before canvases existed.
 ///
@@ -3294,7 +3341,11 @@ pub fn document(ws: &mut WorkspaceDoc, title: &str) -> Option<NodeId> {
 /// to disagree about what a canvas starts as.
 pub fn seed_document(doc: &mut WorkspaceDoc, title: &str, kind: &str) -> Option<NodeId> {
     let root = doc.insert(Parent::Root, Node::document(title).ok()?).ok()?;
-    if kind != koru_core::explore::KIND_CANVAS {
+    let title_only = matches!(
+        kind,
+        koru_core::explore::KIND_CANVAS | koru_core::explore::KIND_FOLDER
+    );
+    if !title_only {
         doc.insert(Parent::Node(root), Node::paragraph("").ok()?)
             .ok()?;
     }

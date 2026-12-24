@@ -5,6 +5,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+pub mod directory_roots;
+
 #[cfg(feature = "ai")]
 use koru_ai_core::AiSearchHit;
 #[cfg(feature = "ai")]

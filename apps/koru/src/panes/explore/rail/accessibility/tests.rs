@@ -160,7 +160,7 @@ fn changing_mode_retires_queue_controls_and_refuses_old_actions() {
         )
     ));
     view.focus_tree(context.area);
-    view.show_documents();
+    view.show_library();
     assert!(!view.has_focus());
     assert!(!contains(&view.semantics(&context), target));
     assert!(

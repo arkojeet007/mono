@@ -23,6 +23,7 @@
 //! no preedit composition. Raw shells work fully on that vocabulary; the gaps
 //! are recorded rather than papered over.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::Instant;
 
 use koru_agents_ui::{PaneStatus, SessionSurface, SurfaceFocus};
@@ -147,6 +148,11 @@ pub struct SessionView {
     pointer: (f32, f32),
     /// Whether a press is held, so `mouse_move` can be a drag.
     pressed: bool,
+    /// Current keyboard modifiers pushed by the shell.
+    mods: ModifiersState,
+    /// In-app `koru://` reference clicked in the terminal grid, drained by
+    /// `MainView` after `mouse_up`.
+    pending_open_reference: Option<koru_editor::view_state::Reference>,
     /// Full tab viewport before carving out the optional Koru Projects header & Files pane.
     viewport: (f32, f32),
     /// Session header shown when this terminal belongs to a Koru Projects project (Frame 4).
@@ -228,6 +234,8 @@ impl SessionView {
             engine: TextEngine::new(),
             pointer: (0.0, 0.0),
             pressed: false,
+            mods: ModifiersState::empty(),
+            pending_open_reference: None,
             viewport: (0.0, 0.0),
             code_header: Default::default(),
             code_header_data: None,
@@ -382,6 +390,16 @@ impl SessionView {
         self.pending_files_action.take()
     }
 
+    pub fn take_open_reference(&mut self) -> Option<koru_editor::view_state::Reference> {
+        self.pending_open_reference.take()
+    }
+
+    /// Clear any terminal link hover highlight and URL tooltip (e.g. when the
+    /// pointer leaves this tab).
+    pub fn clear_hover(&mut self) {
+        let _ = self.clear_link_hover();
+    }
+
     fn header_height(&self) -> f32 {
         self.code_header_data
             .as_ref()
@@ -465,12 +483,67 @@ impl SessionView {
         self.surface.active = false;
         self.surface.view.set_visible(false);
         self.surface.managed.set_visible(false);
+        let _ = self.clear_link_hover();
         let _ = self.surface.sync_cursor_blink(false, Instant::now());
     }
 
     /// The cell under a point in this view's own coordinates.
     fn cell_at(&self, x: f32, y: f32) -> Option<CellPoint> {
         self.surface.terminal_point(self.surface.split().0, x, y)
+    }
+
+    fn update_link_hover(&mut self, point: Option<CellPoint>) -> bool {
+        let link_changed = self.surface.view.pointer_hover(point);
+        let terminal = self.surface.split().0;
+        let tooltip_content = self.surface.view.hovered_link().and_then(|link| {
+            let anchor_span = point
+                .and_then(|cell| link.span_for_row(cell.row))
+                .or_else(|| link.spans.first())?;
+            let anchor = self.surface.terminal_span_rect(
+                terminal,
+                anchor_span.row,
+                anchor_span.first_column,
+                anchor_span.columns,
+            )?;
+            let first = link.spans.first().unwrap_or(anchor_span);
+            let mut hasher = DefaultHasher::new();
+            first.row.0.hash(&mut hasher);
+            first.first_column.hash(&mut hasher);
+            link.url.hash(&mut hasher);
+            Some(koru_ui::tooltip::TooltipContent::new(
+                hasher.finish(),
+                anchor,
+                link.url.clone(),
+            ))
+        });
+        let tooltip_changed = self
+            .surface
+            .tooltip
+            .set_hover(tooltip_content, Instant::now());
+        link_changed || tooltip_changed
+    }
+
+    fn clear_link_hover(&mut self) -> bool {
+        let link = self.surface.view.clear_hover();
+        let tooltip = self.surface.tooltip.clear();
+        link || tooltip
+    }
+
+    fn open_terminal_url(&mut self, url: &str) -> bool {
+        let _ = self.surface.tooltip.clear();
+        if let Some(reference) = koru_editor::view_state::Reference::of_link(url) {
+            self.pending_open_reference = Some(reference);
+            return true;
+        }
+        let lower = url.to_ascii_lowercase();
+        if lower.starts_with("http://") || lower.starts_with("https://") {
+            if let Err(_error) = koru_editor::browser::open(url) {
+                // Never log the URL itself: it came from terminal output.
+                tracing::warn!(target: "koru::terminal", "could not open terminal web link");
+            }
+            return true;
+        }
+        false
     }
 
     /// A shortcut the terminal layer owns, resolved through the shared
@@ -655,14 +728,10 @@ impl SessionView {
 
     fn pointer_modifiers(&self, ctrl: bool) -> PointerModifiers {
         PointerModifiers {
-            shift: false,
-            control: ctrl,
-            alt: false,
-            primary: if cfg!(target_os = "macos") {
-                false
-            } else {
-                ctrl
-            },
+            shift: self.mods.shift_key(),
+            control: ctrl || self.mods.control_key(),
+            alt: self.mods.alt_key(),
+            primary: ctrl || koru_keys::has_primary(self.mods),
         }
     }
 
@@ -769,17 +838,24 @@ impl View for SessionView {
             phase: KeyPhase::Pressed,
             repeat: false,
         });
+        let tip_cleared = outcome.handled && self.surface.tooltip.clear();
         if let Some(action) = outcome.clipboard {
             self.surface.clipboard(action);
         }
         let eligible = self.surface.blink_eligible();
         let blink = outcome.handled && self.surface.reset_cursor_blink(eligible, Instant::now());
-        outcome.handled || outcome.redraw || blink
+        outcome.handled || outcome.redraw || blink || tip_cleared
+    }
+
+    fn set_mods(&mut self, mods: ModifiersState) {
+        self.mods = mods;
     }
 
     fn mouse_down(&mut self, _ws: &mut WorkspaceDoc, x: f32, y: f32, ctrl: bool) -> bool {
         self.pointer = (x, y);
+        let _ = self.surface.tooltip.clear();
         if self.on_files_divider(x) {
+            let _ = self.surface.view.clear_hover();
             self.resizing_files_pane = true;
             self.hover_files_divider = true;
             return true;
@@ -787,6 +863,7 @@ impl View for SessionView {
         let files_w = self.files_pane_width(self.viewport.0);
         let main_w = (self.viewport.0 - files_w).max(0.0);
         if files_w > 0.0 && x >= main_w {
+            let _ = self.surface.view.clear_hover();
             let (handled, action) = self.files_pane.pointer_press(&mut self.engine, x, y);
             if let Some(act) = action {
                 self.pending_files_action = Some(act);
@@ -797,6 +874,7 @@ impl View for SessionView {
         if let Some(data) = &self.code_header_data {
             let h = crate::code::header::WorktreeHeader::total_height(data);
             if y < h && x < main_w {
+                let _ = self.surface.view.clear_hover();
                 if let Some(action) = self.code_header.pointer_press(x, y, data) {
                     self.pending_header_action = Some(action);
                 }
@@ -804,6 +882,7 @@ impl View for SessionView {
             }
         }
         if let Some(offer) = self.offer.as_mut() {
+            let _ = self.surface.view.clear_hover();
             return offer.mouse_down(
                 &mut self.engine,
                 self.surface.lang,
@@ -818,12 +897,14 @@ impl View for SessionView {
         // the session, the read-only footer when it is watching one.
         if self.surface.watching().watching() {
             self.pressed = false;
+            let _ = self.surface.view.clear_hover();
             if composer.h > 0.0 && composer.contains(x, y) {
                 return self.surface.press_watch_band(x, y);
             }
             return self.surface.set_watch_focused(false);
         }
         if composer.h > 0.0 && composer.contains(x, y) {
+            let _ = self.surface.view.clear_hover();
             let handled = self.surface.pending.click(composer, x, y);
             if handled {
                 self.surface.focus = if self.surface.pending.focused() {
@@ -840,6 +921,7 @@ impl View for SessionView {
     fn mouse_move(&mut self, x: f32, y: f32) -> bool {
         self.pointer = (x, y);
         if self.resizing_files_pane {
+            let cleared = self.clear_link_hover();
             let max_w = (self.viewport.0 - 240.0)
                 .max(crate::code::files_pane::FILES_PANE_MIN_WIDTH)
                 .min(crate::code::files_pane::FILES_PANE_MAX_WIDTH);
@@ -851,7 +933,7 @@ impl View for SessionView {
                 self.apply_surface_bounds(w, h);
                 return true;
             }
-            return false;
+            return cleared;
         }
         let on_div = self.on_files_divider(x);
         let mut chrome_changed = on_div != self.hover_files_divider;
@@ -859,28 +941,44 @@ impl View for SessionView {
         if self.code_header_data.is_some() {
             chrome_changed |= self.code_header.pointer_move(x, y);
         }
-        if self.files_pane_width(self.viewport.0) > 0.0 {
+        let files_w = self.files_pane_width(self.viewport.0);
+        if files_w > 0.0 {
             chrome_changed |= self.files_pane.pointer_move(x, y);
         }
-        if let Some(offer) = self.offer.as_mut() {
+        let main_w = (self.viewport.0 - files_w).max(0.0);
+        if (files_w > 0.0 && x >= main_w) || y < self.header_height() {
+            let cleared = self.clear_link_hover();
+            return chrome_changed || cleared;
+        }
+        if self.offer.is_some() {
+            let cleared = self.clear_link_hover();
+            let offer = self.offer.as_mut().expect("checked above");
             return offer.mouse_move(
                 &mut self.engine,
                 self.surface.lang,
                 self.surface.bounds,
                 x,
                 y,
-            ) || chrome_changed;
+            ) || chrome_changed
+                || cleared;
         }
         let composer = self.surface.split().1;
         if self.surface.watching().watching() {
-            return self.surface.hover_watch_band(x, y) || chrome_changed;
+            let cleared = self.clear_link_hover();
+            return self.surface.hover_watch_band(x, y) || chrome_changed || cleared;
         }
         if composer.h > 0.0 && composer.contains(x, y) {
-            return self.surface.pending.pointer_moved(composer, x, y) || chrome_changed;
+            let cleared = self.clear_link_hover();
+            return self.surface.pending.pointer_moved(composer, x, y) || chrome_changed || cleared;
         }
         let left_composer = self.surface.pending.pointer_moved(composer, -1.0, -1.0);
-        if !self.pressed || self.surface.session_is_managed {
-            return left_composer || chrome_changed;
+        if self.surface.session_is_managed {
+            let cleared = self.clear_link_hover();
+            return left_composer || chrome_changed || cleared;
+        }
+        if !self.pressed {
+            let hovered = self.update_link_hover(self.cell_at(x, y));
+            return hovered || left_composer || chrome_changed;
         }
         let Some(point) = self.cell_at(x, y) else {
             return left_composer || chrome_changed;
@@ -921,7 +1019,12 @@ impl View for SessionView {
             ProtocolButton::Left,
             self.pointer_modifiers(false),
         );
-        outcome.handled || outcome.redraw
+        let opened = outcome
+            .open_url
+            .as_deref()
+            .is_some_and(|url| self.open_terminal_url(url));
+        let hover_changed = self.surface.view.pointer_hover(self.cell_at(x, y));
+        outcome.handled || outcome.redraw || opened || hover_changed
     }
 
     fn mouse_double_click(&mut self, _ws: &WorkspaceDoc, x: f32, y: f32) -> bool {
@@ -971,6 +1074,7 @@ impl View for SessionView {
             .surface
             .view
             .wheel(point, step, self.pointer_modifiers(false));
+        let _ = self.update_link_hover(self.cell_at(x, y));
     }
 
     fn set_viewport(&mut self, w: f32, h: f32) {
@@ -998,6 +1102,14 @@ impl View for SessionView {
         let composer = self.surface.split().1;
         let (x, y) = self.pointer;
         if composer.h <= 0.0 || !composer.contains(x, y) {
+            // Bare URLs in a terminal grid have no button chrome of their own,
+            // so hovered terminal links wear the pointer cursor.
+            if !self.surface.session_is_managed
+                && !self.surface.watching().watching()
+                && self.surface.view.hovered_link().is_some()
+            {
+                return CursorIcon::Pointer;
+            }
             return CursorIcon::Default;
         }
         if self.surface.watching().watching() {
@@ -1175,6 +1287,16 @@ impl View for SessionView {
                 p.text_dim,
             );
         }
+        if let Some(link) = self.surface.view.hovered_link() {
+            if self.surface.tooltip.label() != Some(link.url.as_str()) {
+                let _ = self.surface.tooltip.clear();
+            }
+        } else {
+            let _ = self.surface.tooltip.clear();
+        }
+        self.surface
+            .tooltip
+            .draw(scene, root, &mut self.engine, terminal, now);
         // The `View` boundary has no presented hook; a drawn frame is the
         // closest moment to acknowledge the transcript the person saw.
         self.surface.presented_managed();
@@ -1204,17 +1326,27 @@ impl View for SessionView {
     }
 
     fn animating(&self) -> bool {
-        false
+        self.surface.active && self.surface.tooltip.animating(Instant::now())
     }
 
     fn maintenance_deadline(&self) -> Option<Instant> {
-        // The caret's quiet interval, and nothing else — and only while this
-        // surface is the active tab, which `blink_eligible` enforces. An
-        // inactive session tab costs no timer wake at all.
-        self.surface
+        // The caret's quiet interval and the link tooltip's hover delay — only
+        // while this surface is the active tab, so an inactive session tab
+        // costs no timer wake at all.
+        let blink = self
+            .surface
             .cursor_blink_active(self.surface.blink_eligible())
             .then_some(self.surface.cursor_blink_deadline)
-            .flatten()
+            .flatten();
+        let tooltip = self
+            .surface
+            .active
+            .then(|| self.surface.tooltip.maintenance_deadline())
+            .flatten();
+        match (blink, tooltip) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     fn maintain(&mut self, _ws: &mut WorkspaceDoc, now: Instant) -> bool {
@@ -1228,8 +1360,9 @@ impl View for SessionView {
         }
         let eligible = self.surface.blink_eligible();
         let blinked = self.surface.maintain_cursor_blink(eligible, now);
+        let tooltip = self.surface.active && self.surface.tooltip.maintain(now);
         let polled = self.files_pane.poll();
-        blinked || restyled || polled
+        blinked || restyled || tooltip || polled
     }
 }
 
@@ -1471,6 +1604,7 @@ mod tests {
         let row = TerminalRow {
             index: RowIndex(0),
             wrapped_to_next: false,
+            hyperlinks: Vec::new(),
             cells: "D:\\build>tube.bat run"
                 .chars()
                 .enumerate()
@@ -1632,6 +1766,137 @@ mod tests {
             "clicking/attaching restores the default provider logo"
         );
         assert!(!v.clear_done_state());
+    }
+
+    #[test]
+    fn hovering_and_clicking_terminal_links_shows_pointer_tooltip_and_opens_targets() {
+        use koru_session_protocol::{
+            AttentionState, CellWidth, ColumnIndex, CursorShape, CursorState, RenderSnapshot,
+            RenderUpdate, RowIndex, RowRange, SessionId, StreamSequence, TerminalCell,
+            TerminalGeneration, TerminalModes, TerminalRow, ViewportGeneration,
+        };
+
+        let doc_id = koru_core::DocumentId::new();
+        let web_url = "https://github.com/koruworks/mono/actions/runs/50962780850";
+        let koru_url = koru_link::document_link(doc_id.as_uuid(), None);
+        let line0 = format!("Watching CI run {web_url} on main.");
+        let line1 = format!("Note: {koru_url}");
+
+        let make_row = |idx: u64, text: &str| TerminalRow {
+            index: RowIndex(idx),
+            wrapped_to_next: false,
+            hyperlinks: Vec::new(),
+            cells: text
+                .chars()
+                .enumerate()
+                .map(|(col, ch)| TerminalCell {
+                    column: ColumnIndex(col as u16),
+                    text: ch.to_string(),
+                    width: CellWidth::One,
+                    style: Default::default(),
+                })
+                .collect(),
+        };
+
+        let (sender, _commands) = koru_session_backend::channel();
+        let mut v = SessionView::new(&SessionSender(sender), None);
+        v.surface.status = PaneStatus::Running;
+        v.activated();
+        View::set_viewport(&mut v, 900.0, 320.0);
+        v.surface.view.prepare_style(&mut v.engine, 1.0);
+        let (cell_w, cell_h) = v.surface.view.cell_size().expect("measured cell");
+        v.surface
+            .view
+            .apply(RenderUpdate::Snapshot {
+                snapshot: RenderSnapshot {
+                    session_id: SessionId::mint(),
+                    terminal_generation: TerminalGeneration::new(1).unwrap(),
+                    viewport_generation: ViewportGeneration::new(1).unwrap(),
+                    sequence: StreamSequence::new(1).unwrap(),
+                    size: GridSize::new(100, 10).unwrap(),
+                    viewport: RowRange {
+                        first: RowIndex(0),
+                        count: 2,
+                    },
+                    rows: vec![make_row(0, &line0), make_row(1, &line1)],
+                    cursor: CursorState {
+                        row: RowIndex(1),
+                        column: ColumnIndex(0),
+                        shape: CursorShape::Block,
+                        blinking: false,
+                    },
+                    modes: TerminalModes::default(),
+                    attention: AttentionState::default(),
+                },
+            })
+            .expect("apply snapshot");
+
+        let cell_center = |row: u64, col: u16| {
+            (
+                koru_session_view::CONTENT_INSET_X + (f32::from(col) + 0.5) * cell_w,
+                (row as f32 + 0.5) * cell_h,
+            )
+        };
+
+        let mut ws = koru_core::schema::WorkspaceDoc::create(koru_core::WorkspaceId::new(), "t")
+            .expect("create");
+
+        // Hover plain text -> default cursor, no tooltip.
+        let (px, py) = cell_center(0, 2);
+        View::mouse_move(&mut v, px, py);
+        assert_eq!(View::cursor_icon(&v), CursorIcon::Default);
+        assert!(!v.surface.tooltip.is_present());
+
+        // Hover web URL -> pointer cursor and armed tooltip carrying the URL.
+        let (ux, uy) = cell_center(0, 24);
+        assert!(View::mouse_move(&mut v, ux, uy));
+        assert_eq!(View::cursor_icon(&v), CursorIcon::Pointer);
+        assert!(v.surface.tooltip.is_present());
+        assert_eq!(v.surface.tooltip.label(), Some(web_url));
+        assert!(View::maintenance_deadline(&v).is_some());
+
+        // Plain click opens the web URL through the guarded browser opener.
+        koru_editor::browser::clear_last_launch();
+        View::mouse_down(&mut v, &mut ws, ux, uy, false);
+        assert!(!v.surface.tooltip.is_present(), "press dismisses tooltip");
+        assert!(View::mouse_up(&mut v, &mut ws));
+        assert_eq!(
+            koru_editor::browser::last_launch(),
+            Some((web_url.to_owned(), true))
+        );
+
+        // Dragging across the URL selects text instead of launching the browser.
+        koru_editor::browser::clear_last_launch();
+        let (dx, dy) = cell_center(0, 32);
+        View::mouse_down(&mut v, &mut ws, ux, uy, false);
+        View::mouse_move(&mut v, dx, dy);
+        View::mouse_up(&mut v, &mut ws);
+        assert_eq!(koru_editor::browser::last_launch(), None);
+        assert!(v.surface.view.selected_text().is_some());
+
+        // Clicking a `koru://doc/...` link queues an in-app navigation reference
+        // rather than launching the OS browser.
+        koru_editor::browser::clear_last_launch();
+        let (kx, ky) = cell_center(1, 10);
+        View::mouse_move(&mut v, kx, ky);
+        assert_eq!(View::cursor_icon(&v), CursorIcon::Pointer);
+        View::mouse_down(&mut v, &mut ws, kx, ky, false);
+        assert!(View::mouse_up(&mut v, &mut ws));
+        assert_eq!(koru_editor::browser::last_launch(), None);
+        assert_eq!(
+            v.take_open_reference(),
+            Some(koru_editor::view_state::Reference::Document(
+                koru_editor::trigger::DocumentTarget {
+                    document: doc_id,
+                    node: None,
+                }
+            ))
+        );
+
+        // Deactivating clears hover and leaves no tooltip maintenance wake.
+        v.deactivated();
+        assert_eq!(View::cursor_icon(&v), CursorIcon::Default);
+        assert_eq!(View::maintenance_deadline(&v), None);
     }
 }
 

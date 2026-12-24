@@ -32,6 +32,13 @@ impl MainView {
         // `Workspace::document` is how each is reached. Everything below that
         // works on the *active* document still says `ws`.
         self.recents = settings.recents.clone();
+        self.directory_files.recents = settings.directory_recents.clone();
+        self.directory_files.mentions = settings.directory_mentions.clone();
+        self.library_views = settings.library_views.clone();
+        self.library_opened = settings.library_opened.clone();
+        // A folder page built before the session was read looks the way
+        // its folder is remembered from here on.
+        self.refresh_library_views();
         self.opened.restore_cleared(settings.recents_cleared_at_ms);
         self.recents_stale = true;
         // Set rather than slid: motion on startup is motion nobody asked for,
@@ -137,6 +144,7 @@ impl MainView {
                     // settings still parse but reopen on the durable Welcome
                     // floor, so a restored tab is welcome-shaped.
                     TabView::Trash(t) => View::restore(t, workspace, settings),
+                    TabView::Library(_) => {}
                     // **The rail is put back from the tab**, not the other way
                     // round: the container pushes this target into
                     // `rail_mut().set_selected` on the first refresh, so a
@@ -151,6 +159,7 @@ impl MainView {
                     TabView::BotQueue(f) => View::restore(f.as_mut(), workspace, settings),
                     TabView::BotMetrics(f) => View::restore(f.as_mut(), workspace, settings),
                     TabView::CloudPods(f) => View::restore(f.as_mut(), workspace, settings),
+                    TabView::Notepad(_) => {}
                     TabView::Feedback(f) => View::restore(f, workspace, settings),
                     TabView::CodeHome(_) | TabView::CodeWorktree(_) | TabView::CodeFile(_) => {}
                     TabView::Diff(d) => View::restore(d, workspace, settings),
@@ -229,6 +238,10 @@ impl MainView {
             .collect();
         settings.tab = self.panes.focused().tabs().main_active();
         settings.recents = self.recents.clone();
+        settings.directory_recents = self.directory_files.recents.clone();
+        settings.directory_mentions = self.directory_files.mentions.clone();
+        settings.library_views = self.library_views.clone();
+        settings.library_opened = self.library_opened.clone();
         settings.recents_cleared_at_ms = self.opened.cleared_at;
         // Only this workspace's row is touched: writing the field would
         // discard every other workspace's, which is precisely the bug that made
@@ -268,10 +281,12 @@ impl MainView {
                     TabView::Leaf(l) => View::capture(l, settings),
                     TabView::Welcome(w) => View::capture(w, settings),
                     TabView::Trash(t) => View::capture(t, settings),
+                    TabView::Library(_) => {}
                     TabView::Tasks(t) => View::capture(t, settings),
                     TabView::Reminders(r) => View::capture(r, settings),
                     TabView::Settings(s) => View::capture(s, settings),
                     TabView::Home(_) | TabView::NewTab(_) => {}
+                    TabView::Notepad(_) => {}
                     TabView::AiChat(_) | TabView::Bot(_) => {}
                     TabView::Socials(_) => {}
                     TabView::Session(_) => {}
@@ -328,6 +343,10 @@ impl MainView {
         let mut restored_active = 0;
         for (stored_index, (which, scroll)) in settings.tabs.iter().enumerate() {
             let mut tab = match which {
+                TabRef::DirectoryFile {
+                    root,
+                    relative_path,
+                } => self.restored_directory_file(*root, relative_path.clone()),
                 TabRef::Welcome => Tab::welcome(),
                 // The Workspaces tab's token restores Manage (maintainers' decision
                 // 9): its Profile pages are where the workspaces went.
@@ -635,6 +654,10 @@ impl MainView {
     ) -> Option<Tab> {
         let ws = &workspace.ws;
         let mut tab = match which {
+            TabRef::DirectoryFile {
+                root,
+                relative_path,
+            } => self.restored_directory_file(*root, relative_path.clone()),
             TabRef::Welcome => Tab::welcome(),
             // The legacy token restores Manage (maintainers' decision 9).
             TabRef::Workspaces => Tab::manage_with_controller(self.workspace_controller.clone()),
@@ -731,11 +754,20 @@ impl MainView {
     /// mapping the flat `tabs` line, every pane group's main tabs and every
     /// pin are written from — it was written out twice, and a pin had a
     /// third, shorter vocabulary that could say only *document* or *chat*.
-    fn saved_tab_ref(&self, t: &Tab) -> Option<TabRef> {
+    pub(super) fn saved_tab_ref(&self, t: &Tab) -> Option<TabRef> {
+        if t.notepad_view().is_some_and(|file| {
+            !file.can_restore_target() || self.directory_root_was_removed(file.target().root)
+        }) {
+            return None;
+        }
         // A draft names nothing in this document, so it comes back as an
         // empty draft rather than as a node that will not parse. What it
         // *was* is a blank page, and a blank page restores perfectly.
         Some(match &t.view {
+            TabView::Notepad(view) => TabRef::DirectoryFile {
+                root: view.target().root,
+                relative_path: view.target().relative.clone(),
+            },
             TabView::MiniApp(_) => return None,
             _ if t.draft.is_some() => TabRef::Draft,
             // **Before the `Leaf` arm, and that ordering is the whole
@@ -822,6 +854,27 @@ impl MainView {
             TabView::Canvas(c) => {
                 TabRef::document(t.document.unwrap_or(c.document()), t.home_workspace())
             }
+            // A folder is a document tab like a canvas: its id, and the kind
+            // read again from the manifest when it comes back.
+            // Home is not kept yet: it is where an empty window lands, and
+            // one with no tab lands there again.
+            // **An external folder's page is saved as the line a file in it
+            // is** (the user, 2026-12-20): the attached folder and the path
+            // inside it. Restored, the path turns out to name a folder and
+            // the tab becomes its page (`become_disk_folder`). The attached
+            // folder's own page has no path to write and is not saved.
+            TabView::Library(l) if l.disk.is_some() => {
+                let folder = l.disk.as_ref()?;
+                koru_workspace_host::directory_roots::session::FileTabRef::new(
+                    folder.root,
+                    folder.relative.clone(),
+                )?;
+                TabRef::DirectoryFile {
+                    root: folder.root,
+                    relative_path: folder.relative.clone(),
+                }
+            }
+            TabView::Library(l) => TabRef::document(t.document.or(l.folder)?, t.home_workspace()),
             // **What the tab is over, by preference.** `Tab.document`
             // is the manifest's id and survives the round trip; the
             // `NodeId` under it is a node in *that document's* tree,

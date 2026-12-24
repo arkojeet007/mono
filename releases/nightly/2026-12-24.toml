@@ -1,0 +1,42 @@
+title = "Object links, custom theme colors, clickable terminal links, Projects sorting, and spacing-only Compact density"
+
+summary = [
+  "Start a Koru AI chat from any paragraph with /chat, assign lines to Bots with /assign, and link projects, running terminals, chats, and Bots directly with @.",
+  "Customize Base and Accent colors per theme in Settings and Welcome (and reuse the picker across profiles and workspaces), and keep your configured font sizes across Compact and Normal density.",
+  "Drag or use Ctrl+Shift+Up/Down to sort worktrees and sessions in Projects, hide inactive worktrees, Ctrl/Cmd+click links in terminal tabs, and resume ended Claude and Codex sessions under their owning account.",
+  "Pasted and opened images render at crisp 1:1 physical pixels on HiDPI displays, local image and folder links from chat open directly, and Koru Projects is now on in every channel.",
+]
+
+body = """
+All app changes in this nightly are on desktop (Windows, macOS, and Linux).
+
+## Object links, /chat, and /assign
+
+- **Start a chat from a paragraph (`/chat`)**: Type `/chat` in a paragraph or list item (or choose **New chat** from `@`) to open a new Koru AI chat with the page attached and the paragraph quoted in the composer. Once your first message is sent, the paragraph gains a live inline link to that chat that follows renames and opens it on click. Typing a chat's name after `@` also links existing chats.
+- **Link projects, terminals, and Bots (`@`)**: Type `@` to link a project or a running terminal alongside Bots, chats, and pages. Type `@Bot#` to link the Bot itself via the new **Link to** row (with Bot avatars shown in the picker) or arrow down to its conversations. Links keep live titles, dim with a one-line explanation when a session has ended or lives on another device, and export cleanly to Markdown.
+- **Assign from the slash menu (`/assign`)**: Type `/assign` (or choose **Assign to @**) on a paragraph or list item to open the Bot assignment picker directly from the slash menu when Bots are enabled.
+
+## Koru Projects, worktrees, and terminals
+
+- **Koru Projects enabled in every channel**: Projects (formerly Koru Code) is now on by default in all release channels, with localized **Worktree folder** labeling.
+- **Manual worktree and session sorting**: Drag worktrees within a project or sessions (AI chats and terminals together) within a worktree—or use **Ctrl+Shift+Up/Down**—to reorder them, with **Reset worktree order** / **Reset session order** in their context menus when customized.
+- **Hide inactive worktrees and updated Projects header**: Toggle **Hide inactive worktrees** from the Projects heading filter button or its `…` menu to collapse idle worktrees into a clickable **N inactive hidden · Show** row while keeping their saved order (quick search still finds hidden worktrees). Clicking **No projects yet** or **+** now opens the folder picker directly, and the Projects heading icons, tooltips, and `…` menu match the Bots sidebar.
+- **Clickable links in terminal tabs**: Hover HTTP(S), `koru://`, and OSC 8 hyperlinks in terminal tabs to underline and preview their URL, and **Ctrl+click** (**Cmd+click** on macOS) to open external URLs or jump straight to Koru documents.
+- **Resume ended Claude and Codex sessions under their owning account**: Worktree overview discovers ended CLI sessions across **System default** and all managed Koru accounts, labels each row with its account name whenever multiple accounts exist for that agent, and resumes each session under the account that owns it without changing your active default.
+- **Worktree loading progress and session status**: Cached worktrees stay visible while refreshing, first loads show progress and a slow-loading notice after five seconds with retry on failure, idle terminal and agent sessions no longer stay stuck spinning after a turn finishes, and terminals opened by a Bot join the focused tab group instead of splitting the window.
+
+## Appearance, typography, and HiDPI images
+
+- **Spacing-only Compact density across documents and terminals**: **Compact** density now tightens vertical spacing and line height across documents, terminals, chat, and app controls while keeping your configured **App text size** and **Document text size** unchanged. Open terminal tabs update immediately when you toggle density.
+- **Custom theme, profile, and workspace colors**: Click **+** in **Settings → Appearance** (under **Base color** or **Accent color**) or on the **Welcome** page to pick any custom color per light and dark theme, with a color field, hue strip, hex entry, contrast warning with an inline **fix** button, live preview, Escape to cancel, and **Reset to default**. Profiles and workspaces share the same picker with up to seven removable recent colors and live tile previews.
+- **Icon pack on Welcome**: Pick **Phosphor**, **Tabler**, **Lucide**, or **Remix** directly from the **Customize Koru** card on the Welcome screen.
+- **Crisp 1:1 HiDPI images**: Unresized pasted and opened images across documents, canvases, AI chat previews, and the media viewer now render at 1:1 physical pixels on HiDPI displays instead of scaling up and blurring. Rich HTML and RTF paste respects explicit size hints without overwriting natural dimensions, and chat thumbnails resample more cleanly.
+
+## Chat, menus, and writing
+
+- **Local image and folder links in chat**: Clicking a local image link in a Bot reply (including paths with encoded spaces) now opens it in Koru's media viewer, and clicking a local folder link or attachment opens it in your OS file manager instead of an empty file tab.
+- **Model selection before chat dictation**: In new chats without a model selected, the approval menu stays hidden until a model supports it and both Send and the microphone show **Select a model first** while keeping your draft editable (pressing Enter opens the model picker).
+- **Full OpenCode model catalog**: Chat and delegation now show OpenCode 2's full model list, including free models and automatically detected providers, and thinking dots have cleaner spacing beside their label.
+- **Cleaner context menus**: Right-click menus across tabs, sidebars, workspaces, profiles, and documents now use clean text-only alignment, while chrome menus and pickers keep aligned icon and swatch lanes. Tab and Workspace menus use Sentence case, and terminal theme/font checkmarks move to the right check lane.
+- **Spelling and assignment fixes**: Spell-check now recognizes *Māori*, *Maori*, and *koru* across all seven languages, and assignment panel scrolling follows the window's scroll direction while ignoring horizontal scroll movement.
+"""

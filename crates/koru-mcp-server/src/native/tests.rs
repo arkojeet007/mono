@@ -450,6 +450,7 @@ fn native_catalog_excludes_unavailable_fields_and_secondary_operations() {
         NATIVE_READ_TOOLS.len()
             + NATIVE_WRITE_TOOLS.len()
             + NATIVE_TASK_WRITE_TOOLS.len()
+            + NATIVE_FOLDER_WRITE_TOOLS.len()
             + crate::bot_tools::engine_tools_for(crate::registry::CallerKind::Bot).count()
             + 2 // read_bot_memory and publish_artifact (gateway)
     );
@@ -460,6 +461,7 @@ fn native_catalog_excludes_unavailable_fields_and_secondary_operations() {
         .iter()
         .chain(NATIVE_WRITE_TOOLS.iter())
         .chain(NATIVE_TASK_WRITE_TOOLS.iter())
+        .chain(NATIVE_FOLDER_WRITE_TOOLS.iter())
         .chain(crate::bot_tools::engine_tools_for(
             crate::registry::CallerKind::Bot,
         ))

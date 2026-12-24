@@ -63,6 +63,12 @@ pub enum Command {
     RegisterUrlScheme,
     /// Stop opening them.
     UnregisterUrlScheme,
+    /// Add this installation to user PATH and the folder menus.
+    RegisterDirectoryIntegration,
+    /// Remove only this installation's owned PATH and folder-menu entries.
+    UnregisterDirectoryIntegration,
+    /// Uninstall cleanup preserves the channel's explicit setup/tray preference.
+    CleanupDirectoryIntegration,
     /// Follow a `koru://` link.
     ///
     /// **What the registry command line invokes**, not something a person
@@ -235,7 +241,19 @@ const COMMANDS: &[(&str, &str)] = &[
         "handle koru:// links with this build",
     ),
     ("unregister-url-scheme", "stop handling koru:// links"),
+    (
+        "register-directory-integration",
+        "add this installation to user PATH and folder menus",
+    ),
+    (
+        "unregister-directory-integration",
+        "remove this installation's owned PATH and folder-menu entries",
+    ),
     ("open-url", "follow a koru:// link (used by the shell)"),
+    (
+        "cleanup-directory-integration",
+        "remove owned integration for uninstall, preserving the prior choice",
+    ),
     (
         "notification-activation",
         "forward an opaque native activation (used by the operating system)",
@@ -418,6 +436,9 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Invocation, Reje
                 Command::DebugStore(path)
             }
             "register-url-scheme" => Command::RegisterUrlScheme,
+            "register-directory-integration" => Command::RegisterDirectoryIntegration,
+            "unregister-directory-integration" => Command::UnregisterDirectoryIntegration,
+            "cleanup-directory-integration" => Command::CleanupDirectoryIntegration,
             "unregister-url-scheme" => Command::UnregisterUrlScheme,
             "open-url" => {
                 // The one verb that consumes what follows it. A missing URL is

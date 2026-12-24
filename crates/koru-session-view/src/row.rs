@@ -706,6 +706,37 @@ pub(crate) fn draw_terminal_shapes(
     }
 }
 
+/// Paint one hovered link's underline on the device-pixel grid without
+/// invalidating the row's shaped text cache.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_link_underline(
+    scene: &mut Scene,
+    root: Affine,
+    grid: DeviceGrid,
+    first_column: u16,
+    columns: u16,
+    color: peniko::Color,
+    style: TerminalStyle,
+    origin_x: f64,
+    origin_y: f64,
+) {
+    if columns == 0 {
+        return;
+    }
+    let thickness_px = (1.0 * grid.y.magnitude()).round().max(1.0);
+    let bottom_px = grid
+        .y
+        .device(origin_y + f64::from(style.cell_height) * 0.90)
+        .round();
+    let y0 = grid.y.logical(bottom_px - thickness_px);
+    let y1 = grid.y.logical(bottom_px);
+    let x0 = grid.snap_x(origin_x + f64::from(first_column) * f64::from(style.cell_width));
+    let x1 = grid.snap_x(
+        origin_x + f64::from(first_column.saturating_add(columns)) * f64::from(style.cell_width),
+    );
+    fill(scene, root, color, &Rect::new(x0, y0, x1, y1));
+}
+
 fn draw_block_element(
     scene: &mut Scene,
     root: Affine,
@@ -1726,6 +1757,7 @@ mod tests {
                 })
                 .collect(),
             wrapped_to_next: false,
+            hyperlinks: Vec::new(),
         };
         let row = build_row(&mut engine, plain, terminal, 40);
         assert!(row.backgrounds.is_empty());
@@ -1754,6 +1786,7 @@ mod tests {
                 })
                 .collect(),
             wrapped_to_next: false,
+            hyperlinks: Vec::new(),
         };
         let row = build_row(&mut engine, explicit, terminal, 40);
         assert_eq!(row.backgrounds.len(), 1, "a TUI's own canvas still paints");
@@ -1897,6 +1930,7 @@ mod tests {
                 style: CellStyle::default(),
             }],
             wrapped_to_next: false,
+            hyperlinks: Vec::new(),
         };
         let cached = build_row(&mut engine, row, terminal, 80);
         assert_eq!(cached.records.len(), 2);

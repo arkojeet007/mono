@@ -12,6 +12,7 @@ fn row(index: u64, text: &str) -> TerminalRow {
             style: CellStyle::default(),
         }],
         wrapped_to_next: false,
+        hyperlinks: Vec::new(),
     }
 }
 
@@ -109,4 +110,58 @@ fn cell_width_is_explicit_for_wide_and_continuation_cells() {
     assert_eq!(CellWidth::Zero.columns(), 0);
     assert_eq!(CellWidth::One.columns(), 1);
     assert_eq!(CellWidth::Two.columns(), 2);
+}
+
+#[test]
+fn hyperlinks_omit_from_ordinary_rows_and_clamp_on_truncate() {
+    let plain = row(1, "a");
+    let json = serde_json::to_string(&plain).unwrap();
+    assert!(
+        !json.contains("hyperlinks"),
+        "ordinary rows should not emit empty hyperlink arrays: {json}"
+    );
+    let decoded: TerminalRow = serde_json::from_str(&json).unwrap();
+    assert_eq!(decoded, plain);
+
+    let mut linked = TerminalRow {
+        index: RowIndex(2),
+        cells: (0..10)
+            .map(|col| TerminalCell {
+                column: ColumnIndex(col),
+                text: "x".into(),
+                width: CellWidth::One,
+                style: CellStyle::default(),
+            })
+            .collect(),
+        wrapped_to_next: false,
+        hyperlinks: vec![
+            TerminalHyperlink {
+                first_column: ColumnIndex(1),
+                columns: 6,
+                uri: "https://example.com/a".into(),
+                id: None,
+            },
+            TerminalHyperlink {
+                first_column: ColumnIndex(8),
+                columns: 2,
+                uri: "https://example.com/b".into(),
+                id: Some("link-b".into()),
+            },
+        ],
+    };
+    let round_tripped: TerminalRow =
+        serde_json::from_str(&serde_json::to_string(&linked).unwrap()).unwrap();
+    assert_eq!(round_tripped, linked);
+
+    linked.truncate_columns(5);
+    assert_eq!(linked.cells.len(), 5);
+    assert_eq!(
+        linked.hyperlinks,
+        vec![TerminalHyperlink {
+            first_column: ColumnIndex(1),
+            columns: 4,
+            uri: "https://example.com/a".into(),
+            id: None,
+        }]
+    );
 }

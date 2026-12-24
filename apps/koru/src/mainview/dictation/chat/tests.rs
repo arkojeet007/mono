@@ -25,6 +25,11 @@ fn frame(v: &mut MainView, w: &koru_workspace::Workspace) {
     );
 }
 
+fn offer_voice(chat: &mut koru_ai_ui::ChatSurface) {
+    chat.show_reply_for_host_test("Ready");
+    chat.offer_dictation(true);
+}
+
 fn centre(rect: Rect) -> (f32, f32) {
     (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5)
 }
@@ -74,7 +79,7 @@ fn begin(v: &mut MainView, w: &mut koru_workspace::Workspace) -> Dictation {
 fn the_panes_microphone_records_into_its_composer() {
     let (mut v, mut w) = on_document();
     assert!(v.toggle_ai());
-    v.ai_chat.offer_dictation(true);
+    offer_voice(&mut v.ai_chat);
     frame(&mut v, &w);
     let mic = v
         .ai_chat
@@ -140,7 +145,7 @@ fn the_panes_microphone_records_into_its_composer() {
 fn cancel_keeps_what_was_typed_before_the_recording() {
     let (mut v, mut w) = on_document();
     assert!(v.toggle_ai());
-    v.ai_chat.offer_dictation(true);
+    offer_voice(&mut v.ai_chat);
     frame(&mut v, &w);
     let (x, y) = centre(v.ai_chat.microphone_for_host_test().unwrap());
     View::mouse_down(&mut v, &mut w.ws, x, y, false);
@@ -180,7 +185,7 @@ fn a_chat_tabs_microphone_records_into_that_tab() {
     v.tabs_mut().push(Tab::ai_chat());
     let tab = v.tabs().active();
     if let crate::mainview::tab::TabView::AiChat(view) = &mut v.tabs_mut().active_mut().view {
-        view.dictation_surface_mut().offer_dictation(true);
+        offer_voice(view.dictation_surface_mut());
     }
     frame(&mut v, &w);
     let origin = v.focused_view_rect();
@@ -265,7 +270,7 @@ fn a_documents_dictation_is_not_a_recording() {
 fn the_panes_microphone_chooser_keeps_the_voice_preference() {
     let (mut v, mut w) = on_document();
     assert!(v.toggle_ai());
-    v.ai_chat.offer_dictation(true);
+    offer_voice(&mut v.ai_chat);
     v.ai_chat.offer_microphone_choice(true);
     frame(&mut v, &w);
     let (x, y) = centre(v.ai_chat.microphone_for_host_test().unwrap());
@@ -336,7 +341,7 @@ fn sync_meter(v: &MainView, controller: &mut Dictation) {
 fn the_panes_level_meter_lives_while_its_panel_is_open() {
     let (mut v, mut w) = on_document();
     assert!(v.toggle_ai());
-    v.ai_chat.offer_dictation(true);
+    offer_voice(&mut v.ai_chat);
     v.ai_chat.offer_microphone_choice(true);
     frame(&mut v, &w);
     let mut controller = consenting_dictation();
@@ -399,7 +404,7 @@ fn a_chat_tabs_panel_wants_the_meter_while_it_shows() {
     let (mut v, mut w) = on_document();
     v.tabs_mut().push(Tab::ai_chat());
     if let crate::mainview::tab::TabView::AiChat(view) = &mut v.tabs_mut().active_mut().view {
-        view.dictation_surface_mut().offer_dictation(true);
+        offer_voice(view.dictation_surface_mut());
         view.dictation_surface_mut().offer_microphone_choice(true);
     }
     frame(&mut v, &w);

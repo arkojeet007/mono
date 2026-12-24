@@ -68,6 +68,7 @@ use crate::text::Locale;
 
 mod account_live;
 mod availability;
+mod directory_roots;
 mod document_release;
 mod document_removals;
 mod inspection;

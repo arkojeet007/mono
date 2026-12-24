@@ -14,6 +14,10 @@
 //! a backup that opens cleanly and has lost the pictures. Staging is excluded
 //! — a half-written upload is not content — and quarantine is kept, because it
 //! is the only copy of bytes somebody may still want to look at.
+//!
+//! Directory bindings are the exception to copying the complete catalog:
+//! their native paths are installation-local. Both backup and restore scrub
+//! every registry version from staging, never from the source Store.
 
 use std::fs::{self, File};
 use std::io::{Read, Seek, Write};
@@ -96,7 +100,9 @@ pub fn create(root: &Path, destination: &Path) -> Result<()> {
         tempfile::tempdir().map_err(|error| failed("create backup staging directory", error))?;
     let catalog = root.join(crate::daemon::CATALOG_FILE);
     if catalog.exists() {
-        snapshot(&catalog, &staging.path().join("catalog.db"))?;
+        let staged_catalog = staging.path().join("catalog.db");
+        snapshot(&catalog, &staged_catalog)?;
+        sanitize_catalog(&staged_catalog)?;
     }
 
     // The object store, minus its staging directory.
@@ -239,7 +245,12 @@ pub fn restore(root: &Path, source: &Path) -> Result<Option<PathBuf>> {
 
     // Opening the catalog proves its header/schema before the live directory is
     // touched. Workspace databases are likewise opened from staging.
-    let _ = koru_store_sqlite::SqliteCatalog::open(&staged.join("catalog.db"))?;
+    let staged_catalog = staged.join("catalog.db");
+    drop(koru_store_sqlite::SqliteCatalog::open(&staged_catalog)?);
+    // Older archives may contain local bindings. A full Store restore replaces
+    // state and retains the previous Store; reattach folders on this device
+    // rather than activating paths from the archive or transplanting old state.
+    sanitize_catalog(&staged_catalog)?;
     let workspace_root = staged.join("workspaces");
     if let Ok(entries) = fs::read_dir(&workspace_root) {
         for entry in entries.flatten().filter(|entry| entry.path().is_dir()) {
@@ -285,6 +296,36 @@ fn snapshot(source: &Path, destination: &Path) -> Result<()> {
         .map_err(|error| Error::new(Code::StorageFailed, format!("snapshot database: {error}")))?;
     Ok(())
 }
+
+fn sanitize_catalog(path: &Path) -> Result<()> {
+    let connection =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .map_err(|error| failed("open staged catalog for local-state removal", error))?;
+    strip_directory_bindings(&connection)
+}
+
+/// Operates only on a staging connection. Journal-mode conversion checkpoints
+/// and removes an existing WAL; secure deletion plus compaction ensures paths
+/// do not survive in free pages in the portable database. No registry decoding
+/// is needed, so malformed and future-version values are removed as well.
+fn strip_directory_bindings(connection: &rusqlite::Connection) -> Result<()> {
+    connection
+        .execute_batch(
+            "PRAGMA journal_mode = DELETE;
+             PRAGMA secure_delete = ON;
+             DELETE FROM store_state WHERE key GLOB 'directory_roots.registry.*';
+             VACUUM;",
+        )
+        .map_err(|error| {
+            failed(
+                "remove device-local directory bindings from staged catalog",
+                error,
+            )
+        })
+}
+
+#[cfg(test)]
+mod local_directory_tests;
 
 fn copy_tree(source: &Path, destination: &Path) -> Result<()> {
     let Ok(entries) = fs::read_dir(source) else {

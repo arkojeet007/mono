@@ -346,6 +346,28 @@ fn the_url_scheme_verbs_parse() {
     );
 }
 
+#[test]
+fn directory_integration_commands_parse_without_losing_explicit_root() {
+    for (command, expected) in [
+        (
+            "register-directory-integration",
+            Command::RegisterDirectoryIntegration,
+        ),
+        (
+            "unregister-directory-integration",
+            Command::UnregisterDirectoryIntegration,
+        ),
+        (
+            "cleanup-directory-integration",
+            Command::CleanupDirectoryIntegration,
+        ),
+    ] {
+        let parsed = parse_args(&[command, "--root", "isolated"]).unwrap();
+        assert_eq!(parsed.command, expected);
+        assert_eq!(parsed.root, Some(PathBuf::from("isolated")));
+    }
+}
+
 /// **A server never uses the per-user root.** That root is a person's own
 /// Koru; started this way it would have no window to reach it. Refused by the
 /// parser, with the usage and exit 2, like any other argument that cannot be

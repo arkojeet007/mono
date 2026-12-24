@@ -28,7 +28,11 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
-use koru_core::explore::{ExploreEntry, KIND_CANVAS, KIND_DOCUMENT, KIND_FILE};
+use koru_core::explore::{ExploreEntry, KIND_CANVAS, KIND_DOCUMENT, KIND_FILE, KIND_FOLDER};
+
+/// The `row_kinds` entry of an external row: no manifest kind, so
+/// `may_hold` gives it no `+` and nothing nests into it.
+const EXTERNAL_KIND: &str = "external";
 use koru_core::schema::{Parent, WorkspaceDoc};
 use koru_core::{DocumentId, Kind, NodeId, ProfileId, ProfileSummary, WorkspaceEntry, WorkspaceId};
 use koru_draw::anim::ease_out_cubic as ease;
@@ -180,9 +184,12 @@ pub enum NavigatorMode {
     /// foundation, rung 5). First in the row; `Alt+H` (the review's note, E69
     /// — Q-C had left it without one).
     Home,
+    /// **Pages, canvases, files and folders in one tree** (Library
+    /// PLAN.final §5.2). It was two modes, Documents and Files, filtering the
+    /// same manifest by kind; folders made that split wrong, because a folder
+    /// holds both. The stored tokens of both read as this one.
     #[default]
-    Documents,
-    Files,
+    Library,
     Tasks,
     /// **Every AI chat, newest first**, with who answered it (AGENTUX I5).
     /// Right of Tasks (R3). Like Artifacts its rows are not the manifest:
@@ -219,22 +226,22 @@ pub enum NavigatorMode {
 }
 
 impl NavigatorMode {
-    /// The manifest kind this mode filters by — for the two manifest-backed
-    /// modes. `None` for Tasks, whose rows are a queue over the workspace, and
-    /// `None` for Agents, whose rows come from the session catalog; neither is
-    /// in the manifest.
-    fn kind(self) -> Option<&'static str> {
+    /// Whether this mode's rows are the workspace manifest — the Library and
+    /// Canvases. `false` for Tasks, whose rows are a queue over the
+    /// workspace, for Agents, whose rows come from the session catalog, and
+    /// for the modes whose surfaces own their rows.
+    fn manifest_backed(self) -> bool {
+        matches!(self, Self::Library | Self::Canvases)
+    }
+
+    /// Whether this mode draws a manifest entry of `kind`. The Library draws
+    /// everything a person files — pages, canvases, files and folders — and
+    /// leaves a note under its file; Canvases draws canvases only.
+    fn lists(self, kind: &str) -> bool {
         match self {
-            Self::Documents => Some(KIND_DOCUMENT),
-            Self::Files => Some(KIND_FILE),
-            Self::Canvases => Some(KIND_CANVAS),
-            Self::Home
-            | Self::Tasks
-            | Self::Chats
-            | Self::Code
-            | Self::Artifacts
-            | Self::Socials
-            | Self::Bots => None,
+            Self::Library => matches!(kind, KIND_DOCUMENT | KIND_CANVAS | KIND_FILE | KIND_FOLDER),
+            Self::Canvases => kind == KIND_CANVAS,
+            _ => false,
         }
     }
 
@@ -244,8 +251,7 @@ impl NavigatorMode {
     pub fn token(self) -> &'static str {
         match self {
             Self::Home => "home",
-            Self::Documents => "documents",
-            Self::Files => "files",
+            Self::Library => "library",
             Self::Tasks => "tasks",
             Self::Chats => "chats",
             Self::Code => "code",
@@ -270,8 +276,7 @@ impl NavigatorMode {
         use koru_i18n::{Key, t};
         match self {
             Self::Home => t(lang, Key::HomeTitle),
-            Self::Documents => t(lang, Key::DocumentsHeading),
-            Self::Files => t(lang, Key::A11yFilesHeading),
+            Self::Library => t(lang, Key::LibraryTitle),
             Self::Tasks => t(lang, Key::A11yTasksHeading),
             Self::Chats => t(lang, Key::ChatsTitle),
             Self::Code => koru_i18n::code::t(lang, koru_i18n::code::Key::Title),
@@ -291,10 +296,9 @@ impl NavigatorMode {
     /// Every mode, in the rail's **default** order — the person can reorder
     /// it (`sidebar::rail_order`). Adding a mode is one entry here rather
     /// than four widths to keep in step.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 9] = [
         Self::Home,
-        Self::Documents,
-        Self::Files,
+        Self::Library,
         Self::Tasks,
         Self::Chats,
         Self::Code,
@@ -309,13 +313,13 @@ impl NavigatorMode {
     /// (nightly and local dev builds by default, hidden on stable/beta),
     /// Tasks with tasks, Chats with Koru AI, Artifacts with agent views,
     /// Canvases with canvas, Socials with socials, Bots where agents and Koru
-    /// AI both are — never behind agent views (`crate::bots::shown`).
-    /// Documents and Files always. Home while `koru_features::HOME_SHOWN` says
-    /// so — hidden for now (2026-11-03).
+    /// AI both are — never behind agent views (`crate::bots::shown`). The
+    /// Library always. Home while `koru_features::HOME_SHOWN` says so — hidden
+    /// for now (2026-11-03).
     pub fn shown_in_product(self) -> bool {
         match self {
             Self::Home => koru_features::home(),
-            Self::Documents | Self::Files => true,
+            Self::Library => true,
             Self::Tasks => koru_features::tasks(),
             Self::Chats => koru_features::ai(),
             Self::Code => koru_features::code(),
@@ -344,12 +348,13 @@ impl NavigatorMode {
     }
 
     /// A stored token, or `None` for one this build does not know — which
-    /// reopens on Documents rather than guessing.
+    /// reopens on the Library rather than guessing. `documents` and `files`
+    /// are the two modes the Library replaced; both read as it, so a saved
+    /// session or rail order from before reopens where it was.
     pub fn parse(token: &str) -> Option<Self> {
         match token {
             "home" => Some(Self::Home),
-            "documents" => Some(Self::Documents),
-            "files" => Some(Self::Files),
+            "library" | "documents" | "files" => Some(Self::Library),
             "tasks" => Some(Self::Tasks),
             "chats" => Some(Self::Chats),
             // C3: saved `agents` rail entries map directly to `Code` so nobody's
@@ -755,6 +760,12 @@ pub struct CodeWorktreeChatEntry {
 
 #[derive(Default)]
 pub struct ExploreView {
+    /// The workspace's attached disk folders, flattened — drawn as rows of
+    /// this tree in the Library ([`push_directory_rows`](Self::push_directory_rows)).
+    pub directory_tree: super::directory_tree::Tree,
+    /// Each external row's node, to its index in `directory_tree.rows`. A
+    /// node here is a presentation identity, never a document's.
+    external_nodes: HashMap<NodeId, usize>,
     floating: bool,
     mode: NavigatorMode,
     /// Which rail control the pointer is on, if any.
@@ -828,6 +839,11 @@ pub struct ExploreView {
     /// round trip or a document walk.
     manifest_entries: Vec<ExploreEntry>,
     bot_instruction_pages: Option<std::sync::Arc<HashSet<uuid::Uuid>>>,
+    /// Each drawn manifest row's kind token — page, canvas, file or folder —
+    /// rebuilt with the rows. `Row::kind` says how a row opens (a file is
+    /// selected, everything else is a tab); this says what it *is*, which the
+    /// nesting rule, the row's glyph and the folder click all need.
+    row_kinds: HashMap<NodeId, &'static str>,
     document_appearances: HashMap<NodeId, DocumentAppearance>,
     /// Files whose bytes this device does not hold, and the ones being fetched
     /// right now.
@@ -911,6 +927,9 @@ pub struct ExploreView {
     // --------------------------------------------------------- Koru Projects
     /// Per-project Git worktree listings pushed from `MainView::code`.
     code_worktrees: HashMap<ProjectId, koru_session_protocol::WorktreeListOutcome>,
+    code_discovery: HashMap<ProjectId, crate::code::refresh::Discovery>,
+    code_loading: HashMap<NodeId, Instant>,
+    code_retries: HashMap<NodeId, ProjectId>,
     /// Projects whose Git remote resolves to a GitHub repository (drawn with
     /// the GitHub icon in the Code navigator instead of a plain folder/branch).
     code_github_projects: HashSet<ProjectId>,
@@ -948,6 +967,23 @@ pub struct ExploreView {
     code_worktree_collapsed_badges: HashMap<NodeId, (bool, Vec<String>, usize)>,
     /// Informational rows under a project (e.g. *Projects need Git 2.36 or later*).
     code_info_rows: HashSet<NodeId>,
+    /// User-customized manual order for worktrees (per project) and sessions
+    /// (per worktree / local-folder project). Persisted device-locally.
+    code_order: crate::code::order::CodeManualOrder,
+    /// Hide worktrees with no active child sessions in Code mode.
+    code_hide_inactive: bool,
+    /// Full projected worktree keys per Git project (including hidden inactive
+    /// worktrees) so manual reorders preserve hidden slots.
+    code_project_full_worktrees: HashMap<ProjectId, Vec<String>>,
+    /// Currently visible worktree keys per Git project.
+    code_project_visible_worktrees: HashMap<ProjectId, Vec<String>>,
+    /// Session row -> `(project_id, session_group_key, unified session key, depth)`.
+    code_session_row_meta:
+        HashMap<NodeId, (ProjectId, String, crate::code::order::CodeSessionKey, u16)>,
+    /// Ordered unified session keys currently shown for each session group.
+    code_group_sessions: HashMap<String, Vec<crate::code::order::CodeSessionKey>>,
+    /// Quiet "N inactive hidden · Show" disclosure rows -> `(ProjectId, count)`.
+    code_hidden_inactive_rows: HashMap<NodeId, (ProjectId, usize)>,
     rows: Vec<Row>,
     scroll: f32,
     /// Offset from the thumb top while the library scrollbar is grabbed.
@@ -960,10 +996,14 @@ pub struct ExploreView {
     /// Which pinned row the active tab is showing, if any — the footer's
     /// counterpart to [`selected`](Self::selected).
     footer_active: Option<FooterRow>,
-    /// The empty-state "Create document" button, as laid out by the last draw.
+    /// The empty-state primary button, as laid out by the last draw.
     /// `None` when the column is not empty, or before the first frame.
     empty_cta: Option<Rect>,
     cta_hover: bool,
+    /// Optional quiet inline links under the empty-state primary button
+    /// (e.g. *New folder* and *Import…* in an empty Library column).
+    empty_secondary: Vec<(Rect, Outcome)>,
+    empty_secondary_hover: Option<usize>,
     /// The empty-state "Subscribe to Koru Cloud" button under it, when the
     /// sentence offers Cloud. Laid out by the last draw, like `empty_cta`.
     empty_subscribe: Option<Rect>,
@@ -1014,6 +1054,9 @@ pub struct ExploreView {
     pending_fold: Option<fold::Fold>,
     /// Whether the library heading's `…` actions button is under the pointer.
     actions_hover: bool,
+    /// The pointer is on the Library's `+`.
+    new_hover: bool,
+    code_filter_hover: bool,
     code_new_hover: bool,
     bots_more_hover: bool,
     /// The row the active tab is showing, so the tree says where you are.
@@ -1258,12 +1301,38 @@ impl ExploreView {
         self.mode
     }
 
-    pub fn show_documents(&mut self) {
-        self.set_navigator_mode(NavigatorMode::Documents);
+    /// The manifest kind a drawn row is — page, canvas, file or folder — or
+    /// `None` for a row the manifest did not build.
+    #[cfg(test)]
+    pub fn row_kind(&self, node: NodeId) -> Option<&'static str> {
+        self.row_kinds.get(&node).copied()
     }
 
-    pub fn show_files(&mut self) {
-        self.set_navigator_mode(NavigatorMode::Files);
+    /// **What the Library is called where a person reads it**: the open
+    /// workspace's own name — the column is exactly that workspace's contents
+    /// (the user, 2026-12-02) — or the mode's word while no workspace is open.
+    /// Every other mode is its own word.
+    pub fn heading_label(&self) -> String {
+        if self.mode == NavigatorMode::Library
+            && let Some(name) = self.current_workspace_name()
+        {
+            return name.to_owned();
+        }
+        self.mode.label().to_owned()
+    }
+
+    /// The open workspace's name, when there is one and it has a name.
+    pub fn current_workspace_name(&self) -> Option<&str> {
+        let current = self.current?;
+        self.workspaces
+            .iter()
+            .find(|entry| entry.id == current)
+            .map(|entry| entry.name.as_str())
+            .filter(|name| !name.trim().is_empty())
+    }
+
+    pub fn show_library(&mut self) {
+        self.set_navigator_mode(NavigatorMode::Library);
     }
 
     pub fn show_tasks(&mut self) {
@@ -1702,11 +1771,13 @@ impl ExploreView {
     pub fn set_code_projection_inputs(
         &mut self,
         worktrees: HashMap<ProjectId, koru_session_protocol::WorktreeListOutcome>,
+        discovery: HashMap<ProjectId, crate::code::refresh::Discovery>,
         statuses: HashMap<String, koru_session_protocol::WorktreeStatus>,
         chat_activity: HashMap<String, crate::code::projection::ChatActivity>,
         row_errors: HashMap<String, String>,
     ) -> bool {
         if self.code_worktrees == worktrees
+            && self.code_discovery == discovery
             && self.code_statuses == statuses
             && self.code_chat_activity == chat_activity
             && self.code_row_errors == row_errors
@@ -1714,6 +1785,7 @@ impl ExploreView {
             return false;
         }
         self.code_worktrees = worktrees;
+        self.code_discovery = discovery;
         self.code_statuses = statuses;
         self.code_chat_activity = chat_activity;
         self.code_row_errors = row_errors;
@@ -1765,6 +1837,136 @@ impl ExploreView {
         self.code_worktree_rows
             .get(&node)
             .map(|(pid, path)| (*pid, path.as_str()))
+    }
+
+    /// Restore device-local Projects sidebar manual ordering and filter state
+    /// from `Settings`.
+    pub fn restore_code_sidebar_state(
+        &mut self,
+        worktrees_raw: &str,
+        sessions_raw: &str,
+        hide_inactive: bool,
+    ) {
+        self.code_order = crate::code::order::CodeManualOrder::parse(worktrees_raw, sessions_raw);
+        self.code_hide_inactive = hide_inactive;
+        if self.mode == NavigatorMode::Code {
+            self.rebuild_agent_rows();
+        }
+    }
+
+    /// Capture device-local Projects sidebar manual ordering and filter state
+    /// for `Settings`.
+    pub fn code_sidebar_state_storage(&self) -> (String, String, bool) {
+        (
+            self.code_order.worktrees_to_storage(),
+            self.code_order.sessions_to_storage(),
+            self.code_hide_inactive,
+        )
+    }
+
+    /// Whether worktrees without active sessions are currently hidden.
+    pub fn code_hide_inactive(&self) -> bool {
+        self.code_hide_inactive
+    }
+
+    /// Set whether worktrees without active sessions are hidden. Returns true
+    /// when the state changed.
+    pub fn set_code_hide_inactive(&mut self, hide: bool) -> bool {
+        if self.code_hide_inactive == hide {
+            return false;
+        }
+        self.code_hide_inactive = hide;
+        if self.mode == NavigatorMode::Code {
+            self.rebuild_agent_rows();
+        }
+        true
+    }
+
+    /// Toggle hiding worktrees without active sessions.
+    pub fn toggle_code_hide_inactive(&mut self) -> bool {
+        self.set_code_hide_inactive(!self.code_hide_inactive)
+    }
+
+    /// Collapse or expand every collapsible group in the Projects sidebar.
+    pub fn apply_code_fold(&mut self, fold: fold::Fold) -> bool {
+        self.pending_fold = Some(fold);
+        if self.mode == NavigatorMode::Code {
+            self.rebuild_agent_rows();
+        }
+        true
+    }
+
+    #[cfg(test)]
+    pub fn empty_cta_rect(&self) -> Option<Rect> {
+        self.empty_cta
+    }
+
+    /// Whether `project` has a manual worktree order that can be reset.
+    pub fn has_custom_code_worktree_order(&self, project: ProjectId) -> bool {
+        self.code_order.has_custom_worktree_order(project)
+    }
+
+    /// Whether local-folder `project` has a manual session order that can be reset.
+    pub fn has_custom_code_project_session_order(&self, project: ProjectId) -> bool {
+        let group = crate::code::order::project_session_group_key(project);
+        self.code_order.has_custom_session_order(&group)
+    }
+
+    /// Whether `(project, worktree_path)` has a manual session order that can be reset.
+    pub fn has_custom_code_worktree_session_order(
+        &self,
+        project: ProjectId,
+        worktree_path: &str,
+    ) -> bool {
+        let group = crate::code::order::worktree_session_group_key(
+            project,
+            worktree_path,
+            koru_git::platform_case_insensitive(),
+        );
+        self.code_order.has_custom_session_order(&group)
+    }
+
+    /// Clear `project`'s manual worktree order and return to automatic sorting.
+    pub fn reset_code_worktree_order(&mut self, project: ProjectId) -> bool {
+        if !self.code_order.reset_worktree_order(project) {
+            return false;
+        }
+        if self.mode == NavigatorMode::Code {
+            self.rebuild_agent_rows();
+        }
+        true
+    }
+
+    /// Clear a local-folder project's manual session order.
+    pub fn reset_code_project_session_order(&mut self, project: ProjectId) -> bool {
+        let group = crate::code::order::project_session_group_key(project);
+        if !self.code_order.reset_session_order(&group) {
+            return false;
+        }
+        if self.mode == NavigatorMode::Code {
+            self.rebuild_agent_rows();
+        }
+        true
+    }
+
+    /// Clear a worktree's manual session order.
+    pub fn reset_code_worktree_session_order(
+        &mut self,
+        project: ProjectId,
+        worktree_path: &str,
+    ) -> bool {
+        let group = crate::code::order::worktree_session_group_key(
+            project,
+            worktree_path,
+            koru_git::platform_case_insensitive(),
+        );
+        if !self.code_order.reset_session_order(&group) {
+            return false;
+        }
+        if self.mode == NavigatorMode::Code {
+            self.rebuild_agent_rows();
+        }
+        true
     }
     /// Visible project ids that have a local folder (candidates for Git worktrees).
     pub fn visible_code_project_ids(&self) -> Vec<ProjectId> {
@@ -1845,7 +2047,7 @@ impl ExploreView {
         let mode = if mode.shown_in_product() {
             mode
         } else {
-            NavigatorMode::Documents
+            NavigatorMode::Library
         };
         if self.mode == mode {
             return;
@@ -1889,8 +2091,7 @@ impl ExploreView {
         // being typed in. The container drops its field on the same press.
         self.rail.end_new_list();
         self.rail.clear_queue_focus();
-        self.empty_cta = None;
-        self.empty_subscribe = None;
+        self.clear_empty_targets();
         self.clear_hover();
         self.rebuild_manifest_rows();
     }
@@ -1904,8 +2105,7 @@ impl ExploreView {
             NavigatorMode::Code => &mut self.agent_collapsed,
             // Tasks folds nothing of its own — the rail owns its rows — so it
             // shares the manifest's set rather than inventing a third.
-            NavigatorMode::Documents
-            | NavigatorMode::Files
+            NavigatorMode::Library
             | NavigatorMode::Tasks
             // Chats and Artifacts fold nothing of the manifest either — each
             // surface owns its own rows, keyed by ids this set has no word
@@ -1923,8 +2123,7 @@ impl ExploreView {
     fn fold_set_ref(&self) -> &HashSet<NodeId> {
         match self.mode {
             NavigatorMode::Code => &self.agent_collapsed,
-            NavigatorMode::Documents
-            | NavigatorMode::Files
+            NavigatorMode::Library
             | NavigatorMode::Tasks
             | NavigatorMode::Chats
             | NavigatorMode::Artifacts
@@ -2044,8 +2243,12 @@ impl ExploreView {
     // ------------------------------------------------------ keyboard the tree
 
     /// Which node the keyboard is on, if the tree has it.
+    /// An external row is not a node anything may rename, move or delete, so
+    /// with the keyboard on one this answers `None`; [`focused_directory_row`](Self::focused_directory_row)
+    /// is that row.
     pub fn focused(&self) -> Option<NodeId> {
         self.focus
+            .filter(|node| !self.external_nodes.contains_key(node))
     }
 
     /// Whether the tree holds the keyboard — and therefore whether the arrows
@@ -2248,7 +2451,7 @@ impl ExploreView {
             Key::Named(NamedKey::Enter)
                 if matches!(
                     self.mode,
-                    NavigatorMode::Documents | NavigatorMode::Canvases | NavigatorMode::Chats
+                    NavigatorMode::Library | NavigatorMode::Canvases | NavigatorMode::Chats
                 ) =>
             {
                 self.quick_armed = false
@@ -2315,6 +2518,24 @@ impl ExploreView {
             return self.rail.queue_key(self.above_footer(area), top, key);
         }
         let i = self.focus_index()?;
+        if let Some(outcome) = self.directory_row_key(area, i, key) {
+            return Some(outcome);
+        }
+        // In Code mode (while unfiltered), Ctrl+Shift+Up/Down reorders the
+        // focused worktree or session among its siblings, matching the apps
+        // rail's move chord (`ShortcutId::MoveRowUp`/`MoveRowDown`).
+        if self.mode == NavigatorMode::Code && self.quick.is_none() {
+            let move_up = koru_keys::registry::get(koru_keys::ShortcutId::MoveRowUp)
+                .chord
+                .matches(key, None, mods);
+            let move_down = koru_keys::registry::get(koru_keys::ShortcutId::MoveRowDown)
+                .chord
+                .matches(key, None, mods);
+            if move_up || move_down {
+                self.nudge_focused_code_row(area, i, move_up);
+                return Some(Outcome::Consumed);
+            }
+        }
         match key {
             Key::Named(NamedKey::ArrowDown) | Key::Named(NamedKey::ArrowUp) => {
                 let down = matches!(key, Key::Named(NamedKey::ArrowDown));
@@ -2369,6 +2590,12 @@ impl ExploreView {
             // should have it.
             Key::Named(NamedKey::Enter) => {
                 let node = self.rows[i].node;
+                if self.mode == NavigatorMode::Code
+                    && self.code_hidden_inactive_rows.contains_key(&node)
+                {
+                    self.set_code_hide_inactive(false);
+                    return Some(Outcome::Consumed);
+                }
                 self.focus = None;
                 Some(self.open_row_outcome(node))
             }
@@ -2481,7 +2708,7 @@ impl ExploreView {
         // nothing draws is the one cost this column is least allowed to pay —
         // `rebuild` runs on every adopt. Same guard, same reason, as
         // `rebuild_manifest_rows`.
-        if self.mode.kind().is_none() {
+        if !self.mode.manifest_backed() {
             self.slides.clear();
             return;
         }
@@ -2611,6 +2838,160 @@ impl ExploreView {
     /// working unchanged on rows that name a document rather than a node. The
     /// caller converts back before asking the shell to open one. It is a bridge
     /// and it goes when `Row` carries a `DocumentId` outright.
+    /// The attached folders of the workspace in front, flattened. In the
+    /// Library they are rows of this tree, so the rows are built again.
+    pub fn set_directory_rows(&mut self, rows: Vec<super::directory_tree::Row>) {
+        self.directory_tree.set_rows(rows);
+        if self.mode == NavigatorMode::Library {
+            self.rebuild_manifest_rows();
+        }
+    }
+
+    /// The external entry `node` stands for, if it is one.
+    pub fn directory_row(&self, node: NodeId) -> Option<&super::directory_tree::Row> {
+        self.external_nodes
+            .get(&node)
+            .and_then(|i| self.directory_tree.rows.get(*i))
+    }
+
+    /// The external entry the keyboard is on, if it is on one.
+    pub fn focused_directory_row(&self) -> Option<&super::directory_tree::Row> {
+        self.directory_row(self.focus?)
+    }
+
+    /// The menu of the external entry the keyboard is on, raised under its row
+    /// (Shift+F10, the context-menu key).
+    pub fn focused_directory_menu(&self, area: Rect) -> Option<super::directory_tree::Action> {
+        let node = self.focus?;
+        let entry = self.directory_row(node)?;
+        let i = self.rows.iter().position(|row| row.node == node)?;
+        let (_, r) = self.row_rects(area).into_iter().find(|(j, _)| *j == i)?;
+        super::directory_tree::menu_for(
+            entry,
+            self.directory_tree.can_mutate,
+            (r.x + theme::NAV_PAD, r.y + r.h),
+        )
+    }
+
+    /// Put the keyboard on `target`'s row and scroll to it, once the listing
+    /// that holds it has arrived. `false` until then.
+    pub fn reveal_directory(
+        &mut self,
+        area: Rect,
+        target: &koru_api_client::directory_roots::DirectoryTarget,
+    ) -> bool {
+        let node = Self::external_node(target);
+        let Some(i) = self.rows.iter().position(|row| row.node == node) else {
+            return false;
+        };
+        self.focus = Some(node);
+        self.scroll_into_view(area, i);
+        true
+    }
+
+    /// Scroll an external entry's row into view without giving it the
+    /// keyboard: the row of a file that was just opened elsewhere.
+    pub fn show_directory_row(
+        &mut self,
+        area: Rect,
+        target: &koru_api_client::directory_roots::DirectoryTarget,
+    ) -> bool {
+        let node = Self::external_node(target);
+        let Some(i) = self.rows.iter().position(|row| row.node == node) else {
+            return false;
+        };
+        self.scroll_into_view(area, i);
+        true
+    }
+
+    /// **A stable presentation identity for an external entry**: the same
+    /// folder or file is the same row across rebuilds, so the keyboard and a
+    /// caret's turn stay on it. Hashed from the target, the way the Agents
+    /// tree names its rows — never a document id, and never stored.
+    pub(crate) fn external_node(
+        target: &koru_api_client::directory_roots::DirectoryTarget,
+    ) -> NodeId {
+        use std::hash::{Hash, Hasher};
+        let half = |salt: u8| {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            salt.hash(&mut h);
+            target.hash(&mut h);
+            h.finish()
+        };
+        let high = u128::from(half(0x45)) << 64;
+        NodeId::from_uuid(uuid::Uuid::from_u128(high | u128::from(half(0x58))))
+    }
+
+    /// The attached folders, after the workspace's own rows and in the same
+    /// tree: the external entry's depth is its depth in the tree.
+    fn push_directory_rows(&mut self) {
+        use koru_api_client::directory_roots::DirectoryEntryKind;
+        for (index, entry) in self.directory_tree.rows.iter().enumerate() {
+            let node = Self::external_node(&entry.target);
+            let folder = entry.kind == DirectoryEntryKind::Directory;
+            self.rows.push(Row {
+                node,
+                depth: u16::try_from(entry.depth).unwrap_or(u16::MAX),
+                label: entry.name.clone(),
+                kind: if folder || entry.kind == DirectoryEntryKind::Link {
+                    Kind::Document
+                } else {
+                    Kind::File
+                },
+                mime: None,
+                icon: None,
+                has_children: folder && entry.available,
+                expanded: entry.expanded,
+                file_state: FileState::Present,
+                note: None,
+            });
+            // Holds nothing the Library files: no `+`, no nesting.
+            self.row_kinds.insert(node, EXTERNAL_KIND);
+            self.external_nodes.insert(node, index);
+        }
+    }
+
+    /// An external row's keys, where they differ from a page's: Right and
+    /// Left open and shut the folder on disk, Left on an entry steps to its
+    /// folder, and Enter or Space does what a press does. `None` leaves the
+    /// key to the tree (the arrows up and down, Escape).
+    fn directory_row_key(
+        &mut self,
+        area: Rect,
+        i: usize,
+        key: &winit::keyboard::Key,
+    ) -> Option<Outcome> {
+        use koru_api_client::directory_roots::DirectoryEntryKind;
+        use winit::keyboard::{Key, NamedKey};
+        let entry = self.directory_row(self.rows.get(i)?.node)?.clone();
+        let folder = entry.kind == DirectoryEntryKind::Directory;
+        let toggle = || {
+            Some(Outcome::Directory(super::directory_tree::Action::Toggle(
+                entry.target.clone(),
+            )))
+        };
+        match key {
+            Key::Named(NamedKey::ArrowRight) if folder && entry.available && !entry.expanded => {
+                toggle()
+            }
+            Key::Named(NamedKey::ArrowRight) => Some(Outcome::Consumed),
+            Key::Named(NamedKey::ArrowLeft) if folder && entry.expanded => toggle(),
+            Key::Named(NamedKey::ArrowLeft) => {
+                if let Some(parent) = self.parent_of(i) {
+                    self.focus = Some(self.rows[parent].node);
+                    self.scroll_into_view(area, parent);
+                }
+                Some(Outcome::Consumed)
+            }
+            Key::Named(NamedKey::Enter | NamedKey::Space) => Some(
+                super::directory_tree::action_for(&entry)
+                    .map(Outcome::Directory)
+                    .unwrap_or(Outcome::Consumed),
+            ),
+            _ => None,
+        }
+    }
+
     pub fn rebuild_from_entries(&mut self, entries: &[ExploreEntry]) {
         self.manifest_entries = entries.to_vec();
         self.rebuild_manifest_rows();
@@ -2624,7 +3005,7 @@ impl ExploreView {
             return false;
         }
         self.bot_instruction_pages = pages;
-        if self.mode == NavigatorMode::Documents {
+        if self.mode == NavigatorMode::Library {
             self.rebuild_manifest_rows();
         }
         true
@@ -2642,22 +3023,28 @@ impl ExploreView {
         // manifest, so it contributes no rows at all and the rail draws in
         // their place. Building them anyway would cost a walk per rebuild for
         // a list nothing shows.
-        let Some(kind) = self.mode.kind() else {
+        if !self.mode.manifest_backed() {
             self.rows.clear();
             self.slides.clear();
+            self.row_kinds.clear();
             return;
-        };
+        }
         // A flat list, not a tree: its own few lines, in `canvases`.
         if self.mode == NavigatorMode::Canvases {
             return self.rebuild_canvas_rows();
         }
         let span = koru_core::timing::Span::start("explore rebuild (manifest)");
-        let mut entries: Vec<ExploreEntry> = self
+        let mode = self.mode;
+        // **One tree, in the manifest's own order** (Library PLAN.final §5.2,
+        // Q8): pages, canvases, files and folders where the person put them.
+        // The Files mode's newest-first reversal went with the mode — a file
+        // now sits in the folder it was filed in.
+        let entries: Vec<ExploreEntry> = self
             .manifest_entries
             .iter()
-            .filter(|entry| entry.kind == kind)
+            .filter(|entry| mode.lists(&entry.kind))
             .filter(|entry| {
-                self.mode != NavigatorMode::Documents
+                self.mode != NavigatorMode::Library
                     || !self
                         .bot_instruction_pages
                         .as_ref()
@@ -2665,15 +3052,11 @@ impl ExploreView {
             })
             .cloned()
             .collect();
-        if self.mode == NavigatorMode::Files {
-            // Files are appended as they arrive, so tree order is oldest first.
-            // The Files projection is a recency list, not a tree people arrange:
-            // reverse so the latest addition is on top.
-            entries.reverse();
-        }
         let entries = entries.as_slice();
         self.rows.clear();
         self.slides.clear();
+        self.row_kinds.clear();
+        self.external_nodes.clear();
         let keep = self.focus.take();
 
         let mut depth_of: HashMap<DocumentId, u16> = HashMap::new();
@@ -2782,13 +3165,12 @@ impl ExploreView {
                 node,
                 depth,
                 label,
-                // Off the mode's manifest kind rather than a second match on
-                // the mode, which would need an arm for Agents — a mode this
-                // path never builds for. **A file is the exception, not the
-                // rule**: every other listed kind opens as a document, and the
-                // old `== KIND_DOCUMENT` test made any new one — a canvas — a
-                // file that a click would only select.
-                kind: if kind == KIND_FILE {
+                // Off the entry's own manifest kind, now that one tree holds
+                // every kind. **A file is the exception, not the rule**: every
+                // other listed kind — a page, a canvas, a folder — opens as a
+                // tab (`MainView::document_view` picks the view), and a file
+                // is what a click only selects.
+                kind: if entry.kind == KIND_FILE {
                     Kind::File
                 } else {
                     Kind::Document
@@ -2800,6 +3182,10 @@ impl ExploreView {
                 file_state: self.file_state_of(node),
                 note: entry.note.map(|note| NodeId::from_uuid(note.as_uuid())),
             });
+            self.row_kinds.insert(node, listed_kind(&entry.kind));
+        }
+        if mode == NavigatorMode::Library {
+            self.push_directory_rows();
         }
 
         self.restore_focus(keep);
@@ -2834,9 +3220,21 @@ impl ExploreView {
         NodeId::from_uuid(uuid::Uuid::from_bytes(bytes))
     }
 
-    fn code_info_node(project: ProjectId) -> NodeId {
+    fn code_info_node(project: ProjectId, discovery: bool) -> NodeId {
         let mut hasher = blake3::Hasher::new();
+        if discovery {
+            hasher.update(b"discovery");
+        }
         hasher.update(b"koru-code-info\0");
+        hasher.update(project.as_uuid().as_bytes());
+        let hash = hasher.finalize();
+        let bytes: [u8; 16] = hash.as_bytes()[..16].try_into().unwrap();
+        NodeId::from_uuid(uuid::Uuid::from_bytes(bytes))
+    }
+
+    fn code_hidden_inactive_node(project: ProjectId) -> NodeId {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"koru-code-hidden-inactive\0");
         hasher.update(project.as_uuid().as_bytes());
         let hash = hasher.finalize();
         let bytes: [u8; 16] = hash.as_bytes()[..16].try_into().unwrap();
@@ -3126,6 +3524,11 @@ impl ExploreView {
     /// modes open the node; an Agents session row asks for its tab, and an
     /// Agents group row is a place, not a thing to open.
     fn open_row_outcome(&self, node: NodeId) -> Outcome {
+        if let Some(entry) = self.directory_row(node) {
+            return super::directory_tree::action_for(entry)
+                .map(Outcome::Directory)
+                .unwrap_or(Outcome::Consumed);
+        }
         if self.mode != NavigatorMode::Code {
             return Outcome::OpenNode(node);
         }
@@ -3150,7 +3553,13 @@ impl ExploreView {
                 path: path.clone(),
             };
         }
+        if let Some(project) = self.code_retries.get(&node) {
+            return Outcome::RetryWorktrees(*project);
+        }
         if self.code_info_rows.contains(&node) {
+            return Outcome::Consumed;
+        }
+        if self.code_hidden_inactive_rows.contains_key(&node) {
             return Outcome::Consumed;
         }
         match self.agent_session_ids.get(&node) {
@@ -3187,7 +3596,14 @@ impl ExploreView {
                 path: path.clone(),
             };
         }
+        if let Some(project) = self.code_retries.get(&node) {
+            return Outcome::RetryWorktrees(*project);
+        }
         if self.code_info_rows.contains(&node) {
+            return Outcome::Consumed;
+        }
+        if self.code_hidden_inactive_rows.contains_key(&node) {
+            self.set_code_hide_inactive(false);
             return Outcome::Consumed;
         }
         let has_children = self
@@ -3250,6 +3666,13 @@ impl ExploreView {
         self.code_chat_session_ids.clear();
         self.code_worktree_collapsed_badges.clear();
         self.code_info_rows.clear();
+        self.code_project_full_worktrees.clear();
+        self.code_project_visible_worktrees.clear();
+        self.code_session_row_meta.clear();
+        self.code_group_sessions.clear();
+        self.code_hidden_inactive_rows.clear();
+        self.code_loading.clear();
+        self.code_retries.clear();
 
         // Allocate schedule presentation identities before collapse-all reads
         // them. The map keeps the same row stable across list invalidations.
@@ -3395,13 +3818,30 @@ impl ExploreView {
             } else {
                 Vec::new()
             };
-            let has_children = match &proj.body {
-                crate::code::projection::ProjectedProjectBody::Worktrees(wts) => !wts.is_empty(),
-                crate::code::projection::ProjectedProjectBody::GitUnavailable { .. } => true,
-                crate::code::projection::ProjectedProjectBody::LocalFolder(sessions) => {
-                    !sessions.is_empty() || !local_chats.is_empty()
+            use crate::code::refresh::Discovery;
+            use koru_i18n::code::Key as CodeKey;
+            let discovery = self.code_discovery.get(&proj.project.id).copied();
+            let cached = self.code_worktrees.contains_key(&proj.project.id);
+            let message = match discovery {
+                Some(Discovery::Loading(_)) if cached || !expanded => {
+                    self.agent_runs_working.insert(node);
+                    None
                 }
+                Some(Discovery::Loading(_)) => Some(CodeKey::LoadingWorktrees),
+                Some(Discovery::Slow(_)) => Some(CodeKey::StillLoadingWorktrees),
+                Some(Discovery::Failed) => Some(CodeKey::RetryWorktrees),
+                None => None,
             };
+            let has_children = discovery.is_some()
+                || match &proj.body {
+                    crate::code::projection::ProjectedProjectBody::Worktrees(wts) => {
+                        !wts.is_empty()
+                    }
+                    crate::code::projection::ProjectedProjectBody::GitUnavailable { .. } => true,
+                    crate::code::projection::ProjectedProjectBody::LocalFolder(sessions) => {
+                        !sessions.is_empty() || !local_chats.is_empty()
+                    }
+                };
             self.rows.push(Row {
                 node,
                 depth: 0,
@@ -3417,10 +3857,64 @@ impl ExploreView {
             if !expanded {
                 continue;
             }
+            if let Some(key) = message {
+                let info = Self::code_info_node(proj.project.id, true);
+                self.code_info_rows.insert(info);
+                match discovery {
+                    Some(Discovery::Loading(start) | Discovery::Slow(start)) => {
+                        self.code_loading.insert(info, start);
+                    }
+                    Some(Discovery::Failed) => {
+                        self.code_retries.insert(info, proj.project.id);
+                    }
+                    None => {}
+                }
+                self.rows.push(Row {
+                    node: info,
+                    depth: 1,
+                    label: koru_i18n::code::t(lang, key).to_owned(),
+                    kind: Kind::Task,
+                    mime: None,
+                    icon: None,
+                    has_children: false,
+                    expanded: true,
+                    file_state: FileState::Present,
+                    note: None,
+                });
+            }
             match proj.body {
-                crate::code::projection::ProjectedProjectBody::Worktrees(wts) => {
+                crate::code::projection::ProjectedProjectBody::Worktrees(mut wts) => {
                     let ci = koru_git::platform_case_insensitive();
+                    self.code_order
+                        .sort_worktrees(proj.project.id, &mut wts, |wt| {
+                            crate::code::order::worktree_item_key(&wt.summary.path, ci)
+                        });
+                    let full_keys: Vec<String> = wts
+                        .iter()
+                        .map(|wt| crate::code::order::worktree_item_key(&wt.summary.path, ci))
+                        .collect();
+                    self.code_project_full_worktrees
+                        .insert(proj.project.id, full_keys);
+
+                    let hide_inactive = self.code_hide_inactive && !open_folds;
+                    let mut visible_keys: Vec<String> = Vec::with_capacity(wts.len());
+                    let mut hidden_inactive: usize = 0;
+
                     for wt in wts {
+                        let norm_wt = koru_git::normalize_path_for_compare(&wt.summary.path, ci);
+                        let open_chats = self
+                            .code_worktree_open_chats
+                            .get(&norm_wt)
+                            .cloned()
+                            .unwrap_or_default();
+                        let has_children = !wt.sessions.is_empty() || !open_chats.is_empty();
+                        if hide_inactive && !has_children {
+                            hidden_inactive += 1;
+                            continue;
+                        }
+                        visible_keys
+                            .push(crate::code::order::worktree_item_key(&wt.summary.path, ci));
+
                         let wt_node = Self::code_worktree_node(proj.project.id, &wt.summary.path);
                         self.code_worktree_rows
                             .insert(wt_node, (proj.project.id, wt.summary.path.clone()));
@@ -3454,12 +3948,6 @@ impl ExploreView {
                             }
                             koru_chats_ui::ChatStatus::Idle => {}
                         }
-                        let norm_wt = koru_git::normalize_path_for_compare(&wt.summary.path, ci);
-                        let open_chats = self
-                            .code_worktree_open_chats
-                            .get(&norm_wt)
-                            .cloned()
-                            .unwrap_or_default();
                         let ended_count = self
                             .code_worktree_ended_counts
                             .get(&norm_wt)
@@ -3491,7 +3979,6 @@ impl ExploreView {
                         }
 
                         let label = wt.summary.name.clone();
-                        let has_children = !wt.sessions.is_empty() || !open_chats.is_empty();
                         let wt_expanded = open_folds || !self.agent_collapsed.contains(&wt_node);
                         self.rows.push(Row {
                             node: wt_node,
@@ -3506,63 +3993,48 @@ impl ExploreView {
                             note: None,
                         });
                         if wt_expanded {
-                            for chat in open_chats {
-                                let row = NodeId::from_uuid(chat.chat_id.as_uuid());
-                                self.code_chat_session_ids.insert(row, chat.chat_id);
-                                self.code_session_states.insert(row, chat.state);
-                                self.code_session_providers.insert(row, chat.provider_id);
-                                if chat.state
-                                    == crate::code::worktree_view::WorktreeSessionState::Working
-                                {
-                                    self.agent_runs_working.insert(row);
-                                }
-                                self.rows.push(Row {
-                                    node: row,
-                                    depth: 2,
-                                    label: chat.title,
-                                    kind: Kind::Task,
-                                    mime: None,
-                                    icon: None,
-                                    has_children: false,
-                                    expanded: true,
-                                    file_state: FileState::Present,
-                                    note: None,
-                                });
-                            }
-                            for session in wt.sessions {
-                                let row = NodeId::from_uuid(session.id.as_uuid());
-                                let st = crate::code::worktree_view::session_state_of(&session);
-                                let (pid, _) =
-                                    crate::code::worktree_view::provider_for_session_summary(
-                                        &session,
-                                    );
-                                self.agent_session_ids.insert(row, session.id);
-                                self.code_session_states.insert(row, st);
-                                self.code_session_providers.insert(row, pid);
-                                if st == crate::code::worktree_view::WorktreeSessionState::Working {
-                                    self.agent_runs_working.insert(row);
-                                }
-                                self.rows.push(Row {
-                                    node: row,
-                                    depth: 2,
-                                    label: session.display_name,
-                                    kind: Kind::Task,
-                                    mime: None,
-                                    icon: None,
-                                    has_children: false,
-                                    expanded: true,
-                                    file_state: FileState::Present,
-                                    note: None,
-                                });
-                            }
+                            let group_key = crate::code::order::worktree_session_group_key(
+                                proj.project.id,
+                                &wt.summary.path,
+                                ci,
+                            );
+                            self.push_code_sessions(
+                                proj.project.id,
+                                group_key,
+                                2,
+                                open_chats,
+                                wt.sessions,
+                            );
                         }
+                    }
+                    self.code_project_visible_worktrees
+                        .insert(proj.project.id, visible_keys);
+                    if hidden_inactive > 0 {
+                        let hidden_node = Self::code_hidden_inactive_node(proj.project.id);
+                        self.code_hidden_inactive_rows
+                            .insert(hidden_node, (proj.project.id, hidden_inactive));
+                        let label =
+                            koru_i18n::code::t(lang, koru_i18n::code::Key::InactiveWorktreesHidden)
+                                .replace("{count}", &hidden_inactive.to_string());
+                        self.rows.push(Row {
+                            node: hidden_node,
+                            depth: 1,
+                            label,
+                            kind: Kind::Task,
+                            mime: None,
+                            icon: None,
+                            has_children: false,
+                            expanded: true,
+                            file_state: FileState::Present,
+                            note: None,
+                        });
                     }
                 }
                 crate::code::projection::ProjectedProjectBody::GitUnavailable {
                     found_version: _,
                     sessions,
                 } => {
-                    let info_node = Self::code_info_node(proj.project.id);
+                    let info_node = Self::code_info_node(proj.project.id, false);
                     self.code_info_rows.insert(info_node);
                     self.rows.push(Row {
                         node: info_node,
@@ -3577,98 +4049,12 @@ impl ExploreView {
                         file_state: FileState::Present,
                         note: None,
                     });
-                    for chat in local_chats {
-                        let row = NodeId::from_uuid(chat.chat_id.as_uuid());
-                        self.code_chat_session_ids.insert(row, chat.chat_id);
-                        self.code_session_states.insert(row, chat.state);
-                        self.code_session_providers.insert(row, chat.provider_id);
-                        if chat.state == crate::code::worktree_view::WorktreeSessionState::Working {
-                            self.agent_runs_working.insert(row);
-                        }
-                        self.rows.push(Row {
-                            node: row,
-                            depth: 1,
-                            label: chat.title,
-                            kind: Kind::Task,
-                            mime: None,
-                            icon: None,
-                            has_children: false,
-                            expanded: true,
-                            file_state: FileState::Present,
-                            note: None,
-                        });
-                    }
-                    for session in sessions {
-                        let row = NodeId::from_uuid(session.id.as_uuid());
-                        let st = crate::code::worktree_view::session_state_of(&session);
-                        let (pid, _) =
-                            crate::code::worktree_view::provider_for_session_summary(&session);
-                        self.agent_session_ids.insert(row, session.id);
-                        self.code_session_states.insert(row, st);
-                        self.code_session_providers.insert(row, pid);
-                        if st == crate::code::worktree_view::WorktreeSessionState::Working {
-                            self.agent_runs_working.insert(row);
-                        }
-                        self.rows.push(Row {
-                            node: row,
-                            depth: 1,
-                            label: session.display_name,
-                            kind: Kind::Task,
-                            mime: None,
-                            icon: None,
-                            has_children: false,
-                            expanded: true,
-                            file_state: FileState::Present,
-                            note: None,
-                        });
-                    }
+                    let group_key = crate::code::order::project_session_group_key(proj.project.id);
+                    self.push_code_sessions(proj.project.id, group_key, 1, local_chats, sessions);
                 }
                 crate::code::projection::ProjectedProjectBody::LocalFolder(sessions) => {
-                    for chat in local_chats {
-                        let row = NodeId::from_uuid(chat.chat_id.as_uuid());
-                        self.code_chat_session_ids.insert(row, chat.chat_id);
-                        self.code_session_states.insert(row, chat.state);
-                        self.code_session_providers.insert(row, chat.provider_id);
-                        if chat.state == crate::code::worktree_view::WorktreeSessionState::Working {
-                            self.agent_runs_working.insert(row);
-                        }
-                        self.rows.push(Row {
-                            node: row,
-                            depth: 1,
-                            label: chat.title,
-                            kind: Kind::Task,
-                            mime: None,
-                            icon: None,
-                            has_children: false,
-                            expanded: true,
-                            file_state: FileState::Present,
-                            note: None,
-                        });
-                    }
-                    for session in sessions {
-                        let row = NodeId::from_uuid(session.id.as_uuid());
-                        let st = crate::code::worktree_view::session_state_of(&session);
-                        let (pid, _) =
-                            crate::code::worktree_view::provider_for_session_summary(&session);
-                        self.agent_session_ids.insert(row, session.id);
-                        self.code_session_states.insert(row, st);
-                        self.code_session_providers.insert(row, pid);
-                        if st == crate::code::worktree_view::WorktreeSessionState::Working {
-                            self.agent_runs_working.insert(row);
-                        }
-                        self.rows.push(Row {
-                            node: row,
-                            depth: 1,
-                            label: session.display_name,
-                            kind: Kind::Task,
-                            mime: None,
-                            icon: None,
-                            has_children: false,
-                            expanded: true,
-                            file_state: FileState::Present,
-                            note: None,
-                        });
-                    }
+                    let group_key = crate::code::order::project_session_group_key(proj.project.id);
+                    self.push_code_sessions(proj.project.id, group_key, 1, local_chats, sessions);
                 }
             }
         }
@@ -3796,6 +4182,32 @@ impl ExploreView {
             self.agent_collapsed.retain(|id| live.contains(id));
         }
 
+        // Prune stale manual-order entries only once the host catalog for each
+        // dimension has answered, so cold-startup loads never drop saved order.
+        if self.agent_projects_heard {
+            self.code_order.prune_projects(&known);
+        }
+        for (proj_id, outcome) in &self.code_worktrees {
+            if let koru_session_protocol::WorktreeListOutcome::Worktrees { worktrees, .. } = outcome
+                && !worktrees.is_empty()
+            {
+                let live_wts: HashSet<String> = worktrees
+                    .iter()
+                    .map(|wt| crate::code::order::worktree_item_key(&wt.path, ci))
+                    .collect();
+                self.code_order.prune_project_worktrees(*proj_id, &live_wts);
+            }
+        }
+        if self.agent_sessions_heard {
+            let live_terminals: HashSet<SessionId> = self
+                .agent_sessions
+                .iter()
+                .filter(|s| crate::code::projection::terminal_to_go_to(s, None))
+                .map(|s| s.id)
+                .collect();
+            self.code_order.prune_live_terminals(&live_terminals);
+        }
+
         // **The clock the rings turn on, started once and stopped for good.**
         // It starts when the first working run appears and is kept across
         // rebuilds while any is still working, so a listing that arrives every
@@ -3818,6 +4230,139 @@ impl ExploreView {
             .filter(|id| self.rows.iter().any(|r| r.node == *id));
         let n = self.rows.len();
         span.stop_with(|| format!("{n} rows"));
+    }
+
+    /// Emit unified AI chat + live terminal session rows for one worktree or
+    /// local-folder project, applying any saved manual session order.
+    fn push_code_sessions(
+        &mut self,
+        project_id: ProjectId,
+        group_key: String,
+        depth: u16,
+        chats: Vec<CodeWorktreeChatEntry>,
+        terminals: Vec<SessionSummary>,
+    ) {
+        enum Child {
+            Chat(CodeWorktreeChatEntry),
+            Terminal(SessionSummary),
+        }
+        impl Child {
+            fn key(&self) -> crate::code::order::CodeSessionKey {
+                match self {
+                    Self::Chat(c) => crate::code::order::CodeSessionKey::Chat(c.chat_id),
+                    Self::Terminal(s) => crate::code::order::CodeSessionKey::Terminal(s.id),
+                }
+            }
+        }
+        let mut unified: Vec<Child> = Vec::with_capacity(chats.len() + terminals.len());
+        unified.extend(chats.into_iter().map(Child::Chat));
+        unified.extend(terminals.into_iter().map(Child::Terminal));
+        self.code_order
+            .sort_sessions(&group_key, &mut unified, Child::key);
+        let ordered_keys: Vec<crate::code::order::CodeSessionKey> =
+            unified.iter().map(Child::key).collect();
+        self.code_group_sessions
+            .insert(group_key.clone(), ordered_keys);
+
+        for item in unified {
+            match item {
+                Child::Chat(chat) => {
+                    let row = NodeId::from_uuid(chat.chat_id.as_uuid());
+                    let key = crate::code::order::CodeSessionKey::Chat(chat.chat_id);
+                    self.code_chat_session_ids.insert(row, chat.chat_id);
+                    self.code_session_states.insert(row, chat.state);
+                    self.code_session_providers.insert(row, chat.provider_id);
+                    self.code_session_row_meta
+                        .insert(row, (project_id, group_key.clone(), key, depth));
+                    if chat.state == crate::code::worktree_view::WorktreeSessionState::Working {
+                        self.agent_runs_working.insert(row);
+                    }
+                    self.rows.push(Row {
+                        node: row,
+                        depth,
+                        label: chat.title,
+                        kind: Kind::Task,
+                        mime: None,
+                        icon: None,
+                        has_children: false,
+                        expanded: true,
+                        file_state: FileState::Present,
+                        note: None,
+                    });
+                }
+                Child::Terminal(session) => {
+                    let row = NodeId::from_uuid(session.id.as_uuid());
+                    let key = crate::code::order::CodeSessionKey::Terminal(session.id);
+                    let st = crate::code::worktree_view::session_state_of(&session);
+                    let (pid, _) =
+                        crate::code::worktree_view::provider_for_session_summary(&session);
+                    self.agent_session_ids.insert(row, session.id);
+                    self.code_session_states.insert(row, st);
+                    self.code_session_providers.insert(row, pid);
+                    self.code_session_row_meta
+                        .insert(row, (project_id, group_key.clone(), key, depth));
+                    if st == crate::code::worktree_view::WorktreeSessionState::Working {
+                        self.agent_runs_working.insert(row);
+                    }
+                    self.rows.push(Row {
+                        node: row,
+                        depth,
+                        label: session.display_name,
+                        kind: Kind::Task,
+                        mime: None,
+                        icon: None,
+                        has_children: false,
+                        expanded: true,
+                        file_state: FileState::Present,
+                        note: None,
+                    });
+                }
+            }
+        }
+    }
+
+    /// Move the currently focused Code worktree or session row one sibling slot
+    /// up (`up == true`) or down (`up == false`) via keyboard shortcut.
+    fn nudge_focused_code_row(&mut self, area: Rect, focus_index: usize, up: bool) -> bool {
+        let Some(node) = self.rows.get(focus_index).map(|r| r.node) else {
+            return false;
+        };
+        let moved = if let Some((project_id, path)) = self.code_worktree_rows.get(&node).cloned() {
+            let ci = koru_git::platform_case_insensitive();
+            let wt_key = crate::code::order::worktree_item_key(&path, ci);
+            let full = self
+                .code_project_full_worktrees
+                .get(&project_id)
+                .cloned()
+                .unwrap_or_default();
+            let visible = self
+                .code_project_visible_worktrees
+                .get(&project_id)
+                .cloned()
+                .unwrap_or_default();
+            self.code_order
+                .nudge_visible_worktree(project_id, &full, &visible, &wt_key, up)
+        } else if let Some((_, group_key, sess_key, _)) =
+            self.code_session_row_meta.get(&node).cloned()
+        {
+            let current = self
+                .code_group_sessions
+                .get(&group_key)
+                .cloned()
+                .unwrap_or_default();
+            self.code_order
+                .nudge_session(group_key, &current, sess_key, up)
+        } else {
+            false
+        };
+        if moved {
+            self.rebuild_agent_rows();
+            self.focus = Some(node);
+            if let Some(next_idx) = self.rows.iter().position(|r| r.node == node) {
+                self.scroll_into_view(area, next_idx);
+            }
+        }
+        moved
     }
 
     fn push_entries(&mut self, ws: &WorkspaceDoc, entries: &[(ExploreEntry, NodeId)]) {
@@ -5123,7 +5668,7 @@ impl ExploreView {
     }
 
     fn open_heading_actions(&mut self, area: Rect) -> Outcome {
-        if self.mode == NavigatorMode::Files {
+        if self.mode == NavigatorMode::Code {
             self.close_popover();
             let button = self.actions_button(area);
             Outcome::LibraryMenu {
@@ -5137,9 +5682,14 @@ impl ExploreView {
 
     fn choose_library_action(&mut self, action: actions::Action) -> Outcome {
         match action {
+            // Filed where the person is: the folder whose page is in front,
+            // else the root (Q6) — the container knows which tab that is.
+            actions::Action::NewFolder => {
+                self.close_popover();
+                Outcome::NewFolder
+            }
             actions::Action::Import => match self.mode {
-                NavigatorMode::Documents => Outcome::ImportContent,
-                NavigatorMode::Files => Outcome::ImportFiles,
+                NavigatorMode::Library => Outcome::ImportContent,
                 // Never offered by either. Tasks lists no actions at all, and
                 // `actions::available` lists no Import for Agents, whose
                 // catalog nothing here may write.
@@ -5160,7 +5710,36 @@ impl ExploreView {
                 self.pending_fold = Some(fold::Fold::Expand);
                 Outcome::Consumed
             }
+            actions::Action::OcrSettings => {
+                self.close_popover();
+                Outcome::OcrSettings
+            }
+            actions::Action::ManageWorkspace => {
+                self.close_popover();
+                self.current
+                    .map_or(Outcome::ManageWorkspaces, Outcome::ManageWorkspace)
+            }
         }
+    }
+
+    /// Whether this mode's `…` offers *Collapse all* and *Expand all*.
+    pub fn has_folds(&self) -> bool {
+        actions::available(self.mode).contains(&actions::Action::CollapseAll)
+    }
+
+    /// **Ctrl+Shift+− / Ctrl+Shift++** while the column holds the keyboard:
+    /// the `…` menu's *Collapse all* / *Expand all*, in the modes that offer
+    /// them. `false` where the mode has no folds, so the keys go on.
+    pub fn fold_all(&mut self, expand: bool) -> bool {
+        if !self.has_folds() {
+            return false;
+        }
+        self.pending_fold = Some(if expand {
+            fold::Fold::Expand
+        } else {
+            fold::Fold::Collapse
+        });
+        true
     }
 
     /// The keys an open popover answers to.
@@ -5556,13 +6135,41 @@ impl ExploreView {
         self.heading_part_rect(area, heading_elements::ACTIONS)
     }
 
+    /// The Library's `+`, left of the `…`; zero-sized in every other mode.
+    fn new_button(&self, area: Rect) -> Rect {
+        self.heading_part_rect(area, heading_elements::NEW)
+    }
+
+    fn new_at(&self, area: Rect, x: f32, y: f32) -> bool {
+        let button = self.new_button(area);
+        button.w > 0.0 && button.contains(x, y)
+    }
+
     fn actions_at(&self, area: Rect, x: f32, y: f32) -> bool {
         let button = self.actions_button(area);
         button.w > 0.0 && button.contains(x, y)
     }
 
+    fn code_filter_button(&self, area: Rect) -> Rect {
+        self.heading_part_rect(area, heading_elements::CODE_FILTER)
+    }
+
+    pub fn code_filter_button_rect(&self, area: Rect) -> Rect {
+        self.code_filter_button(area)
+    }
+
+    fn code_filter_at(&self, area: Rect, x: f32, y: f32) -> bool {
+        let button = self.code_filter_button(area);
+        button.w > 0.0 && button.contains(x, y)
+    }
+
     fn code_new_button(&self, area: Rect) -> Rect {
         self.heading_part_rect(area, heading_elements::CODE_NEW)
+    }
+
+    #[cfg(test)]
+    pub fn library_heading_rect(&self, area: Rect) -> Rect {
+        self.heading_part_rect(area, heading_elements::TITLE)
     }
 
     #[cfg(test)]
@@ -5616,6 +6223,8 @@ impl ExploreView {
                 self.set_navigator_mode(mode);
                 if mode == NavigatorMode::Socials {
                     Outcome::OpenSocials
+                } else if mode == NavigatorMode::Library {
+                    Outcome::LibraryHome
                 } else {
                     Outcome::Consumed
                 }
@@ -5677,8 +6286,7 @@ impl ExploreView {
         match mode {
             // Two sheets, a folder, an offset check (the review's notes, E69):
             // marks that read as places rather than as one page each.
-            NavigatorMode::Documents => icons::FILES,
-            NavigatorMode::Files => icons::FOLDER,
+            NavigatorMode::Library => icons::FILES,
             NavigatorMode::Tasks => icons::CHECK_SQUARE_OFFSET,
             NavigatorMode::Code => icons::CUBE,
             // Named by the surface, so the mode row and the column cannot
@@ -5833,7 +6441,7 @@ impl ExploreView {
     }
 
     fn document_appearance(&self, row: &Row) -> Option<&DocumentAppearance> {
-        (self.mode == NavigatorMode::Documents && row.kind == Kind::Document)
+        (self.mode == NavigatorMode::Library && row.kind == Kind::Document)
             .then(|| self.document_appearances.get(&row.node))
             .flatten()
     }
@@ -5877,11 +6485,18 @@ impl ExploreView {
             ROW_DOTS,
             ROW_DOTS,
         );
-        // The `+` sits immediately left of the `…`, on a Documents row or a
-        // Git-backed Code project row: a document can hold a document and a
-        // Git project can hold a new worktree; other rows cannot. Zero-sized
-        // elsewhere, for the reason the note lane is.
-        let plus = if (self.mode == NavigatorMode::Documents && row.kind == Kind::Document)
+        // The `+` sits immediately left of the `…`, on a Documents row only
+        // (the review's note): a document can hold a document; a file, a
+        // canvas or a session cannot. Zero-sized elsewhere, for the reason
+        // the note lane is.
+        // A folder takes a new page too; a canvas does not (PLAN.final Q11).
+        // A row the manifest did not build (the document walk's) keeps the
+        // old rule: a document takes a child.
+        let takes_a_page = match self.row_kinds.get(&row.node) {
+            Some(kind) => koru_core::explore::may_hold(kind, KIND_DOCUMENT),
+            None => row.kind == Kind::Document,
+        };
+        let plus = if (self.mode == NavigatorMode::Library && takes_a_page)
             || self.code_git_project_for_row(row.node).is_some()
         {
             Rect::new(dots.x - ROW_DOTS - ROW_PLUS_GAP, dots.y, ROW_DOTS, ROW_DOTS)
@@ -5900,17 +6515,22 @@ impl ExploreView {
         };
         // Reserve width for Code collapsed worktree summary badges / "N ended"
         // so the worktree name elides cleanly before them.
-        let code_trailing_extra = if self.mode == NavigatorMode::Code
-            && let Some((needs_you, providers, ended_count)) =
+        let code_trailing_extra = if self.mode == NavigatorMode::Code {
+            if self.code_hidden_inactive_rows.contains_key(&row.node) {
+                (44.0 - ROW_DOTS).max(0.0)
+            } else if let Some((needs_you, providers, ended_count)) =
                 self.code_worktree_collapsed_badges.get(&row.node)
-        {
-            if !row.expanded && !providers.is_empty() {
-                let shown = providers.len().min(2) as f32;
-                let extra_count = if providers.len() > 2 { 20.0 } else { 0.0 };
-                let dot = if *needs_you { 10.0 } else { 0.0 };
-                (dot + shown * 22.0 + extra_count - ROW_DOTS).max(0.0)
-            } else if providers.is_empty() && *ended_count > 0 {
-                (48.0 - ROW_DOTS).max(0.0)
+            {
+                if !row.expanded && !providers.is_empty() {
+                    let shown = providers.len().min(2) as f32;
+                    let extra_count = if providers.len() > 2 { 20.0 } else { 0.0 };
+                    let dot = if *needs_you { 10.0 } else { 0.0 };
+                    (dot + shown * 22.0 + extra_count - ROW_DOTS).max(0.0)
+                } else if providers.is_empty() && *ended_count > 0 {
+                    (48.0 - ROW_DOTS).max(0.0)
+                } else {
+                    0.0
+                }
             } else {
                 0.0
             }
@@ -6223,6 +6843,31 @@ impl ExploreView {
             return Outcome::Consumed;
         }
 
+        if self.new_at(area, x, y) {
+            self.close_popover();
+            let button = self.new_button(area);
+            return Outcome::LibraryNew {
+                at: (button.x, button.y + button.h),
+            };
+        }
+        // The Library's heading names the workspace, and is the way to its
+        // Home: the cards of its top level.
+        if self.mode == NavigatorMode::Library
+            && !self.showing_bots_rail(area)
+            && self
+                .heading_part_rect(area, heading_elements::TITLE)
+                .contains(x, y)
+        {
+            self.close_popover();
+            return Outcome::LibraryHome;
+        }
+        if self.mode == NavigatorMode::Code
+            && !self.showing_bots_rail(area)
+            && self.code_filter_at(area, x, y)
+        {
+            self.toggle_code_hide_inactive();
+            return Outcome::Consumed;
+        }
         if self.mode == NavigatorMode::Code
             && !self.showing_bots_rail(area)
             && self.code_new_at(area, x, y)
@@ -6363,9 +7008,24 @@ impl ExploreView {
             return Outcome::Consumed;
         }
 
-        // The empty-state button, which stands where the rows would be.
+        // The empty-state controls, which stand where the rows would be.
         if self.rows.is_empty() && self.empty_cta.is_some_and(|cta| cta.contains(x, y)) {
+            if self.mode == NavigatorMode::Library && self.current.is_some() {
+                self.close_popover();
+                let cta = self.empty_cta.expect("checked above");
+                return Outcome::LibraryNew {
+                    at: (cta.x, cta.y + cta.h),
+                };
+            }
             return self.empty_state().2;
+        }
+        if self.rows.is_empty()
+            && let Some((_, outcome)) = self
+                .empty_secondary
+                .iter()
+                .find(|(rect, _)| rect.contains(x, y))
+        {
+            return outcome.clone();
         }
         if koru_features::cloud_sync() && self.empty_subscribe.is_some_and(|cta| cta.contains(x, y))
         {
@@ -6393,6 +7053,36 @@ impl ExploreView {
         };
         let row = self.rows[i].clone();
         let parts = self.row_parts(&row, *r);
+        // **An external row is a row like any other to look at, and the
+        // window's to act on**: it joins no selection and seeds no drag, and
+        // its `…` is the attached folder's own menu.
+        if let Some(entry) = self.directory_row(row.node).cloned() {
+            self.selection.clear();
+            self.selection_anchor = None;
+            let action = if parts.dots.contains(x, y) {
+                super::directory_tree::menu_for(
+                    &entry,
+                    self.directory_tree.can_mutate,
+                    (parts.dots.x + parts.dots.w, parts.dots.y + parts.dots.h),
+                )
+            } else if entry.kind == koru_api_client::directory_roots::DirectoryEntryKind::Directory
+            {
+                // **The chevron opens and shuts the folder; the row shows
+                // its page** and opens it, as a Koru folder's row does.
+                if entry.available && parts.caret.contains(x, y) {
+                    Some(super::directory_tree::Action::Toggle(entry.target.clone()))
+                } else {
+                    super::directory_tree::action_for(&entry)
+                }
+            } else {
+                // **A text file opens in the tab in front on a click**, as a
+                // page does; anything else is only chosen, and its
+                // double-click opens it in its own app (the user's notes of
+                // 2026-12-03).
+                super::directory_tree::click_for(&entry)
+            };
+            return action.map(Outcome::Directory).unwrap_or(Outcome::Consumed);
+        }
         // **The `…` before anything else in the row**, and — more to the point —
         // before the drag is seeded below. The lane is reserved on every row
         // whether the button shows or not, so a press inside it can only ever
@@ -6476,7 +7166,9 @@ impl ExploreView {
             // run, and `select_only` is what tells it not to.
             let is_run = self.agent_run_ids.contains_key(&row.node);
             let is_schedule = self.agent_schedule_ids.contains_key(&row.node);
-            let is_session = self.is_agent_session_row(row.node);
+            let is_worktree = self.code_worktree_rows.contains_key(&row.node);
+            let is_session = self.is_agent_session_row(row.node)
+                || self.code_chat_session_ids.contains_key(&row.node);
             if is_schedule {
                 if self
                     .selection
@@ -6495,7 +7187,7 @@ impl ExploreView {
                 }
                 return self.agents_row_pressed(row.node);
             }
-            if is_run || is_session {
+            if is_run || is_session || is_worktree {
                 if is_run {
                     if self
                         .selection
@@ -6507,9 +7199,9 @@ impl ExploreView {
                     }
                     self.press_selection(i, ctrl, shift);
                 } else {
-                    // A session is not a run, so it joins no selection — and
-                    // a press on one drops the runs' selection rather than
-                    // letting `arm_drag` carry them off behind a session.
+                    // A session or worktree is not a run, so it joins no
+                    // selection — and a press on one drops the runs' selection
+                    // rather than letting `arm_drag` carry them off behind it.
                     self.selection.clear();
                     self.selection_anchor = None;
                 }
@@ -6662,6 +7354,9 @@ impl ExploreView {
     /// the drag onto the bin) could act on. Without this the one selection
     /// model would hand a *Delete 4 runs* menu a project and a session.
     fn joins_selection(&self, node: NodeId) -> bool {
+        if self.external_nodes.contains_key(&node) {
+            return false;
+        }
         if self.mode != NavigatorMode::Code {
             return true;
         }
@@ -6775,6 +7470,17 @@ impl ExploreView {
     /// Opening a menu is the container's job; this updates the pane's selection
     /// and reports the nodes the menu is about.
     pub fn context_menu(&mut self, area: Rect, x: f32, y: f32) -> Outcome {
+        if self.mode == NavigatorMode::Library
+            && let Some(i) = self.row_at(area, x, y)
+            && let Some(entry) = self.directory_row(self.rows[i].node).cloned()
+        {
+            self.focus = Some(self.rows[i].node);
+            self.selection.clear();
+            self.selection_anchor = None;
+            return super::directory_tree::menu_for(&entry, self.directory_tree.can_mutate, (x, y))
+                .map(Outcome::Directory)
+                .unwrap_or(Outcome::Consumed);
+        }
         let rail = self.rail_of(area);
         if rail.contains(x, y) {
             return self.apps_rail_context_menu(rail, x, y);
@@ -6831,6 +7537,11 @@ impl ExploreView {
                     // Terminate (Q-E7 P8). The pane reports which session; the
                     // container builds the menu, the same boundary the project
                     // menu keeps.
+                    if self.code_hidden_inactive_rows.contains_key(&node) {
+                        self.selection.clear();
+                        self.selection_anchor = None;
+                        return Outcome::Consumed;
+                    }
                     if let Some((project, path)) = self.code_worktree_rows.get(&node) {
                         self.selection.clear();
                         self.selection_anchor = None;
@@ -7002,7 +7713,7 @@ impl ExploreView {
             let top = self.rows_top(area);
             return self.rail.toggle_fold_at(self.above_footer(area), top, x, y);
         }
-        if self.mode != NavigatorMode::Documents {
+        if self.mode != NavigatorMode::Library {
             return false;
         }
         let Some(i) = self.row_at(area, x, y) else {
@@ -7041,6 +7752,13 @@ impl ExploreView {
             return Outcome::Consumed;
         };
         let row = &self.rows[i];
+        // A file on disk: a text file opened on the first click, anything
+        // else opens in its own app now. A folder toggled on each press.
+        if let Some(entry) = self.directory_row(row.node) {
+            return super::directory_tree::double_click_for(entry)
+                .map(Outcome::Directory)
+                .unwrap_or(Outcome::Consumed);
+        }
         // The note glyph answered on the first click — opening the note — so
         // its lane is not the row's: a double-click that lands there must not
         // also open the file in its OS app on the way down.
@@ -7110,6 +7828,11 @@ impl ExploreView {
             && !self.showing_bots_rail(area)
             && self.heading_band(area).contains(x, y);
         let actions = in_heading && self.actions_at(area, x, y);
+        let on_new = in_heading && self.new_at(area, x, y);
+        let code_filter =
+            in_heading && self.mode == NavigatorMode::Code && self.code_filter_at(area, x, y);
+        let code_filter_moved =
+            std::mem::replace(&mut self.code_filter_hover, code_filter) != code_filter;
         let code_new =
             in_heading && self.mode == NavigatorMode::Code && self.code_new_at(area, x, y);
         let code_new_moved = std::mem::replace(&mut self.code_new_hover, code_new) != code_new;
@@ -7127,11 +7850,24 @@ impl ExploreView {
         let on_cta = popover.is_none()
             && self.rows.is_empty()
             && self.empty_cta.is_some_and(|c| c.contains(x, y));
+        let on_empty_secondary = if popover.is_none() && self.rows.is_empty() {
+            self.empty_secondary
+                .iter()
+                .position(|(rect, _)| rect.contains(x, y))
+        } else {
+            None
+        };
         let on_subscribe =
             popover.is_none() && self.empty_subscribe.is_some_and(|c| c.contains(x, y));
         let scrollbar =
             popover.is_none() && self.scrollbar_geom(area).is_some_and(|g| g.in_gutter(x, y));
-        let hover = if popover.is_some() || actions || code_new || on_footer.is_some() || scrollbar
+        let hover = if popover.is_some()
+            || actions
+            || on_new
+            || code_filter
+            || code_new
+            || on_footer.is_some()
+            || scrollbar
         {
             None
         } else {
@@ -7212,17 +7948,22 @@ impl ExploreView {
             || hover != self.hover
             || popover_part != self.popover_part
             || actions != self.actions_hover
+            || on_new != self.new_hover
+            || code_filter_moved
             || code_new_moved
             || bots_more_moved
             || on_footer != self.footer_hover
             || on_cta != self.cta_hover
+            || on_empty_secondary != self.empty_secondary_hover
             || on_subscribe != self.subscribe_hover
             || scrollbar != self.scrollbar_hover;
         self.hover = hover;
         self.popover_part = popover_part;
         self.actions_hover = actions;
+        self.new_hover = on_new;
         self.footer_hover = on_footer;
         self.cta_hover = on_cta;
+        self.empty_secondary_hover = on_empty_secondary;
         self.subscribe_hover = on_subscribe;
         self.scrollbar_hover = scrollbar;
         // A closing one keeps whatever it had: repainting a highlight onto a
@@ -7252,6 +7993,13 @@ impl ExploreView {
     /// A drag is armed — the pointer crossed the threshold and rows are moving.
     pub fn drag_armed(&self) -> bool {
         self.drag.as_ref().is_some_and(|d| d.armed)
+    }
+
+    /// Whether the current armed row drag represents a document/file that can
+    /// be dropped onto an editor pane to open/split there. Code worktrees,
+    /// sessions and runs stay inside the sidebar tree.
+    pub fn drag_can_drop_into_pane(&self) -> bool {
+        self.drag_armed() && self.dragged_roots().len() == 1 && self.mode != NavigatorMode::Code
     }
 
     /// A press is in flight, latent or armed.
@@ -7287,6 +8035,9 @@ impl ExploreView {
         };
         self.drag_tick = None;
         self.slides.clear();
+        if self.mode == NavigatorMode::Code {
+            self.rebuild_agent_rows();
+        }
         true
     }
 
@@ -7346,7 +8097,8 @@ impl ExploreView {
     /// requirement 3's "idle surfaces do no timer work", and it is the same
     /// answer `koru_runs_ui`'s worker stops polling on.
     fn runs_turning(&self) -> bool {
-        self.mode == NavigatorMode::Code && !self.agent_runs_working.is_empty()
+        self.mode == NavigatorMode::Code
+            && (!self.agent_runs_working.is_empty() || !self.code_loading.is_empty())
     }
 
     /// How far round every working run's ring is at `now`, in radians.
@@ -7574,20 +8326,14 @@ impl ExploreView {
             Some(d) if d.armed => (d.carried.clone(), d.y, d.grab_dy, d.area),
             _ => return,
         };
-        // An Agents drag asks a different question: not "which slot", but
-        // "which project group". The cache is never reordered — order within a
-        // project is the catalog's collation, not the pointer's — so the
-        // carried row follows the pointer while the target group is only
-        // highlighted, and the drop reports a move verb rather than a reorder.
+        // Code mode drags:
+        // - Worktrees reorder among sibling worktrees of the same project.
+        // - Sessions (AI chats and live terminals) reorder among sibling
+        //   sessions of the same worktree/project; live terminals dragged onto
+        //   a different project header switch to a cross-project Nest target.
+        // - Runs only drop onto Trash (no tree reorder or project highlight).
         if self.mode == NavigatorMode::Code {
-            let target = self.agents_drop_group(y, grab_dy, area);
-            if let Some(d) = self.drag.as_mut() {
-                d.last = target.map(|node| DropTarget::Row {
-                    node,
-                    zone: DropZone::Nest,
-                });
-                d.spring.clear();
-            }
+            self.update_code_drop(&carried, y, grab_dy, area, now);
             return;
         }
         if self.mode == NavigatorMode::Canvases {
@@ -7603,7 +8349,7 @@ impl ExploreView {
             return;
         };
         let same = self.drag.as_ref().and_then(|d| d.last) == Some(target);
-        if same {
+        if same || self.holds_nest(target, &carried, y, grab_dy, area) {
             return;
         }
         if let DropTarget::Row { node, zone } = target
@@ -7627,6 +8373,47 @@ impl ExploreView {
         }
     }
 
+    /// **"Into this row" holds while the pointer rests on the row it made.**
+    ///
+    /// Nesting relocates the carried block to just under its new parent, which
+    /// moves a parent that sat *below* it up a slot — so the very next pointer
+    /// step read the parent's lower edge, answered *after*, and undid the nest.
+    /// A page could not be dragged into the row just below it at all. While the
+    /// last landing is `Nest` on a row and the new answer is only *after* that
+    /// same row with the grab's centre still over the carried block's own
+    /// (indented) slot, the nest stands; moving past that slot, or anywhere
+    /// else, lets the new answer through.
+    fn holds_nest(
+        &self,
+        target: DropTarget,
+        carried: &HashSet<NodeId>,
+        y: f32,
+        grab_dy: f32,
+        area: Rect,
+    ) -> bool {
+        let Some(DropTarget::Row {
+            node: nested_in,
+            zone: DropZone::Nest,
+        }) = self.drag.as_ref().and_then(|d| d.last)
+        else {
+            return false;
+        };
+        if target
+            != (DropTarget::Row {
+                node: nested_in,
+                zone: DropZone::After,
+            })
+        {
+            return false;
+        }
+        let Some(slot) = self.rows.iter().position(|r| carried.contains(&r.node)) else {
+            return false;
+        };
+        let top = self.rows_top(area) + slot as f32 * theme::NAV_ROW_H - self.scroll;
+        let centre = y - grab_dy + theme::NAV_ROW_H * 0.5;
+        centre >= top && centre <= top + theme::NAV_ROW_H
+    }
+
     /// The nearest non-carried row to the grab row's centre, and the zone the
     /// grab sits in relative to it. `None` when every row is carried.
     ///
@@ -7646,15 +8433,31 @@ impl ExploreView {
         let top = self.rows_top(area);
         let centre = y - grab_dy + theme::NAV_ROW_H * 0.5;
         // The arithmetic is the shared one (`koru_ui::tree_drag`); what is
-        // this tree's own is which rows may take a child — a document, and
-        // nothing else.
+        // this tree's own is which rows may take a child: the Library's
+        // nesting rule (`koru_core::explore::may_hold`) over everything being
+        // carried — a folder takes anything filed, a page takes pages only,
+        // and a file or a canvas takes nothing (PLAN.final §4, Q11). A row the
+        // manifest did not build (Agents) keeps the old rule: a document.
+        let carried_kinds: Vec<&'static str> = carried
+            .iter()
+            .filter_map(|node| self.row_kinds.get(node).copied())
+            .collect();
+        // The external rows close the tree and are none of the workspace's
+        // own order, so a drop never lands among them: past the last
+        // manifest row is after it, as past the end of the tree always was.
         let rows: Vec<koru_ui::tree_drag::Row> = self
             .rows
             .iter()
+            .take_while(|r| !self.external_nodes.contains_key(&r.node))
             .map(|r| koru_ui::tree_drag::Row {
                 depth: usize::from(r.depth),
                 carried: carried.contains(&r.node),
-                can_nest: r.kind == Kind::Document,
+                can_nest: match self.row_kinds.get(&r.node) {
+                    Some(kind) => carried_kinds
+                        .iter()
+                        .all(|child| koru_core::explore::may_hold(kind, child)),
+                    None => r.kind == Kind::Document,
+                },
             })
             .collect();
         use koru_ui::tree_drag::{Target, Zone};
@@ -7707,9 +8510,10 @@ impl ExploreView {
         {
             return None;
         }
-        // Resolve to the owning group: a session row belongs to the nearest
-        // group row above it; a group row is its own answer.
-        let owning = if self.is_agent_session_row(self.rows[i].node) {
+        // Resolve to the owning top-level group: any nested row (worktree,
+        // session, or disclosure row) belongs to the nearest depth-0 row above
+        // it; a depth-0 row is its own answer.
+        let owning = if self.rows[i].depth > 0 {
             self.rows[..i]
                 .iter()
                 .rposition(|r| r.depth == 0)
@@ -7720,14 +8524,215 @@ impl ExploreView {
         Some(owning)
     }
 
+    /// Compute the drop target among sibling rows (worktrees of one project,
+    /// or sessions of one group) using each sibling's full visual block span so
+    /// variable-height expanded subtrees swap cleanly without oscillating.
+    fn code_sibling_drop_target(
+        &self,
+        siblings: &[usize],
+        y: f32,
+        grab_dy: f32,
+        area: Rect,
+    ) -> Option<(usize, DropZone)> {
+        if siblings.is_empty() || area.w <= 0.0 {
+            return None;
+        }
+        let top = self.rows_top(area);
+        let centre = y - grab_dy + theme::NAV_ROW_H * 0.5;
+        let block_bounds = |idx: usize| -> (f32, f32) {
+            let depth = self.rows[idx].depth;
+            let mut end = idx + 1;
+            while end < self.rows.len() && self.rows[end].depth > depth {
+                end += 1;
+            }
+            let b_top = top + idx as f32 * theme::NAV_ROW_H - self.scroll;
+            let b_bottom = top + end as f32 * theme::NAV_ROW_H - self.scroll;
+            (b_top, b_bottom)
+        };
+
+        let first = siblings[0];
+        let (first_top, first_bottom) = block_bounds(first);
+        if centre <= (first_top + first_bottom) * 0.5 {
+            return Some((first, DropZone::Before));
+        }
+        let last = *siblings.last().unwrap();
+        let (last_top, last_bottom) = block_bounds(last);
+        if centre >= (last_top + last_bottom) * 0.5 {
+            return Some((last, DropZone::After));
+        }
+
+        let mut best: Option<(usize, f32, f32)> = None;
+        for &idx in siblings {
+            let (b_top, b_bottom) = block_bounds(idx);
+            let mid = (b_top + b_bottom) * 0.5;
+            if centre >= b_top && centre <= b_bottom {
+                return Some((
+                    idx,
+                    if centre < mid {
+                        DropZone::Before
+                    } else {
+                        DropZone::After
+                    },
+                ));
+            }
+            let dist = (centre - mid).abs();
+            match best {
+                Some((_, _, d)) if dist >= d => {}
+                _ => best = Some((idx, mid, dist)),
+            }
+        }
+        best.map(|(idx, mid, _)| {
+            (
+                idx,
+                if centre < mid {
+                    DropZone::Before
+                } else {
+                    DropZone::After
+                },
+            )
+        })
+    }
+
+    /// Update an armed Code mode drag: reorder worktrees or sessions live with
+    /// `RowSlides`, or highlight a destination project for cross-project
+    /// terminal moves.
+    fn update_code_drop(
+        &mut self,
+        carried: &HashSet<NodeId>,
+        y: f32,
+        grab_dy: f32,
+        area: Rect,
+        now: Instant,
+    ) {
+        let Some(grab) = self.drag.as_ref().map(|d| d.grab) else {
+            return;
+        };
+
+        // 1. Run rows: only drop on Trash.
+        if self.agent_run_ids.contains_key(&grab) {
+            if let Some(d) = self.drag.as_mut() {
+                d.last = None;
+                d.spring.clear();
+            }
+            return;
+        }
+
+        // 2. Worktree rows: reorder among visible sibling worktrees of the same project.
+        if let Some(&(project_id, _)) = self.code_worktree_rows.get(&grab) {
+            let siblings: Vec<usize> = self
+                .rows
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| {
+                    !carried.contains(&r.node)
+                        && self
+                            .code_worktree_rows
+                            .get(&r.node)
+                            .is_some_and(|(pid, _)| *pid == project_id)
+                })
+                .map(|(i, _)| i)
+                .collect();
+            let Some((ti, zone)) = self.code_sibling_drop_target(&siblings, y, grab_dy, area)
+            else {
+                if let Some(d) = self.drag.as_mut() {
+                    d.last = None;
+                    d.spring.clear();
+                }
+                return;
+            };
+            let target = DropTarget::Row {
+                node: self.rows[ti].node,
+                zone,
+            };
+            if self.drag.as_ref().and_then(|d| d.last) == Some(target) {
+                return;
+            }
+            self.relocate_carried(ti, zone, carried, now);
+            if let Some(d) = self.drag.as_mut() {
+                d.last = Some(target);
+                d.spring.clear();
+            }
+            return;
+        }
+
+        // 3. Session rows (AI chats and live terminals).
+        if let Some((project_id, group_key, _, _)) = self.code_session_row_meta.get(&grab).cloned()
+        {
+            // Live terminal dragged onto a *different* project keeps the
+            // cross-project move gesture (`Outcome::MoveSessionToProject`).
+            if self.agent_session_ids.contains_key(&grab)
+                && let Some(group_node) = self.agents_drop_group(y, grab_dy, area)
+            {
+                let different_project = group_node == Self::agent_unassigned_node()
+                    || self
+                        .agent_project_at(group_node)
+                        .is_some_and(|pid| pid != project_id);
+                if different_project {
+                    if let Some(d) = self.drag.as_mut() {
+                        d.last = Some(DropTarget::Row {
+                            node: group_node,
+                            zone: DropZone::Nest,
+                        });
+                        d.spring.clear();
+                    }
+                    return;
+                }
+            }
+
+            let siblings: Vec<usize> = self
+                .rows
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| {
+                    !carried.contains(&r.node)
+                        && self
+                            .code_session_row_meta
+                            .get(&r.node)
+                            .is_some_and(|(_, g, _, _)| g == &group_key)
+                })
+                .map(|(i, _)| i)
+                .collect();
+            let Some((ti, zone)) = self.code_sibling_drop_target(&siblings, y, grab_dy, area)
+            else {
+                if let Some(d) = self.drag.as_mut() {
+                    d.last = None;
+                    d.spring.clear();
+                }
+                return;
+            };
+            let target = DropTarget::Row {
+                node: self.rows[ti].node,
+                zone,
+            };
+            if self.drag.as_ref().and_then(|d| d.last) == Some(target) {
+                return;
+            }
+            self.relocate_carried(ti, zone, carried, now);
+            if let Some(d) = self.drag.as_mut() {
+                d.last = Some(target);
+                d.spring.clear();
+            }
+            return;
+        }
+
+        if let Some(d) = self.drag.as_mut() {
+            d.last = None;
+            d.spring.clear();
+        }
+    }
+
     /// The group row an armed Agents drag would drop into, for the draw pass's
-    /// highlight. `None` at rest, in every other mode, and over no landing.
+    /// highlight. Only active for cross-project `DropZone::Nest` landings —
+    /// sibling reorders use live `RowSlides` without highlighting a neighbour.
     fn agents_drop_target_row(&self) -> Option<NodeId> {
         if self.mode != NavigatorMode::Code {
             return None;
         }
         match self.drag.as_ref().filter(|d| d.armed)?.last {
-            Some(DropTarget::Row { node, .. }) => Some(node),
+            Some(DropTarget::Row {
+                node,
+                zone: DropZone::Nest,
+            }) => Some(node),
             _ => None,
         }
     }
@@ -7793,34 +8798,97 @@ impl ExploreView {
                     .filter_map(|node| self.agent_run_ids.get(node).copied())
                     .collect();
                 if runs.is_empty() {
+                    self.rebuild_agent_rows();
                     return Outcome::Consumed;
                 }
                 self.selection.clear();
                 self.selection_anchor = None;
                 return Outcome::TrashRuns(runs);
             }
-            let Some(session) = self.agent_session_ids.get(&d.grab).copied() else {
-                return Outcome::Consumed;
-            };
-            let Some(DropTarget::Row { node, .. }) = d.last else {
-                return Outcome::Consumed;
-            };
-            let project = if node == Self::agent_unassigned_node() {
-                None
-            } else {
-                match self.agent_project_at(node) {
-                    Some(id) => Some(id),
-                    // The heading, or a group the catalog dropped mid-drag:
-                    // nothing to move into.
-                    None => return Outcome::Consumed,
+            // Worktree manual reorder within its project.
+            if let Some(&(project_id, _)) = self.code_worktree_rows.get(&d.grab) {
+                let ci = koru_git::platform_case_insensitive();
+                let visible_after: Vec<String> = self
+                    .rows
+                    .iter()
+                    .filter_map(|r| {
+                        self.code_worktree_rows
+                            .get(&r.node)
+                            .filter(|(pid, _)| *pid == project_id)
+                            .map(|(_, path)| crate::code::order::worktree_item_key(path, ci))
+                    })
+                    .collect();
+                let full_before = self
+                    .code_project_full_worktrees
+                    .get(&project_id)
+                    .cloned()
+                    .unwrap_or_default();
+                let visible_before = self
+                    .code_project_visible_worktrees
+                    .get(&project_id)
+                    .cloned()
+                    .unwrap_or_default();
+                let rows_before_rebuild = self.rows.len();
+                self.code_order.commit_visible_worktree_order(
+                    project_id,
+                    &full_before,
+                    &visible_before,
+                    &visible_after,
+                );
+                self.rebuild_agent_rows();
+                if self.rows.len() == rows_before_rebuild {
+                    self.settle_carried(&d, Instant::now());
                 }
-            };
-            if self.agent_session_project(session) == project {
-                // Where it already is — the drag's reading of the menu's
-                // dimmed "already there" row: a no-op, not a verb.
                 return Outcome::Consumed;
             }
-            return Outcome::MoveSessionToProject { session, project };
+            // Session row: either a cross-project terminal move (`Nest`) or a
+            // manual sibling reorder within the same worktree/project.
+            if let Some((_, group_key, _, _)) = self.code_session_row_meta.get(&d.grab).cloned() {
+                if let Some(DropTarget::Row {
+                    node,
+                    zone: DropZone::Nest,
+                }) = d.last
+                {
+                    let session = self.agent_session_ids.get(&d.grab).copied();
+                    self.rebuild_agent_rows();
+                    let Some(session) = session else {
+                        return Outcome::Consumed;
+                    };
+                    let project = if node == Self::agent_unassigned_node() {
+                        None
+                    } else {
+                        match self.agent_project_at(node) {
+                            Some(id) => Some(id),
+                            None => return Outcome::Consumed,
+                        }
+                    };
+                    if self.agent_session_project(session) == project {
+                        return Outcome::Consumed;
+                    }
+                    return Outcome::MoveSessionToProject { session, project };
+                }
+                let after: Vec<crate::code::order::CodeSessionKey> = self
+                    .rows
+                    .iter()
+                    .filter_map(|r| {
+                        self.code_session_row_meta
+                            .get(&r.node)
+                            .filter(|(_, g, _, _)| g == &group_key)
+                            .map(|(_, _, k, _)| *k)
+                    })
+                    .collect();
+                let before = self
+                    .code_group_sessions
+                    .get(&group_key)
+                    .cloned()
+                    .unwrap_or_default();
+                self.code_order
+                    .commit_session_order(group_key, &before, &after);
+                self.rebuild_agent_rows();
+                self.settle_carried(&d, Instant::now());
+                return Outcome::Consumed;
+            }
+            return Outcome::Consumed;
         }
         if !d.armed {
             // Under the threshold: a plain click opens, while Ctrl and Shift
@@ -7853,10 +8921,14 @@ impl ExploreView {
         }
         // Canvases are never reordered or nested: a release over the list is
         // no move, and the carried row eases back to its own slot.
+        // **The landing is the one the drag was showing** — the carried block
+        // already sits there — so a release cannot land somewhere the rows did
+        // not say (`holds_nest`). Asked afresh only when nothing was shown.
         let landing = if self.mode == NavigatorMode::Canvases {
             None
         } else {
-            self.drop_target_for(&d.carried, d.y, d.grab_dy, d.area)
+            d.last
+                .or_else(|| self.drop_target_for(&d.carried, d.y, d.grab_dy, d.area))
         };
         // Nesting into a **collapsed** target expands it, so the dropped child
         // is visible rather than vanishing under a shut caret. The cache's shape
@@ -8091,19 +9163,25 @@ impl ExploreView {
             || self.hover.is_some()
             || self.rail_hover.is_some()
             || self.actions_hover
+            || self.new_hover
+            || self.code_filter_hover
             || self.code_new_hover
             || self.bots_more_hover
             || self.footer_hover.is_some()
             || self.cta_hover
+            || self.empty_secondary_hover.is_some()
             || self.subscribe_hover
             || self.scrollbar_hover;
         self.hover = None;
         self.rail_hover = None;
         self.actions_hover = false;
+        self.new_hover = false;
+        self.code_filter_hover = false;
         self.code_new_hover = false;
         self.bots_more_hover = false;
         self.footer_hover = None;
         self.cta_hover = false;
+        self.empty_secondary_hover = None;
         self.subscribe_hover = false;
         self.scrollbar_hover = false;
         if let Some(p) = self.popover.as_mut() {
@@ -8213,9 +9291,12 @@ impl ExploreView {
         // it can be pressed.
         if self.hover.is_some()
             || self.actions_hover
+            || self.new_hover
+            || self.code_filter_hover
             || self.code_new_hover
             || self.bots_more_hover
             || self.cta_hover
+            || self.empty_secondary_hover.is_some()
             || self.subscribe_hover
             || self.footer_hover.is_some()
             || self.rail.pressable()
@@ -8266,7 +9347,7 @@ impl ExploreView {
             return ("", "", Outcome::Consumed);
         }
         if self.mode == NavigatorMode::Code {
-            return ("No projects yet", "New project", Outcome::NewAgentProject);
+            return ("No projects yet", "Open project", Outcome::NewAgentProject);
         }
         if matches!(
             self.mode,
@@ -8301,7 +9382,7 @@ impl ExploreView {
             );
         }
         match self.mode {
-            NavigatorMode::Documents => (
+            NavigatorMode::Library => (
                 if self
                     .current_profile
                     .is_some_and(|id| self.receiving_profiles.contains(&id))
@@ -8312,11 +9393,6 @@ impl ExploreView {
                 },
                 "Create document",
                 Outcome::NewDocument,
-            ),
-            NavigatorMode::Files => (
-                "No files yet. Drop files into this window or add them here.",
-                "Add files",
-                Outcome::ImportFiles,
             ),
             NavigatorMode::Canvases => canvases::empty_state(),
             // Never reached with a workspace: the roster draws its own empty
@@ -8476,15 +9552,13 @@ impl ExploreView {
         // never will, so falling through would draw "Nothing here yet" over it.
         let inner = self.content_area(area);
         if self.mode == NavigatorMode::Tasks {
-            self.empty_cta = None;
-            self.empty_subscribe = None;
+            self.clear_empty_targets();
             self.rail.draw(scene, root, engine, band, top);
             return;
         }
         // Home's nav, for the rail's reason: its rows are never in `self.rows`.
         if self.mode == NavigatorMode::Home {
-            self.empty_cta = None;
-            self.empty_subscribe = None;
+            self.clear_empty_targets();
             self.home_nav.draw(scene, root, engine, band, top);
             return;
         }
@@ -8493,8 +9567,7 @@ impl ExploreView {
         // falling through would draw "Nothing here yet" over a column full
         // of results.
         if self.mode == NavigatorMode::Artifacts {
-            self.empty_cta = None;
-            self.empty_subscribe = None;
+            self.clear_empty_targets();
             self.artifacts.set_lang(crate::format::lang());
             self.artifacts.draw(scene, root, engine, band, top);
             return;
@@ -8502,8 +9575,7 @@ impl ExploreView {
         // The Chats view's whole content, before the empty-state branch for
         // the same reason: its rows are never in `self.rows`.
         if self.mode == NavigatorMode::Chats {
-            self.empty_cta = None;
-            self.empty_subscribe = None;
+            self.clear_empty_targets();
             self.chats.set_lang(crate::format::lang());
             self.chats.draw(scene, root, engine, band, top);
             return;
@@ -8513,15 +9585,14 @@ impl ExploreView {
         // there is a workspace it is about. With none, the empty-state branch
         // below offers Create workspace, as every other view does.
         if self.mode == NavigatorMode::Bots && self.current.is_some() {
-            self.empty_cta = None;
-            self.empty_subscribe = None;
+            self.clear_empty_targets();
             self.bots.set_lang(crate::format::lang());
             self.bots.draw(scene, root, engine, band, top);
             return;
         }
 
         if self.showing_socials() {
-            self.empty_cta = None;
+            self.clear_empty_targets();
             if let Some(surface) = &self.socials {
                 let band = Rect::new(inner.x, top, inner.w, (inner.y + inner.h - top).max(0.));
                 surface.borrow_mut().navigation_draw(scene, root, band);
@@ -8531,96 +9602,22 @@ impl ExploreView {
 
         if self.rows.is_empty() {
             if self.quick.is_some() {
-                self.empty_cta = None;
-                self.empty_subscribe = None;
+                self.clear_empty_targets();
                 return;
             }
             let lead = leading_x(0.0);
             let x = inner.x + lead;
             let max_w = (inner.w - lead * 2.0).max(1.0);
             if let Some(waiting) = &self.workspace_waiting {
-                self.empty_cta = None;
-                self.empty_subscribe = None;
                 let hint = engine.simple_layout_wrapped(waiting, theme::role::meta(), max_w);
+                self.clear_empty_targets();
                 scene::draw_layout(scene, root, &hint, x, top, Some(p.text_dim));
                 return;
             }
-            if self.mode == NavigatorMode::Code {
-                self.empty_subscribe = None;
-                self.empty_cta =
-                    self.draw_code_empty_projects_card(scene, root, engine, area, top, p);
-                return;
-            }
-            let (hint_text, cta_label, _) = self.empty_state();
-            let hint = engine.simple_layout_wrapped(hint_text, theme::role::meta(), max_w);
-            scene::draw_layout(scene, root, &hint, x, top, Some(p.text_dim));
-
-            // The way out of the empty state, under the sentence that describes
-            // it. A column that only explains why it is empty leaves you to
-            // find the answer somewhere else. **No button for Agents**: its
-            // sentence already names the way out, and a second launcher beside
-            // the session menu would be a second place to keep the profile list
-            // correct.
-            //
-            // **Measured here and remembered**, because the hint's height
-            // depends on how the sentence wraps at this column's width and the
-            // hit test has no engine. `WelcomeView` caches its font chips for
-            // the same reason.
-            if matches!(self.mode, NavigatorMode::Tasks | NavigatorMode::Code) {
-                self.empty_cta = None;
-                self.empty_subscribe = None;
-                return;
-            }
-            let label = engine.simple_layout(cta_label, theme::role::row());
-            let cta = Rect::new(
-                x,
-                top + hint.height() + CTA_GAP,
-                (label.width() + CTA_PAD_X * 2.0).min(max_w),
-                CTA_H,
-            );
-            self.empty_cta = Some(cta);
-            // **Cloud, where the sentence offers it**: a profile waiting on
-            // another device's workspaces can also keep them in Koru Cloud.
-            // Filled, because it is the one step this column cannot take for
-            // you; opens the same Pricing page the account card does.
-            self.empty_subscribe = self.empty_state_offers_cloud().then(|| {
-                let label = koru_i18n::t(crate::format::lang(), koru_i18n::Key::CloudSubscribe);
-                let rect = Rect::new(
-                    x,
-                    cta.y + cta.h + SUBSCRIBE_GAP,
-                    koru_ui::button::button_width(engine, label).min(max_w),
-                    CTA_H,
-                );
-                koru_ui::button::draw_button(
-                    scene,
-                    root,
-                    engine,
-                    rect,
-                    label,
-                    koru_ui::button::ButtonRole::Primary,
-                    self.subscribe_hover,
-                    false,
-                );
-                rect
-            });
-            let shape = scene::rrect(cta.x, cta.y, cta.w, cta.h, 6.0);
-            scene::fill(scene, root, p.panel_bg, &shape);
-            scene::stroke(scene, root, p.panel_border, theme::BORDER_W, &shape);
-            if self.cta_hover {
-                scene::fill(scene, root, p.hover_tint, &shape);
-            }
-            scene::draw_layout_first_line(
-                scene,
-                root,
-                &label,
-                cta.x + (cta.w - label.width()) * 0.5,
-                cta.y + (cta.h - scene::first_line_height(&label)) * 0.5,
-                Some(p.text),
-            );
+            self.draw_unified_empty_state(scene, root, engine, inner, top);
             return;
         }
-        self.empty_cta = None;
-        self.empty_subscribe = None;
+        self.clear_empty_targets();
 
         // The rows get their own clip. A row straddling `top` should be *cut* at
         // the header rather than dropped by the cull, or the list would appear
@@ -8729,90 +9726,108 @@ impl ExploreView {
         }
     }
 
-    /// Dashed-border empty state shown beneath the `Projects` heading in Code
-    /// mode when no projects exist yet (Frame 1 of `koru-code-experience.pen`).
-    /// Clicking anywhere inside the card opens the same New project action as `+`.
-    fn draw_code_empty_projects_card(
-        &self,
+    pub(super) fn clear_empty_targets(&mut self) {
+        self.empty_cta = None;
+        self.empty_subscribe = None;
+        self.empty_secondary.clear();
+        self.empty_secondary_hover = None;
+    }
+
+    /// Unified Option B (Borderless Centered) empty state shared across
+    /// Library (*Personal*), Projects (*Code*), Canvases, and no-workspace
+    /// states (`koru-ux.pen` → *Sidebar Empty States*).
+    fn draw_unified_empty_state(
+        &mut self,
         scene: &mut Scene,
         root: Affine,
         engine: &mut TextEngine,
-        area: Rect,
+        inner: Rect,
         top: f32,
-        p: &theme::Palette,
-    ) -> Option<Rect> {
-        let inner = self.content_area(area);
-        let pad_x = 12.0_f32;
-        let card_w = (inner.w - pad_x * 2.0).max(0.0);
-        if card_w < 80.0 {
-            return None;
-        }
-        let card_x = inner.x + pad_x;
-        let card_y = top + 8.0;
-
-        let inner_text_w = (card_w - 32.0).max(40.0);
-        let title = engine.simple_layout("No projects yet", theme::role::section_heading());
-        let subtitle = engine.simple_layout_wrapped_centered(
-            "Projects you open will appear here.",
-            theme::role::meta(),
-            inner_text_w,
-        );
-
-        let badge_s = 40.0_f32;
-        let pad_y = 22.0_f32;
-        let card_h = pad_y + badge_s + 10.0 + title.height() + 4.0 + subtitle.height() + pad_y;
-        let card_rect = Rect::new(card_x, card_y, card_w, card_h);
-
-        let _scope = koru_draw::inspect::scope(
-            "CodeEmptyProjectsCard",
-            "surface",
-            root,
-            scene::rect(card_rect.x, card_rect.y, card_rect.w, card_rect.h),
-            |_| {},
-        );
-
-        let rr = scene::rrect(card_rect.x, card_rect.y, card_rect.w, card_rect.h, 8.0);
-        if self.cta_hover {
-            scene::fill(scene, root, p.hover_tint, &rr);
-        }
-        let dashed = vello::kurbo::Stroke::new(1.0).with_dashes(0.0, [4.0, 4.0]);
-        let border = if self.cta_hover {
-            p.control_border
-        } else {
-            p.panel_border
+    ) {
+        let lang = crate::format::lang();
+        let hover = koru_ui::EmptyStateHover {
+            action_hovered: self.cta_hover,
+            action_focused: false,
+            secondary_hovered: self.empty_secondary_hover,
         };
-        scene.stroke(&dashed, root, border, None, &rr);
+        let receiving = self
+            .current_profile
+            .is_some_and(|id| self.receiving_profiles.contains(&id));
 
-        let mut cy = card_rect.y + pad_y;
+        if self.mode == NavigatorMode::Code {
+            let layout = koru_ui::SidebarEmptyState::new(
+                icons::FOLDER,
+                koru_i18n::t(lang, koru_i18n::Key::TerminalNoProjects),
+                koru_i18n::t(lang, koru_i18n::Key::SidebarEmptyProjectsBody),
+            )
+            .with_action(koru_i18n::t(lang, koru_i18n::Key::SidebarEmptyOpenProject))
+            .draw(scene, root, engine, inner.x, top, inner.w, hover);
+            self.empty_cta = layout.action;
+            self.empty_secondary.clear();
+            self.empty_subscribe = None;
+            return;
+        }
 
-        // Icon badge (40x40 rounded square, fill = p.ground)
-        let badge = Rect::new(
-            card_rect.x + (card_rect.w - badge_s) * 0.5,
-            cy,
-            badge_s,
-            badge_s,
-        );
-        scene::fill(
-            scene,
-            root,
-            p.ground,
-            &scene::rrect(badge.x, badge.y, badge.w, badge.h, 10.0),
-        );
-        let ico = engine.icon_layout(icons::FOLDER, 22.0);
-        let ix = badge.x + (badge.w - ico.width()) * 0.5;
-        let iy = scene::centre_y_in(&ico, badge);
-        scene::draw_layout(scene, root, &ico, ix, iy, Some(p.text_dim));
-        cy += badge_s + 10.0;
+        if self.current.is_none() {
+            let (hint_text, cta_label, _) = self.empty_state();
+            let layout = koru_ui::SidebarEmptyState::new(icons::STACK, "", hint_text)
+                .with_action(cta_label)
+                .draw(scene, root, engine, inner.x, top, inner.w, hover);
+            self.empty_cta = layout.action;
+            self.empty_secondary.clear();
+            let max_w = (inner.w - koru_ui::empty_state::PAD_X * 2.0).max(40.0);
+            self.empty_subscribe = self.empty_state_offers_cloud().then(|| {
+                let label = koru_i18n::t(lang, koru_i18n::Key::CloudSubscribe);
+                let btn_w = koru_ui::button::button_width(engine, label).min(max_w);
+                let cta_bottom = layout
+                    .action
+                    .map_or(layout.bounds.y + layout.bounds.h, |cta| cta.y + cta.h);
+                let rect = Rect::new(
+                    inner.x + (inner.w - btn_w) * 0.5,
+                    cta_bottom + SUBSCRIBE_GAP,
+                    btn_w,
+                    CTA_H,
+                );
+                koru_ui::button::draw_button(
+                    scene,
+                    root,
+                    engine,
+                    rect,
+                    label,
+                    koru_ui::button::ButtonRole::Primary,
+                    self.subscribe_hover,
+                    false,
+                );
+                rect
+            });
+            return;
+        }
 
-        // Title ("No projects yet")
-        let tx = card_rect.x + (card_rect.w - title.width()) * 0.5;
-        scene::draw_layout(scene, root, &title, tx, cy, Some(p.text));
-        cy += title.height() + 4.0;
+        if self.mode == NavigatorMode::Library {
+            let title = koru_i18n::t(lang, koru_i18n::Key::SidebarEmptyLibraryTitle);
+            let body = if receiving {
+                self.empty_state().0
+            } else {
+                koru_i18n::t(lang, koru_i18n::Key::SidebarEmptyLibraryBody)
+            };
+            let layout = koru_ui::SidebarEmptyState::new(icons::DOCUMENT, title, body)
+                .with_action(koru_i18n::t(lang, koru_i18n::Key::LibraryAdd))
+                .draw(scene, root, engine, inner.x, top, inner.w, hover);
+            self.empty_cta = layout.action;
+            self.empty_secondary.clear();
+            self.empty_subscribe = None;
+            return;
+        }
 
-        // Subtitle ("Projects you open or clone will appear here.")
-        let sx = card_rect.x + (card_rect.w - inner_text_w) * 0.5;
-        scene::draw_layout(scene, root, &subtitle, sx, cy, Some(p.text_dim));
-        Some(card_rect)
+        let (hint_text, cta_label, _) = self.empty_state();
+        let mut state = koru_ui::SidebarEmptyState::new(icons::DOCUMENT, "", hint_text);
+        if !cta_label.is_empty() {
+            state = state.with_action(cta_label);
+        }
+        let layout = state.draw(scene, root, engine, inner.x, top, inner.w, hover);
+        self.empty_cta = layout.action;
+        self.empty_secondary.clear();
+        self.empty_subscribe = None;
     }
 
     /// The pinned Trash row at the foot of the column.
@@ -8974,7 +9989,15 @@ impl ExploreView {
             draw_caret(scene, spun, engine, caret, p.text_dim);
         }
         let icon_x = parts.icon.x;
-        let text_x = parts.label.x;
+        let loading = self
+            .code_loading
+            .get(&row.node)
+            .filter(|_| self.mode == NavigatorMode::Code);
+        let text_x = if loading.is_some() {
+            icon_x + koru_ui::PulsingDots::WIDTH + theme::Space::S2.px(theme::Profile::Desktop)
+        } else {
+            parts.label.x
+        };
         // Bounded by the `…`'s reserved lane, so the label is the same width
         // hovered and idle and cannot shuffle as the pointer goes past.
         // **One signal, not two.** The open document used to be semibold as well
@@ -8983,7 +10006,11 @@ impl ExploreView {
         // column — and a weight change on top of that is a second answer to a
         // question already answered, and one that makes the row jump as the
         // selection moves.
-        let label = engine.elided_layout(&row.label, theme::role::ui(), parts.label.w);
+        let label = engine.elided_layout(
+            &row.label,
+            theme::role::ui(),
+            (parts.label.w + parts.label.x - text_x).max(0.0),
+        );
         let label_metrics = label.lines().next().map(|line| *line.metrics());
         let line_h = label_metrics.map_or(0.0, |metrics| metrics.line_height);
         let label_y = r.y + (r.h - line_h) * 0.5;
@@ -8996,7 +10023,15 @@ impl ExploreView {
             // folder glyph. `row.kind` is only the drag-machinery guard on
             // this projection — see `rebuild_agent_rows`.
             let slot = Rect::new(icon_x, r.y, PAGE_ICON_SLOT, r.h);
-            if let Some(&state) = self.code_session_states.get(&row.node) {
+            if let Some(&start) = loading {
+                koru_ui::PulsingDots::new(start).draw(
+                    scene,
+                    root,
+                    slot,
+                    Instant::now(),
+                    p.text_dim,
+                );
+            } else if let Some(&state) = self.code_session_states.get(&row.node) {
                 let icon_box = Rect::new(
                     slot.x + (slot.w - 14.0) * 0.5,
                     slot.y + (slot.h - 14.0) * 0.5,
@@ -9076,6 +10111,8 @@ impl ExploreView {
                 draw_icon(scene, root, engine, icons::PAUSE, slot, p.notice_fg);
             } else if self.code_info_rows.contains(&row.node) {
                 draw_icon(scene, root, engine, icons::WARNING, slot, p.notice_fg);
+            } else if self.code_hidden_inactive_rows.contains_key(&row.node) {
+                draw_icon(scene, root, engine, icons::EYE_SLASH, slot, p.placeholder);
             } else if self.agent_runs_paused.contains(&row.node) {
                 // **A run that stopped and is waiting for a person does not
                 // turn.** An interrupted run's process is gone after a
@@ -9100,6 +10137,23 @@ impl ExploreView {
             } else {
                 draw_icon(scene, root, engine, icons::FOLDER, slot, p.text_dim);
             }
+        } else if let Some(entry) = self.directory_row(row.node)
+            && entry.kind != koru_api_client::directory_roots::DirectoryEntryKind::File
+        {
+            let glyph = match entry.kind {
+                koru_api_client::directory_roots::DirectoryEntryKind::Link => icons::LINK,
+                _ => icons::FOLDER,
+            };
+            let colour = theme::accent_tone(super::directory_tree::EXTERNAL_FOLDER_ACCENT)
+                .map_or(p.text_dim, |tone| tone.swatch);
+            draw_icon(
+                scene,
+                root,
+                engine,
+                glyph,
+                Rect::new(icon_x, r.y, PAGE_ICON_SLOT, r.h),
+                colour,
+            );
         } else if row.kind == Kind::File {
             // A file held elsewhere shows the download glyph in place of its
             // type glyph, because that is what pressing it does. Keeping the
@@ -9131,8 +10185,13 @@ impl ExploreView {
             // section's icon and the canvas's tab wear.
             // **A document that holds documents wears the stacked glyph**, so
             // a group reads as one before its chevron is found by hovering.
-            let glyph = if self.mode == NavigatorMode::Canvases {
+            // In the Library a canvas and a folder wear their own marks, so the
+            // tree says what each row *is* before it is opened.
+            let entry_kind = self.row_kinds.get(&row.node).copied();
+            let glyph = if self.mode == NavigatorMode::Canvases || entry_kind == Some(KIND_CANVAS) {
                 icons::CANVAS
+            } else if entry_kind == Some(KIND_FOLDER) {
+                icons::FOLDER
             } else if row.kind == Kind::Document && row.has_children {
                 icons::FILES
             } else {
@@ -9161,7 +10220,16 @@ impl ExploreView {
         };
         // While the quick filter is on: a row kept only for what is inside
         // it is dim, and a match wears its highlight.
-        let label_colour = if self.quick_dim.contains(&row.node) {
+        // A folder that is no longer where it was attached keeps its row (its
+        // menu removes it) and reads as a placeholder, and so do Code's quiet
+        // hidden-inactive disclosure rows.
+        let label_colour = if self.quick_dim.contains(&row.node)
+            || self
+                .directory_row(row.node)
+                .is_some_and(|entry| !entry.available)
+            || (self.mode == NavigatorMode::Code
+                && self.code_hidden_inactive_rows.contains_key(&row.node))
+        {
             p.placeholder
         } else {
             label_colour
@@ -9195,6 +10263,10 @@ impl ExploreView {
         // On hover, like the editor's grip and `+`: a mark sitting permanently
         // beside every name reads as part of the name. It stays while its own
         // menu is open, or the button would vanish under the menu it opened.
+        let has_menu = self.directory_row(row.node).is_none_or(|entry| {
+            super::directory_tree::menu_for(entry, self.directory_tree.can_mutate, (0.0, 0.0))
+                .is_some()
+        });
         // In Code mode, project rows carry `…` (and `+` for Git projects) on
         // hover while worktree/session rows keep their trailing badges.
         if self.mode == NavigatorMode::Code {
@@ -9232,6 +10304,18 @@ impl ExploreView {
                         p.text,
                     );
                 }
+            } else if self.code_hidden_inactive_rows.contains_key(&row.node) {
+                let show =
+                    koru_i18n::code::t(crate::format::lang(), koru_i18n::code::Key::ShowAction);
+                let l = engine.simple_layout(show, theme::role::meta());
+                scene::draw_layout(
+                    scene,
+                    root,
+                    &l,
+                    r.x + r.w - theme::NAV_PAD - l.width(),
+                    scene::centre_y_in(&l, r),
+                    Some(p.accent),
+                );
             } else if let Some((needs_you, providers, ended_count)) =
                 self.code_worktree_collapsed_badges.get(&row.node)
             {
@@ -9296,7 +10380,7 @@ impl ExploreView {
                     );
                 }
             }
-        } else if hovered || self.menu_row == Some(row.node) {
+        } else if has_menu && (hovered || self.menu_row == Some(row.node)) {
             actions::draw_dots(scene, root, engine, parts.dots, false);
             if parts.plus.w > 0.0 {
                 draw_icon(scene, root, engine, icons::PLUS, parts.plus, p.text_dim);
@@ -9554,12 +10638,28 @@ impl ExploreView {
                     Rect::new(icon_x, r.y, 16.0, r.h),
                     p.text_dim,
                 );
+                let mut right = r.x + r.w - theme::NAV_PAD;
+                if let Some(id) = actions::shortcut(action) {
+                    let hint = koru_keys::label(&koru_keys::registry::get(id).chord);
+                    let l = engine.simple_layout(&hint, theme::role::hint());
+                    let w = l.width();
+                    let line_h = l.lines().next().map_or(0.0, |x| x.metrics().line_height);
+                    scene::draw_layout_first_line(
+                        scene,
+                        root,
+                        &l,
+                        right - w,
+                        r.y + (r.h - line_h) * 0.5,
+                        Some(p.placeholder),
+                    );
+                    right -= w + 8.0;
+                }
                 draw_middle(
                     scene,
                     root,
                     engine,
                     actions::label(action, self.mode),
-                    Rect::new(text_x, r.y, (r.x + r.w - text_x - 8.0).max(1.0), r.h),
+                    Rect::new(text_x, r.y, (right - text_x).max(1.0), r.h),
                     theme::role::row(),
                     p.text_dim,
                 );
@@ -9911,12 +11011,8 @@ fn draw_lifted_row(scene: &mut Scene, root: Affine, r: Rect, p: &theme::Palette)
 /// Air below the last pinned row, so it floats off the floor rather than
 /// sitting on it.
 const FOOTER_PAD: f32 = 6.0;
-/// The empty-state call to action: between the sentence and the button, the
-/// button's height, and the air either side of its label.
-const CTA_GAP: f32 = 14.0;
+/// The empty-state Cloud button height, and the gap above it.
 const CTA_H: f32 = 30.0;
-const CTA_PAD_X: f32 = 14.0;
-/// Between the empty state's two buttons, when it has two.
 const SUBSCRIBE_GAP: f32 = 8.0;
 // There is no emoji-size constant here any more: `koru_draw::tile` derives the
 // glyph from the tile's size, so a caller changes one number. The trap it exists
@@ -9930,7 +11026,7 @@ const POPOVER_W: f32 = theme::PANEL_W;
 /// The library's actions menu: a menu's width, hung under its `…` with its
 /// right edge at the button's (the review's note: it grew with the pane and
 /// read as a sheet rather than a menu).
-const ACTIONS_POPOVER_W: f32 = 200.0;
+const ACTIONS_POPOVER_W: f32 = 240.0;
 const POPOVER_PAD: f32 = theme::PANEL_PAD;
 const POPOVER_RADIUS: f32 = 8.0;
 /// How far below the header the panel sits, and how close to the window's edge
@@ -10017,6 +11113,18 @@ fn label_for(node: &koru_core::node::Node, image_no: usize, code_no: usize) -> S
 /// heard of* never reaches this function — `read_node` rejects it and
 /// [`ExploreView::push`] skips the node — which is the silent-invisibility
 /// problem `docs/deferred/` describes, and it has to be fixed in the schema.
+/// The static token for a listed manifest kind, so a row's kind is a `&'static
+/// str` the nesting rule can compare without holding the entry. Anything the
+/// Library does not list reads as a page, which is what it would open as.
+fn listed_kind(kind: &str) -> &'static str {
+    match kind {
+        KIND_FILE => KIND_FILE,
+        KIND_CANVAS => KIND_CANVAS,
+        KIND_FOLDER => KIND_FOLDER,
+        _ => KIND_DOCUMENT,
+    }
+}
+
 fn icon_for(kind: Kind) -> char {
     match kind {
         Kind::Document => icons::DOCUMENT,
@@ -10059,6 +11167,8 @@ pub(crate) mod workspace_menu_elements;
 
 use slides::RowSlides;
 
+#[cfg(test)]
+mod external_tests;
 pub(crate) mod help;
 #[cfg(test)]
 mod popover_baseline;

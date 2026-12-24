@@ -147,6 +147,9 @@ pub struct Boundary {
     engine: Engine,
     store: StoreWorkerClient,
     chats: Option<std::sync::Arc<dyn ChatReader>>,
+    /// The folders on disk this gateway holds, for the folder tools. `None`
+    /// on a host with no disk, where those tools answer that plainly.
+    folders: Option<std::sync::Arc<dyn koru_mcp_server::ExternalFolders>>,
     incarnation: Uuid,
 }
 impl GatewayState {
@@ -168,6 +171,9 @@ impl GatewayState {
             engine,
             store: self.store.client(),
             chats,
+            folders: Some(std::sync::Arc::new(
+                crate::directory_roots::InProcessFolders::bound(self),
+            )),
             incarnation: Uuid::new_v4(),
         }
     }
@@ -345,6 +351,12 @@ impl Boundary {
                 .map(workspace::Reply::Result)
                 .unwrap_or_else(workspace::Reply::Refused);
         }
+        if koru_mcp_server::native::NATIVE_FOLDER_WRITE_TOOLS.contains(&request.tool.as_str()) {
+            return self
+                .folder_write(request, resolver)
+                .map(workspace::Reply::Result)
+                .unwrap_or_else(workspace::Reply::Refused);
+        }
         if request.tool == "read_bot_memory" {
             let checked = request
                 .call()
@@ -458,6 +470,50 @@ impl Boundary {
             .invoke(&context, call.tool(), call.arguments().clone())
             .map_err(native_error)
     }
+    /// **A change to a folder on disk, in the workspace a Bot works in.** The
+    /// same resolution and workspace check a read takes, so a Bot names no
+    /// workspace it could not read. What the folder takes is not decided
+    /// here: its owner set it to read, or to read and write, and the gateway
+    /// refuses a change to a folder that is read only (the user's decision
+    /// of 2026-12-22: one setting, the same for a Bot as for an agent
+    /// connected through MCP). A Bot's page access narrows pages, not this.
+    fn folder_write(
+        &self,
+        request: workspace::Request,
+        resolver: &dyn Resolver,
+    ) -> Result<Value, Error> {
+        let call = request.call()?;
+        if !koru_mcp_server::native::NATIVE_FOLDER_WRITE_TOOLS.contains(&call.tool()) {
+            return Err(Error::NotAllowed);
+        }
+        let resolved = resolver.resolve(&request.secret, request.binding, &call)?;
+        let identity = read_authority(resolved)?.target(&call)?;
+        let workspace = identity.workspace;
+        let backend = self.backend(identity)?;
+        let context = koru_mcp_server::RequestContext::selected(
+            "local",
+            "koru-bots-engine",
+            [Scope::ReadDocuments, Scope::EditDocuments],
+            [workspace],
+        );
+        match koru_mcp_server::WorkspaceToolExecutor::new(backend).invoke(
+            &context,
+            call.tool(),
+            call.arguments().clone(),
+        ) {
+            // **A folder's "no" reaches the Bot with its reason.** The
+            // engine's refusals are a closed list of codes with no words, and
+            // "this folder is read only; its owner can set MCP access to Read
+            // and write" is what a Bot needs to tell the person. Only a
+            // definite refusal is answered this way: nothing changed on disk.
+            Err(error) if folder_refusal(&error.code) => Ok(serde_json::json!({
+                "status": "refused",
+                "code": error.code,
+                "message": error.message,
+            })),
+            other => other.map_err(native_error),
+        }
+    }
     fn read(&self, identity: ReadAuthority, call: &Call) -> Result<Value, Error> {
         if koru_mcp_server::native::NATIVE_CHAT_READ_TOOLS.contains(&call.tool()) {
             return self.read_chat(identity, call);
@@ -552,11 +608,34 @@ impl Boundary {
         &self,
         identity: ReadAuthority,
     ) -> Result<std::sync::Arc<koru_mcp_server::LocalBackend>, Error> {
-        Ok(koru_ai_server::native_store_backend(
-            self.store.clone(),
-            self.store_authority(identity)?,
-        ))
+        let authority = self.store_authority(identity)?;
+        Ok(match &self.folders {
+            Some(folders) => koru_ai_server::native_folder_store_backend(
+                self.store.clone(),
+                authority,
+                folders.clone(),
+            ),
+            None => koru_ai_server::native_store_backend(self.store.clone(), authority),
+        })
     }
+}
+/// The folder tools' definite refusals: the folder or the file said no and
+/// nothing changed. An outcome that is not known — a create or a rename the
+/// disk did not confirm — is not one of them and stays a failure.
+fn folder_refusal(code: &str) -> bool {
+    matches!(
+        code,
+        "folder_read_only"
+            | "read_only"
+            | "changed_on_disk"
+            | "already_exists"
+            | "not_found"
+            | "unsupported_file"
+            | "recycle_unavailable"
+            | "directory_root_unavailable"
+            | "capability_unavailable"
+            | "external_folders_unavailable"
+    )
 }
 fn native_error(error: koru_mcp_server::ToolError) -> Error {
     match error.code.as_str() {
@@ -564,7 +643,10 @@ fn native_error(error: koru_mcp_server::ToolError) -> Error {
         | "forbidden"
         | "not_allowed"
         | "tool_not_available"
-        | "native_operation_unsupported" => Error::NotAllowed,
+        | "native_operation_unsupported"
+        // A folder its owner left read only, and a file read only on disk.
+        | "folder_read_only"
+        | "read_only" => Error::NotAllowed,
         "unauthorized" => Error::Unauthenticated,
         "not_found"
         | "document_not_found"
@@ -577,6 +659,10 @@ fn native_error(error: koru_mcp_server::ToolError) -> Error {
         | "invalid_query" | "unknown_tool" | "unknown_section" => Error::InvalidRequest,
         "revision_conflict" => Error::RevisionConflict,
         "conflict" | "precondition_failed" | "stale_node" => Error::Conflict,
+        // A folder on disk: the file changed since it was read, the name is
+        // taken, or the folder left the workspace meanwhile.
+        "changed_on_disk" | "already_exists" | "directory_root_unavailable" => Error::Conflict,
+        "unsupported_file" | "recycle_unavailable" => Error::InvalidRequest,
         _ => Error::StorageUnavailable,
     }
 }

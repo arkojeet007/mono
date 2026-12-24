@@ -1567,3 +1567,175 @@ fn more_fonts_asks_the_host_and_a_missing_family_is_named() {
     );
     theme::set_font_setting(FontSlot::Ui, was);
 }
+
+#[test]
+fn custom_color_popover_previews_commits_cancels_and_resets_for_base_and_accent() {
+    let _guard = GLOBALS.lock().unwrap_or_else(|held| held.into_inner());
+    struct Restore {
+        dark: bool,
+        base_light: Option<u32>,
+        accent_dark: Option<u32>,
+    }
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            theme::set_dark(self.dark);
+            theme::set_base_color(false, self.base_light);
+            theme::set_accent_color(true, self.accent_dark);
+        }
+    }
+    let _restore = Restore {
+        dark: theme::is_dark(),
+        base_light: theme::base_color(false),
+        accent_dark: theme::accent_color(true),
+    };
+    theme::set_dark(false);
+    theme::set_base_color(false, Some(0xAAABAC));
+    koru_ui::color_popover::ColorHistory::default().restore_with_theme();
+    theme::set_base_color(false, Some(theme::BASE_TINTS_LIGHT[0]));
+    assert_eq!(
+        ColorPopoverMode::Base { dark: false }.theme_swatch(),
+        Some(0xAAABAC)
+    );
+    koru_ui::color_popover::ColorHistory::default().restore();
+    theme::set_base_color(false, None);
+    theme::set_accent_color(true, None);
+
+    let mut surface = koru();
+    surface.show_page(PageId::Appearance);
+    surface.relayout();
+
+    // 1. Open Light Base custom popover -> preview via hex -> Escape cancels without saving.
+    let base_rect = surface
+        .laid
+        .hits
+        .iter()
+        .find(|hit| {
+            matches!(
+                hit.target,
+                Target::CustomColor(ColorPopoverMode::Base { dark: false })
+            )
+        })
+        .expect("light base custom swatch")
+        .rect;
+    assert!(press_rect(&mut surface, base_rect));
+    assert!(surface.color_popover_open());
+
+    let hex_rect = surface
+        .color_popover
+        .as_ref()
+        .unwrap()
+        .popover
+        .layout(&mut surface.engine, surface.viewport)
+        .hex;
+    assert!(surface.mouse_double_click(hex_rect.x + 8.0, hex_rect.y + 8.0));
+    assert!(surface.key(
+        &WinitKey::Character("#DCE8F8".into()),
+        Some("#DCE8F8"),
+        ModifiersState::empty(),
+    ));
+    assert_eq!(
+        theme::rendered_base_color(false),
+        Some(0xDCE8F8),
+        "typing hex live-previews the base color"
+    );
+    assert_eq!(
+        theme::base_color(false),
+        None,
+        "live preview never mutates the saved base color"
+    );
+
+    assert!(surface.key(
+        &WinitKey::Named(NamedKey::Escape),
+        None,
+        ModifiersState::empty(),
+    ));
+    assert!(!surface.color_popover_open());
+    assert_eq!(
+        theme::rendered_base_color(false),
+        None,
+        "Escape reverts live preview"
+    );
+    assert_eq!(theme::base_color(false), None);
+
+    // 2. Switch to Dark theme -> open Dark Accent custom popover -> edit hex -> Enter commits -> Reset clears.
+    theme::set_dark(true);
+    surface.relayout();
+    let accent_rect = surface
+        .laid
+        .hits
+        .iter()
+        .find(|hit| {
+            matches!(
+                hit.target,
+                Target::CustomColor(ColorPopoverMode::Accent { dark: true })
+            )
+        })
+        .expect("dark accent custom swatch")
+        .rect;
+    assert!(press_rect(&mut surface, accent_rect));
+    let hex_rect = surface
+        .color_popover
+        .as_ref()
+        .unwrap()
+        .popover
+        .layout(&mut surface.engine, surface.viewport)
+        .hex;
+    assert!(surface.mouse_double_click(hex_rect.x + 8.0, hex_rect.y + 8.0));
+    assert!(surface.key(
+        &WinitKey::Character("#F472B6".into()),
+        Some("#F472B6"),
+        ModifiersState::empty(),
+    ));
+    assert_eq!(theme::rendered_accent_color(true), Some(0xF472B6));
+    assert_eq!(theme::accent_color(true), None);
+    assert!(surface.key(
+        &WinitKey::Named(NamedKey::Enter),
+        None,
+        ModifiersState::empty(),
+    ));
+    assert!(!surface.color_popover_open());
+    assert_eq!(theme::accent_color(true), Some(0xF472B6));
+    assert_eq!(
+        theme::accent_color(false),
+        None,
+        "light accent stays independent"
+    );
+
+    // Reopen and click Reset to default.
+    let accent_rect = surface
+        .laid
+        .hits
+        .iter()
+        .find(|hit| {
+            matches!(
+                hit.target,
+                Target::CustomColor(ColorPopoverMode::Accent { dark: true })
+            )
+        })
+        .unwrap()
+        .rect;
+    assert!(press_rect(&mut surface, accent_rect));
+    let reset_rect = surface
+        .color_popover
+        .as_ref()
+        .unwrap()
+        .popover
+        .layout(&mut surface.engine, surface.viewport)
+        .reset_button;
+    assert!(surface.mouse_down(
+        reset_rect.x + reset_rect.w * 0.5,
+        reset_rect.y + reset_rect.h * 0.5,
+    ));
+    assert!(!surface.color_popover_open());
+    assert_eq!(theme::accent_color(true), None);
+    assert_eq!(
+        ColorPopoverMode::Accent { dark: true }.last_custom(),
+        Some(0xF472B6)
+    );
+    assert!(press_rect(&mut surface, accent_rect));
+    assert_eq!(
+        surface.color_popover.as_ref().unwrap().popover.rgb(),
+        0xF472B6
+    );
+    koru_ui::color_popover::ColorHistory::default().restore();
+}

@@ -816,6 +816,7 @@ fn tab_walks_the_actions_in_page_order_and_enter_presses_the_focused_one() {
     // The quick choices follow, line by line, before the first section.
     let quick = 3
         + super::quick::ACCENTS
+        + 1
         + super::quick::FONTS.len()
         + super::quick::SIZES.len()
         + super::quick::ICONS.len();
@@ -826,6 +827,7 @@ fn tab_walks_the_actions_in_page_order_and_enter_presses_the_focused_one() {
             Some(
                 Target::QuickTheme(_)
                     | Target::QuickAccent(_)
+                    | Target::QuickAccentCustom
                     | Target::QuickFont(_)
                     | Target::QuickSize(_)
                     | Target::QuickIcon(_)
@@ -1154,4 +1156,91 @@ fn welcome_customize_card_switches_icon_pack() {
         assert_eq!(koru_draw::icons::active_pack(), *pack);
         assert_eq!(koru_draw::icons::chosen_pack(), Some(*pack));
     }
+}
+
+#[test]
+fn welcome_customize_card_custom_accent_popover_previews_commits_cancels_and_resets() {
+    let _lock = crate::tests::lock_theme();
+    struct Restore {
+        dark: bool,
+        light_accent: Option<u32>,
+        dark_accent: Option<u32>,
+    }
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            theme::set_dark(self.dark);
+            theme::set_accent_color(false, self.light_accent);
+            theme::set_accent_color(true, self.dark_accent);
+        }
+    }
+    let _restore = Restore {
+        dark: theme::is_dark(),
+        light_accent: theme::accent_color(false),
+        dark_accent: theme::accent_color(true),
+    };
+    theme::set_dark(false);
+    theme::set_accent_color(false, None);
+    theme::set_accent_color(true, None);
+
+    let mut view = page();
+    let mut ws = doc();
+    let custom_rect = rect_of(&mut view, Target::QuickAccentCustom);
+    assert!(press(&mut view, custom_rect));
+    assert!(view.accent_popover_open());
+
+    let hex_rect = view
+        .accent_popover
+        .as_ref()
+        .unwrap()
+        .popover
+        .layout(&mut view.engine, view.viewport)
+        .hex;
+    assert!(view.mouse_double_click(&ws, hex_rect.x + 8.0, hex_rect.y + 8.0));
+    assert!(view.key(
+        &mut ws,
+        &Key::Character("#E11D48".into()),
+        Some("#E11D48"),
+        ModifiersState::empty(),
+    ));
+    assert_eq!(theme::rendered_accent_color(false), Some(0xE11D48));
+    assert_eq!(theme::accent_color(false), None);
+
+    // Escape cancels live preview.
+    assert!(view.key(
+        &mut ws,
+        &Key::Named(NamedKey::Escape),
+        None,
+        ModifiersState::empty(),
+    ));
+    assert!(!view.accent_popover_open());
+    assert_eq!(theme::rendered_accent_color(false), None);
+
+    // Reopen, edit hex, press Enter to commit for active light theme only.
+    let custom_rect = rect_of(&mut view, Target::QuickAccentCustom);
+    assert!(press(&mut view, custom_rect));
+    let hex_rect = view
+        .accent_popover
+        .as_ref()
+        .unwrap()
+        .popover
+        .layout(&mut view.engine, view.viewport)
+        .hex;
+    assert!(view.mouse_double_click(&ws, hex_rect.x + 8.0, hex_rect.y + 8.0));
+    assert!(view.key(
+        &mut ws,
+        &Key::Character("#E11D48".into()),
+        Some("#E11D48"),
+        ModifiersState::empty(),
+    ));
+    assert!(view.key(
+        &mut ws,
+        &Key::Named(NamedKey::Enter),
+        None,
+        ModifiersState::empty(),
+    ));
+    assert!(!view.accent_popover_open());
+    assert_eq!(theme::accent_color(false), Some(0xE11D48));
+    assert_eq!(theme::accent_color(true), None);
+    assert!(super::quick::custom_accent().is_some());
+    assert_eq!(super::quick::accent_now(), None);
 }

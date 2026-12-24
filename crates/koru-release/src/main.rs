@@ -167,7 +167,7 @@ fn run() -> Result<(), String> {
         Some("notices") => notices::run(&root, args),
         _ => Err("usage:\n  koru-release cloud-setup\n  \
              koru-release dist-cloud <stable|beta|nightly> [version] [--yes]\n  \
-             koru-release dist-local <stable|beta|nightly|internal> [version] [--build <n>] [--sign-update]\n  \
+             koru-release dist-local <stable|beta|nightly|internal> [version] [--build <n>] [--sign-update] [--installer]\n  \
              koru-release dist-github <nightly|stable> --build <yyyymmddHHMM> --notes <file> --key <file> [--key-password-stdin] --download-base <url> [--update-base <url>] [--with-cloud] --out <dir> [--version <v>]\n  \
              koru-release dist-github-package <nightly|stable> --target android-aarch64 --package <file> --version <v> --build <yyyymmddHHMM> --notes <file> --key <file> [--key-password-stdin] --download-base <url> --out <dir>\n  \
              koru-release nightly-notes [--select <before-sha> <after-sha>]\n  \
@@ -215,7 +215,7 @@ fn local_notes(root: &Path, version: &str) -> Option<String> {
     Some(descriptor.body)
 }
 
-const DIST_LOCAL_USAGE: &str = "usage: koru-release dist-local <stable|beta|nightly|internal> [version] [--build <n>] [--sign-update]";
+const DIST_LOCAL_USAGE: &str = "usage: koru-release dist-local <stable|beta|nightly|internal> [version] [--build <n>] [--sign-update] [--installer]";
 
 /// What `dist-local` was asked to build beyond the channel.
 ///
@@ -230,6 +230,7 @@ struct DistLocalOptions {
     version: Option<String>,
     build_number: u64,
     sign_update: bool,
+    installer: bool,
 }
 
 impl DistLocalOptions {
@@ -237,9 +238,12 @@ impl DistLocalOptions {
         let mut version = None;
         let mut build_number = 1u64;
         let mut sign_update = false;
+        let mut installer = false;
         while let Some(arg) = args.next() {
             if arg == "--sign-update" {
                 sign_update = true;
+            } else if arg == "--installer" {
+                installer = true;
             } else if arg == "--build" {
                 build_number = args
                     .next()
@@ -259,7 +263,15 @@ impl DistLocalOptions {
             version,
             build_number,
             sign_update,
+            installer,
         })
+    }
+
+    fn validate_host(&self, windows: bool) -> Result<(), String> {
+        if self.installer && !windows {
+            return Err("--installer requires Windows and NSIS 3.08 or later".into());
+        }
+        Ok(())
     }
 }
 
@@ -268,6 +280,7 @@ fn dist_local(
     channel: ReleaseChannel,
     options: DistLocalOptions,
 ) -> Result<(), String> {
+    options.validate_host(cfg!(windows))?;
     // Allowed to fail: a local bundle is worth building from a tarball with no
     // `.git` in it, and an unknown commit is a fact about the bundle rather than
     // a reason to refuse. `publish` uses the strict `git` for the opposite
@@ -295,7 +308,13 @@ fn dist_local(
     // `dist-local` of the day an error message about a file the developer has
     // to go and delete by hand.
     let archive = package::archive_path(root, &version, host_target());
+    let installer = archive.with_file_name(installer::file_name(&version, host_target()));
     remove_local_artifact_set(&archive)?;
+    // A same-version rebuild must never leave an installer of the old bytes,
+    // including when this invocation only requests the archive.
+    if cfg!(windows) {
+        remove_local_artifact_set(&installer)?;
+    }
     // No public key by default: `KORU_UPDATE_PUBLIC_KEY` is what the binary
     // verifies a downloaded package against, and an empty one is the truthful
     // value for a build that was never signed — it is what a plain
@@ -331,6 +350,16 @@ fn dist_local(
     )?;
     println!("[Koru] local bundle: {}", package.archive.display());
     println!("[Koru] sha256: {}", package.sha256);
+    if options.installer {
+        installer::build(
+            root,
+            &package.stage,
+            &installer,
+            &version,
+            options.build_number,
+            channel.as_str(),
+        )?;
+    }
     match signing {
         Some((secret, public_key)) => {
             let signature = sign_archive(&secret, &package.archive, &public_key, &version)?;
@@ -1552,6 +1581,7 @@ mod tests {
         let plain = dist_local_args(&[]).unwrap();
         assert_eq!(plain.version, None);
         assert_eq!((plain.build_number, plain.sign_update), (1, false));
+        assert!(!plain.installer);
 
         let signed = dist_local_args(&["0.0.3-beta.a", "--build", "100", "--sign-update"]).unwrap();
         assert_eq!(signed.version.as_deref(), Some("0.0.3-beta.a"));
@@ -1562,6 +1592,26 @@ mod tests {
         assert!(dist_local_args(&["--build", "0"]).is_err());
         assert!(dist_local_args(&["--nope"]).is_err());
         assert!(dist_local_args(&["one-version", "two-versions"]).is_err());
+    }
+
+    #[test]
+    fn local_installer_is_opt_in_and_windows_only() {
+        let options = dist_local_args(&["--installer", "0.0.0-local", "--build", "2"]).unwrap();
+        assert!(options.installer);
+        assert!(!options.sign_update);
+        assert!(options.validate_host(true).is_ok());
+        assert!(
+            options
+                .validate_host(false)
+                .unwrap_err()
+                .contains("Windows")
+        );
+        assert!(dist_local_args(&[]).unwrap().validate_host(false).is_ok());
+        assert!(
+            dist_local_args(&["--sign-update", "--installer"])
+                .unwrap()
+                .sign_update
+        );
     }
 
     #[test]

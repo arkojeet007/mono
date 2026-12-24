@@ -59,3 +59,30 @@ fn the_reading_counts_cross_the_gateway() {
     let older: OlderPage = serde_json::from_value(sent["page"].clone()).unwrap();
     assert_eq!(older.request_seq, 7);
 }
+
+/// **A listing from an Agent older than the last-changed time still reads**,
+/// as an entry with none; and an entry with none is sent as it always was,
+/// so an older window reads a newer Agent's listing unchanged.
+#[test]
+fn a_directory_entry_from_before_its_time_still_parses() {
+    use crate::directory_roots::{DirectoryEntry, DirectoryEntryKind, DirectoryPath};
+
+    let path = DirectoryPath::from_path(std::path::Path::new("notes.md"));
+    let mut entry = DirectoryEntry {
+        relative: path,
+        name: "notes.md".into(),
+        kind: DirectoryEntryKind::File,
+        bytes: 12,
+        locally_available: true,
+        modified_ms: None,
+    };
+    let before = serde_json::to_string(&entry).unwrap();
+    assert!(!before.contains("modified_ms"), "{before}");
+    let read: DirectoryEntry = serde_json::from_str(&before).unwrap();
+    assert_eq!(read.modified_ms, None);
+
+    entry.modified_ms = Some(1_700_000_000_000);
+    let sent = serde_json::to_string(&entry).unwrap();
+    let read: DirectoryEntry = serde_json::from_str(&sent).unwrap();
+    assert_eq!(read.modified_ms, Some(1_700_000_000_000));
+}

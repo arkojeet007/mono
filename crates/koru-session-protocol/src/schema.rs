@@ -108,6 +108,7 @@ define_catalogue!(
     CellStyle,
     CellWidth,
     TerminalCell,
+    TerminalHyperlink,
     TerminalRow,
     CursorShape,
     CursorState,

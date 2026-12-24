@@ -1,5 +1,70 @@
 # Test architecture
 
+Directory-root registry, scope, path-codec and editor-boundary tests are pure
+and run with the normal suite. Physical filesystem and real-font evidence use
+opt-in probes, outside `cargo test`:
+
+- Build `cargo build -p koru-api-gateway --example directory_roots_probe`, then
+  run `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/dev/directory-roots-acceptance.ps1 -Action Probe`.
+  The harness creates and retains a fresh tree below
+  `target/directory-roots-acceptance`, including Windows junction fixtures and
+  JSON evidence. It refuses reused fixture roots and writes outside that tree.
+- `cargo run -p koru-ui --example notepad_probe -- --check-only` checks real-font
+  CRLF geometry, byte selections, IME, undo and long-token wrapping. Without
+  `--check-only`, it also reports editor latency. Fetch the pinned fonts first;
+  timings during other builds are diagnostic, not an idle release measurement.
+- Build `cargo build -p koru-api-gateway --example directory_save_probe`, then
+  run `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/dev/directory-roots-acceptance.ps1 -Action SaveProbe`.
+  It exercises guarded replacement, exclusive copy, conflicts, read-only and
+  long paths, with subprocess exits before and after publication. Both byte
+  versions and evidence remain in disposable fixtures. This proves recovery
+  after process exit; it does not establish power-loss durability or a
+  cross-process compare-and-swap.
+
+Starting the isolated desktop from the harness records a pending observation,
+not a passing GUI journey. No probe copies real profiles or changes installed
+PATH, Explorer registration, or firewall permissions.
+
+`cargo run -p koru-api-gateway --example directory_index_probe -- --isolated-fixture`
+checks background text reads against fresh retained fixtures under
+`target/directory-index-probes`. It covers the independent 5 MiB indexing
+budget, UTF-8/BOM preservation, extensionless names, binary name-only behavior,
+changed ignore rules and metadata, and refused link traversal. Its JSON receipt
+reports read timings, not whole-index throughput. It does not create cloud
+placeholders or change provider configuration; no-hydration behavior still needs
+real-provider acceptance. Worker and index tests use fake filesystems and
+in-memory SQLite only.
+
+Reparse-classifier tests distinguish the sixteen documented Cloud Files tags
+from name-surrogate links and unknown tags for both files and folders. A
+recognized Cloud tag does not override offline/recall availability checks.
+These pure tests do not establish real-provider hydration behavior. Native
+read probes retain ordinary-file and symlink cases; they never create synthetic
+cloud placeholders or manipulate provider state.
+
+For the full local-search HTTP journey, build
+`cargo build -p koru-api-gateway --example directory_search_gateway_probe`, then
+run `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/dev/directory-roots-acceptance.ps1 -Action SearchProbe`.
+The retained fixture covers permission denial, native search/history isolation,
+body budgets, ignore changes, a 10,000-file scan, concurrent queries, removal
+during scanning and rebuilding an empty cache. Reported query/scan timings do
+not establish desktop typing or real-provider acceptance.
+
+Windows installation integration has a separate opt-in native probe:
+`cargo run -p koru-url-scheme --example directory_integration_probe -- --isolated-fixture`.
+It remaps every key into a fresh retained `HKCU\Software\Koru\IntegrationProbes`
+subtree. It never updates the real PATH or Explorer handlers, broadcasts a
+change, or launches an application. Ordinary integration tests use an in-memory
+registry and the OS's in-memory argument parser; installer/tray interaction
+still needs explicit physical acceptance.
+
+`cargo run -p koru-api-gateway --example directory_handle_rename_probe -- --isolated-fixture`
+creates a fresh retained tree below `target/directory-handle-rename-probes`.
+It exercises Windows handle renames, pinned-stage copying, ACL/attribute and
+alternate-stream behavior, followed by the real adapter's metadata-preserving
+save. It also demonstrates why the default-stream lock is not an all-stream
+lock and why the original recovery artifact is retained after successful saves.
+
 The Bots engine foundation has in-memory schema/diagnostic tests in
 `crates/koru-bots-engine/src/database/tests.rs`. Its process proof is opt-in:
 `cargo test -p koru-bots-engine --test engine_process -- --run --root <new-absolute-directory>`.
@@ -55,6 +120,16 @@ Version invalidation can write an empty catalog before the refreshed entry.
 The workspace host's native-menu queue tests share `QUEUE_TEST_LOCK` across
 each ingest/drain sequence. Distinct fixture ids do not isolate the tests:
 the production drain consumes every queued id, including another test's.
+
+The opt-in Windows `directory_mutations_probe` gateway example creates and
+retains fresh fixtures below `target/directory-mutations-probes`. Run it with
+`--isolated-fixture` after building the example. It checks exclusive empty-file
+and folder creation, identity-bound same-folder rename, canonical rename
+receipts, collisions, ignore changes and ambiguous outcomes. Its subprocess
+exits check retained namespace outcomes, not power-loss durability. It neither
+recycles items nor cleans up fixtures. The corresponding unit tests check path
+receipt boundaries entirely in memory. Real-provider and GUI acceptance remain
+separate from these ordinary local-filesystem checks.
 
 The schedule SSE drop regression holds its fake bridge open with a channel
 until `Drop` returns, proving cancellation does not join the bridge. It does

@@ -82,7 +82,7 @@ fn workspace_image_viewer_search_selects_opens_and_closes_without_losing_selecti
     view.refresh_explore(&workspace.ws, true);
     assert_eq!(
         view.explore.navigator_mode(),
-        crate::panes::explore::NavigatorMode::Files
+        crate::panes::explore::NavigatorMode::Library
     );
     assert_eq!(view.explore.selection_nodes(), vec![node]);
     assert_eq!(view.lifted_viewer(), Some(LiftedViewer::FileImage));

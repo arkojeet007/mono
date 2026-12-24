@@ -79,7 +79,7 @@ fn hidden_tabs_and_panes_do_not_open() {
         let task = a_document(&mut workspace.ws, "a task");
         assert!(!v.reveal_task_in_tasks_view(&workspace.ws, task));
         assert_eq!(v.tabs().len(), before, "no tab opened");
-        assert_eq!(v.explore.navigator_mode(), NavigatorMode::Documents);
+        assert_eq!(v.explore.navigator_mode(), NavigatorMode::Library);
     });
 }
 
@@ -158,7 +158,7 @@ fn a_restored_session_drops_what_this_build_hides() {
             })
             .collect();
         assert_eq!(kinds, ["welcome", "session"]);
-        assert_eq!(v.explore.navigator_mode(), NavigatorMode::Documents);
+        assert_eq!(v.explore.navigator_mode(), NavigatorMode::Library);
         assert!(!v.ai_panel.is_open());
     });
 }
@@ -220,7 +220,7 @@ fn socials_does_not_open() {
             Some("8"),
             koru_keys::VIEW,
         );
-        assert_eq!(v.explore.navigator_mode(), NavigatorMode::Documents);
+        assert_eq!(v.explore.navigator_mode(), NavigatorMode::Library);
         assert!(
             !v.tabs()
                 .iter()
@@ -309,8 +309,8 @@ fn projects_switched_off_hide_while_agents_chats_and_bots_stay() {
             View::restore(&mut restored, &workspace, &settings);
             assert_eq!(
                 restored.explore.navigator_mode(),
-                NavigatorMode::Documents,
-                "saved {saved_mode:?} must fall back to Documents when Projects is off"
+                NavigatorMode::Library,
+                "saved {saved_mode:?} must fall back to the Library when Projects is off"
             );
         }
 
@@ -318,6 +318,7 @@ fn projects_switched_off_hide_while_agents_chats_and_bots_stay() {
         let before = v.tabs().len();
         let pid = koru_session_protocol::ProjectId::mint();
         assert!(!v.open_code_home_tab(false));
+        assert!(!v.request_open_project_folder());
         assert!(!v.open_new_worktree_tab(pid));
         assert!(!v.open_code_home_for_new_session(pid, "/tmp/wt", "wt", None));
         assert!(!v.open_code_file_tab(std::path::PathBuf::from("/tmp/wt/README.md")));
@@ -335,6 +336,11 @@ fn projects_switched_off_hide_while_agents_chats_and_bots_stay() {
             MenuAction::CodeShowInFolder,
             MenuAction::CodeCopyPath,
             MenuAction::CodeViewInGitHub,
+            MenuAction::CodeResetWorktreeOrder,
+            MenuAction::CodeResetSessionOrder,
+            MenuAction::CodeHideInactiveWorktrees(false),
+            MenuAction::CodeCollapseAll,
+            MenuAction::CodeExpandAll,
             MenuAction::SwitchToChatUi,
             MenuAction::SwitchToTerminalUi,
         ] {

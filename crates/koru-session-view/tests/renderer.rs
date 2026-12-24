@@ -64,6 +64,7 @@ fn row(index: u64, marker: &str) -> TerminalRow {
             })
             .collect(),
         wrapped_to_next: false,
+        hyperlinks: Vec::new(),
     }
 }
 

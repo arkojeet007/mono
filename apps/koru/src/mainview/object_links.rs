@@ -487,6 +487,7 @@ impl MainView {
                 face: None,
                 title: t(lang, Key::ChatsNew).into(),
                 note: None,
+                folder: None,
             }],
             ..Default::default()
         });
@@ -505,6 +506,7 @@ impl MainView {
                     face: None,
                     title: chat.title.trim().to_owned(),
                     note: None,
+                    folder: None,
                 })
                 .collect(),
             show_when_empty: false,
@@ -534,6 +536,7 @@ impl MainView {
                     face: None,
                     title: project.name.trim().to_owned(),
                     note: None,
+                    folder: None,
                 })
                 .collect(),
             show_when_empty: false,
@@ -557,6 +560,7 @@ impl MainView {
                         .project_id
                         .and_then(|project| self.explore.agent_project_name(project))
                         .map(str::to_owned),
+                    folder: None,
                 })
                 .collect(),
             show_when_empty: false,

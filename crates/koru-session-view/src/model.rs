@@ -155,6 +155,15 @@ fn validate_row(row: &TerminalRow, columns: u16) -> Result<(), ErrorCode> {
         }
         previous = Some(cell.column.0);
     }
+    for hyperlink in &row.hyperlinks {
+        if hyperlink.columns == 0 || hyperlink.first_column.0 >= columns {
+            return Err(ErrorCode::InvalidRequest);
+        }
+        let end = u32::from(hyperlink.first_column.0) + u32::from(hyperlink.columns);
+        if end > u32::from(columns) {
+            return Err(ErrorCode::InvalidRequest);
+        }
+    }
     Ok(())
 }
 
@@ -183,6 +192,7 @@ mod tests {
                     style: CellStyle::default(),
                 }],
                 wrapped_to_next: false,
+                hyperlinks: Vec::new(),
             }],
             cursor: CursorState {
                 row: RowIndex(10),

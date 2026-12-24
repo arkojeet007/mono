@@ -69,7 +69,8 @@ pub fn open_uri(uri: &str) -> std::io::Result<()> {
     open_native(std::ffi::OsStr::new(uri))
 }
 
-/// Open a native path without converting its filename to Unicode.
+/// Open a native filesystem path without replacing unrepresentable code units.
+/// The caller owns authorization and must call this off the UI thread.
 pub fn open_path(path: &std::path::Path) -> std::io::Result<()> {
     open_native(path.as_os_str())
 }

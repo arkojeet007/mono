@@ -41,6 +41,7 @@ fn node_with(id: &str, attrs: Vec<ProjectedAttr>) -> ProjectedNode {
         mime: None,
         embed: None,
         in_trash: false,
+        place: None,
         runs: Vec::new(),
         attrs,
     }
@@ -50,6 +51,7 @@ fn node_with(id: &str, attrs: Vec<ProjectedAttr>) -> ProjectedNode {
 fn binned(id: &str, attrs: Vec<ProjectedAttr>) -> ProjectedNode {
     ProjectedNode {
         in_trash: true,
+        place: None,
         ..node_with(id, attrs)
     }
 }

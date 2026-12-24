@@ -119,6 +119,7 @@ mod windows_impl {
     /// A stable document a taskbar entry asked for, waiting for the store to
     /// resolve which workspace it lives in.
     static OPEN_DOCUMENT: Mutex<Option<koru_core::DocumentId>> = Mutex::new(None);
+    static DIRECTORY_PATHS: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
     static UNPINNED: Mutex<Vec<koru_core::DocumentId>> = Mutex::new(Vec::new());
     /// The chord the *Search* task should advertise, once the agent has said
     /// which one it actually registered. `None` both before the answer and when
@@ -152,7 +153,9 @@ mod windows_impl {
     /// The longest activation line the listener will read. A verb and a uuid fit
     /// in a fraction of it; the cap is there so a stuck writer cannot make the
     /// listener wait on an unbounded read.
-    const ACTIVATION_MAX: usize = 128;
+    // JSON encodes each Windows UTF-16 unit as up to six ASCII bytes. Leave
+    // room for the full native path limit and the small message envelope.
+    const ACTIVATION_MAX: usize = 256 * 1024;
 
     /// The document mark's index among the exe's icons — resource `2` in
     /// `koru.rc`, which is index 1. Resource 1 stays the application icon.
@@ -270,6 +273,13 @@ mod windows_impl {
 
     pub(super) fn take_open_document() -> Option<koru_core::DocumentId> {
         OPEN_DOCUMENT.lock().ok()?.take()
+    }
+
+    pub(super) fn take_directory_paths() -> Vec<std::path::PathBuf> {
+        DIRECTORY_PATHS
+            .lock()
+            .map(|mut paths| std::mem::take(&mut *paths))
+            .unwrap_or_default()
     }
 
     pub(super) fn take_search() -> bool {
@@ -488,15 +498,27 @@ mod windows_impl {
                 break;
             }
 
-            let mut buffer = [0_u8; ACTIVATION_MAX];
-            let mut read = 0;
-            let received = unsafe {
-                ReadFile(pipe, Some(&mut buffer), Some(&mut read), None).is_ok() && read > 0
-            };
+            // This is a byte pipe, not a message pipe. A long path can arrive
+            // in several reads; the sender closing its handle frames the ask.
+            let mut buffer = Vec::new();
+            let mut chunk = [0_u8; 8192];
+            loop {
+                let mut read = 0;
+                let received =
+                    unsafe { ReadFile(pipe, Some(&mut chunk), Some(&mut read), None).is_ok() };
+                if !received || read == 0 {
+                    break;
+                }
+                buffer.extend_from_slice(&chunk[..read as usize]);
+                if buffer.len() > ACTIVATION_MAX {
+                    break;
+                }
+            }
+            let received = !buffer.is_empty() && buffer.len() <= ACTIVATION_MAX;
             // A line that is not understood is **dropped, not guessed at**. It
             // can only come from a differently-versioned Koru, and acting on a
             // half-recognised request is how the wrong document opens.
-            if received && let Ok(line) = std::str::from_utf8(&buffer[..read as usize]) {
+            if received && let Ok(line) = std::str::from_utf8(&buffer) {
                 tracing::info!(target: "koru::taskbar", line, "activation received");
                 let mut acted = false;
                 // **`search` never foregrounds Koru.** Its window is
@@ -519,6 +541,17 @@ mod windows_impl {
                 } else if line == "search" {
                     SEARCH.store(true, Ordering::Release);
                     acted = true;
+                } else if let Some(encoded) = line.strip_prefix("open-path ") {
+                    if let Some(path) =
+                        koru_workspace_host::directory_roots::decode_activation_path(encoded)
+                    {
+                        DIRECTORY_PATHS
+                            .lock()
+                            .expect("directory activation queue")
+                            .push(path);
+                        acted = true;
+                        foreground_owed = true;
+                    }
                 } else if let Some(id) = line.strip_prefix("open-document ") {
                     *OPEN_DOCUMENT.lock().expect("taskbar open-document request") =
                         koru_core::DocumentId::parse(id);
@@ -951,6 +984,8 @@ fn search_task_title(shortcut: Option<&str>) -> String {
 #[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Debug, PartialEq, Eq)]
 pub enum Activation {
+    /// Already absolute against the invoker's working directory.
+    OpenPath(std::path::PathBuf),
     Bots,
     FloatingChat,
     NewDocument,
@@ -976,6 +1011,10 @@ impl Activation {
     #[cfg_attr(not(windows), allow(dead_code))]
     fn line(&self) -> String {
         match self {
+            Self::OpenPath(path) => format!(
+                "open-path {}",
+                koru_workspace_host::directory_roots::encode_activation_path(path)
+            ),
             Self::NewDocument => "new".to_string(),
             Self::Bots => "bots".to_string(),
             Self::FloatingChat => "floating-chat".to_string(),
@@ -984,6 +1023,17 @@ impl Activation {
             Self::Search => "search".to_string(),
             Self::Foreground => "foreground".to_string(),
         }
+    }
+}
+
+pub fn take_directory_paths() -> Vec<std::path::PathBuf> {
+    #[cfg(windows)]
+    {
+        windows_impl::take_directory_paths()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
     }
 }
 

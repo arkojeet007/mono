@@ -1315,8 +1315,10 @@ impl Projections {
             let mut node_stmt = tx.prepare(
                 "INSERT INTO nodes (document_id, node_id, seq, parent_id, ordinal, depth, kind,
                                     text, heading, list_style, done, level_name, name, icon,
-                                    colour, language, blob, mime, embed, in_trash)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
+                                    colour, language, blob, mime, embed, in_trash,
+                                    at_x, at_y, ext_w, ext_h)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,
+                         ?21,?22,?23,?24)",
             )?;
             let mut run_stmt = tx.prepare(
                 "INSERT INTO runs (document_id, node_id, start, end, bold, italic, underline,
@@ -1350,6 +1352,10 @@ impl Projections {
                     node.mime,
                     node.embed,
                     node.in_trash as i64,
+                    node.place.map(|p| p.x),
+                    node.place.map(|p| p.y),
+                    node.place.map(|p| p.w),
+                    node.place.and_then(|p| p.h),
                 ])?;
                 for run in &node.runs {
                     // **Plain runs are not written.** Unformatted prose is one
@@ -1608,7 +1614,8 @@ impl Projections {
 
         let mut q = self.db.prepare(&format!(
             "SELECT node_id, parent_id, ordinal, depth, kind, text, heading, list_style, done,
-                    level_name, name, icon, colour, language, blob, mime, embed, in_trash
+                    level_name, name, icon, colour, language, blob, mime, embed, in_trash,
+                    at_x, at_y, ext_w, ext_h
              FROM nodes WHERE document_id = ?1 {bin} ORDER BY seq",
             bin = scope.clause("in_trash"),
         ))?;
@@ -1633,6 +1640,7 @@ impl Projections {
                     mime: r.get(15)?,
                     embed: r.get(16)?,
                     in_trash: r.get::<_, i64>(17)? != 0,
+                    place: place_of(r, 18)?,
                     runs: runs.remove(&node_id).unwrap_or_default(),
                     attrs: attrs.remove(&node_id).unwrap_or_default(),
                     id: node_id,
@@ -4165,6 +4173,11 @@ CREATE TABLE IF NOT EXISTS nodes (
     -- omitted, because the bin is a place somebody searches and restores from;
     -- left out of every query that means live content.
     in_trash    INTEGER NOT NULL DEFAULT 0,
+    -- Where a canvas puts the node (`ProjectedNode::place`); null on a page.
+    at_x        INTEGER,
+    at_y        INTEGER,
+    ext_w       INTEGER,
+    ext_h       INTEGER,
     PRIMARY KEY (document_id, node_id)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS nodes_document ON nodes(document_id);
@@ -4327,5 +4340,29 @@ fn listing_digest(name: &str, documents: &[ListedDocument]) -> Vec<u8> {
     hasher.finish().to_le_bytes().to_vec()
 }
 
+mod previews;
+pub use previews::{DocumentPreview, MAX_PREVIEW_NODES, PREVIEW_TEXT_CHARS, PreviewNode};
+
 #[cfg(test)]
 mod tests;
+
+/// A node's canvas place from the four columns starting at `first`: none when
+/// the corner is null, which is every node of a page.
+fn place_of(
+    r: &rusqlite::Row<'_>,
+    first: usize,
+) -> rusqlite::Result<Option<crate::model::NodePlace>> {
+    let x: Option<i64> = r.get(first)?;
+    let y: Option<i64> = r.get(first + 1)?;
+    let w: Option<i64> = r.get(first + 2)?;
+    let h: Option<i64> = r.get(first + 3)?;
+    Ok(match (x, y) {
+        (Some(x), Some(y)) => Some(crate::model::NodePlace {
+            x: x as i32,
+            y: y as i32,
+            w: w.unwrap_or(0) as i32,
+            h: h.map(|h| h as i32),
+        }),
+        _ => None,
+    })
+}

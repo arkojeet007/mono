@@ -19,24 +19,35 @@ fn an_empty_or_unreadable_line_is_the_default_order() {
 /// other missing ones; a repeat counts once.
 #[test]
 fn saved_order_wins_unknown_tokens_drop_and_new_views_append_in_default_order() {
-    let order = RailOrder::parse("chats, documents,from-a-newer-build,tasks,chats");
-    let mut want = vec![Chats, Documents, Tasks];
+    let order = RailOrder::parse("chats, library,from-a-newer-build,tasks,chats");
+    let mut want = vec![Chats, Library, Tasks];
     want.extend(
         NavigatorMode::ALL
             .into_iter()
-            .filter(|m| !matches!(m, Chats | Documents | Tasks)),
+            .filter(|m| !matches!(m, Chats | Library | Tasks)),
     );
     assert_eq!(order.0, want);
     // Every view this build knows, once.
     assert_eq!(order.0.len(), NavigatorMode::ALL.len());
 }
 
+/// **Documents and Files became the Library** (Library PLAN.final §5.2): a
+/// saved line naming either, or both, reads as the Library in the first of
+/// their slots, and the line written back names it once.
+#[test]
+fn documents_and_files_read_as_the_library_in_the_first_slot() {
+    let order = RailOrder::parse("chats,files,tasks,documents");
+    assert_eq!(&order.0[..3], &[Chats, Library, Tasks]);
+    assert_eq!(order.0.iter().filter(|m| **m == Library).count(), 1);
+    assert!(order.to_storage().starts_with("chats,library,tasks,"));
+}
+
 /// What is written reads back as the same order.
 #[test]
 fn a_saved_order_round_trips() {
-    let order = RailOrder::parse("files,chats,documents");
+    let order = RailOrder::parse("tasks,chats,library");
     let line = order.to_storage();
-    assert!(line.starts_with("files,chats,documents,"), "{line}");
+    assert!(line.starts_with("tasks,chats,library,"), "{line}");
     assert_eq!(RailOrder::parse(&line), order);
 }
 
@@ -46,9 +57,9 @@ fn a_saved_order_round_trips() {
 #[test]
 fn home_is_never_shown_however_the_line_orders_it() {
     koru_features::testing::with(koru_features::Features::ALL_ON, || {
-        let order = RailOrder::parse("home,chats,documents");
+        let order = RailOrder::parse("home,chats,library");
         assert!(!order.visible().contains(&Home), "{:?}", order.visible());
-        assert_eq!(&order.visible()[..2], &[Chats, Documents]);
+        assert_eq!(&order.visible()[..2], &[Chats, Library]);
     });
 }
 
@@ -56,19 +67,24 @@ fn home_is_never_shown_however_the_line_orders_it() {
 /// keeps its own slot, and a list that is not a permutation is refused.
 #[test]
 fn reordering_the_shown_views_leaves_the_hidden_ones_in_place() {
-    koru_features::testing::with(koru_features::Features::ALL_OFF, || {
-        // Shown here: Documents and Files only.
+    koru_features::testing::with(koru_features::Features::ALL_ON, || {
         let mut order = RailOrder::default();
-        assert_eq!(order.visible(), vec![Documents, Files]);
-        assert!(order.set_visible(&[Files, Documents]));
-        assert_eq!(order.visible(), vec![Files, Documents]);
+        let shown = order.visible();
+        assert_eq!(&shown[..2], &[Library, Tasks]);
+        let mut swapped = shown.clone();
+        swapped.swap(0, 1);
+        assert!(order.set_visible(&swapped));
+        assert_eq!(order.visible(), swapped);
         assert_eq!(order.0[0], Home, "the hidden view kept its slot");
-        assert_eq!(&order.0[1..3], &[Files, Documents]);
-        assert_eq!(order.0[3..], NavigatorMode::ALL[3..], "and so did the rest");
+        assert_eq!(&order.0[1..3], &[Tasks, Library]);
 
-        assert!(!order.set_visible(&[Files]), "a view lost");
-        assert!(!order.set_visible(&[Files, Files]), "a view doubled");
-        assert!(!order.set_visible(&[Files, Chats]), "a hidden view drawn");
-        assert_eq!(order.visible(), vec![Files, Documents], "unchanged");
+        assert!(!order.set_visible(&swapped[1..]), "a view lost");
+        let mut doubled = swapped.clone();
+        doubled[1] = doubled[0];
+        assert!(!order.set_visible(&doubled), "a view doubled");
+        let mut hidden = swapped.clone();
+        hidden[0] = Home;
+        assert!(!order.set_visible(&hidden), "a hidden view drawn");
+        assert_eq!(order.visible(), swapped, "unchanged");
     });
 }

@@ -798,12 +798,26 @@ pub(crate) fn path_from_link(url: &str) -> Option<PathBuf> {
         let path = String::from_utf8(bytes).ok()?;
         return is_absolute_path(&path).then(|| PathBuf::from(path));
     }
-    file_uri_to_local_path(url).map(PathBuf::from)
+    // Named Markdown links keep their original destination. Recognize
+    // local drives and known Unix roots here so both a click and the
+    // hover card use the same path, even without a working folder.
+    if url.starts_with("file://") {
+        return file_uri_to_local_path(url).map(PathBuf::from);
+    }
+    if !is_absolute_path(url) || url.starts_with('\\') || url.contains("://") {
+        return None;
+    }
+    if url.contains('%') {
+        local_path(&percent_decoded(url)?)
+    } else {
+        local_path(url)
+    }
+    .map(PathBuf::from)
 }
 
 fn is_absolute_path(path: &str) -> bool {
     let bytes = path.as_bytes();
-    PathBuf::from(path).is_absolute()
+    Path::new(path).is_absolute()
         || path.starts_with('/')
         || (bytes.len() >= 3
             && bytes[0].is_ascii_alphabetic()
@@ -1054,6 +1068,29 @@ mod tests {
             source,
             "streaming never links relative paths"
         );
+    }
+
+    #[test]
+    fn absolute_markdown_destinations_use_local_paths_without_a_working_folder() {
+        for (url, path) in [
+            ("D:/review/my%20shot.png", "D:/review/my shot.png"),
+            (r"C:\work\shot.png", r"C:\work\shot.png"),
+            ("/Users/ada/My%20Files/a.png", "/Users/ada/My Files/a.png"),
+        ] {
+            assert_eq!(path_from_link(url), Some(PathBuf::from(path)));
+            assert_eq!(address_for_card(url), path);
+        }
+        for url in [
+            "https://example.com/a.png",
+            "x://example.com/a.png",
+            "//example.com/a.png",
+            r"\\server\share\a.png",
+            "/api/v1/a.png",
+            "D:relative.png",
+            "D:/review/bad%00name.png",
+        ] {
+            assert_eq!(path_from_link(url), None, "{url}");
+        }
     }
 
     #[test]

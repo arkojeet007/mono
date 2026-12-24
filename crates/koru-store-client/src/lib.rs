@@ -62,6 +62,11 @@ pub use koru_store_wire::tasks::{
     LifecycleFilter, TaskQuery, TaskQueryResponse, TaskRow, TaskSort,
 };
 pub use koru_store_wire::{
+    AddDirectoryRoot, DirectoryMcpAccess, DirectoryPath, DirectoryRoot, DirectoryRootId,
+    DirectoryRootIdentity, DirectoryRootState, DirectoryRootStatus, DirectoryRootsSnapshot,
+    RemoveDirectoryRoot, SetDirectoryRootAccess,
+};
+pub use koru_store_wire::{
     BatchId, CreateProfileWithWorkspace, Created, CreatedProfile, DeleteProfile, DeletedProfile,
     DeletedProfileListing, DeletionId, DocumentOutline, EnsureLiveWorkspace, EnsuredWorkspace,
     Failure, FirstWorkspace, ImportQuery, LocalProfileRemoval, LocalProfileRestoration,

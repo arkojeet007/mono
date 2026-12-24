@@ -209,8 +209,8 @@ fn the_heading_band_names_the_app() {
     let a = area();
     for mode in [
         NavigatorMode::Home,
-        NavigatorMode::Documents,
-        NavigatorMode::Files,
+        NavigatorMode::Library,
+        NavigatorMode::Library,
         NavigatorMode::Tasks,
         NavigatorMode::Chats,
     ] {
@@ -236,22 +236,22 @@ fn the_heading_band_names_the_app() {
 }
 
 #[test]
-fn bots_heading_stays_aligned_with_files_when_the_roster_loads() {
+fn bots_heading_stays_aligned_with_the_library_when_the_roster_loads() {
     use crate::bots::roster::inbox;
     use koru_draw::el::Name;
     let _theme = crate::tests::lock_theme();
     let mut v = ExploreView::new();
     let a = Rect::new(48., 0., 256., 600.);
     v.current = Some(WorkspaceId::new());
-    v.mode = NavigatorMode::Files;
-    let files = v.heading_title_rect(a);
+    v.mode = NavigatorMode::Library;
+    let library = v.heading_title_rect(a);
     v.mode = NavigatorMode::Bots;
     let title = NavigatorMode::Bots.label();
     assert_ne!(title, NavigatorMode::Chats.label());
     let check = |node: &koru_draw::el::Node| {
         assert!(matches!(node.label.as_ref(), Some(Name::Text(label)) if label == title));
-        assert_eq!(node.rect.x, files.x);
-        assert_eq!(node.rect.centre().1, files.centre().1);
+        assert_eq!(node.rect.x, library.x);
+        assert_eq!(node.rect.centre().1, library.centre().1);
     };
     v.with_heading_frame(a, |frame| {
         check(frame.node(heading_elements::TITLE).unwrap())
@@ -291,7 +291,7 @@ fn bots_heading_stays_aligned_with_files_when_the_roster_loads() {
                 .iter()
                 .find(|n| n.key.is_some_and(|k| k.part == "thread-heading"))
                 .unwrap();
-            assert_eq!(node.rect.centre().1, files.centre().1);
+            assert_eq!(node.rect.centre().1, library.centre().1);
         });
 }
 
@@ -328,47 +328,63 @@ fn documents_actions_menu_opens_and_routes_every_action() {
     assert_eq!(
         v.popover_rows(),
         vec![
+            PopoverRow::LibraryAction(actions::Action::NewFolder),
             PopoverRow::LibraryAction(actions::Action::Import),
             PopoverRow::LibraryAction(actions::Action::CollapseAll),
             PopoverRow::LibraryAction(actions::Action::ExpandAll),
+            PopoverRow::LibraryAction(actions::Action::OcrSettings),
+            PopoverRow::LibraryAction(actions::Action::ManageWorkspace),
         ]
     );
-    let import = v.popover_rects(a, VIEW)[0].1.centre();
+    let folder = v.popover_rects(a, VIEW)[0].1.centre();
+    assert_eq!(
+        v.mouse_down(a, VIEW, folder.0, folder.1, false),
+        Outcome::NewFolder
+    );
+
+    v.toggle_popover(PopoverKind::LibraryActions);
+    let import = v.popover_rects(a, VIEW)[1].1.centre();
     assert_eq!(
         v.mouse_down(a, VIEW, import.0, import.1, false),
         Outcome::ImportContent
     );
 
     v.toggle_popover(PopoverKind::LibraryActions);
-    let collapse = v.popover_rects(a, VIEW)[1].1.centre();
+    let collapse = v.popover_rects(a, VIEW)[2].1.centre();
     assert_eq!(
         v.mouse_down(a, VIEW, collapse.0, collapse.1, false),
         Outcome::Consumed
     );
     assert_eq!(v.pending_fold, Some(fold::Fold::Collapse));
+
+    // The reader's settings and the workspace's page (the user, 2026-12-03).
+    v.toggle_popover(PopoverKind::LibraryActions);
+    let ocr = v.popover_rects(a, VIEW)[4].1.centre();
+    assert_eq!(
+        v.mouse_down(a, VIEW, ocr.0, ocr.1, false),
+        Outcome::OcrSettings
+    );
+    v.toggle_popover(PopoverKind::LibraryActions);
+    let manage = v.popover_rects(a, VIEW)[5].1.centre();
+    assert!(matches!(
+        v.mouse_down(a, VIEW, manage.0, manage.1, false),
+        Outcome::ManageWorkspace(_) | Outcome::ManageWorkspaces
+    ));
 }
 
+/// **The Library's heading opens its own actions** — *New folder*, *Import…*
+/// and the folds — rather than the shell's menu: the reader's settings moved
+/// to the Library's empty space (`files_ocr_heading_and_background_…`).
 #[test]
-fn files_heading_opens_the_shell_menu_with_import_and_ocr_actions() {
+fn the_library_heading_opens_its_actions_not_the_shell_menu() {
     let mut v = with_rows(3);
-    v.show_files();
+    v.show_library();
     let a = area();
     let button = v.actions_button(a);
     assert!(button.w > 0.0);
-
     let (x, y) = button.centre();
-    assert!(v.mouse_move(a, VIEW, x, y));
-    assert_eq!(v.cursor_icon(), koru_ui::cursor::PRESS);
-    assert_eq!(
-        v.mouse_down(a, VIEW, x, y, false),
-        Outcome::LibraryMenu {
-            at: (button.x, button.y + button.h),
-        }
-    );
-    assert!(
-        v.popover.is_none(),
-        "the shell owns the complete Files menu"
-    );
+    assert_eq!(v.mouse_down(a, VIEW, x, y, false), Outcome::Consumed);
+    assert!(v.popover.is_some(), "the Library's own actions");
 }
 
 #[test]
@@ -975,7 +991,7 @@ fn nothing_in_the_floor_is_hit_in_a_collapsed_column() {
 /// in its slot is in the sum.
 #[test]
 fn the_heading_title_starts_where_the_row_icons_do() {
-    for mode in [NavigatorMode::Documents, NavigatorMode::Home] {
+    for mode in [NavigatorMode::Library, NavigatorMode::Home] {
         let mut v = with_rows(3);
         v.mode = mode;
         let a = area();
@@ -3275,7 +3291,7 @@ fn clicking_an_already_selected_row_without_dragging_collapses_to_that_row() {
 #[test]
 fn files_selection_can_replace_and_clear_a_revealed_row() {
     let (mut view, ids) = flat_rows(2);
-    view.mode = NavigatorMode::Files;
+    view.mode = NavigatorMode::Library;
     for row in &mut view.rows {
         row.kind = Kind::File;
     }
@@ -3832,7 +3848,7 @@ fn the_caret_lane_is_reserved_only_where_a_caret_can_appear() {
     );
     assert_eq!(parts.caret, parts.icon, "its chevron is the icon's slot");
     let mut v = with_rows(1);
-    v.mode = NavigatorMode::Files;
+    v.mode = NavigatorMode::Library;
     assert_eq!(
         v.row_parts(&leaf, r).icon.x,
         inner_x + theme::NAV_PAD,
@@ -3903,7 +3919,7 @@ fn a_documents_rows_slot_folds_it_and_its_plus_asks_for_a_child() {
     assert!(v.collapsed.contains(&row.node), "folded, not opened");
     assert!(v.expand(row.node), "and unfolded again by `expand`");
     // No `+` on a file row.
-    v.mode = NavigatorMode::Files;
+    v.mode = NavigatorMode::Library;
     let mut file = row.clone();
     file.kind = Kind::File;
     assert_eq!(v.row_parts(&file, r).plus.w, 0.0);
@@ -3998,23 +4014,15 @@ fn a_press_on_the_dots_does_not_seed_a_drag() {
     assert!(!v.drag_active(), "no latent drag under the menu button");
 }
 
-/// A right-click on a row reports its menu at the cursor rather than under a
-/// button. Empty library space offers import, while pinned chrome is swallowed
-/// rather than falling through to the view underneath.
+/// Empty Library space offers the shell's menu — *New folder*, import and the
+/// file reader's settings, which the Files view's heading used to — while
+/// pinned chrome is swallowed rather than falling through to the view
+/// underneath.
 #[test]
 fn files_ocr_heading_and_background_use_the_same_menu_route() {
     let mut view = with_rows(2);
-    view.show_files();
+    view.show_library();
     let a = area();
-    let button = view.actions_button(a);
-    let (x, y) = button.centre();
-    assert_eq!(
-        view.mouse_down(a, VIEW, x, y, false),
-        Outcome::LibraryMenu {
-            at: (button.x, button.y + button.h),
-        }
-    );
-    assert!(view.popover.is_none());
     // Empty library space ends above the pinned Trash row.
     let (_, trash) = view.footer_rects(a)[0];
     assert!(matches!(
@@ -4127,7 +4135,9 @@ fn the_empty_column_offers_a_way_to_make_a_document() {
     assert!(cta.w > 0.0 && cta.h > 0.0);
     assert_eq!(
         v.mouse_down(a, VIEW, cta.centre().0, cta.centre().1, false),
-        Outcome::NewDocument
+        Outcome::LibraryNew {
+            at: (cta.x, cta.y + cta.h),
+        }
     );
 }
 
@@ -4150,6 +4160,26 @@ fn a_profile_without_a_workspace_offers_workspace_creation_first() {
     assert_eq!(
         v.mouse_down(a, VIEW, cta.centre().0, cta.centre().1, false),
         Outcome::NewWorkspace
+    );
+}
+
+#[test]
+fn empty_library_sidebar_add_button_opens_library_new_menu() {
+    let mut v = with_rows(0);
+    v.current = Some(WorkspaceId::new());
+    v.mode = NavigatorMode::Library;
+    let a = area();
+
+    draw_once(&mut v, a);
+    let cta = v.empty_cta.expect("+ Add button laid out");
+    assert!(v.empty_secondary.is_empty(), "menu replaces inline links");
+    assert!(v.mouse_move(a, VIEW, cta.centre().0, cta.centre().1));
+    assert!(v.cta_hover);
+    assert_eq!(
+        v.mouse_down(a, VIEW, cta.centre().0, cta.centre().1, false),
+        Outcome::LibraryNew {
+            at: (cta.x, cta.y + cta.h),
+        }
     );
 }
 
@@ -4275,20 +4305,49 @@ fn entries(rows: &[(&str, Option<usize>)]) -> Vec<ExploreEntry> {
         .collect()
 }
 
+/// **One tree** (Library PLAN.final §5.2): pages, files, canvases and
+/// folders from one manifest cache, each row knowing what it is.
 #[test]
-fn navigator_modes_project_pages_and_files_from_one_manifest_cache() {
-    let mut rows = entries(&[("Page", None), ("report.pdf", None)]);
+fn the_library_lists_every_kind_a_person_files_in_one_tree() {
+    let mut rows = entries(&[
+        ("Page", None),
+        ("report.pdf", None),
+        ("Board", None),
+        ("Trips", None),
+    ]);
     rows[1].kind = koru_core::explore::KIND_FILE.to_owned();
+    rows[2].kind = koru_core::explore::KIND_CANVAS.to_owned();
+    rows[3].kind = koru_core::explore::KIND_FOLDER.to_owned();
     let mut view = ExploreView::new();
     view.rebuild_from_entries(&rows);
-    assert_eq!(labels(&view), ["Page"]);
+    assert_eq!(labels(&view), ["Page", "report.pdf", "Board", "Trips"]);
+    assert_eq!(view.rows[1].kind, Kind::File);
+    assert_eq!(view.rows[0].kind, Kind::Document);
+    assert_eq!(view.rows[3].kind, Kind::Document, "a folder opens as a tab");
+    assert_eq!(
+        view.row_kind(view.rows[3].node),
+        Some(koru_core::explore::KIND_FOLDER)
+    );
+}
 
-    view.show_files();
-    assert_eq!(labels(&view), ["report.pdf"]);
-    assert_eq!(view.rows[0].kind, Kind::File);
-
-    view.show_documents();
-    assert_eq!(labels(&view), ["Page"]);
+/// **The nesting rule on a drag** (PLAN.final §4, Q11): a folder row takes a
+/// page, a file or a folder; a page row takes a page only; a file row takes
+/// nothing.
+#[test]
+fn only_a_folder_takes_anything_and_a_page_takes_pages() {
+    let mut rows = entries(&[("Trips", None), ("Page", None), ("map.png", None)]);
+    rows[0].kind = koru_core::explore::KIND_FOLDER.to_owned();
+    rows[2].kind = koru_core::explore::KIND_FILE.to_owned();
+    let mut view = ExploreView::new();
+    view.rebuild_from_entries(&rows);
+    let folder = view.rows[0].node;
+    let page = view.rows[1].node;
+    let file = view.rows[2].node;
+    let kind = |n| view.row_kind(n).unwrap();
+    assert!(koru_core::explore::may_hold(kind(folder), kind(page)));
+    assert!(koru_core::explore::may_hold(kind(folder), kind(file)));
+    assert!(!koru_core::explore::may_hold(kind(page), kind(file)));
+    assert!(!koru_core::explore::may_hold(kind(file), kind(page)));
 }
 
 /// **Eight apps, one row of chips**, and each of them hit-tests back to
@@ -4366,7 +4425,7 @@ fn switching_to_tasks_and_back_leaves_the_documents_mode_alone() {
     view.rebuild_from_entries(&rows);
     assert!(view.rows.is_empty());
 
-    view.show_documents();
+    view.show_library();
     assert_eq!(labels(&view), ["Parent", "Other"]);
     assert!(view.collapsed().contains(&parent));
 }
@@ -4533,23 +4592,23 @@ fn the_tasks_mode_offers_no_library_actions() {
     assert_eq!(view.actions_button(a).w, 0.0);
 }
 
-/// Files are appended as they arrive, so tree order is oldest first. The Files
-/// projection reverses that so the latest addition is on top.
+/// **Files sit where they were filed**, in the manifest's order, like every
+/// other row: the Files view's newest-first list went with the view.
 #[test]
-fn files_are_listed_newest_first() {
+fn files_keep_the_manifests_order() {
     let mut rows = entries(&[("oldest", None), ("middle", None), ("newest", None)]);
     for row in &mut rows {
         row.kind = koru_core::explore::KIND_FILE.to_owned();
     }
     let mut v = ExploreView::new();
-    v.show_files();
+    v.show_library();
     v.rebuild_from_entries(&rows);
-    assert_eq!(labels(&v), ["newest", "middle", "oldest"]);
+    assert_eq!(labels(&v), ["oldest", "middle", "newest"]);
 }
 
-/// Switching projections must not reinterpret hidden document rows as deleted.
-/// The collapsed set belongs to the workspace tree, so a trip through Files
-/// leaves the document tree exactly as somebody arranged it.
+/// Switching views must not reinterpret hidden rows as deleted. The collapsed
+/// set belongs to the workspace tree, so a trip through Tasks leaves the
+/// Library exactly as somebody arranged it.
 #[test]
 fn switching_to_files_and_back_preserves_document_folds() {
     let mut rows = entries(&[("Parent", None), ("Child", Some(0)), ("report.pdf", None)]);
@@ -4558,13 +4617,11 @@ fn switching_to_files_and_back_preserves_document_folds() {
     let mut view = ExploreView::new();
     view.set_collapsed([parent]);
     view.rebuild_from_entries(&rows);
-    assert_eq!(labels(&view), ["Parent"]);
+    assert_eq!(labels(&view), ["Parent", "report.pdf"]);
 
-    view.show_files();
-    assert_eq!(labels(&view), ["report.pdf"]);
-
-    view.show_documents();
-    assert_eq!(labels(&view), ["Parent"]);
+    view.show_tasks();
+    view.show_library();
+    assert_eq!(labels(&view), ["Parent", "report.pdf"]);
     assert!(view.collapsed().contains(&parent));
 }
 
@@ -4795,18 +4852,18 @@ fn a_file_held_on_another_device_downloads_on_a_plain_click() {
     let remote = NodeId::from_uuid(rows[0].id.as_uuid());
     let present = NodeId::from_uuid(rows[1].id.as_uuid());
     let mut v = ExploreView::new();
-    v.show_files();
+    v.show_library();
     v.rebuild_from_entries(&rows);
     assert!(v.set_file_states(HashMap::from([(remote, FileState::Remote)])));
     let a = area();
 
-    // Newest first: notes.txt (present) is on top, report.pdf (remote) below.
-    v.mouse_down(a, VIEW, on_label(a), row_centre(&v, a, 1), false);
+    // The manifest's order: report.pdf (remote) on top, notes.txt below.
+    v.mouse_down(a, VIEW, on_label(a), row_centre(&v, a, 0), false);
     assert_eq!(v.mouse_up(), Outcome::DownloadFile(remote));
 
     // The one whose bytes are already here keeps today's behaviour: selecting
     // only, so a stray click never launches another application.
-    v.mouse_down(a, VIEW, on_label(a), row_centre(&v, a, 0), false);
+    v.mouse_down(a, VIEW, on_label(a), row_centre(&v, a, 1), false);
     assert_eq!(v.mouse_up(), Outcome::Consumed);
     assert_eq!(v.selection, HashSet::from([present]));
 }
@@ -4821,17 +4878,17 @@ fn double_clicking_a_file_opens_it_in_the_associated_app() {
     let remote = NodeId::from_uuid(rows[0].id.as_uuid());
     let present = NodeId::from_uuid(rows[1].id.as_uuid());
     let mut v = ExploreView::new();
-    v.show_files();
+    v.show_library();
     v.rebuild_from_entries(&rows);
     assert!(v.set_file_states(HashMap::from([(remote, FileState::Remote)])));
     let a = area();
 
     assert_eq!(
-        v.mouse_double_click(a, VIEW, on_label(a), row_centre(&v, a, 0)),
+        v.mouse_double_click(a, VIEW, on_label(a), row_centre(&v, a, 1)),
         Outcome::OpenFile(present)
     );
     assert_eq!(
-        v.mouse_double_click(a, VIEW, on_label(a), row_centre(&v, a, 1)),
+        v.mouse_double_click(a, VIEW, on_label(a), row_centre(&v, a, 0)),
         Outcome::DownloadFile(remote)
     );
 }
@@ -4845,7 +4902,7 @@ fn downloading_is_a_click_and_never_what_enter_means() {
     rows[0].kind = koru_core::explore::KIND_FILE.to_owned();
     let file = NodeId::from_uuid(rows[0].id.as_uuid());
     let mut v = ExploreView::new();
-    v.show_files();
+    v.show_library();
     v.rebuild_from_entries(&rows);
     v.set_file_states(HashMap::from([(file, FileState::Remote)]));
     v.focus = Some(file);
@@ -4869,7 +4926,7 @@ fn a_modified_click_selects_a_remote_file_without_fetching_it() {
         .map(|row| NodeId::from_uuid(row.id.as_uuid()))
         .collect();
     let mut v = ExploreView::new();
-    v.show_files();
+    v.show_library();
     v.rebuild_from_entries(&rows);
     v.set_file_states(ids.iter().map(|id| (*id, FileState::Remote)).collect());
     let a = area();
@@ -4889,17 +4946,17 @@ fn file_states_survive_a_rebuild_and_a_trip_through_documents() {
     rows[1].kind = koru_core::explore::KIND_FILE.to_owned();
     let file = NodeId::from_uuid(rows[1].id.as_uuid());
     let mut v = ExploreView::new();
-    v.show_files();
+    v.show_library();
     v.rebuild_from_entries(&rows);
     v.set_file_states(HashMap::from([(file, FileState::Remote)]));
-    assert_eq!(v.rows[0].file_state, FileState::Remote);
+    assert_eq!(v.rows[1].file_state, FileState::Remote);
 
     v.rebuild_from_entries(&rows);
-    assert_eq!(v.rows[0].file_state, FileState::Remote);
+    assert_eq!(v.rows[1].file_state, FileState::Remote);
 
-    v.show_documents();
-    v.show_files();
-    assert_eq!(v.rows[0].file_state, FileState::Remote);
+    v.show_tasks();
+    v.show_library();
+    assert_eq!(v.rows[1].file_state, FileState::Remote);
 }
 
 /// Pressing a placeholder has to change it immediately: the fetch may park on a
@@ -4910,7 +4967,7 @@ fn a_row_can_be_marked_fetching_without_a_whole_sweep() {
     rows[0].kind = koru_core::explore::KIND_FILE.to_owned();
     let file = NodeId::from_uuid(rows[0].id.as_uuid());
     let mut v = ExploreView::new();
-    v.show_files();
+    v.show_library();
     v.rebuild_from_entries(&rows);
     v.set_file_states(HashMap::from([(file, FileState::Remote)]));
     assert!(v.is_remote_file(file));
@@ -4933,7 +4990,7 @@ fn a_file_with_no_locality_answer_yet_is_treated_as_present() {
     rows[0].kind = koru_core::explore::KIND_FILE.to_owned();
     let file = NodeId::from_uuid(rows[0].id.as_uuid());
     let mut v = ExploreView::new();
-    v.show_files();
+    v.show_library();
     v.rebuild_from_entries(&rows);
 
     assert_eq!(v.rows[0].file_state, FileState::Present);
@@ -5120,7 +5177,7 @@ fn agents_folds_survive_a_mode_round_trip() {
 
     // Documents mode rebuilds from a manifest that knows nothing of the
     // project id — the prune that used to be the leak.
-    v.show_documents();
+    v.show_library();
     v.rebuild_from_entries(&entries(&[("Doc", None)]));
     v.show_agents();
     assert_eq!(agent_labels(&v), vec![("Alpha", 0)], "still folded");
@@ -5369,7 +5426,7 @@ fn a_navigator_showing_documents_does_not_turn_for_a_working_run() {
     }]));
     assert!(v.animating());
 
-    v.show_documents();
+    v.show_library();
     assert!(
         !v.animating(),
         "a projection with no runs on it draws no rings"
@@ -5436,6 +5493,548 @@ fn dragging_a_session_onto_a_project_reports_the_move() {
     );
 }
 
+fn a_worktree(name: &str, path: &str, home: bool) -> koru_session_protocol::WorktreeSummary {
+    koru_session_protocol::WorktreeSummary {
+        path: path.to_owned(),
+        name: name.to_owned(),
+        home,
+        locked: false,
+        missing: false,
+        head: koru_session_protocol::WorktreeHead::Branch {
+            name: name.to_owned(),
+        },
+        koru: None,
+    }
+}
+
+fn a_session_in(name: &str, project: ProjectId, cwd: &str, created_at_ms: i64) -> SessionSummary {
+    let mut s = a_session(name, Some(project), created_at_ms);
+    s.working_directory = Some(cwd.to_owned());
+    s
+}
+
+fn a_code_chat(title: &str) -> CodeWorktreeChatEntry {
+    CodeWorktreeChatEntry {
+        chat_id: koru_chats_ui::ChatId::new(),
+        title: title.to_owned(),
+        provider_id: "agent-antigravity".to_owned(),
+        state: crate::code::worktree_view::WorktreeSessionState::Idle,
+    }
+}
+
+fn set_project_worktrees(
+    v: &mut ExploreView,
+    pid: ProjectId,
+    worktrees: Vec<koru_session_protocol::WorktreeSummary>,
+) {
+    let mut map = HashMap::new();
+    map.insert(
+        pid,
+        koru_session_protocol::WorktreeListOutcome::Worktrees {
+            worktrees,
+            default_base: Some("main".to_owned()),
+            branches: Vec::new(),
+        },
+    );
+    v.set_code_projection_inputs(
+        map,
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::new(),
+    );
+}
+
+fn drag_row_to_y(v: &mut ExploreView, a: Rect, from_idx: usize, to_y: f32) -> Outcome {
+    let (_, r) = v.row_rects(a)[from_idx];
+    let x = on_label(r);
+    let from_y = row_centre(v, a, from_idx);
+    v.mouse_down(a, VIEW, x, from_y, false);
+    v.mouse_move(a, VIEW, x, to_y);
+    v.mouse_up()
+}
+
+#[test]
+fn dragging_a_worktree_reorders_it_including_above_home_and_new_worktrees_land_on_top() {
+    let (mut v, here) = agents_pane();
+    let mut proj = a_project("koru-mono", Some(here));
+    proj.root_directory = Some("D:/repo".to_owned());
+    let pid = proj.id;
+    v.set_agent_projects(vec![proj]);
+    v.set_agent_sessions(vec![
+        a_session_in("s-main", pid, "D:/repo", 1),
+        a_session_in("s-beta", pid, "D:/repo/.wt/beta", 2),
+    ]);
+    let wt_main = a_worktree("main", "D:/repo", true);
+    let wt_alpha = a_worktree("alpha", "D:/repo/.wt/alpha", false);
+    let wt_beta = a_worktree("beta", "D:/repo/.wt/beta", false);
+    set_project_worktrees(
+        &mut v,
+        pid,
+        vec![wt_main.clone(), wt_alpha.clone(), wt_beta.clone()],
+    );
+
+    assert_eq!(
+        agent_labels(&v),
+        vec![
+            ("koru-mono", 0),
+            ("main", 1),
+            ("s-main", 2),
+            ("alpha", 1),
+            ("beta", 1),
+            ("s-beta", 2),
+        ]
+    );
+    assert!(!v.has_custom_code_worktree_order(pid));
+
+    // Drag `beta` (index 4, expanded with `s-beta`) above `main` (index 1).
+    let a = area();
+    let above_main = row_centre(&v, a, 1) - 10.0;
+    assert_eq!(drag_row_to_y(&mut v, a, 4, above_main), Outcome::Consumed);
+    assert!(v.has_custom_code_worktree_order(pid));
+    assert_eq!(
+        agent_labels(&v),
+        vec![
+            ("koru-mono", 0),
+            ("beta", 1),
+            ("s-beta", 2),
+            ("main", 1),
+            ("s-main", 2),
+            ("alpha", 1),
+        ],
+        "beta moves above home worktree main and unfolds its session again"
+    );
+
+    // A brand-new worktree arrives -> lands at the top of the project.
+    let wt_gamma = a_worktree("gamma", "D:/repo/.wt/gamma", false);
+    set_project_worktrees(&mut v, pid, vec![wt_main, wt_alpha, wt_beta, wt_gamma]);
+    assert_eq!(
+        agent_labels(&v),
+        vec![
+            ("koru-mono", 0),
+            ("gamma", 1),
+            ("beta", 1),
+            ("s-beta", 2),
+            ("main", 1),
+            ("s-main", 2),
+            ("alpha", 1),
+        ]
+    );
+
+    // Resetting returns to automatic order (main first, then A-Z).
+    assert!(v.reset_code_worktree_order(pid));
+    assert!(!v.has_custom_code_worktree_order(pid));
+    assert_eq!(
+        agent_labels(&v),
+        vec![
+            ("koru-mono", 0),
+            ("main", 1),
+            ("s-main", 2),
+            ("alpha", 1),
+            ("beta", 1),
+            ("s-beta", 2),
+            ("gamma", 1),
+        ]
+    );
+}
+
+#[test]
+fn dragging_sessions_inside_a_worktree_interleaves_chats_and_terminals_and_appends_new_ones() {
+    let (mut v, here) = agents_pane();
+    let mut proj = a_project("koru-mono", Some(here));
+    proj.root_directory = Some("D:/repo".to_owned());
+    let pid = proj.id;
+    let wt_path = "D:/repo/.wt/improvements";
+    let norm_wt =
+        koru_git::normalize_path_for_compare(wt_path, koru_git::platform_case_insensitive());
+
+    v.set_agent_projects(vec![proj]);
+    let chat_a = a_code_chat("chat-agy");
+    let term_1 = a_session_in("run-imp", pid, wt_path, 10);
+    let term_2 = a_session_in("build-codex", pid, wt_path, 20);
+    let mut chats_map = HashMap::new();
+    chats_map.insert(norm_wt.clone(), vec![chat_a.clone()]);
+    v.set_code_worktree_sessions_summary(chats_map, HashMap::new());
+    v.set_agent_sessions(vec![term_1.clone(), term_2.clone()]);
+    set_project_worktrees(
+        &mut v,
+        pid,
+        vec![a_worktree("improvements", wt_path, false)],
+    );
+
+    assert_eq!(
+        agent_labels(&v),
+        vec![
+            ("koru-mono", 0),
+            ("improvements", 1),
+            ("chat-agy", 2),
+            ("run-imp", 2),
+            ("build-codex", 2),
+        ]
+    );
+
+    let a = area();
+    // Drag terminal `build-codex` (index 4) above AI chat `chat-agy` (index 2).
+    let above_chat = row_centre(&v, a, 2) - 8.0;
+    assert_eq!(drag_row_to_y(&mut v, a, 4, above_chat), Outcome::Consumed);
+    assert!(v.has_custom_code_worktree_session_order(pid, wt_path));
+    assert_eq!(
+        agent_labels(&v),
+        vec![
+            ("koru-mono", 0),
+            ("improvements", 1),
+            ("build-codex", 2),
+            ("chat-agy", 2),
+            ("run-imp", 2),
+        ]
+    );
+
+    // Drag AI chat `chat-agy` (now index 3) below `run-imp` (index 4).
+    let below_run = row_centre(&v, a, 4) + 10.0;
+    assert_eq!(drag_row_to_y(&mut v, a, 3, below_run), Outcome::Consumed);
+    assert_eq!(
+        agent_labels(&v),
+        vec![
+            ("koru-mono", 0),
+            ("improvements", 1),
+            ("build-codex", 2),
+            ("run-imp", 2),
+            ("chat-agy", 2),
+        ]
+    );
+
+    // A brand-new session starts -> appends at the bottom.
+    let term_3 = a_session_in("tests-imp", pid, wt_path, 30);
+    v.set_agent_sessions(vec![term_1, term_2, term_3]);
+    assert_eq!(
+        agent_labels(&v),
+        vec![
+            ("koru-mono", 0),
+            ("improvements", 1),
+            ("build-codex", 2),
+            ("run-imp", 2),
+            ("chat-agy", 2),
+            ("tests-imp", 2),
+        ]
+    );
+
+    // Resetting restores default order (chats first, then terminals by creation time).
+    assert!(v.reset_code_worktree_session_order(pid, wt_path));
+    assert!(!v.has_custom_code_worktree_session_order(pid, wt_path));
+    assert_eq!(
+        agent_labels(&v),
+        vec![
+            ("koru-mono", 0),
+            ("improvements", 1),
+            ("chat-agy", 2),
+            ("run-imp", 2),
+            ("build-codex", 2),
+            ("tests-imp", 2),
+        ]
+    );
+}
+
+#[test]
+fn keyboard_ctrl_shift_arrows_reorder_focused_worktree_and_session_and_disable_under_quick_filter()
+{
+    use winit::keyboard::{Key, ModifiersState, NamedKey};
+    let (mut v, here) = agents_pane();
+    let mut proj = a_project("koru-mono", Some(here));
+    proj.root_directory = Some("D:/repo".to_owned());
+    let pid = proj.id;
+    let wt_a_path = "D:/repo";
+    let wt_b_path = "D:/repo/.wt/beta";
+    v.set_agent_projects(vec![proj]);
+    v.set_agent_sessions(vec![
+        a_session_in("s1", pid, wt_b_path, 1),
+        a_session_in("s2", pid, wt_b_path, 2),
+    ]);
+    set_project_worktrees(
+        &mut v,
+        pid,
+        vec![
+            a_worktree("main", wt_a_path, true),
+            a_worktree("beta", wt_b_path, false),
+        ],
+    );
+
+    let a = area();
+    let move_mods = if cfg!(target_os = "macos") {
+        ModifiersState::SUPER | ModifiersState::SHIFT
+    } else {
+        ModifiersState::CONTROL | ModifiersState::SHIFT
+    };
+
+    // Focus `beta` (index 2) and press Ctrl+Shift+Up -> moves above `main`, focus follows.
+    let beta_node = v.rows[2].node;
+    v.focus = Some(beta_node);
+    assert_eq!(
+        v.nav_key_with_modifiers(a, &Key::Named(NamedKey::ArrowUp), move_mods),
+        Some(Outcome::Consumed)
+    );
+    assert_eq!(v.focused(), Some(beta_node));
+    assert_eq!(
+        agent_labels(&v),
+        vec![
+            ("koru-mono", 0),
+            ("beta", 1),
+            ("s1", 2),
+            ("s2", 2),
+            ("main", 1),
+        ]
+    );
+
+    // Focus `s2` (index 3) and press Ctrl+Shift+Up -> swaps above `s1`, focus follows.
+    let s2_node = v.rows[3].node;
+    v.focus = Some(s2_node);
+    assert_eq!(
+        v.nav_key_with_modifiers(a, &Key::Named(NamedKey::ArrowUp), move_mods),
+        Some(Outcome::Consumed)
+    );
+    assert_eq!(v.focused(), Some(s2_node));
+    assert_eq!(
+        agent_labels(&v),
+        vec![
+            ("koru-mono", 0),
+            ("beta", 1),
+            ("s2", 2),
+            ("s1", 2),
+            ("main", 1),
+        ]
+    );
+
+    // While quick filter is active, Ctrl+Shift+Down must NOT reorder rows.
+    let mut engine = koru_draw::text::TextEngine::new();
+    v.arm_quick_filter(true);
+    assert!(v.quick_filter_key(
+        &mut engine,
+        &Key::Character("s".into()),
+        Some("s"),
+        ModifiersState::empty()
+    ));
+    let before_filter_order: Vec<(String, u16)> = agent_labels(&v)
+        .into_iter()
+        .map(|(s, d)| (s.to_owned(), d))
+        .collect();
+    v.focus = Some(s2_node);
+    let _ = v.nav_key_with_modifiers(a, &Key::Named(NamedKey::ArrowDown), move_mods);
+    let after_filter_order: Vec<(String, u16)> = agent_labels(&v)
+        .into_iter()
+        .map(|(s, d)| (s.to_owned(), d))
+        .collect();
+    assert_eq!(after_filter_order, before_filter_order);
+}
+
+#[test]
+fn hiding_inactive_worktrees_collapses_them_preserves_order_and_searches_under_quick_filter() {
+    use winit::keyboard::{Key, ModifiersState};
+    let (mut v, here) = agents_pane();
+    let mut proj = a_project("koru-mono", Some(here));
+    proj.root_directory = Some("D:/repo".to_owned());
+    let pid = proj.id;
+
+    let p_main = "D:/repo";
+    let p_a1 = "D:/repo/.wt/a1-active";
+    let p_inact = "D:/repo/.wt/b-inactive";
+    let p_a2 = "D:/repo/.wt/c-active";
+    let ci = koru_git::platform_case_insensitive();
+
+    let norm_main = koru_git::normalize_path_for_compare(p_main, ci);
+    let norm_a2 = koru_git::normalize_path_for_compare(p_a2, ci);
+    let mut chats = HashMap::new();
+    chats.insert(norm_a2, vec![a_code_chat("chat-a2")]);
+    let mut ended = HashMap::new();
+    ended.insert(norm_main, 5usize);
+    v.set_code_worktree_sessions_summary(chats, ended);
+    v.set_agent_projects(vec![proj]);
+    v.set_agent_sessions(vec![a_session_in("term-a1", pid, p_a1, 1)]);
+    set_project_worktrees(
+        &mut v,
+        pid,
+        vec![
+            a_worktree("main", p_main, true),
+            a_worktree("a1-active", p_a1, false),
+            a_worktree("b-inactive", p_inact, false),
+            a_worktree("c-active", p_a2, false),
+        ],
+    );
+
+    let a = area();
+    let filter_btn = v.code_filter_button_rect(a);
+    let plus_btn = v.code_new_button_rect(a);
+    let more_btn = v.actions_button(a);
+    assert_eq!(filter_btn.w, 30.0, "heading icons match Bots 30x30 size");
+    assert_eq!(filter_btn.h, 30.0);
+    assert_eq!(plus_btn.w, 30.0);
+    assert_eq!(more_btn.w, 30.0);
+    assert!(
+        ((plus_btn.x - (filter_btn.x + filter_btn.w)) - 2.0).abs() < 0.01,
+        "filter-to-plus gap matches Bots Space::S0_5 (2px)"
+    );
+    assert!(
+        ((more_btn.x - (plus_btn.x + plus_btn.w)) - 2.0).abs() < 0.01,
+        "plus-to-more gap matches Bots Space::S0_5 (2px)"
+    );
+    // Hovering each heading button yields its tooltip at the button's rect.
+    let (_, tip_rect, tip_label) = v
+        .heading_tooltip(a, filter_btn.centre().0, filter_btn.centre().1)
+        .expect("filter button has a tooltip");
+    assert_eq!(tip_rect, filter_btn);
+    assert_eq!(tip_label, "Hide inactive worktrees");
+    let (_, _, plus_tip) = v
+        .heading_tooltip(a, plus_btn.centre().0, plus_btn.centre().1)
+        .expect("plus button has a tooltip");
+    assert_eq!(plus_tip, "Open project");
+    let (_, _, more_tip) = v
+        .heading_tooltip(a, more_btn.centre().0, more_btn.centre().1)
+        .expect("more button has a tooltip");
+    assert_eq!(more_tip, "More actions");
+
+    // Click heading filter button -> hides `main` (5 ended only) and `b-inactive`.
+    assert_eq!(
+        v.mouse_down(a, VIEW, filter_btn.centre().0, filter_btn.centre().1, false),
+        Outcome::Consumed
+    );
+    assert!(v.code_hide_inactive());
+    let (_, _, active_tip) = v
+        .heading_tooltip(a, filter_btn.centre().0, filter_btn.centre().1)
+        .expect("active filter button updates tooltip");
+    assert_eq!(active_tip, "Show all worktrees");
+    assert_eq!(
+        agent_labels(&v),
+        vec![
+            ("koru-mono", 0),
+            ("a1-active", 1),
+            ("term-a1", 2),
+            ("c-active", 1),
+            ("chat-a2", 2),
+            ("2 inactive hidden", 1),
+        ]
+    );
+
+    // Reorder `c-active` (index 3) above `a1-active` (index 1) while inactive worktrees are hidden.
+    let above_a1 = row_centre(&v, a, 1) - 10.0;
+    assert_eq!(drag_row_to_y(&mut v, a, 3, above_a1), Outcome::Consumed);
+    assert_eq!(
+        agent_labels(&v),
+        vec![
+            ("koru-mono", 0),
+            ("c-active", 1),
+            ("chat-a2", 2),
+            ("a1-active", 1),
+            ("term-a1", 2),
+            ("2 inactive hidden", 1),
+        ]
+    );
+
+    // Typing a quick filter searches and surfaces hidden inactive worktrees too.
+    let mut engine = koru_draw::text::TextEngine::new();
+    v.arm_quick_filter(true);
+    for ch in ["m", "a", "i", "n"] {
+        assert!(v.quick_filter_key(
+            &mut engine,
+            &Key::Character(ch.into()),
+            Some(ch),
+            ModifiersState::empty()
+        ));
+    }
+    assert_eq!(
+        agent_labels(&v),
+        vec![("koru-mono", 0), ("main", 1)],
+        "quick filter surfaces hidden home worktree"
+    );
+    assert!(v.clear_quick_filter());
+
+    // Clicking the quiet "2 inactive hidden" row turns the filter off and restores
+    // hidden worktrees in their exact original relative slots!
+    let hidden_idx = v.rows.len() - 1;
+    let (_, hidden_rect) = v.row_rects(a)[hidden_idx];
+    assert_eq!(
+        v.mouse_down(
+            a,
+            VIEW,
+            on_label(hidden_rect),
+            hidden_rect.centre().1,
+            false
+        ),
+        Outcome::Consumed
+    );
+    assert!(!v.code_hide_inactive());
+    assert_eq!(
+        agent_labels(&v),
+        vec![
+            ("koru-mono", 0),
+            ("main", 1),
+            ("c-active", 1),
+            ("chat-a2", 2),
+            ("b-inactive", 1),
+            ("a1-active", 1),
+            ("term-a1", 2),
+        ],
+        "main (slot 0) and b-inactive (slot 2) kept their exact slots while c-active and a1-active swapped"
+    );
+
+    // The `[…]` button opens the shell's Bots-style context menu anchored
+    // at its bottom-left corner (like Bots and Files).
+    let more = v.actions_button(a);
+    assert_eq!(
+        v.mouse_down(a, VIEW, more.centre().0, more.centre().1, false),
+        Outcome::LibraryMenu {
+            at: (more.x, more.y + more.h),
+        }
+    );
+    assert!(v.popover.is_none(), "shell owns the Projects heading menu");
+
+    // Toggle back on and round-trip persisted state into a fresh ExploreView.
+    assert!(v.toggle_code_hide_inactive());
+    assert!(v.code_hide_inactive());
+
+    let (wt_raw, sess_raw, hide) = v.code_sidebar_state_storage();
+    assert!(!wt_raw.is_empty());
+    assert!(hide);
+    let mut restored = ExploreView::new();
+    restored.restore_code_sidebar_state(&wt_raw, &sess_raw, hide);
+    assert!(restored.code_hide_inactive());
+    assert!(restored.has_custom_code_worktree_order(pid));
+}
+
+#[test]
+fn code_drag_never_claims_pane_drop_and_escape_cancels_cleanly() {
+    let (mut v, here) = agents_pane();
+    let mut proj = a_project("koru-mono", Some(here));
+    proj.root_directory = Some("D:/repo".to_owned());
+    let pid = proj.id;
+    v.set_agent_projects(vec![proj]);
+    v.set_agent_sessions(vec![a_session_in("s-beta", pid, "D:/repo/.wt/beta", 1)]);
+    set_project_worktrees(
+        &mut v,
+        pid,
+        vec![
+            a_worktree("main", "D:/repo", true),
+            a_worktree("beta", "D:/repo/.wt/beta", false),
+        ],
+    );
+    let a = area();
+    let (_, r) = v.row_rects(a)[2];
+    let x = on_label(r);
+    let from_y = row_centre(&v, a, 2);
+    let to_y = row_centre(&v, a, 1) - 10.0;
+    v.mouse_down(a, VIEW, x, from_y, false);
+    v.mouse_move(a, VIEW, x, to_y);
+    assert!(v.drag_armed());
+    assert!(
+        !v.drag_can_drop_into_pane(),
+        "Code sidebar drags never drop into editor panes"
+    );
+    assert!(v.cancel_drag());
+    assert!(!v.has_custom_code_worktree_order(pid));
+    assert_eq!(
+        agent_labels(&v),
+        vec![("koru-mono", 0), ("main", 1), ("beta", 1), ("s-beta", 2)],
+        "cancelling restores pre-drag order and unfolded sessions"
+    );
+}
+
 /// The pane's local answers the container's menu reads: which project a row
 /// names, its current name and folder, whether it still has running sessions,
 /// and the scope a create carries — the window's own `(profile, workspace)`.
@@ -5488,7 +6087,7 @@ fn a_file_with_a_note_carries_it_on_the_row() {
     let note = DocumentId::new();
     rows[0].note = Some(note);
     let mut v = ExploreView::new();
-    v.show_files();
+    v.show_library();
     v.rebuild_from_entries(&rows);
 
     assert_eq!(v.rows[0].note, Some(NodeId::from_uuid(note.as_uuid())));
@@ -5509,7 +6108,7 @@ fn a_file_without_a_note_has_no_note_lane() {
     let mut rows = entries(&[("report.pdf", None)]);
     rows[0].kind = koru_core::explore::KIND_FILE.to_owned();
     let mut v = ExploreView::new();
-    v.show_files();
+    v.show_library();
     v.rebuild_from_entries(&rows);
 
     let a = area();
@@ -5537,7 +6136,7 @@ fn clicking_the_note_glyph_opens_the_note() {
     rows[0].note = Some(note);
     let note_node = NodeId::from_uuid(note.as_uuid());
     let mut v = ExploreView::new();
-    v.show_files();
+    v.show_library();
     v.rebuild_from_entries(&rows);
     let a = area();
 
@@ -5569,10 +6168,7 @@ fn a_note_earns_no_row_in_either_projection() {
     rows[2].kind = koru_core::explore::KIND_NOTE.to_owned();
     let mut v = ExploreView::new();
     v.rebuild_from_entries(&rows);
-    assert_eq!(labels(&v), ["Page"]);
-
-    v.show_files();
-    assert_eq!(labels(&v), ["report.pdf"]);
+    assert_eq!(labels(&v), ["Page", "report.pdf"], "the note is not a row");
 }
 
 /// **A run is its own group, and choosing one asks for its views** (P1.16).
@@ -5718,7 +6314,7 @@ fn a_runs_session_is_drawn_under_the_run_and_leaves_the_others_alone() {
     let row = v.rows[3].clone();
     let (cx, cy) = v.caret_rect(&row, run_rect).centre();
     assert_eq!(v.mouse_down(a, VIEW, cx, cy, false), Outcome::Consumed);
-    v.show_documents();
+    v.show_library();
     v.show_agents();
     assert_eq!(
         agent_labels(&v).last(),
@@ -5839,10 +6435,10 @@ fn the_artifacts_mode_is_reached_by_its_icon_and_owns_the_column() {
         NavigatorMode::parse("artifacts"),
         Some(NavigatorMode::Artifacts)
     );
-    // Its chord is its slot's: sixth in the default order, so `Alt+6`.
+    // Its chord is its slot's: fifth in the default order, so `Alt+5`.
     assert_eq!(
         view.rail_shortcut(NavigatorMode::Artifacts),
-        Some(koru_keys::ShortcutId::ShowRailView6)
+        Some(koru_keys::ShortcutId::ShowRailView5)
     );
 }
 
@@ -6112,7 +6708,7 @@ fn changing_mode_forgets_the_run_selection() {
     v.mouse_down(a, VIEW, on_label(a), y, true);
     v.mouse_up();
     assert!(!v.selection.is_empty());
-    v.show_documents();
+    v.show_library();
     assert!(v.selection.is_empty());
     assert!(v.selection_anchor.is_none());
 }
@@ -6300,14 +6896,14 @@ fn empty_code_sidebar_and_long_arabic_project_names_stay_inside_the_column() {
 #[test]
 fn the_shell_captures_its_three_sections_around_the_nodes_band() {
     for mode in [
-        NavigatorMode::Documents,
+        NavigatorMode::Library,
         NavigatorMode::Tasks,
         NavigatorMode::Chats,
         NavigatorMode::Artifacts,
     ] {
         let mut v = with_rows(3);
         v.mode = mode;
-        if mode == NavigatorMode::Documents {
+        if mode == NavigatorMode::Library {
             v.selected = Some(v.rows[0].node);
         }
         let a = area();
@@ -6383,7 +6979,7 @@ fn the_shell_captures_its_three_sections_around_the_nodes_band() {
             .collect();
         let min_rows = match mode {
             // The library's rows and the Trash row.
-            NavigatorMode::Documents => 2,
+            NavigatorMode::Library => 2,
             // The Trash row, and whatever rows the mode's own surface draws.
             _ => 1,
         };
@@ -6398,7 +6994,7 @@ fn the_shell_captures_its_three_sections_around_the_nodes_band() {
                 "an ExploreRow answers to neither the nodes band nor the footer in {mode:?}"
             );
         }
-        if mode == NavigatorMode::Documents {
+        if mode == NavigatorMode::Library {
             // The picked row wears the card: the fill that gives the active
             // look is the first thing inside its ExploreRow.
             let carded = records
@@ -6439,7 +7035,7 @@ fn only_a_single_file_row_counts_as_the_selected_file() {
     rows[2].mime = Some("application/octet-stream".to_owned());
     let mut view = ExploreView::new();
     view.rebuild_from_entries(&rows);
-    view.show_files();
+    view.show_library();
 
     // Nothing selected: nothing to explain.
     assert!(view.selected_file().is_none());
@@ -6466,7 +7062,7 @@ fn only_a_single_file_row_counts_as_the_selected_file() {
 
     // And a document row is not a file: it has its own context, which is the
     // one the pane shows when no file is selected.
-    view.show_documents();
+    view.show_library();
     let page = view.rows[0].node;
     view.select_only(page);
     assert!(view.selected_file().is_none());
@@ -6506,18 +7102,18 @@ fn showing_chats(chats: Vec<koru_ai_core::Chat>) -> ExploreView {
     view
 }
 
-/// **Chats sits right of Tasks** (R3): the fourth icon by default, so the
-/// fourth slot's `Alt+4`, with Agents
+/// **Chats sits right of Tasks** (R3): the third icon by default since the
+/// Library took the place of Documents and Files, so the third slot's `Alt+3`,
+/// with Agents
 /// and Artifacts one step further along — and the column below the heading
 /// becomes the Chats surface's.
 #[test]
-fn the_chats_mode_is_the_fourth_icon_and_owns_the_column() {
+fn the_chats_mode_is_the_third_icon_and_owns_the_column() {
     assert_eq!(
         NavigatorMode::ALL,
         [
             NavigatorMode::Home,
-            NavigatorMode::Documents,
-            NavigatorMode::Files,
+            NavigatorMode::Library,
             NavigatorMode::Tasks,
             NavigatorMode::Chats,
             NavigatorMode::Code,
@@ -6529,8 +7125,8 @@ fn the_chats_mode_is_the_fourth_icon_and_owns_the_column() {
     );
     let mut view = ExploreView::new();
     let a = area();
-    // The fourth icon: Home is hidden for now (`koru_features::HOME_SHOWN`).
-    let (_, chats) = view.navigator_mode_rects(view.rail_of(a))[3];
+    // The third icon: Home is hidden for now (`koru_features::HOME_SHOWN`).
+    let (_, chats) = view.navigator_mode_rects(view.rail_of(a))[2];
     let (x, y) = chats.centre();
     assert_eq!(
         view.apps_rail_mouse_down(view.rail_of(a), x, y),
@@ -6541,17 +7137,17 @@ fn the_chats_mode_is_the_fourth_icon_and_owns_the_column() {
     assert!(view.rows.is_empty(), "the surface is not the library");
     assert_eq!(NavigatorMode::Chats.token(), "chats");
     assert_eq!(NavigatorMode::parse("chats"), Some(NavigatorMode::Chats));
-    // Fourth in the default order, so its slot's chord is `Alt+4`.
+    // Third in the default order, so its slot's chord is `Alt+3`.
     assert_eq!(
         view.rail_shortcut(NavigatorMode::Chats),
-        Some(koru_keys::ShortcutId::ShowRailView4)
+        Some(koru_keys::ShortcutId::ShowRailView3)
     );
     assert_eq!(
         ExploreView::navigator_mode_icon(NavigatorMode::Chats),
         koru_chats_ui::MODE_ICON
     );
-    let chord = koru_keys::registry::get(koru_keys::ShortcutId::ShowRailView4).chord;
-    assert!(chord.matches(&Key::Character("4".into()), Some("4"), koru_keys::VIEW));
+    let chord = koru_keys::registry::get(koru_keys::ShortcutId::ShowRailView3).chord;
+    assert!(chord.matches(&Key::Character("3".into()), Some("3"), koru_keys::VIEW));
 }
 
 #[test]
@@ -6575,10 +7171,10 @@ fn socials_mode_requests_its_shared_tab_and_has_no_library_footer() {
         NavigatorMode::parse(NavigatorMode::Socials.token()),
         Some(NavigatorMode::Socials)
     );
-    // Last of the eight in the default order: `Alt+8`.
+    // Last of the seven in the default order: `Alt+7`.
     assert_eq!(
         view.rail_shortcut(NavigatorMode::Socials),
-        Some(koru_keys::ShortcutId::ShowRailView8)
+        Some(koru_keys::ShortcutId::ShowRailView7)
     );
     assert_eq!(
         ExploreView::navigator_mode_icon(NavigatorMode::Socials),
@@ -6602,7 +7198,7 @@ fn agents_on_alone_keeps_the_agents_and_artifacts_views_hidden() {
         assert!(!NavigatorMode::Artifacts.shown_in_product());
         let mut view = ExploreView::new();
         view.show_agents();
-        assert_eq!(view.navigator_mode(), NavigatorMode::Documents);
+        assert_eq!(view.navigator_mode(), NavigatorMode::Library);
     });
     let code_without_agents = Features {
         code: true,
@@ -6612,7 +7208,7 @@ fn agents_on_alone_keeps_the_agents_and_artifacts_views_hidden() {
         assert!(!NavigatorMode::Code.shown_in_product());
         let mut view = ExploreView::new();
         view.show_agents();
-        assert_eq!(view.navigator_mode(), NavigatorMode::Documents);
+        assert_eq!(view.navigator_mode(), NavigatorMode::Library);
     });
     let agents_and_code = Features {
         agents: true,
@@ -6654,8 +7250,8 @@ fn mode_icons_are_sized_from_the_modes_the_build_shows() {
         ..Features::ALL_OFF
     };
     // Home is hidden for now (`koru_features::HOME_SHOWN`), whatever the
-    // flags say: Documents and Files, then Tasks and Chats.
-    for (features, shown) in [(Features::ALL_OFF, 2), (four, 4)] {
+    // flags say: the Library, then Tasks and Chats.
+    for (features, shown) in [(Features::ALL_OFF, 1), (four, 3)] {
         koru_features::testing::with(features, || {
             let view = ExploreView::new();
             let rects = view.navigator_mode_rects(view.rail_of(a));
@@ -6663,7 +7259,7 @@ fn mode_icons_are_sized_from_the_modes_the_build_shows() {
             for &(mode, r) in &rects {
                 assert_eq!(r.w, apps_rail::SQUARE, "{mode:?} at {shown} shown");
             }
-            assert_eq!(rects[1].0, NavigatorMode::Files);
+            assert_eq!(rects[0].0, NavigatorMode::Library);
             assert!(view.actions_button(a).w > 0.);
         });
     }
@@ -6870,7 +7466,7 @@ fn the_chats_view_keeps_the_interaction_contract() {
 #[test]
 fn reveal_chat_shows_the_view_with_the_chat_focused() {
     let mut view = showing_chats(vec![a_chat(1, "Older", 1_000), a_chat(2, "Newer", 2_000)]);
-    view.show_documents();
+    view.show_library();
     let older = koru_chats_ui::ChatId::from_uuid(uuid::Uuid::from_u128(1));
     assert!(view.reveal_chat(older, area()));
     assert!(view.showing_chats());
@@ -6946,22 +7542,20 @@ fn hidden_modes_have_no_icon_and_cannot_be_shown() {
         let rects = view.navigator_mode_rects(view.rail_of(a));
         let modes: Vec<NavigatorMode> = rects.iter().map(|(mode, _)| *mode).collect();
         // Home is hidden for now as well (`koru_features::HOME_SHOWN`).
-        assert_eq!(modes, [NavigatorMode::Documents, NavigatorMode::Files]);
-        // Files keeps its place within the build: second, one gap under
-        // Documents, on every call.
+        assert_eq!(modes, [NavigatorMode::Library]);
+        // The Library keeps its place within the build, on every call.
         assert_eq!(
             rects,
             view.navigator_mode_rects(view.rail_of(a)),
-            "Files keeps its place"
+            "the Library keeps its place"
         );
-        assert_eq!(rects[1].1.y, rects[0].1.y + rects[0].1.h + apps_rail::GAP);
         for &(mode, r) in &rects {
             let (x, y) = r.centre();
             assert_eq!(mode_at(&view, a, x, y), Some(mode));
         }
-        // Past Files there is nothing: the hidden icons leave no gap and no
-        // target where Tasks' icon would be.
-        let files = rects[1].1;
+        // Past the Library there is nothing: the hidden icons leave no gap
+        // and no target where Tasks' icon would be.
+        let files = rects[0].1;
         let (x, y) = (
             files.x + files.w / 2.,
             files.y + files.h + apps_rail::GAP + files.h / 2.,
@@ -6976,9 +7570,9 @@ fn hidden_modes_have_no_icon_and_cannot_be_shown() {
             NavigatorMode::Canvases,
             NavigatorMode::Socials,
         ] {
-            view.set_navigator_mode(NavigatorMode::Files);
+            view.set_navigator_mode(NavigatorMode::Library);
             view.set_navigator_mode(hidden);
-            assert_eq!(view.mode, NavigatorMode::Documents, "{hidden:?}");
+            assert_eq!(view.mode, NavigatorMode::Library, "{hidden:?}");
         }
     });
 }
@@ -7006,7 +7600,7 @@ fn the_bots_roster_asks_only_while_its_view_is_showing() {
     assert!(!v.bots.maintain(), "once");
     assert!(commands.try_recv().is_err(), "and nothing more");
 
-    v.show_documents();
+    v.show_library();
     assert!(!v.bots.maintain());
     assert!(commands.try_recv().is_err(), "hidden again: nothing asked");
     v.show_bots();
@@ -7235,15 +7829,13 @@ fn a_chord_is_not_filter_text_and_the_filter_is_the_views_own() {
     assert!(typed(&mut view, "road"));
     assert_eq!(labels(&view), ["Roadmap"]);
 
-    // Switching to Tasks or Files shows that view unfiltered without erasing
-    // Documents' filter.
+    // Switching to Tasks shows that view unfiltered without erasing the
+    // Library's filter.
     view.show_tasks();
     assert_eq!(view.quick_filter(), None);
-    view.show_files();
-    assert_eq!(view.quick_filter(), None);
 
-    // Coming back to Documents restores its quick filter and filtered rows.
-    view.show_documents();
+    // Coming back to the Library restores its quick filter and filtered rows.
+    view.show_library();
     assert_eq!(view.quick_filter(), Some("road"));
     assert_eq!(labels(&view), ["Roadmap"]);
 
@@ -7286,7 +7878,7 @@ fn switching_between_tasks_and_documents_preserves_each_views_quick_filter() {
     assert_eq!(view.quick_filter(), Some("sprint"));
 
     // Return to Documents: its filter and narrowed rows are still intact.
-    view.show_documents();
+    view.show_library();
     assert_eq!(view.quick_filter(), Some("notes gener"));
     assert_eq!(
         labels(&view),
@@ -7309,10 +7901,90 @@ fn switching_between_tasks_and_documents_preserves_each_views_quick_filter() {
     assert_eq!(view.quick_filter(), Some("sprint"));
 
     // A workspace switch clears every view's filter.
-    view.show_documents();
+    view.show_library();
     assert!(view.clear_all_quick_filters());
     view.show_tasks();
     assert_eq!(view.quick_filter(), None);
+}
+
+/// **Rung 1's drag, step by step**: a page carried up onto the folder above
+/// it, in small pointer steps the way a hand moves, lands *inside* the folder.
+#[test]
+fn a_page_dragged_onto_the_folder_above_it_lands_inside() {
+    let mut rows = entries(&[("Trips", None), ("Packing", None)]);
+    rows[0].kind = koru_core::explore::KIND_FOLDER.to_owned();
+    let trips = NodeId::from_uuid(rows[0].id.as_uuid());
+    let packing = NodeId::from_uuid(rows[1].id.as_uuid());
+    let mut v = ExploreView::new();
+    v.rebuild_from_entries(&rows);
+    let a = area();
+    let from = row_centre(&v, a, 1);
+    let to = row_centre(&v, a, 0);
+    v.mouse_down(a, VIEW, on_label(a), from, false);
+    for step in 1..=12 {
+        let y = from + (to - from) * step as f32 / 12.0;
+        v.mouse_move(a, VIEW, on_label(a), y);
+    }
+    match v.mouse_up() {
+        Outcome::MoveNodes { nodes, target } => {
+            assert_eq!(nodes, vec![packing]);
+            assert_eq!(
+                target,
+                DropTarget::Row {
+                    node: trips,
+                    zone: DropZone::Nest
+                }
+            );
+        }
+        other => panic!("expected MoveNodes, got {other:?}"),
+    }
+}
+
+/// …and carried down onto the folder below it, the same.
+#[test]
+fn a_page_dragged_onto_the_folder_below_it_lands_inside() {
+    let mut rows = entries(&[("Packing", None), ("Trips", None)]);
+    rows[1].kind = koru_core::explore::KIND_FOLDER.to_owned();
+    let trips = NodeId::from_uuid(rows[1].id.as_uuid());
+    let mut v = ExploreView::new();
+    v.rebuild_from_entries(&rows);
+    let a = area();
+    let from = row_centre(&v, a, 0);
+    let to = row_centre(&v, a, 1);
+    v.mouse_down(a, VIEW, on_label(a), from, false);
+    for step in 1..=12 {
+        let y = from + (to - from) * step as f32 / 12.0;
+        v.mouse_move(a, VIEW, on_label(a), y);
+    }
+    match v.mouse_up() {
+        Outcome::MoveNodes { target, .. } => assert_eq!(
+            target,
+            DropTarget::Row {
+                node: trips,
+                zone: DropZone::Nest
+            }
+        ),
+        other => panic!("expected MoveNodes, got {other:?}"),
+    }
+}
+
+/// **The Library is headed with its workspace's own name** (the user,
+/// 2026-12-02): the column is exactly that workspace's contents. With no
+/// workspace open it reads the mode's word; another mode keeps its own.
+#[test]
+fn the_library_heading_is_the_open_workspaces_name() {
+    let mut view = ExploreView::new();
+    view.show_library();
+    assert_eq!(
+        view.heading_label(),
+        koru_i18n::t(crate::format::lang(), koru_i18n::Key::LibraryTitle)
+    );
+    let personal = WorkspaceEntry::new(koru_core::WorkspaceId::new(), "Personal", 0);
+    let current = personal.id;
+    view.set_context(vec![], ProfileId::new(), vec![personal], current);
+    assert_eq!(view.heading_label(), "Personal");
+    view.show_tasks();
+    assert_eq!(view.heading_label(), NavigatorMode::Tasks.label());
 }
 
 #[test]
@@ -7419,6 +8091,39 @@ fn code_quick_filter_narrows_projects_worktrees_and_recorded_chat_titles() {
 }
 
 #[test]
+fn worktree_listing_shows_progress_then_an_actionable_retry() {
+    use crate::code::refresh::Discovery;
+    let mut view = ExploreView::new();
+    view.set_navigator_mode(NavigatorMode::Code);
+    let mut project = a_project("Test", None);
+    project.root_directory = Some("D:/work/test".into());
+    let id = project.id;
+    view.set_agent_projects(vec![project]);
+    let now = Instant::now();
+    view.code_discovery.insert(id, Discovery::Loading(now));
+    view.rebuild_agent_rows();
+    let node = ExploreView::code_info_node(id, true);
+    assert_eq!(view.code_loading.get(&node), Some(&now));
+    assert!(view.runs_turning());
+    let label = |view: &ExploreView| {
+        view.rows
+            .iter()
+            .find(|r| r.node == node)
+            .unwrap()
+            .label
+            .clone()
+    };
+    let initial = label(&view);
+    view.code_discovery.insert(id, Discovery::Slow(now));
+    view.rebuild_agent_rows();
+    assert_ne!(initial, label(&view));
+    view.code_discovery.insert(id, Discovery::Failed);
+    view.rebuild_agent_rows();
+    assert!(!view.runs_turning());
+    assert_eq!(view.agents_row_pressed(node), Outcome::RetryWorktrees(id));
+}
+
+#[test]
 fn code_project_row_plus_button_requests_new_worktree_without_folding() {
     use koru_session_protocol::{
         ProjectId, ProjectSummary, WorktreeHead, WorktreeListOutcome, WorktreeSummary,
@@ -7453,7 +8158,17 @@ fn code_project_row_plus_button_requests_new_worktree_without_folding() {
             default_base: Some("main".into()),
         },
     );
+    view.code_discovery.insert(
+        project_id,
+        crate::code::refresh::Discovery::Loading(Instant::now()),
+    );
     view.rebuild_agent_rows();
+    assert!(view.agent_runs_working.contains(&project_node));
+    assert!(view.code_loading.is_empty());
+    assert!(view.rows.iter().any(|row| row.label == "main"));
+    view.code_discovery.clear();
+    view.rebuild_agent_rows();
+    assert!(!view.agent_runs_working.contains(&project_node));
     let a = area();
     let project_row_idx = view
         .rows

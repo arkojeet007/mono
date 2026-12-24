@@ -309,3 +309,18 @@ fn an_editable_page_reaches_nothing_and_no_other_page() {
         "a second page over the same result never saw the typing"
     );
 }
+
+/// **Text copied anywhere else pastes into a page like this one** (the user,
+/// 2026-12-20: a copied path "seems to work but I can't paste"). A document
+/// view that takes images hands outside text to the window, to interleave
+/// the pictures that may have come with it; only a document tab is ever
+/// answered, so here the paste was asked for and never made. This page keeps
+/// no pictures, so it does not ask.
+#[test]
+fn outside_text_is_pasted_here_and_not_handed_to_the_window() {
+    for editable in [false, true] {
+        let document = MarkdownDocument::of(FINDINGS).expect("a document");
+        let page = ResultDocument::of(document.snapshot(), editable).expect("a page");
+        assert!(!page.leaf().view().images_enabled, "editable: {editable}");
+    }
+}

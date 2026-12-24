@@ -65,6 +65,7 @@
 //! (ADR-344). What they share is the part that is the same, and it is here.
 
 mod document;
+mod splice;
 pub mod text;
 mod view;
 
@@ -72,4 +73,5 @@ mod view;
 mod tests;
 
 pub use document::{MarkdownDocument, NotADocument, is_comment};
+pub use splice::splice;
 pub use view::{BLOCKS_SHOWN, Content, MarkdownView, Work};

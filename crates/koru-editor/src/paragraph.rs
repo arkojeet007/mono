@@ -555,6 +555,26 @@ impl Paragraph {
                 ) {
                     next.kind = current.kind;
                 }
+                // A folder stays one through a re-read of its row: the
+                // document does not say it, the host did.
+                if matches!(current.kind, koru_draw::pill::PillKind::Folder(_))
+                    && matches!(
+                        next.kind,
+                        koru_draw::pill::PillKind::Document | koru_draw::pill::PillKind::Folder(_)
+                    )
+                {
+                    next.kind = current.kind;
+                    // ...and whether a folder kept on disk can be reached
+                    // here is the host's answer too. A Library folder's is
+                    // its document's, read again with the row.
+                    if next
+                        .entity
+                        .as_deref()
+                        .is_some_and(crate::pillinfo::is_directory_key)
+                    {
+                        next.dangling = current.dangling;
+                    }
+                }
                 // An object's availability and a Bot's face are this device's
                 // view of what the id names, pushed by the window
                 // (`set_object_pills`). They outlive a text edit beside the

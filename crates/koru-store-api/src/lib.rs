@@ -9,8 +9,9 @@
 //!
 //! ## What never crosses this boundary
 //!
-//! - **A filesystem path.** The data directory appears once, as an opaque
-//!   string on a debug route.
+//! - **A path granting filesystem access.** The explicitly scoped internal
+//!   directory-roots routes persist local paths as metadata only; the native
+//!   adapter opens files. The data directory is also an opaque debug value.
 //! - **A table name, a column, a statement.** A client never needs to learn
 //!   that SQLite is underneath, and telling them makes it a compatibility
 //!   surface we would then have to keep.

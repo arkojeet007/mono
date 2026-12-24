@@ -327,6 +327,8 @@ pub(crate) enum Target {
     Action(Action),
     /// Open dropdown `n` of the page's [`Laid::dropdowns`].
     Dropdown(usize),
+    /// Open the custom color popover for a Base or Accent swatch row.
+    CustomColor(koru_ui::ColorPopoverMode),
     /// The move handle of draggable row `n` ([`Laid::drag_rows`]): a press
     /// takes the row's focus and starts a drag.
     Grip(usize),
@@ -334,6 +336,21 @@ pub(crate) enum Target {
     /// move chords then act on. Pushed after the row's controls, so a
     /// switch or a link still wins.
     Row(usize),
+}
+
+/// Trailing custom-color swatch appended to a preset swatch row.
+pub(crate) struct CustomSwatchSpec {
+    pub(crate) mode: koru_ui::ColorPopoverMode,
+    pub(crate) active: Option<Color>,
+    pub(crate) selected: bool,
+}
+
+/// Placed trailing custom swatch inside [`Widget::Swatches`].
+pub(crate) struct CustomSwatchLaid {
+    pub(crate) rect: Rect,
+    pub(crate) active: Option<Color>,
+    pub(crate) selected: bool,
+    pub(crate) hit: usize,
 }
 
 /// A dropdown's list, kept beside the layout so a press can open it.
@@ -375,6 +392,7 @@ pub(crate) enum Widget {
         selected: Option<usize>,
         first: usize,
         colorful_first: bool,
+        custom: Option<CustomSwatchLaid>,
     },
     Button {
         rect: Rect,
@@ -626,6 +644,7 @@ enum Spec {
     Swatches {
         items: Vec<(Action, Option<Color>, bool)>,
         colorful_first: bool,
+        custom: Option<CustomSwatchSpec>,
     },
     Button(Action, String, koru_ui::ActionStyle),
     /// A button with a glyph after its words.
@@ -1054,6 +1073,25 @@ impl<'a> Builder<'a> {
             Spec::Swatches {
                 items,
                 colorful_first: false,
+                custom: None,
+            },
+        );
+    }
+
+    pub(crate) fn row_swatches_with_custom(
+        &mut self,
+        label: &str,
+        hint: Option<&str>,
+        items: Vec<(Action, Option<Color>, bool)>,
+        custom: CustomSwatchSpec,
+    ) {
+        self.row(
+            label,
+            hint,
+            Spec::Swatches {
+                items,
+                colorful_first: false,
+                custom: Some(custom),
             },
         );
     }
@@ -1070,6 +1108,7 @@ impl<'a> Builder<'a> {
             Spec::Swatches {
                 items,
                 colorful_first: true,
+                custom: None,
             },
         );
     }
@@ -1441,10 +1480,9 @@ impl<'a> Builder<'a> {
                 (Dropdown::width_for(self.engine, &options), Dropdown::H)
             }
             Spec::Toggle(..) => (Toggle::new(false).width(), Toggle::H),
-            Spec::Swatches { items, .. } => {
-                let colors: Vec<_> = items.iter().map(|(_, color, _)| *color).collect();
-                let row = koru_ui::ColorPickerRow::new(&colors);
-                (row.width(), row.height())
+            Spec::Swatches { items, custom, .. } => {
+                let count = items.len() + usize::from(custom.is_some());
+                (koru_ui::Swatch::row_width(count), koru_ui::Swatch::SIZE)
             }
             Spec::Button(_, label, style) => (
                 ActionButton {
@@ -1534,22 +1572,34 @@ impl<'a> Builder<'a> {
             Spec::Swatches {
                 items,
                 colorful_first,
+                custom,
             } => {
                 let selected = items.iter().position(|(_, _, on)| *on);
                 let first = self.laid.hits.len();
                 let colors: Vec<_> = items.iter().map(|(_, color, _)| *color).collect();
-                // The shared row places them, so the card's swatches are the
-                // same strip every other colour picker draws.
-                let rects = koru_ui::ColorPickerRow::new(&colors).swatches(slot);
+                let total = items.len() + usize::from(custom.is_some());
+                let all_rects = koru_ui::Swatch::row(slot.x, slot.y, total);
+                let rects = all_rects[..items.len()].to_vec();
                 for ((action, _, _), rect) in items.into_iter().zip(rects.iter()) {
                     self.push_hit(*rect, Target::Action(action));
                 }
+                let custom = custom.map(|spec| {
+                    let rect = all_rects[rects.len()];
+                    let hit = self.push_hit(rect, Target::CustomColor(spec.mode));
+                    CustomSwatchLaid {
+                        rect,
+                        active: spec.active,
+                        selected: spec.selected,
+                        hit,
+                    }
+                });
                 Widget::Swatches {
                     rects,
                     colors,
                     selected,
                     first,
                     colorful_first,
+                    custom,
                 }
             }
             Spec::Link(action, label) => {

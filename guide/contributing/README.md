@@ -19,6 +19,10 @@ windows and that root's services, and leaves other roots running. To run a secon
 root alongside it, use `koru.bat root-open .dev-data\root-b`: this uses the built
 binaries and leaves other roots running. An explicit path may be supplied to
 either command. `koru.bat root-stop <path>` stops only that root's services.
+To start two roots in one go — two devices for a sync test —
+give `root` both paths: `koru.bat root .dev-data\root-a .dev-data\root-b`
+builds and starts the first, then opens the second as `root-open` would.
+`root-open` and `root-stop` take several paths the same way; `--mcp` takes one.
 `koru.sh` takes the same three verbs and arguments.
 
 On a provisioned Windows development checkout, run `koru.bat root` to
@@ -36,7 +40,9 @@ read these guides or contribute a change.
 
 For platform-specific work, see the [Android README](../../apps/android/README.md)
 and [iOS README](../../apps/ios/README.md). For an unsigned local package, use
-`koru.bat dist-local beta` or `./koru.sh dist-local beta`; see the
+`koru.bat dist-local beta` or `./koru.sh dist-local beta`.
+Windows users can add `--installer` to build a local Setup executable with NSIS.
+See the
 [release notes guide](../../releases/README.md) and
 [release build requirements](../../CONTRIBUTING.md#release-builds).
 

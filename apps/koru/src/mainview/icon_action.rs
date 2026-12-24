@@ -91,6 +91,21 @@ impl MainView {
     /// stood beside it is the caption's now, next to the pane it opens.)
     pub(super) fn document_ai_button(&self) -> Option<IconButton<IconAction>> {
         let content = self.focused_view_rect();
+        // A file's tab has its `…` at the top right, holding Save, Reload,
+        // Save a copy and Open in app.
+        if let TabView::Notepad(view) = &self.tabs().active_tab().view {
+            let rect = view.menu_rect();
+            let rect = Rect::new(content.x + rect.x, content.y + rect.y, rect.w, rect.h);
+            return Some(
+                IconButton::new(icons::DOTS_THREE, rect)
+                    .on_click(IconAction::OpenDocumentMenu)
+                    .with_state(State {
+                        hovered: rect.contains(self.pointer.0, self.pointer.1),
+                        active: false,
+                        disabled: false,
+                    }),
+            );
+        }
         let TabView::Leaf(leaf) = &self.tabs().active_tab().view else {
             return None;
         };
@@ -144,6 +159,22 @@ impl MainView {
     /// acts on the page it opened over even if the tab changes under it.
     pub(super) fn open_document_menu(&mut self, button: Rect) -> bool {
         let tab = self.tabs().active_tab();
+        if let TabView::Notepad(file) = &tab.view {
+            let view = file.view_action();
+            let preview = file.preview_actions();
+            let tab = tab.id;
+            let mut menu = super::ContextMenu::aligned(
+                &mut self.engine,
+                super::MenuSubject::File { tab },
+                (button.x + button.w, button.y + button.h),
+                super::context_menu::open_file_items(view, &preview),
+                super::MenuAnchor::ButtonRight,
+            );
+            let enabled = self.enabled_items(&menu);
+            menu.step(&enabled, 1);
+            self.menu = Some(menu);
+            return true;
+        }
         let (Some(document), TabView::Leaf(_)) = (tab.document, &tab.view) else {
             return false;
         };

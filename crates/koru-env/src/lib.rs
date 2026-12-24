@@ -446,6 +446,11 @@ pub const VARS: &[EnvVar] = &[
         "koru.exe",
     ),
     switch_var(
+        name::KORU_LIBRARY_DEBUG,
+        "The Library's card previews: each fetch with the documents asked and answered and its milliseconds, cache hits and misses, and a card miniature's layout time. Counts and milliseconds; never a title, a text or a document id. The store's own previews counters are on /v1/debug/previews instead, which needs no switch.",
+        "koru.exe",
+    ),
+    switch_var(
         name::KORU_HISTORY_DEBUG,
         "Version compare stages on the history worker — snapshot sizes, block and row counts and per-stage timings (fetch, decode, compare, unify); never document text.",
         "koru.exe",
@@ -1085,6 +1090,7 @@ pub mod name {
     pub const KORU_ACCESSIBILITY_DUMP: &str = "KORU_ACCESSIBILITY_DUMP";
     pub const KORU_ACCESSIBILITY_DUMP_CONTENT: &str = "KORU_ACCESSIBILITY_DUMP_CONTENT";
     pub const KORU_TASKS_DEBUG: &str = "KORU_TASKS_DEBUG";
+    pub const KORU_LIBRARY_DEBUG: &str = "KORU_LIBRARY_DEBUG";
     pub const KORU_HISTORY_DEBUG: &str = "KORU_HISTORY_DEBUG";
     pub const KORU_ATTACH_DEBUG: &str = "KORU_ATTACH_DEBUG";
     pub const KORU_THEME_DEBUG: &str = "KORU_THEME_DEBUG";

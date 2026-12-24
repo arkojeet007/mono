@@ -348,3 +348,65 @@ fn app_text_steps_grow_to_whole_pixels_from_the_chosen_size() {
         );
     }
 }
+
+/// Compact tightens leading and vertical spacing in documents while leaving
+/// every font size and glyph-scaled horizontal measurement unchanged.
+#[test]
+fn compact_density_tightens_document_spacing_without_changing_font_size() {
+    for px in [14.0f32, 16.0, 20.0] {
+        let scale = px / FONT_SIZE;
+        let normal = DocMetrics::at_density(scale, Density::Normal);
+        let compact = DocMetrics::at_density(scale, Density::Compact);
+        let comfortable = DocMetrics::at_density(scale, Density::Comfortable);
+
+        assert_eq!(compact.scale, normal.scale);
+        assert_eq!(compact.checkbox, normal.checkbox);
+        assert_eq!(compact.gutter, normal.gutter);
+        assert_eq!(compact.bullet_r, normal.bullet_r);
+        assert_eq!(compact.marker_gap, normal.marker_gap);
+        assert_eq!(compact.code_pad_x, normal.code_pad_x);
+        assert_eq!(compact.glyph, normal.glyph);
+
+        assert!(compact.line < normal.line, "{px}: line");
+        assert!(compact.line > px, "{px}: line stays above font size");
+        assert!(compact.title_gap < normal.title_gap, "{px}: title_gap");
+        assert!(compact.code_pad < normal.code_pad, "{px}: code_pad");
+        assert!(compact.row_gap < normal.row_gap, "{px}: row_gap");
+
+        for level in LEVELS {
+            let ns = normal.step(level);
+            let cs = compact.step(level);
+            assert_eq!(cs.size, ns.size, "{px} {level:?}: font size unchanged");
+            assert!(
+                cs.line_height < ns.line_height,
+                "{px} {level:?}: leading tightens"
+            );
+            assert!(cs.line_height >= 1.15, "{px} {level:?}: safe leading floor");
+            if ns.space_above > 0.0 {
+                assert!(
+                    cs.space_above < ns.space_above,
+                    "{px} {level:?}: heading space_above tightens"
+                );
+            }
+            assert_eq!(comfortable.step(level), ns, "Comfortable matches Normal");
+        }
+    }
+}
+
+/// App UI and terminal metrics keep the configured app text size across
+/// densities; Compact tightens whole-pixel line height only.
+#[test]
+fn ui_metrics_keep_configured_size_and_tighten_leading_in_compact() {
+    for px in koru_settings::AppTextSize::ALL {
+        let normal = ui_metrics_at(Density::Normal, f32::from(px));
+        let compact = ui_metrics_at(Density::Compact, f32::from(px));
+        let comfortable = ui_metrics_at(Density::Comfortable, f32::from(px));
+
+        assert_eq!(normal.size, f32::from(px), "{px}: Normal size");
+        assert_eq!(compact.size, f32::from(px), "{px}: Compact size");
+        assert_eq!(comfortable, normal, "{px}: Comfortable matches Normal");
+        assert!(compact.line_height < normal.line_height, "{px}: tighter");
+        assert!(compact.line_height > compact.size, "{px}: above size");
+        assert_eq!(compact.line_height, compact.line_height.round());
+    }
+}

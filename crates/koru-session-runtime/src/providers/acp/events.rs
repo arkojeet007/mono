@@ -443,6 +443,41 @@ impl AcpControl {
         {
             return self.reply_permission(request_id, Some(option_id));
         }
+        // **Always allow, where the agent offers no "always"** (the user,
+        // 2026-12-23: "Add the option to allow always, not sure why I keep
+        // getting asked"). Antigravity offers *Allow* and *Deny* only, so
+        // each call asked again. Koru adds its own choice beside the agent's
+        // *Allow*, answers with that same *Allow*, and for the rest of this
+        // session answers the same request itself.
+        let key = remembered_key(&params["toolCall"]);
+        let allow = choices
+            .iter()
+            .position(|choice| choice.intent == koru_session_protocol::ApprovalIntent::Allow);
+        if let Some(at) = allow
+            && self.remembered_allows.contains(&key)
+        {
+            let native = native_options[&choices[at].id].clone();
+            return self.reply_permission(request_id, Some(&native));
+        }
+        let offers_always = choices
+            .iter()
+            .any(|choice| choice.intent == koru_session_protocol::ApprovalIntent::AllowRemembered);
+        let koru_always = match allow {
+            Some(at) if !offers_always => {
+                let always = koru_session_protocol::ApprovalChoice {
+                    id: koru_session_protocol::ApprovalChoiceId::mint(),
+                    intent: koru_session_protocol::ApprovalIntent::AllowRemembered,
+                    // Empty: the surface says it in the person's language.
+                    label: String::new(),
+                };
+                let native = native_options[&choices[at].id].clone();
+                native_options.insert(always.id, native);
+                let id = always.id;
+                choices.insert(at + 1, always);
+                Some((id, key))
+            }
+            _ => None,
+        };
         let approval_id = ApprovalId::mint();
         self.approvals.insert(
             approval_id,
@@ -451,6 +486,7 @@ impl AcpControl {
                 turn_id,
                 choices: choices.clone(),
                 native_options,
+                koru_always,
             },
         );
         if choices.is_empty() {
@@ -738,6 +774,29 @@ fn value_text(value: &Value) -> Option<String> {
         Value::String(text) => Some(text.clone()),
         other => serde_json::to_string(other).ok(),
     }
+}
+
+/// **What makes two permission requests the same one** for Koru's own
+/// *Always allow*: the call's kind, its title, and the command it runs when
+/// it names one — so allowing one command never allows another whose title
+/// happens to read alike. Other input (a step list, a file's text) changes
+/// from call to call and is left out, or no request would ever match.
+pub(super) fn remembered_key(tool_call: &Value) -> String {
+    let command = match &tool_call["rawInput"]["command"] {
+        Value::String(line) => line.clone(),
+        Value::Array(parts) => parts
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(" "),
+        _ => String::new(),
+    };
+    format!(
+        "{}\u{1f}{}\u{1f}{}",
+        tool_call["kind"].as_str().unwrap_or(""),
+        tool_call["title"].as_str().unwrap_or(""),
+        command
+    )
 }
 
 /// Whether an ACP `session/request_permission` `toolCall` targets one of Koru's

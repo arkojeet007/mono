@@ -30,6 +30,8 @@ pub(crate) fn filter_glyph() -> El {
 }
 
 pub(crate) const HEADER_HEIGHT: Metric = Metric::new("Chats header", 46.);
+/// The header action button square (`30×30`), shared by the Bots and Projects headings.
+pub(crate) const HEADER_ACTION_SIZE: Metric = Metric::new("Chats header action", 30.);
 pub(crate) fn scope_chip(key: Key, label: &str, selected: bool, pad: Space) -> El {
     row("Chat scope")
         .id(key)
@@ -874,7 +876,7 @@ impl BotsRoster {
     }
 
     pub(super) fn header_button(&self, key: Key, words: Words, glyph: El) -> El {
-        let size = Metric::new("Chats header action", 30.);
+        let size = HEADER_ACTION_SIZE;
         row("Chats header action")
             .id(key)
             .w(size)

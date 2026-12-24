@@ -50,6 +50,9 @@ pub(super) enum Target {
     Schedule(ScheduleId),
     /// A chat in the Chats navigator, renamed in its row.
     Chat(koru_ai_ui::ChatId),
+    /// An entry of an external folder, renamed in its row of the tree
+    /// (`ExploreView::external_node`); the window's draft says which entry.
+    External(koru_core::NodeId),
     /// **A Bot's conversation, renamed in its row of the Bot tab's list** —
     /// the tab that asked, by its own identity (`Tab::id`), and its Bot, so
     /// the rename reaches that tab or nothing.
@@ -140,6 +143,23 @@ impl WorkspaceRename {
         }
     }
 
+    /// An entry of an external folder, in its row of the tree.
+    pub(super) fn for_external(
+        engine: &mut TextEngine,
+        node: koru_core::NodeId,
+        name: &str,
+    ) -> Self {
+        let mut input = TextInput::with_text(engine, theme::role::row(), name);
+        input.select_all(engine);
+        Self {
+            target: Target::External(node),
+            input,
+            hint: None,
+            sending: false,
+            schedule_expected: None,
+        }
+    }
+
     /// A Bot conversation's row in its tab's list: the same field, keys and
     /// refusal of an empty name as an ordinary chat's.
     pub(super) fn for_bot_chat(
@@ -221,6 +241,10 @@ impl WorkspaceRename {
                         Target::File(_) => "A file needs a name".to_owned(),
                         Target::Chat(_) | Target::BotChat { .. } => {
                             koru_i18n::t(crate::format::lang(), koru_i18n::Key::ChatsNameNeeded)
+                                .to_owned()
+                        }
+                        Target::External(_) => {
+                            koru_i18n::t(crate::format::lang(), koru_i18n::Key::DirectoryEntryName)
                                 .to_owned()
                         }
                         Target::Schedule(_) => unreachable!(),

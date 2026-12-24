@@ -1,176 +1,149 @@
+# <a href="https://www.koru.do/en#demo"><picture><source media="(prefers-reduced-motion: no-preference)" srcset="https://static.koru.do/web/koru-readme-hero-0d4908ec.gif"><img src=".github/readme/hero.webp" width="100%" alt="Koru - One space for you and your AI. Follow the Atlas launch from a brief and tasks to trail photos, AI chat, and a draft email from Remy."></picture></a>
+
 <p align="center">
-  <a href="https://koru.do"><img src="assets/logo.png" alt="Koru logo" height="80"></a>
-</p>
-<p align="center"><strong>Bring your work and your favorite AI together in one workspace.</strong></p>
-<p align="center">Free, fast, private. Works even when you're offline.</p>
-<p align="center">
-  <a href="https://koru.do"><img src="https://img.shields.io/badge/%E2%9C%A8-Website-0a0a0a.svg?style=flat&colorA=0a0a0a" alt="Website"></a>
-  <a href="https://koru.do/#download"><img src="https://img.shields.io/badge/%E2%9C%A8-Download-0a0a0a.svg?style=flat&colorA=0a0a0a" alt="Download Koru"></a>
-  <a href="https://koru.do/en/roadmap"><img src="https://img.shields.io/badge/%E2%9C%A8-Roadmap-0a0a0a.svg?style=flat&colorA=0a0a0a" alt="Roadmap"></a>
-  <a href="guide/user/USERGUIDE.md"><img src="https://img.shields.io/badge/%E2%9C%A8-User%20guide-0a0a0a.svg?style=flat&colorA=0a0a0a" alt="User guide"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MPL--2.0-0a0a0a.svg?style=flat&colorA=0a0a0a" alt="License: MPL-2.0"></a>
-  <a href="https://x.com/liechti_dev"><img src="https://img.shields.io/badge/follow-%40liechti__dev-0a0a0a.svg?style=flat&logo=x&logoColor=white&colorA=0a0a0a" alt="Follow @liechti_dev on X"></a>
+  <strong>Koru is a free, open-source workspace for notes, tasks, files, and AI.</strong><br>
+  Write offline without an account. Bring the AI tools you already use.
 </p>
 
 <p align="center">
-  <img src=".github/readme/koru-workspace.png" alt="Koru customer-interview notes in light mode beside an AI conversation in dark mode" width="100%">
+  <a href="https://www.koru.do/en/download"><strong>Download</strong></a> ·
+  <a href="guide/user/USERGUIDE.md">Guide</a> ·
+  <a href="#build-and-run-from-a-fresh-clone">Build</a> ·
+  <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
-# Koru
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src=".github/readme/bots.webp" width="100%" alt="Remy drafts a launch email about using Atlas maps without a signal">
+      <p><strong><a href="guide/user/USERGUIDE.md#bot-conversations">Bots</a></strong><br>
+      Ask a Bot to draft an email from your brief.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src=".github/readme/tasks.webp" width="100%" alt="Atlas launch checklist with two tasks complete and three still open">
+      <p><strong><a href="guide/user/USERGUIDE.md#the-tasks-rail">Tasks</a></strong><br>
+      See what's due today across all your notes.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src=".github/readme/agents.webp" width="100%" alt="Claude Code reads the same Atlas checklist through Koru's MCP server">
+      <p><strong><a href="guide/user/CLAUDE_MCP.md#claude-code-codex-and-gemini">MCP</a></strong><br>
+      Let Claude Code or Codex check your task list.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src=".github/readme/files.webp" width="100%" alt="Claude suggests the lake photo because the open sky leaves room for a headline">
+      <p><strong><a href="guide/user/USERGUIDE.md#chatting-with-a-local-agent">AI Chats</a></strong><br>
+      Ask which photo leaves room for a headline.</p>
+    </td>
+  </tr>
+</table>
 
-Koru brings your notes, documents, files and tasks together with the AI you
-choose, in one workspace. It is free, fast and private, and it works even when
-you're offline. Built in Rust, no account required. Bring your notes from Notion,
-Evernote and Google Docs.
+<!-- Trail photos in the AI Chat example by Emma Swoboda (https://unsplash.com/photos/Ft5VcZPYRmo)
+     and Karsten Winegeart (https://unsplash.com/photos/P-MC3Ojc7B0) via Unsplash. -->
 
-## What can you do with Koru?
+## Get started
 
-- **Write and organize**: documents with headings, tables, checklists, code,
-  images and attachments, nested in a tree, with full-text search, `#tags` and
-  named versions you can compare.
-- **Work with AI on your terms**: open Claude Code, Codex, Gemini and other
-  coding agents as tabs beside your documents, and let any MCP client, including
-  a local model, read and edit your workspace through Koru's built-in MCP server.
-- **Bring your notes with you**: import from Evernote (`.enex`), Notion,
-  OneNote, Google Docs, Markdown and TextBundle, and export to Markdown or
-  TextBundle at any time.
-- **Speak instead of type**: Koru Voice dictates on your own device; your audio
-  never leaves it.
-- **Keep it yours**: free, no account required, and open source under the
-  [MPL-2.0](LICENSE).
+[Download the stable release](https://github.com/koruworks/mono/releases/latest)
+for Windows, macOS, or Linux. To try the latest changes, use the
+[nightly build](https://github.com/koruworks/mono/releases/tag/nightly).
 
-<p align="center">
-  <img src=".github/readme/koru-ai.png" alt="Claude Code running in a terminal beside Koru's AI chat" width="100%">
-</p>
+- **Bring your notes.** [Import](guide/user/USERGUIDE.md#importing-content)
+  from Evernote, OneNote, Notion, Google Docs, Markdown, or TextBundle.
+  Export your documents as Markdown or TextBundle anytime.
+- **Write or dictate.** Add tables, images, checklists, and diagrams to a
+  [document](guide/user/USERGUIDE.md#documents). [Koru Voice](guide/user/USERGUIDE.md#dictating)
+  turns speech into text on your device.
+- **Choose how to sync.** Keep your work on one device, sync directly between
+  linked devices, or sign in to [Koru Cloud](guide/user/USERGUIDE.md#koru-cloud).
+  You can read and edit offline. Online AI services still need a connection.
+- **Connect your AI.** Koru's built-in Model Context Protocol (MCP) server
+  lets an agent read and edit your workspace. See the guides for
+  [Claude](guide/user/CLAUDE_MCP.md), [ChatGPT and Codex](guide/user/CHATGPT_MCP.md),
+  and [Ollama](guide/user/OLLAMA_LOCAL_MCP.md).
+- **Set up a weekly review.** Ask a Bot to check your open tasks every Friday
+  and flag anything overdue. Manage the schedule in
+  [Routines](guide/user/USERGUIDE.md#a-bots-routines).
 
-## What is Koru an alternative to?
+<details>
+<summary><strong>Platform support and experimental features</strong></summary>
 
-Koru is a private, local-first alternative to cloud note-taking and document
-apps. Your documents, files and AI agents stay on your own devices, work
-offline, and sync directly between them, with nothing stored on someone else's
-server.
-
-- **[Evernote alternative](https://koru.do/en/alternatives/evernote)**: your
-  notes live on your own devices instead of Evernote's cloud, and they're fully
-  available offline.
-- **[OneNote alternative](https://koru.do/en/alternatives/onenote)**: you don't
-  need a Microsoft account or OneDrive, because devices sync peer-to-peer.
-- **[Notion alternative](https://koru.do/en/alternatives/notion)**: it's built
-  to work offline first, and it syncs device to device instead of through a
-  cloud server.
-- **Google Docs alternative**: your writing stays private on your devices, with
-  no Google account and no cloud storage.
-
-## Does Koru work offline?
-
-Yes. Koru stores every workspace on your own devices, so you can read and write
-without an internet connection (an AI agent still needs whatever connection its
-own model needs). When your devices reconnect, they sync directly with each
-other, peer-to-peer. No cloud server stores your data, and sync traffic is
-end-to-end encrypted, including when a relay has to forward it between networks.
-
-## How does Koru sync without a server?
-
-Koru stores each workspace as a [Loro](https://loro.dev/) snapshot. Loro is a
-CRDT (conflict-free replicated data type), so two devices editing the same
-workspace always end up in the same state without a server to coordinate them.
-If you only use one device, Koru never exchanges an operation, so the sync
-option costs you nothing.
-
-## How is a Koru workspace structured?
-
-A Koru workspace is a tree of typed nodes: documents, tasks, contacts and
-images. Their attributes are stored as structured data rather than plain text,
-and each view, such as a list, a table or a document, is a projection over that
-one model.
-
-## What is Koru built with?
-
-The Koru desktop app is written in Rust. It uses
-[parley](https://github.com/linebender/parley) for text layout,
-[vello](https://github.com/linebender/vello) for GPU rendering, winit for
-windowing, and [iroh](https://iroh.computer/) for device-to-device sync. The iOS
-and Android apps are native Swift and Kotlin, built on the same contracts.
-
-## Status
-
-Pre-1.0 and moving quickly. The first public release shows **documents, files,
-and terminal sessions for your shells and AI coding agents**. More is built than
-is shown: tasks, the Koru AI chat, the Agents and Artifacts views, canvases,
-reminders and Koru Cloud sign-in sit behind product flags that are off unless a
-build turns them on
-([product feature flags](guide/contributing/FEATURE-FLAGS.md)). The
-[user guide](guide/user/USERGUIDE.md) describes the available behavior and
-experimental features.
-
-| Platform | Status |
+| Platform | Availability |
 | --- | --- |
-| **Windows** (x86-64) | Supported. Builds, runs and packages from this repository. A [stable build](https://github.com/koruworks/mono/releases/latest) and a [nightly build](https://github.com/koruworks/mono/releases/tag/nightly) are published as a signed installer, or a zip to run without installing; either updates itself |
-| **macOS** (Apple silicon, macOS 13.4+) | Supported. A [stable build](https://github.com/koruworks/mono/releases/latest) and a [nightly build](https://github.com/koruworks/mono/releases/tag/nightly) are published as signed and notarized disk images that update themselves, and it builds and runs from source |
-| **Android** | Not released yet. The native app builds with Gradle and is in active development; see [Android setup and verification](apps/android/README.md) |
-| **iOS** | Held. The project in `apps/ios` is not released yet; the first release waits for it to be built and verified on a Mac |
-| **Linux** (x86-64) | Supported. A [stable build](https://github.com/koruworks/mono/releases/latest) and a [nightly build](https://github.com/koruworks/mono/releases/tag/nightly) are published as tarballs for glibc 2.35 or newer that update themselves; 0.1.4 is the first stable Linux release. Koru runs as an X11 app (XWayland on Wayland desktops), and text may look soft at fractional scaling; voice input is not available on Linux yet |
+| Windows (x86-64) | Signed installer or portable ZIP |
+| macOS (Apple silicon, 13.4+) | Signed and notarized disk image |
+| Linux (x86-64, glibc 2.35+) | Tarball for X11 or XWayland. Voice input is unavailable on Linux. |
+| [Android](apps/android/README.md) and [iOS](apps/ios/README.md) | In development, no public release yet |
+
+Koru is pre-1.0. Tasks, AI Chat, and agent sessions are on by default.
+Some features vary by platform and build. See the
+[feature flags](guide/contributing/FEATURE-FLAGS.md) and
+[roadmap](https://www.koru.do/en/roadmap).
+
+</details>
 
 ## Build and run from a fresh clone
 
-You need:
+Install [Rust via rustup](https://rustup.rs), Python 3, and curl. Windows also
+needs the MSVC build tools. Koru requires a GPU with DX12, Vulkan, or Metal.
+The repository [pins the Rust toolchain](rust-toolchain.toml) and declares
+its minimum supported Rust version in [Cargo.toml](Cargo.toml).
+Setup installs the required `sccache` compiler wrapper,
+fetches fonts and patched dependencies, and reports any missing prerequisites.
 
-- **Rust**, from [rustup](https://rustup.rs). The checked-in
-  `rust-toolchain.toml` selects Rust 1.99.0 for development and release builds;
-  rustup installs it automatically. The minimum supported version is 1.95,
-  declared in `Cargo.toml` and tested in CI. Windows also needs the MSVC build
-  tools.
-- **sccache**, which is not optional: `.cargo/config.toml` sets it as the
-  compiler wrapper. `winget install Mozilla.sccache`, or `cargo install sccache`.
-- **A GPU with DX12, Vulkan or Metal.** vello renders with compute shaders and
-  has no software fallback.
-- **Python 3**, for the repository's checks under `scripts/checks/`.
-- **curl**, which every fetch script under `scripts/setup/` downloads with.
-  macOS and Windows 10+ ship it.
-
-Then, on Windows:
-
-```bat
+```sh
 git clone https://github.com/koruworks/mono.git koru
 cd koru
-koru.bat setup   REM sets up whatever is not set up yet, and lists what it could not
+```
+
+**Windows**
+
+```bat
+koru.bat setup
 koru.bat run
 ```
 
-`./koru.sh setup` and `./koru.sh run` are the same on macOS.
+**macOS and Linux**
 
-`koru.bat font-test` opens the [font comparison editor](apps/koru-font-test/README.md)
-with Koru's fonts, live rendering controls and exact pixel zoom.
+```sh
+./koru.sh setup
+./koru.sh run
+```
 
-`setup` installs sccache; sets its cache directory, cache size and the cargo job
-count for this machine (user environment variables on Windows, a marked block in
-your shell profile elsewhere); and fetches fonts and third-party code. What is
-already set up it leaves alone, and whatever it cannot do it lists with the
-command that does it. Run it again at any time: it does only what is still
-missing, and retries what failed. `setup --check` reports without changing
-anything, including when combined with the optional flags below.
+Use `run-all` to start the app with the agent host. See
+[Voice and agents](#voice-and-agents-need-cmake-and-libclang) for the extra
+build tools. A local build works without a Koru Cloud account or configuration.
 
-Two setup options are available separately:
+<details>
+<summary><strong>Setup options, dependencies, and isolated development roots</strong></summary>
 
-- **`koru.bat setup --defender-exclusions`**: recommended for faster builds
-  in a trusted local checkout after reviewing the trade-off. Windows asks for
-  elevation. It disables Defender scanning for the repository, worktrees,
-  Cargo dependency sources, and compiler cache. Leave it off when reviewing
-  untrusted contributions. `scripts/setup/defender-exclusions.ps1 -Remove`
-  reverses the exclusions.
-- **`koru.bat setup --agent-skills`** (or `./koru.sh setup --agent-skills`):
-  install coding-agent skills and the Git hook that installs them in new
-  worktrees. This requires Node.js and runs the skills CLI. Its anonymous
-  install telemetry can be disabled with `DISABLE_TELEMETRY=1`.
+The first build can take several minutes. Setup configures the compiler
+cache and job count in user environment variables on Windows or in a marked
+block in your shell profile on macOS and Linux. Run `setup --check` to inspect
+the configuration without changing it. You can rerun `setup` to retry failed
+steps.
 
-Ordinary build, test, and run commands do not install agent tooling or change
-Git hooks. Both optional flags can be combined on Windows.
+- `setup --defender-exclusions` is optional on Windows. It requests elevation
+  and skips Defender scanning for the checkout, worktrees, Cargo dependency
+  sources, and compiler cache. Only use it with trusted code. Run
+  `scripts\setup\defender-exclusions.ps1 -Remove` to reverse it.
+- `setup --agent-skills` installs [Koru's coding agent skills](https://github.com/koruworks/skills)
+  and a Git hook for new worktrees. It requires Node.js. Set
+  `DISABLE_TELEMETRY=1` to disable the skills CLI's anonymous install telemetry.
+  Run `sh .agents/check-skills.sh` to check for updates and
+  `sh scripts/setup/setup-skills.sh --update` to install them.
 
-`koru.bat root [path]` (or `./koru.sh root [path]` on macOS and Linux) builds
-Koru, Agent and the sibling MCP bridge, then opens an isolated development stack.
-The root defaults to `KORU_ROOT`, or `.dev-data\root-mode` in this checkout. Add
-`--mcp` to also register that bridge with the agent CLIs on PATH for the same
-root:
+The launchers fetch the fonts and [patched crates](third-party/README.md).
+**Before running Cargo directly**, run setup or fetch the crates with
+`scripts\setup\fetch-third-party.ps1` or `bash scripts/setup/fetch-third-party.sh`.
+Tests also need the bundled fonts. Use `koru.bat fonts` or `./koru.sh fonts`
+to fetch them separately.
+
+### Isolated development roots
+
+Use `root` to build and start Koru, the agent host, and the MCP bridge with
+separate data. The default is `KORU_ROOT` or `.dev-data/root-mode` in this
+checkout. Add `--mcp` to register the bridge with agent CLIs on your PATH.
 
 ```bat
 koru.bat root --mcp
@@ -186,146 +159,79 @@ koru.bat root-stop "D:\Koru test"
 ./koru.sh root-stop ~/koru-test
 ```
 
-`--mcp` can precede the path. Registrations use `koru_<branch>` with punctuation
-replaced by underscores, so `sliechti/a2ui` becomes `koru_sliechti_a2ui`.
+Registrations use `koru_<branch>`, replacing punctuation with underscores.
 See the [MCP guide](guide/user/CLAUDE_MCP.md#isolated-windows-development-stacks)
-for client reconnection and removal.
+for reconnection and removal.
 
-`run` downloads the bundled fonts on first use (`koru.bat fonts` does just that
-step; the faces are pinned by hash in `scripts/setup/fonts.manifest`), compiles, and
-launches. The first compile takes several minutes and everything after it is
-incremental. **Fetch the fonts before running the tests on a fresh clone**, or
-the typography tests fail.
-
-Every launcher verb also fetches three crates Koru builds from patched source
-(`onenote_parser`, `sherpa-onnx`, `sherpa-onnx-sys`) from crates.io and applies
-Koru's patches, which are all of them this repository holds
-([third-party/](third-party/README.md)). **To run `cargo` directly on a fresh
-clone, run `scripts\setup\fetch-third-party.ps1` (or `bash
-scripts/setup/fetch-third-party.sh`) once first**. Without them cargo stops with
-`patch location ... third-party/crates/sherpa-onnx does not contain packages
-matching`.
-
-**Coding agents get Koru's skills from
-[koruworks/skills](https://github.com/koruworks/skills)** (the document-driven
-workflow: draft, review, plan, execute, hand off), installed with `npx skills
-add` into `.agents/skills/`, which `.claude/skills` links to; none of it is
-committed. `setup --agent-skills` installs them and sets the Git hook that
-installs them in every `git worktree add` after it. It needs Node.js for `npx`,
-and nothing else needs the skills: without Node the build is unaffected. To take
-a newer set, run `sh scripts/setup/setup-skills.sh --update`;
-`sh .agents/check-skills.sh` (or `.agents\check-skills.bat`) says whether there
-is one, and the agents run it at the start of a session and ask.
-
-**Koru Cloud is off in a build from source, and that is expected.** With no
-`.env.production` at the repository root, `run` starts with Koru Cloud not
-configured and says so in one line; the app works in full on its own device and
-syncs directly between your devices. To point a build at a Koru Cloud of your
-own, see [CONTRIBUTING.md](CONTRIBUTING.md#koru-cloud-running-without-one-or-with-your-own).
-
-### Usage telemetry is opt-in
-
-A build from source has the same telemetry destination as an official one,
-Koru's metrics service at `https://m.koru.do`, and the same rule: nothing is
-sent until you agree. Koru asks once on each device. What it sends is which
-features are used, how well the app runs, and basic facts about the device such
-as its operating system and screen size; never your documents, their names or
-anything you type. The *Share usage data* switch in Settings changes the answer
-at any time. `KORU_TELEMETRY_ENABLED=0` removes the destination altogether, and
-`KORU_TELEMETRY_BASE_URL` points it at a service of your own
-([reference/ENV.md](reference/ENV.md)).
+</details>
 
 ### Voice and agents need CMake and libclang
 
-`koru.bat run` launches the app alone. Koru Voice, the agent host,
-`koru.bat run-all` and packaging also link [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)
-for speech recognition, and whisper.cpp, which is compiled from source:
+Install CMake and LLVM for the speech recognition libraries. On Windows, run
 
 ```bat
-winget install Kitware.CMake LLVM.LLVM     REM CMake, and libclang for the bindings
+winget install Kitware.CMake LLVM.LLVM
 koru.bat run-all
 ```
 
-The launcher downloads sherpa-onnx's prebuilt archive the first time (about
-117 MB) into `third-party\sherpa-onnx\`, and refuses it unless it matches the
-hash Koru pins; a new worktree copies it from the main checkout instead. It is
-upstream's build **without text-to-speech**: the ordinary one links eSpeak NG,
-which is GPL-3.0, and Koru does not use it. Why, and what ships:
-[licensing/](licensing/README.md).
+The launcher downloads and verifies the prebuilt
+[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) archive on first use
+and compiles whisper.cpp from source. See [third-party licensing](licensing/README.md)
+for the speech components included in a release.
 
 ### Tests, packages and phones
 
-```bat
-koru.bat test                  REM cargo test --workspace, the whole suite
-koru.bat dist-local beta       REM an unsigned local package under dist\ (needs the voice archive)
-```
+| Task | Windows | macOS and Linux |
+| --- | --- | --- |
+| Run the workspace tests | `koru.bat test` | `./koru.sh test` |
+| Build an unsigned local package | `koru.bat dist-local beta` | `./koru.sh dist-local beta` |
 
-Android needs JDK 17 and Android SDK Platform 37 to compile against (the app
-targets API 36 and runs on API 29 or newer). The Gradle wrapper is fetched, not
-committed, so on a fresh clone run `scripts\setup\fetch-third-party.ps1` (or
-`bash scripts/setup/fetch-third-party.sh`) once, then `cd apps/android` and
-`./gradlew testDebugUnitTest assembleDebug`. See the
-[contributor guides](guide/contributing/README.md) for testing and implementation
-guidance, and the [Android README](apps/android/README.md) for platform setup.
+The [contributor guides](guide/contributing/README.md) cover checks,
+the [font comparison editor](apps/koru-font-test/README.md), and packaging.
+For mobile builds, see the [Android](apps/android/README.md) and
+[iOS](apps/ios/README.md) setup instructions.
 
-The launchers are thin: what they run lives under `scripts/`, in four folders.
-`setup/` fetches and builds what a fresh clone lacks (fonts, dictionaries, the
-third-party code, the voice runtime, the skills) and checks the machine;
-`dev/` starts, stops, captures and probes the app while you work on it;
-`checks/` holds the repository's own checks (links, the publication scan, SPDX
-headers), which CI runs too; and `icons/` regenerates the app and
-mobile icons from the logo.
+## Inside Koru
 
-## Where to go next
+A workspace stores documents, tasks, contacts, and images in a tree of typed
+nodes. A task in a document and its entry in the Today list are two views of
+the same node. Koru uses [Loro](https://loro.dev/) to merge changes made
+offline and [iroh](https://iroh.computer/) for direct device sync.
 
-The user and contributor guides live in [guide/](guide/README.md), alongside
-the source, and are available in every clone. Internal plans, ADRs, company
-notes, and hosted-service operations remain in the private `docs/` submodule.
+The desktop app is written in Rust, with [Parley](https://github.com/linebender/parley)
+for text layout, [Vello](https://github.com/linebender/vello) for GPU rendering,
+and winit for windowing. The Swift and Kotlin apps use the same
+[contracts](contracts/).
 
-| If you want to know | Read |
-| --- | --- |
-| How to work on the code — for people and coding agents alike | [AGENTS.md](AGENTS.md) |
-| Where to start with the public documentation | [guide/](guide/README.md) |
-| How to contribute | [CONTRIBUTING.md](CONTRIBUTING.md) |
-| How to use it | [guide/user/USERGUIDE.md](guide/user/USERGUIDE.md) |
-| Building, testing, Rust, and library behavior | [Contributor guides](guide/contributing/README.md) |
-| The local API and wire schemas | [Generated references](reference/README.md) |
-| The document model and MCP server | [MCP model and tools](crates/koru-mcp-server/MCP.md) |
-| Environment variables, events, and shortcuts | [reference/](reference/README.md) |
-| Licensing and third-party attribution | [licensing/](licensing/README.md) |
+### Koru Cloud
 
-## Koru Cloud is not in this repository
+This repository includes the Cloud client and wire contracts. Koru Works, Inc
+runs the hosted service separately. To enable Cloud or Google Docs
+import in your own build, supply your own configuration.
+See [Cloud configuration](CONTRIBUTING.md#koru-cloud-running-without-one-or-with-your-own)
+and [Google Docs setup](CONTRIBUTING.md#google-docs-import-supplying-your-own-google-registration).
 
-Koru Cloud is the hosted service official builds can sign in to: accounts and
-sync through the cloud. It is run by Koru
-Works, Inc., and its server code, infrastructure and credentials are not part
-of this repository. Everything the apps link is here, including the client side
-of Cloud and the wire contracts it speaks (`contracts/`), so a build from this
-source can talk to any server that implements them — or to none.
+### Usage telemetry is opt-in
 
-Official builds are this source at a tag, built with configuration only we
-hold: the Cloud origin, the update-signing key and the Google Docs importer's
-registration. A build without them turns those features off and says so.
+Usage sharing is off by default on each device. You can change it in
+**Settings → System → Privacy**. [Usage data](guide/user/USERGUIDE.md#usage-data)
+covers feature use, performance, and device information. It excludes your
+documents, their names, and what you type. See the [environment reference](reference/ENV.md)
+for `KORU_TELEMETRY_ENABLED` and `KORU_TELEMETRY_BASE_URL`.
 
-## Share with the community
+## Contributing
 
-If Koru is useful to you, a post about it really helps a small, independent
-project get found. Follow the build on X: [@liechti_dev](https://x.com/liechti_dev).
+Start with [CONTRIBUTING.md](CONTRIBUTING.md) and the
+[repository guide](AGENTS.md). For implementation details, see the
+[public guides](guide/README.md), [API and wire schemas](reference/README.md),
+and [MCP model and tools](crates/koru-mcp-server/MCP.md).
+Report security issues through the [security policy](SECURITY.md).
 
-[![Share on Reddit](https://img.shields.io/badge/share%20on-reddit-FF4500?logo=reddit&logoColor=white)](https://www.reddit.com/submit?url=https%3A%2F%2Fkoru.do&title=Koru%3A%20a%20free%2C%20open-source%20workspace%20for%20your%20work%20and%20your%20favorite%20AI)
-[![Share on Hacker News](https://img.shields.io/badge/share%20on-hacker%20news-F0652F?logo=ycombinator&logoColor=white)](https://news.ycombinator.com/submitlink?u=https%3A%2F%2Fkoru.do&t=Koru%3A%20a%20free%2C%20open-source%20workspace%20for%20your%20work%20and%20your%20favorite%20AI)
-[![Share on X](https://img.shields.io/badge/share%20on-x-000000?logo=x&logoColor=white)](https://x.com/intent/post?url=https%3A%2F%2Fkoru.do&text=Koru%3A%20a%20free%2C%20open-source%20workspace%20for%20your%20work%20and%20your%20favorite%20AI&via=liechti_dev)
-[![Share on Bluesky](https://img.shields.io/badge/share%20on-bluesky-0285FF?logo=bluesky&logoColor=white)](https://bsky.app/intent/compose?text=Koru%3A%20a%20free%2C%20open-source%20workspace%20for%20your%20work%20and%20your%20favorite%20AI%20https%3A%2F%2Fkoru.do)
-[![Share on LinkedIn](https://img.shields.io/badge/share%20on-linkedin-0A66C2?logo=linkedin&logoColor=white)](https://www.linkedin.com/sharing/share-offsite/?url=https%3A%2F%2Fkoru.do)
-[![Share on Facebook](https://img.shields.io/badge/share%20on-facebook-1877F2?logo=facebook&logoColor=white)](https://www.facebook.com/sharer/sharer.php?u=https%3A%2F%2Fkoru.do)
+Follow [@liechti_dev](https://x.com/liechti_dev) for project updates.
 
 ## License
 
-Koru is free software under the [Mozilla Public License 2.0](LICENSE). Change a
-Koru file and distribute it, and that file stays open; add your own files beside
-ours under whatever license you like. Contributions come in under MPL-2.0 too
-([CONTRIBUTING.md](CONTRIBUTING.md)). Third-party components and what they
-require are listed in [licensing/](licensing/README.md).
-
-The Koru name, logo and icons are trademarks of Koru Works, Inc. and are not
-covered by the license; see [TRADEMARKS.md](TRADEMARKS.md).
+Koru is free software under the [Mozilla Public License 2.0](LICENSE).
+Contributions use the same license. See [licensing](licensing/README.md)
+for third-party notices. The Koru name, logo, and icons are trademarks of
+Koru Works, Inc and are covered separately by the [trademark policy](TRADEMARKS.md).

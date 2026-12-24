@@ -44,8 +44,9 @@ fn requests_never_print_a_claim_digest() {
     let request = ClaimRequest {
         connection_id: "11111111-1111-4111-8111-111111111111".parse().unwrap(),
         koru_identity_id: "22222222-2222-4222-8222-222222222222".parse().unwrap(),
-        workspace_id: WorkspaceId::new(),
-        document_id: DocumentId::new(),
+        // Random public IDs can contain "171", the digest byte checked below.
+        workspace_id: WorkspaceId::parse("33333333-3333-4333-8333-333333333333").unwrap(),
+        document_id: DocumentId::parse("44444444-4444-4444-8444-444444444444").unwrap(),
         claim_hash: [0xab; 32],
         renew: false,
         purpose: Some("secret plan".into()),

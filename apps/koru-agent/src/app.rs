@@ -2152,6 +2152,42 @@ impl Agent {
         // than trusting what was asked for, because another build may own it.
     }
 
+    /// Registry reads, writes and shell broadcasts stay off the event thread.
+    fn set_directory_integration(&self, enabled: bool) {
+        if cfg!(test) {
+            return;
+        }
+        let Some(waker) = self.event_waker.clone() else {
+            return;
+        };
+        // An explicit root's menus carry it; see `directory_integration`.
+        let root = self.paths.explicit_root().map(std::path::Path::to_path_buf);
+        std::thread::spawn(move || {
+            let result = std::env::current_exe()
+                .and_then(|exe| {
+                    koru_url_scheme::directory_integration::set_enabled(
+                        &exe.with_file_name("koru.exe"),
+                        koru_channel::segment(),
+                        root.as_deref(),
+                        enabled,
+                    )
+                })
+                .map_err(|error| error.to_string());
+            if let Err(error) = &result {
+                service::show_error(
+                    koru_i18n::t(
+                        koru_i18n::Lang::for_system(
+                            koru_window::system_locale::system_locale().as_deref(),
+                        ),
+                        koru_i18n::Key::DirectoryIntegrationFailed,
+                    ),
+                    error,
+                );
+            }
+            waker.wake(AgentEvent::DirectoryIntegrationChanged(result));
+        });
+    }
+
     /// Start checking for updates, if this agent is one that should.
     ///
     /// **Three gates, and each closes a different door.**
@@ -7598,6 +7634,14 @@ impl WindowApp for Agent {
             }
             AgentEvent::Tray(ask @ (TrayAsk::RegisterUrlScheme | TrayAsk::UnregisterUrlScheme)) => {
                 self.set_url_scheme(ask == TrayAsk::RegisterUrlScheme);
+                false
+            }
+            AgentEvent::DirectoryIntegrationChanged(_) => false,
+            AgentEvent::Tray(
+                ask @ (TrayAsk::RegisterDirectoryIntegration
+                | TrayAsk::UnregisterDirectoryIntegration),
+            ) => {
+                self.set_directory_integration(ask == TrayAsk::RegisterDirectoryIntegration);
                 false
             }
             AgentEvent::Tray(TrayAsk::ToggleRelay) => {

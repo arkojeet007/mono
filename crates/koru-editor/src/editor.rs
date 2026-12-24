@@ -1239,6 +1239,39 @@ pub trait Editing {
         changed
     }
 
+    /// **Which referenced documents are folders**, and the color each one's
+    /// mark wears in the workspace tree. The saved reference is a document
+    /// reference either way, so this is the host's to say; the body keeps
+    /// what it was told, and a row built later draws its folders as folders
+    /// without being told again ([`Body::row_pills`]).
+    ///
+    /// **Compares by identity first**, so a host may hand the same map to
+    /// every editor on every turn for the price of a pointer test.
+    ///
+    /// [`Body::row_pills`]: crate::body::Body::row_pills
+    fn set_entity_folders(
+        &mut self,
+        folders: &std::sync::Arc<std::collections::HashMap<String, koru_draw::pill::FolderTint>>,
+    ) -> bool {
+        if std::sync::Arc::ptr_eq(&self.body().entity_folders, folders) {
+            return false;
+        }
+        let active = self.view().active;
+        let body = self.body_mut();
+        body.entity_folders = folders.clone();
+        let mut changed = false;
+        for row in &mut body.rows {
+            if crate::pillinfo::mark_folders(&mut row.pills, folders) {
+                row.dirty = true;
+                changed = true;
+            }
+        }
+        if changed && active {
+            self.reflow();
+        }
+        changed
+    }
+
     /// Refresh the live name and lifecycle icon of schedule pills from the
     /// already-watched schedule catalog. This mutates only retained layout
     /// state; the ScheduleId remains the sole collaborative identity.
@@ -4548,6 +4581,15 @@ pub trait Editing {
     /// library, so the attribute is a reference to it — which is what lets a
     /// kanban group by assignee without parsing any text.
     fn attr_for(&mut self, ws: &mut WorkspaceDoc, spec: &PillSpec) -> Attr {
+        // A folder of the host's own has no document: its pill records the
+        // host's id for it under the role the host named.
+        if let (PillKind::Folder(_), Some(target)) = (spec.kind, &spec.mention) {
+            return Attr::labelled(
+                target.role.clone(),
+                AttrValue::Text(target.id.clone()),
+                spec.label.clone(),
+            );
+        }
         match spec.kind {
             PillKind::Date => Attr::new(
                 "due",
@@ -4567,8 +4609,10 @@ pub trait Editing {
                 spec.label.clone(),
             ),
             // A document pill points at a real node, so the pill's caption is
-            // the document's own title and follows it when it changes.
-            PillKind::Document => match spec.document {
+            // the document's own title and follows it when it changes. A
+            // folder is saved the same way: it is a document of another kind,
+            // and what kind is the workspace's to say, not the reference's.
+            PillKind::Document | PillKind::Folder(_) => match spec.document {
                 Some(target) => Attr::labelled(
                     "document",
                     AttrValue::Document(koru_core::DocumentReference {
@@ -4804,6 +4848,11 @@ pub trait Editing {
             return;
         }
         let attr = (!everyone).then(|| self.attr_for(ws, &spec));
+        if matches!(spec.kind, PillKind::Folder(_))
+            && let Some(target) = &spec.mention
+        {
+            self.view_mut().committed_mentions.push(target.clone());
+        }
         ws.checkpoint();
         if end > start {
             let _ = ws.delete_text(id, start..end);
@@ -8784,6 +8833,7 @@ pub trait Editing {
             || self.object_behind(ws, i, attr).is_some()
             || self.entity_document_behind(ws, i, attr).is_some()
             || self.document_behind(ws, i, attr).is_some()
+            || self.directory_folder_behind(ws, i, attr).is_some()
         {
             Some((i, attr))
         } else {
@@ -8963,6 +9013,81 @@ pub trait Editing {
         true
     }
 
+    /// **Remove a document link from its line** — the link and nothing
+    /// else: one space beside it goes with it, so the words either side do
+    /// not end up two spaces apart. The page it pointed at is untouched.
+    fn remove_document_pill(&mut self, ws: &mut WorkspaceDoc, row: usize, attr: AttrId) -> bool {
+        let Some(r) = self.body().rows.get(row) else {
+            return false;
+        };
+        let id = r.id;
+        let Some(start) = r
+            .runs
+            .iter()
+            .find(|run| run.pill == Some(attr))
+            .map(|run| run.start.get())
+        else {
+            return false;
+        };
+        let end = start + ANCHOR_LEN;
+        let range = if r.text[end..].starts_with(' ') {
+            start..end + 1
+        } else if r.text[..start].ends_with(' ') {
+            start - 1..end
+        } else {
+            start..end
+        };
+        if ws.delete_text(id, range.clone()).is_err() {
+            return false;
+        }
+        self.view_mut().document_card = None;
+        self.view_mut().selected_pill = None;
+        self.body_mut().rebuild(ws);
+        // The caret stood after the link if it was in this line: it stays
+        // where the link was rather than wherever the shorter text clamps it.
+        if self.body().focus == row
+            && let Some(r) = self.body_mut().rows.get_mut(row)
+        {
+            let at = range.start.min(r.text.len());
+            r.place_caret(at);
+        }
+        self.reflow();
+        true
+    }
+
+    /// **The page a document link's hover card is about** — `None` for any
+    /// other pill, and for an older link that names no document. Read from
+    /// the pill as it was resolved at the last rebuild, so a frame can ask
+    /// without the workspace.
+    fn document_card_target(&self, row: usize, attr: AttrId) -> Option<koru_core::DocumentId> {
+        let info = self.body().rows.get(row)?.pills.get(&attr)?;
+        if info.kind != PillKind::Document || info.dangling {
+            return None;
+        }
+        koru_core::DocumentId::parse(crate::pillinfo::document_of(info.entity.as_deref()?))
+    }
+
+    /// The host's drawing of `document`'s first screen, for the hover card.
+    /// `true` when a card on screen will draw differently.
+    fn set_page_preview(
+        &mut self,
+        document: koru_core::DocumentId,
+        preview: crate::view_state::PagePreview,
+    ) -> bool {
+        let shown = self
+            .view()
+            .document_card
+            .as_ref()
+            .is_some_and(|card| card.document == document);
+        self.view_mut().page_previews.insert(document, preview);
+        shown
+    }
+
+    /// The document a hover card wants a first screen for, if any.
+    fn take_wants_page_preview(&mut self) -> Option<koru_core::DocumentId> {
+        self.view_mut().wants_page_preview.take()
+    }
+
     fn ask_file_action(
         &mut self,
         ws: &WorkspaceDoc,
@@ -8995,6 +9120,12 @@ pub trait Editing {
         }
         if let Some(schedule) = self.schedule_behind(ws, row, attr) {
             self.view_mut().wants_schedule_open = Some((schedule, where_));
+            return true;
+        }
+        // A folder kept on disk is the container's to show: only it knows
+        // which folder the pill's id names on this device.
+        if let Some(folder) = self.directory_folder_behind(ws, row, attr) {
+            self.view_mut().wants_directory_open = Some((folder, where_));
             return true;
         }
         if let Some(run) = self.run_behind(ws, row, attr) {
@@ -9121,6 +9252,26 @@ pub trait Editing {
         Some(found.as_document_reference()?.document)
     }
 
+    /// The id a pill for a folder kept on disk carries, when `attr` is one.
+    fn directory_folder_behind(
+        &self,
+        ws: &WorkspaceDoc,
+        row: usize,
+        attr: AttrId,
+    ) -> Option<String> {
+        let node = ws.read(self.body().rows.get(row)?.id).ok()?;
+        let found = node
+            .content
+            .attrs()
+            .iter()
+            .find(|a| a.id == attr)
+            .filter(|a| a.role == koru_core::attributes::ROLE_DIRECTORY_FOLDER)?;
+        match &found.value {
+            AttrValue::Text(folder) if !folder.is_empty() => Some(folder.clone()),
+            _ => None,
+        }
+    }
+
     fn schedule_behind(&self, ws: &WorkspaceDoc, row: usize, attr: AttrId) -> Option<String> {
         let node = ws.read(self.body().rows.get(row)?.id).ok()?;
         let found = node
@@ -9170,6 +9321,17 @@ pub trait Editing {
         self.view_mut().wants_schedule_open.take()
     }
 
+    /// The folder kept on disk a click or an Enter asked to show, by the id
+    /// its pill carries.
+    fn take_wants_directory_open(&mut self) -> Option<(String, OpenWhere)> {
+        self.view_mut().wants_directory_open.take()
+    }
+
+    /// The host's own folders mentioned since this was last asked.
+    fn take_committed_mentions(&mut self) -> Vec<crate::trigger::MentionTarget> {
+        std::mem::take(&mut self.view_mut().committed_mentions)
+    }
+
     fn take_wants_schedule_menu(&mut self) -> Option<String> {
         self.view_mut().wants_schedule_menu.take()
     }
@@ -9198,7 +9360,11 @@ pub trait Editing {
     /// Whether a tooltip is mid-wait or mid-fade, so the shell keeps waking
     /// this view. Returns to `false` at the end of the fade (ADR-26).
     fn tooltip_animating(&self) -> bool {
-        self.hovered_plus_rect().is_some() && self.tooltip_progress() < 1.0
+        // A pill's card (a web link's, a document link's) waits and fades
+        // in like the `+`'s tooltip, so it needs the frames too.
+        (self.hovered_plus_rect().is_some()
+            || matches!(self.view().hover, Some(Hover::Pill { .. })))
+            && self.tooltip_progress() < 1.0
     }
 
     fn table_controls_alpha(&self, id: NodeId, now: Instant) -> f32 {
@@ -9347,11 +9513,18 @@ pub trait Editing {
     fn update_hover(&mut self, x: f32, y: f32) -> bool {
         let doc_y = y + self.view_mut().scroll;
         let mut next = self.hover_at(x, doc_y);
+        let (px, py) = self.view().pointer;
         if !matches!(next, Some(Hover::Pill { .. }))
-            && self.view().link_chip.as_ref().is_some_and(|chip| {
-                chip.rect
-                    .contains(self.view().pointer.0, self.view().pointer.1)
-            })
+            && (self
+                .view()
+                .link_chip
+                .as_ref()
+                .is_some_and(|chip| chip.rect.contains(px, py))
+                || self
+                    .view()
+                    .document_card
+                    .as_ref()
+                    .is_some_and(|card| card.rect.contains(px, py)))
         {
             next = self.view().hover;
         }
@@ -9676,6 +9849,25 @@ pub trait Editing {
         }
 
         let doc_y = y + self.view_mut().scroll;
+
+        if let Some(card) = self.view().document_card.clone() {
+            use crate::view_state::DocumentCardHit;
+            let where_ = match card.hit(x, y) {
+                DocumentCardHit::Remove => {
+                    self.remove_document_pill(ws, card.row, card.attr);
+                    return true;
+                }
+                DocumentCardHit::OpenTab => Some(OpenWhere::BackgroundTab),
+                DocumentCardHit::OpenWindow => Some(OpenWhere::NewWindow),
+                DocumentCardHit::Body => Some(OpenWhere::SameTab),
+                DocumentCardHit::None => None,
+            };
+            if let Some(where_) = where_ {
+                self.view_mut().document_card = None;
+                self.follow_document_pill(ws, card.row, card.attr, where_);
+                return true;
+            }
+        }
 
         if let Some(chip) = self.view().link_chip.clone() {
             match chip.hit(x, y) {
@@ -13142,7 +13334,8 @@ mod tests {
                     id: "bot-id".into(),
                     face: None,
                     title: "CFO".into(),
-                    note: None
+                    note: None,
+                    folder: None,
                 }],
                 ..Default::default()
             }]));
@@ -13153,6 +13346,106 @@ mod tests {
                 (key == NamedKey::Enter).then(|| "bot-id".into())
             );
         }
+    }
+
+    /// **A folder kept on disk is mentioned by an id only its host can
+    /// read** (the user, 2026-12-20: "Allow me to @ reference folders and
+    /// external folders"; and of what the pill saves, 2026-12-21, "Name +
+    /// private id").
+    /// The record is the role, the id and the name, never where the folder
+    /// is. The pill is a folder's, dimmed until the host says this device can
+    /// reach it, and following it asks the host to show the folder.
+    #[test]
+    fn a_disk_folder_is_mentioned_by_an_id_and_shown_by_its_host() {
+        use crate::components::entity_picker::{ExtraChoice, ExtraFolder, ExtraSection};
+        use koru_core::attributes::ROLE_DIRECTORY_FOLDER;
+        use koru_draw::pill::{FolderTint, PillKind};
+        let blue = FolderTint::of(Some("blue"));
+        let (mut ws, mut e) = editor_over(&[""]);
+        e.view.active = true;
+        let type_ = |e: &mut Editor, ws: &mut WorkspaceDoc, text: &str| {
+            e.key(
+                ws,
+                &Key::Character(text.into()),
+                Some(text),
+                ModifiersState::empty(),
+            );
+        };
+        type_(&mut e, &mut ws, "@");
+        e.set_entity_extras(vec![ExtraSection {
+            choices: vec![ExtraChoice {
+                id: "folder-id".into(),
+                title: "Reports".into(),
+                note: None,
+                face: None,
+                folder: Some(ExtraFolder {
+                    role: ROLE_DIRECTORY_FOLDER.into(),
+                    label: "External folder".into(),
+                    tint: blue,
+                }),
+            }],
+            ..Default::default()
+        }]);
+        type_(&mut e, &mut ws, "r");
+        e.key(
+            &mut ws,
+            &Key::Named(NamedKey::Enter),
+            None,
+            ModifiersState::empty(),
+        );
+        assert!(!e.view.overlay.is_open());
+
+        let node = e.body.rows[0].id;
+        let read = ws.read(node).unwrap();
+        let attrs = read.content.attrs();
+        assert_eq!(attrs.len(), 1);
+        assert_eq!(attrs[0].role, ROLE_DIRECTORY_FOLDER);
+        assert_eq!(attrs[0].value, AttrValue::Text("folder-id".into()));
+        assert_eq!(attrs[0].label.as_deref(), Some("Reports"));
+        let text = read.content.as_text().unwrap_or_default();
+        assert!(
+            !text.contains('@') && !text.contains('r'),
+            "the `@r` is gone"
+        );
+        // The host is told, once, so it can keep what the id names.
+        assert_eq!(
+            e.take_committed_mentions(),
+            vec![crate::trigger::MentionTarget {
+                role: ROLE_DIRECTORY_FOLDER.into(),
+                id: "folder-id".into(),
+            }]
+        );
+        assert!(e.take_committed_mentions().is_empty());
+
+        let pill = |e: &Editor| e.body.rows[0].pills.values().next().unwrap().clone();
+        assert_eq!(pill(&e).label, "Reports");
+        assert_eq!(pill(&e).kind, PillKind::Folder(FolderTint::PLAIN));
+        assert!(pill(&e).dangling, "nobody has said it can be reached");
+
+        let reachable = std::sync::Arc::new(std::collections::HashMap::from([(
+            crate::pillinfo::directory_entity_key("folder-id"),
+            blue,
+        )]));
+        assert!(e.set_entity_folders(&reachable));
+        assert_eq!(pill(&e).kind, PillKind::Folder(blue));
+        assert!(!pill(&e).dangling);
+        // Typing on the row reads its pills again; the host's answer stays.
+        type_(&mut e, &mut ws, "x");
+        assert_eq!(pill(&e).kind, PillKind::Folder(blue));
+        assert!(!pill(&e).dangling);
+
+        let attr = *e.body.rows[0].pills.keys().next().unwrap();
+        assert!(e.follow_document_pill(&ws, 0, attr, OpenWhere::SameTab));
+        assert_eq!(
+            e.take_wants_directory_open(),
+            Some(("folder-id".into(), OpenWhere::SameTab))
+        );
+
+        // A device that cannot reach the folder keeps the name, dimmed.
+        assert!(e.set_entity_folders(&std::sync::Arc::new(std::collections::HashMap::new())));
+        assert_eq!(pill(&e).kind, PillKind::Folder(FolderTint::PLAIN));
+        assert!(pill(&e).dangling);
+        assert_eq!(pill(&e).label, "Reports");
     }
 
     #[test]
@@ -13220,6 +13513,7 @@ mod tests {
                         face: None,
                         title: "CFO".into(),
                         note: None,
+                        folder: None,
                     }],
                     ..Default::default()
                 }]);
@@ -13236,6 +13530,7 @@ mod tests {
                 face: None,
                 title: "Forecast".into(),
                 note: None,
+                folder: None,
             }])
         ));
         // Row 0 links the Bot itself; its conversations are under it.
@@ -13280,6 +13575,7 @@ mod tests {
                         face: None,
                         title: "CFO".into(),
                         note: None,
+                        folder: None,
                     }],
                     ..Default::default()
                 }]);
@@ -15852,6 +16148,7 @@ mod tests {
                     face: None,
                     title: "New chat".into(),
                     note: None,
+                    folder: None,
                 }],
                 ..Default::default()
             },
@@ -15862,6 +16159,7 @@ mod tests {
                     face: None,
                     title: "CFO".into(),
                     note: None,
+                    folder: None,
                 }],
                 ..Default::default()
             },
@@ -15872,6 +16170,7 @@ mod tests {
                     face: None,
                     title: "Pricing review".into(),
                     note: None,
+                    folder: None,
                 }],
                 show_when_empty: false,
                 ..Default::default()
@@ -15994,6 +16293,7 @@ mod tests {
                     face: None,
                     title: title.into(),
                     note: None,
+                    folder: None,
                 }],
                 show_when_empty: false,
                 ..Default::default()
@@ -16716,6 +17016,126 @@ mod tests {
 
         assert_eq!(target.document, document);
         assert_eq!(target.node, Some(inner));
+    }
+
+    /// A line with a document link at byte `at` of `text`: the link names
+    /// its page by document, as an `@` pick writes it.
+    fn editor_over_document_link(
+        text: &str,
+        at: usize,
+    ) -> (WorkspaceDoc, Editor, AttrId, koru_core::DocumentId) {
+        use koru_core::node::Node;
+        use koru_core::{Attr, AttrValue, DocumentId, DocumentReference};
+
+        let mut ws = WorkspaceDoc::create(WorkspaceId::new(), "t").unwrap();
+        let row = ws
+            .insert(Parent::Root, Node::paragraph(text).unwrap())
+            .unwrap();
+        let document = DocumentId::new();
+        let attr = ws
+            .insert_pill(
+                row,
+                at,
+                &Attr::labelled(
+                    "document",
+                    AttrValue::Document(DocumentReference {
+                        document,
+                        node: None,
+                    }),
+                    "Collab Testing Notes",
+                ),
+            )
+            .unwrap();
+        ws.enable_undo();
+        let mut e = Editor::over(&ws);
+        e.set_viewport(900.0, 560.0);
+        e.view.active = true;
+        e.body.focus = 0;
+        e.reflow();
+        (ws, e, attr, document)
+    }
+
+    /// **The hover card is about the linked page**, read from the pill
+    /// alone; an older link that names no document, and any other pill, get
+    /// no card.
+    #[test]
+    fn a_document_links_card_names_its_page_and_other_pills_get_none() {
+        let (_ws, e, attr, document) = editor_over_document_link("see  here", 4);
+        assert_eq!(e.document_card_target(0, attr), Some(document));
+
+        let (_ws, e, attr, _) = editor_over_pill();
+        assert_eq!(e.document_card_target(0, attr), None);
+    }
+
+    /// **Removing a link takes the link and one space beside it, and leaves
+    /// the line** (Steven, 2026-12-08: the line's Delete removed the whole
+    /// line). Undo brings the link back.
+    #[test]
+    fn removing_a_document_link_keeps_the_rest_of_the_line() {
+        for (text, at, left) in [
+            ("see  and more", 4, "see and more"),
+            ("ends with ", 10, "ends with"),
+            ("x", 0, "x"),
+        ] {
+            let (mut ws, mut e, attr, _) = editor_over_document_link(text, at);
+            let rows = e.body.rows.len();
+
+            assert!(e.remove_document_pill(&mut ws, 0, attr), "{text:?}");
+
+            assert_eq!(e.body.rows[0].text, left, "{text:?}");
+            assert_eq!(e.body.rows.len(), rows, "{text:?}: the line stays");
+            assert!(
+                e.body.rows[0].pills.get(&attr).is_none() || !e.body.rows[0].text.contains(ANCHOR)
+            );
+            ws.undo().unwrap();
+            e.body.rebuild(&ws);
+            assert!(
+                e.body.rows[0].text.contains(ANCHOR),
+                "{text:?}: undo restores it"
+            );
+        }
+    }
+
+    /// **The card's buttons**: its body opens the page here, the two open
+    /// buttons a new tab and a new window, and Remove takes the link out.
+    #[test]
+    fn the_document_cards_buttons_open_the_page_or_remove_the_link() {
+        use crate::view_state::{DocumentCard, DocumentCardHit};
+        let card = |attr, document| DocumentCard {
+            rect: Rect::new(100.0, 100.0, 260.0, 200.0),
+            open_tab: Rect::new(270.0, 270.0, 26.0, 26.0),
+            open_window: Rect::new(298.0, 270.0, 26.0, 26.0),
+            remove: Rect::new(326.0, 270.0, 26.0, 26.0),
+            row: 0,
+            attr,
+            document,
+        };
+        for (point, want) in [
+            ((150.0, 150.0), OpenWhere::SameTab),
+            ((283.0, 283.0), OpenWhere::BackgroundTab),
+            ((311.0, 283.0), OpenWhere::NewWindow),
+        ] {
+            let (mut ws, mut e, attr, document) = editor_over_document_link("see  here", 4);
+            e.view.document_card = Some(card(attr, document));
+            assert_ne!(
+                e.view.document_card.as_ref().unwrap().hit(point.0, point.1),
+                DocumentCardHit::None
+            );
+
+            assert!(e.mouse_down(&mut ws, point.0, point.1, false));
+
+            let (target, at) = e.view.wants_entity_open.clone().expect("asks to open");
+            assert_eq!((target.document, at), (document, want), "{point:?}");
+            assert!(e.view.document_card.is_none(), "the card closes");
+        }
+        let (mut ws, mut e, attr, document) = editor_over_document_link("see  here", 4);
+        e.view.document_card = Some(card(attr, document));
+
+        assert!(e.mouse_down(&mut ws, 339.0, 283.0, false));
+
+        assert_eq!(e.body.rows[0].text, "see here");
+        assert!(e.view.wants_entity_open.is_none());
+        assert!(e.view.document_card.is_none());
     }
 
     #[test]

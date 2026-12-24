@@ -3,6 +3,40 @@
 use super::*;
 
 #[test]
+fn deferred_removal_navigation_waits_for_exit_or_a_different_adopted_profile() {
+    let removed = koru_core::ProfileId::new();
+    let incoming = koru_core::ProfileId::new();
+    let mut pending = DeferredRemovalNavigation::default();
+    pending.begin(removed);
+    assert_eq!(
+        pending.complete(Some(removed), false),
+        None,
+        "deferred transition is not completion"
+    );
+    assert_eq!(
+        pending.complete(Some(removed), false),
+        None,
+        "Cancel leaves buffers and acknowledgement pending"
+    );
+    assert_eq!(
+        pending.complete(Some(incoming), false),
+        Some(removed),
+        "a later successful profile adoption acknowledges the original removal"
+    );
+    assert_eq!(
+        pending.complete(Some(incoming), true),
+        None,
+        "acknowledge once"
+    );
+    pending.begin(removed);
+    assert_eq!(
+        pending.complete(Some(removed), true),
+        Some(removed),
+        "completed quit/relaunch settles navigation"
+    );
+}
+
+#[test]
 fn removing_the_last_profile_returns_to_setup_despite_stale_history() {
     let removed = koru_core::ProfileId::new();
     let stale = koru_core::ProfileId::new();

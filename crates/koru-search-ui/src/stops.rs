@@ -17,12 +17,16 @@ pub(crate) enum Stop {
     New(NewItem),
     /// Something opened before.
     Recent(usize),
+    /// A file on disk opened before, after what the gateway remembers.
+    RecentFile(usize),
     /// A place of the host's, before what was found.
     Leading(usize),
     /// A result, or a document opened lately.
     Hit(usize),
     /// A command or a settings page, after what was found.
     Trailing(usize),
+    /// A match in the workspace's folders on disk.
+    Folder(usize),
     /// Something the typed words can become.
     Create(usize),
     /// Something a pasted thing can become.
@@ -46,6 +50,7 @@ impl LauncherSurface {
             return each(self.leading.len(), Stop::Leading)
                 .chain(each(self.page.hits.len(), Stop::Hit))
                 .chain(each(self.trailing.len(), Stop::Trailing))
+                .chain(each(self.directory_hits().len(), Stop::Folder))
                 .chain(each(self.create_count(), Stop::Create))
                 .collect();
         }
@@ -59,6 +64,7 @@ impl LauncherSurface {
                 .map(|line| line.iter().copied().map(Stop::New).collect()),
         );
         lines.extend(each(self.shown_recents().len(), Stop::Recent));
+        lines.extend(each(self.shown_directory_recents().len(), Stop::RecentFile));
         lines.extend(each(self.landing_opened_count(), Stop::Hit));
         lines.extend(each(self.recent_query_count(), Stop::RecentQuery));
         lines
@@ -139,6 +145,12 @@ impl LauncherSurface {
                 .is_some_and(|hit| hit.saturating_add(5) >= self.page.hits.len())
         {
             self.load_more();
+        }
+        if delta > 0
+            && let Some(Stop::Folder(at)) = self.selected
+            && at.saturating_add(5) >= self.directory_hits().len()
+        {
+            self.load_more_directories();
         }
         true
     }

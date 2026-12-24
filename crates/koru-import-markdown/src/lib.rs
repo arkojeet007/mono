@@ -19,6 +19,9 @@
 //!
 //! [ADR-286]: ../../../docs/decisions/ADR-276-300.md#adr-286-taskboundary--six-canonical-commands-own-task-state-and-every-host-is-a-thin-wrapper-around-them
 
+mod blocks;
+pub use blocks::top_level_blocks;
+
 use std::path::{Path, PathBuf};
 
 use koru_core::node::{Attr, AttrValue, BlobHash, Node};

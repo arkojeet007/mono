@@ -42,6 +42,9 @@ pub enum Toolset {
     Chat,
     /// Native Koru mini apps.
     MiniApps,
+    /// Folders on disk a workspace holds (*External folder…*): read, and
+    /// written where a folder's owner set it to read and write.
+    Folders,
     /// Bot routines, results and review cards.
     Routines,
     /// Bot memory and seen lists.
@@ -52,7 +55,7 @@ pub enum Toolset {
 
 impl Toolset {
     /// Every toolset, in the order they are listed and named.
-    pub const ALL: [Toolset; 10] = [
+    pub const ALL: [Toolset; 11] = [
         Toolset::Core,
         Toolset::Docs,
         Toolset::Files,
@@ -60,6 +63,7 @@ impl Toolset {
         Toolset::Tasks,
         Toolset::Chat,
         Toolset::MiniApps,
+        Toolset::Folders,
         Toolset::Routines,
         Toolset::Memory,
         Toolset::Bots,
@@ -75,6 +79,7 @@ impl Toolset {
             Toolset::Tasks => "tasks",
             Toolset::Chat => "chat",
             Toolset::MiniApps => "mini-apps",
+            Toolset::Folders => "folders",
             Toolset::Routines => "routines",
             Toolset::Memory => "memory",
             Toolset::Bots => "bots",
@@ -126,6 +131,7 @@ impl Toolset {
             ],
             Toolset::Chat => CHAT_TOOL_NAMES,
             Toolset::MiniApps => crate::mini_apps::NAMES,
+            Toolset::Folders => &crate::external_folders::NAMES,
             Toolset::Routines | Toolset::Memory | Toolset::Bots => &[],
         }
     }
@@ -170,8 +176,10 @@ impl Toolsets {
         Self { on }
     }
 
-    /// Default toolset selection for native Koru Bots (Q4/Q7): eight groups
-    /// enabled; `versions` and `mini-apps` stay off.
+    /// Default toolset selection for native Koru Bots (Q4/Q7): nine groups
+    /// enabled; `versions` and `mini-apps` stay off. `folders` joined on
+    /// 2026-12-22, when the user decided a Bot reaches the folders on disk
+    /// of the workspace it works in as an agent connected through MCP does.
     pub const fn bot_defaults() -> Self {
         Self {
             on: Toolset::Core.bit()
@@ -179,6 +187,7 @@ impl Toolsets {
                 | Toolset::Files.bit()
                 | Toolset::Tasks.bit()
                 | Toolset::Chat.bit()
+                | Toolset::Folders.bit()
                 | Toolset::Routines.bit()
                 | Toolset::Memory.bit()
                 | Toolset::Bots.bit(),
@@ -316,7 +325,7 @@ impl fmt::Display for Toolsets {
 /// 2026-12-03 when every read-only tool began publishing `destructiveHint:
 /// false` for OpenAI's app directory (783 and 1,555 bytes measured).
 #[cfg(test)]
-pub(crate) const BUDGETS: [(Toolset, usize); 10] = [
+pub(crate) const BUDGETS: [(Toolset, usize); 11] = [
     (Toolset::Core, 860),
     (Toolset::Docs, 15_010),
     (Toolset::Files, 2_500),
@@ -329,6 +338,11 @@ pub(crate) const BUDGETS: [(Toolset, usize); 10] = [
     // 11,738 bytes measured 2026-11-20, after the document mini apps; preserve
     // normative oneOf branches. The raise is recorded in MCP.md's Toolsets table.
     (Toolset::MiniApps, 12_900),
+    // Eight tools over folders on disk, four that read and four that change
+    // a folder its owner opened to writing: 4,770 bytes measured 2026-12-22,
+    // budgeted at that plus about 10%. It was 2,410 for the four that read.
+    // Recorded in MCP.md.
+    (Toolset::Folders, 5_250),
     // Measured 2026-12-03 for the supervised M3 external Person Bot surface
     // (`routines`: 512, `memory`: 999, `bots`: 3,201; +<=10% headroom each).
     (Toolset::Routines, 560),
@@ -350,17 +364,19 @@ pub(crate) const REPLY_ENVELOPE_BYTES: usize = 100;
 #[cfg(test)]
 pub(crate) const VIEW_TOOLS_BUDGET: usize = 1_650;
 
-/// The complete Bot-default catalog (43 tools: 14 native workspace/chat reads +
-/// 2 narrowed native page writes + 5 scoped native task/list writes + 20 engine
-/// tools + 2 gateway tools, including `operation_id` on narrowed native page
-/// writes). Updated 2026-12-06 for standalone task and task-list tools (+~10%
-/// headroom).
+/// The complete Bot-default catalog (51 tools: 14 native workspace/chat reads +
+/// 2 narrowed native page writes + 5 scoped native task/list writes + 8 for
+/// folders on disk + 20 engine tools + 2 gateway tools, including
+/// `operation_id` on narrowed native page writes). Raised from 32,000 on
+/// 2026-12-22 for the folder tools (the user's decision that a Bot reaches a
+/// workspace's folders on disk); recorded in MCP.md.
 #[cfg(test)]
-pub(crate) const BOT_DEFAULT_BUDGET: usize = 32_000;
+pub(crate) const BOT_DEFAULT_BUDGET: usize = 37_000;
 
-/// Full page operations and the ten additional wide-task tools.
+/// Full page operations and the ten additional wide-task tools. Raised from
+/// 38,000 on 2026-12-22 for the same eight folder tools.
 #[cfg(test)]
-pub(crate) const BOT_GLOBAL_BUDGET: usize = 38_000;
+pub(crate) const BOT_GLOBAL_BUDGET: usize = 43_000;
 
 /// The whole reply with every toolset on: every toolset's budget, the view
 /// tools' and the envelope.

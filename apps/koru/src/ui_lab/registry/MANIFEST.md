@@ -70,6 +70,13 @@ The text input's story drives three of `InputStyle`'s four constructors;
 aliases have no story yet: the element layer has no setter that paints an
 accent, and the others are L4b's.
 
+Directory workspaces extend the existing tab-host, Explore and search
+records. The tab hosts include the native file editor and file-close
+coordination. Explore owns the directory tree and its workspace chooser,
+and Search owns the directory results interleaved with workspace results.
+The host's directory sessions, rename I/O and detachment receipts are
+classified as supporting code.
+
 ## State of the inventory
 
 Closed at the end of batch 4 (16 November 2026, branch `ui-lab/l1b`): the
@@ -245,21 +252,21 @@ batch's counts.
 <!-- counts:begin -->
 | Count | Value |
 | --- | --- |
-| koru-ui public modules | 62 |
+| koru-ui public modules | 65 |
 | koru-ui private modules | 1 |
 | koru-draw public modules | 22 |
 | koru-draw theme public submodules | 5 |
 | domain crates | 21 |
-| domain crate source files | 410 |
-| domain crate lib.rs modules | 311 |
-| domain crate lib.rs public modules | 134 |
-| domain crate modules excluded | 103 |
+| domain crate source files | 424 |
+| domain crate lib.rs modules | 317 |
+| domain crate lib.rs public modules | 136 |
+| domain crate modules excluded | 105 |
 | app crates baselined | 5 |
-| app source files | 423 |
-| app files baselined | 24 |
-| app modules classified | 326 |
-| app modules excluded | 181 |
-| records: app crates | 68 |
+| app source files | 446 |
+| app files baselined | 31 |
+| app modules classified | 352 |
+| app modules excluded | 193 |
+| records: app crates | 69 |
 | native files: Android | 30 |
 | native files: iOS | 10 |
 | native files: macOS | 1 |
@@ -267,38 +274,38 @@ batch's counts.
 | native views | 30 |
 | native entry points baselined | 32 |
 | records: native platforms | 36 |
-| records | 343 |
+| records | 346 |
 | records: foundations | 61 |
-| records: controls | 90 |
-| records: application compositions | 192 |
+| records: controls | 92 |
+| records: application compositions | 193 |
 | records: domain crates | 119 |
 | kind: token | 25 |
 | kind: primitive | 24 |
-| kind: widget | 60 |
-| kind: support | 73 |
+| kind: widget | 61 |
+| kind: support | 74 |
 | kind: domain composition | 62 |
-| kind: app-local | 63 |
+| kind: app-local | 64 |
 | kind: native adapter | 36 |
-| token values listed | 177 |
-| symbols | 2546 |
+| token values listed | 175 |
+| symbols | 2562 |
 | symbols with typed recipes | 27 |
-| inspector identities | 54 |
-| inspector identity registration sites | 58 |
+| inspector identities | 55 |
+| inspector identity registration sites | 60 |
 | disposition: story exists | 26 |
-| disposition: no story yet | 195 |
-| disposition: nonvisual | 63 |
+| disposition: no story yet | 197 |
+| disposition: nonvisual | 64 |
 | disposition: platform-only | 34 |
 | disposition: boundary | 25 |
 | symbol story: available | 26 |
-| symbol story: no story yet | 460 |
-| symbol story: nonvisual | 1760 |
+| symbol story: no story yet | 463 |
+| symbol story: nonvisual | 1773 |
 | symbol story: platform-only | 134 |
 | symbol story: boundary | 166 |
 | A2UI: component | 11 |
 | A2UI: host-styled | 1 |
 | A2UI: declarable values | 9 |
 | A2UI: host only | 31 |
-| A2UI: not supported | 2494 |
+| A2UI: not supported | 2510 |
 <!-- counts:end -->
 
 Platform cells, by platform and availability: each record says one thing
@@ -307,11 +314,11 @@ about each platform.
 <!-- cells:begin -->
 | Platform | available | existing | shared source | native partial | planned | unavailable | not applicable | native-owned | not audited |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Windows | 26 | 270 | 0 | 0 | 0 | 0 | 37 | 10 | 0 |
-| macOS | 0 | 1 | 294 | 0 | 1 | 4 | 35 | 8 | 0 |
-| Linux | 0 | 0 | 294 | 0 | 0 | 8 | 37 | 3 | 1 |
-| Android | 0 | 19 | 0 | 75 | 13 | 201 | 31 | 3 | 1 |
-| iOS | 0 | 14 | 0 | 55 | 13 | 217 | 37 | 6 | 1 |
+| Windows | 26 | 273 | 0 | 0 | 0 | 0 | 37 | 10 | 0 |
+| macOS | 0 | 1 | 297 | 0 | 1 | 4 | 35 | 8 | 0 |
+| Linux | 0 | 0 | 297 | 0 | 0 | 8 | 37 | 3 | 1 |
+| Android | 0 | 19 | 0 | 75 | 13 | 204 | 31 | 3 | 1 |
+| iOS | 0 | 14 | 0 | 55 | 13 | 220 | 37 | 6 | 1 |
 <!-- cells:end -->
 
 ## Batch 1 — shared APIs and tokens

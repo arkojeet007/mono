@@ -57,7 +57,12 @@ fn f6_rotates_over_the_standing_stops_and_wraps() {
 /// The arrows move within a stop; Enter activates; Escape leaves.
 #[test]
 fn arrows_move_within_a_stop_enter_activates_and_escape_leaves() {
-    koru_features::testing::with(koru_features::Features::ALL_OFF, || {
+    // The Library and Chats: two apps to move between.
+    let two = koru_features::Features {
+        ai: true,
+        ..koru_features::Features::ALL_OFF
+    };
+    koru_features::testing::with(two, || {
         let (mut v, mut workspace) = container();
         assert!(v.key(
             &mut workspace.ws,
@@ -70,11 +75,11 @@ fn arrows_move_within_a_stop_enter_activates_and_escape_leaves() {
         press(&mut v, &mut workspace.ws, NamedKey::F6);
         let shown = NavigatorMode::visible();
         let lead = lead(&v);
-        // Home leads the row; Documents, the active app, is second.
+        // Home leads the row; the Library, the active app, is second.
         let documents = shown
             .iter()
-            .position(|m| *m == NavigatorMode::Documents)
-            .expect("Documents is shown");
+            .position(|m| *m == NavigatorMode::Library)
+            .expect("the Library is shown");
         assert_eq!(
             v.chrome_focus,
             Some(ChromeStop::Apps(documents + lead)),
@@ -205,32 +210,32 @@ fn the_move_chords_move_the_focused_rail_view_and_the_slots_keep_their_digits() 
         );
         assert_eq!(v.chrome_focus, Some(ChromeStop::Apps(lead)));
         assert_eq!(v.explore.rail_modes()[0], NavigatorMode::Chats);
-        // First in the rail, so `Alt+1` — and Documents, one down, `Alt+2`.
+        // First in the rail, so `Alt+1` — and the Library, one down, `Alt+2`.
         assert_eq!(
             v.explore.rail_shortcut(NavigatorMode::Chats),
             Some(koru_keys::ShortcutId::ShowRailView1)
         );
         assert_eq!(
-            v.explore.rail_shortcut(NavigatorMode::Documents),
+            v.explore.rail_shortcut(NavigatorMode::Library),
             Some(koru_keys::ShortcutId::ShowRailView2)
         );
         // The ring stays on Chats while the digits are pressed.
-        assert!(alt_digit(&mut v, &mut workspace.ws, "4"));
+        assert!(alt_digit(&mut v, &mut workspace.ws, "3"));
         assert_eq!(
             v.explore.navigator_mode(),
             NavigatorMode::Tasks,
-            "Chats, Documents, Files, Tasks: the fourth slot"
+            "Chats, Library, Tasks: the third slot"
         );
         assert!(alt_digit(&mut v, &mut workspace.ws, "1"));
         assert_eq!(v.explore.navigator_mode(), NavigatorMode::Chats);
         assert_eq!(v.chrome_focus, Some(ChromeStop::Apps(lead)));
 
-        // Down once: Chats under Documents.
+        // Down once: Chats under the Library.
         let down = Key::Named(NamedKey::ArrowDown);
         assert!(v.key(&mut workspace.ws, &down, None, PRIMARY_SHIFT));
         assert_eq!(
             &v.explore.rail_modes()[..2],
-            &[NavigatorMode::Documents, NavigatorMode::Chats]
+            &[NavigatorMode::Library, NavigatorMode::Chats]
         );
         assert_eq!(v.chrome_focus, Some(ChromeStop::Apps(1 + lead)));
         // Enter shows the view the ring is on, which is the one that moved.
@@ -240,7 +245,7 @@ fn the_move_chords_move_the_focused_rail_view_and_the_slots_keep_their_digits() 
         let mut settings = koru_workspace_host::Settings::default();
         koru_workspace_host::View::capture(&v, &mut settings);
         assert!(
-            settings.rail_order.contains("documents,chats,files"),
+            settings.rail_order.contains("library,chats,tasks"),
             "{}",
             settings.rail_order
         );
@@ -248,7 +253,7 @@ fn the_move_chords_move_the_focused_rail_view_and_the_slots_keep_their_digits() 
         // The digits stayed with the slots: Chats is second now, so `Alt+2`.
         assert!(press(&mut v, &mut workspace.ws, NamedKey::Escape));
         assert!(alt_digit(&mut v, &mut workspace.ws, "1"));
-        assert_eq!(v.explore.navigator_mode(), NavigatorMode::Documents);
+        assert_eq!(v.explore.navigator_mode(), NavigatorMode::Library);
         assert!(alt_digit(&mut v, &mut workspace.ws, "2"));
         assert_eq!(v.explore.navigator_mode(), NavigatorMode::Chats);
         assert_eq!(
@@ -268,9 +273,9 @@ fn alt_digit(v: &mut MainView, ws: &mut WorkspaceDoc, digit: &str) -> bool {
 }
 
 /// **A hidden view takes no slot, so the digits count only what is drawn.**
-/// With Tasks and Koru AI's Chats on alone, the rail is Documents, Files,
-/// Tasks, Chats — and with Tasks off it is Documents, Files, Chats, so
-/// Chats is `Alt+3`. A digit with no view in its slot falls through to the
+/// With Tasks and Koru AI's Chats on alone, the rail is the Library, Tasks,
+/// Chats — and with Tasks off it is the Library and Chats, so Chats is
+/// `Alt+2`. A digit with no view in its slot falls through to the
 /// tab as an unbound key would: nothing is shown and nothing is claimed.
 #[test]
 fn a_hidden_view_takes_no_slot_and_an_empty_slots_digit_falls_through() {
@@ -283,22 +288,18 @@ fn a_hidden_view_takes_no_slot_and_an_empty_slots_digit_falls_through() {
         let (mut v, mut workspace) = container();
         assert_eq!(
             v.explore.rail_modes(),
-            [
-                NavigatorMode::Documents,
-                NavigatorMode::Files,
-                NavigatorMode::Chats
-            ]
+            [NavigatorMode::Library, NavigatorMode::Chats]
         );
-        assert!(alt_digit(&mut v, &mut workspace.ws, "3"));
+        assert!(alt_digit(&mut v, &mut workspace.ws, "2"));
         assert_eq!(v.explore.navigator_mode(), NavigatorMode::Chats);
         assert_eq!(
             v.explore.rail_shortcut(NavigatorMode::Chats),
-            Some(koru_keys::ShortcutId::ShowRailView3)
+            Some(koru_keys::ShortcutId::ShowRailView2)
         );
         assert_eq!(v.explore.rail_shortcut(NavigatorMode::Tasks), None);
         assert!(
-            !alt_digit(&mut v, &mut workspace.ws, "4"),
-            "the fourth slot is empty: the key is not the container's"
+            !alt_digit(&mut v, &mut workspace.ws, "3"),
+            "the third slot is empty: the key is not the container's"
         );
         assert_eq!(v.explore.navigator_mode(), NavigatorMode::Chats);
     });
@@ -477,7 +478,7 @@ fn shift_f6_walks_the_same_stops_backwards_in_every_mode() {
             v.key(ws, &Key::Named(NamedKey::F6), None, ModifiersState::SHIFT)
         };
         for mode in [
-            NavigatorMode::Documents,
+            NavigatorMode::Library,
             NavigatorMode::Chats,
             NavigatorMode::Bots,
         ] {
@@ -571,7 +572,7 @@ fn shift_f6_as_a_keyboard_sends_it_walks_a_bot_tab_backwards_in_every_mode() {
             v.release_tab_keyboard();
         };
         for mode in [
-            NavigatorMode::Documents,
+            NavigatorMode::Library,
             NavigatorMode::Chats,
             NavigatorMode::Bots,
         ] {

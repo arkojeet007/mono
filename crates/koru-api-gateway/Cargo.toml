@@ -45,11 +45,29 @@ koru-session-protocol = { path = "../koru-session-protocol" }
 # The settings authority. This process hosts it: it resolves the locations and
 # hands it down once, before serving.
 koru-settings = { path = "../koru-settings" }
+koru-search = { path = "../koru-search" }
 serde_json.workspace = true
+blake3.workspace = true
+ignore = "=0.4.25"
 tokio.workspace = true
 tracing.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+# **The Shell's Recycle Bin is COM**, which `windows-sys` does not bind: moving
+# an external folder's item there (`directory_fs/mutations/recycle.rs`) goes
+# through `IFileOperation` and a progress sink of this crate's own. Both are
+# already in the tree at this version (`koru-workspace-host`); `windows-core`
+# is named because `#[implement]` expands to `windows_core::` paths.
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+] }
+windows-core = "0.62.2"
+
 [dev-dependencies]
+koru-sqlite = { path = "../koru-sqlite" }
 # **What is left is what the colocated tests need**, which is much less than
 # before: the six integration suites that lived in `tests/` moved to
 # `apps/koru-agent/tests/` with the executable they spawned, in Plan 7 of the
@@ -61,3 +79,5 @@ tracing.workspace = true
 # asked to; `cfg(test)` in this crate cannot reach a dependency's build.
 koru-events-server = { path = "../../apps/koru-events-server", features = ["no-sink"] }
 tempfile.workspace = true
+# Opt-in in-process HTTP acceptance example; no listener or production bypass.
+tower = { version = "0.5", features = ["util"] }

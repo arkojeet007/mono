@@ -21,6 +21,10 @@ pub(super) enum UtilitySpot {
     Inbox,
     Welcome,
     Settings(koru_settings_ui::PageId),
+    /// **Home**: the folder page of the workspace's top level. A folder's
+    /// page is a document stop — the folder is a document — but Home is no
+    /// document, so it is a page of the window's own, as Welcome is.
+    Home,
 }
 
 /// One place in the workspace, as back and forward understand it.
@@ -82,6 +86,16 @@ pub(super) struct Spot {
     /// one. `doc` and `row` carry the tab's own id, as on a run stop, and
     /// `scroll` is the conversation's.
     pub chat: Option<koru_ai_ui::ChatId>,
+    /// **The external folder whose page this stop was on**, or `None` for
+    /// anything else: the window's key for the folder on disk
+    /// (`MainView::disk_place_target`), so the stop stays a small value.
+    ///
+    /// A chat's shape, for a chat's reason: the page of a folder on disk is
+    /// a place — a card in it opens a file where the page stood — but it
+    /// holds no document and no row. Without this, Back from a file a card
+    /// opened went past the grid it was opened from. `doc` and `row` carry
+    /// the tab's own id, and `scroll` is the grid's.
+    pub disk: Option<u32>,
     /// **The terminal / agent session this stop was on**, or `None` for
     /// anything else.
     ///
@@ -138,6 +152,7 @@ impl MainView {
             TabView::Welcome(_) => Some(UtilitySpot::Welcome),
             TabView::BotQueue(_) => Some(UtilitySpot::Inbox),
             TabView::Settings(view) => Some(UtilitySpot::Settings(view.page())),
+            TabView::Library(page) if page.is_home() => Some(UtilitySpot::Home),
             _ => None,
         };
         if let Some(utility) = utility {
@@ -151,6 +166,7 @@ impl MainView {
                 tasks: None,
                 run: None,
                 chat: None,
+                disk: None,
                 session: None,
                 code_worktree: None,
                 doc: stand_in,
@@ -179,6 +195,7 @@ impl MainView {
                 tasks: Some(page.target()),
                 run: None,
                 chat: None,
+                disk: None,
                 session: None,
                 code_worktree: None,
                 doc: stand_in,
@@ -205,6 +222,7 @@ impl MainView {
                 tasks: None,
                 run: Some(run),
                 chat: None,
+                disk: None,
                 session: None,
                 code_worktree: None,
                 doc: stand_in,
@@ -227,6 +245,7 @@ impl MainView {
                 tasks: Some(crate::panes::explore::rail::RailTarget::Reminders),
                 run: None,
                 chat: None,
+                disk: None,
                 session: None,
                 code_worktree: None,
                 doc: stand_in,
@@ -251,6 +270,7 @@ impl MainView {
                 tasks: None,
                 run: None,
                 chat: Some(chat),
+                disk: None,
                 session: None,
                 code_worktree: None,
                 doc: stand_in,
@@ -258,6 +278,31 @@ impl MainView {
                 caret: 0,
                 selection: None,
                 scroll: view.conversation_scroll(),
+            });
+        }
+        // **An external folder's page is a place** too, named by the folder
+        // on disk: there is no document behind it.
+        if let TabView::Library(page) = &tab.view
+            && let Some(place) = page.disk_place
+        {
+            let stand_in = NodeId::from_uuid(uuid::Uuid::from_u64_pair(0, tab.id));
+            return Some(Spot {
+                utility: None,
+                profile: route.map(|route| route.0),
+                workspace: route.map(|route| route.1),
+                document: None,
+                tab: tab.id,
+                tasks: None,
+                run: None,
+                chat: None,
+                disk: Some(place),
+                session: None,
+                code_worktree: None,
+                doc: stand_in,
+                row: stand_in,
+                caret: 0,
+                selection: None,
+                scroll: tab.view.scroll(),
             });
         }
         // **A terminal / agent session tab is a place**, identified by its live
@@ -276,6 +321,7 @@ impl MainView {
                 tasks: None,
                 run: None,
                 chat: None,
+                disk: None,
                 session: Some(session),
                 code_worktree: None,
                 doc: stand_in,
@@ -302,6 +348,7 @@ impl MainView {
                 tasks: None,
                 run: None,
                 chat: None,
+                disk: None,
                 session: None,
                 code_worktree: Some((view.project_id(), wt_node)),
                 doc: stand_in,
@@ -312,6 +359,31 @@ impl MainView {
             });
         }
         let doc = tab.view.root()?;
+        // **A folder's page is a place**: the folder is a document, and its
+        // page is where a card click leaves from. Without this arm the `else`
+        // below forgot it, and Back from the folder or page a card opened
+        // went past the grid it was opened from. No row and no caret: the
+        // grid's scroll is all there is to put back.
+        if let TabView::Library(_) = &tab.view {
+            return Some(Spot {
+                utility: None,
+                profile: route.map(|route| route.0),
+                workspace: tab.home.or(route.map(|route| route.1)),
+                document: tab.document,
+                tab: tab.id,
+                tasks: None,
+                run: None,
+                chat: None,
+                disk: None,
+                session: None,
+                code_worktree: None,
+                doc,
+                row: doc,
+                caret: 0,
+                selection: None,
+                scroll: tab.view.scroll(),
+            });
+        }
         let TabView::Leaf(leaf) = &tab.view else {
             return None;
         };
@@ -334,6 +406,7 @@ impl MainView {
             tasks: None,
             run: None,
             chat: None,
+            disk: None,
             session: None,
             code_worktree: None,
             doc,
@@ -387,6 +460,15 @@ impl MainView {
     /// would walk Back into the bin; `step_history` already skips rather than
     /// stops, so refusing here is all it takes.
     pub(super) fn restore_spot(&mut self, ws: &WorkspaceDoc, spot: Spot) -> bool {
+        if spot.utility == Some(UtilitySpot::Home) {
+            self.restoring = true;
+            let restored = self.restore_home(spot.tab);
+            if restored {
+                self.tabs_mut().active_view().set_scroll(spot.scroll);
+            }
+            self.restoring = false;
+            return restored;
+        }
         if let Some(utility) = spot.utility {
             self.restoring = true;
             let found = self.panes.iter_groups().find_map(|(path, group)| {
@@ -419,6 +501,7 @@ impl MainView {
                     UtilitySpot::Settings(_) => {
                         self.open_settings_tab();
                     }
+                    UtilitySpot::Home => unreachable!("answered above"),
                 }
             }
             if let (UtilitySpot::Settings(page), TabView::Settings(view)) =
@@ -465,6 +548,38 @@ impl MainView {
         if let Some(run) = spot.run {
             self.restoring = true;
             let opened = self.open_run_tab(run);
+            if opened {
+                self.tabs_mut().active_view().set_scroll(spot.scroll);
+            }
+            self.restoring = false;
+            return opened;
+        }
+        // **An external folder's page is answered here**: the tab the stop
+        // was made in comes to the front when it is still there, and the
+        // folder's page is shown in it — or beside it, when it now holds
+        // something it would lose.
+        if let Some(place) = spot.disk {
+            let Some(folder) = self.disk_place_target(place) else {
+                return false;
+            };
+            // A folder that was removed since, or is another workspace's:
+            // Back and Forward step over it.
+            if !self.directory_root_active(folder.root) {
+                return false;
+            }
+            self.restoring = true;
+            let found = self.panes.iter_groups().find_map(|(path, group)| {
+                group
+                    .tabs()
+                    .iter()
+                    .position(|t| t.id == spot.tab)
+                    .map(|i| (path, i))
+            });
+            if let Some((path, i)) = found {
+                self.panes.set_focus(path);
+                self.select(i);
+            }
+            let opened = self.show_disk_folder(folder);
             if opened {
                 self.tabs_mut().active_view().set_scroll(spot.scroll);
             }
@@ -629,6 +744,48 @@ impl MainView {
         }
         self.restoring = false;
         ok
+    }
+
+    /// Back on Home: the tab the stop was made in, showing Home again. A card
+    /// opened in that tab replaced Home in it, so the tab is put back on Home
+    /// — the way Back re-points a tab a card click re-pointed. A tab since
+    /// closed, or now holding something Back must not replace, leaves Home a
+    /// tab of its own. `false` with no workspace: Home is a workspace's.
+    fn restore_home(&mut self, tab_id: u64) -> bool {
+        if self.current_workspace().is_none() {
+            return false;
+        }
+        let found = self.panes.iter_groups().find_map(|(path, group)| {
+            group
+                .tabs()
+                .iter()
+                .position(|tab| tab.id == tab_id)
+                .map(|index| (path, index))
+        });
+        if let Some((path, index)) = found {
+            self.panes.set_focus(path);
+            self.select(index);
+            let tab = self.tabs().active_tab();
+            if matches!(&tab.view, TabView::Library(page) if page.is_home()) {
+                return true;
+            }
+            if tab.is_reusable() {
+                let home = self.library_home_tab();
+                let tab = self.tabs_mut().active_mut();
+                tab.view = home.view;
+                tab.label = home.label;
+                tab.document = None;
+                tab.invalidate_size();
+                self.mark_tab_widths_stale();
+                return true;
+            }
+        }
+        let home = self.library_home_tab();
+        self.tabs_mut().push(home);
+        self.mark_tab_widths_stale();
+        self.size_visible_groups();
+        self.ensure_tab_visible(self.tabs().active());
+        true
     }
 
     /// Back on a chat: the tab the stop was made in while it still shows

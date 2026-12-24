@@ -48,7 +48,11 @@ impl WelcomeView {
         let max_scroll = (laid.bottom - vh).max(0.0);
         self.scroll = self.scroll.clamp(0.0, max_scroll);
         let ui = Interaction {
-            hot: Self::target_at(&laid, self.pointer.0, self.pointer.1 + self.scroll),
+            hot: self
+                .accent_popover
+                .is_none()
+                .then(|| Self::target_at(&laid, self.pointer.0, self.pointer.1 + self.scroll))
+                .flatten(),
             focus: self.focus,
         };
         let p = theme::p();
@@ -110,6 +114,18 @@ impl WelcomeView {
             let over = geom.in_gutter(self.pointer.0, self.pointer.1);
             koru_ui::scrollbar::draw(canvas, vp_root, geom, over);
         }
+        if let Some(open) = self.accent_popover.as_mut() {
+            if let Some((_, rect)) = laid
+                .hits
+                .iter()
+                .find(|(target, _)| *target == Target::QuickAccentCustom)
+            {
+                open.popover
+                    .set_anchor(Rect::new(rect.x, rect.y - self.scroll, rect.w, rect.h));
+            }
+            open.popover
+                .draw(canvas, vp_root, &mut self.engine, self.viewport);
+        }
         self.drawn = drawn;
         self.laid = Some(laid);
     }
@@ -159,6 +175,17 @@ impl WelcomeView {
                         root,
                         option.rect,
                         Some(*color),
+                        option.chosen,
+                        hot,
+                        focused,
+                        1.0,
+                    ),
+                    layout::QuickLook::CustomSwatch(color) => Swatch::draw_custom(
+                        canvas,
+                        root,
+                        &mut self.engine,
+                        option.rect,
+                        *color,
                         option.chosen,
                         hot,
                         focused,

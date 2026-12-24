@@ -45,6 +45,7 @@ fn row(index: u64, text: &str, wrapped_to_next: bool) -> TerminalRow {
         index: RowIndex(index),
         cells,
         wrapped_to_next,
+        hyperlinks: Vec::new(),
     }
 }
 
@@ -629,4 +630,225 @@ fn single_click_and_typing_do_not_block_ctrl_c_interrupt() {
         view.interaction_mut().intents.last(),
         Some(&TerminalIntent::Raw(RawCommand::Interrupt))
     );
+}
+
+#[test]
+fn hovering_and_clicking_terminal_links_opens_without_reshaping_or_blocking_drag_selection() {
+    use koru_session_protocol::TerminalHyperlink;
+    use koru_session_view::PaintRecord;
+
+    let mut osc_row = row(2, "Open CI run now", false);
+    osc_row.hyperlinks.push(TerminalHyperlink {
+        first_column: ColumnIndex(5),
+        columns: 6,
+        uri: "https://github.com/koruworks/mono/actions/runs/50962780850".into(),
+        id: None,
+    });
+    let snap = RenderSnapshot {
+        session_id: SessionId::mint(),
+        terminal_generation: TerminalGeneration::new(1).unwrap(),
+        viewport_generation: ViewportGeneration::new(1).unwrap(),
+        sequence: StreamSequence::new(1).unwrap(),
+        viewport: RowRange {
+            first: RowIndex(0),
+            count: 3,
+        },
+        size: GridSize::new(32, 3).unwrap(),
+        rows: vec![
+            row(0, "Visit https://example.com/very/l", true),
+            row(1, "ong/path?a=1&b=2 today.         ", false),
+            osc_row,
+        ],
+        cursor: CursorState {
+            row: RowIndex(2),
+            column: ColumnIndex(0),
+            shape: CursorShape::Block,
+            blinking: false,
+        },
+        modes: TerminalModes::default(),
+        attention: AttentionState::default(),
+    };
+    let mut view = TerminalView::new(Recorder::default());
+    view.set_visible_rows(RowRange {
+        first: RowIndex(0),
+        count: 3,
+    });
+    view.apply(RenderUpdate::Snapshot { snapshot: snap })
+        .unwrap();
+
+    // Prime row cache before hovering.
+    let mut engine = TextEngine::new();
+    let mut scene = Scene::new();
+    let initial = view.draw(
+        &mut engine,
+        &mut scene,
+        Affine::IDENTITY,
+        Rect::new(0.0, 0.0, 600.0, 120.0),
+        1.0,
+    );
+    assert_eq!(initial.rows_shaped, 3);
+
+    // Moving onto a wrapped URL marks it hovered and redraws with zero reshaping.
+    let on_wrapped = CellPoint {
+        row: RowIndex(0),
+        column: ColumnIndex(10),
+    };
+    assert!(view.pointer_hover(Some(on_wrapped)));
+    assert_eq!(
+        view.hovered_link().map(|link| link.url.as_str()),
+        Some("https://example.com/very/long/path?a=1&b=2")
+    );
+    // Moving to another cell on the same wrapped URL costs no redraw.
+    assert!(!view.pointer_hover(Some(CellPoint {
+        row: RowIndex(1),
+        column: ColumnIndex(3),
+    })));
+    let mut scene = Scene::new();
+    let hover_draw = view.draw(
+        &mut engine,
+        &mut scene,
+        Affine::IDENTITY,
+        Rect::new(0.0, 0.0, 600.0, 120.0),
+        1.0,
+    );
+    assert_eq!(
+        hover_draw.rows_shaped, 0,
+        "link hover must never reshape rows"
+    );
+    assert_eq!(
+        view.paint_records()
+            .iter()
+            .filter(|record| matches!(record, PaintRecord::LinkHover { .. }))
+            .count(),
+        2,
+        "both wrapped rows of the hovered link paint hover underlines"
+    );
+
+    // Plain click (press + release without drag) opens the wrapped URL.
+    let pressed = view.pointer_press(
+        on_wrapped,
+        MouseButton::Left,
+        PointerModifiers::default(),
+        1,
+    );
+    assert!(pressed.handled);
+    assert_eq!(pressed.open_url, None);
+    let released = view.pointer_release(on_wrapped, MouseButton::Left, PointerModifiers::default());
+    assert_eq!(
+        released.open_url.as_deref(),
+        Some("https://example.com/very/long/path?a=1&b=2")
+    );
+    assert!(view.selected_text().is_none());
+
+    // Dragging across the link selects text instead of opening it.
+    view.pointer_press(
+        on_wrapped,
+        MouseButton::Left,
+        PointerModifiers::default(),
+        1,
+    );
+    let dragged = view.pointer_drag(
+        CellPoint {
+            row: RowIndex(0),
+            column: ColumnIndex(15),
+        },
+        PointerModifiers::default(),
+    );
+    assert!(dragged.redraw);
+    let released = view.pointer_release(
+        CellPoint {
+            row: RowIndex(0),
+            column: ColumnIndex(15),
+        },
+        MouseButton::Left,
+        PointerModifiers::default(),
+    );
+    assert_eq!(released.open_url, None);
+    assert_eq!(view.selected_text().as_deref(), Some("s://ex"));
+
+    // Clicking an OSC 8 link opens its hidden target URI.
+    let on_osc8 = CellPoint {
+        row: RowIndex(2),
+        column: ColumnIndex(6),
+    };
+    view.pointer_press(on_osc8, MouseButton::Left, PointerModifiers::default(), 1);
+    let released = view.pointer_release(on_osc8, MouseButton::Left, PointerModifiers::default());
+    assert_eq!(
+        released.open_url.as_deref(),
+        Some("https://github.com/koruworks/mono/actions/runs/50962780850")
+    );
+
+    // Releasing after moving off the link cancels opening.
+    view.pointer_press(on_osc8, MouseButton::Left, PointerModifiers::default(), 1);
+    let cancelled = view.pointer_release(
+        CellPoint {
+            row: RowIndex(2),
+            column: ColumnIndex(0),
+        },
+        MouseButton::Left,
+        PointerModifiers::default(),
+    );
+    assert_eq!(cancelled.open_url, None);
+}
+
+#[test]
+fn clicking_a_link_opens_even_when_mouse_reporting_is_enabled_while_wheel_still_reports() {
+    let modes = TerminalModes {
+        mouse_reporting: true,
+        mouse_tracking: MouseTrackingMode::Drag,
+        mouse_encoding: MouseEncoding::Sgr,
+        ..TerminalModes::default()
+    };
+    let snap = RenderSnapshot {
+        session_id: SessionId::mint(),
+        terminal_generation: TerminalGeneration::new(1).unwrap(),
+        viewport_generation: ViewportGeneration::new(1).unwrap(),
+        sequence: StreamSequence::new(1).unwrap(),
+        viewport: RowRange {
+            first: RowIndex(0),
+            count: 1,
+        },
+        size: GridSize::new(40, 1).unwrap(),
+        rows: vec![row(0, "Run https://github.com/koruworks/mono ok", false)],
+        cursor: CursorState {
+            row: RowIndex(0),
+            column: ColumnIndex(0),
+            shape: CursorShape::Block,
+            blinking: false,
+        },
+        modes,
+        attention: AttentionState::default(),
+    };
+    let mut view = TerminalView::new(Recorder::default());
+    view.set_visible_rows(RowRange {
+        first: RowIndex(0),
+        count: 1,
+    });
+    view.apply(RenderUpdate::Snapshot { snapshot: snap })
+        .unwrap();
+
+    let on_url = CellPoint {
+        row: RowIndex(0),
+        column: ColumnIndex(10),
+    };
+    let pressed = view.pointer_press(on_url, MouseButton::Left, PointerModifiers::default(), 1);
+    assert!(pressed.handled);
+    assert!(
+        view.interaction_mut().intents.is_empty(),
+        "clicking a link must not send a stray mouse press to a mouse-reporting TUI"
+    );
+    let released = view.pointer_release(on_url, MouseButton::Left, PointerModifiers::default());
+    assert_eq!(
+        released.open_url.as_deref(),
+        Some("https://github.com/koruworks/mono")
+    );
+    assert!(view.interaction_mut().intents.is_empty());
+
+    // Wheel scrolling over the link still reports to the TUI.
+    let wheeled = view.wheel(on_url, 1, PointerModifiers::default());
+    assert!(wheeled.handled);
+    assert!(matches!(
+        view.interaction_mut().intents.last(),
+        Some(TerminalIntent::Raw(RawCommand::SendMouse { .. }))
+    ));
 }

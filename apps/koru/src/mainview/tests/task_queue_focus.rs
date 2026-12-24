@@ -67,14 +67,14 @@ fn tasks_sidebar_chord_focuses_toggles_and_navigates_from_open_or_closed() {
 }
 
 #[test]
-fn alt_three_enters_queue_navigation_from_a_document_with_open_or_closed_sidebar() {
+fn alt_two_enters_queue_navigation_from_a_document_with_open_or_closed_sidebar() {
     for initially_open in [false, true] {
         let (mut view, mut workspace) = on_document();
         if view.sidebar.is_open() != initially_open {
             view.toggle_sidebar();
         }
         view.explore.clear_focus();
-        chord(&mut view, &mut workspace, "3", koru_keys::VIEW);
+        chord(&mut view, &mut workspace, "2", koru_keys::VIEW);
         assert_eq!(view.sidebar.is_open(), initially_open);
         assert_eq!(view.explore_preview, !initially_open);
         assert!(view.explore.showing_tasks());

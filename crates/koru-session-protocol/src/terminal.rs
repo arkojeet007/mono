@@ -194,6 +194,15 @@ pub struct TerminalCell {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TerminalHyperlink {
+    pub first_column: ColumnIndex,
+    pub columns: u16,
+    pub uri: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TerminalRow {
     /// Stable retained-row coordinate, never an emulator-relative line index.
     pub index: RowIndex,
@@ -201,6 +210,24 @@ pub struct TerminalRow {
     /// The terminal's logical line continues directly into the next grid row.
     #[serde(default)]
     pub wrapped_to_next: bool,
+    /// OSC 8 hyperlink spans present on this row, ordered by `first_column`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hyperlinks: Vec<TerminalHyperlink>,
+}
+
+impl TerminalRow {
+    /// Clamp this row's cells and OSC 8 hyperlink spans to `columns`.
+    pub fn truncate_columns(&mut self, columns: u16) {
+        self.cells.truncate(usize::from(columns));
+        self.hyperlinks.retain_mut(|link| {
+            if link.first_column.0 >= columns {
+                return false;
+            }
+            let remaining = columns - link.first_column.0;
+            link.columns = link.columns.min(remaining);
+            link.columns > 0
+        });
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

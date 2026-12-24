@@ -1320,6 +1320,22 @@ impl koru_window::WindowApp for Host {
         on_agent!(self, |agent| agent.moved(position))
     }
     fn wake(&mut self, event: Self::Event) -> bool {
+        if matches!(
+            &event,
+            AgentEvent::Tray(
+                crate::event::TrayAsk::RegisterDirectoryIntegration
+                    | crate::event::TrayAsk::UnregisterDirectoryIntegration
+            )
+        ) {
+            if let Some(tray) = &mut self.tray {
+                tray.directory_integration_pending();
+            }
+        }
+        if let AgentEvent::DirectoryIntegrationChanged(state) = &event {
+            if let Some(tray) = &mut self.tray {
+                tray.set_directory_integration(state);
+            }
+        }
         if let Some(command) = reminder_command(&event) {
             // Flag-only, bounded and non-blocking; Store reconciliation stays
             // on the reminder worker.

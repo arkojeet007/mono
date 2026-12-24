@@ -23,7 +23,12 @@
 mod floating;
 pub use floating::FloatingWindow;
 
+use crate::directory_roots::session::{FileTabRef, FolderMentions, RecentFiles};
+use crate::library_view::{LastOpened, LibraryViews};
+mod directory_cleanup;
+mod directory_rename;
 use koru_settings::FontSetting;
+use koru_store_core::directory_roots::{DirectoryPath, DirectoryRootId};
 use std::fs;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
@@ -51,6 +56,11 @@ use koru_voice_models::ModelTier;
 // a handful of tabs on a save path can well afford.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TabRef {
+    /// A device-local file binding. Never a native document or an absolute path.
+    DirectoryFile {
+        root: DirectoryRootId,
+        relative_path: DirectoryPath,
+    },
     /// The welcome screen — recents, and the ways in.
     Welcome,
     /// A node, opened by whatever view its kind calls for.
@@ -380,6 +390,12 @@ impl TasksTabRef {
 impl TabRef {
     fn to_storage(&self) -> String {
         match self {
+            Self::DirectoryFile {
+                root,
+                relative_path,
+            } => FileTabRef::new(*root, relative_path.clone())
+                .map(|file| file.to_storage())
+                .unwrap_or_default(),
             Self::Welcome => "welcome".to_string(),
             Self::Workspaces => "workspaces".to_string(),
             Self::ManageProfiles => "profiles".to_string(),
@@ -431,6 +447,13 @@ impl TabRef {
 
     fn parse(s: &str) -> Option<Self> {
         match s {
+            token if token.starts_with("dirfile:") => FileTabRef::parse(token).map(|file| {
+                let (root, relative_path) = file.into_parts();
+                Self::DirectoryFile {
+                    root,
+                    relative_path,
+                }
+            }),
             "welcome" => Some(Self::Welcome),
             "workspaces" => Some(Self::Workspaces),
             "profiles" => Some(Self::ManageProfiles),
@@ -1164,6 +1187,18 @@ pub struct Settings {
     /// switch and is resolved through the store rather than against whichever
     /// document happens to be under the caret.
     pub recents: Vec<DocumentId>,
+    /// Independent local file recents, bounded independently of native documents.
+    pub directory_recents: RecentFiles,
+    /// The folders on disk this device's documents mention, by the id each
+    /// mention's pill carries. Local, like the recents: a document never
+    /// says where a folder is.
+    pub directory_mentions: FolderMentions,
+    /// How each folder's page is looked at on this device: grid or list,
+    /// and its sort (Library PLAN.final §5.3). Local, like the recents.
+    pub library_views: LibraryViews,
+    /// When each page, canvas or file was last opened on this device: what
+    /// the Library's *Last opened* sort reads (PLAN.final §5.5). Local.
+    pub library_opened: LastOpened,
     /// The last clear of Recent this window acted on, as the gateway told it;
     /// `0` is none. Clearing is profile-wide and can happen while the window
     /// is closed, so it is compared when the window opens. A token: equal or
@@ -1239,6 +1274,8 @@ pub struct Settings {
     /// workspace. Kept out of Loro because usage ranking is a preference, not
     /// collaborative document state.
     pub emoji_recents: Vec<String>,
+    /// Confirmed custom colors, local to this profile like emoji recents.
+    pub color_history: koru_ui::color_popover::ColorHistory,
     /// Preferred Fitzpatrick tone applied when inserting a tone-capable emoji
     /// from the picker. Token names match `koru_editor::emoji::skin_tone_token`.
     pub emoji_skin_tone: String,
@@ -1298,6 +1335,20 @@ pub struct Settings {
     /// its default order, and drops the line on its next save. Empty — the
     /// default order — writes no line.
     pub rail_order: String,
+    /// **Manual order of Git worktrees per project, on this device**: the
+    /// `code_worktree_order=` line, opaque single-line JSON owned by
+    /// `apps/koru`'s `code::order`. Device-local because worktrees live on
+    /// this machine's filesystem. Empty writes no line; older builds ignore it.
+    pub code_worktree_order: String,
+    /// **Manual order of sessions inside each worktree / project, on this
+    /// device**: the `code_session_order=` line, opaque single-line JSON owned
+    /// by `apps/koru`'s `code::order`. Empty writes no line; older builds
+    /// ignore it.
+    pub code_session_order: String,
+    /// **Whether the Projects sidebar hides worktrees with no active
+    /// sessions, on this device**: `code_hide_inactive=1` when enabled, omitted
+    /// when off so older builds ignore it cleanly.
+    pub code_hide_inactive: bool,
 }
 
 /// Settings loaded before the Store has supplied a real Profile identity.
@@ -1690,6 +1741,10 @@ impl Default for Settings {
             bot_tab_appearances: Default::default(),
             sessions: Vec::new(),
             recents: Vec::new(),
+            directory_recents: RecentFiles::default(),
+            directory_mentions: FolderMentions::default(),
+            library_views: LibraryViews::default(),
+            library_opened: LastOpened::default(),
             recents_cleared_at_ms: 0,
             pinned_tabs: Vec::new(),
             pinned_tab: None,
@@ -1710,6 +1765,7 @@ impl Default for Settings {
             doc_view_prefs: Vec::new(),
             popout_close: PopoutClose::default(),
             emoji_recents: Vec::new(),
+            color_history: Default::default(),
             // Empty, not `"default"` — the registry's default, which
             // `koru_editor::emoji::parse_skin_tone` reads as the default tone
             // anyway. `crate::preferences::tests` pins the two together, so a
@@ -1722,6 +1778,9 @@ impl Default for Settings {
             chat_replies: String::new(),
             bot_setup: String::new(),
             rail_order: String::new(),
+            code_worktree_order: String::new(),
+            code_session_order: String::new(),
+            code_hide_inactive: false,
         }
     }
 }
@@ -2698,6 +2757,10 @@ impl Settings {
                         .take(MAX_RECENTS)
                         .collect();
                 }
+                "directory_recents" => s.directory_recents = RecentFiles::parse(value),
+                "directory_mentions" => s.directory_mentions = FolderMentions::parse(value),
+                "library_views" => s.library_views = LibraryViews::parse(value),
+                "library_opened" => s.library_opened = LastOpened::parse(value),
                 "recents_cleared_at_ms" => {
                     s.recents_cleared_at_ms = value.trim().parse().unwrap_or(0);
                 }
@@ -2763,6 +2826,9 @@ impl Settings {
                     }
                 }
                 "show_archived" => s.show_archived = value == "true",
+                "color_history" => {
+                    s.color_history = koru_ui::color_popover::ColorHistory::parse(value);
+                }
                 // **Relocated here from `preferences.conf` (ADR-266).** Neither
                 // is a preference: one is a usage ranking the picker derives,
                 // the other is where a file dialog last was. They belong to the
@@ -2786,6 +2852,10 @@ impl Settings {
                 "bot_setup" => s.bot_setup = value.to_owned(),
                 // Read whole and untouched too: its reader is the rail's.
                 "rail_order" => s.rail_order = value.to_owned(),
+                // Read whole and untouched: their reader is Koru Projects' sidebar.
+                "code_worktree_order" => s.code_worktree_order = value.to_owned(),
+                "code_session_order" => s.code_session_order = value.to_owned(),
+                "code_hide_inactive" => s.code_hide_inactive = value == "1" || value == "true",
                 _ => {}
             }
         }
@@ -3005,11 +3075,40 @@ impl Settings {
         }
         let recents: Vec<String> = self.recents.iter().map(DocumentId::to_storage).collect();
         out.push_str(&format!("recents={}\n", recents.join(",")));
+        out.push_str(&format!(
+            "directory_recents={}\n",
+            self.directory_recents.to_storage()
+        ));
+        // Written only when there is one: a file with no mention is the file
+        // it was before mentions existed.
+        if !self.directory_mentions.is_empty() {
+            out.push_str(&format!(
+                "directory_mentions={}\n",
+                self.directory_mentions.to_storage()
+            ));
+        }
+        // The Library's two records, each written only once it holds
+        // something, for the same reason.
+        if !self.library_views.is_empty() {
+            out.push_str(&format!(
+                "library_views={}\n",
+                self.library_views.to_storage()
+            ));
+        }
+        if !self.library_opened.is_empty() {
+            out.push_str(&format!(
+                "library_opened={}\n",
+                self.library_opened.to_storage()
+            ));
+        }
         if self.recents_cleared_at_ms != 0 {
             out.push_str(&format!(
                 "recents_cleared_at_ms={}\n",
                 self.recents_cleared_at_ms
             ));
+        }
+        if self.color_history != Default::default() {
+            out.push_str(&format!("color_history={}\n", self.color_history.encode()));
         }
         // The two that came *in* from `preferences.conf` (ADR-266). Written
         // only when they hold something, so a fresh session file does not grow
@@ -3031,6 +3130,18 @@ impl Settings {
         }
         if !self.rail_order.is_empty() {
             out.push_str(&format!("rail_order={}\n", self.rail_order));
+        }
+        if !self.code_worktree_order.is_empty() {
+            out.push_str(&format!(
+                "code_worktree_order={}\n",
+                self.code_worktree_order
+            ));
+        }
+        if !self.code_session_order.is_empty() {
+            out.push_str(&format!("code_session_order={}\n", self.code_session_order));
+        }
+        if self.code_hide_inactive {
+            out.push_str("code_hide_inactive=1\n");
         }
         // One line per workspace, and none at all for a workspace with nothing
         // shut — so the file does not grow a row for every workspace you have
@@ -3166,6 +3277,10 @@ impl Settings {
         out
     }
 }
+
+#[cfg(test)]
+#[path = "settings/directory_tests.rs"]
+mod directory_tests;
 
 #[cfg(test)]
 mod tests {
@@ -4668,6 +4783,23 @@ mod tests {
         assert_eq!(old.ai_w, 500.0);
     }
 
+    #[test]
+    fn custom_color_history_round_trips_in_profile_settings() {
+        let colors =
+            koru_ui::color_popover::ColorHistory::parse("#abcdef,,,#00feff,#00feff,#abcdef");
+        let settings = Settings {
+            color_history: colors.clone(),
+            ..Settings::default()
+        };
+        let body = settings.profile_body();
+        assert_eq!(Settings::from_text(&body).color_history, colors);
+        assert!(
+            !Settings::default()
+                .profile_body()
+                .contains("color_history=")
+        );
+    }
+
     /// **The two that came the other way** (ADR-266). Neither is a preference,
     /// so both live in the session file this host owns — and a session that
     /// holds neither writes neither, rather than growing two empty keys.
@@ -4780,6 +4912,44 @@ mod tests {
                 .contains("rail_order_from_a_newer_build="),
             "and dropped by the next save"
         );
+    }
+
+    #[test]
+    fn code_sidebar_order_and_hide_inactive_round_trip_and_older_builds_ignore_them() {
+        let wt = r#"{"p1":["d:/repo/.wt/a","d:/repo"]}"#;
+        let sess = r#"{"w:p1:d:/repo/.wt/a":["t:111","c:222"]}"#;
+        let s = Settings {
+            code_worktree_order: wt.into(),
+            code_session_order: sess.into(),
+            code_hide_inactive: true,
+            ai_w: 500.0,
+            ..Settings::default()
+        };
+        let body = s.profile_body();
+        assert!(body.contains(&format!("code_worktree_order={wt}\n")));
+        assert!(body.contains(&format!("code_session_order={sess}\n")));
+        assert!(body.contains("code_hide_inactive=1\n"));
+
+        let back = Settings::from_text(&body);
+        assert_eq!(back.code_worktree_order, wt);
+        assert_eq!(back.code_session_order, sess);
+        assert!(back.code_hide_inactive);
+        assert_eq!(back.ai_w, 500.0);
+
+        let def_body = Settings::default().profile_body();
+        assert!(!def_body.contains("code_worktree_order="));
+        assert!(!def_body.contains("code_session_order="));
+        assert!(!def_body.contains("code_hide_inactive="));
+
+        let unknown = body
+            .replace("code_worktree_order=", "future_wt_order=")
+            .replace("code_session_order=", "future_sess_order=")
+            .replace("code_hide_inactive=", "future_hide_inactive=");
+        let older = Settings::from_text(&unknown);
+        assert_eq!(older.ai_w, 500.0);
+        assert_eq!(older.code_worktree_order, "");
+        assert_eq!(older.code_session_order, "");
+        assert!(!older.code_hide_inactive);
     }
 
     /// A ranking longer than the picker keeps is trimmed on the way in, so a

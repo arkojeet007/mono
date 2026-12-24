@@ -34,6 +34,7 @@ fn a_node(text: &str) -> ProjectedNode {
         // See `fragments/tests.rs`: the indexer reads the live document, so a
         // binned node never reaches it.
         in_trash: false,
+        place: None,
         runs: Vec::new(),
         attrs: Vec::new(),
     }

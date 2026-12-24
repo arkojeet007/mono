@@ -66,8 +66,9 @@ use koru_settings::{
     TerminalSettings, ThemeChoice, ViewModeChoice,
 };
 use koru_ui::{
-    ActionButton, Card, CardRow, Dropdown, DropdownOption, InputStyle, Menu, NavItem, NavList,
-    PageShell, PreviewTile, Step, TextInput, Toggle,
+    ActionButton, Card, CardRow, ColorPopover, ColorPopoverMode, ColorPopoverOutcome, Dropdown,
+    DropdownOption, InputStyle, Menu, NavItem, NavList, PageShell, PopoverAlign, PreviewTile, Step,
+    Swatch, TextInput, Toggle,
 };
 use vello::Scene;
 use vello::kurbo::Affine;
@@ -225,6 +226,33 @@ struct OpenDropdown {
     preview: Option<Preview>,
 }
 
+/// An open custom color picker popover and its live theme preview guard.
+struct OpenColorPopover {
+    popover: ColorPopover,
+    preview: Option<Preview>,
+}
+
+impl OpenColorPopover {
+    fn preview_slot(&self) -> PreviewSlot {
+        match self.popover.mode() {
+            ColorPopoverMode::Base { dark } => PreviewSlot::BaseColor(dark),
+            ColorPopoverMode::Accent { dark } => PreviewSlot::AccentColor(dark),
+            ColorPopoverMode::Tile { .. } => {
+                unreachable!("tiles preview inside the appearance panel")
+            }
+        }
+    }
+
+    fn set_preview(&mut self, rgb: u32) {
+        let slot = self.preview_slot();
+        let encoded = theme::encode_optional_rgb(Some(rgb));
+        match self.preview.as_mut() {
+            Some(preview) if preview.slot() == slot => preview.set(encoded),
+            _ => self.preview = Some(Preview::new(slot, encoded)),
+        }
+    }
+}
+
 impl OpenDropdown {
     /// Preview the lit row, if it is a choice that previews: a font, a
     /// document size or an icon style. A row that does not preview leaves
@@ -330,6 +358,7 @@ pub struct SettingsSurface {
     search: TextInput,
     search_focused: bool,
     open: Option<OpenDropdown>,
+    color_popover: Option<OpenColorPopover>,
 
     /// Geometry reserved on the Reminders page for rows that belong to the
     /// host. The shared surface knows only its height.
@@ -457,6 +486,7 @@ impl SettingsSurface {
             search,
             search_focused: false,
             open: None,
+            color_popover: None,
             host_section_height: 0.0,
             host_pages: Vec::new(),
             nav_scroll: 0.0,
@@ -874,6 +904,7 @@ impl SettingsSurface {
         self.page = page;
         self.scroll = 0.0;
         self.open = None;
+        self.color_popover = None;
         self.agent_focus = None;
         self.agent_drag = None;
         self.sync_preview();
@@ -941,6 +972,9 @@ impl SettingsSurface {
         };
         self.open = None;
         self.sync_preview();
+        if self.color_popover.is_some() {
+            return;
+        }
         self.scroll = (self.scroll - lines).max(0.0);
     }
 
@@ -1274,6 +1308,23 @@ impl SettingsSurface {
             ),
         }
         *laid = b.finish();
+        if let Some(open) = self.color_popover.as_mut() {
+            let mode = open.popover.mode();
+            match self
+                .laid
+                .hits
+                .iter()
+                .find(|hit| matches!(hit.target, Target::CustomColor(m) if m == mode))
+            {
+                Some(hit) => open.popover.set_anchor(Rect::new(
+                    hit.rect.x,
+                    hit.rect.y - self.scroll,
+                    hit.rect.w,
+                    hit.rect.h,
+                )),
+                None => self.color_popover = None,
+            }
+        }
         // A relayout can drop the dropdown a list was opened from — the page
         // changed, or the setting it belonged to went away — or its live
         // options may have updated (e.g., a newly plugged-in USB microphone).
@@ -1360,6 +1411,16 @@ impl SettingsSurface {
     pub fn mouse_move(&mut self, x: f32, y: f32) -> bool {
         let moved = self.pointer != (x, y);
         self.pointer = (x, y);
+        if self.color_popover.is_some() {
+            let viewport = self.viewport;
+            let outcome = self
+                .color_popover
+                .as_mut()
+                .expect("checked above")
+                .popover
+                .mouse_move(&mut self.engine, viewport, x, y);
+            return self.handle_color_popover_outcome(outcome) || moved;
+        }
         if let Some((from, to)) = self.agent_drag {
             let over = self.drag_target(y + self.scroll).unwrap_or(to);
             self.agent_drag = Some((from, over));
@@ -1404,6 +1465,9 @@ impl SettingsSurface {
     }
 
     pub fn mouse_up(&mut self) -> bool {
+        if let Some(open) = self.color_popover.as_mut() {
+            return open.popover.mouse_up();
+        }
         self.search.release();
         match self.agent_drag.take() {
             Some((from, to)) => {
@@ -1412,6 +1476,20 @@ impl SettingsSurface {
             }
             None => false,
         }
+    }
+
+    pub fn mouse_double_click(&mut self, x: f32, y: f32) -> bool {
+        if let Some(open) = self.color_popover.as_mut() {
+            return open
+                .popover
+                .mouse_double_click(&mut self.engine, self.viewport, x, y);
+        }
+        false
+    }
+
+    #[cfg(test)]
+    pub(crate) fn color_popover_open(&self) -> bool {
+        self.color_popover.is_some()
     }
 
     /// The draggable row a drag at content-space `y` lands on: the one under
@@ -1541,6 +1619,7 @@ impl SettingsSurface {
     /// mouse's.
     pub fn focus_search(&mut self) {
         self.open = None;
+        self.color_popover = None;
         self.sync_preview();
         self.search_focused = true;
         self.search.select_all(&mut self.engine);
@@ -1591,6 +1670,17 @@ impl SettingsSurface {
                 }
             }
             self.finish_rename(true);
+        }
+        if self.color_popover.is_some() {
+            let viewport = self.viewport;
+            let outcome = self
+                .color_popover
+                .as_mut()
+                .expect("checked above")
+                .popover
+                .mouse_down(&mut self.engine, viewport, x, y);
+            self.handle_color_popover_outcome(outcome);
+            return true;
         }
         // An open list takes the next press whatever it lands on: a row
         // chooses, anything else closes it, and nothing underneath is pressed.
@@ -1654,6 +1744,11 @@ impl SettingsSurface {
                 let dropdown = *dropdown;
                 self.open_dropdown(dropdown);
             }
+            Target::CustomColor(mode) => {
+                let mode = *mode;
+                let anchor = hit.rect;
+                self.open_color_popover(mode, anchor);
+            }
             // The handle starts a drag; the drop is the release.
             Target::Grip(n) => self.agent_drag = Some((*n, *n)),
             Target::Row(_) => {}
@@ -1702,6 +1797,77 @@ impl SettingsSurface {
         });
     }
 
+    fn open_color_popover(&mut self, mode: ColorPopoverMode, anchor_content: Rect) {
+        self.open = None;
+        self.sync_preview();
+        let anchor = Rect::new(
+            anchor_content.x,
+            anchor_content.y - self.scroll,
+            anchor_content.w,
+            anchor_content.h,
+        );
+        let initial = mode.theme_swatch();
+        let popover = ColorPopover::open(
+            &mut self.engine,
+            mode,
+            anchor,
+            self.viewport,
+            PopoverAlign::End,
+            initial,
+        );
+        self.color_popover = Some(OpenColorPopover {
+            popover,
+            preview: None,
+        });
+    }
+
+    fn handle_color_popover_outcome(&mut self, outcome: ColorPopoverOutcome) -> bool {
+        match outcome {
+            ColorPopoverOutcome::None => false,
+            ColorPopoverOutcome::Redraw => true,
+            ColorPopoverOutcome::Preview(rgb) => {
+                if let Some(open) = self.color_popover.as_mut() {
+                    open.set_preview(rgb);
+                }
+                true
+            }
+            ColorPopoverOutcome::Commit(rgb) => {
+                if let Some(open) = self.color_popover.take() {
+                    let mode = open.popover.mode();
+                    drop(open);
+                    mode.remember(rgb);
+                    match mode {
+                        ColorPopoverMode::Base { dark } => theme::set_base_color(dark, Some(rgb)),
+                        ColorPopoverMode::Tile { .. } => unreachable!(),
+                        ColorPopoverMode::Accent { dark } => {
+                            theme::set_accent_color(dark, Some(rgb))
+                        }
+                    }
+                    self.relayout();
+                }
+                true
+            }
+            ColorPopoverOutcome::Reset => {
+                if let Some(open) = self.color_popover.take() {
+                    let mode = open.popover.mode();
+                    drop(open);
+                    match mode {
+                        ColorPopoverMode::Base { dark } => theme::set_base_color(dark, None),
+                        ColorPopoverMode::Tile { .. } => unreachable!(),
+                        ColorPopoverMode::Accent { dark } => theme::set_accent_color(dark, None),
+                    }
+                    self.relayout();
+                }
+                true
+            }
+            ColorPopoverOutcome::Cancel => {
+                self.color_popover = None;
+                self.relayout();
+                true
+            }
+        }
+    }
+
     fn choose(&mut self, open: OpenDropdown, item: usize) {
         if self.availability.is_down() {
             return;
@@ -1724,6 +1890,15 @@ impl SettingsSurface {
                 }
             }
             return true;
+        }
+        if self.color_popover.is_some() {
+            let outcome = self
+                .color_popover
+                .as_mut()
+                .expect("checked above")
+                .popover
+                .key(&mut self.engine, key, text, mods);
+            return self.handle_color_popover_outcome(outcome);
         }
         if let Some(open) = self.open.as_mut() {
             let enabled = vec![true; open.menu.items().len()];
@@ -1800,6 +1975,9 @@ impl SettingsSurface {
         if self.availability.is_down() {
             return koru_ui::cursor::IDLE;
         }
+        if let Some(open) = self.color_popover.as_ref() {
+            return open.popover.cursor_icon();
+        }
         match self.pointed(self.pointer.0, self.pointer.1) {
             Some(Pointed::Search) => CursorIcon::Text,
             Some(_) => koru_ui::cursor::PRESS,
@@ -1842,9 +2020,11 @@ impl SettingsSurface {
                 &scene::rect(area.x, area.y, area.w, area.h),
             );
             let content = root * Affine::translate((0.0, -(self.scroll as f64)));
-            let pointed = (!self.availability.is_down() && self.open.is_none())
-                .then(|| self.pointed(self.pointer.0, self.pointer.1))
-                .flatten();
+            let pointed = (!self.availability.is_down()
+                && self.open.is_none()
+                && self.color_popover.is_none())
+            .then(|| self.pointed(self.pointer.0, self.pointer.1))
+            .flatten();
             let hovered = match pointed {
                 Some(Pointed::Hit(index)) => Some(index),
                 _ => None,
@@ -1868,6 +2048,10 @@ impl SettingsSurface {
             let enabled = vec![!self.availability.is_down(); open.menu.items().len()];
             open.menu
                 .draw(scene_out, root, &mut self.engine, self.viewport, &enabled);
+        }
+        if let Some(open) = self.color_popover.as_mut() {
+            open.popover
+                .draw(scene_out, root, &mut self.engine, self.viewport);
         }
     }
 
@@ -1910,9 +2094,7 @@ impl SettingsSurface {
             })
             .collect();
         let current = listed.iter().position(|page| *page == self.page);
-        let hovered = match self
-            .open
-            .is_none()
+        let hovered = match (self.open.is_none() && self.color_popover.is_none())
             .then(|| self.pointed(self.pointer.0, self.pointer.1))
             .flatten()
         {
@@ -2641,6 +2823,7 @@ impl SettingsSurface {
                 selected,
                 first,
                 colorful_first,
+                custom,
             } => {
                 if let Some(at) = rects.first() {
                     let row = koru_ui::ColorPickerRow::new(colors)
@@ -2669,6 +2852,19 @@ impl SettingsSurface {
                                 .colorful()
                                 .draw(scene_out, root, x, y);
                         }
+                    }
+                    if let Some(custom) = custom {
+                        Swatch::draw_custom(
+                            scene_out,
+                            root,
+                            &mut self.engine,
+                            custom.rect,
+                            custom.active,
+                            custom.selected,
+                            hovered == Some(custom.hit),
+                            false,
+                            alpha,
+                        );
                     }
                 }
             }

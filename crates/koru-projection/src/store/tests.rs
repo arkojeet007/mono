@@ -26,6 +26,7 @@ fn a_node(id: &str, text: &str) -> ProjectedNode {
         mime: None,
         embed: None,
         in_trash: false,
+        place: None,
         runs: Vec::new(),
         attrs: Vec::new(),
     }
@@ -35,6 +36,7 @@ fn a_node(id: &str, text: &str) -> ProjectedNode {
 fn a_binned_node(id: &str, text: &str) -> ProjectedNode {
     ProjectedNode {
         in_trash: true,
+        place: None,
         ..a_node(id, text)
     }
 }
@@ -87,6 +89,34 @@ fn what_was_written_is_what_comes_back() {
     assert_eq!(read.nodes[0].attrs[0].value, "2026-03-01");
     assert_eq!(read.nodes[1].runs.len(), 1);
     assert!(read.nodes[1].runs[0].bold);
+}
+
+/// **A canvas node keeps its place through the projection** (schema 9): its
+/// corner, its width, and its height when one was set; a page's node has
+/// none. What a Library card draws a canvas from (PLAN.final §5.4, Q9).
+#[test]
+fn a_canvas_nodes_place_round_trips_and_a_pages_is_none() {
+    let mut p = Projections::in_memory().unwrap();
+    let (ws, doc) = (WorkspaceId::new(), DocumentId::new());
+    let mut projection = a_projection(ws, doc, b"rev-1");
+    projection.nodes[1].place = Some(crate::model::NodePlace {
+        x: -40,
+        y: 120,
+        w: 240,
+        h: Some(96),
+    });
+    p.replace(&projection, 1, None).unwrap();
+    let read = p.read(doc).unwrap().expect("a projection");
+    assert_eq!(read.nodes[0].place, None, "a page's node has no place");
+    assert_eq!(
+        read.nodes[1].place,
+        Some(crate::model::NodePlace {
+            x: -40,
+            y: 120,
+            w: 240,
+            h: Some(96),
+        })
+    );
 }
 
 /// **Whole-document replacement means whole.** A node that is gone must not

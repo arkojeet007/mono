@@ -1126,6 +1126,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "bstr"
+version = "1.13.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6bb31b46c14244e20ee9984b11bf5c992b91fb6939fea616e3512c8baecdbe5f"
+dependencies = [
+ "memchr",
+ "serde_core",
+]
+
+[[package]]
 name = "built"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3581,6 +3591,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "globset"
+version = "0.4.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f98b0d85522dc0a824cfebbc9594ff4a9b289c568bea0370319dfbdf20ccdd2d"
+dependencies = [
+ "aho-corasick",
+ "bstr",
+ "log",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
 name = "gloo-timers"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4504,6 +4527,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "ignore"
+version = "0.4.25"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d3d782a365a015e0f5c04902246139249abf769125006fbe7649e2ee88169b4a"
+dependencies = [
+ "crossbeam-deque",
+ "globset",
+ "log",
+ "memchr",
+ "regex-automata",
+ "same-file",
+ "walkdir",
+ "winapi-util",
+]
+
+[[package]]
 name = "im"
 version = "15.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5209,6 +5248,7 @@ dependencies = [
  "koru-keys",
  "koru-link",
  "koru-log",
+ "koru-markdown-view",
  "koru-native-notifications",
  "koru-oauth-credentials",
  "koru-oauth-loopback",
@@ -5823,6 +5863,8 @@ name = "koru-api-gateway"
 version = "0.0.3"
 dependencies = [
  "axum",
+ "blake3",
+ "ignore",
  "koru-ai-server",
  "koru-api-client",
  "koru-api-discovery",
@@ -5839,13 +5881,19 @@ dependencies = [
  "koru-ipc",
  "koru-mcp-server",
  "koru-network-bridge",
+ "koru-search",
  "koru-session-protocol",
  "koru-settings",
+ "koru-sqlite",
  "koru-store-server",
  "serde_json",
  "tempfile",
  "tokio",
+ "tower",
  "tracing",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -6143,6 +6191,7 @@ dependencies = [
  "koru-draw",
  "koru-i18n",
  "koru-shell-chrome",
+ "koru-ui",
  "uuid",
  "vello",
  "winit",
@@ -7383,6 +7432,7 @@ dependencies = [
  "tempfile",
  "tracing",
  "unicode-normalization",
+ "uuid",
 ]
 
 [[package]]
@@ -8078,6 +8128,7 @@ dependencies = [
 name = "koru-url-scheme"
 version = "0.0.3"
 dependencies = [
+ "blake3",
  "windows-sys 0.59.0",
 ]
 
@@ -10690,8 +10741,6 @@ checksum = "4b6937eda350acc1a5d05872c3cbf99fe78619c269096e2be3d4a350058639d5"
 [[package]]
 name = "parley"
 version = "0.11.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "22d2ff88bd3f7d68d1d9b09c7e6209f9a8e8c05088295140a2bcf2e9b17038c5"
 dependencies = [
  "accesskit",
  "fontique",

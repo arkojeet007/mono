@@ -430,3 +430,61 @@ fn osc_9_4_progress_sequences_parse_across_bel_st_and_split_reads() {
     assert!(term.parse(b"\x1b]9;4;9\x07").events.is_empty());
     assert!(term.parse(b"\x1b]9;4;1;bad\x07").events.is_empty());
 }
+
+#[test]
+fn osc8_hyperlinks_extract_spans_across_bel_st_wrap_wide_and_fragmented_reads() {
+    use koru_session_protocol::TerminalHyperlink;
+
+    let stream = concat!(
+        "See ",
+        "\x1b]8;;https://example.com/a\x07",
+        "docs",
+        "\x1b]8;;\x07",
+        " ",
+        "\x1b]8;id=ci-1;https://github.com/koruworks/mono/actions/runs/50962780850\x1b\\",
+        "CI中run",
+        "\x1b]8;;\x1b\\",
+    )
+    .as_bytes();
+
+    let mut whole = emulator(12, 4);
+    whole.parse(stream);
+
+    let mut fragmented = emulator(12, 4);
+    for byte in stream {
+        fragmented.parse(std::slice::from_ref(byte));
+    }
+
+    // Synthetic alacritty ids must not leak across the protocol boundary, so
+    // independent parses of implicit-id OSC 8 links converge identically.
+    assert_eq!(visible(&whole), visible(&fragmented));
+
+    let rows = visible(&whole);
+    assert!(rows[0].wrapped_to_next);
+    assert_eq!(
+        rows[0].hyperlinks,
+        vec![
+            TerminalHyperlink {
+                first_column: ColumnIndex(4),
+                columns: 4,
+                uri: "https://example.com/a".into(),
+                id: None,
+            },
+            TerminalHyperlink {
+                first_column: ColumnIndex(9),
+                columns: 3,
+                uri: "https://github.com/koruworks/mono/actions/runs/50962780850".into(),
+                id: Some("ci-1".into()),
+            },
+        ]
+    );
+    assert_eq!(
+        rows[1].hyperlinks,
+        vec![TerminalHyperlink {
+            first_column: ColumnIndex(0),
+            columns: 5,
+            uri: "https://github.com/koruworks/mono/actions/runs/50962780850".into(),
+            id: Some("ci-1".into()),
+        }]
+    );
+}

@@ -33,6 +33,7 @@ fn node(id: &str, kind: &str, text: &str) -> ProjectedNode {
         // indexer never meets one: `Projections::read` hands over the live
         // document, which is why nothing in this file has to know about it.
         in_trash: false,
+        place: None,
         runs: Vec::new(),
         attrs: Vec::new(),
     }

@@ -9892,6 +9892,37 @@
         "minimum": 1,
         "type": "integer"
       },
+      "TerminalHyperlink": {
+        "properties": {
+          "columns": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "first_column": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "uri": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "first_column",
+          "columns",
+          "uri"
+        ],
+        "type": "object"
+      },
       "TerminalModes": {
         "properties": {
           "alternate_screen": {
@@ -9939,6 +9970,13 @@
           "cells": {
             "items": {
               "$ref": "#/$defs/TerminalCell"
+            },
+            "type": "array"
+          },
+          "hyperlinks": {
+            "description": "OSC 8 hyperlink spans present on this row, ordered by `first_column`.",
+            "items": {
+              "$ref": "#/$defs/TerminalHyperlink"
             },
             "type": "array"
           },
@@ -10335,6 +10373,37 @@
         "minimum": 1,
         "type": "integer"
       },
+      "TerminalHyperlink": {
+        "properties": {
+          "columns": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "first_column": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "uri": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "first_column",
+          "columns",
+          "uri"
+        ],
+        "type": "object"
+      },
       "TerminalModes": {
         "properties": {
           "alternate_screen": {
@@ -10382,6 +10451,13 @@
           "cells": {
             "items": {
               "$ref": "#/$defs/TerminalCell"
+            },
+            "type": "array"
+          },
+          "hyperlinks": {
+            "description": "OSC 8 hyperlink spans present on this row, ordered by `first_column`.",
+            "items": {
+              "$ref": "#/$defs/TerminalHyperlink"
             },
             "type": "array"
           },
@@ -10911,6 +10987,37 @@
         "minimum": 1,
         "type": "integer"
       },
+      "TerminalHyperlink": {
+        "properties": {
+          "columns": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "first_column": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "uri": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "first_column",
+          "columns",
+          "uri"
+        ],
+        "type": "object"
+      },
       "TerminalModes": {
         "properties": {
           "alternate_screen": {
@@ -10958,6 +11065,13 @@
           "cells": {
             "items": {
               "$ref": "#/$defs/TerminalCell"
+            },
+            "type": "array"
+          },
+          "hyperlinks": {
+            "description": "OSC 8 hyperlink spans present on this row, ordered by `first_column`.",
+            "items": {
+              "$ref": "#/$defs/TerminalHyperlink"
             },
             "type": "array"
           },
@@ -11258,11 +11372,49 @@
         "minimum": 1,
         "type": "integer"
       },
+      "TerminalHyperlink": {
+        "properties": {
+          "columns": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "first_column": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "uri": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "first_column",
+          "columns",
+          "uri"
+        ],
+        "type": "object"
+      },
       "TerminalRow": {
         "properties": {
           "cells": {
             "items": {
               "$ref": "#/$defs/TerminalCell"
+            },
+            "type": "array"
+          },
+          "hyperlinks": {
+            "description": "OSC 8 hyperlink spans present on this row, ordered by `first_column`.",
+            "items": {
+              "$ref": "#/$defs/TerminalHyperlink"
             },
             "type": "array"
           },
@@ -14431,6 +14583,37 @@
         "minimum": 1,
         "type": "integer"
       },
+      "TerminalHyperlink": {
+        "properties": {
+          "columns": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "first_column": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "uri": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "first_column",
+          "columns",
+          "uri"
+        ],
+        "type": "object"
+      },
       "TerminalModes": {
         "properties": {
           "alternate_screen": {
@@ -14478,6 +14661,13 @@
           "cells": {
             "items": {
               "$ref": "#/$defs/TerminalCell"
+            },
+            "type": "array"
+          },
+          "hyperlinks": {
+            "description": "OSC 8 hyperlink spans present on this row, ordered by `first_column`.",
+            "items": {
+              "$ref": "#/$defs/TerminalHyperlink"
             },
             "type": "array"
           },
@@ -16292,6 +16482,39 @@
     "title": "TerminalGeneration",
     "type": "integer"
   },
+  "TerminalHyperlink": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "columns": {
+        "format": "uint16",
+        "maximum": 65535,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "first_column": {
+        "format": "uint16",
+        "maximum": 65535,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "id": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "uri": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "first_column",
+      "columns",
+      "uri"
+    ],
+    "title": "TerminalHyperlink",
+    "type": "object"
+  },
   "TerminalKey": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "oneOf": [
@@ -16804,6 +17027,37 @@
             "type": "object"
           }
         ]
+      },
+      "TerminalHyperlink": {
+        "properties": {
+          "columns": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "first_column": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "uri": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "first_column",
+          "columns",
+          "uri"
+        ],
+        "type": "object"
       }
     },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -16811,6 +17065,13 @@
       "cells": {
         "items": {
           "$ref": "#/$defs/TerminalCell"
+        },
+        "type": "array"
+      },
+      "hyperlinks": {
+        "description": "OSC 8 hyperlink spans present on this row, ordered by `first_column`.",
+        "items": {
+          "$ref": "#/$defs/TerminalHyperlink"
         },
         "type": "array"
       },

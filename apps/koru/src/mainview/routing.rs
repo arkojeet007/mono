@@ -191,6 +191,7 @@ impl MainView {
                 TabView::Home(_) => "home",
                 TabView::NewTab(_) => "new-tab",
                 TabView::Trash(_) => "trash",
+                TabView::Library(_) => "library",
                 TabView::Tasks(_) => "tasks",
                 TabView::Settings(_) => "settings",
                 TabView::BotQueue(_) => "bot_queue",
@@ -211,6 +212,7 @@ impl MainView {
                 TabView::Ocr(_) => "ocr",
                 TabView::Canvas(_) => "canvas",
                 TabView::Reminders(_) => "reminders",
+                TabView::Notepad(_) => "directory_file",
                 TabView::MiniApp(_) => "mini-app",
             },
             self.tabs().active_tab().is_pinned(),
@@ -231,7 +233,8 @@ impl MainView {
             Layer::Updates => self.updates_modal,
             Layer::UpdateNewer => self.update_newer_modal_open(),
             Layer::Confirm => {
-                self.file_paste.is_some()
+                self.directory_modal_open()
+                    || self.file_paste.is_some()
                     || self.confirm.is_some()
                     || self.workspace_controller.borrow().is_confirming()
             }
@@ -303,6 +306,9 @@ impl MainView {
         if self.profile_wait_visible() {
             return EditableTarget::None;
         }
+        if self.explore.has_focus() && self.explore.focused_directory_row().is_some() {
+            return EditableTarget::None;
+        }
         // The AI composer, which sits below every chord and above the tab — the
         // same place `MainView::key` routes it.
         if self.ai_visible() && self.ai_focused {
@@ -323,6 +329,7 @@ impl MainView {
             | TabView::Home(_)
             | TabView::Settings(_)
             | TabView::Trash(_)
+            | TabView::Library(_)
             | TabView::Reminders(_)
             | TabView::Diff(_)
             | TabView::BotQueue(_)
@@ -343,7 +350,7 @@ impl MainView {
             | TabView::Result(_) | TabView::RoutineNote(_) | TabView::Ocr(_)
             // The placeholder's one field is its name prompt, which is not a
             // dictation surface; the canvas surface decides for its cards.
-            | TabView::Canvas(_) => EditableTarget::None,
+            | TabView::Canvas(_) | TabView::Notepad(_) => EditableTarget::None,
         }
     }
 }
@@ -513,38 +520,27 @@ impl MainView {
                     };
                     return page.is_some_and(|page| page.dictate(action));
                 }
-                let handled = {
-                    let Some(mut compose) = self.compose_into(field) else {
-                        return false;
-                    };
-                    match action {
-                        DictationAction::Begin { .. } => compose.begin(),
-                        DictationAction::Update { text, .. } => {
-                            compose.update(text.as_str());
-                            true
-                        }
-                        DictationAction::Commit { text, .. } => {
-                            compose.commit(text.as_str());
-                            true
-                        }
-                        DictationAction::Cancel { .. } => {
-                            compose.cancel();
-                            true
-                        }
-                    }
-                };
                 if field == FieldId::Ai {
-                    match action {
-                        DictationAction::Commit { .. } => {
-                            self.ai_chat.finish_armed_dictation_send();
-                        }
-                        DictationAction::Cancel { .. } => {
-                            self.ai_chat.clear_dictation_send();
-                        }
-                        _ => {}
+                    return super::dictation::chat::compose_chat(&mut self.ai_chat, action);
+                }
+                let Some(mut compose) = self.compose_into(field) else {
+                    return false;
+                };
+                match action {
+                    DictationAction::Begin { .. } => compose.begin(),
+                    DictationAction::Update { text, .. } => {
+                        compose.update(text.as_str());
+                        true
+                    }
+                    DictationAction::Commit { text, .. } => {
+                        compose.commit(text.as_str());
+                        true
+                    }
+                    DictationAction::Cancel { .. } => {
+                        compose.cancel();
+                        true
                     }
                 }
-                handled
             }
         }
     }
@@ -606,9 +602,8 @@ impl MainView {
             }
             // Owned by the active tab, routed there.
             FieldId::Find | FieldId::Replace | FieldId::DocumentPrompt => None,
-            // The chip composer owns its private document, so it travels
-            // with nothing borrowed beside it.
-            FieldId::Ai => Some(ComposeInto::Held(self.ai_chat.dictation_composer())),
+            // The pane shares compose_chat with tabs and chat windows.
+            FieldId::Ai => None,
         }
     }
 }

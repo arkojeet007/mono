@@ -356,6 +356,9 @@ impl Composition {
 #[path = "text_field/ime_tests.rs"]
 mod ime_tests;
 
+mod block_area;
+pub use block_area::{BlockTextArea, LaidBlock};
+
 /// One line of editable plain text, with its own undo and its own view onto
 /// itself.
 pub struct TextField {
@@ -364,6 +367,8 @@ pub struct TextField {
     /// The open dictation, if there is one. `None` for the whole life of a
     /// field nobody has spoken into, which is every field today.
     composition: Option<Composition>,
+    edit_validator: Option<EditValidator>,
+    edit_rejected: bool,
     /// How far this field is scrolled along its one line, in logical pixels.
     ///
     /// Per field, because which part of a line is showing is a property of the
@@ -394,6 +399,9 @@ impl TextField {
         }
         match event {
             Ime::Preedit(text, cursor) => {
+                if !text.is_empty() && !self.accepts_composition_edit(text) {
+                    return true;
+                }
                 let cursor = cursor.filter(|(a, f)| {
                     *a <= text.len()
                         && *f <= text.len()
@@ -426,11 +434,7 @@ impl TextField {
                 if text.is_empty() {
                     self.ime_cancel(engine);
                 } else {
-                    let c = self.composition.take().unwrap();
-                    let line = c.line_with(text);
-                    self.set_line(engine, &line, c.start + text.len());
-                    self.history.record(c.before);
-                    self.history.drop_if_unchanged(true, &self.editor);
+                    self.finish_composition(engine, text);
                 }
                 true
             }
@@ -524,6 +528,8 @@ impl TextField {
             editor,
             history: History::default(),
             composition: None,
+            edit_validator: None,
+            edit_rejected: false,
             scroll: 0.0,
         }
     }
@@ -692,16 +698,36 @@ impl TextField {
             .move_to_text_end();
     }
 
-    fn insert_text(&mut self, engine: &mut TextEngine, text: &str) {
+    fn accepts_edit(&mut self, range: std::ops::Range<usize>, text: &str) -> bool {
+        let accepted = self
+            .edit_validator
+            .as_ref()
+            .is_none_or(|validate| validate(self.editor.raw_text(), range, text));
+        self.edit_rejected |= !accepted;
+        accepted
+    }
+
+    fn accepts_insertion(&mut self, text: &str) -> bool {
+        let selection = self.editor.raw_selection();
+        let a = selection.anchor().index();
+        let b = selection.focus().index();
+        self.accepts_edit(a.min(b)..a.max(b), text)
+    }
+
+    fn insert_text(&mut self, engine: &mut TextEngine, text: &str) -> bool {
         if text.is_empty() {
-            return;
+            return true;
         }
         self.settle(engine);
+        if !self.accepts_insertion(text) {
+            return false;
+        }
         self.history.begin(&self.editor, Edit::Other);
         self.editor
             .driver(&mut engine.font_cx, &mut engine.layout_cx)
             .insert_or_replace_selection(text);
         self.history.checkpoint();
+        true
     }
 
     // ------------------------------------------------------------- mouse
@@ -917,6 +943,9 @@ impl TextField {
             // deliberately binds nothing to it, and a field that typed a space
             // anyway would disagree with the document.
             Some(NamedKey::Space) if !chord => {
+                if !self.accepts_insertion(" ") {
+                    return Typed::Handled;
+                }
                 self.history.begin(&self.editor, Edit::Typing);
                 self.editor
                     .driver(&mut engine.font_cx, &mut engine.layout_cx)
@@ -932,7 +961,7 @@ impl TextField {
                 if let Some(t) = text {
                     // Control codes arrive as `text` on some platforms; typing
                     // one would put an unprintable character in a title.
-                    if !t.chars().any(|c| c.is_control()) {
+                    if !t.chars().any(|c| c.is_control()) && self.accepts_insertion(t) {
                         self.history.begin(&self.editor, Edit::Typing);
                         self.editor
                             .driver(&mut engine.font_cx, &mut engine.layout_cx)
@@ -956,11 +985,7 @@ impl TextField {
             // the field ate Ctrl+V and did nothing.
             Some('v') => {
                 if let Some(pasted) = crate::clipboard::one_line() {
-                    self.history.begin(&self.editor, Edit::Other);
-                    self.editor
-                        .driver(&mut engine.font_cx, &mut engine.layout_cx)
-                        .insert_or_replace_selection(&pasted);
-                    self.history.checkpoint();
+                    self.insert_text(engine, &pasted);
                 }
             }
             Some('c') => self.copy(),
@@ -968,13 +993,36 @@ impl TextField {
             // Undo is the field's own, and stops here: reaching the document
             // would move or delete the row this panel is anchored to.
             Some('z') if shift => {
-                self.history.redo(&mut self.editor, engine);
+                if self.accepts_history(true) {
+                    self.history.redo(&mut self.editor, engine);
+                }
             }
             Some('z') => {
-                self.history.undo(&mut self.editor, engine);
+                if self.accepts_history(false) {
+                    self.history.undo(&mut self.editor, engine);
+                }
             }
             _ => {}
         }
+    }
+
+    fn accepts_history(&mut self, redo: bool) -> bool {
+        let next = if redo {
+            self.history.future.last()
+        } else {
+            self.history.past.last()
+        };
+        let accepted = next.is_none_or(|next| {
+            self.edit_validator.as_ref().is_none_or(|validate| {
+                validate(
+                    self.editor.raw_text(),
+                    0..self.editor.raw_text().len(),
+                    &next.text,
+                )
+            })
+        });
+        self.edit_rejected |= !accepted;
+        accepted
     }
 
     /// Copy the selection, or the whole field when nothing is selected — the
@@ -1059,19 +1107,31 @@ impl TextField {
         true
     }
 
+    fn accepts_composition_edit(&mut self, text: &str) -> bool {
+        let accepted = self.composition.as_ref().is_none_or(|c| {
+            self.edit_validator
+                .as_ref()
+                .is_none_or(|validate| validate(&c.before.text, c.start..c.end, text))
+        });
+        self.edit_rejected |= !accepted;
+        accepted
+    }
+
     /// Replace the provisional text. **Touches no history.**
     ///
     /// The line is rebuilt from the retained snapshot rather than patched, so
     /// the tenth revision is byte-for-byte what the first would have been had
     /// the recogniser said it straight away.
     pub fn update_composition(&mut self, engine: &mut TextEngine, text: &str) {
+        if self.composition.as_ref().is_some_and(|c| c.native)
+            || !self.accepts_composition_edit(text)
+        {
+            return;
+        }
         let (line, caret) = {
             let Some(c) = self.composition.as_mut() else {
                 return;
             };
-            if c.native {
-                return;
-            }
             // A recogniser repeats itself; relaying the same line would cost a
             // parley layout for no visible change.
             if c.text == text {
@@ -1098,9 +1158,18 @@ impl TextField {
         if self.composition.as_ref().is_some_and(|c| c.native) {
             return;
         }
+        self.finish_composition(engine, text);
+    }
+
+    fn finish_composition(&mut self, engine: &mut TextEngine, text: &str) {
+        let accepted = self.accepts_composition_edit(text);
         let Some(c) = self.composition.take() else {
             return;
         };
+        if !accepted {
+            restore(&c.before, &mut self.editor, engine);
+            return;
+        }
         let caret = c.start + text.len();
         let line = c.line_with(text);
         self.set_line(engine, &line, caret);
@@ -1236,6 +1305,12 @@ impl crate::dictation::DictationTarget for TextField {
     }
 }
 
+/// A synchronous, allocation-conscious preflight for an insertion/replacement.
+/// Returning false leaves text, selection and undo history unchanged. Deletions
+/// cannot grow a bounded text buffer and are always allowed. Programmatic
+/// `set_text` is trusted; callers validate loaded text before installing it.
+pub type EditValidator = Box<dyn Fn(&str, std::ops::Range<usize>, &str) -> bool + Send + Sync>;
+
 /// A wrapped plain-text composer built from the same editing engine as
 /// [`TextField`]. It adds vertical geometry and preserves line breaks on paste.
 ///
@@ -1246,6 +1321,9 @@ pub struct TextArea {
     style: koru_draw::theme::TextStyle,
     dragging: bool,
     scroll_y: f32,
+    newline: &'static str,
+    multiline_navigation: bool,
+    layout_width: Option<f32>,
     /// The visible height as last drawn, padding included.
     last_view_h: Option<f32>,
     /// **Whether the view follows the caret** (2026-11-26): after typing or
@@ -1267,6 +1345,9 @@ impl TextArea {
             style,
             dragging: false,
             scroll_y: 0.0,
+            newline: "\n",
+            multiline_navigation: false,
+            layout_width: None,
             last_view_h: None,
             follow_caret: true,
             content_h: 0.0,
@@ -1276,6 +1357,134 @@ impl TextArea {
 
     pub fn raw_text(&self) -> &str {
         self.field.raw_text()
+    }
+
+    /// Read the already prepared display layout, including provisional IME
+    /// text. This cannot reflow; `raw_text` remains the authored save value.
+    pub fn prepared_text_layout(
+        &self,
+    ) -> Option<(&parley::Layout<Brush>, &str, parley::Selection)> {
+        Some((
+            self.field.editor.try_layout()?,
+            self.field.editor.raw_text(),
+            *self.field.editor.raw_selection(),
+        ))
+    }
+
+    /// The exact layout origin used by drawing and pointer hit-testing.
+    pub fn layout_origin(&self, rect: koru_draw::geometry::Rect) -> (f32, f32) {
+        (rect.x + PAD, rect.y + PAD - self.scroll_y)
+    }
+
+    /// Refresh typography without replacing text, selection or undo history.
+    pub fn set_style(&mut self, style: koru_draw::theme::TextStyle) {
+        use parley::style::{FontFamily, FontWeight, StyleProperty};
+        self.style = style;
+        let styles = self.field.editor.edit_styles();
+        styles.insert(StyleProperty::FontSize(style.metrics.size));
+        styles.insert(StyleProperty::FontWeight(FontWeight::new(
+            style.weight.value(),
+        )));
+        styles.insert(StyleProperty::FontFamily(FontFamily::Source(
+            std::borrow::Cow::Borrowed(theme::ui_stack()),
+        )));
+        styles.insert(StyleProperty::Brush(Brush(theme::p().text)));
+    }
+
+    /// The composition bounds in the same viewport coordinates as the editor.
+    /// Clip the visible run, retaining a zero-width insertion point.
+    pub fn composition_rect_in(
+        &self,
+        rect: koru_draw::geometry::Rect,
+    ) -> Option<koru_draw::geometry::Rect> {
+        let run = self.composition_rect()?;
+        let (x, y) = self.layout_origin(rect);
+        let left = (run.x + x).clamp(rect.x, rect.x + rect.w);
+        let top = (run.y + y).clamp(rect.y, rect.y + rect.h);
+        let right = (run.x + x + run.w).clamp(left, rect.x + rect.w);
+        let bottom = (run.y + y + run.h).clamp(top, rect.y + rect.h);
+        Some(koru_draw::geometry::Rect::new(
+            left,
+            top,
+            right - left,
+            bottom - top,
+        ))
+    }
+
+    /// Add bounds without coupling this widget to a file or workspace model.
+    /// Existing composers have no validator and keep their current behavior.
+    pub fn set_edit_validator(&mut self, validator: Option<EditValidator>) {
+        self.field.edit_validator = validator;
+        self.field.edit_rejected = false;
+    }
+
+    /// Consume the refusal flag after handling an input event.
+    pub fn take_edit_rejected(&mut self) -> bool {
+        std::mem::take(&mut self.field.edit_rejected)
+    }
+
+    /// Select the separator inserted by Enter, preserving existing separators.
+    pub fn set_newline(&mut self, newline: &'static str) {
+        assert!(matches!(newline, "\n" | "\r\n" | "\r"));
+        self.newline = newline;
+    }
+
+    /// Let a notepad own vertical arrows and plain Tab. Composers keep their
+    /// existing host-owned navigation unless they opt in.
+    pub fn set_multiline_navigation(&mut self, enabled: bool) {
+        if self.multiline_navigation != enabled {
+            self.field
+                .editor
+                .edit_styles()
+                .insert(parley::style::StyleProperty::OverflowWrap(if enabled {
+                    parley::OverflowWrap::Anywhere
+                } else {
+                    parley::OverflowWrap::Normal
+                }));
+        }
+        self.multiline_navigation = enabled;
+    }
+
+    pub fn caret(&self) -> usize {
+        self.field.caret()
+    }
+
+    pub fn selection_range(&self) -> std::ops::Range<usize> {
+        if let Some(c) = &self.field.composition {
+            return c.start..c.end;
+        }
+        let selection = self.field.editor.raw_selection();
+        let a = selection.anchor().index();
+        let b = selection.focus().index();
+        a.min(b)..a.max(b)
+    }
+
+    /// Select a UTF-8 byte range without resetting the undo history.
+    pub fn select_byte_range(
+        &mut self,
+        engine: &mut TextEngine,
+        anchor: usize,
+        focus: usize,
+    ) -> bool {
+        self.field.settle(engine);
+        let text = self.raw_text();
+        if !text.is_char_boundary(anchor) || !text.is_char_boundary(focus) {
+            return false;
+        }
+        self.field.history.checkpoint();
+        self.field
+            .editor
+            .driver(&mut engine.font_cx, &mut engine.layout_cx)
+            .select_byte_range(anchor, focus);
+        self.snap_pointer_crlf(engine);
+        self.follow_caret = true;
+        true
+    }
+
+    /// Insert plain text as one undo step; refusals do not truncate the input.
+    pub fn insert_text(&mut self, engine: &mut TextEngine, text: &str) -> bool {
+        self.follow_caret = true;
+        self.field.insert_text(engine, text)
     }
 
     /// Whether a provisional dictation is currently visible in the composer.
@@ -1290,11 +1499,13 @@ impl TextArea {
 
     /// Replace the provisional transcript without changing authored text.
     pub fn update_composition(&mut self, engine: &mut TextEngine, text: &str) {
+        self.follow_caret = true;
         self.field.update_composition(engine, text);
     }
 
     /// Make the final transcript one authored edit and close the composition.
     pub fn commit_composition(&mut self, engine: &mut TextEngine, text: &str) {
+        self.follow_caret = true;
         self.field.commit_composition(engine, text);
     }
 
@@ -1318,6 +1529,7 @@ impl TextArea {
     pub fn set_text(&mut self, engine: &mut TextEngine, text: &str) {
         self.field.set_text(engine, text);
         self.scroll_y = 0.0;
+        self.follow_caret = true;
     }
 
     pub fn is_empty(&self) -> bool {
@@ -1330,7 +1542,8 @@ impl TextArea {
     }
 
     pub fn insert_newline(&mut self, engine: &mut TextEngine) {
-        self.field.insert_text(engine, "\n");
+        self.follow_caret = true;
+        self.field.insert_text(engine, self.newline);
     }
 
     pub fn key(
@@ -1342,6 +1555,37 @@ impl TextArea {
     ) -> Typed {
         // Typing brings the caret back into view.
         self.follow_caret = true;
+        if self.multiline_navigation && self.crlf_key(engine, key, mods) {
+            return Typed::Handled;
+        }
+        if self.multiline_navigation
+            && matches!(key, Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown))
+        {
+            self.field.settle(engine);
+            self.field.history.checkpoint();
+            let mut driver = self
+                .field
+                .editor
+                .driver(&mut engine.font_cx, &mut engine.layout_cx);
+            match (key, mods.shift_key()) {
+                (Key::Named(NamedKey::ArrowUp), false) => driver.move_up(),
+                (Key::Named(NamedKey::ArrowUp), true) => driver.select_up(),
+                (_, false) => driver.move_down(),
+                (_, true) => driver.select_down(),
+            }
+            self.snap_pointer_crlf(engine);
+            return Typed::Handled;
+        }
+        if self.multiline_navigation
+            && matches!(key, Key::Named(NamedKey::Tab))
+            && !mods.control_key()
+            && !mods.super_key()
+            && !mods.alt_key()
+            && !mods.shift_key()
+        {
+            self.field.insert_text(engine, "\t");
+            return Typed::Handled;
+        }
         if koru_keys::is_chord(mods) && crate::keys::ctrl_letter(key, text) == Some('v') {
             if let Some(pasted) = crate::clipboard::plain() {
                 self.field.insert_text(engine, &pasted);
@@ -1352,7 +1596,99 @@ impl TextArea {
             self.insert_newline(engine);
             return Typed::Handled;
         }
-        self.field.key(engine, key, text, mods)
+        let result = self.field.key(engine, key, text, mods);
+        if self.multiline_navigation
+            && matches!(
+                key,
+                Key::Named(
+                    NamedKey::Home | NamedKey::End | NamedKey::ArrowLeft | NamedKey::ArrowRight
+                )
+            )
+        {
+            self.snap_pointer_crlf(engine);
+        }
+        result
+    }
+
+    fn crlf_key(&mut self, engine: &mut TextEngine, key: &Key, mods: ModifiersState) -> bool {
+        if mods.control_key() || mods.super_key() || mods.alt_key() {
+            return false;
+        }
+        let Key::Named(
+            named @ (NamedKey::Backspace
+            | NamedKey::Delete
+            | NamedKey::ArrowLeft
+            | NamedKey::ArrowRight),
+        ) = key
+        else {
+            return false;
+        };
+        self.field.settle(engine);
+        let selected = self.field.editor.raw_selection();
+        let anchor = selected.anchor().index();
+        let focus = selected.focus().index();
+        let backward = matches!(named, NamedKey::Backspace | NamedKey::ArrowLeft);
+        let start = if backward {
+            focus.checked_sub(2)
+        } else {
+            Some(focus)
+        };
+        let Some(start) = start else {
+            return false;
+        };
+        if self.raw_text().as_bytes().get(start..start + 2) != Some(b"\r\n") {
+            return false;
+        }
+        let deleting = matches!(named, NamedKey::Backspace | NamedKey::Delete);
+        if anchor != focus && (deleting || !mods.shift_key()) {
+            return false;
+        }
+        if deleting {
+            // Snapshot before expanding the pair, so undo restores the original
+            // caret rather than manufacturing a two-byte selection.
+            let opened = self.field.history.begin(&self.field.editor, Edit::Deleting);
+            let mut driver = self
+                .field
+                .editor
+                .driver(&mut engine.font_cx, &mut engine.layout_cx);
+            driver.select_byte_range(start, start + 2);
+            driver.delete_selection();
+            self.field
+                .history
+                .drop_if_unchanged(opened, &self.field.editor);
+        } else {
+            self.field.history.checkpoint();
+            let focus = if backward { start } else { start + 2 };
+            let anchor = if mods.shift_key() { anchor } else { focus };
+            self.field
+                .editor
+                .driver(&mut engine.font_cx, &mut engine.layout_cx)
+                .select_byte_range(anchor, focus);
+        }
+        true
+    }
+
+    fn snap_pointer_crlf(&mut self, engine: &mut TextEngine) {
+        if !self.multiline_navigation {
+            return;
+        }
+        let selected = self.field.editor.raw_selection();
+        let anchor = selected.anchor().index();
+        let focus = selected.focus().index();
+        let snap = |at: usize| {
+            if at > 0 && self.raw_text().as_bytes().get(at - 1..at + 1) == Some(b"\r\n") {
+                at - 1
+            } else {
+                at
+            }
+        };
+        let (a, f) = (snap(anchor), snap(focus));
+        if (a, f) != (anchor, focus) {
+            self.field
+                .editor
+                .driver(&mut engine.font_cx, &mut engine.layout_cx)
+                .select_byte_range(a, f);
+        }
     }
 
     pub fn desired_height(
@@ -1383,12 +1719,14 @@ impl TextArea {
         if !rect.contains(x, y) {
             return false;
         }
+        self.field.settle(engine);
         self.prepare(engine, rect.w - PAD * 2.0);
         self.field.history.checkpoint();
         self.field
             .editor
             .driver(&mut engine.font_cx, &mut engine.layout_cx)
             .move_to_point(x - rect.x - PAD, y - rect.y - PAD + self.scroll_y);
+        self.snap_pointer_crlf(engine);
         self.dragging = true;
         self.follow_caret = true;
         true
@@ -1409,6 +1747,31 @@ impl TextArea {
             .editor
             .driver(&mut engine.font_cx, &mut engine.layout_cx)
             .extend_selection_to_point(x - rect.x - PAD, y - rect.y - PAD + self.scroll_y);
+        self.snap_pointer_crlf(engine);
+        self.follow_caret = true;
+        true
+    }
+
+    pub fn double_click(
+        &mut self,
+        engine: &mut TextEngine,
+        rect: koru_draw::geometry::Rect,
+        x: f32,
+        y: f32,
+    ) -> bool {
+        if !rect.contains(x, y) {
+            return false;
+        }
+        self.field.settle(engine);
+        self.prepare(engine, rect.w - PAD * 2.0);
+        self.field.history.checkpoint();
+        self.field
+            .editor
+            .driver(&mut engine.font_cx, &mut engine.layout_cx)
+            .select_word_at_point(x - rect.x - PAD, y - rect.y - PAD + self.scroll_y);
+        self.snap_pointer_crlf(engine);
+        self.dragging = false;
+        self.follow_caret = true;
         true
     }
 
@@ -1474,7 +1837,13 @@ impl TextArea {
     }
 
     fn prepare(&mut self, engine: &mut TextEngine, width: f32) {
-        self.field.editor.set_width(Some(width.max(1.0)));
+        let width = width.max(1.0);
+        // PlainEditor::set_width invalidates even an identical width. A caret
+        // blink or a redraw must reuse the layout produced by the last edit.
+        if self.layout_width != Some(width) {
+            self.field.editor.set_width(Some(width));
+            self.layout_width = Some(width);
+        }
         self.field
             .editor
             .refresh_layout(&mut engine.font_cx, &mut engine.layout_cx);
@@ -1556,8 +1925,7 @@ impl TextArea {
         self.scroll_y = self
             .scroll_y
             .clamp(0.0, (layout_height - (rect.h - PAD * 2.0)).max(0.0));
-        let x = rect.x + PAD;
-        let y = rect.y + PAD - self.scroll_y;
+        let (x, y) = self.layout_origin(rect);
         let clip = Rect::new(
             rect.x as f64 + 1.0,
             rect.y as f64 + 1.0,
@@ -1581,9 +1949,17 @@ impl TextArea {
             );
         });
         if let Some(layout) = self.field.editor.try_layout() {
-            draw_layout(scene, root, layout, x, y, Some(theme::p().text));
+            koru_draw::scene::draw_layout_visible(
+                scene,
+                root,
+                layout,
+                x,
+                y,
+                Some(theme::p().text),
+                rect.y..rect.y + rect.h,
+            );
             if let Some(span) = composition {
-                draw_composition(scene, root, layout, span, x, y);
+                draw_composition(scene, root, layout, span, x, y, clip);
             }
         }
         if self.field.shows_placeholder()
@@ -1666,6 +2042,7 @@ fn draw_composition(
     span: std::ops::Range<usize>,
     x: f32,
     y: f32,
+    viewport: Rect,
 ) {
     if span.is_empty() {
         return;
@@ -1675,17 +2052,39 @@ fn draw_composition(
         parley::Cursor::from_byte_index(layout, span.end, parley::Affinity::Upstream),
     );
     selection.geometry_with(layout, |bb, _| {
-        let clip = Rect::new(
+        let run_box = Rect::new(
             bb.x0 + x as f64,
             bb.y0 + y as f64,
             bb.x1 + x as f64,
             bb.y1 + y as f64,
         );
+        let clip = Rect::new(
+            run_box.x0.max(viewport.x0),
+            run_box.y0.max(viewport.y0),
+            run_box.x1.min(viewport.x1),
+            run_box.y1.min(viewport.y1),
+        );
+        if clip.x0 >= clip.x1 || clip.y0 >= clip.y1 {
+            return;
+        }
         scene.push_clip_layer(Fill::NonZero, root, &clip);
-        draw_layout(scene, root, layout, x, y, Some(theme::p().text_dim));
-        scene.pop_layer();
-        let underline = Rect::new(clip.x0, clip.y1 - 1.5, clip.x1, clip.y1 - 0.5);
+        // A tiny preedit must not encode every glyph in the file behind its
+        // clip. The viewport intersection also skips offscreen composition
+        // lines, while the exact run clip preserves bidi/multiline geometry.
+        koru_draw::scene::draw_layout_visible(
+            scene,
+            root,
+            layout,
+            x,
+            y,
+            Some(theme::p().text_dim),
+            clip.y0 as f32..clip.y1 as f32,
+        );
+        // Keep the underline at the original baseline edge; clipping a tall
+        // run at the viewport bottom must not manufacture an underline there.
+        let underline = Rect::new(run_box.x0, run_box.y1 - 1.5, run_box.x1, run_box.y1 - 0.5);
         scene.fill(Fill::NonZero, root, theme::p().text_dim, None, &underline);
+        scene.pop_layer();
     });
 }
 
@@ -1880,7 +2279,7 @@ pub fn draw_field_with_caret(
     if let Some(text_layout) = input.try_layout() {
         draw_layout(scene, root, text_layout, dx, ty, Some(theme::p().text));
         if let Some(span) = composition {
-            draw_composition(scene, root, text_layout, span, dx, ty);
+            draw_composition(scene, root, text_layout, span, dx, ty, inner);
         }
     }
     if let Some(ghost) = ghost {
@@ -1903,6 +2302,10 @@ pub fn draw_field_with_caret(
 
     scene.pop_layer();
 }
+
+#[cfg(test)]
+#[path = "text_field/bounded_tests.rs"]
+mod bounded_tests;
 
 #[cfg(test)]
 mod tests {

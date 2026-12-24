@@ -115,6 +115,12 @@ macro_rules! id_type {
 }
 
 id_type!(
+    /// One device-local directory binding. Never a synchronized document id.
+    DirectoryRootId,
+    "dir"
+);
+
+id_type!(
     /// A profile — a persona, not a folder. "Steven — Work", "Steven — Personal".
     /// Created entirely offline; an account may be attached later and is not
     /// this id ([`crate::model::Profile::account`]).

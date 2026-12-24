@@ -174,16 +174,6 @@ impl<H: Host> App<H> {
                     opening.began,
                     opening.origin,
                 );
-                if self.runtime.profile_id() == opening.attempt.profile
-                    && let Some(removed) = opening.removed_profile
-                    && self.hosted_profile_removals.contains_key(&removed)
-                {
-                    self.acknowledge_profile_cleanup(
-                        removed,
-                        koru_agent_wire::ProfileCleanupStage::NavigationSettled,
-                    );
-                    self.hosted_profile_removals.remove(&removed);
-                }
             }
             Ok(_) => {
                 self.clear_profile_waits();

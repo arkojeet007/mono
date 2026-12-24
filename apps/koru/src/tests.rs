@@ -1604,6 +1604,7 @@ fn a_document_pill_references_a_node_and_follows_its_title() {
             title: "spec.md".into(),
             breadcrumb: "Workspace / spec.md".into(),
             is_file: false,
+            folder: None,
         }],
         false,
     );
@@ -3338,6 +3339,7 @@ fn entity_hit(title: &str) -> koru_editor::components::entity_picker::DocumentCh
         title: title.to_owned(),
         breadcrumb: String::new(),
         is_file: false,
+        folder: None,
     }
 }
 
@@ -3789,4 +3791,98 @@ fn ordinary_document_picker_accepts_window_recents() {
         panic!("document picker open");
     };
     assert_eq!(picker.hits, vec![hit]);
+}
+
+/// **A folder mentioned with `@` is saved as a page is, and drawn as the
+/// folder it is** (the user, 2026-12-20: "@ reference folders… use the icon
+/// color to match the workspace view"). The pill is a document reference —
+/// no new saved form — and the host says which references name folders and
+/// in what color; the pill keeps that through a re-read of its row, follows
+/// a color change, and is a page again if the host stops naming it.
+#[test]
+fn a_folder_pill_is_a_document_reference_drawn_as_a_folder() {
+    use koru_draw::pill::{FolderTint, PillKind};
+    let mut e = one_prose_row("See ");
+    let node = koru_workspace::document(&mut e.ws, "Files").expect("the node exists");
+    let current = e.ws.id().expect("the workspace has an id");
+    let document = DocumentId::from_uuid(node.as_uuid());
+    let blue = FolderTint::of(Some("blue"));
+
+    e.key(&named(NamedKey::End), None, NONE);
+    e.key(&ch("@"), Some("@"), NONE);
+    e.editor.set_entity_context(
+        current,
+        vec![koru_editor::components::entity_picker::WorkspaceChoice {
+            profile: ProfileId::new(),
+            profile_name: "Profile".into(),
+            id: current,
+            name: "Workspace".into(),
+        }],
+    );
+    e.editor.set_entity_search_results(
+        vec![koru_editor::components::entity_picker::DocumentChoice {
+            target: koru_editor::trigger::DocumentTarget {
+                document,
+                node: None,
+            },
+            title: "Files".into(),
+            breadcrumb: "Workspace".into(),
+            is_file: false,
+            folder: Some(blue),
+        }],
+        false,
+    );
+    e.key(&named(NamedKey::Enter), None, NONE);
+
+    let row = e.body().focused().unwrap();
+    let id = row.id;
+    let source = e.ws.read(id).unwrap();
+    let attr = &source.content.attrs()[0];
+    assert_eq!(attr.role, "document", "saved under the page's role");
+    assert_eq!(
+        attr.as_document_reference().map(|r| r.document),
+        Some(document),
+        "and as the page's reference"
+    );
+
+    let kind = |e: &Harness| {
+        e.body()
+            .focused()
+            .unwrap()
+            .pills
+            .values()
+            .next()
+            .unwrap()
+            .kind
+    };
+    let folders = |tint| {
+        std::sync::Arc::new(std::collections::HashMap::from([(
+            document.to_storage(),
+            tint,
+        )]))
+    };
+    let known = folders(blue);
+    e.editor.set_entity_folders(&known);
+    assert_eq!(
+        kind(&e),
+        PillKind::Folder(blue),
+        "the host named it a folder"
+    );
+    assert!(
+        !e.editor.set_entity_folders(&known),
+        "the same map again is nothing to do"
+    );
+
+    // A re-read of the row from the document keeps the folder.
+    e.editor.body_mut().refresh(&e.ws, id);
+    assert_eq!(kind(&e), PillKind::Folder(blue));
+
+    // Its color follows the folder's.
+    let red = FolderTint::of(Some("red"));
+    assert!(e.editor.set_entity_folders(&folders(red)));
+    assert_eq!(kind(&e), PillKind::Folder(red));
+
+    // A reference the host no longer names a folder is a page again.
+    assert!(e.editor.set_entity_folders(&Default::default()));
+    assert_eq!(kind(&e), PillKind::Document);
 }

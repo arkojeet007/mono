@@ -243,7 +243,7 @@ pub fn reserve(body: &mut Body, pending: &[PendingImage], layout_w: f32, display
         body.reserved.clear();
         return;
     }
-    let line = theme::FONT_SIZE * theme::LINE_HEIGHT;
+    let m = body.metrics();
     let mut reserved: Vec<Reserved> = pending
         .iter()
         .map(|one| {
@@ -269,13 +269,13 @@ pub fn reserve(body: &mut Body, pending: &[PendingImage], layout_w: f32, display
                 let (x, w, h) = rowlayout::image_display_box(&image, Align::Start, layout_w, scale);
                 y += theme::IMAGE_PAD;
                 blocks.push(Rect::new(x, y, w, h));
-                y += h.max(line) + theme::TASK_GAP + theme::IMAGE_PAD;
+                y += h.max(m.line) + m.row_gap + theme::IMAGE_PAD;
             }
             Reserved {
                 ticket: one.ticket,
                 before_row: before_row(body, one),
                 height: y,
-                trailing: theme::TASK_GAP + theme::IMAGE_PAD,
+                trailing: m.row_gap + theme::IMAGE_PAD,
                 top: 0.0,
                 blocks,
             }

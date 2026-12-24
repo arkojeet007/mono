@@ -58,9 +58,14 @@ pub(super) fn draw_dots(
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Action {
+    NewFolder,
     Import,
     CollapseAll,
     ExpandAll,
+    /// The reader's settings: what turns text recognition on, off, and how.
+    OcrSettings,
+    /// The open workspace's page in Settings.
+    ManageWorkspace,
 }
 
 /// **Empty is a real answer**, and the tasks rail is what makes it one: there
@@ -71,11 +76,21 @@ pub enum Action {
 /// are empty.
 pub(super) fn available(mode: NavigatorMode) -> &'static [Action] {
     match mode {
-        NavigatorMode::Documents => &[Action::Import, Action::CollapseAll, Action::ExpandAll],
-        NavigatorMode::Files => &[Action::Import],
+        // A folder first: the Library's new container (PLAN.final §5.2),
+        // filed where the person is (Q6).
+        // Then the folds, then the workspace's own settings — the reader's
+        // and the workspace's page (the user, 2026-12-03).
+        NavigatorMode::Library => &[
+            Action::NewFolder,
+            Action::Import,
+            Action::CollapseAll,
+            Action::ExpandAll,
+            Action::OcrSettings,
+            Action::ManageWorkspace,
+        ],
         NavigatorMode::Tasks => &[],
-        // No Import: the Agents projection is read-only (Q-E4). The folds are
-        // the pane's own furniture, so those two stay.
+        // No Import: the Projects catalog is not a workspace document store.
+        // Its `…` button opens the shell's Bots-style context menu (`CodeActions`).
         NavigatorMode::Code => &[Action::CollapseAll, Action::ExpandAll],
         // The artifacts column offers nothing at the workspace level: what
         // it can do is on its rows, and a menu of nothing is a dead end.
@@ -96,9 +111,21 @@ pub(super) fn available(mode: NavigatorMode) -> &'static [Action] {
 
 pub(super) fn glyph(action: Action) -> char {
     match action {
+        Action::NewFolder => icons::FOLDER,
         Action::Import => icons::IMPORT,
         Action::CollapseAll => icons::FOLD_ALL,
         Action::ExpandAll => icons::UNFOLD_ALL,
+        Action::OcrSettings => icons::FADERS,
+        Action::ManageWorkspace => icons::WRENCH,
+    }
+}
+
+/// The chord a row teaches, drawn at its right edge.
+pub(super) fn shortcut(action: Action) -> Option<koru_keys::ShortcutId> {
+    match action {
+        Action::CollapseAll => Some(koru_keys::ShortcutId::LibraryCollapseAll),
+        Action::ExpandAll => Some(koru_keys::ShortcutId::LibraryExpandAll),
+        _ => None,
     }
 }
 
@@ -110,18 +137,29 @@ pub(super) fn glyph(action: Action) -> char {
 /// [`NavigatorMode::token`](super::NavigatorMode::token).
 pub(super) fn token(action: Action) -> &'static str {
     match action {
+        Action::NewFolder => "new-folder",
         Action::Import => "import",
         Action::CollapseAll => "collapse-all",
         Action::ExpandAll => "expand-all",
+        Action::OcrSettings => "ocr-settings",
+        Action::ManageWorkspace => "manage-workspace",
     }
 }
 
 pub(super) fn label(action: Action, _mode: NavigatorMode) -> &'static str {
+    koru_i18n::t(crate::format::lang(), key(action))
+}
+
+fn key(action: Action) -> koru_i18n::Key {
     match action {
         // One word in every mode: the row opens the one Import list
         // (`context_menu::import_menu_items`), files and content both.
-        Action::Import => "Import",
-        Action::CollapseAll => "Collapse all",
-        Action::ExpandAll => "Expand all",
+        Action::NewFolder => koru_i18n::Key::LibraryNewFolder,
+        // No `…` after the word (the user, 2026-12-03).
+        Action::Import => koru_i18n::Key::LauncherImport,
+        Action::CollapseAll => koru_i18n::Key::LibraryCollapseAll,
+        Action::ExpandAll => koru_i18n::Key::LibraryExpandAll,
+        Action::OcrSettings => koru_i18n::Key::FilesOcrSettings,
+        Action::ManageWorkspace => koru_i18n::Key::ManageWorkspace,
     }
 }

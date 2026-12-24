@@ -48,6 +48,7 @@
 
 pub mod bundle;
 pub mod commit_signal;
+pub mod directory_roots;
 pub mod errors;
 pub mod fixtures;
 pub mod ids;

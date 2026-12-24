@@ -53,13 +53,13 @@ fn a_workspace() -> Vec<ExploreEntry> {
 }
 
 /// **The canvases mode is reached the way the others are** — its icon (the
-/// seventh, Home hidden for now), its token, its chord — and says its name
+/// sixth, Home hidden for now), its token, its chord — and says its name
 /// in the person's language.
 #[test]
-fn the_canvases_mode_is_the_seventh_icon_and_answers_to_alt_7() {
+fn the_canvases_mode_is_the_sixth_icon_and_answers_to_alt_6() {
     let mut view = ExploreView::new();
     let a = area();
-    let (mode, icon) = view.navigator_mode_rects(view.rail_of(a))[6];
+    let (mode, icon) = view.navigator_mode_rects(view.rail_of(a))[5];
     assert_eq!(mode, NavigatorMode::Canvases);
     let (x, y) = icon.centre();
     assert_eq!(
@@ -73,10 +73,10 @@ fn the_canvases_mode_is_the_seventh_icon_and_answers_to_alt_7() {
         NavigatorMode::parse("canvases"),
         Some(NavigatorMode::Canvases)
     );
-    // Its chord is the seventh slot's, where it sits by default.
+    // Its chord is the sixth slot's, where it sits by default.
     assert_eq!(
         view.rail_shortcut(NavigatorMode::Canvases),
-        Some(koru_keys::ShortcutId::ShowRailView7)
+        Some(koru_keys::ShortcutId::ShowRailView6)
     );
     assert_eq!(
         NavigatorMode::Canvases.label(),
@@ -86,24 +86,29 @@ fn the_canvases_mode_is_the_seventh_icon_and_answers_to_alt_7() {
         ExploreView::navigator_mode_icon(NavigatorMode::Canvases),
         koru_draw::icons::CANVAS
     );
-    let chord = koru_keys::registry::get(koru_keys::ShortcutId::ShowRailView7).chord;
+    let chord = koru_keys::registry::get(koru_keys::ShortcutId::ShowRailView6).chord;
     assert!(chord.matches(
-        &winit::keyboard::Key::Character("7".into()),
-        Some("7"),
+        &winit::keyboard::Key::Character("6".into()),
+        Some("6"),
         koru_keys::VIEW
     ));
 }
 
-/// **Canvases lists every canvas, flat, and Documents lists none.** A canvas
-/// nested under a page is at the top level here — the section is the one place
-/// a person looks for canvases — and every row is a document row that opens,
-/// with no caret and nothing under it.
+/// **Canvases lists every canvas, flat; the Library shows them where they
+/// are** (Library PLAN.final Q5). A canvas nested under a page is at the top
+/// level here — the section is the one place a person looks for canvases only —
+/// and every row is a document row that opens, with no caret and nothing
+/// under it.
 #[test]
 fn canvases_are_one_flat_list_and_documents_does_not_show_them() {
     let rows = a_workspace();
     let mut view = ExploreView::new();
     view.rebuild_from_entries(&rows);
-    assert_eq!(labels(&view), ["Brief", "Notes"], "Documents is pages only");
+    assert_eq!(
+        labels(&view),
+        ["Brief", "Notes", "Sketch", "Board"],
+        "the Library holds canvases too"
+    );
 
     view.show_canvases();
     assert_eq!(labels(&view), ["Sketch", "Board"], "manifest order");
@@ -120,8 +125,8 @@ fn canvases_are_one_flat_list_and_documents_does_not_show_them() {
         icon_lane(r.x, 0, false)
     );
 
-    view.show_documents();
-    assert_eq!(labels(&view), ["Brief", "Notes"]);
+    view.show_library();
+    assert_eq!(labels(&view), ["Brief", "Notes", "Sketch", "Board"]);
 }
 
 #[test]
@@ -150,11 +155,11 @@ fn a_trip_through_canvases_keeps_the_document_folds() {
     let mut view = ExploreView::new();
     view.set_collapsed([brief]);
     view.rebuild_from_entries(&rows);
-    assert_eq!(labels(&view), ["Brief"]);
+    assert_eq!(labels(&view), ["Brief", "Board"]);
     view.show_canvases();
     view.rebuild_from_entries(&rows);
-    view.show_documents();
-    assert_eq!(labels(&view), ["Brief"], "still folded");
+    view.show_library();
+    assert_eq!(labels(&view), ["Brief", "Board"], "still folded");
     assert!(view.collapsed().contains(&brief));
 }
 
@@ -269,11 +274,10 @@ fn a_tree_projection_lists_no_canvases() {
     assert!(view.rows.is_empty());
 }
 
-/// **Fixed on the way: a page under a filtered-out parent.** Documents does not
-/// list canvases, so a page whose manifest parent is a canvas used to be drawn
-/// one level in, under nothing. It is placed under its nearest *listed*
-/// ancestor now — at the top when there is none, under the page above the
-/// canvas when there is one.
+/// **A page under a canvas sits under it.** The Library lists canvases, so a
+/// page an older build or a peer put under a canvas is drawn where it is —
+/// nothing hides it, and nothing is lost — even though a canvas takes nothing
+/// new (Library PLAN.final Q11).
 #[test]
 fn a_page_under_a_canvas_keeps_a_sensible_depth_in_documents() {
     let brief = entry("Brief", KIND_DOCUMENT, None);
@@ -298,8 +302,10 @@ fn a_page_under_a_canvas_keeps_a_sensible_depth_in_documents() {
         depth,
         [
             ("Brief", 0),
-            ("Pinned to the board", 1),
-            ("Under a top-level canvas", 0),
+            ("Board", 1),
+            ("Pinned to the board", 2),
+            ("Loose", 0),
+            ("Under a top-level canvas", 1),
         ]
     );
     assert!(
@@ -308,8 +314,11 @@ fn a_page_under_a_canvas_keeps_a_sensible_depth_in_documents() {
     );
     assert!(!view.rows[2].has_children);
 
-    // And folding Brief hides the page that sits under it through the canvas.
+    // And folding Brief hides the canvas and the page that sits under it.
     view.set_collapsed([node(&rows[0])]);
     view.rebuild_from_entries(&rows);
-    assert_eq!(labels(&view), ["Brief", "Under a top-level canvas"]);
+    assert_eq!(
+        labels(&view),
+        ["Brief", "Loose", "Under a top-level canvas"]
+    );
 }

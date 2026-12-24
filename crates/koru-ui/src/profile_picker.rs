@@ -247,11 +247,7 @@ pub fn draw_identity(
     // the neutral chip surface, just as workspace/profile tiles do.
     let background = match identity.color {
         None => p.panel_bg,
-        Some(name) => p
-            .workspace_colors
-            .iter()
-            .find(|(key, _)| *key == name)
-            .map_or(p.chip_bg, |(_, color)| *color),
+        Some(name) => theme::workspace_color_in(name, p).unwrap_or(p.chip_bg),
     };
     scene::fill(canvas, root, background, &chip);
     if identity.color.is_none() {
@@ -266,7 +262,13 @@ pub fn draw_identity(
         &layout,
         x,
         y,
-        identity.icon.is_none().then_some(p.text),
+        identity.icon.is_none().then(|| {
+            if identity.color.is_some_and(|c| c.starts_with('#')) {
+                theme::tile_ink(background)
+            } else {
+                p.text
+            }
+        }),
     );
 }
 

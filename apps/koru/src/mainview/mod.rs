@@ -99,6 +99,11 @@ mod code;
 pub(crate) mod context_menu;
 pub(crate) mod delegate;
 pub(crate) mod dictation;
+mod directory_file_close;
+mod directory_files;
+mod directory_mutations;
+mod directory_removal;
+mod directory_roots;
 mod dock;
 pub(crate) use dock::place_in;
 mod document_appearance;
@@ -117,6 +122,8 @@ mod import_dialog;
 mod keys;
 pub(crate) mod launcher;
 pub(crate) mod layout;
+mod library;
+pub(crate) use library::library_debug;
 mod link_device;
 pub(crate) mod linked_devices;
 mod mini_app;
@@ -405,7 +412,9 @@ fn outcome_picks_from_preview(out: &Outcome) -> bool {
             | Outcome::DownloadFile(_)
             | Outcome::OpenSession(_)
             | Outcome::OpenWorktree { .. }
+            | Outcome::NewAgentProject
             | Outcome::NewWorktree(_)
+            | Outcome::RetryWorktrees(_)
             | Outcome::WorktreeMenu { .. }
             | Outcome::OpenRun(_)
             | Outcome::OpenAiChat(_)
@@ -417,7 +426,9 @@ fn outcome_picks_from_preview(out: &Outcome) -> bool {
             | Outcome::OpenSettings
             | Outcome::NewDocument
             | Outcome::NewCanvas
-            | Outcome::ImportFiles
+            | Outcome::NewFolder
+            | Outcome::LibraryNew { .. }
+            | Outcome::LibraryHome
             | Outcome::Tasks(
                 TasksRailRequest::OpenBucket { .. }
                     | TasksRailRequest::OpenList { .. }
@@ -628,6 +639,8 @@ pub(crate) enum ToastPayload {
     /// the form, which the restored draft has already refilled, so the person
     /// can look at what they wrote before pressing Send again.
     ReopenFeedback,
+    /// A copy of a file was saved: *Open copy* opens it in a tab.
+    OpenDirectoryFile(koru_api_client::directory_roots::DirectoryTarget),
     /// A task captured on a page it will not show on. *View task* opens the
     /// queue or list it went to with the row selected; *Undo* takes it back.
     TaskAdded {
@@ -1108,6 +1121,46 @@ pub struct MainView {
     move_undo: Option<Vec<MoveUndo>>,
     /// The centred **Move to…** picker, when open.
     move_to: Option<move_to::MoveToSurface>,
+    directory_ui: directory_roots::DirectoryUi,
+    /// The Library cards' previews, fetched off the frame thread.
+    library_previews: library::LibraryPreviews,
+    /// When each document of the workspace last changed, fetched off the
+    /// frame thread: what a folder page sorts and dates by.
+    library_times: library::LibraryTimes,
+    /// How each folder's page is looked at on this device: cards or rows,
+    /// and its order. Read from and saved to the local session file.
+    library_views: koru_workspace_host::library_view::LibraryViews,
+    /// When each page, canvas or file was last opened on this device.
+    /// Local, like the recents.
+    library_opened: koru_workspace_host::library_view::LastOpened,
+    /// A time arrived or something was opened since the folder pages
+    /// were last fed: the next maintenance pass feeds them again.
+    library_feed_stale: bool,
+    /// The folder whose page was in front at the last maintenance pass.
+    library_front: Option<Option<koru_core::DocumentId>>,
+    /// Document links' hover cards: the pages they asked for, and each
+    /// one's first screen as drawn, keyed by the preview revision it was
+    /// drawn from.
+    link_card_previews: library::LinkCardPreviews,
+    /// An external folder's cards: their first lines and thumbnails, read
+    /// off the frame thread.
+    disk_previews: library::DiskPreviews,
+    /// The external folder whose page was in front at the last maintenance
+    /// pass.
+    disk_front: Option<koru_api_client::directory_roots::DirectoryTarget>,
+    /// An external folder's page was made or given new cards since the
+    /// previews were last handed out: it has yet to be given what is known.
+    disk_pages_fresh: bool,
+    /// The external folders this window has shown a page of: what a stop in
+    /// the history names one by.
+    disk_places: Vec<koru_api_client::directory_roots::DirectoryTarget>,
+    /// The card pictures already handed to the shell to load, by workspace:
+    /// each is asked for once (`View::take_wanted_images`).
+    library_images_asked: std::collections::HashSet<(Option<WorkspaceId>, String)>,
+    directory_files: directory_files::DirectoryFiles,
+    directory_removal: directory_removal::State,
+    directory_mutations: directory_mutations::State,
+    directory_file_close: directory_file_close::DirectoryFileClose,
     /// The terminal font picker, and whose font it is choosing.
     font_picker: Option<font_picker::Open>,
     /// Who this window says it is, written into documents it bins so the *other*
@@ -1226,6 +1279,11 @@ pub struct MainView {
     /// Where the open single-file menu was opened, so a fresh answer can
     /// correct it in place: its file, the anchor and whether from the `…`.
     file_menu_opened: Option<(NodeId, (f32, f32), bool)>,
+    /// The open node menu was a Library page card's, so a *Rename* it starts
+    /// edits the name on the card rather than in the tree.
+    card_menu: bool,
+    /// The file rename in progress sits on its card ([`Self::card_menu`]).
+    rename_on_card: bool,
     /// Why this window is not reaching the store, pushed by the shell.
     ///
     /// `None` — the overwhelmingly common case — is what the chip's absence
@@ -1558,6 +1616,15 @@ pub struct MainView {
     /// Kind from search hits or Store metadata, for linked chips outside the
     /// active workspace's listing.
     entity_file_kinds: std::collections::HashMap<koru_core::DocumentId, bool>,
+    /// Folders a search or a saved link named that the listing does not —
+    /// one in another workspace. The listing names this workspace's own.
+    entity_folder_ids: std::collections::HashSet<koru_core::DocumentId>,
+    /// **Which referenced documents are folders**, and the color each wears
+    /// in the tree: what every editor is handed so a link to a folder draws
+    /// as one ([`refresh_entity_folders`](Self::refresh_entity_folders)).
+    /// Replaced, never changed in place, so handing it over is a pointer
+    /// test.
+    entity_folders: std::sync::Arc<std::collections::HashMap<String, koru_draw::pill::FolderTint>>,
     entity_faces_requested: std::collections::HashSet<koru_core::DocumentId>,
     /// Documents known to be in Trash. Metadata is retained across workspace
     /// switches so returning to a backlink can immediately show it.
@@ -2303,6 +2370,23 @@ impl MainView {
             agent_mcp: agent_mcp::Install::default(),
             move_undo: None,
             move_to: None,
+            directory_ui: directory_roots::DirectoryUi::default(),
+            library_previews: library::LibraryPreviews::default(),
+            library_times: library::LibraryTimes::default(),
+            library_views: Default::default(),
+            library_opened: Default::default(),
+            library_feed_stale: false,
+            library_front: None,
+            link_card_previews: library::LinkCardPreviews::default(),
+            disk_previews: library::DiskPreviews::default(),
+            disk_front: None,
+            disk_pages_fresh: false,
+            disk_places: Vec::new(),
+            library_images_asked: Default::default(),
+            directory_files: directory_files::DirectoryFiles::default(),
+            directory_removal: directory_removal::State::default(),
+            directory_mutations: directory_mutations::State::default(),
+            directory_file_close: directory_file_close::DirectoryFileClose::default(),
             font_picker: None,
             actor: None,
             welcome_owner: None,
@@ -2339,6 +2423,8 @@ impl MainView {
             entries: None,
             reading_offers: std::collections::HashMap::new(),
             file_menu_opened: None,
+            card_menu: false,
+            rename_on_card: false,
             store_trouble: None,
             trashed_documents: None,
             trash_empties: false,
@@ -2427,6 +2513,8 @@ impl MainView {
             entity_workspaces: Vec::new(),
             entity_titles: std::collections::HashMap::new(),
             entity_file_kinds: std::collections::HashMap::new(),
+            entity_folder_ids: std::collections::HashSet::new(),
+            entity_folders: Default::default(),
             entity_faces_requested: std::collections::HashSet::new(),
             entity_trashed: std::collections::HashSet::new(),
             entity_headings: std::collections::HashMap::new(),
@@ -2829,6 +2917,9 @@ impl MainView {
         let hits: Vec<_> = update
             .documents
             .into_iter()
+            // The search lists folders for `@`; this list is the pages a
+            // selection can move into, as it was before they were listed.
+            .filter(|d| !d.is_folder())
             .map(|d| {
                 (
                     WorkspaceId::from_uuid(d.workspace.as_uuid()),
@@ -3015,6 +3106,7 @@ impl MainView {
         };
         let bounds = self.search_bounds();
         View::set_viewport(&mut search, bounds.w, bounds.h);
+        search.set_directory_warning(self.directory_ui.index_warning.clone());
         if !self.search_only {
             search.host_in_app(koru_search_ui::LauncherFrame::Compact);
             self.freshen_launchers();
@@ -3060,6 +3152,14 @@ impl MainView {
     /// "the selected row" would be an obscure way of spelling "the tab you are
     /// looking at". Pointing at a row is how you say which one you mean.
     fn rename_here(&mut self, ws: &mut WorkspaceDoc) -> bool {
+        // A local file is not the native document still active behind its tab.
+        // Filesystem rename has its own future action, never a NodeId fallback.
+        if self.explore.focused_directory_row().is_some()
+            || (matches!(self.tabs().active_tab().view, TabView::Notepad(_))
+                && !self.explore.has_focus())
+        {
+            return false;
+        }
         let (px, py) = self.pointer;
         // A Profile page first when it is the tab showing: `F2` there means
         // the workspace row you have selected, which is the only thing it
@@ -3070,17 +3170,22 @@ impl MainView {
         {
             return self.start_workspace_rename(id);
         }
+        // A file row in the Library renames as a file (its extension kept);
+        // every other row takes the document rename below.
         if self.sidebar.is_open()
-            && self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Files
+            && self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Library
         {
+            let is_file = |node| self.is_listed_file(node);
             if let Some(node) = self.explore.row_node_at(self.explore_area(), px, py) {
-                return self.start_file_rename(node);
+                if is_file(node) {
+                    return self.start_file_rename(node, false);
+                }
+            } else {
+                let selected = self.explore.selection_nodes();
+                if selected.len() == 1 && is_file(selected[0]) {
+                    return self.start_file_rename(selected[0], false);
+                }
             }
-            let selected = self.explore.selection_nodes();
-            if selected.len() == 1 {
-                return self.start_file_rename(selected[0]);
-            }
-            return false;
         }
         if self.sidebar.is_open()
             && self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Code
@@ -3154,7 +3259,9 @@ impl MainView {
 
     /// Rename a file in its Explore row. The listing title is the name; there
     /// is no document to open.
-    fn start_file_rename(&mut self, node: NodeId) -> bool {
+    /// Rename a file of the Library, its field over its row in the tree — or,
+    /// `on_card`, over its card on the Library page in front.
+    fn start_file_rename(&mut self, node: NodeId, on_card: bool) -> bool {
         let id = koru_core::DocumentId::from_uuid(node.as_uuid());
         let Some(name) = self.entries.as_ref().and_then(|entries| {
             entries
@@ -3165,6 +3272,7 @@ impl MainView {
             return false;
         };
         self.workspace_rename = Some(WorkspaceRename::for_file(&mut self.engine, id, &name));
+        self.rename_on_card = on_card;
         true
     }
 
@@ -3757,11 +3865,21 @@ impl MainView {
         self.snapshot_session_menus();
         let has_git = project.is_some_and(|id| self.explore.agent_project_has_git(id));
         let has_github = project.and_then(|id| self.project_github_url(id)).is_some();
+        let can_reset_wt =
+            project.is_some_and(|id| self.explore.has_custom_code_worktree_order(id));
+        let can_reset_sess =
+            project.is_some_and(|id| self.explore.has_custom_code_project_session_order(id));
         let mut menu = ContextMenu::new(
             &mut self.engine,
             MenuSubject::AgentTree { project },
             at,
-            context_menu::agent_tree_items(project.is_some(), has_git, has_github),
+            context_menu::agent_tree_items(
+                project.is_some(),
+                has_git,
+                has_github,
+                can_reset_wt,
+                can_reset_sess,
+            ),
         );
         let enabled = self.enabled_items(&menu);
         menu.step(&enabled, 1);
@@ -4172,7 +4290,26 @@ impl MainView {
         match action {
             NewDocumentAction::Keep => true,
             NewDocumentAction::Cancel => {
+                if matches!(
+                    purpose,
+                    PromptPurpose::DirectoryFile
+                        | PromptPurpose::DirectoryFolder
+                        | PromptPurpose::DirectoryRename
+                ) {
+                    self.cancel_directory_entry_prompt();
+                }
                 self.new_document = None;
+                true
+            }
+            NewDocumentAction::CreateDocument(name)
+                if matches!(
+                    purpose,
+                    PromptPurpose::DirectoryFile
+                        | PromptPurpose::DirectoryFolder
+                        | PromptPurpose::DirectoryRename
+                ) =>
+            {
+                self.submit_directory_entry_name(name);
                 true
             }
             // The Agents tree's asks: the committed name becomes a typed
@@ -4203,6 +4340,18 @@ impl MainView {
                     (purpose, self.session_verbs())
                 {
                     sender.rename_project(id, name.trim().to_owned());
+                }
+                true
+            }
+            NewDocumentAction::CreateDocument(name)
+                if matches!(purpose, PromptPurpose::LibraryFolder(_)) =>
+            {
+                self.new_document = None;
+                if let PromptPurpose::LibraryFolder(parent) = purpose {
+                    self.ask_pane(PaneRequest::CreateFolder {
+                        title: name.trim().to_owned(),
+                        parent,
+                    });
                 }
                 true
             }
@@ -4548,6 +4697,12 @@ impl MainView {
             // harness that stands in for the store is exactly that case.
             return;
         };
+        // A folder is a place, not something worked on: it stays out of the
+        // recents, the `+` menu's list and the Jump List (Library Q12).
+        if self.is_folder_document(document) {
+            return;
+        }
+        self.note_opened(document);
         self.recents.retain(|&id| id != document);
         self.recents.insert(0, document);
         self.recents.truncate(koru_workspace_host::MAX_RECENTS);
@@ -4801,6 +4956,9 @@ impl MainView {
         if self.socials_close_veto(|index| index == i) {
             return true;
         }
+        if self.file_close_tabs_veto(|index| index == i, false) {
+            return true;
+        }
         let before = self.shown_documents();
         if !self.tabs_mut().close(i) {
             return false;
@@ -4838,6 +4996,9 @@ impl MainView {
             return false;
         }
         if self.socials_close_veto(|index| index == i) {
+            return true;
+        }
+        if self.file_close_tabs_veto(|index| index == i, true) {
             return true;
         }
         self.remember_closed_tab(i);
@@ -5060,6 +5221,9 @@ impl MainView {
         if self.socials_close_veto(|index| index != i) {
             return true;
         }
+        if self.file_close_tabs_veto(|index| index != i, false) {
+            return true;
+        }
         let before = self.shown_documents();
         if !self.tabs_mut().close_others(i) {
             return false;
@@ -5089,6 +5253,9 @@ impl MainView {
         if self.socials_close_veto(|_| true) {
             return true;
         }
+        if self.file_close_tabs_veto(|_| true, false) {
+            return true;
+        }
         let before = self.shown_documents();
         if !self.tabs_mut().close_all_unpinned() {
             return false;
@@ -5106,6 +5273,9 @@ impl MainView {
             return true;
         }
         if self.socials_close_veto(|index| index < i) {
+            return true;
+        }
+        if self.file_close_tabs_veto(|index| index < i, false) {
             return true;
         }
         let before = self.shown_documents();
@@ -5127,6 +5297,9 @@ impl MainView {
             return true;
         }
         if self.socials_close_veto(|index| index > i) {
+            return true;
+        }
+        if self.file_close_tabs_veto(|index| index > i, false) {
             return true;
         }
         let before = self.shown_documents();
@@ -5167,6 +5340,9 @@ impl MainView {
             },
             MenuSubject::RailOverflow => matches!(action, MenuAction::RailView { mode, .. }
                 if self.explore.view_projection(self.rail_area().h).folded.contains(&mode)),
+            // Every row the menu was built with can be taken; its two notes
+            // are lines to read.
+            MenuSubject::DirectoryEntry { .. } => action.selectable(),
             MenuSubject::NewTab => match action {
                 // A profile row reflects the off-thread presence probe: a
                 // shell whose executable is not on this machine is dimmed
@@ -5186,7 +5362,10 @@ impl MainView {
                 }
                 _ => matches!(
                     action,
-                    MenuAction::NewShell
+                    MenuAction::LibraryAddDocument
+                        | MenuAction::LibraryAddFolder
+                        | MenuAction::LibraryAddExternalFolder
+                        | MenuAction::NewShell
                         | MenuAction::NewAgent
                         | MenuAction::ManageAgents
                         | MenuAction::ActiveShells
@@ -5194,7 +5373,6 @@ impl MainView {
                         | MenuAction::OpenRunningSession(_)
                         | MenuAction::ImportAs
                         | MenuAction::ImportFiles
-                        | MenuAction::OcrSettings(_)
                         | MenuAction::RescanAllFiles
                 ),
             },
@@ -5286,12 +5464,24 @@ impl MainView {
                     project.is_some_and(|id| self.explore.agent_project_has_git(id))
                 }
                 MenuAction::CodeViewInGitHub => project.is_some(),
+                MenuAction::CodeResetWorktreeOrder => {
+                    project.is_some_and(|id| self.explore.has_custom_code_worktree_order(id))
+                }
+                MenuAction::CodeResetSessionOrder => {
+                    project.is_some_and(|id| self.explore.has_custom_code_project_session_order(id))
+                }
                 // Always offered on a project row: if sessions are running, the
                 // confirmation dialog asks whether to stop them and remove the
                 // project (otherwise the user can cancel and wait).
                 MenuAction::DeleteProject => project.is_some(),
                 _ => false,
             },
+            MenuSubject::CodeActions => matches!(
+                action,
+                MenuAction::CodeHideInactiveWorktrees(_)
+                    | MenuAction::CodeCollapseAll
+                    | MenuAction::CodeExpandAll
+            ),
             MenuSubject::Worktree { .. } => match action {
                 MenuAction::NewShell
                 | MenuAction::NewAgent
@@ -5304,6 +5494,7 @@ impl MainView {
                 | MenuAction::CodeShowInFolder
                 | MenuAction::CodeCopyPath
                 | MenuAction::CodeViewInGitHub
+                | MenuAction::CodeResetSessionOrder
                 | MenuAction::Rename
                 | MenuAction::CodeRemoveWorktree => true,
                 MenuAction::TerminalProfile(index) => self.profile_probe.row_enabled(index),
@@ -5784,6 +5975,15 @@ impl MainView {
                 MenuAction::AssignDocument => self.assignment_document_root(*document).is_some(),
                 _ => false,
             },
+            MenuSubject::File { tab } => match action {
+                MenuAction::File(action) => self
+                    .tabs()
+                    .iter()
+                    .find(|t| t.id == *tab)
+                    .and_then(|t| t.notepad_view())
+                    .is_some_and(|view| view.enabled(action)),
+                _ => false,
+            },
         }
     }
 
@@ -5820,7 +6020,17 @@ impl MainView {
                 }
                 _ => false,
             },
+            MenuSubject::DirectoryEntry {
+                target,
+                path,
+                revision,
+            } => self.run_directory_entry_action(target, path, revision, action),
             MenuSubject::NewTab => match action {
+                MenuAction::LibraryAddFolder => self.new_folder(),
+                MenuAction::LibraryAddDocument => self.new_document_here(),
+                MenuAction::LibraryAddExternalFolder => {
+                    self.directory_action(crate::panes::directory_tree::Action::Add)
+                }
                 MenuAction::NewShell
                 | MenuAction::NewAgent
                 | MenuAction::ActiveShells
@@ -5850,7 +6060,6 @@ impl MainView {
                 MenuAction::ImportFiles => self.ask_pane(PaneRequest::ImportFiles(
                     koru_workspace_host::ImportSourceSelection::Picker,
                 )),
-                MenuAction::OcrSettings(_) => self.open_reader_settings(),
                 MenuAction::RescanAllFiles => self.current_workspace().is_some_and(|workspace| {
                     self.ask_pane(PaneRequest::RescanWorkspaceFiles(workspace))
                 }),
@@ -5966,6 +6175,12 @@ impl MainView {
                         false
                     }
                 }
+                MenuAction::CodeResetWorktreeOrder => {
+                    project.is_some_and(|id| self.explore.reset_code_worktree_order(id))
+                }
+                MenuAction::CodeResetSessionOrder => {
+                    project.is_some_and(|id| self.explore.reset_code_project_session_order(id))
+                }
                 MenuAction::DeleteProject => {
                     project.is_some_and(|id| self.confirm_delete_agent_project(id))
                 }
@@ -5976,6 +6191,19 @@ impl MainView {
                 MenuAction::OpenRunningSession(session) => {
                     self.open_session_tab_for_existing(session)
                 }
+                _ => false,
+            },
+            MenuSubject::CodeActions => match action {
+                MenuAction::CodeHideInactiveWorktrees(_) => {
+                    self.explore.toggle_code_hide_inactive();
+                    true
+                }
+                MenuAction::CodeCollapseAll => self
+                    .explore
+                    .apply_code_fold(crate::panes::fold::Fold::Collapse),
+                MenuAction::CodeExpandAll => self
+                    .explore
+                    .apply_code_fold(crate::panes::fold::Fold::Expand),
                 _ => false,
             },
             MenuSubject::Worktree { project, path } => match action {
@@ -6023,6 +6251,9 @@ impl MainView {
                         false
                     }
                 }
+                MenuAction::CodeResetSessionOrder => self
+                    .explore
+                    .reset_code_worktree_session_order(project, &path),
                 MenuAction::Rename => self.prompt_rename_worktree(project, path),
                 MenuAction::CodeRemoveWorktree => {
                     let name = self
@@ -6381,7 +6612,7 @@ impl MainView {
                     return self.queue_trash(files);
                 }
                 if action == MenuAction::Rename && files.len() == 1 {
-                    return self.start_file_rename(files[0]);
+                    return self.start_file_rename(files[0], self.card_menu);
                 }
                 let files: Vec<_> = files
                     .into_iter()
@@ -6746,6 +6977,19 @@ impl MainView {
                 MenuAction::OpenInChat => self.open_document_in_chat(document, title),
                 _ => false,
             },
+            MenuSubject::File { tab } => match action {
+                MenuAction::File(action) => {
+                    let Some(view) = self.file_view_mut(tab) else {
+                        return false;
+                    };
+                    view.action(action);
+                    // What it asked for — a read, a save, a copy's
+                    // destination — goes out in this press.
+                    self.maintain_directory_files();
+                    true
+                }
+                _ => false,
+            },
         }
     }
 
@@ -7015,13 +7259,16 @@ impl MainView {
     /// The `…` anchors the menu under the button; a right-click anchors it at
     /// the cursor. Same rule the workspace switcher's menu follows.
     fn open_node_menu(&mut self, nodes: Vec<NodeId>, at: (f32, f32), from_button: bool) -> bool {
+        self.card_menu = false;
         let align = if from_button {
             MenuAnchor::ButtonRight
         } else {
             MenuAnchor::Cursor
         };
         let count = nodes.len();
-        let files = self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Files;
+        // A file's menu when every row it is for is a file; the Library holds
+        // both, so this is a question about the rows, not about the mode.
+        let files = !nodes.is_empty() && nodes.iter().all(|node| self.is_listed_file(*node));
         // *Add note* versus *Open note* is decided now, once — the menu is
         // fixed at open time, so it reads the listing as it is this moment.
         // A multi-selection gets neither: a note attaches to one file.
@@ -7046,6 +7293,10 @@ impl MainView {
                 .copied()
         });
         self.file_menu_opened = single_file.map(|node| (node, at, from_button));
+        // A Koru folder has no attributes, so its menu leaves the row out.
+        let folder = !files
+            && count == 1
+            && self.is_folder_document(koru_core::DocumentId::from_uuid(nodes[0].as_uuid()));
         let mut m = ContextMenu::aligned(
             &mut self.engine,
             if files {
@@ -7056,6 +7307,8 @@ impl MainView {
             at,
             if files {
                 context_menu::explore_file_items(count, note, offers)
+            } else if folder {
+                context_menu::folder_items()
             } else {
                 context_menu::node_items(count)
             },
@@ -8315,6 +8568,14 @@ impl MainView {
                     local.h,
                 ));
             }
+            RenameTarget::File(id) if self.rename_on_card => {
+                let TabView::Library(page) = &self.tabs().active_tab().view else {
+                    return None;
+                };
+                let local = page.card_label_rect(id)?;
+                let at = self.focused_view_rect();
+                return Some(Rect::new(at.x + local.x, at.y + local.y, local.w, local.h));
+            }
             RenameTarget::File(id) => {
                 return self
                     .explore
@@ -8322,6 +8583,9 @@ impl MainView {
             }
             RenameTarget::Chat(chat) => {
                 return self.explore.chat_label_rect(self.explore_area(), chat);
+            }
+            RenameTarget::External(node) => {
+                return self.explore.row_label_rect(self.explore_area(), node);
             }
             // The Bot tab's row, out of the view's coordinates into the
             // window's — while that tab is the one in front.
@@ -8429,6 +8693,11 @@ impl MainView {
                     Some(RenameTarget::Chat(chat)) => {
                         self.workspace_rename = None;
                         self.rename_ai_chat(chat, &name)
+                    }
+                    Some(RenameTarget::External(_)) => {
+                        self.workspace_rename = None;
+                        self.submit_directory_entry_name(name);
+                        true
                     }
                     Some(RenameTarget::BotChat { tab, bot, chat }) => {
                         self.workspace_rename = None;
@@ -9614,6 +9883,10 @@ impl MainView {
             .explore
             .workspace_import_anchor(self.explore_popover_area(), self.viewport)
             .unwrap_or(self.pointer);
+        self.open_import_menu_at(at)
+    }
+
+    pub(super) fn open_import_menu_at(&mut self, at: (f32, f32)) -> bool {
         let mut menu = ContextMenu::new(
             &mut self.engine,
             MenuSubject::NewTab,
@@ -9667,11 +9940,49 @@ impl MainView {
         self.open_manage(crate::manage::Page::Devices)
     }
 
+    /// What the library background's context menu lists: in the Library,
+    /// the `+` menu's rows (the user's 2026-12-03 note: "right click on the
+    /// pane should have the same options"), then *Rescan all files* while the
+    /// reader is on. The reader's settings are the column `…`'s (the user,
+    /// 2026-12-03). Asked again when the reader's state arrives, so the rows the
+    /// menu opened with are the rows it keeps.
+    pub(super) fn library_menu_items(&self) -> Vec<MenuAction> {
+        let files = self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Library;
+        if !files {
+            return self.files_reader.menu_items(false);
+        }
+        let mut items = context_menu::library_add_items(self.explore.directory_tree.available);
+        items.extend(
+            self.files_reader
+                .menu_items(true)
+                .into_iter()
+                .filter(|action| *action != MenuAction::ImportAs),
+        );
+        items
+    }
+
+    /// Whether Ctrl+Shift+− / Ctrl+Shift++ fold the column: it is showing,
+    /// holds the keyboard, its mode has folds, and no prompt owns the keys.
+    fn library_folds_here(&self) -> bool {
+        (self.sidebar.is_open() || self.explore_preview)
+            && self.explore.has_focus()
+            && self.explore.has_folds()
+            && !self.tabs().active_tab().view.is_prompting()
+    }
+
     /// The library background's context menu. It deliberately keeps the
     /// `Import…` parent row so the formats open as a flyout at the pointer.
     fn open_library_menu(&mut self, at: (f32, f32)) -> bool {
-        let files = self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Files;
-        let items = self.files_reader.menu_items(files);
+        if self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Code {
+            return self.open_subject_menu_hung(
+                MenuSubject::CodeActions,
+                context_menu::code_heading_menu_items(self.explore.code_hide_inactive()),
+                at,
+                MenuAnchor::Cursor,
+            );
+        }
+        let files = self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Library;
+        let items = self.library_menu_items();
         let mut menu = ContextMenu::new(&mut self.engine, MenuSubject::NewTab, at, items);
         let enabled = self.enabled_items(&menu);
         menu.step(&enabled, 1);
@@ -9810,6 +10121,7 @@ impl MainView {
     /// happens, so the container's invariants stay in one file.
     fn apply(&mut self, ws: &WorkspaceDoc, out: Outcome) -> bool {
         match out {
+            Outcome::Directory(action) => self.directory_action(action),
             Outcome::Ignored => false,
             Outcome::Consumed => true,
             Outcome::SelectTab(i) => self.select(i),
@@ -9823,12 +10135,18 @@ impl MainView {
             Outcome::OpenRailOverflow => self.open_rail_overflow(),
             Outcome::OpenMiniAppPin(id) => self.open_mini_app_pin(id),
             Outcome::OpenMiniAppPins => self.open_mini_app_pins(None),
+            Outcome::OpenNode(id) if self.is_listed_file(id) => self.ask_pane(
+                PaneRequest::SaveFile(koru_core::DocumentId::from_uuid(id.as_uuid())),
+            ),
+            // A folder row opens its page and unfolds (Library Q4): what is in
+            // it shows in the tree and on the page at once.
             Outcome::OpenNode(id)
-                if self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Files =>
+                if self.is_folder_document(koru_core::DocumentId::from_uuid(id.as_uuid())) =>
             {
-                self.ask_pane(PaneRequest::SaveFile(koru_core::DocumentId::from_uuid(
-                    id.as_uuid(),
-                )))
+                if self.explore.expand(id) {
+                    self.explore_stale = true;
+                }
+                self.open_from_explore(ws, id)
             }
             Outcome::OpenNode(id) => self.open_from_explore(ws, id),
             // A note is a document: the ordinary open path, seeded on first
@@ -9873,13 +10191,14 @@ impl MainView {
             // — the container keeps no project truth (ADR-264, Q-E6).
             Outcome::NewAgentProject => {
                 if self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Code {
-                    self.open_code_home_tab(true)
+                    self.request_open_project_folder()
                 } else {
                     self.prompt_new_agent_project();
                     true
                 }
             }
             Outcome::NewWorktree(project_id) => self.open_new_worktree_tab(project_id),
+            Outcome::RetryWorktrees(project) => self.refresh_opened_project(project),
             Outcome::AgentTreeMenu { project, at } => self.open_agent_tree_menu(project, at),
             Outcome::OpenWorktree { project, path } => self.open_worktree_row(project, path),
             Outcome::WorktreeMenu { project, path, at } => {
@@ -9970,6 +10289,7 @@ impl MainView {
                 )))
             }
             Outcome::ImportContent => self.open_import_menu(),
+            Outcome::OcrSettings => self.open_reader_settings(),
             Outcome::ManageWorkspace(id) => {
                 let owner = self
                     .workspace_facts(id)
@@ -10049,9 +10369,11 @@ impl MainView {
                 true
             }
             Outcome::NewCanvas => self.new_canvas(),
+            Outcome::NewFolder => self.new_folder(),
+            Outcome::LibraryNew { at } => self.open_library_add_menu(at),
+            Outcome::LibraryHome => self.open_library_home(),
             // **Import is one choice everywhere**: files or content, from
             // the same list, whichever navigator mode the `…` was in.
-            Outcome::ImportFiles => self.open_import_menu(),
             // **The task is in the document this column is about**, so this is
             // the ordinary navigation to a node, not an open — the same request
             // the Tasks tab's own row makes, through the same door.
@@ -10190,6 +10512,26 @@ impl MainView {
                     (parent, base, false)
                 }
             };
+            // **The nesting rule holds for a drop beside a row too** (Library
+            // PLAN.final §4, Q11): beside a page's child is inside that page,
+            // which takes pages only. The tree draws no line it would refuse,
+            // but a drop that lands there anyway changes nothing.
+            if let Some(parent) = parent {
+                let kind_of = |id: koru_core::DocumentId| {
+                    entries
+                        .iter()
+                        .find(|e| e.id == id)
+                        .map(|e| e.kind.as_str())
+                        .unwrap_or_default()
+                };
+                let holder = kind_of(parent);
+                if !roots
+                    .iter()
+                    .all(|id| koru_core::explore::may_hold(holder, kind_of(*id)))
+                {
+                    return false;
+                }
+            }
             // First gather the roots at the destination's end. Moving directly
             // to final indices is order-dependent when some selected rows sit
             // on each side of the target (A,C after D used to become A,D,C).
@@ -10304,6 +10646,11 @@ impl MainView {
             && self.socials_window_close_veto()
         {
             return true;
+        }
+        // A file opened from anywhere — its row, its card, a search — is
+        // opened through here.
+        if let PaneRequest::OpenFile(file) = &req {
+            self.note_opened(*file);
         }
         self.pane_requests.push_back(req);
         true
@@ -10793,9 +11140,6 @@ impl MainView {
                         }),
                     _ => None,
                 }
-            } else if self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Files {
-                // Files use the explicit selection, independent of the open tab.
-                None
             } else if self.tabs().active_tab().draft.is_some() {
                 self.tabs()
                     .active_tab()
@@ -10803,6 +11147,14 @@ impl MainView {
                     .as_ref()
                     .and_then(|d| d.library_anchor)
                     .filter(|&id| ws.read(id).is_ok())
+            } else if let TabView::Notepad(file) = &self.tabs().active_tab().view
+                && !file.is_preview()
+            {
+                // **A folder's file in front is its row** (the user,
+                // 2026-12-03): the tree marks it as it marks an open page.
+                Some(crate::panes::explore::ExploreView::external_node(
+                    file.target(),
+                ))
             } else if self.entries.is_some() {
                 // **From the manifest's coordinate system, matching the rows.**
                 // `rebuild_from_entries` keys every row by `NodeId::from_uuid(
@@ -10814,6 +11166,25 @@ impl MainView {
                     .map(|id| NodeId::from_uuid(id.as_uuid()))
             } else {
                 self.document_root()
+            };
+        // **A file a person selected is the one selection shown.** The Library
+        // holds pages and files in one tree, so the open page's highlight and a
+        // clicked file's selection would both paint — two rows that each look
+        // chosen (the Files view, which had no open page in it, never met
+        // this). While the sidebar's own selection holds a file and not the
+        // open page, the open page's highlight steps aside; a click on a page
+        // makes the page the selection, and it comes back.
+        let selected =
+            if self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Library {
+                let chosen = self.explore.selection_nodes();
+                let a_file = chosen.iter().any(|node| self.is_listed_file(*node));
+                if a_file && selected.is_some_and(|open| !chosen.contains(&open)) {
+                    None
+                } else {
+                    selected
+                }
+            } else {
+                selected
             };
         // A pending Reveal wins over the active-document highlight once the
         // home workspace's tree actually holds the row — applying earlier
@@ -11481,8 +11852,10 @@ impl MainView {
     /// (`Settings::recents`), so the wipe happens here, and the Jump List
     /// follows on its next sync.
     fn clear_recents(&mut self) -> bool {
+        let files_changed = !self.directory_files.recents.as_slice().is_empty();
+        self.directory_files.recents = Default::default();
         if self.recents.is_empty() {
-            return false;
+            return files_changed;
         }
         self.recents.clear();
         self.recents_stale = true;
@@ -12177,6 +12550,8 @@ impl MainView {
     }
 
     fn refresh_labels(&mut self, ws: &WorkspaceDoc) {
+        // The listing is what names this workspace's folders.
+        self.refresh_entity_folders();
         let active_document = self.document_of(ws);
         let naming = self.naming;
         // Each listed entry's name and whether it is a file, for the lanes.
@@ -12848,19 +13223,26 @@ impl MainView {
                 )
             );
             let shut = !door && self.explore.close_popover();
-            let was_code =
-                self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Code;
             let hit_app = matches!(
                 self.explore.rail_hit(self.rail_area(), x, y),
                 Some(crate::panes::sidebar::apps_rail::Hit::App(_))
             );
             let out = self.explore.apps_rail_mouse_down(self.rail_area(), x, y);
             let revealed_bots_empty = hit_app && self.reveal_bots_empty();
-            let now_code =
-                self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Code;
+            let now_mode = self.explore.navigator_mode();
             self.sync_code_visibility();
-            let opened_home = if !was_code && now_code && !self.has_open_code_tab() {
-                self.open_code_home_tab(false)
+            let opened_home = if hit_app {
+                match now_mode {
+                    crate::panes::explore::NavigatorMode::Tasks => self.open_tasks_tab(
+                        crate::panes::explore::rail::RailTarget::Bucket(
+                            crate::panes::explore::rail::Bucket::Today,
+                        ),
+                        false,
+                    ),
+                    crate::panes::explore::NavigatorMode::Code => self.open_code_home_tab(false),
+                    crate::panes::explore::NavigatorMode::Chats => self.open_default_chat_tab(),
+                    _ => false,
+                }
             } else {
                 false
             };
@@ -12932,6 +13314,7 @@ impl MainView {
         let handled = match view {
             TabView::Welcome(w) => w.mouse_down(doc, lx, ly, ctrl),
             TabView::Trash(t) => View::mouse_down(t, doc, lx, ly, ctrl),
+            TabView::Library(l) => View::mouse_down(l.as_mut(), doc, lx, ly, ctrl),
             TabView::Tasks(t) => {
                 View::set_mods(t, mods);
                 View::mouse_down(t, doc, lx, ly, ctrl)
@@ -12971,6 +13354,10 @@ impl MainView {
             TabView::Ocr(r) => View::mouse_down(r, doc, lx, ly, ctrl),
             TabView::Canvas(c) => View::mouse_down(c, doc, lx, ly, ctrl),
             TabView::Leaf(l) => Leaf::mouse_down(l, doc, lx, ly, ctrl),
+            TabView::Notepad(view) => {
+                View::set_mods(view, mods);
+                View::mouse_down(view, doc, lx, ly, ctrl)
+            }
         };
         let handled = handled || dismissed;
         if matches!(hit, Hit::Content) {
@@ -13018,6 +13405,9 @@ impl MainView {
 
     /// The release, to whatever stands over the window, else to the window.
     fn mouse_up_over(&mut self, ws: &mut WorkspaceDoc) -> bool {
+        if self.directory_modal_open() {
+            return true;
+        }
         if self.file_preview.is_some() {
             return true;
         }
@@ -13089,6 +13479,9 @@ impl MainView {
     }
 
     fn mouse_up_inner(&mut self, ws: &mut WorkspaceDoc) -> bool {
+        if self.directory_modal_open() {
+            return true;
+        }
         let work_owns_release = self.bot_work_owns_input();
         if self
             .bot_work_surface_mut()
@@ -13274,13 +13667,13 @@ impl MainView {
                 }
             }
             let row_drag = self.explore.drag_active();
-            let drag_armed = self.explore.drag_armed();
+            let can_drop_into_pane = self.explore.drag_can_drop_into_pane();
             // A document carried out of the column and released over a pane
             // opens there — the slot, the split, or the group — rather than
             // moving in the tree. The tree's move is an answer only inside
             // the column, and a multi-select drop keeps it.
             let roots = self.explore.dragged_roots();
-            if drag_armed && roots.len() == 1 {
+            if can_drop_into_pane {
                 let (x, y) = self.pointer;
                 if self.pane_at(x, y).is_some()
                     && (self.content().contains(x, y) || self.drop_slot.is_some())
@@ -13331,6 +13724,7 @@ impl MainView {
         let handled = match view {
             TabView::Welcome(w) => w.mouse_up(doc),
             TabView::Trash(t) => View::mouse_up(t, doc),
+            TabView::Library(l) => View::mouse_up(l.as_mut(), doc),
             TabView::Tasks(t) => View::mouse_up(t, doc),
             TabView::MiniApp(app) => View::mouse_up(app.as_mut(), doc),
             TabView::Reminders(r) => View::mouse_up(r, doc),
@@ -13355,9 +13749,17 @@ impl MainView {
             TabView::Ocr(r) => View::mouse_up(r, doc),
             TabView::Canvas(c) => View::mouse_up(c, doc),
             TabView::Leaf(l) => Leaf::mouse_up(l, doc),
+            TabView::Notepad(view) => View::mouse_up(view, doc),
         };
+        let session_link = if let TabView::Session(s) = self.active_view() {
+            s.take_open_reference()
+        } else {
+            None
+        };
+        let opened_session_link = session_link
+            .is_some_and(|reference| self.open_reference(ws, reference, OpenWhere::NewTab));
         let code_actions = self.drain_code_surface_actions();
-        handled || was_dragging_tab || code_actions
+        handled || was_dragging_tab || code_actions || opened_session_link
     }
 }
 
@@ -13485,7 +13887,9 @@ impl View for MainView {
             return None;
         }
         let pane = self.focused_view_rect();
-        let mut target = if let TabView::BotQueue(page) = &self.tabs().active_tab().view {
+        let mut target = if self.tabs().active_tab().notepad_view().is_some() {
+            self.directory_ime_target()?
+        } else if let TabView::BotQueue(page) = &self.tabs().active_tab().view {
             View::ime_target(page.as_ref())?
         } else if let TabView::RoutineNote(note) = &self.tabs().active_tab().view {
             View::ime_target(note.as_ref())?
@@ -13513,6 +13917,9 @@ impl View for MainView {
         target: koru_workspace_host::ImeTargetId,
         event: &winit::event::Ime,
     ) -> bool {
+        if Self::is_directory_ime_target(target) {
+            return self.directory_ime(target, event);
+        }
         if self
             .assignment_ime_target()
             .is_some_and(|active| active.id == target)
@@ -13794,6 +14201,9 @@ impl View for MainView {
         if self.file_preview.is_some() {
             return self.file_preview_key(key);
         }
+        if self.directory_modal_open() {
+            return self.directory_modal_key(key);
+        }
         if let Some(support) = self.support.as_mut()
             && support.key(key)
         {
@@ -13837,6 +14247,9 @@ impl View for MainView {
         self.clear_artifact_half_focus();
         if self.file_preview.is_some() {
             return self.file_preview_press(x, y);
+        }
+        if self.directory_modal_open() {
+            return self.directory_modal_press(x, y);
         }
         // The recorder sees every press, with its position — a no-op unless a
         // capture is live. A press that reaches the document's content is
@@ -13960,6 +14373,9 @@ impl View for MainView {
             || self.recording_modal.is_some()
             || self.new_bot_open()
         {
+            return true;
+        }
+        if self.directory_modal_open() {
             return true;
         }
         // The empty Bots view covers the tab in front: no menu of a tab
@@ -14187,10 +14603,12 @@ impl View for MainView {
                     // surface's; the placeholder offers none.
                     TabView::Canvas(c) => View::context_menu(c, doc, lx, ly),
                     TabView::Trash(t) => View::context_menu(t, doc, lx, ly),
+                    TabView::Library(page) => View::context_menu(page.as_mut(), doc, lx, ly),
                     TabView::Tasks(t) => View::context_menu(t, doc, lx, ly),
                     TabView::MiniApp(app) => View::context_menu(app.as_mut(), doc, lx, ly),
                     TabView::Reminders(r) => View::context_menu(r, doc, lx, ly),
                     TabView::Leaf(l) => View::context_menu(l, doc, lx, ly),
+                    TabView::Notepad(view) => View::context_menu(view, doc, lx, ly),
                 };
                 // **A right-click is a tail too.** The Tasks and Trash tabs
                 // answer a context menu by *asking* for one — the row is theirs,
@@ -14211,6 +14629,7 @@ impl View for MainView {
                 }
                 handled
                     | acted
+                    | self.drain_library_request(ws)
                     | self.serve_chat_microphones()
                     | self.drain_bot_lifecycle_asks()
                     | self.drain_run_pill_menu((x, y))
@@ -14249,6 +14668,9 @@ impl View for MainView {
             return true;
         }
         self.pointer = (x, y);
+        if self.directory_modal_open() {
+            return self.directory_modal_move(x, y);
+        }
         if self.file_preview.is_some() {
             return true;
         }
@@ -14364,6 +14786,9 @@ impl View for MainView {
     }
 
     fn mouse_double_click(&mut self, ws: &WorkspaceDoc, x: f32, y: f32) -> bool {
+        if self.directory_modal_open() {
+            return true;
+        }
         if self.page_double_click(ws, x, y) {
             return true;
         }
@@ -14489,6 +14914,7 @@ impl View for MainView {
         let handled = match view {
             TabView::Welcome(w) => w.mouse_double_click(doc, lx, ly),
             TabView::Trash(t) => View::mouse_double_click(t, doc, lx, ly),
+            TabView::Library(l) => View::mouse_double_click(l.as_mut(), doc, lx, ly),
             TabView::Tasks(t) => View::mouse_double_click(t, doc, lx, ly),
             TabView::MiniApp(app) => View::mouse_double_click(app.as_mut(), doc, lx, ly),
             TabView::Reminders(r) => View::mouse_double_click(r, doc, lx, ly),
@@ -14513,13 +14939,22 @@ impl View for MainView {
             TabView::Ocr(r) => View::mouse_double_click(r, doc, lx, ly),
             TabView::Canvas(c) => View::mouse_double_click(c, doc, lx, ly),
             TabView::Leaf(l) => Leaf::mouse_double_click(l, doc, lx, ly),
+            TabView::Notepad(view) => View::mouse_double_click(view, doc, lx, ly),
         };
         // A Profile page's double-clicked workspace opens through the window,
-        // and a Files pane double-click opens the file in a preview tab.
-        handled | self.drain_manage_requests() | self.drain_code_surface_actions()
+        // and a folder page's double-clicked file, and a Files pane
+        // double-click opens the file in a preview tab.
+        handled
+            | self.drain_manage_requests()
+            | self.drain_library_request(ws)
+            | self.drain_code_surface_actions()
     }
 
     fn scroll_by(&mut self, delta: MouseScrollDelta) {
+        if self.directory_modal_open() {
+            self.directory_modal_scroll(delta);
+            return;
+        }
         if self.page_scroll(delta) {
             return;
         }
@@ -14762,6 +15197,7 @@ impl View for MainView {
         match group.active_view() {
             TabView::Welcome(w) => w.scroll_by(delta),
             TabView::Trash(t) => View::scroll_by(t, delta),
+            TabView::Library(l) => View::scroll_by(l.as_mut(), delta),
             TabView::Tasks(t) => View::scroll_by(t, delta),
             TabView::MiniApp(app) => View::scroll_by(app.as_mut(), delta),
             TabView::Reminders(r) => View::scroll_by(r, delta),
@@ -14786,6 +15222,7 @@ impl View for MainView {
             TabView::Ocr(r) => View::scroll_by(r, delta),
             TabView::Canvas(c) => c.wheel(delta, local.0, local.1),
             TabView::Leaf(l) => Leaf::scroll_by(l, delta),
+            TabView::Notepad(view) => View::scroll_by(view, delta),
         }
     }
 
@@ -14887,6 +15324,7 @@ impl View for MainView {
             TabView::Canvas(c) => View::set_mods(c, mods),
             TabView::AiChat(a) => View::set_mods(a, mods),
             TabView::Bot(b) => View::set_mods(b, mods),
+            TabView::Session(s) => View::set_mods(s, mods),
             _ => {}
         }
     }
@@ -15130,6 +15568,7 @@ impl View for MainView {
             Some(Hit::Content) | None => match &self.tabs().active_tab().view {
                 TabView::Welcome(w) => w.cursor_icon(),
                 TabView::Trash(t) => View::cursor_icon(t),
+                TabView::Library(l) => View::cursor_icon(l.as_ref()),
                 TabView::Tasks(t) => View::cursor_icon(t),
                 TabView::MiniApp(app) => View::cursor_icon(app.as_ref()),
                 TabView::Reminders(r) => View::cursor_icon(r),
@@ -15154,6 +15593,7 @@ impl View for MainView {
                 TabView::Ocr(r) => View::cursor_icon(r),
                 TabView::Canvas(c) => View::cursor_icon(c),
                 TabView::Leaf(l) => View::cursor_icon(l),
+                TabView::Notepad(view) => View::cursor_icon(view),
             },
             Some(Hit::Sidebar) => self.explore.cursor_icon(),
             Some(Hit::Context) if self.bot_context_current() => CursorIcon::Default,
@@ -15196,6 +15636,7 @@ impl View for MainView {
         let entity_titles = self.entity_titles.clone();
         let entity_trashed = self.entity_trashed.clone();
         let schedule_pills = self.schedule_pill_presentations();
+        let entity_folders = self.entity_folders.clone();
         for (_, group) in self.panes.iter_groups_mut() {
             let active = group.tabs().active();
             for (i, t) in group.tabs_mut().iter_mut().enumerate() {
@@ -15204,6 +15645,11 @@ impl View for MainView {
                 // over the window's document at all.
                 if t.draft.is_none() {
                     t.view.adopt_cheap(ws);
+                }
+                // Every editor, however it was built, knows which links name
+                // folders: a pointer test for one that already does.
+                if let Some(leaf) = editing_leaf_of(&mut t.view) {
+                    leaf.set_entity_folders(&entity_folders);
                 }
                 // A note built since the last turn is fed what `document_leaf`
                 // gives every new leaf: the captions and pills that otherwise
@@ -15416,6 +15862,7 @@ impl View for MainView {
                 match &mut t.view {
                     TabView::Welcome(w) => w.invalidate(),
                     TabView::Trash(t) => View::invalidate(t),
+                    TabView::Library(l) => View::invalidate(l.as_mut()),
                     TabView::Tasks(t) => View::invalidate(t),
                     TabView::MiniApp(app) => View::invalidate(app.as_mut()),
                     TabView::Reminders(r) => View::invalidate(r),
@@ -15440,6 +15887,7 @@ impl View for MainView {
                     TabView::Ocr(r) => View::invalidate(r),
                     TabView::Canvas(c) => View::invalidate(c),
                     TabView::Leaf(l) => View::invalidate(l),
+                    TabView::Notepad(view) => View::invalidate(view),
                 }
             }
         }
@@ -15550,6 +15998,7 @@ impl View for MainView {
             search.draw_modal(scene, root, self.viewport, caret_on, pointer);
         }
         self.draw_font_picker(scene, root);
+        self.draw_directory_modal(scene, root);
         if self.move_to.is_some() {
             let bounds = self.move_to_bounds();
             draw_scene::fill(
@@ -15638,6 +16087,103 @@ impl View for MainView {
             }
             AiChatFolderSource::BotTab => self.bot_folder_chosen(chat, &chosen),
         }
+    }
+
+    fn directory_path_requested(&mut self, path: std::path::PathBuf) -> bool {
+        self.begin_directory_launch(path)
+    }
+
+    fn open_directory_target(
+        &mut self,
+        workspace: WorkspaceId,
+        target: koru_api_client::directory_roots::DirectoryTarget,
+        kind: koru_api_client::directory_roots::DirectoryEntryKind,
+        match_text: Option<String>,
+    ) -> bool {
+        self.open_directory_search_target(workspace, target, kind, match_text)
+    }
+
+    fn prepare_directory_removal(
+        &mut self,
+        operation: u64,
+        root: koru_api_client::directory_roots::DirectoryRootId,
+    ) {
+        self.prepare_root_removal(operation, root);
+    }
+
+    fn finish_directory_removal(
+        &mut self,
+        operation: u64,
+        root: koru_api_client::directory_roots::DirectoryRootId,
+        snapshot: Option<koru_api_client::directory_roots::DirectoryRootsSnapshot>,
+    ) {
+        self.finish_root_removal(operation, root, snapshot);
+    }
+
+    fn directory_roots_changed(
+        &mut self,
+        snapshot: &koru_api_client::directory_roots::DirectoryRootsSnapshot,
+    ) {
+        self.apply_directory_roots_snapshot(snapshot.clone());
+    }
+
+    /// Only the Library's `+` › *External folder…* asks for a disk folder,
+    /// and it asks from inside a workspace: the folder attaches there.
+    fn directory_root_chosen(&mut self, path: std::path::PathBuf) -> bool {
+        self.begin_external_folder(path)
+    }
+
+    fn prepare_directory_rename(
+        &mut self,
+        operation: u64,
+        source: &koru_api_client::directory_roots::DirectoryTarget,
+        subtree: bool,
+        capture: bool,
+    ) -> bool {
+        self.prepare_entry_rename(operation, source, subtree, capture)
+    }
+    fn directory_mutation_finished(
+        &mut self,
+        operation: u64,
+        request: &koru_workspace_host::directory_roots::rename::MutationRequest,
+        result: &Result<
+            koru_workspace_host::directory_roots::rename::MutationResult,
+            koru_workspace_host::directory_roots::rename::MutationFailure,
+        >,
+    ) {
+        self.finish_entry_mutation(operation, request, result);
+    }
+
+    fn directory_copy_chosen(
+        &mut self,
+        tab: u64,
+        request: u64,
+        path: Option<std::path::PathBuf>,
+    ) -> bool {
+        self.directory_copy_destination(tab, request, path)
+    }
+
+    fn directory_workspace_created(
+        &mut self,
+        intent: u64,
+        workspace: Result<WorkspaceId, String>,
+        path: std::path::PathBuf,
+    ) -> bool {
+        self.directory_created(intent, workspace, path)
+    }
+
+    fn directory_navigation_finished(
+        &mut self,
+        origin: uuid::Uuid,
+        intent: u64,
+        path: std::path::PathBuf,
+        result: Result<(), String>,
+    ) -> bool {
+        self.directory_navigation_done(origin, intent, path, result)
+    }
+
+    fn directory_navigation_cancelled(&mut self, origin: uuid::Uuid, intent: u64) -> bool {
+        self.directory_navigation_cancel(origin, intent)
     }
 
     fn project_folder_chosen(&mut self, chosen: std::path::PathBuf) -> bool {
@@ -15762,6 +16308,10 @@ impl View for MainView {
     /// Always `None`: a document opens as a **tab** here, drained in
     /// `mouse_down` and `key` where a document is in hand. Only Ctrl+N, which
     /// the shell owns, still opens a window.
+    fn take_wanted_images(&mut self) -> Vec<String> {
+        self.library_wanted_images()
+    }
+
     fn take_wants_open(&mut self) -> Option<NodeId> {
         None
     }
@@ -15772,10 +16322,15 @@ impl View for MainView {
         self.first_bot.faces.set_window_focused(focused);
         self.ai_chat.set_window_focused(focused);
         if focused {
+            self.directory_files.reactivated.set(true);
+            self.directory_ui.refresh_requested.set(true);
             self.refresh_mini_app_pins();
             self.trigger_code_refresh();
         }
         self.each_tab_mut(|tab| {
+            if let Some(view) = tab.notepad_view_mut() {
+                View::set_window_focused(view, focused);
+            }
             match &mut tab.view {
                 TabView::MiniApp(app) => View::set_window_focused(app.as_mut(), focused),
                 TabView::AiChat(chat) => chat.set_window_focused(focused),
@@ -15998,6 +16553,9 @@ impl View for MainView {
         if self.socials_window_close_veto() {
             return true;
         }
+        if self.file_window_close_veto() {
+            return true;
+        }
         if self.fab_only {
             // The icon's ✕ does not exist; a close from the OS just hides it.
             self.background_intents.push_back(
@@ -16020,6 +16578,17 @@ impl View for MainView {
 
     fn is_global_search(&self) -> bool {
         self.search_only
+    }
+
+    fn request_runtime_transition(
+        &mut self,
+        target: koru_workspace_host::RuntimeTransition,
+    ) -> bool {
+        self.file_runtime_transition_veto(target)
+    }
+
+    fn cancel_runtime_transition(&mut self) {
+        self.cancel_file_runtime_transition();
     }
 
     fn is_feedback_window(&self) -> bool {
@@ -16389,7 +16958,7 @@ impl View for MainView {
             // Only while Documents is the view showing: the view is not
             // switched to it (above), and another view has no row to show.
             if trash_root.is_none()
-                && self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Documents
+                && self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Library
                 && let Some(document) = document
             {
                 if self.explore.reveal(document) {
@@ -16441,7 +17010,7 @@ impl View for MainView {
         if !self.sidebar.is_open() {
             self.toggle_sidebar();
         }
-        self.explore.show_files();
+        self.explore.show_library();
         self.explore.reveal(file);
         self.explore.select_only(file);
         self.retained_search = self.search.take();
@@ -16761,7 +17330,14 @@ impl View for MainView {
             self.entity_trashed.remove(&key);
         }
         self.entries = Some(entries);
+        // The listing moved: a card's document may have too.
+        self.library_previews.refresh();
+        self.library_times.refresh();
         self.adopt_canvas_kinds();
+        self.adopt_folder_kinds();
+        // ...and a link to one of those folders draws as a folder.
+        self.refresh_entity_folders();
+        self.refresh_library_pages();
         self.recompose_deep_link_captions();
         // Which documents are notes decides a tab's glyph, and the glyph is
         // part of the tab's width — so a change here is a remeasure, not just
@@ -18519,6 +19095,9 @@ impl View for MainView {
         let (view, doc) = self.tabs_mut().active_mut().doc(ws);
         let before = doc.version();
         match view {
+            TabView::Notepad(view) => {
+                view.paste_text(text);
+            }
             TabView::MiniApp(app) if app.owns(doc) => {
                 if let Some(leaf) = app.focused_leaf() {
                     View::paste_text(leaf, doc, text);
@@ -18755,10 +19334,16 @@ impl View for MainView {
 
     fn restore(&mut self, ws: &Workspace, settings: &Settings) {
         koru_editor::emoji::restore_usage(&settings.emoji_recents);
+        settings.color_history.restore_with_theme();
         chat_status::restore(&settings.chat_seen);
         chat_status::restore_replies(&settings.chat_replies);
         bot_onboard::restore(&settings.bot_setup);
         self.explore.restore_rail_order(&settings.rail_order);
+        self.explore.restore_code_sidebar_state(
+            &settings.code_worktree_order,
+            &settings.code_session_order,
+            settings.code_hide_inactive,
+        );
         koru_editor::emoji::set_preferred_skin_tone(koru_editor::emoji::parse_skin_tone(
             &settings.emoji_skin_tone,
         ));
@@ -18769,7 +19354,6 @@ impl View for MainView {
         // this build does not know reopens on Documents.
         match crate::panes::explore::NavigatorMode::parse(&settings.navigator_mode) {
             Some(crate::panes::explore::NavigatorMode::Home) => self.explore.show_home(),
-            Some(crate::panes::explore::NavigatorMode::Files) => self.explore.show_files(),
             Some(crate::panes::explore::NavigatorMode::Tasks) => self.explore.show_tasks(),
             Some(crate::panes::explore::NavigatorMode::Code) => self.explore.show_agents(),
             Some(crate::panes::explore::NavigatorMode::Artifacts) => self.explore.show_artifacts(),
@@ -18777,7 +19361,7 @@ impl View for MainView {
             Some(crate::panes::explore::NavigatorMode::Canvases) => self.explore.show_canvases(),
             Some(crate::panes::explore::NavigatorMode::Socials) => self.explore.show_socials(),
             Some(crate::panes::explore::NavigatorMode::Bots) => self.explore.show_bots(),
-            _ => self.explore.show_documents(),
+            _ => self.explore.show_library(),
         }
         self.sync_code_visibility();
         self.restore_session(ws, settings);
@@ -18846,6 +19430,7 @@ impl View for MainView {
 
     fn capture(&self, settings: &mut Settings) {
         settings.emoji_recents = koru_editor::emoji::recent_usage();
+        settings.color_history = koru_ui::color_popover::ColorHistory::current();
         settings.emoji_skin_tone =
             koru_editor::emoji::skin_tone_token(koru_editor::emoji::preferred_skin_tone())
                 .to_owned();
@@ -18854,6 +19439,11 @@ impl View for MainView {
         settings.chat_replies = chat_status::capture_replies();
         settings.bot_setup = bot_onboard::capture();
         settings.rail_order = self.explore.rail_order_storage();
+        let (code_wt_order, code_sess_order, code_hide_inactive) =
+            self.explore.code_sidebar_state_storage();
+        settings.code_worktree_order = code_wt_order;
+        settings.code_session_order = code_sess_order;
+        settings.code_hide_inactive = code_hide_inactive;
         self.capture_session(settings);
     }
 
@@ -18877,6 +19467,32 @@ impl View for MainView {
         let clocks = [
             self.page_deadline().map(|at| (at, "view:page_chat")),
             self.queue.deadline.map(|at| (at, "view:waiting_pill")),
+            (self.library_previews.busy()
+                || self.disk_previews.busy()
+                || self.library_times.busy()
+                || self.library_feed_stale)
+                .then(|| {
+                    (
+                        Instant::now() + Duration::from_millis(30),
+                        "view:library_previews",
+                    )
+                }),
+            self.directory_ui
+                .deadline()
+                .map(|at| (at, "view:directory_ui")),
+            self.directory_files
+                .deadline()
+                .map(|at| (at, "view:directory_files")),
+            directory_files::DirectoryFiles::tabs_deadline(
+                self.panes
+                    .iter_groups()
+                    .flat_map(|(_, group)| group.tabs().iter())
+                    .filter_map(|tab| tab.notepad_view()),
+            )
+            .map(|at| (at, "view:directory_file_tabs")),
+            self.directory_mutations
+                .deadline()
+                .map(|at| (at, "view:directory_mutations")),
             self.files_reader
                 .pending
                 .then(|| (Instant::now() + Duration::from_millis(50), "view:files")),
@@ -19065,10 +19681,16 @@ impl View for MainView {
     }
 
     fn maintain(&mut self, ws: &mut WorkspaceDoc, now: Instant) -> bool {
+        let directories_changed = self.maintain_directories()
+            | self.maintain_directory_files()
+            | self.maintain_directory_file_close();
         self.last_maintain_ambient_only = false;
         let prep_watch = koru_core::timing::Watch::start("views.prep");
         let link_previews_moved = std::mem::take(&mut self.link_previews_moved);
-        let preview_changed = self.maintain_explore_preview(now);
+        let preview_changed = self.maintain_explore_preview(now)
+            | self.maintain_library_previews()
+            | self.maintain_link_card_previews()
+            | self.maintain_disk_previews();
         let files_reader_changed = self.maintain_files_reader();
         self.drain_settings_requests();
         self.refresh_help();
@@ -19108,7 +19730,8 @@ impl View for MainView {
             | self.maintain_canvas_runs()
             | self.maintain_canvas(ws)
             | self.drain_run_pill_open()
-            | self.drain_schedule_pill_open();
+            | self.drain_schedule_pill_open()
+            | self.drain_directory_pill_open();
         drop(prep_watch);
         let reminders_in_watch = koru_core::timing::Watch::start("views.reminders_in");
         let reminder_requested = self.drain_reminder_request();
@@ -19272,13 +19895,17 @@ impl View for MainView {
         }
         let appearances_changed = self.document_appearances.maintain(
             self.sidebar.is_open()
-                && self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Documents,
+                && self.explore.navigator_mode() == crate::panes::explore::NavigatorMode::Library,
             self.task_events.live(),
             now,
         );
         if appearances_changed {
             self.explore
                 .set_document_appearances(self.document_appearances.rows.clone());
+            // A folder's color is one of them, and its links wear it too —
+            // as its tile on a folder page does.
+            self.refresh_entity_folders();
+            self.library_feed_stale = true;
         }
         // The Store said this workspace's tasks changed — a move on another
         // device, a tick in another window. The same door a write from this
@@ -19645,6 +20272,7 @@ impl View for MainView {
         drop(active_tabs_watch);
         let structural_changed = files_reader_changed
             || view_changed
+            || directories_changed
             || manage_asked
             || session_changed
             || runs_changed
@@ -20006,6 +20634,7 @@ impl MainView {
                             | RenameTarget::File(_)
                             | RenameTarget::Schedule(_)
                             | RenameTarget::Chat(_)
+                            | RenameTarget::External(_)
                             | RenameTarget::BotChat { .. } => Vec::new(),
                         })
                         .unwrap_or_default();
@@ -20159,6 +20788,9 @@ impl MainView {
             return true;
         }
         if self.chrome_focus.is_some() && self.chrome_focus_key(ws, key, text, mods) {
+            return true;
+        }
+        if self.directory_context_key(key, text, mods) {
             return true;
         }
         // An open popover takes Esc, the arrows and Enter — and **lets
@@ -20315,6 +20947,10 @@ impl MainView {
             // through to the tab, exactly as an unbound key would.
             !matches!(chord, Chord::ShowRailSlot(slot)
                 if self.explore.rail_mode_at(*slot).is_none())
+                // The folds are the column's only while it holds the
+                // keyboard; anywhere else the keys are the text's Subscript
+                // and Superscript, and fall through to it.
+                && !(matches!(chord, Chord::LibraryFold(_)) && !self.library_folds_here())
         }) {
             if self.profile_wait_visible() && matches!(chord, Chord::Rename | Chord::SaveSnapshot) {
                 return true;
@@ -20324,6 +20960,11 @@ impl MainView {
                 Chord::NewWindow => self.ask_new_window(),
                 Chord::CloseTab => self.close_requested(self.tabs().active()),
                 Chord::ReopenClosedTab => self.reopen_closed_tab(),
+                Chord::LibraryFold(expand) => {
+                    self.explore.fold_all(expand);
+                    self.explore_stale = true;
+                    true
+                }
                 Chord::CloseOtherTabs => self.close_others(self.tabs().active()),
                 Chord::Search => self.open_search(),
                 Chord::SelectWorkspace(i) => self
@@ -20345,7 +20986,10 @@ impl MainView {
                 Chord::NextContextSection => self.next_context_section(),
                 Chord::CopyCloudDetails => self.copy_cloud_details(),
                 Chord::SaveSnapshot => {
-                    if let TabView::Socials(view) = self.tabs_mut().active_view() {
+                    if let TabView::Notepad(view) = self.tabs_mut().active_view() {
+                        view.request_save();
+                        true
+                    } else if let TabView::Socials(view) = self.tabs_mut().active_view() {
                         view.save_draft()
                     } else {
                         self.prompt_save_snapshot()
@@ -20412,6 +21056,7 @@ impl MainView {
         let handled = match view {
             TabView::Welcome(w) => w.key(doc, key, text, mods),
             TabView::Trash(t) => View::key(t, doc, key, text, mods),
+            TabView::Library(l) => View::key(l.as_mut(), doc, key, text, mods),
             TabView::Tasks(t) => View::key(t, doc, key, text, mods),
             TabView::MiniApp(app) => View::key(app.as_mut(), doc, key, text, mods),
             TabView::Reminders(r) => View::key(r, doc, key, text, mods),
@@ -20436,6 +21081,7 @@ impl MainView {
             TabView::Ocr(r) => View::key(r, doc, key, text, mods),
             TabView::Canvas(c) => View::key(c, doc, key, text, mods),
             TabView::Leaf(l) => Leaf::key(l, doc, key, text, mods),
+            TabView::Notepad(view) => View::key(view, doc, key, text, mods),
         };
         inputdebug::write(format_args!("[Koru][input] view key tab handled={handled}"));
         if handled {
@@ -21374,12 +22020,10 @@ impl MainView {
         delivered
     }
 
-    /// **Open `program` in `directory`**, beside what is on screen: a shell
-    /// or an agent's CLI from the window's own profiles — never anything
+    /// **Open `program` in `directory`** as a new tab in the focused group: a
+    /// shell or an agent's CLI from the window's own profiles — never anything
     /// else — in a folder that exists. The program's key as the Bots
     /// engine's `open_terminal` names it; empty is the person's usual shell.
-    /// A pane of one group splits to the right, so the conversation stays
-    /// in view; otherwise the tab joins the group in focus.
     pub(super) fn open_terminal_in(&mut self, directory: &std::path::Path, program: &str) -> bool {
         use koru_session_protocol::SessionProfileKey;
         if !directory.is_absolute() || !directory.is_dir() {
@@ -21403,10 +22047,8 @@ impl MainView {
         else {
             return false;
         };
-        let split =
-            (self.panes.iter_groups().count() == 1).then_some(koru_editor::SplitSide::Right);
         tracing::info!(target: "koru::terminal", program = key, "a Bot opened a terminal in a folder");
-        self.open_launch_tab_in(profile, None, split, Some(directory.to_path_buf()));
+        self.open_launch_tab_in(profile, None, None, Some(directory.to_path_buf()));
         true
     }
 
@@ -21537,6 +22179,17 @@ fn filter_field_takes(key: &Key, mods: ModifiersState) -> bool {
 #[cfg(test)]
 mod tests;
 
+/// The document editor inside a tab, for the tabs that have one: a page, the
+/// note above a Tasks page, a mini app's page.
+fn editing_leaf_of(view: &mut TabView) -> Option<&mut Leaf> {
+    match view {
+        TabView::Leaf(leaf) => Some(leaf),
+        TabView::Tasks(tasks) => tasks.body_leaf_mut(),
+        TabView::MiniApp(app) => app.leaf_mut(),
+        _ => None,
+    }
+}
+
 /// The real dispatch for the three entry points that can mutate the document.
 ///
 /// Inherent rather than on the trait, and **named the same**, so `impl View`
@@ -21566,17 +22219,76 @@ impl MainView {
         let live = self.entity_live();
         leaf.set_entity_titles(&self.entity_titles, &self.entity_trashed, &live);
         leaf.set_schedule_pills(&self.schedule_pill_presentations());
+        leaf.set_entity_folders(&self.entity_folders);
         leaf
     }
 
-    /// Switch the explore pane to Files mode, select the file, and scroll it into view.
+    /// The color a folder's mark wears in the workspace tree: the one chosen
+    /// for it, or none.
+    fn folder_tint(&self, folder: koru_core::DocumentId) -> koru_draw::pill::FolderTint {
+        koru_draw::pill::FolderTint::of(
+            self.document_appearances
+                .rows
+                .get(&NodeId::from_uuid(folder.as_uuid()))
+                .and_then(|appearance| appearance.color.as_deref()),
+        )
+    }
+
+    /// **Work out again which referenced documents are folders** — the
+    /// listing's own, and any a search or a saved link named from another
+    /// workspace — and hand the answer to every editor if it changed. Called
+    /// where the listing, a folder's color, or what a search found changes.
+    pub(super) fn refresh_entity_folders(&mut self) -> bool {
+        let mut folders: std::collections::HashMap<String, koru_draw::pill::FolderTint> = self
+            .entity_folder_ids
+            .iter()
+            .map(|id| (id.to_storage(), self.folder_tint(*id)))
+            .collect();
+        if let Some(entries) = &self.entries {
+            for entry in entries {
+                if entry.kind == koru_core::explore::KIND_FOLDER {
+                    folders.insert(entry.id.to_storage(), self.folder_tint(entry.id));
+                }
+            }
+        }
+        // A mentioned folder kept on disk, where its attached folder can be
+        // reached from the workspace in front: the tree's own blue. One this
+        // device cannot reach is left out, and its pill stays dimmed.
+        if !self.directory_files.mentions.is_empty() {
+            let external = koru_draw::pill::FolderTint::of(Some(
+                crate::panes::directory_tree::EXTERNAL_FOLDER_ACCENT,
+            ));
+            let mut reachable = std::collections::HashMap::new();
+            for (id, folder) in self.directory_files.mentions.iter() {
+                let active = *reachable
+                    .entry(folder.root)
+                    .or_insert_with(|| self.directory_root_active(folder.root));
+                if active {
+                    folders.insert(
+                        koru_editor::pillinfo::directory_entity_key(&id.to_string()),
+                        external,
+                    );
+                }
+            }
+        }
+        if *self.entity_folders == folders {
+            return false;
+        }
+        self.entity_folders = std::sync::Arc::new(folders);
+        let folders = self.entity_folders.clone();
+        self.each_tab_mut(|tab| {
+            editing_leaf_of(&mut tab.view).is_some_and(|leaf| leaf.set_entity_folders(&folders))
+        })
+    }
+
+    /// Show the Library, select the file, and scroll it into view.
     fn reveal_file_in_explorer(&mut self, file: koru_core::DocumentId) {
         if !self.sidebar.is_open() {
             koru_workspace_host::attach_debug!("reveal_file_in_explorer opening sidebar");
             self.toggle_sidebar();
         }
         let node = koru_core::NodeId::from_uuid(file.as_uuid());
-        self.explore.show_files();
+        self.explore.show_library();
         self.explore_stale |= self.explore.reveal(node);
         self.explore.select_only(node);
         koru_workspace_host::attach_debug!(
@@ -21698,6 +22410,7 @@ impl MainView {
                     .unwrap_or_default(),
                 breadcrumb: String::new(),
                 is_file: false,
+                folder: None,
             }
         });
         // A document tab's leaf or the note above a Tasks page: the `@`
@@ -21787,6 +22500,7 @@ impl MainView {
                     title: title.clone(),
                     breadcrumb: String::new(),
                     is_file: false,
+                    folder: None,
                 },
             )
             .collect()
@@ -21924,6 +22638,9 @@ impl MainView {
             let id = koru_core::DocumentId::from_uuid(face.document.as_uuid());
             self.entity_titles.insert(id.to_storage(), face.title);
             self.entity_file_kinds.insert(id, face.is_file);
+            if face.is_folder {
+                self.entity_folder_ids.insert(id);
+            }
         }
         self.refresh_labels(ws);
         true
@@ -21955,14 +22672,23 @@ impl MainView {
                 document.kind == "file" || document.kind == koru_core::explore::KIND_FILE,
             );
             self.entity_trashed.remove(&key);
+            if document.is_folder() {
+                self.entity_folder_ids
+                    .insert(koru_core::DocumentId::from_uuid(
+                        document.document.as_uuid(),
+                    ));
+            }
         }
+        self.refresh_entity_folders();
         // A Bot tab's *Add a page…* asked: it takes the documents (S5).
         if matches!(&self.tabs().active_tab().view, TabView::Bot(b) if b.page_picker_open()) {
             let hits = update
                 .documents
                 .iter()
                 .filter(|document| {
-                    document.kind != "file" && document.kind != koru_core::explore::KIND_FILE
+                    document.kind != "file"
+                        && document.kind != koru_core::explore::KIND_FILE
+                        && !document.is_folder()
                 })
                 .map(
                     |document| koru_editor::components::entity_picker::DocumentChoice {
@@ -21973,6 +22699,7 @@ impl MainView {
                         title: document.title.clone(),
                         breadcrumb: document.breadcrumb.clone(),
                         is_file: false,
+                        folder: None,
                     },
                 )
                 .collect();
@@ -21988,6 +22715,8 @@ impl MainView {
             let hits: Vec<_> = update
                 .documents
                 .iter()
+                // A task takes a page or a file, not a folder.
+                .filter(|document| !document.is_folder())
                 .map(
                     |document| koru_editor::components::entity_picker::DocumentChoice {
                         target: koru_editor::trigger::DocumentTarget {
@@ -21998,6 +22727,7 @@ impl MainView {
                         breadcrumb: document.breadcrumb.clone(),
                         is_file: document.kind == "file"
                             || document.kind == koru_core::explore::KIND_FILE,
+                        folder: None,
                     },
                 )
                 .collect();
@@ -22030,6 +22760,13 @@ impl MainView {
                         document: koru_core::DocumentId::from_uuid(document.document.as_uuid()),
                         node: document.node.as_deref().and_then(koru_core::NodeId::parse),
                     },
+                    // A folder is offered to `@` with the mark and the color
+                    // it wears in the tree (the user, 2026-12-20).
+                    folder: document.is_folder().then(|| {
+                        self.folder_tint(koru_core::DocumentId::from_uuid(
+                            document.document.as_uuid(),
+                        ))
+                    }),
                     title: document.title,
                     breadcrumb: document.breadcrumb,
                     is_file: document.kind == "file"
@@ -22410,8 +23147,7 @@ impl MainView {
             self.open_explore_preview();
         }
         match mode {
-            crate::panes::explore::NavigatorMode::Documents => self.explore.show_documents(),
-            crate::panes::explore::NavigatorMode::Files => self.explore.show_files(),
+            crate::panes::explore::NavigatorMode::Library => self.explore.show_library(),
             crate::panes::explore::NavigatorMode::Tasks => {
                 self.explore.show_tasks();
                 self.explore.focus_tree(self.explore_area());
@@ -22651,6 +23387,21 @@ impl MainView {
                     TooltipContent::new(MENU_CONTROL_TIP + c as u64, anchor, label)
                         .with_optional_shortcut(chord),
                 )
+            });
+            // *Show in Explorer* wears the entry's path as its tooltip rather
+            // than as a line of the menu (the user's 2026-12-03 note).
+            let tip = tip.or_else(|| {
+                let MenuSubject::DirectoryEntry { path, .. } = &menu.subject else {
+                    return None;
+                };
+                let row = new?;
+                (menu.items().get(row) == Some(&MenuAction::DirectoryReveal)).then(|| {
+                    TooltipContent::new(
+                        directory_roots::REVEAL_TIP,
+                        menu.item_rect(self.viewport, row),
+                        path.to_string_lossy(),
+                    )
+                })
             });
             let row = new;
             // Also what takes the `⋯` button's own chip down as the pointer
@@ -22968,6 +23719,7 @@ impl MainView {
             } else {
                 self.explore
                     .bots_rail_tooltip(self.explore_area(), x, y)
+                    .or_else(|| self.explore.heading_tooltip(self.explore_area(), x, y))
                     .map(|(id, rect, name)| TooltipContent::new(id, rect, name))
             }
         } else {
@@ -23002,6 +23754,7 @@ impl MainView {
         let moved = match self.active_view() {
             TabView::Welcome(w) => w.mouse_move(lx, ly),
             TabView::Trash(t) => View::mouse_move(t, lx, ly),
+            TabView::Library(l) => View::mouse_move(l.as_mut(), lx, ly),
             TabView::Tasks(t) => View::mouse_move(t, lx, ly),
             TabView::MiniApp(app) => View::mouse_move(app.as_mut(), lx, ly),
             TabView::Reminders(r) => View::mouse_move(r, lx, ly),
@@ -23026,6 +23779,7 @@ impl MainView {
             TabView::Ocr(r) => View::mouse_move(r, lx, ly),
             TabView::Canvas(c) => View::mouse_move(c, lx, ly),
             TabView::Leaf(l) => Leaf::mouse_move(l, lx, ly),
+            TabView::Notepad(view) => View::mouse_move(view, lx, ly),
         };
         reminder_moved
             || moved

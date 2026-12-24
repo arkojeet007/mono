@@ -32,6 +32,7 @@ fn node(id: &str) -> ProjectedNode {
         runs: Vec::new(),
         attrs: Vec::new(),
         in_trash: false,
+        place: None,
     }
 }
 

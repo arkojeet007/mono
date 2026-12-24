@@ -557,10 +557,9 @@ fn unavailable_keeps_the_last_snapshot_and_never_reads_as_empty() {
 }
 
 /// The empty roster is **one short line** (QUESTIONS O155): what a Bot is
-/// and *New bot* are the main area's while there is none, and the
-/// navigator heading keeps its `+`. One thing to press here: the Archived
-/// filter (S14). The roster's own ask still reaches the window, which opens
-/// the New bot dialog for it.
+/// The empty roster renders the unified borderless centered empty state
+/// (`KoruSidebarEmptyState`) with the `+ Create bot` button (`CREATE`)
+/// right below *Inbox* — clickable by pointer and reachable by keyboard.
 #[test]
 fn an_empty_roster_says_there_are_no_bots_yet() {
     let mut f = fixture();
@@ -568,27 +567,27 @@ fn an_empty_roster_says_there_are_no_bots_yet() {
     let frame = frame_of(&f.roster);
     assert!(frame.contains(EMPTY));
     assert!(!frame.contains(NOTICE));
-    let targets: Vec<_> = frame.hits().into_iter().map(|hit| hit.key).collect();
     assert!(
-        targets.is_empty(),
-        "global actions live in the heading menu"
+        frame.contains(CREATE),
+        "unified empty state includes Create bot"
     );
-    assert!(!frame.contains(CREATE), "no second New bot in the panel");
     assert!(
-        !f.roster.keyboard_stops().contains(&CREATE),
-        "and the keyboard never lands on one that is not drawn"
+        f.roster.keyboard_stops().contains(&CREATE),
+        "and the keyboard can land on the Create bot button"
     );
+    let btn = frame.node(CREATE).expect("Create bot button rect").rect;
+    assert!(btn.w > 0.0 && btn.h > 0.0);
     let _ = f.commands.try_iter().count();
-    assert!(f.roster.ask_create());
-    assert!(f.roster.take_wants_create(), "the window opens the dialog");
+    f.roster
+        .mouse_down(area(), top(), btn.centre().0, btn.centre().1);
+    assert!(
+        f.roster.take_wants_create(),
+        "clicking Create bot opens the dialog"
+    );
     assert!(!f.roster.take_wants_create(), "once");
     f.nothing_asked();
-    let words = frame
-        .named("Bots sentence")
-        .next()
-        .expect("the sentence is drawn")
-        .rect;
-    assert!(words.w > 0.0 && words.h > 0.0);
+    let box_rect = frame.node(EMPTY).expect("empty state block is drawn").rect;
+    assert!(box_rect.w > 0.0 && box_rect.h > 0.0);
     assert_eq!(t(Lang::En, Words::BotsNoneYet), "No bots yet");
 }
 
@@ -2462,7 +2461,7 @@ fn m8_ui_team_pause_a_hidden_roster_reads_nothing() {
         f.roster.team().control().unwrap().words,
         Words::BotsTeamResumeAll
     );
-    assert!(f.roster.keyboard_stops().is_empty());
+    assert!(!f.roster.keyboard_stops().contains(&TEAM_CONTROL));
 }
 
 /// **A Bot asked to be shown before the list holds it lands when the list

@@ -215,8 +215,7 @@ impl ExploreView {
         }
         self.workspace_waiting = waiting;
         if self.workspace_waiting.is_some() {
-            self.empty_cta = None;
-            self.empty_subscribe = None;
+            self.clear_empty_targets();
         }
         true
     }

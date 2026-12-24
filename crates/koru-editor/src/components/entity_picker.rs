@@ -43,6 +43,13 @@ pub struct DocumentChoice {
     pub breadcrumb: String,
     /// True when the hit is a workspace file rather than a page.
     pub is_file: bool,
+    /// **The hit is a folder**, and this is the color its mark wears in the
+    /// workspace tree. A folder is referenced as a page is — the same saved
+    /// reference — and only drawn differently, so the host says which hits
+    /// are folders; `None` is a page or a file. Only the `@` picker offers
+    /// one: a move and a standalone link drop them
+    /// ([`EntityPicker::set_results`]).
+    pub folder: Option<koru_draw::pill::FolderTint>,
 }
 
 /// **One choice the host adds above the documents**: something the `@` can
@@ -59,6 +66,28 @@ pub struct ExtraChoice {
     /// A short state the row says beside the section's label, such as
     /// *Paused*. `None` for a choice with nothing to say.
     pub note: Option<String>,
+    /// **The choice is a folder of the host's own** — one kept on disk, with
+    /// no document to reference — and not what the rest of its section is.
+    /// `None` is an ordinary row of the section.
+    pub folder: Option<ExtraFolder>,
+}
+
+/// How many of the host's own folders one query lists.
+const MAX_HOST_FOLDERS: usize = 4;
+
+/// **A folder the host offers to `@` that is not a document.** Its row leads
+/// with the folder mark in the folder's own color and says where it is kept;
+/// its pill is recorded under its own role with the host's id for it. It is
+/// found by typing its name: an `@` with nothing after it lists none, so
+/// opening the picker does not put a disk's folders above the pages.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ExtraFolder {
+    /// The role the pill is recorded under, in place of the section's.
+    pub role: String,
+    /// What the row says at its right, in the person's language.
+    pub label: String,
+    /// The color the folder's mark wears in the workspace tree.
+    pub tint: koru_draw::pill::FolderTint,
 }
 
 /// **One host-fed section above the documents.** A host may feed several
@@ -215,6 +244,7 @@ impl BotThreads {
                 &[self.anchor.title.as_str()],
             ),
             note: None,
+            folder: None,
         }
     }
 
@@ -574,6 +604,10 @@ impl EntityPicker {
         if query.starts_with("doc:") || query.starts_with("file:") {
             return;
         }
+        // A few of the host's folders at most, over every section: a disk
+        // can hold hundreds under one name, and the pages the person is as
+        // likely after come below these.
+        let mut folders = 0;
         for (index, section) in self.extras.iter().enumerate() {
             if query.is_empty() && !section.show_when_empty {
                 continue;
@@ -589,6 +623,11 @@ impl EntityPicker {
             let mut starts = Vec::new();
             let mut contains = Vec::new();
             for choice in &section.choices {
+                // A folder is found by its name, never listed unasked,
+                // whatever its section does with nothing typed.
+                if choice.folder.is_some() && query.is_empty() {
+                    continue;
+                }
                 let title = choice.title.to_lowercase();
                 let everyone = choice.id == ROOM_EVERYONE;
                 if everyone && matches!(query.as_str(), "all" | "everyone") {
@@ -610,6 +649,12 @@ impl EntityPicker {
                 }
             }
             starts.extend(contains);
+            starts.retain(|choice| {
+                choice.folder.is_none() || {
+                    folders += 1;
+                    folders <= MAX_HOST_FOLDERS
+                }
+            });
             self.extra_section
                 .extend(std::iter::repeat_n(index, starts.len()));
             self.extra_shown.extend(starts);
@@ -882,7 +927,12 @@ impl EntityPicker {
                 .section_of(self.sel)
                 .is_some_and(|section| section.role == ASSIGN_BOT)
             && self.document_query == documents
-            && let Some(anchor) = self.extra_shown.get(self.sel).cloned()
+            // A folder in the section is no Bot: it has no threads to list.
+            && let Some(anchor) = self
+                .extra_shown
+                .get(self.sel)
+                .filter(|choice| choice.folder.is_none())
+                .cloned()
         {
             self.stage = Stage::BotThreads(BotThreads::new(anchor, self.sel, filter));
             self.headings_dirty = None;
@@ -1080,7 +1130,12 @@ impl EntityPicker {
         true
     }
 
-    pub fn set_results(&mut self, hits: Vec<DocumentChoice>, unavailable: bool) {
+    pub fn set_results(&mut self, mut hits: Vec<DocumentChoice>, unavailable: bool) {
+        // A folder is something to mention, never a page to move a selection
+        // into or to attach from outside a document.
+        if self.move_mode || self.link_mode {
+            hits.retain(|hit| hit.folder.is_none());
+        }
         self.hits = hits;
         self.unavailable = unavailable;
         self.loading = false;
@@ -1186,6 +1241,16 @@ impl EntityPicker {
             else {
                 return Outcome::Consumed;
             };
+            if let Some(folder) = &choice.folder {
+                return Outcome::Commit(PillSpec::host_folder(
+                    choice.title.clone(),
+                    MentionTarget {
+                        role: folder.role.clone(),
+                        id: choice.id.clone(),
+                    },
+                    folder.tint,
+                ));
+            }
             return Outcome::Commit(PillSpec::mention(
                 choice.title.clone(),
                 MentionTarget {
@@ -1198,6 +1263,8 @@ impl EntityPicker {
         if let Some(hit) = self.hits.get(i) {
             return Outcome::Commit(if hit.is_file {
                 PillSpec::file(hit.title.clone(), hit.target)
+            } else if let Some(tint) = hit.folder {
+                PillSpec::folder(hit.title.clone(), hit.target, tint)
             } else {
                 PillSpec::document(hit.title.clone(), hit.target)
             });
@@ -1397,7 +1464,108 @@ mod tests {
             title: title.into(),
             breadcrumb: String::new(),
             is_file,
+            folder: None,
         }
+    }
+
+    /// **`@` offers a folder and commits it as a folder pill over a document
+    /// reference** — the reference a page gets, drawn with the folder's mark
+    /// in its own color (the user, 2026-12-20: "@ reference folders… use the
+    /// icon color to match the workspace view"). A move and a standalone
+    /// link take pages and files, so they drop it.
+    #[test]
+    fn a_folder_is_mentioned_like_a_page_and_never_moved_into() {
+        let tint = koru_draw::pill::FolderTint::of(Some("blue"));
+        let folder = DocumentChoice {
+            folder: Some(tint),
+            ..linked("Files", false)
+        };
+        let mut picker = EntityPicker::new(Trigger::at_start());
+        picker.set_results(vec![folder.clone(), linked("Brief", false)], false);
+        assert_eq!(picker.hits.len(), 2, "listed with the pages");
+        let Outcome::Commit(spec) = picker.choose(0) else {
+            panic!("a folder commits")
+        };
+        assert_eq!(spec.kind, koru_draw::pill::PillKind::Folder(tint));
+        assert_eq!(spec.label, "Files");
+        assert_eq!(spec.document, Some(folder.target), "the page's reference");
+        assert_eq!(spec.mention, None);
+
+        let mut engine = koru_draw::text::TextEngine::new();
+        let mut moving = EntityPicker::for_move(&mut engine, Trigger::at_start(), "");
+        moving.set_results(vec![folder.clone(), linked("Brief", false)], false);
+        assert_eq!(moving.hits.len(), 1, "nothing moves into a folder");
+        let mut linking = EntityPicker::for_link(&mut engine);
+        linking.set_results(vec![folder, linked("Brief", false)], false);
+        assert_eq!(linking.hits.len(), 1, "a task links a page or a file");
+    }
+
+    /// **A folder of the host's own is found by typing its name**: an `@`
+    /// with nothing after it lists none, a query lists a few at most, and
+    /// choosing one commits a folder pill under the folder's own role, not
+    /// the section's. It is no Bot, so a `#` after it lists no threads.
+    #[test]
+    fn a_hosts_folder_is_offered_once_its_name_is_typed() {
+        let tint = koru_draw::pill::FolderTint::of(Some("blue"));
+        let folder = |id: &str, title: &str| ExtraChoice {
+            id: id.to_owned(),
+            title: title.to_owned(),
+            note: None,
+            face: None,
+            folder: Some(ExtraFolder {
+                role: "host.folder".into(),
+                label: "External folder".into(),
+                tint,
+            }),
+        };
+        let mut section = ExtraSection {
+            role: ASSIGN_BOT.into(),
+            ..section()
+        };
+        section.choices.push(folder("f-root", "Clients"));
+        section
+            .choices
+            .extend((0..9).map(|i| folder(&format!("f-{i}"), &format!("Client {i}"))));
+
+        let mut picker = mention_picker();
+        picker.set_context(WorkspaceId::new(), Vec::new());
+        assert!(picker.set_extras(section));
+        assert_eq!(picker.lead(), 3, "the Bots alone, with nothing typed");
+        assert!(picker.extra_shown.iter().all(|c| c.folder.is_none()));
+
+        picker.refilter(Trigger::at_start(), "cl");
+        let shown: Vec<&str> = picker.extra_shown.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(shown, ["f-root", "f-0", "f-1", "f-2"], "a few, in order");
+
+        picker.refilter(Trigger::at_start(), "c");
+        assert_eq!(picker.extra_shown[0].id, "id-cfo", "a Bot is still a Bot");
+        let row = picker
+            .extra_shown
+            .iter()
+            .position(|c| c.id == "f-root")
+            .expect("the folder is listed with them");
+        let Outcome::Commit(spec) = picker.choose(row) else {
+            panic!("a folder commits")
+        };
+        assert_eq!(spec.kind, koru_draw::pill::PillKind::Folder(tint));
+        assert_eq!(spec.label, "Clients");
+        assert_eq!(spec.document, None, "it is no document");
+        assert_eq!(
+            spec.mention,
+            Some(MentionTarget {
+                role: "host.folder".into(),
+                id: "f-root".into(),
+            })
+        );
+
+        picker.refilter(Trigger::at_start(), "clients");
+        assert_eq!(picker.extra_shown[picker.sel].id, "f-root");
+        picker.refilter(Trigger::at_start(), "clients#");
+        assert!(
+            matches!(picker.stage, Stage::Documents),
+            "a folder has no threads to open"
+        );
+        assert_eq!(picker.take_bot_thread_request(), None);
     }
 
     #[test]
@@ -1689,12 +1857,14 @@ mod tests {
                     title: "Hello".into(),
                     breadcrumb: "Work / One / Hello".into(),
                     is_file: false,
+                    folder: None,
                 },
                 DocumentChoice {
                     target: target(workspace),
                     title: "Hello".into(),
                     breadcrumb: "Work / Two / Hello".into(),
                     is_file: false,
+                    folder: None,
                 },
             ],
             false,
@@ -1862,6 +2032,7 @@ mod tests {
                 title: "Ship café".into(),
                 breadcrumb: "Work / Plan".into(),
                 is_file: false,
+                folder: None,
             }],
             false,
         );
@@ -1896,6 +2067,7 @@ mod tests {
                     title: format!("Document {i}"),
                     breadcrumb: String::new(),
                     is_file: false,
+                    folder: None,
                 })
                 .collect(),
             false,
@@ -1920,6 +2092,7 @@ mod tests {
             title: title.to_owned(),
             breadcrumb: String::new(),
             is_file: false,
+            folder: None,
         }
     }
 
@@ -2092,6 +2265,7 @@ mod tests {
             face: None,
             title: title.to_owned(),
             note: note.map(str::to_owned),
+            folder: None,
         }
     }
 

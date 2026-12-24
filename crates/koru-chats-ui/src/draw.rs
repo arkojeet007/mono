@@ -43,6 +43,7 @@ impl ChatsSurface {
         top: f32,
     ) {
         self.work.layouts = 0;
+        self.empty_cta = None;
         if self.reveal_owed {
             self.reveal_owed = false;
             if let Some(row) = self.focus_row() {
@@ -125,11 +126,34 @@ impl ChatsSurface {
                 );
             }
             Row::GroupGap => {}
+            Row::Notice(Notice::Empty) => {
+                let layout = koru_ui::SidebarEmptyState::new(
+                    icons::CHAT_CIRCLE,
+                    t(lang, Key::ChatsEmptyTitle),
+                    t(lang, Key::ChatsEmptyBody),
+                )
+                .with_action(t(lang, Key::ChatsNew))
+                .draw(
+                    scene,
+                    root,
+                    engine,
+                    area.x,
+                    rect.y,
+                    area.w,
+                    koru_ui::EmptyStateHover {
+                        action_hovered: self.empty_cta_hover,
+                        action_focused: false,
+                        secondary_hovered: None,
+                    },
+                );
+                self.empty_cta = layout.action;
+                self.work.layouts += 1;
+            }
             Row::Notice(notice) => {
                 let key = match notice {
                     Notice::Loading => Key::ChatsLoading,
                     Notice::Unavailable => Key::ChatsUnavailable,
-                    Notice::Empty => Key::ChatsEmpty,
+                    Notice::Empty => unreachable!(),
                 };
                 let layout = engine.simple_layout_wrapped(
                     t(lang, key),

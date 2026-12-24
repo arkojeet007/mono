@@ -18,6 +18,8 @@ const KEYS: &[Key] = &[
     Key::ChatsLoading,
     Key::ChatsUnavailable,
     Key::ChatsEmpty,
+    Key::ChatsEmptyTitle,
+    Key::ChatsEmptyBody,
     Key::ChatsPrivate,
     Key::ChatsLocalAgent,
     Key::ChatsUntitled,

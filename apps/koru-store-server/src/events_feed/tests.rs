@@ -238,6 +238,7 @@ fn plain(id: &str, text: &str) -> koru_projection::ProjectedNode {
         mime: None,
         embed: None,
         in_trash: false,
+        place: None,
         runs: Vec::new(),
         attrs: Vec::new(),
     }

@@ -80,9 +80,11 @@ fn toolsets_parse_strictly_and_always_include_core() {
         1
     );
     assert!(
-        Toolsets::parse("core,docs,files,versions,tasks,chat,mini-apps,routines,memory,bots")
-            .expect("every name")
-            .is_all()
+        Toolsets::parse(
+            "core,docs,files,versions,tasks,chat,mini-apps,folders,routines,memory,bots"
+        )
+        .expect("every name")
+        .is_all()
     );
     assert!(Toolsets::default().is_all());
     for bad in ["", ",", "docs,", "doc", "docs,Tasks", "all", "conversation"] {
@@ -133,7 +135,7 @@ fn the_note_says_which_toolsets_are_on_only_when_some_are_off() {
         .expect("narrowed");
     assert!(note.contains("core, docs, tasks"), "{note}");
     assert!(
-        note.contains("files, versions, chat, mini-apps, routines, memory, bots are off"),
+        note.contains("files, versions, chat, mini-apps, folders, routines, memory, bots are off"),
         "{note}"
     );
 }
@@ -168,19 +170,20 @@ fn each_toolset_is_within_its_budget() {
     }
 }
 
-/// Complete Bot-default catalog (43 tools: 21 native workspace/chat/task tools
-/// + 20 engine tools + 2 gateway tools, including `operation_id` on narrowed
-/// native writes), measured per group and held under `BOT_DEFAULT_BUDGET`.
+/// Complete Bot-default catalog (51 tools: 21 native workspace/chat/task
+/// tools, 8 for folders on disk, 20 engine tools and 2 gateway tools,
+/// including `operation_id` on narrowed native writes), measured per group
+/// and held under `BOT_DEFAULT_BUDGET`.
 #[test]
 fn bot_default_catalog_is_within_its_budget() {
-    measure_bot_catalog(crate::native::native_tool_catalog(), 43, BOT_DEFAULT_BUDGET);
+    measure_bot_catalog(crate::native::native_tool_catalog(), 51, BOT_DEFAULT_BUDGET);
 }
 
 #[test]
 fn bot_global_catalog_is_measured_separately() {
     measure_bot_catalog(
         crate::native::global_bot_tool_catalog(),
-        53,
+        61,
         BOT_GLOBAL_BUDGET,
     );
 }
@@ -198,7 +201,7 @@ fn measure_bot_catalog(mut tools: Vec<crate::WorkspaceTool>, count: usize, budge
     operations.sort_unstable();
     assert_eq!(
         operations,
-        if count == 43 {
+        if count == 51 {
             vec!["create_document", "edit_document"]
         } else {
             vec![

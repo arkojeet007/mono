@@ -51,6 +51,7 @@ pub struct InputOutcome {
     pub handled: bool,
     pub redraw: bool,
     pub clipboard: Option<ClipboardAction>,
+    pub open_url: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -77,6 +78,7 @@ impl<I: SessionSurfaceInteraction> TerminalView<I> {
         if event.phase == KeyPhase::Released {
             return InputOutcome::default();
         }
+        self.pressed_link = None;
         match event.input {
             TerminalKeyInput::Stroke(key) => {
                 if let Some(redraw) = self.handle_shift_scrollback(&key) {
@@ -107,6 +109,7 @@ impl<I: SessionSurfaceInteraction> TerminalView<I> {
                         handled: true,
                         redraw: cleared,
                         clipboard: Some(ClipboardAction::Copy(text)),
+                        ..InputOutcome::default()
                     }
                 } else {
                     let cleared = self.clear_selection();
@@ -233,6 +236,32 @@ impl<I: SessionSurfaceInteraction> TerminalView<I> {
         modifiers: PointerModifiers,
         click_count: u8,
     ) -> InputOutcome {
+        let clicks = click_count.max(1);
+        if button == MouseButton::Left
+            && clicks == 1
+            && let Some(link) = self.link_at(point)
+        {
+            let anchor = self
+                .source_row(point.row)
+                .map_or(point, |row| normalize_point(row, point));
+            self.pressed_button = None;
+            self.pressed_link = Some((anchor, link.url));
+            let redraw = if !self.should_report_mouse(modifiers) {
+                let had_selection = self.selection.take().is_some();
+                self.selection_anchor = Some(anchor);
+                self.selecting = true;
+                had_selection
+            } else {
+                self.selecting = false;
+                false
+            };
+            return InputOutcome {
+                handled: true,
+                redraw,
+                ..InputOutcome::default()
+            };
+        }
+        self.pressed_link = None;
         if self.should_report_mouse(modifiers) {
             self.pressed_button = Some(button);
             self.report_mouse(MouseAction::Press, Some(button), point, modifiers);
@@ -247,7 +276,7 @@ impl<I: SessionSurfaceInteraction> TerminalView<I> {
         let Some(row) = self.source_row(point.row) else {
             return InputOutcome::default();
         };
-        let redraw = match click_count.max(1) {
+        let redraw = match clicks {
             1 => {
                 // A single click focuses the terminal and clears any earlier
                 // selection without creating a 1-cell selection that would
@@ -283,6 +312,14 @@ impl<I: SessionSurfaceInteraction> TerminalView<I> {
     }
 
     pub fn pointer_drag(&mut self, point: CellPoint, modifiers: PointerModifiers) -> InputOutcome {
+        if let Some((anchor, _)) = self.pressed_link.as_ref() {
+            let normalized = self
+                .source_row(point.row)
+                .map_or(point, |row| normalize_point(row, point));
+            if normalized != *anchor {
+                self.pressed_link = None;
+            }
+        }
         if self.pressed_button.is_some() {
             self.report_mouse(MouseAction::Move, self.pressed_button, point, modifiers);
             return InputOutcome {
@@ -325,6 +362,9 @@ impl<I: SessionSurfaceInteraction> TerminalView<I> {
         button: MouseButton,
         modifiers: PointerModifiers,
     ) -> InputOutcome {
+        let pressed_link = (button == MouseButton::Left)
+            .then(|| self.pressed_link.take())
+            .flatten();
         let reporting = self.pressed_button == Some(button);
         if reporting {
             self.report_mouse(MouseAction::Release, Some(button), point, modifiers);
@@ -332,6 +372,16 @@ impl<I: SessionSurfaceInteraction> TerminalView<I> {
         self.pressed_button = None;
         self.selecting = false;
         self.selection_anchor = None;
+        if let Some((_, url)) = pressed_link
+            && self.selection.is_none()
+            && self.link_at(point).is_some_and(|link| link.url == url)
+        {
+            return InputOutcome {
+                handled: true,
+                open_url: Some(url),
+                ..InputOutcome::default()
+            };
+        }
         InputOutcome {
             handled: reporting,
             ..InputOutcome::default()

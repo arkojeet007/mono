@@ -37,6 +37,8 @@ pub(crate) enum Press {
     Elsewhere(Elsewhere),
     Offer(usize),
     ClearRecent,
+    /// Read the workspace's folders on disk again.
+    RefreshFolders,
     Command(Command),
     OpenTabs,
     /// Delete words no chat took.
@@ -160,8 +162,7 @@ impl LauncherSurface {
     pub(crate) fn row_height() -> f32 {
         match theme::density() {
             theme::Density::Compact => 32.0,
-            theme::Density::Normal => 35.0,
-            theme::Density::Comfortable => 40.0,
+            theme::Density::Normal | theme::Density::Comfortable => 35.0,
         }
     }
 
@@ -592,8 +593,9 @@ impl LauncherSurface {
     fn recent_sections(&mut self, build: &mut Builder, sections: &mut Vec<Section>) {
         let opened = self.landing_opened_count();
         let recents = self.shown_recents();
+        let files = self.shown_directory_recents().len();
         build.y += 28.0;
-        if self.launches() && !recents.is_empty() {
+        if self.launches() && (!recents.is_empty() || files > 0) {
             sections.push(Section::Heading(Heading {
                 part: "recent",
                 words: Word::HomeRecent,
@@ -607,13 +609,13 @@ impl LauncherSurface {
                 }),
                 hint: None,
             }));
-            sections.push(Section::Rows(
-                recents
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, recent)| self.recent_row(build, index, recent))
-                    .collect(),
-            ));
+            let mut rows: Vec<Row> = recents
+                .into_iter()
+                .enumerate()
+                .map(|(index, recent)| self.recent_row(build, index, recent))
+                .collect();
+            rows.extend((0..files).map(|index| self.recent_file_row(build, index)));
+            sections.push(Section::Rows(rows));
         } else if opened > 0 {
             sections.push(heading("recent", Word::HomeRecent));
             sections.push(Section::Rows(
@@ -742,6 +744,40 @@ impl LauncherSurface {
             .collect()
     }
 
+    /// A file on disk opened lately: its name, and the folder it is in.
+    fn recent_file_row(&mut self, build: &mut Builder, index: usize) -> Row {
+        let recent = self.shown_directory_recents()[index].clone();
+        let key = build.key(&format!("{:?}", recent.target), "recent-file");
+        let key = build.press(key, Press::Stop(Stop::RecentFile(index)));
+        let kind = t(koru_i18n::current(), Word::LchFile);
+        let place = match recent.place.as_str() {
+            "" => kind.to_owned(),
+            folder => format!("{folder} \u{b7} {kind}"),
+        };
+        let spoken = format!("{}, {place}", recent.name);
+        let content = build.row_in_sight().then(|| {
+            let glyph = koru_ui::file_icon::FileIcon::new(None, Some(&recent.name)).glyph();
+            self.row_content(
+                Mark::Glyph(glyph),
+                Words::plain(recent.name),
+                Some(Excerpt {
+                    lead: Lead::None,
+                    words: Words::plain(place),
+                }),
+                None,
+                Words::default(),
+                None,
+            )
+        });
+        Row {
+            key,
+            spoken,
+            selected: build.current == Some(Stop::RecentFile(index)),
+            waiting: false,
+            content,
+        }
+    }
+
     fn recent_row(&mut self, build: &mut Builder, index: usize, recent: ShownRecent) -> Row {
         let item = &recent.item;
         let id = format!(
@@ -795,7 +831,7 @@ impl LauncherSurface {
                 rows.push(self.offered_row(build, offered, Stop::Trailing(at)));
             }
             sections.push(Section::Rows(rows));
-        } else if self.unavailable.is_none() {
+        } else if self.unavailable.is_none() && self.directory_hits().is_empty() {
             let (message, links) = self.verdict(build);
             sections.push(message);
             build.y += 64.0;
@@ -803,6 +839,9 @@ impl LauncherSurface {
                 build.y += links.len() as f32 * 30.0;
                 sections.push(Section::Links(links));
             }
+        }
+        if self.directory_shown() {
+            self.folder_sections(build, &mut sections);
         }
         let create = self.create_rows();
         if !create.is_empty() {
@@ -820,6 +859,78 @@ impl LauncherSurface {
             ));
         }
         sections
+    }
+
+    /// **The workspace's folders on disk**, under what the Store found: a
+    /// heading with *Refresh index* at its end, the reason when there is
+    /// nothing to list, and the matches.
+    fn folder_sections(&mut self, build: &mut Builder, sections: &mut Vec<Section>) {
+        let refresh = self.directory_refreshable().then(|| HeadingAction {
+            key: build.press(
+                ElKey::surface(elements::SURFACE, "refresh-folders"),
+                Press::RefreshFolders,
+            ),
+            words: Word::DirectorySearchRefresh,
+            spoken: Word::DirectorySearchRefresh,
+        });
+        sections.push(Section::Heading(Heading {
+            part: "folders",
+            words: Word::DirectorySearchTitle,
+            action: refresh,
+            hint: None,
+        }));
+        build.y += 34.0;
+        let status = self.directory_status();
+        if !status.is_empty() {
+            sections.push(Section::Note(status));
+            build.y += 28.0;
+        }
+        let hits = self.directory_hits().to_vec();
+        if hits.is_empty() {
+            return;
+        }
+        let rows = hits
+            .iter()
+            .enumerate()
+            .map(|(index, hit)| self.folder_row(build, index, hit))
+            .collect();
+        sections.push(Section::Rows(rows));
+    }
+
+    fn folder_row(
+        &mut self,
+        build: &mut Builder,
+        index: usize,
+        hit: &koru_api_client::directory_roots::DirectorySearchHit,
+    ) -> Row {
+        let (name, place) = Self::directory_row_words(hit);
+        let key = build.key(&format!("{:?}", hit.target), "folder-match");
+        let key = build.press(key, Press::Stop(Stop::Folder(index)));
+        let spoken = match hit.snippet.as_str() {
+            "" => format!("{name}, {place}"),
+            snippet => format!("{name}, {place}, {snippet}"),
+        };
+        let content = build.row_in_sight().then(|| {
+            let excerpt = (!hit.snippet.is_empty()).then(|| Excerpt {
+                lead: Lead::None,
+                words: Words::plain(hit.snippet.clone()),
+            });
+            self.row_content(
+                Mark::Glyph(Self::directory_glyph(hit)),
+                Words::plain(name),
+                excerpt,
+                None,
+                Words::plain(place),
+                None,
+            )
+        });
+        Row {
+            key,
+            spoken,
+            selected: build.current == Some(Stop::Folder(index)),
+            waiting: self.directory.replacing,
+            content,
+        }
     }
 
     /// Why the list is empty, and where else there is to look. Only the last

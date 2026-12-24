@@ -97,6 +97,55 @@ fn node(surface: &ChatSurface, key: ElKey) -> Rect {
     frame.node(key).expect("the button is in the row").rect
 }
 
+#[test]
+fn a_model_is_required_for_dictation_and_send_even_with_a_draft() {
+    use crate::composer_shell::{MICROPHONE, SEND};
+
+    let mut chat = ChatSurface::new();
+    chat.lang = koru_i18n::Lang::En;
+    chat.offer_dictation(true);
+    chat.offer_microphone_choice(true);
+    chat.composer.set_text("Keep this draft");
+    chat.composer_rect();
+    assert!(chat.tool_mode_button().is_none());
+    let shell = chat.composer_shell.as_ref().unwrap();
+    for key in [MICROPHONE, SEND] {
+        assert!(shell.frame.node(key).unwrap().disabled);
+    }
+
+    let (x, y) = centre(chat.mic_button().unwrap());
+    chat.mouse_move(x, y);
+    assert_eq!(chat.dictation.tooltip.label(), Some("Select a model first"));
+    assert!(chat.dictation.tooltip.shortcut().is_none());
+    assert!(chat.composer_dwell.is_none());
+    assert!(!chat.composer_context_menu(x, y));
+    assert!(!chat.microphone_panel_open());
+    assert!(chat.mouse_down(x, y));
+    assert!(!chat.take_wants_dictation());
+
+    let (x, y) = centre(chat.send_button());
+    chat.mouse_move(x, y);
+    assert_eq!(chat.queue_tooltip.label(), Some("Select a model first"));
+    assert!(chat.mouse_down(x, y));
+    assert_eq!(chat.composer.text(), "Keep this draft");
+
+    chat.transcript = Some(transcript());
+    chat.composer_rect();
+    assert!(chat.tool_mode_button().is_some());
+    let shell = chat.composer_shell.as_ref().unwrap();
+    for key in [MICROPHONE, SEND] {
+        assert!(!shell.frame.node(key).unwrap().disabled);
+    }
+    let (x, y) = centre(chat.send_button());
+    chat.mouse_move(x, y);
+    assert_eq!(chat.queue_tooltip.label(), Some(chat.send_button_name()));
+    let (x, y) = centre(chat.mic_button().unwrap());
+    chat.mouse_move(x, y);
+    assert_eq!(chat.dictation.tooltip.label(), Some("Dictate"));
+    assert!(chat.mouse_down(x, y));
+    assert!(chat.take_wants_dictation());
+}
+
 /// **The microphone sits just before send**, the send button's size, and a
 /// press on it asks the host — once — with the keyboard in the composer.
 #[test]

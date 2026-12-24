@@ -312,6 +312,9 @@ pub struct AppState {
     /// port, same reason as the attribute query: this crate does not link
     /// `koru-projection`, and a task row is derived data.
     task_service: std::sync::OnceLock<Arc<dyn crate::routes::tasks::TaskService>>,
+    /// What a Library card draws and what the Library sorts by — the same
+    /// read model, asked two more questions (Library PLAN.final §5.4).
+    preview_service: std::sync::OnceLock<Arc<dyn crate::routes::previews::PreviewService>>,
     /// One reading, from the readings mirror and the reading document — the
     /// same port, for the same reason: this crate links neither the mirror nor
     /// the reading document's shape (OCR TECHNICAL §10).
@@ -326,6 +329,10 @@ pub struct AppState {
     /// or a task reference: a reference names a document and a node, which is
     /// exactly the shape of thing a bug report must not carry.
     pub tasks: Arc<std::sync::Mutex<serde_json::Value>>,
+    /// What the previews service is doing, as its port last published it.
+    /// **Counters only** — requests, documents asked, answered, milliseconds.
+    /// Never a title, a text or a document id.
+    pub previews: Arc<std::sync::Mutex<serde_json::Value>>,
     /// The daemon's whole-Store backup implementation. The HTTP layer owns
     /// authentication and serialization; the binary owns the archive format.
     backup_service: std::sync::OnceLock<Arc<dyn crate::routes::admin::BackupService>>,
@@ -419,9 +426,11 @@ impl AppState {
             document_outline_service: std::sync::OnceLock::new(),
             attribute_service: std::sync::OnceLock::new(),
             task_service: std::sync::OnceLock::new(),
+            preview_service: std::sync::OnceLock::new(),
             reading_service: std::sync::OnceLock::new(),
             attributes: Arc::new(std::sync::Mutex::new(serde_json::Value::Null)),
             tasks: Arc::new(std::sync::Mutex::new(serde_json::Value::Null)),
+            previews: Arc::new(std::sync::Mutex::new(serde_json::Value::Null)),
             backup_service: std::sync::OnceLock::new(),
             blob_hydration_service: std::sync::OnceLock::new(),
             blob_transfer_status: std::sync::OnceLock::new(),
@@ -507,6 +516,17 @@ impl AppState {
 
     pub fn task_service(&self) -> Option<Arc<dyn crate::routes::tasks::TaskService>> {
         self.task_service.get().cloned()
+    }
+
+    pub fn set_preview_service(
+        &self,
+        service: Arc<dyn crate::routes::previews::PreviewService>,
+    ) -> bool {
+        self.preview_service.set(service).is_ok()
+    }
+
+    pub fn preview_service(&self) -> Option<Arc<dyn crate::routes::previews::PreviewService>> {
+        self.preview_service.get().cloned()
     }
 
     /// Hand the Store's backup implementation down once, before serving.

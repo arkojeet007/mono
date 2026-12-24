@@ -32,6 +32,7 @@ const SUPPORT_VIEW: &str = "apps/koru/src/support/view.rs";
 const TASK_PANE: &str = "apps/koru/src/task_pane.rs";
 const TASKBAR: &str = "apps/koru/src/taskbar.rs";
 const OCR_VIEW: &str = "apps/koru/src/ocr_view.rs";
+const LIBRARY_PAGE: &str = "apps/koru/src/library_page.rs";
 const TAB_HOSTS: &str = "apps/koru/src/ai_chat_view.rs";
 const TRASH_VIEW: &str = "apps/koru/src/trash/view.rs";
 const WELCOME: &str = "apps/koru/src/welcome/mod.rs";
@@ -617,6 +618,7 @@ pub(super) const RECORDS: &[Entry] = &[
             support("koru::result_view::ResultView"),
             support("koru::result_document::ResultDocument"),
             support("koru::session_tab::SessionView"),
+            painter("koru::notepad_view::NotepadView"),
             painter("koru::session_tab::draw_label"),
         ],
     ),
@@ -634,6 +636,29 @@ pub(super) const RECORDS: &[Entry] = &[
         source(KORU, "koru::ocr_view", OCR_VIEW),
         DESKTOP_NOT_ON_PHONES,
         &[painter("koru::ocr_view::OcrView")],
+    ),
+    // Construction: host-fed — the container hands it the folder's title,
+    // path and children from the listing; every press comes back as a
+    // request (Library PLAN.final §5.3)
+    record(
+        "C-LIBRARY-PAGE",
+        "LibraryPage",
+        Key::UiLabLibraryPageName,
+        Key::UiLabLibraryPagePurpose,
+        Family::Compositions,
+        Kind::AppLocal,
+        None,
+        &[],
+        source(KORU, "koru::library_page", LIBRARY_PAGE),
+        DESKTOP_NOT_ON_PHONES,
+        &[
+            painter("koru::library_page::LibraryPage"),
+            support("koru::library_page::Item"),
+            support("koru::library_page::DiskItem"),
+            support("koru::library_page::DiskPreview"),
+            support("koru::library_page::DiskWant"),
+            support("koru::library_page::Request"),
+        ],
     ),
     // Construction: Windows only: writes the shell's Jump List through
     // COM; elsewhere every call is a stand-in
@@ -665,6 +690,7 @@ pub(super) const RECORDS: &[Entry] = &[
                     TASKBAR,
                     Declared::Enum,
                     &[
+                        literal("OpenPath"),
                         literal("Bots"),
                         literal("FloatingChat"),
                         literal("NewDocument"),

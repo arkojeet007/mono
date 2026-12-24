@@ -76,6 +76,7 @@ enum Stop {
     Bell,
     Lane,
     Apps,
+    FileContent,
     /// **The navigator's own list**, beside the rail: the documents tree, the
     /// Chats list, the Bots roster — whatever the column shows, landed on as
     /// `Ctrl+Shift+E` and the view chords land (`ExploreView::focus_tree`),
@@ -130,6 +131,9 @@ impl MainView {
         if self.bot_context_stands() {
             out.push(Stop::Library);
         }
+        if self.tabs().active_tab().notepad_view().is_some() {
+            out.push(Stop::FileContent);
+        }
         if matches!(self.tabs().active_tab().view, super::TabView::MiniApp(_)) {
             out.push(Stop::MiniApp);
         }
@@ -164,7 +168,16 @@ impl MainView {
         if self.sidebar.is_open() && self.explore.has_focus() {
             return Some(Stop::Column);
         }
-        self.tab_holds_keyboard().then_some(Stop::Tab)
+        if self.tab_holds_keyboard() {
+            return Some(Stop::Tab);
+        }
+        self.tabs()
+            .active_tab()
+            .notepad_view()
+            .filter(|file| {
+                file.editor_input_active() && !self.ai_focused && !self.explore.has_focus()
+            })
+            .map(|_| Stop::FileContent)
     }
 
     /// The tab in front has a header control the rotation can land on.
@@ -255,6 +268,14 @@ impl MainView {
             }
         }
         match next {
+            Stop::FileContent => {
+                self.ai_focused = false;
+                self.explore.clear_focus();
+                if let Some(file) = self.tabs_mut().active_mut().notepad_view_mut() {
+                    file.focus_editor();
+                }
+                moved = true;
+            }
             Stop::Library => moved |= self.focus_bot_context(),
             // Landed above, as the loop found it.
             Stop::Column => {}
@@ -475,15 +496,36 @@ impl MainView {
                 ExploreChromeFocus::Workspace(Some(id)) if Some(id) != self.current_workspace() => {
                     self.open_workspace(id);
                 }
-                // The open workspace is already answered; the menu is the
-                // `…` under the squares.
-                ExploreChromeFocus::Workspace(Some(_)) => {}
+                // Pressing the open workspace opens or focuses its Home tab.
+                ExploreChromeFocus::Workspace(Some(_)) => {
+                    self.open_library_home();
+                }
                 ExploreChromeFocus::Workspace(None) | ExploreChromeFocus::WorkspaceMenu => {
                     self.open_workspaces_popover();
                 }
                 ExploreChromeFocus::App(i) => {
                     if let Some(mode) = self.explore.rail_mode_at(i) {
                         self.show_navigator(mode);
+                        match mode {
+                            crate::panes::explore::NavigatorMode::Library => {
+                                self.open_library_home();
+                            }
+                            crate::panes::explore::NavigatorMode::Tasks => {
+                                self.open_tasks_tab(
+                                    crate::panes::explore::rail::RailTarget::Bucket(
+                                        crate::panes::explore::rail::Bucket::Today,
+                                    ),
+                                    false,
+                                );
+                            }
+                            crate::panes::explore::NavigatorMode::Code => {
+                                self.open_code_home_tab(false);
+                            }
+                            crate::panes::explore::NavigatorMode::Chats => {
+                                self.open_default_chat_tab();
+                            }
+                            _ => {}
+                        }
                     }
                 }
                 ExploreChromeFocus::RailHelp => {

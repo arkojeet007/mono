@@ -23,6 +23,7 @@ fn node(blob: Option<&str>, in_trash: bool) -> ProjectedNode {
         mime: None,
         embed: None,
         in_trash,
+        place: None,
         runs: Vec::new(),
         attrs: Vec::new(),
     }

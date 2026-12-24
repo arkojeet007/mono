@@ -309,8 +309,16 @@ impl ChatSurface {
         spec.devices.iter().position(|device| device.key == key)
     }
 
+    fn can_choose_microphone(&self) -> bool {
+        self.dictation.microphone.offered && !self.dictating() && !self.awaiting_model()
+    }
+
+    pub(crate) fn microphone_choice_at(&self, x: f32, y: f32) -> bool {
+        self.can_choose_microphone() && self.mic_button().is_some_and(|mic| mic.contains(x, y))
+    }
+
     pub(crate) fn open_microphones(&mut self) -> bool {
-        if !self.dictation.microphone.offered || self.dictating() {
+        if !self.can_choose_microphone() {
             return false;
         }
         self.tool_access_open = false;

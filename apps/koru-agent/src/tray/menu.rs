@@ -47,6 +47,11 @@ pub(crate) struct MenuState {
     pub(crate) relay_status: RelayConnectionStatus,
     /// Who opens `koru://` links.
     pub(crate) links: Registration,
+    /// The `koru` terminal command and File Explorer's right-click menus:
+    /// `None` until the first registry read answers.
+    pub(crate) folders: Option<Result<koru_url_scheme::directory_integration::State, String>>,
+    /// Turning those menus on or off is under way: both rows wait for it.
+    pub(crate) folders_busy: bool,
     /// Which build this is, and whether it has a release-notes page to open.
     pub(crate) about: String,
     pub(crate) about_enabled: bool,
@@ -63,6 +68,9 @@ pub(crate) struct Surfaces {
     pub(crate) backup: bool,
     /// `koru://` links can be registered from here. Windows only.
     pub(crate) links: bool,
+    /// The terminal command and right-click menus can be switched from here.
+    /// Windows only.
+    pub(crate) folders: bool,
 }
 
 impl Surfaces {
@@ -72,6 +80,7 @@ impl Surfaces {
             reminders: koru_features::reminders(),
             backup: cfg!(windows),
             links: cfg!(windows),
+            folders: cfg!(windows),
         }
     }
 }
@@ -410,6 +419,58 @@ fn advanced_rows(state: &MenuState) -> Vec<MenuRow> {
         rows.push(MenuRow::Separator);
         rows.push(MenuRow::reading(links_line(&state.links, lang)));
         rows.push(links_action(&state.links, lang));
+    }
+    if state.surfaces.folders {
+        rows.push(MenuRow::Separator);
+        rows.extend(folder_rows(state));
+    }
+    rows
+}
+
+/// The terminal command and right-click menus: what they reach now, which build
+/// owns them, and the switch. Until the registry has answered, the rows say
+/// so and neither switch can be pressed.
+fn folder_rows(state: &MenuState) -> Vec<MenuRow> {
+    use koru_i18n::Key;
+    let lang = state.lang;
+    let mut rows = vec![MenuRow::reading(koru_i18n::t(
+        lang,
+        Key::DirectoryIntegrationTitle,
+    ))];
+    let (path, owner, enable, disable) = match &state.folders {
+        None => (
+            koru_i18n::t(lang, Key::DirectoryLoading).to_owned(),
+            String::new(),
+            false,
+            false,
+        ),
+        Some(read) => {
+            let shown = super::directory_integration_rows(lang, true, read);
+            (shown.path, shown.owner, shown.enable, shown.disable)
+        }
+    };
+    rows.push(MenuRow::reading(path));
+    if !owner.is_empty() {
+        rows.push(MenuRow::reading(owner));
+    }
+    for (key, enabled, ask) in [
+        (
+            Key::DirectoryIntegrationEnable,
+            enable,
+            TrayAsk::RegisterDirectoryIntegration,
+        ),
+        (
+            Key::DirectoryIntegrationDisable,
+            disable,
+            TrayAsk::UnregisterDirectoryIntegration,
+        ),
+    ] {
+        rows.push(MenuRow::Item {
+            label: koru_i18n::t(lang, key).to_owned(),
+            enabled: enabled && !state.folders_busy,
+            ask: Some(ask),
+            shortcut: None,
+        });
     }
     rows
 }

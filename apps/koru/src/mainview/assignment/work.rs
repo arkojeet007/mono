@@ -101,6 +101,7 @@ pub(super) fn threads(client: Client, bot_id: BotId) -> Result<Vec<ExtraChoice>,
             face: None,
             title: c.chat.title,
             note: None,
+            folder: None,
         }));
         cursor = page.next_cursor;
         if cursor.is_none() {

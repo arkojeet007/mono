@@ -11,6 +11,7 @@ mod geometry;
 mod history;
 mod input;
 mod interaction;
+mod link;
 mod managed;
 mod model;
 mod pending_input;
@@ -30,6 +31,7 @@ pub use input::{
     TerminalKeyInput, TerminalShortcut,
 };
 pub use interaction::TerminalIntent;
+pub use link::{TerminalLink, TerminalLinkSpan, is_supported_link_url};
 pub use managed::{
     ApprovalFocus, MANAGED_ITEM_LIMIT, MANAGED_MESSAGE_BLOCK_BYTE_LIMIT, MANAGED_TEXT_BYTE_LIMIT,
     ManagedApplyOutcome, ManagedApprovalLayout, ManagedApprovalState, ManagedAttachmentState,

@@ -13,9 +13,7 @@
 use std::sync::Arc;
 
 use koru_api_discovery::{ClientHello, GatewayHello, GatewayResponse, SessionCredential};
-use koru_api_gateway_core::{
-    Admission, GatewayState, WORKSPACE_DESTROY_SCOPE, WORKSPACE_MIGRATE_SCOPE, now_millis,
-};
+use koru_api_gateway_core::{Admission, GatewayState, VOUCHED_SCOPES, now_millis};
 
 /// **Ordering (2): claim the root before Store opens.**
 ///
@@ -103,6 +101,16 @@ impl Policy {
     }
 }
 
+/// **Whether `hello` names any scope only a vouched session gets** — every
+/// one of them, from the same list `effective_scopes` gates on. This named
+/// the workspace scopes alone, so a window asking only for directory access
+/// was admitted ordinary and refused every file it read or wrote.
+fn asks_vouched_scope(scopes: &[String]) -> bool {
+    scopes
+        .iter()
+        .any(|scope| VOUCHED_SCOPES.contains(&scope.as_str()))
+}
+
 /// This run's correlation id.
 ///
 /// The instance id is correlation state, not document or account identity.
@@ -111,10 +119,5 @@ pub(crate) fn instance_id() -> String {
     format!("{}-{}", std::process::id(), now_millis())
 }
 
-fn asks_vouched_scope(scopes: &[String]) -> bool {
-    scopes
-        .iter()
-        .any(|s| s == WORKSPACE_DESTROY_SCOPE || s == WORKSPACE_MIGRATE_SCOPE || s == "bots.manage")
-}
 #[cfg(test)]
 mod tests;

@@ -637,10 +637,20 @@ pub const NATIVE_READ_TOOLS: &[&str] = &[
     "search_files",
     "get_file",
     "read_file",
+    "list_external_folders",
+    "list_external_folder",
+    "search_external_files",
+    "read_external_file",
     "list_chats",
     "search_chats",
     "read_chat",
 ];
+
+/// The four tools that change a folder on disk, executable through the Bot
+/// native workspace boundary. A Bot may ask in the workspace it works in;
+/// whether the folder takes the change is its owner's setting, which the
+/// gateway checks on every call.
+pub const NATIVE_FOLDER_WRITE_TOOLS: &[&str] = &crate::EXTERNAL_FOLDER_WRITE_TOOLS;
 
 /// Subset of [`NATIVE_READ_TOOLS`] served by the Profile-scoped chat reader.
 pub const NATIVE_CHAT_READ_TOOLS: &[&str] = &["list_chats", "search_chats", "read_chat"];

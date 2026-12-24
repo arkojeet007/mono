@@ -379,7 +379,8 @@ async fn supervised_m3_session_routes_all_person_bot_tools_and_enforces_toolset_
         .iter()
         .map(|t| t["name"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(names.len(), 44);
+    // The 44 of the Person Bot surface and the 8 for folders on disk.
+    assert_eq!(names.len(), 52);
     for expected in crate::bot_tools::PERSON_BOT_TOOLS {
         assert!(
             names.iter().any(|n| n == expected),

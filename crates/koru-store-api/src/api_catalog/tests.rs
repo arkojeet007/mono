@@ -17,6 +17,34 @@ fn no_route_is_listed_twice() {
 }
 
 #[test]
+fn directory_bindings_require_their_own_scopes_and_stay_internal() {
+    let routes: Vec<_> = ROUTES
+        .iter()
+        .filter(|route| route.path.starts_with("/v1/internal/directory-roots"))
+        .collect();
+    // Read, attach, detach, and what Bots and agents may do in one folder.
+    assert_eq!(routes.len(), 4);
+    let ordinary = crate::auth::Caller {
+        label: "ordinary-test".into(),
+        scopes: vec![
+            Scope::ReadDocuments,
+            Scope::EditDocuments,
+            Scope::ManageWorkspaces,
+        ],
+    };
+    for route in routes {
+        assert_eq!(route.audience, Audience::Internal);
+        let scope = if route.method == "GET" {
+            Scope::ReadDirectoryRoots
+        } else {
+            Scope::EditDirectoryRoots
+        };
+        assert_eq!(route.scope, Some(scope));
+        assert!(ordinary.require(scope).is_err());
+    }
+}
+
+#[test]
 fn every_query_parameter_belongs_to_one_public_route_and_is_unique() {
     let mut seen = HashSet::new();
     for parameter in QUERY_PARAMETERS {
@@ -180,7 +208,8 @@ fn a_mutation_never_requires_only_a_read_scope() {
                 Scope::EditDocuments
                 | Scope::ManageWorkspaces
                 | Scope::DestroyWorkspaces
-                | Scope::MigrateWorkspaces,
+                | Scope::MigrateWorkspaces
+                | Scope::EditDirectoryRoots,
             ) => {}
             // **POSTs that only read.** They are a POST because they are
             // *work* — opening a document, walking a whole workspace into a
@@ -211,6 +240,11 @@ fn a_mutation_never_requires_only_a_read_scope() {
             // a second scope on one route would be half a permission model
             // whose whole is deferred.
             _ if route.path == "/v1/tasks/query" => {}
+            // **The Library's previews and times** read the same derived
+            // model and change nothing. A POST because a request names up to
+            // a screenful of document ids, which do not belong in a URL the
+            // access log keeps (Library PLAN.final §5.4).
+            _ if route.path == "/v1/previews" || route.path == "/v1/previews/times" => {}
             // Reminder category queries carry explicit device time context in
             // the body; they are reads despite using POST.
             _ if route.path == "/v1/profiles/{id}/reminders/query" => {}
@@ -333,7 +367,7 @@ fn every_row_builds_and_the_paths_are_grouped() {
     paths.sort_unstable();
     paths.dedup();
     // The combined account/lifecycle, task/reminder, document-version and
-    // Cloud catalog has 113 rows over 91 paths, including combined Profile
+    // Cloud catalog has 116 rows over 93 paths, including combined Profile
     // creation, workspace availability/authority, replacing lifecycle and
     // pin-only mutation with explicit listing repair, plus the root
     // catalog's shared Profile deletion batch (the restorable listing, the
@@ -365,8 +399,12 @@ fn every_row_builds_and_the_paths_are_grouped() {
     // (`…/file-locality`) is one more public row over one more path.
     // Incremental document reads add one public path. A workspace's task lists
     // (`…/task-lists`, the launcher) are one more public row over one more path.
-    assert_eq!(ROUTES.len(), 140, "a row was added or removed");
-    assert_eq!(paths.len(), 116, "a path was added or removed");
+    // Device-local directory bindings add three scoped operations over two internal paths.
+    // The Library's previews and times are two public rows over two paths.
+    // What Bots and agents may do in an attached folder is one more internal
+    // row over one more path.
+    assert_eq!(ROUTES.len(), 146, "a row was added or removed");
+    assert_eq!(paths.len(), 121, "a path was added or removed");
 }
 
 #[test]
@@ -548,6 +586,10 @@ fn only_deliberate_adapter_and_diagnostic_routes_are_internal() {
             // installation-local `store_state`, so it promises a third party
             // nothing.
             "/v1/internal/welcome-progress",
+            "/v1/internal/directory-roots",
+            "/v1/internal/directory-roots",
+            "/v1/internal/directory-roots/{id}/remove",
+            "/v1/internal/directory-roots/{id}/access",
             "/v1/internal/welcome-progress/{row}",
             "/v1/internal/workspaces/catalog-watch",
             "/v1/internal/workspaces/{id}/documents/seeded",

@@ -772,10 +772,11 @@ impl View for SettingsView {
             return self.manage.mouse_double_click(_ws, x, y);
         }
         let content_y = self.surface.content_y(y);
-        self.reminders_live()
+        (self.reminders_live()
             && self
                 .reminders
-                .double_click(&mut self.reminder_engine, x, content_y)
+                .double_click(&mut self.reminder_engine, x, content_y))
+            || self.surface.mouse_double_click(x, y)
     }
 
     fn scroll_by(&mut self, delta: MouseScrollDelta) {

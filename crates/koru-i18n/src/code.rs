@@ -25,6 +25,9 @@ macro_rules! catalog {
 }
 
 catalog! {
+    LoadingWorktrees => ["Loading worktrees…", "Cargando árboles de trabajo…", "Carregando árvores de trabalho…", "Arbeitsbäume werden geladen…", "Chargement des arbres de travail…", "جارٍ تحميل أشجار العمل…", "正在加载工作树…", "作業ツリーを読み込み中…"],
+    StillLoadingWorktrees => ["Still loading worktrees…", "Aún se están cargando los árboles de trabajo…", "Ainda carregando árvores de trabalho…", "Arbeitsbäume werden noch geladen…", "Chargement des arbres de travail en cours…", "لا يزال تحميل أشجار العمل جاريًا…", "仍在加载工作树…", "作業ツリーの読み込みを継続中…"],
+    RetryWorktrees => ["Retry loading worktrees", "Reintentar cargar los árboles de trabajo", "Tentar carregar as árvores de trabalho novamente", "Arbeitsbäume erneut laden", "Réessayer de charger les arbres de travail", "إعادة محاولة تحميل أشجار العمل", "重新加载工作树", "作業ツリーの読み込みを再試行"],
     Title => ["Projects", "Proyectos", "Projetos", "Projekte", "Projets", "المشاريع", "项目", "プロジェクト"],
     NewWorktree => ["New worktree", "Nuevo árbol de trabajo", "Nova árvore de trabalho", "Neuer Worktree", "Nouvel arbre de travail", "شجرة عمل جديدة", "新建工作树", "新しいワークツリー"],
     RemoveWorktree => ["Remove worktree", "Eliminar árbol de trabajo", "Remover árvore de trabalho", "Worktree entfernen", "Supprimer l’arbre de travail", "إزالة شجرة العمل", "移除工作树", "ワークツリーを削除"],
@@ -76,7 +79,7 @@ catalog! {
     OpenProjectTab => ["Open project", "Abrir proyecto", "Abrir projeto", "Projekt öffnen", "Ouvrir un projet", "فتح مشروع", "打开项目", "プロジェクトを開く"],
     OpenProjectTitle => ["Open a project", "Abre un proyecto", "Abra um projeto", "Projekt öffnen", "Ouvrir un projet", "افتح مشروعًا", "打开项目", "プロジェクトを開く"],
     OpenProjectBody => ["Turn a local folder or Git repository into a project in Koru. Work with AI agents on your project files, manage agent sessions, and use Koru Bots to guide and automate their work.", "Convierte una carpeta local o un repositorio Git en un proyecto de Koru. Trabaja con agentes de IA en los archivos del proyecto, gestiona sus sesiones y usa los Bots de Koru para guiar y automatizar su trabajo.", "Transforme uma pasta local ou um repositório Git em um projeto no Koru. Trabalhe com agentes de IA nos arquivos do projeto, gerencie as sessões deles e use os Bots do Koru para orientar e automatizar o trabalho.", "Mach aus einem lokalen Ordner oder Git-Repository ein Projekt in Koru. Arbeite mit KI-Agenten an den Projektdateien, verwalte ihre Sitzungen und lass Koru-Bots ihre Arbeit anleiten und automatisieren.", "Faites d’un dossier local ou d’un dépôt Git un projet dans Koru. Travaillez avec des agents IA sur les fichiers du projet, gérez leurs sessions et utilisez les Bots Koru pour guider et automatiser leur travail.", "حوّل مجلدًا محليًا أو مستودع Git إلى مشروع في Koru. اعمل مع وكلاء الذكاء الاصطناعي على ملفات مشروعك، وأدِر جلساتهم، واستخدم بوتات Koru لتوجيه عملهم وأتمتته.", "把本地文件夹或 Git 仓库变成 Koru 中的项目。与 AI 代理一起处理项目文件，管理代理会话，并用 Koru Bot 引导和自动化它们的工作。", "ローカルフォルダーや Git リポジトリを Koru のプロジェクトにします。AI エージェントとプロジェクトのファイルに取り組み、セッションを管理し、Koru の Bot で作業を導いて自動化できます。"],
-    OpenFolder => ["Open a folder", "Abrir una carpeta", "Abrir uma pasta", "Ordner öffnen", "Ouvrir un dossier", "فتح مجلد", "打开文件夹", "フォルダーを開く"],
+    OpenFolder => ["Open project", "Abrir proyecto", "Abrir projeto", "Projekt öffnen", "Ouvrir un projet", "فتح مشروع", "打开项目", "プロジェクトを開く"],
     NewSession => ["New session", "Nueva sesión", "Nova sessão", "Neue Sitzung", "Nouvelle session", "جلسة جديدة", "新建会话", "新しいセッション"],
     WorktreeFolderLabel => ["Worktree folder", "Carpeta del árbol de trabajo", "Pasta da árvore de trabalho", "Worktree-Ordner", "Dossier de l’arbre de travail", "مجلد شجرة العمل", "工作树文件夹", "ワークツリーのフォルダー"],
     WorktreeFolderHint => ["Koru creates a new Git worktree and branch in this folder.", "Koru crea un nuevo árbol de trabajo de Git y una rama en esta carpeta.", "O Koru cria uma nova árvore de trabalho do Git e uma branch nesta pasta.", "Koru legt in diesem Ordner einen neuen Git-Worktree und Branch an.", "Koru crée un nouvel arbre de travail Git et une branche dans ce dossier.", "ينشئ Koru شجرة عمل Git وفرعًا جديدين في هذا المجلد.", "Koru 会在此文件夹中创建新的 Git 工作树和分支。", "Koru はこのフォルダーに新しい Git ワークツリーとブランチを作成します。"],
@@ -102,6 +105,12 @@ catalog! {
     BackToForm => ["Back to form", "Volver al formulario", "Voltar ao formulário", "Zurück zum Formular", "Retour au formulaire", "العودة إلى النموذج", "返回表单", "フォームに戻る"],
     Retry => ["Retry", "Reintentar", "Tentar novamente", "Erneut versuchen", "Réessayer", "إعادة المحاولة", "重试", "再試行"],
     CreateFailedShort => ["Failed", "Falló", "Falhou", "Fehlgeschlagen", "Échec", "فشل", "失败", "失敗"],
+    ResetWorktreeOrder => ["Reset worktree order", "Restablecer orden de árboles", "Redefinir ordem das árvores", "Worktree-Reihenfolge zurücksetzen", "Réinitialiser l’ordre des arbres", "إعادة تعيين ترتيب أشجار العمل", "重置工作树顺序", "ワークツリーの並び順をリセット"],
+    ResetSessionOrder => ["Reset session order", "Restablecer orden de sesiones", "Redefinir ordem das sessões", "Sitzungsreihenfolge zurücksetzen", "Réinitialiser l’ordre des sessions", "إعادة تعيين ترتيب الجلسات", "重置会话顺序", "セッションの並び順をリセット"],
+    HideInactiveWorktrees => ["Hide inactive worktrees", "Ocultar árboles inactivos", "Ocultar árvores inativas", "Inaktive Worktrees ausblenden", "Masquer les arbres inactifs", "إخفاء أشجار العمل غير النشطة", "隐藏非活动工作树", "非アクティブなワークツリーを隠す"],
+    ShowAllWorktrees => ["Show all worktrees", "Mostrar todos los árboles", "Mostrar todas as árvores", "Alle Worktrees anzeigen", "Afficher tous les arbres", "إظهار كل أشجار العمل", "显示所有工作树", "すべてのワークツリーを表示"],
+    InactiveWorktreesHidden => ["{count} inactive hidden", "{count} inactivos ocultos", "{count} inativos ocultos", "{count} inaktive ausgeblendet", "{count} inactifs masqués", "{count} غير نشطة مخفية", "已隐藏 {count} 个非活动项", "非アクティブ {count} 件を非表示"],
+    ShowAction => ["Show", "Mostrar", "Mostrar", "Anzeigen", "Afficher", "إظهار", "显示", "表示"],
 }
 
 /// Look up a Koru Projects string in `lang`. Never allocates and never falls back.

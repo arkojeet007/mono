@@ -37,6 +37,7 @@ mod clipboard_markdown;
 mod clipboard_rtf;
 pub mod diagram;
 pub mod dialogs;
+pub mod directory_roots;
 pub mod environment;
 pub mod events_host;
 pub mod export;
@@ -46,6 +47,7 @@ pub mod images;
 mod import_failed;
 mod import_log;
 mod inspector;
+pub mod library_view;
 mod loop_watch;
 /// The F12 inspector for a host that is not [`app`]'s: the same inspector,
 /// handed window events and answering with what the host should do, with its
@@ -585,7 +587,6 @@ pub trait View {
     fn document_is_back(&mut self, _document: koru_core::DocumentId) {}
     /// Event-driven refresh seam; never a polling timer.
     fn set_window_focused(&mut self, _focused: bool) {}
-
     /// Whether the window now fills the screen, pushed whenever it changes.
     ///
     /// A view that draws its own caption row needs this — a maximise button has
@@ -905,6 +906,64 @@ pub trait View {
         false
     }
 
+    /// An explicit file/directory launch. Return true only after retaining the
+    /// intent; false leaves it queued until the workspace UI is ready.
+    fn directory_path_requested(&mut self, _path: std::path::PathBuf) -> bool {
+        false
+    }
+
+    fn open_directory_target(
+        &mut self,
+        _workspace: WorkspaceId,
+        _target: koru_api_client::directory_roots::DirectoryTarget,
+        _kind: koru_api_client::directory_roots::DirectoryEntryKind,
+        _match_text: Option<String>,
+    ) -> bool {
+        false
+    }
+
+    /// A folder explicitly chosen for attachment, with no indexing yet.
+    fn directory_root_chosen(&mut self, _path: std::path::PathBuf) -> bool {
+        false
+    }
+
+    /// A correlated native destination choice; no file has been written yet.
+    fn directory_copy_chosen(
+        &mut self,
+        _tab: u64,
+        _request: u64,
+        _path: Option<std::path::PathBuf>,
+    ) -> bool {
+        false
+    }
+
+    fn directory_workspace_created(
+        &mut self,
+        _intent: u64,
+        _workspace: Result<WorkspaceId, String>,
+        _path: std::path::PathBuf,
+    ) -> bool {
+        false
+    }
+
+    /// Correlated directory navigation completion. Return false only when a
+    /// replacement view is busy and the host should retain this delivery.
+    fn directory_navigation_finished(
+        &mut self,
+        _origin: uuid::Uuid,
+        _intent: u64,
+        _path: std::path::PathBuf,
+        _result: Result<(), String>,
+    ) -> bool {
+        true
+    }
+
+    /// A deliberate cancellation retires only the original directory launch;
+    /// it must not present navigation failure or cancel a successor intent.
+    fn directory_navigation_cancelled(&mut self, _origin: uuid::Uuid, _intent: u64) -> bool {
+        true
+    }
+
     /// A correlated Files import for a chat's Add to workspace choice.
     fn ai_workspace_file_imported(
         &mut self,
@@ -1169,6 +1228,65 @@ pub trait View {
         false
     }
 
+    /// Veto leaving this window's runtime while local buffers need a
+    /// Save/Discard/Cancel choice. A ready view emits ResumeRuntimeTransition;
+    /// the host asks every view again before changing any of them.
+    fn request_runtime_transition(&mut self, _target: RuntimeTransition) -> bool {
+        false
+    }
+
+    /// Withdraw all revision-scoped approvals when any window cancels leaving.
+    fn cancel_runtime_transition(&mut self) {}
+
+    /// Install a write barrier before a native rename. New panes do not join
+    /// the captured receipt. Returning false refuses dispatch, never typing.
+    fn prepare_directory_rename(
+        &mut self,
+        _operation: u64,
+        _source: &koru_api_client::directory_roots::DirectoryTarget,
+        _subtree: bool,
+        _capture: bool,
+    ) -> bool {
+        true
+    }
+
+    fn directory_mutation_finished(
+        &mut self,
+        _operation: u64,
+        _request: &directory_roots::rename::MutationRequest,
+        _result: &Result<
+            directory_roots::rename::MutationResult,
+            directory_roots::rename::MutationFailure,
+        >,
+    ) {
+    }
+
+    /// Capture exact file revisions after all windows have approved removal.
+    fn prepare_directory_removal(
+        &mut self,
+        _operation: u64,
+        _root: koru_api_client::directory_roots::DirectoryRootId,
+    ) {
+    }
+
+    /// A registry result never authorizes discarding edits made after dispatch.
+    fn finish_directory_removal(
+        &mut self,
+        _operation: u64,
+        _root: koru_api_client::directory_roots::DirectoryRootId,
+        _snapshot: Option<koru_api_client::directory_roots::DirectoryRootsSnapshot>,
+    ) {
+    }
+
+    /// The attached folders as a change the host made left them — a
+    /// folder's access, set from its menu. Every window is told, so each
+    /// shows the same choice and holds the registry's current revision.
+    fn directory_roots_changed(
+        &mut self,
+        _snapshot: &koru_api_client::directory_roots::DirectoryRootsSnapshot,
+    ) {
+    }
+
     /// Whether this view is a tab container (the thing a popped-out document
     /// restores *into*). Default `false`. The shell asks so a "restore as tab"
     /// request reaches a container rather than another document window.
@@ -1213,6 +1331,15 @@ pub trait View {
     /// The same for sharing, which belongs to the document rather than a view.
     fn take_wants_sharing_toggle(&mut self) -> bool {
         false
+    }
+
+    /// Image blobs this view draws **beyond the open document's** — a
+    /// Library card's picture — for the shell to load into the one
+    /// [`ImageCache`](koru_draw::ImageCache) the way it loads a document's.
+    /// Each hash is answered once: the shell keeps loading it from then on,
+    /// and retries a miss on its own.
+    fn take_wanted_images(&mut self) -> Vec<String> {
+        Vec::new()
     }
 
     /// A window-level action the view asked for — see [`WindowRequest`].
@@ -3034,8 +3161,57 @@ impl RecordingEvent {
     pub const ALREADY_RECORDING: &'static str = "already-recording";
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuntimeTransition {
+    /// A last-window close delayed by a native rename, retaining tray behavior.
+    CloseWindow(winit::window::WindowId),
+    RemoveDirectoryRoot {
+        operation: u64,
+        root: koru_api_client::directory_roots::DirectoryRootId,
+    },
+    Workspace(WorkspaceId),
+    Profile {
+        profile: ProfileId,
+        workspace: Option<WorkspaceId>,
+        persist_outgoing: bool,
+    },
+    /// Deliberate process exits also require every file pane's consent.
+    Quit,
+    Relaunch,
+    ArchiveWorkspace {
+        workspace: WorkspaceId,
+        archived: bool,
+    },
+    DeleteWorkspace(WorkspaceId),
+    /// Complete native navigation retained by the host, keyed to its instance.
+    NativeNavigation(u64),
+    RetiredWorkspace {
+        profile: ProfileId,
+        workspace: WorkspaceId,
+    },
+    ProfileLanding {
+        workspace: WorkspaceId,
+        attempt: crate::profile_wait::WaitAttempt,
+    },
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum PaneRequest {
+    MutateDirectoryEntry(directory_roots::rename::MutationRequest),
+    RemoveDirectoryRoot {
+        workspace: WorkspaceId,
+        root: koru_api_client::directory_roots::DirectoryRootId,
+        expected_revision: u64,
+    },
+    /// What Bots and agents may do in an attached folder, chosen from its
+    /// menu. The host makes the change and tells every window the result.
+    SetDirectoryRootAccess {
+        workspace: WorkspaceId,
+        root: koru_api_client::directory_roots::DirectoryRootId,
+        access: koru_api_client::directory_roots::DirectoryMcpAccess,
+    },
+    ResumeRuntimeTransition(RuntimeTransition),
+    CancelRuntimeTransition(RuntimeTransition),
     /// Send an account operation to Agent; no IPC or browser work runs in a view.
     Account(koru_agent_wire::AccountCommand),
     AccountOwned {
@@ -3162,6 +3338,20 @@ pub enum PaneRequest {
     OpenInNewWindow(WorkspaceId),
     /// Make one after the window has collected a non-empty name.
     NewWorkspace(String),
+    /// Create through the ordinary Store path, then return its stable identity
+    /// for a separately acknowledged local root attachment.
+    CreateWorkspaceForDirectory {
+        intent: u64,
+        name: String,
+        path: std::path::PathBuf,
+    },
+    NavigateForDirectory {
+        origin: uuid::Uuid,
+        intent: u64,
+        path: std::path::PathBuf,
+        profile: koru_core::ProfileId,
+        workspace: WorkspaceId,
+    },
     /// Make one in another Profile, then switch this window to it there.
     /// The profile switcher can show any Profile's workspaces, so its
     /// *New workspace* row may name one that is not open.
@@ -3200,6 +3390,14 @@ pub enum PaneRequest {
     /// promotion are not a canvas's, and a field would make every
     /// `CreateDocument` handler ask which one it was.
     CreateCanvas(String),
+    /// Create a **folder** titled `title` as the last child of `parent` (the
+    /// folder whose page is in front), or at the root when `None`, and open
+    /// it (Library PLAN.final §5.1, Q6). Its own variant for `CreateCanvas`'s
+    /// reason: its placement is neither a page's nor a canvas's.
+    CreateFolder {
+        title: String,
+        parent: Option<koru_core::DocumentId>,
+    },
     /// Create a document from the `@` picker's Add new page row, insert its
     /// routed pill at the original query, then open the new document.
     CreateLinkedDocument(String),
@@ -3394,6 +3592,28 @@ pub enum PaneRequest {
     ChooseAiComputer {
         title: String,
         folder: bool,
+    },
+    /// Choose a local root with the shared native folder dialog. Cancellation
+    /// makes no registry change and delivers no callback.
+    ChooseDirectoryFileCopy {
+        tab: u64,
+        request: u64,
+        name: String,
+        /// Where the dialog opens; `None` is the system's choice.
+        start: Option<std::path::PathBuf>,
+        /// The dialog's title; `None` is *Save a copy*.
+        title: Option<String>,
+    },
+    OpenDirectoryTarget {
+        workspace: WorkspaceId,
+        target: koru_api_client::directory_roots::DirectoryTarget,
+        kind: koru_api_client::directory_roots::DirectoryEntryKind,
+        /// What was searched for: a file opens at its first occurrence.
+        match_text: Option<String>,
+    },
+    ChooseDirectoryRoot {
+        title: String,
+        start: Option<std::path::PathBuf>,
     },
     ImportAiWorkspaceFile {
         op: uuid::Uuid,
@@ -3643,13 +3863,21 @@ impl PaneRequest {
             Self::MoveSelectionToNewDocument { .. } => "request.move_selection_new",
             Self::MoveSelectionToDocument { .. } => "request.move_selection",
             Self::Switch(..) => "request.switch_workspace",
+            Self::ResumeRuntimeTransition(..) => "request.resume_runtime_transition",
+            Self::RemoveDirectoryRoot { .. } => "request.remove_directory_root",
+            Self::SetDirectoryRootAccess { .. } => "request.set_directory_root_access",
+            Self::CancelRuntimeTransition(..) => "request.cancel_runtime_transition",
             Self::OpenInNewWindow(..) => "request.new_window",
             Self::NewWorkspace { .. } => "request.new_workspace",
+            Self::CreateWorkspaceForDirectory { .. } => "request.create_workspace_for_directory",
+            Self::NavigateForDirectory { .. } => "request.navigate_for_directory",
             Self::NewWorkspaceIn(..) => "request.new_workspace_in",
             Self::CreateDocument { .. } => "request.create_document",
             Self::RenameDocument { .. } => "request.rename_document",
+            Self::MutateDirectoryEntry(..) => "request.mutate_directory_entry",
             Self::CreateDocumentIn { .. } => "request.create_document_in",
             Self::CreateCanvas(..) => "request.create_canvas",
+            Self::CreateFolder { .. } => "request.create_folder",
             Self::CopyDocument { .. } => "request.copy_document",
             Self::CloseDocument(..) => "request.close_document",
             Self::MoveDocument { .. } => "request.move_document",
@@ -3676,6 +3904,9 @@ impl PaneRequest {
             Self::ChooseAiChatFolder { .. } => "request.choose_ai_chat_folder",
             Self::ChooseProjectFolder { .. } => "request.choose_project_folder",
             Self::ChooseAiComputer { .. } => "request.choose_ai_computer",
+            Self::ChooseDirectoryRoot { .. } => "request.choose_directory_root",
+            Self::ChooseDirectoryFileCopy { .. } => "request.choose_directory_file_copy",
+            Self::OpenDirectoryTarget { .. } => "request.open_directory_target",
             Self::ImportAiWorkspaceFile { .. } => "request.import_ai_workspace_file",
             Self::RenameWorkspace(..) => "request.rename_workspace",
             Self::SetWorkspaceIcon { .. } => "request.workspace_icon",
@@ -4294,6 +4525,17 @@ pub trait Host {
     /// This is the same rule the tray's *Restore* path already follows. The
     /// listener only sets a flag and wakes; the shell does the showing.
     fn take_activation_focus(&self) -> bool {
+        false
+    }
+
+    /// Lossless absolute paths delivered by another application invocation.
+    fn take_directory_paths(&self) -> Vec<std::path::PathBuf> {
+        Vec::new()
+    }
+
+    /// Only hosts with a workspace/root chooser may accept positional paths.
+    /// Other products reject the intent before opening their normal content.
+    fn supports_directory_paths(&self) -> bool {
         false
     }
 

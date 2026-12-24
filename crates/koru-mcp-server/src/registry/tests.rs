@@ -23,7 +23,10 @@ fn registry_names_are_unique_and_cover_every_published_tool_family() {
         let entry = spec(tool.name.as_ref())
             .unwrap_or_else(|| panic!("router tool {} missing from REGISTRY", tool.name));
         assert!(
-            matches!(entry.family, HandlerFamily::Workspace | HandlerFamily::Chat),
+            matches!(
+                entry.family,
+                HandlerFamily::Workspace | HandlerFamily::Chat | HandlerFamily::DiskFolders
+            ),
             "unexpected family for router tool {}: {:?}",
             tool.name,
             entry.family
@@ -85,8 +88,8 @@ fn registry_names_are_unique_and_cover_every_published_tool_family() {
 }
 
 #[test]
-fn ten_toolset_bits_are_distinct_and_bot_defaults_match_q4() {
-    assert_eq!(Toolset::ALL.len(), 10);
+fn eleven_toolset_bits_are_distinct_and_bot_defaults_match_q4() {
+    assert_eq!(Toolset::ALL.len(), 11);
     let mut bits = BTreeSet::new();
     for set in Toolset::ALL {
         let single = Toolsets::from_toolsets([set]);

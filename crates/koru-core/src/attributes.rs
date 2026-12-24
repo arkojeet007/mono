@@ -129,6 +129,24 @@ pub fn assignment_thread(attr: &Attr) -> Option<uuid::Uuid> {
 /// record and draw its stored label without needing a content-schema bump.
 pub const ROLE_SCHEDULE: &str = "koru.schedule";
 
+/// The role an inline mention of a **folder kept on disk** is stored under:
+/// a folder of an external folder attached to the workspace on one device.
+/// Such a folder is no document, so the document reference a page or a
+/// Library folder gets cannot name it.
+///
+/// **The value is a random id as text, and nothing else about the folder.**
+/// Which folder the id names is a table the device that made the mention
+/// keeps in its own local settings; the label is the folder's name. Where a
+/// folder is on disk — the attached folder, or any name above the mentioned
+/// one — is installation-local and never enters a document, which syncs to
+/// other devices and to the people it is shared with (the user, 2026-12-21:
+/// "Name + private id").
+/// A device without the table's row draws the name alone.
+///
+/// An open attribute role, like [`ROLE_SCHEDULE`]: older builds preserve the
+/// record and draw its stored label, with no content-schema bump.
+pub const ROLE_DIRECTORY_FOLDER: &str = "koru.directory.folder";
+
 /// The role of a **quote chip in the AI chat's composer** (koru-ai D88): a
 /// passage of a reply, held whole as text, drawn as one chip and sent as a
 /// Markdown blockquote (`koru_export_markdown::message_text`).

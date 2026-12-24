@@ -116,6 +116,8 @@ impl LauncherSurface {
     /// Forget everything in Recent, here and in the gateway.
     pub(crate) fn clear_recent(&mut self) {
         self.recents = Some(Vec::new());
+        // The host forgets its own once the gateway says Recent was cleared.
+        self.directory.recents.clear();
         self.selected = None;
         if let (Some(reader), Some(profile)) = (&self.reader, self.selected_profile) {
             reader.clear_recents(profile);

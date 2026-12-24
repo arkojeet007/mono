@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use alacritty_terminal::term::cell::{Cell, Flags};
+use alacritty_terminal::term::cell::{Cell, Flags, Hyperlink};
 use alacritty_terminal::vte::ansi::{Color, CursorShape as AlacrittyCursorShape, NamedColor};
 use koru_session_protocol::{
-    CellStyle, CellWidth, ColumnIndex, CursorShape, TerminalCell, TerminalColor,
+    CellStyle, CellWidth, ColumnIndex, CursorShape, TerminalCell, TerminalColor, TerminalHyperlink,
 };
 
 pub(crate) fn cell(column: usize, source: &Cell) -> TerminalCell {
@@ -97,5 +97,56 @@ pub(crate) fn cursor_shape(source: AlacrittyCursorShape) -> CursorShape {
         AlacrittyCursorShape::Underline => CursorShape::Underline,
         AlacrittyCursorShape::Beam => CursorShape::Beam,
         AlacrittyCursorShape::Hidden => CursorShape::Hidden,
+    }
+}
+
+pub(crate) fn hyperlinks<'a>(
+    columns: usize,
+    mut cell_at: impl FnMut(usize) -> &'a Cell,
+) -> Vec<TerminalHyperlink> {
+    let mut spans: Vec<TerminalHyperlink> = Vec::new();
+    let mut active: Option<Hyperlink> = None;
+
+    for column in 0..columns {
+        let cell = cell_at(column);
+        let wide_spacer = cell
+            .flags
+            .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER);
+        let next = cell
+            .hyperlink()
+            .filter(|link| !link.uri().is_empty())
+            .or_else(|| wide_spacer.then(|| active.clone()).flatten());
+
+        match (&active, next) {
+            (Some(current), Some(link)) if *current == link => {
+                if let Some(last) = spans.last_mut() {
+                    last.columns = last.columns.saturating_add(1);
+                }
+            }
+            (_, Some(link)) => {
+                spans.push(TerminalHyperlink {
+                    first_column: ColumnIndex(column as u16),
+                    columns: 1,
+                    uri: link.uri().to_owned(),
+                    id: explicit_hyperlink_id(link.id()),
+                });
+                active = Some(link);
+            }
+            (_, None) => {
+                active = None;
+            }
+        }
+    }
+
+    spans
+}
+
+/// Drop Alacritty's synthetic `<n>_alacritty` fallback id so internal counter
+/// state never crosses the protocol boundary or makes identical parses differ.
+fn explicit_hyperlink_id(id: &str) -> Option<String> {
+    if id.is_empty() || id.ends_with("_alacritty") {
+        None
+    } else {
+        Some(id.to_owned())
     }
 }

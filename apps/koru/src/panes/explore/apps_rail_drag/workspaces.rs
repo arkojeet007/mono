@@ -120,7 +120,7 @@ impl ExploreView {
             return Outcome::Consumed;
         }
         if self.current == Some(id) {
-            Outcome::Consumed
+            Outcome::LibraryHome
         } else {
             Outcome::SwitchWorkspace(id)
         }
@@ -224,9 +224,9 @@ impl ExploreView {
         let landing = self.workspace_carried(&rects);
         let drag = self.workspace_drag.take()?;
         if !drag.armed {
-            // A click on the open workspace is already answered.
+            // A click on the open workspace opens its Home view.
             if self.current == Some(drag.id) {
-                return Some(Outcome::Consumed);
+                return Some(Outcome::LibraryHome);
             }
             return Some(Outcome::SwitchWorkspace(drag.id));
         }

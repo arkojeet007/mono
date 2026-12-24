@@ -167,6 +167,8 @@ impl MainView {
         self.task_events.set_client(workspace.store_client());
         // The Welcome ticks come off a worker thread too; no request here.
         self.welcome_progress.set_client(workspace.store_client());
+        self.library_previews.set_client(workspace.store_client());
+        self.library_times.set_client(workspace.store_client());
         self.opened.set_client(workspace.store_client());
         // A Welcome tab made anywhere (a closed last tab, + → Welcome, a
         // restore) learns who it greets the first time it is in front. Each
@@ -371,6 +373,15 @@ impl MainView {
                     TabView::Trash(t) => {
                         View::draw(t, scene, workspace, images, leaf_root, caret_on, local)
                     }
+                    TabView::Library(l) => View::draw(
+                        l.as_mut(),
+                        scene,
+                        workspace,
+                        images,
+                        leaf_root,
+                        caret_on,
+                        local,
+                    ),
                     TabView::Tasks(t) => {
                         View::draw(t, scene, workspace, images, leaf_root, caret_on, local)
                     }
@@ -482,6 +493,9 @@ impl MainView {
                     }
                     TabView::Canvas(c) => {
                         View::draw(c, scene, workspace, images, leaf_root, caret_on, local)
+                    }
+                    TabView::Notepad(view) => {
+                        View::draw(view, scene, workspace, images, leaf_root, caret_on, local)
                     }
                     TabView::Leaf(l) => {
                         if l.body().rows.is_empty() {
@@ -1572,7 +1586,7 @@ impl MainView {
     /// Still *before* the dialogs and the error, which is the other half of the
     /// rule: a chip explains the thing under the pointer, and a modal is not
     /// something it may cover.
-    fn draw_tooltip(&mut self, scene: &mut Scene, root: Affine) {
+    pub(super) fn draw_tooltip(&mut self, scene: &mut Scene, root: Affine) {
         self.tooltip.draw(
             scene,
             root,

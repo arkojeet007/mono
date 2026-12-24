@@ -705,6 +705,15 @@ fn a_canvas_seed_is_its_root_alone_and_a_page_keeps_its_line() {
     let root =
         seed_document(&mut page, "", koru_core::explore::KIND_DOCUMENT).expect("a page seeds");
     assert_eq!(page.children(Parent::Node(root)).unwrap().len(), 1);
+
+    let mut folder = doc();
+    let root = seed_document(&mut folder, "Trips", koru_core::explore::KIND_FOLDER)
+        .expect("a folder seeds");
+    assert_eq!(folder.read(root).unwrap().content.as_text(), Some("Trips"));
+    assert!(
+        folder.children(Parent::Node(root)).unwrap().is_empty(),
+        "a folder has no body: its title root alone (Library PLAN.final §4)"
+    );
 }
 
 /// A canvas the store registered empty is seeded on its first open the way
@@ -791,4 +800,16 @@ fn a_binned_canvas_keeps_its_kind() {
         w.document_kind(canvas).as_deref(),
         Some(koru_core::explore::KIND_CANVAS)
     );
+}
+
+/// **A page moves into a folder** (Library rung 1): `move_entry` takes the
+/// folder as a parent like any other entry, appended at its end.
+#[test]
+fn a_page_moves_into_a_folder() {
+    use koru_core::explore::{KIND_DOCUMENT, KIND_FOLDER};
+    let (page, folder) = (koru_core::DocumentId::new(), koru_core::DocumentId::new());
+    let mut w = manifest_of(&[(page, KIND_DOCUMENT, None), (folder, KIND_FOLDER, None)]);
+    assert!(w.move_entry(page, Some(folder), usize::MAX).unwrap());
+    assert_eq!(children_seen(&w, Some(folder)), vec![page]);
+    assert_eq!(children_seen(&w, None), vec![folder]);
 }

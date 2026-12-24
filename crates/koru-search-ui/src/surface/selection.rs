@@ -114,6 +114,7 @@ impl LauncherSurface {
                 &self.page.hits[index]
             }
             Some(Stop::New(item)) => return self.start(item, disposition),
+            Some(Stop::Folder(index)) => return self.open_directory_result(index, disposition),
             Some(Stop::Pasted(row)) => return self.use_pasted(row, disposition),
             Some(Stop::NotSent(at)) => return self.act_on_not_sent(at, true),
             Some(Stop::Create(row)) => {
@@ -141,6 +142,7 @@ impl LauncherSurface {
                 self.action = item.map(|item| LauncherAction::Recent { item, disposition });
                 return;
             }
+            Some(Stop::RecentFile(index)) => return self.open_directory_recent(index),
             Some(Stop::Pin(index)) => return self.activate_pin(index, disposition),
             Some(Stop::RecentQuery(index)) => {
                 self.activate_recent_query(index);

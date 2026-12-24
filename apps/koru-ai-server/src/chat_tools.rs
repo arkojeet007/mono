@@ -12,7 +12,7 @@ use koru_ai_core::{
     list_chats_scoped, read_chat, read_chat_scoped, search_chats, search_chats_scoped,
 };
 use koru_ai_sqlite::Repository;
-use koru_mcp_server::{CHAT_TOOL_NAMES, registry::koru_ai_tool_catalog};
+use koru_mcp_server::{CHAT_TOOL_NAMES, registry::koru_ai_tool_catalog_for};
 
 use crate::StoreToolAdapter;
 
@@ -162,7 +162,7 @@ pub fn invoke_profile_chat_tool(
 
 impl AiToolExecutor for ChatToolAdapter {
     fn definitions(&self) -> Vec<AiToolDefinition> {
-        catalog_definitions()
+        catalog_definitions(false)
             .into_iter()
             .filter(|tool| CHAT_TOOL_NAMES.contains(&tool.name.as_str()))
             .collect()
@@ -222,9 +222,9 @@ impl AiToolDispatcher {
     pub fn new(store: StoreToolAdapter, chat: ChatToolAdapter) -> Self {
         Self {
             native: crate::mini_apps::MiniAppTools::new(std::sync::Arc::new(store.clone())),
+            definitions: catalog_definitions(store.has_external_folders()),
             store: Box::new(store),
             chat: Box::new(chat),
-            definitions: catalog_definitions(),
         }
     }
 }
@@ -494,8 +494,10 @@ impl AiToolExecutor for AiToolDispatcher {
     }
 }
 
-fn catalog_definitions() -> Vec<AiToolDefinition> {
-    koru_ai_tool_catalog()
+/// The whole catalog a chat sees. The folder tools are in it only on a host
+/// that holds folders on disk.
+fn catalog_definitions(disk_folders: bool) -> Vec<AiToolDefinition> {
+    koru_ai_tool_catalog_for(disk_folders)
         .into_iter()
         .map(|tool| AiToolDefinition {
             name: tool.name,
@@ -553,7 +555,7 @@ mod tests {
             ChatToolAdapter::new(chat_root.path().to_owned()),
         );
 
-        assert_eq!(dispatcher.definitions(), catalog_definitions());
+        assert_eq!(dispatcher.definitions(), catalog_definitions(false));
         let store_names: std::collections::BTreeSet<String> = dispatcher
             .store
             .definitions()

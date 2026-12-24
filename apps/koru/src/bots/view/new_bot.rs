@@ -114,7 +114,6 @@ use runtime::agent_key;
 pub(crate) const SURFACE: &str = "new-bot";
 pub(crate) const ROOT: Key = Key::surface(SURFACE, "root");
 const HEADER: Key = Key::surface(SURFACE, "header");
-pub(crate) const TITLE: Key = Key::surface(SURFACE, "title");
 pub(crate) const CLOSE: Key = Key::surface(SURFACE, "close");
 const BODY: Key = Key::surface(SURFACE, "body");
 pub(crate) const PREVIEW: Key = Key::surface(SURFACE, "preview");
@@ -1034,58 +1033,44 @@ impl NewBotDialog {
         // One instant for the whole frame: the preview and the picked tile
         // are the same face in the same pose.
         let now = std::time::Instant::now();
-        let mut header = row("New bot header")
-            .id(HEADER)
-            .pad_start(Space::S5)
-            .pad_end(if self.is_modal() {
-                Space::S3
-            } else {
-                Space::S5
-            })
-            .pad_top(if self.is_modal() {
-                Space::S3
-            } else {
-                Space::S4
-            })
-            .pad_bottom(Space::S1)
-            .gap(Space::S2)
-            .items_center()
-            .child(
-                text(self.words(Words::BotsNewBot))
-                    .named("New bot title")
-                    .id(TITLE)
-                    .role(roles::POPOVER_HEADING)
-                    .emphasis(true)
-                    .fill()
-                    .truncate()
-                    .semantics(Role::Heading)
-                    .name(Words::BotsNewBot),
-            );
-        if self.is_modal() {
-            header = header.child(
-                leaf(
-                    "New bot close",
-                    IconLeaf {
-                        glyph: icons::WINDOW_CLOSE,
-                        disabled: false,
-                    },
+        let header = self.is_modal().then(|| {
+            row("New bot header")
+                .id(HEADER)
+                .pad_start(Space::S5)
+                .pad_end(Space::S3)
+                .pad_top(Space::S3)
+                .pad_bottom(Space::S1)
+                .gap(Space::S2)
+                .items_center()
+                .child(spacer())
+                .child(
+                    leaf(
+                        "New bot close",
+                        IconLeaf {
+                            glyph: icons::WINDOW_CLOSE,
+                            disabled: false,
+                        },
+                    )
+                    .semantic()
+                    .id(CLOSE)
+                    .radius(Radius::M)
+                    .states(&QUIET_STATES)
+                    .hit()
+                    .focusable()
+                    .action(Action::Click)
+                    .action(Action::Focus)
+                    .semantics(Role::Button)
+                    .name(Words::BotsNewBotClose),
                 )
-                .semantic()
-                .id(CLOSE)
-                .radius(Radius::M)
-                .states(&QUIET_STATES)
-                .hit()
-                .focusable()
-                .action(Action::Click)
-                .action(Action::Focus)
-                .semantics(Role::Button)
-                .name(Words::BotsNewBotClose),
-            );
-        }
+        });
 
         let mut content = col("New bot content")
             .pad_x(Space::S6)
-            .pad_top(Space::S1)
+            .pad_top(if self.is_modal() {
+                Space::S1
+            } else {
+                Space::S6
+            })
             .pad_bottom(Space::S2)
             .gap(Space::S4)
             .child(
@@ -1244,11 +1229,14 @@ impl NewBotDialog {
             ));
         }
 
-        col("New bot dialog")
+        let mut dialog = col("New bot dialog")
             .id(ROOT)
             .semantics(Role::Group)
-            .name(Words::BotsNewBot)
-            .child(header)
+            .name(Words::BotsNewBot);
+        if let Some(header) = header {
+            dialog = dialog.child(header);
+        }
+        dialog
             .child(
                 scroll_y("New bot body")
                     .id(BODY)

@@ -49,6 +49,7 @@ fn discovery_uses_captured_grant_and_revocation_is_not_cached() {
         koru_mcp_server::native::NATIVE_READ_TOOLS.len()
             + koru_mcp_server::native::NATIVE_WRITE_TOOLS.len()
             + koru_mcp_server::native::NATIVE_TASK_WRITE_TOOLS.len()
+            + koru_mcp_server::native::NATIVE_FOLDER_WRITE_TOOLS.len()
             + koru_mcp_server::bot_tools::engine_tools_for(
                 koru_mcp_server::registry::CallerKind::Bot
             )
@@ -252,7 +253,8 @@ fn generated_bot_catalog_passes_door_and_session_launch_codec() {
     let (resolver, secret, _, _) = fixture();
     for global in [true, false] {
         resolver.3.set(global);
-        let count = if global { 53 } else { 43 };
+        // Eight of each are the tools for folders on disk.
+        let count = if global { 61 } else { 51 };
         let combined = catalog(&resolver, &secret)
             .unwrap()
             .as_array()
@@ -589,6 +591,7 @@ fn boundary_reads_tasks_files_and_chats_with_authority_and_meaningful_refusals()
         },
         store: memory.client(),
         chats: Some(chat_reader.clone()),
+        folders: None,
         incarnation: Uuid::new_v4(),
     };
 

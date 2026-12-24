@@ -77,7 +77,7 @@ fn keyboard_order_follows_reordered_views_after_the_workspace() {
         let expected: Vec<_> = rail.views.iter().map(|item| item.hit).collect();
         // After the waiting square and the `…`.
         assert_eq!(&controls[2..2 + expected.len()], expected);
-        assert!(controls.contains(&Hit::App(NavigatorMode::Documents)));
+        assert!(controls.contains(&Hit::App(NavigatorMode::Library)));
     });
 }
 
@@ -171,7 +171,7 @@ fn active_app_paints_an_accent_border_and_inactive_apps_do_not() {
         workspaces: Vec::new(),
         views: vec![
             Item {
-                hit: Hit::App(NavigatorMode::Documents),
+                hit: Hit::App(NavigatorMode::Library),
                 name: "Documents".into(),
                 contents: Contents::Glyph(koru_draw::icons::FILES),
                 selected: true,
@@ -197,7 +197,7 @@ fn active_app_paints_an_accent_border_and_inactive_apps_do_not() {
         );
         let active_node = layout
             .frame
-            .node(key(Hit::App(NavigatorMode::Documents)))
+            .node(key(Hit::App(NavigatorMode::Library)))
             .unwrap();
         let other_node = layout
             .frame

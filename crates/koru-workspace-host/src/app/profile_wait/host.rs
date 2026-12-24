@@ -108,7 +108,7 @@ impl<H: Host> App<H> {
         }
     }
 
-    fn leave_retired_workspace(&mut self) {
+    pub(in crate::app) fn leave_retired_workspace(&mut self) {
         if self.profile_opening.is_some()
             || !self.runtime.live_workspace
             || !matches!(self.runtime.profile_session, ProfilePersistence::Store)
@@ -119,6 +119,12 @@ impl<H: Host> App<H> {
             return;
         };
         let current = self.runtime.current;
+        if !self
+            .retired_workspace_consent
+            .allows_prompt(profile, current)
+        {
+            return;
+        }
         if !self.panes.values().any(|pane| {
             full_window(&pane.view)
                 && (pane.view.workspace_retired(profile, current)
@@ -128,15 +134,23 @@ impl<H: Host> App<H> {
         }
         // Drop every outgoing room before choosing. Catalog-only replacement
         // selection could reopen a durably removed neighbor during repair.
-        if let Err(error) = self.show_empty_workspace() {
-            self.report(crate::ErrorReport::new(
-                koru_i18n::t(
-                    koru_i18n::current(),
-                    koru_i18n::Key::ProfileLeaveRemovedFailed,
-                ),
-                error,
-            ));
-            return;
+        let transition = crate::RuntimeTransition::RetiredWorkspace {
+            profile,
+            workspace: current,
+        };
+        match self.show_empty_workspace(transition) {
+            Ok(false) => return,
+            Ok(true) => {}
+            Err(error) => {
+                self.report(crate::ErrorReport::new(
+                    koru_i18n::t(
+                        koru_i18n::current(),
+                        koru_i18n::Key::ProfileLeaveRemovedFailed,
+                    ),
+                    error,
+                ));
+                return;
+            }
         }
         for (window, pane) in &self.panes {
             if full_window(&pane.view) {

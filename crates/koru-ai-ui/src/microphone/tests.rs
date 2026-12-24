@@ -23,6 +23,7 @@ fn surface() -> ChatSurface {
     surface.lang = Lang::En;
     surface.set_viewport(Rect::new(0.0, 0.0, 900.0, 700.0));
     surface.validated_ready = true;
+    surface.transcript = Some(crate::tests::transcript());
     surface.offer_dictation(true);
     surface.offer_microphone_choice(true);
     surface.composer_rect();
@@ -164,6 +165,7 @@ fn microphone_has_no_chevron_and_opens_on_right_click_or_three_second_dwell() {
 
     // A host that offers no microphone choice does not open on right-click or dwell.
     let mut bare = ChatSurface::new();
+    bare.transcript = Some(crate::tests::transcript());
     bare.offer_dictation(true);
     bare.composer_rect();
     let bare_mic = bare.mic_button().unwrap();

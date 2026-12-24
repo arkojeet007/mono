@@ -401,6 +401,7 @@ fn selected_task_keeps_its_node_link_and_containing_document_context() {
             title: "Ship café".into(),
             breadcrumb: "Workspace / Plan".into(),
             is_file: false,
+            folder: None,
         }],
         false
     ));
@@ -952,12 +953,14 @@ fn bots() -> ExtraSection {
                 face: None,
                 title: "CFO".into(),
                 note: None,
+                folder: None,
             },
             ExtraChoice {
                 id: LEGAL.into(),
                 face: None,
                 title: "Legal".into(),
                 note: Some("Paused".into()),
+                folder: None,
             },
         ],
         ..Default::default()

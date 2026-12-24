@@ -374,11 +374,16 @@ fn titles_survive_every_script_byte_for_byte() {
 #[test]
 fn listed_is_an_allowlist_and_every_kind_in_the_tree_keeps_its_side() {
     // (token, listed before the allowlist, why)
-    let tree: [(&str, bool, &str); 10] = [
+    let tree: [(&str, bool, &str); 11] = [
         (KIND_DOCUMENT, true, "a page"),
         (KIND_FILE, true, "a file"),
         (KIND_NOTE, true, "ADR-277: listed, hidden by presentation"),
         (KIND_CANVAS, true, "Explore gives canvases a section"),
+        (
+            KIND_FOLDER,
+            true,
+            "Library PLAN.final §4: a container people browse",
+        ),
         (KIND_SYSTEM, false, "ADR-176"),
         (KIND_TASK_LIST, false, "SPEC §8, ADR-272's amendment"),
         (
@@ -393,7 +398,7 @@ fn listed_is_an_allowlist_and_every_kind_in_the_tree_keeps_its_side() {
     for (kind, before, why) in tree {
         assert_eq!(listed(kind), before, "{kind} changed side ({why})");
     }
-    assert_eq!(LISTED_KINDS.len(), 4, "one row per listed kind above");
+    assert_eq!(LISTED_KINDS.len(), 5, "one row per listed kind above");
 
     assert!(!listed(KIND_READING), "OCR TECHNICAL D9: never a row");
     assert!(
@@ -404,6 +409,30 @@ fn listed_is_an_allowlist_and_every_kind_in_the_tree_keeps_its_side() {
         !listed(""),
         "an entry with no kind is not something to browse"
     );
+}
+
+/// **The Library's nesting rule** (PLAN.final §4, Q11): a folder holds the four
+/// kinds a person files, a page holds pages only, and nothing goes into a file,
+/// a canvas, or a kind this build does not know.
+#[test]
+fn a_folder_holds_everything_a_page_holds_pages_and_the_rest_hold_nothing() {
+    for child in [KIND_DOCUMENT, KIND_CANVAS, KIND_FILE, KIND_FOLDER] {
+        assert!(may_hold(KIND_FOLDER, child), "a folder holds a {child}");
+    }
+    assert!(
+        !may_hold(KIND_FOLDER, KIND_NOTE),
+        "a note goes with its file"
+    );
+    assert!(may_hold(KIND_DOCUMENT, KIND_DOCUMENT));
+    for child in [KIND_CANVAS, KIND_FILE, KIND_FOLDER] {
+        assert!(!may_hold(KIND_DOCUMENT, child), "a page refuses a {child}");
+    }
+    for parent in [KIND_FILE, KIND_CANVAS, KIND_NOTE, "some-future-kind"] {
+        assert!(
+            !may_hold(parent, KIND_DOCUMENT),
+            "nothing goes into a {parent}"
+        );
+    }
 }
 
 /// **The reading token is declared twice**, as the file and note tokens are:

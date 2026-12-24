@@ -124,8 +124,7 @@ impl ExploreView {
     fn quick_filterable(&self) -> bool {
         matches!(
             self.mode,
-            NavigatorMode::Documents
-                | NavigatorMode::Files
+            NavigatorMode::Library
                 | NavigatorMode::Canvases
                 | NavigatorMode::Tasks
                 | NavigatorMode::Chats
@@ -310,7 +309,7 @@ impl ExploreView {
         self.quick_stale = true;
         if self.mode == NavigatorMode::Code {
             self.rebuild_agent_rows();
-        } else if self.mode.kind().is_some() && !self.manifest_entries.is_empty() {
+        } else if self.mode.manifest_backed() && !self.manifest_entries.is_empty() {
             self.rebuild_manifest_rows();
         }
         // **The keyboard goes to the first answer**, so Enter opens it and
@@ -342,7 +341,7 @@ impl ExploreView {
         self.quick_dim.clear();
         self.quick_matches = 0;
         let typed = self.quick_words();
-        if typed.is_empty() || (self.mode.kind().is_none() && self.mode != NavigatorMode::Code) {
+        if typed.is_empty() || (!self.mode.manifest_backed() && self.mode != NavigatorMode::Code) {
             return;
         }
         let facts: Vec<(u16, bool)> = self

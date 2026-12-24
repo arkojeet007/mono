@@ -1137,8 +1137,8 @@ impl MainView {
     /// be lying.
     pub(super) fn update_explore_drop(&mut self, x: f32, y: f32) {
         // A Bot carried out of the roster lands the same way (2026-11-24).
-        let armed = (self.explore.drag_armed() && self.explore.dragged_roots().len() == 1)
-            || self.explore.bots().carried_bot().is_some();
+        let armed =
+            self.explore.drag_can_drop_into_pane() || self.explore.bots().carried_bot().is_some();
         let target = if armed { self.pane_at(x, y) } else { None };
         self.explore.set_carried_hidden(target.is_some());
         let Some(target) = target else {

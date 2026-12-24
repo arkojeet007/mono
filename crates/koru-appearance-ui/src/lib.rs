@@ -19,6 +19,8 @@ use koru_editor::components::Outcome as EmojiOutcome;
 use koru_editor::components::draw::draw_emoji_picker_surface;
 use koru_editor::components::emoji_picker::{self, EmojiPicker};
 use koru_editor::trigger::{Anchor, Trigger, TriggerKind};
+use koru_ui::color_popover::{format_hex_rgb, parse_hex_rgb};
+use koru_ui::{ColorPopover, ColorPopoverMode, ColorPopoverOutcome, PopoverAlign, Swatch};
 use vello::Scene;
 use vello::kurbo::Affine;
 use winit::event::MouseScrollDelta;
@@ -97,6 +99,10 @@ pub struct EmojiColorPanel {
     hover: Option<Hit>,
     focus: Focus,
     color_index: usize,
+    custom: Option<u32>,
+    custom_committed: bool,
+    color_popover: Option<ColorPopover>,
+    color_preview: Option<String>,
     cursor: CursorIcon,
     field_dragging: bool,
     body_scroll: f32,
@@ -182,6 +188,13 @@ impl EmojiColorPanel {
             hover: None,
             focus: Focus::Color,
             color_index: Self::index_of(&color),
+            custom: color
+                .as_deref()
+                .filter(|s| s.starts_with('#'))
+                .and_then(parse_hex_rgb),
+            custom_committed: false,
+            color_popover: None,
+            color_preview: None,
             cursor: CursorIcon::Default,
             field_dragging: false,
             body_scroll: 0.0,
@@ -270,7 +283,7 @@ impl EmojiColorPanel {
         self.body_scroll = self.body_scroll.clamp(0.0, self.max_scroll(engine, panel));
     }
 
-    /// Every colour on offer, "none" first.
+    /// The neutral swatch, named presets and a trailing custom slot.
     fn colors() -> Vec<Option<vello::peniko::Color>> {
         std::iter::once(None)
             .chain(
@@ -278,6 +291,7 @@ impl EmojiColorPanel {
                     .iter()
                     .map(|name| theme::workspace_color(name)),
             )
+            .chain(std::iter::once(None))
             .collect()
     }
 
@@ -344,7 +358,6 @@ impl EmojiColorPanel {
     }
 
     /// The `n`th swatch, where it is drawn and hit.
-    #[cfg(test)]
     fn swatch_rect(&self, panel: Rect, n: usize) -> Option<Rect> {
         let colors = Self::colors();
         let columns = Self::color_columns(panel.w - PAD * 2.0);
@@ -419,12 +432,15 @@ impl EmojiColorPanel {
     }
 
     fn swatch_count() -> usize {
-        theme::workspace_color_names().len() + 1
+        theme::workspace_color_names().len() + 2
     }
 
     fn index_of(color: &Option<String>) -> usize {
         match color {
             None => 0,
+            Some(name) if name.starts_with('#') && parse_hex_rgb(name).is_some() => {
+                Self::swatch_count() - 1
+            }
             Some(name) => theme::workspace_color_names()
                 .iter()
                 .position(|candidate| candidate == name)
@@ -435,7 +451,56 @@ impl EmojiColorPanel {
 
     fn apply_swatch(&mut self, index: usize) {
         self.color_index = index;
-        self.color = Self::color_of(index);
+        if index + 1 != Self::swatch_count() {
+            self.custom_committed = false;
+            self.color = Self::color_of(index);
+        }
+    }
+
+    fn custom_anchor(&self, viewport: (f32, f32)) -> Option<Rect> {
+        let mut rect = self.swatch_rect(self.panel(viewport), Self::swatch_count() - 1)?;
+        rect.y -= self.body_scroll;
+        Some(rect)
+    }
+
+    fn choose_swatch(&mut self, engine: &mut TextEngine, viewport: (f32, f32), index: usize) {
+        self.apply_swatch(index);
+        if index + 1 == Self::swatch_count()
+            && let Some(anchor) = self.custom_anchor(viewport)
+        {
+            self.color_popover = Some(ColorPopover::open(
+                engine,
+                ColorPopoverMode::Tile {
+                    dark: theme::is_dark(),
+                },
+                anchor,
+                viewport,
+                PopoverAlign::End,
+                self.custom,
+            ));
+        }
+    }
+
+    fn settle_color(&mut self, outcome: ColorPopoverOutcome) -> bool {
+        match outcome {
+            ColorPopoverOutcome::None => return false,
+            ColorPopoverOutcome::Redraw => return true,
+            ColorPopoverOutcome::Preview(rgb) => {
+                self.color_preview = Some(format_hex_rgb(rgb));
+                return true;
+            }
+            ColorPopoverOutcome::Commit(rgb) => {
+                self.custom = Some(rgb);
+                self.custom_committed = true;
+                self.color = Some(format_hex_rgb(rgb));
+            }
+            ColorPopoverOutcome::Reset => self.apply_swatch(0),
+            ColorPopoverOutcome::Cancel => {}
+        }
+        self.color_popover = None;
+        self.color_preview = None;
+        self.color_index = Self::index_of(&self.color);
+        true
     }
 
     fn step_focus(&mut self, delta: isize) {
@@ -448,6 +513,14 @@ impl EmojiColorPanel {
     }
 
     fn take(&self) -> Outcome {
+        if self.custom_committed
+            && let Some(rgb) = self.custom
+        {
+            ColorPopoverMode::Tile {
+                dark: theme::is_dark(),
+            }
+            .remember(rgb);
+        }
         Outcome::Save {
             icon: self.icon.clone(),
             color: self.color.clone(),
@@ -472,6 +545,11 @@ impl EmojiColorPanel {
         text: Option<&str>,
         mods: ModifiersState,
     ) -> Outcome {
+        if let Some(picker) = self.color_popover.as_mut() {
+            let outcome = picker.key(engine, key, text, mods);
+            self.settle_color(outcome);
+            return Outcome::Keep;
+        }
         let outcome = self.key_inner(engine, key, text, mods);
         self.reveal_focus(engine);
         outcome
@@ -506,7 +584,9 @@ impl EmojiColorPanel {
                         );
                     }
                     Key::Named(NamedKey::Enter | NamedKey::Space) if mods.is_empty() => {
-                        self.apply_swatch(self.color_index);
+                        if let Some(viewport) = self.viewport {
+                            self.choose_swatch(engine, viewport, self.color_index);
+                        }
                     }
                     _ => {}
                 }
@@ -564,6 +644,11 @@ impl EmojiColorPanel {
     ) -> Outcome {
         self.fit(engine, viewport);
         let panel = self.panel(viewport);
+        if let Some(picker) = self.color_popover.as_mut() {
+            let outcome = picker.mouse_down(engine, viewport, x, y);
+            self.settle_color(outcome);
+            return Outcome::Keep;
+        }
         match self.hit_at(engine, viewport, x, y) {
             Some(Hit::Save) => {
                 self.focus = Focus::Save;
@@ -580,7 +665,7 @@ impl EmojiColorPanel {
             }
             Some(Hit::Swatch(n)) => {
                 self.focus = Focus::Color;
-                self.apply_swatch(n);
+                self.choose_swatch(engine, viewport, n);
                 return Outcome::Keep;
             }
             None => {}
@@ -629,6 +714,10 @@ impl EmojiColorPanel {
         y: f32,
     ) -> bool {
         self.fit(engine, viewport);
+        if let Some(picker) = self.color_popover.as_mut() {
+            let outcome = picker.mouse_move(engine, viewport, x, y);
+            return self.settle_color(outcome);
+        }
         let panel = self.panel(viewport);
         let picker = self.picker_rect(panel);
         let in_body = self.body_rect(engine, panel).contains(x, y);
@@ -670,6 +759,10 @@ impl EmojiColorPanel {
     }
 
     pub fn mouse_up(&mut self) -> Outcome {
+        if let Some(picker) = self.color_popover.as_mut() {
+            picker.mouse_up();
+            return Outcome::Keep;
+        }
         self.field_dragging = false;
         self.picker.stop_scrollbar_drag();
         let outcome = self.picker.release();
@@ -677,6 +770,9 @@ impl EmojiColorPanel {
     }
 
     pub fn scroll_by(&mut self, delta: MouseScrollDelta) {
+        if self.color_popover.is_some() {
+            return;
+        }
         let pixels = match delta {
             MouseScrollDelta::LineDelta(_, y) => -y * 32.0,
             MouseScrollDelta::PixelDelta(p) => -p.y as f32,
@@ -699,7 +795,9 @@ impl EmojiColorPanel {
     }
 
     pub fn cursor(&self) -> CursorIcon {
-        self.cursor
+        self.color_popover
+            .as_ref()
+            .map_or(self.cursor, ColorPopover::cursor_icon)
     }
 
     pub fn draw(
@@ -750,7 +848,7 @@ impl EmojiColorPanel {
         let tile = Rect::new(panel.x + PAD, panel.y + PAD, PREVIEW, PREVIEW);
         Tile {
             icon: self.icon.as_deref(),
-            color: self.color.as_deref(),
+            color: self.color_preview.as_deref().or(self.color.as_deref()),
             name: &self.name,
         }
         .draw(scene, root, engine, tile);
@@ -779,7 +877,7 @@ impl EmojiColorPanel {
                     .checked_sub(start)
                     .filter(|index| *index < end - start)
             };
-            let row = koru_ui::ColorPickerRow::new(&colors[start..end]);
+            let row = koru_ui::ColorPickerRow::new(&colors[start..end.min(colors.len() - 1)]);
             let row = if start == 0 { row.label("COLOR") } else { row };
             row.selected(local(Self::index_of(&self.color)))
                 .hovered(hovered.and_then(local))
@@ -791,6 +889,21 @@ impl EmojiColorPanel {
                 .draw(scene, root, engine, rect);
         }
 
+        let custom_index = Self::swatch_count() - 1;
+        if let Some(rect) = self.swatch_rect(panel, custom_index) {
+            let preview = self.color_preview.as_deref().and_then(parse_hex_rgb);
+            Swatch::draw_custom(
+                scene,
+                root,
+                engine,
+                rect,
+                preview.or(self.custom).map(theme::rgb_hex),
+                preview.is_some() || Self::index_of(&self.color) == custom_index,
+                hovered == Some(custom_index),
+                self.focus == Focus::Color && self.color_index == custom_index,
+                1.0,
+            );
+        }
         let picker = self.picker_rect(panel);
         heading(
             scene,
@@ -845,6 +958,12 @@ impl EmojiColorPanel {
             self.focus == Focus::Save,
             true,
         );
+        if let Some(anchor) = self.custom_anchor(viewport)
+            && let Some(picker) = self.color_popover.as_mut()
+        {
+            picker.set_anchor(anchor);
+            picker.draw(scene, root, engine, viewport);
+        }
     }
 }
 

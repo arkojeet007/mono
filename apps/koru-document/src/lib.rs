@@ -3056,6 +3056,12 @@ impl BuiltInDocument {
                         }
                         None
                     }
+                    Some(context_menu::Choice::RemoveDocumentLink) => {
+                        if let Some((row, attr)) = on_doc {
+                            Editing::remove_document_pill(&mut self.editor, ws, row, attr);
+                        }
+                        None
+                    }
                     Some(context_menu::Choice::OpenFile) => {
                         if let Some((_, _, file, _, dangling)) = on_file {
                             if dangling {

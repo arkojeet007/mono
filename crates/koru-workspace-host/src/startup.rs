@@ -1296,7 +1296,7 @@ pub fn launch(dir: &Path, workspace: Option<koru_core::WorkspaceId>) {
     // A diagnostic launch should stay diagnostic when opening another profile
     // creates a child process. This remains process-local and never enters
     // profile or workspace settings.
-    if std::env::args().any(|arg| arg == "--no-search") {
+    if crate::cli::option_args().any(|arg| arg == "--no-search") {
         cmd.arg("--no-search");
     }
     suppress_console(&mut cmd);

@@ -21,6 +21,11 @@ use crate::reader::{SearchReadKind, SearchReadResult, SearchReader};
 /// — but a store that is down must not be dialled on every keystroke either.
 const CATALOG_RETRY_EVERY: Duration = Duration::from_secs(2);
 
+/// The manifest kind a **folder** is stored under — `koru_core::explore::
+/// KIND_FOLDER`, spelled here because this crate does not link `koru-core`. A
+/// stored name: it never changes.
+pub(crate) const FOLDER_KIND: &str = "folder";
+
 /// Split a kind prefix off the query. Case-insensitive; unknown prefixes leave
 /// the whole string as plain text.
 pub fn parse_kind_prefix(text: &str) -> (Vec<String>, String) {
@@ -60,6 +65,17 @@ pub struct EntityDocument {
     pub mime: Option<String>,
 }
 
+impl EntityDocument {
+    /// The hit is a **folder**. It is listed with the pages and files so a
+    /// page can mention it with `@` (the user, 2026-12-20, which replaced
+    /// Library PLAN.final Q12's "found by `Ctrl+K`, never offered as a
+    /// pill"); a host that wants only pages or files — a move, a Bot's
+    /// pages, a task's attachments — drops the hits this is true for.
+    pub fn is_folder(&self) -> bool {
+        self.kind == FOLDER_KIND
+    }
+}
+
 /// One document's headings, as a picker needs them.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct EntityOutline {
@@ -84,6 +100,9 @@ pub struct EntityDocumentFace {
     pub document: DocumentId,
     pub title: String,
     pub is_file: bool,
+    /// The saved link names a folder, which a page draws with the folder's
+    /// own mark.
+    pub is_folder: bool,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -576,6 +595,7 @@ mod tests {
                     document,
                     title: "Project plan".into(),
                     is_file: false,
+                    is_folder: false,
                 }]),
             })
             .unwrap();
@@ -658,6 +678,29 @@ mod tests {
             list: None,
             task: None,
         }
+    }
+
+    /// **A folder is listed, and says it is one** (the user, 2026-12-20: "@
+    /// reference folders"), in the order the search ranked it among the
+    /// pages — so the host can offer it to `@` and keep it out of the lists
+    /// that take only pages.
+    #[test]
+    fn a_folder_is_listed_and_named_as_one() {
+        let workspace = WorkspaceId::new();
+        let profile = ProfileId::new();
+        let mut search = EntitySearch::new();
+        search.catalog = Catalog::for_test(
+            vec![(workspace, "Work".into(), profile)],
+            vec![(profile, "Profile".into())],
+        );
+        let page = hit(workspace, DocumentId::new());
+        let mut folder = hit(workspace, DocumentId::new());
+        folder.document_kind = FOLDER_KIND.into();
+        let choices = search.documents(vec![folder, page.clone()]);
+        assert_eq!(choices.len(), 2);
+        assert!(choices[0].is_folder(), "ranked first, listed first");
+        assert_eq!(choices[1].kind, "page");
+        assert!(!choices[1].is_folder());
     }
 
     #[test]

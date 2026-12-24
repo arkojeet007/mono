@@ -13,12 +13,16 @@ use vello::{
     kurbo::{Affine, Rect},
 };
 
-use crate::row::{CachedRow, DeviceGrid, build_row, draw_row_backgrounds, draw_terminal_shapes};
+use crate::link::link_at;
+use crate::row::{
+    CachedRow, DeviceGrid, build_row, draw_link_underline, draw_row_backgrounds,
+    draw_terminal_shapes,
+};
 use crate::selection::selected_text;
 use crate::{
-    ApplyOutcome, CellSelection, GridGeometry, SessionSurfaceIntent, SessionSurfaceInteraction,
-    StyleEpoch, TerminalAppearance, TerminalCursorPreferences, TerminalFace, TerminalIntent,
-    TerminalModel, TerminalStyle, terminal_background,
+    ApplyOutcome, CellPoint, CellSelection, GridGeometry, SessionSurfaceIntent,
+    SessionSurfaceInteraction, StyleEpoch, TerminalAppearance, TerminalCursorPreferences,
+    TerminalFace, TerminalIntent, TerminalLink, TerminalModel, TerminalStyle, terminal_background,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -56,6 +60,11 @@ pub enum PaintRecord {
         first_column: u16,
         columns: u16,
     },
+    LinkHover {
+        row: u64,
+        first_column: u16,
+        columns: u16,
+    },
     Cursor {
         row: u64,
         column: u16,
@@ -85,6 +94,9 @@ pub struct TerminalView<I: SessionSurfaceInteraction> {
     pub(crate) preedit: Option<String>,
     pub(crate) pressed_button: Option<MouseButton>,
     pub(crate) selecting: bool,
+    pub(crate) hovered_cell: Option<CellPoint>,
+    pub(crate) hovered_link: Option<TerminalLink>,
+    pub(crate) pressed_link: Option<(CellPoint, String)>,
     pub(crate) last_resize: Option<(GridSize, RowRange, u16)>,
     visible: bool,
     cursor_preferences: TerminalCursorPreferences,
@@ -114,6 +126,9 @@ impl<I: SessionSurfaceInteraction> TerminalView<I> {
             preedit: None,
             pressed_button: None,
             selecting: false,
+            hovered_cell: None,
+            hovered_link: None,
+            pressed_link: None,
             last_resize: None,
             visible: true,
             cursor_preferences: TerminalCursorPreferences::default(),
@@ -238,8 +253,42 @@ impl<I: SessionSurfaceInteraction> TerminalView<I> {
         self.preedit = None;
         self.pressed_button = None;
         self.selecting = false;
+        self.hovered_cell = None;
+        self.hovered_link = None;
+        self.pressed_link = None;
         self.last_resize = None;
         self.last_records.clear();
+    }
+
+    pub fn link_at(&self, point: CellPoint) -> Option<TerminalLink> {
+        let model = self.model.as_ref()?;
+        link_at(point, model.size.columns, |row| self.source_row(row))
+    }
+
+    pub fn hovered_link(&self) -> Option<&TerminalLink> {
+        self.hovered_link.as_ref()
+    }
+
+    /// Update the hovered cell and resolve any link under it.
+    /// Returns `true` only when the hovered link changes so pointer motion
+    /// across plain text or within the same link triggers no redraw.
+    pub fn pointer_hover(&mut self, point: Option<CellPoint>) -> bool {
+        self.hovered_cell = point;
+        let next = point.and_then(|cell| self.link_at(cell));
+        if self.hovered_link == next {
+            return false;
+        }
+        self.hovered_link = next;
+        true
+    }
+
+    pub fn clear_hover(&mut self) -> bool {
+        self.hovered_cell = None;
+        self.hovered_link.take().is_some()
+    }
+
+    fn refresh_hover_link(&mut self) {
+        self.hovered_link = self.hovered_cell.and_then(|cell| self.link_at(cell));
     }
 
     pub fn selected_text(&self) -> Option<String> {
@@ -309,6 +358,7 @@ impl<I: SessionSurfaceInteraction> TerminalView<I> {
                 ));
             }
         }
+        self.refresh_hover_link();
         true
     }
 
@@ -319,6 +369,7 @@ impl<I: SessionSurfaceInteraction> TerminalView<I> {
         self.history.clear();
         self.follow_tail = true;
         self.visible_rows = Some(rows);
+        self.refresh_hover_link();
         if let Some(model) = &self.model {
             self.interaction.dispatch(SessionSurfaceIntent::Terminal(
                 TerminalIntent::SetViewport {
@@ -398,6 +449,7 @@ impl<I: SessionSurfaceInteraction> TerminalView<I> {
                 self.last_resize = Some((model.size, tail, self.overscan_rows));
             }
         }
+        self.refresh_hover_link();
         Ok(outcome)
     }
 
@@ -505,6 +557,7 @@ impl<I: SessionSurfaceInteraction> TerminalView<I> {
                     index,
                     cells: Vec::new(),
                     wrapped_to_next: false,
+                    hyperlinks: Vec::new(),
                 });
             let hit = self
                 .renderer
@@ -605,6 +658,35 @@ impl<I: SessionSurfaceInteraction> TerminalView<I> {
             runs_start..runs_end,
             style.epoch.dark,
         );
+        if let Some(link) = &self.hovered_link {
+            let visible_start = rows.first.0;
+            let visible_end = visible_start + u64::from(rows.count);
+            for span in &link.spans {
+                if span.row.0 < visible_start || span.row.0 >= visible_end {
+                    continue;
+                }
+                let offset = span.row.0 - visible_start;
+                let row_y = bounds.y0 + offset as f64 * f64::from(style.cell_height);
+                self.last_records.push(PaintRecord::LinkHover {
+                    row: span.row.0,
+                    first_column: span.first_column,
+                    columns: span.columns,
+                });
+                if let Some(cached) = self.renderer.rows.get(&span.row) {
+                    paint_hovered_link_span(
+                        scene,
+                        root,
+                        grid,
+                        &cached.source,
+                        span.first_column,
+                        span.columns,
+                        style,
+                        bounds.x0,
+                        row_y,
+                    );
+                }
+            }
+        }
         // Beam and underline sit beside the glyphs, so they go on top; a block
         // went under them above, so the letter it covers is still drawn.
         if !block_under_text {
@@ -627,6 +709,62 @@ impl<I: SessionSurfaceInteraction> TerminalView<I> {
         self.stats.add(Counter::RenderRuns, work.style_runs);
         work
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_hovered_link_span(
+    scene: &mut Scene,
+    root: Affine,
+    grid: DeviceGrid,
+    row: &TerminalRow,
+    first_column: u16,
+    columns: u16,
+    style: TerminalStyle,
+    origin_x: f64,
+    origin_y: f64,
+) {
+    let end = first_column.saturating_add(columns);
+    let mut run_start: Option<u16> = None;
+    let mut run_cols: u16 = 0;
+    let mut run_color = style.palette().foreground;
+
+    let flush = |scene: &mut Scene, start: &mut Option<u16>, cols: &mut u16, color| {
+        if let Some(first) = start.take() {
+            draw_link_underline(
+                scene, root, grid, first, *cols, color, style, origin_x, origin_y,
+            );
+            *cols = 0;
+        }
+    };
+
+    for column in first_column..end {
+        let cell = row.cells.iter().find(|cell| {
+            cell.width != koru_session_protocol::CellWidth::Zero
+                && column >= cell.column.0
+                && column
+                    < cell
+                        .column
+                        .0
+                        .saturating_add(u16::from(cell.width.columns()))
+        });
+        let cell_style = cell.map_or_else(koru_session_protocol::CellStyle::default, |c| c.style);
+        // Leave already-underlined cells (e.g. SGR 4 links) with their single
+        // parley underline instead of painting a second offset line over them.
+        if cell_style.underline {
+            flush(scene, &mut run_start, &mut run_cols, run_color);
+            continue;
+        }
+        let color = style.resolve(cell_style).foreground;
+        if run_start.is_some() && run_color == color {
+            run_cols = run_cols.saturating_add(1);
+        } else {
+            flush(scene, &mut run_start, &mut run_cols, run_color);
+            run_start = Some(column);
+            run_cols = 1;
+            run_color = color;
+        }
+    }
+    flush(scene, &mut run_start, &mut run_cols, run_color);
 }
 
 fn resized_rows(current: RowRange, tail: RowRange, follow_tail: bool, count: u16) -> RowRange {

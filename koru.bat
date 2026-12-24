@@ -12,7 +12,8 @@ rem                     (no KORU_ROOT), every other checkout's debug stack too
 rem   koru.bat ui       open the UI Lab: Koru's components over synthetic data
 rem   koru.bat font-test build and launch the font/pixel comparison editor
 rem   koru.bat stop-all stop this worktree's Koru and services
-rem   koru.bat root     the same stack on one isolated root (.env.production too)
+rem   koru.bat root     the same stack on one isolated root (.env.production too);
+rem                     several paths start several roots side by side: root A B
 rem   koru.bat root-offline  separate test root that starts signed out on first use
 rem   koru.bat build-root-signed  build/register a signed rooted Windows test
 rem   koru.bat run-root-signed    run the latest signed rooted Windows test

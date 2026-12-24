@@ -112,7 +112,6 @@ fn the_empty_view_appears_with_no_bots_and_not_with_one() {
         "its name field is published: {published:?}"
     );
     assert!(published.iter().any(|l| l.contains("s:new-bot#create")));
-    assert!(published.iter().any(|l| l.contains("s:new-bot#title")));
     assert!(
         !published.iter().any(|l| l.contains("s:new-bot#close")),
         "embedded surface omits Close"
@@ -1303,7 +1302,7 @@ fn bots_pane_snaps_to_avatar_rail_below_300_and_expands_back() {
 
     // Switching to Documents restores the full sidebar width; returning to Bots
     // restores the rail width.
-    v.show_navigator(crate::panes::explore::NavigatorMode::Documents);
+    v.show_navigator(crate::panes::explore::NavigatorMode::Library);
     assert_eq!(v.regions.sidebar.w, SIDEBAR_MIN_W);
     assert!(!v.explore.showing_bots_rail(v.explore_area()));
     // In Documents mode, dragging below 300 px stays clamped at SIDEBAR_MIN_W.

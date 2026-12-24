@@ -320,6 +320,8 @@ mod linux {
                 relay: super::relay_state(),
                 relay_status: super::relay_connection(),
                 links: super::url_scheme_state(),
+                folders: None,
+                folders_busy: false,
                 about: super::about_line(info.version, info.build_number, info.build_label()),
                 about_enabled: super::release_notes_url().is_some(),
             };
@@ -426,6 +428,18 @@ mod linux {
                 self.state.links = state.clone();
             }
         }
+        /// Kept, though Linux shows no folder menu rows: the loop calls
+        /// every platform's tray the same way.
+        pub fn set_directory_integration(
+            &mut self,
+            state: &Result<koru_url_scheme::directory_integration::State, String>,
+        ) {
+            self.state.folders = Some(state.clone());
+            self.state.folders_busy = false;
+        }
+        pub fn directory_integration_pending(&mut self) {
+            self.state.folders_busy = true;
+        }
     }
 
     impl Drop for Tray {
@@ -469,6 +483,12 @@ mod stub {
         pub fn set_shortcut(&mut self, _shortcut: &super::Shortcut) {}
         pub fn set_dictation_shortcut(&mut self, _shortcut: &super::Shortcut) {}
         pub fn set_url_scheme(&mut self, _state: &koru_url_scheme::Registration) {}
+        pub fn set_directory_integration(
+            &mut self,
+            _state: &Result<koru_url_scheme::directory_integration::State, String>,
+        ) {
+        }
+        pub fn directory_integration_pending(&mut self) {}
     }
 }
 
@@ -504,6 +524,92 @@ pub(crate) fn url_scheme_state() -> koru_url_scheme::Registration {
         // Nothing can be said about a registration without knowing which
         // executable is asking, and guessing would name the wrong build.
         Err(_) => koru_url_scheme::Registration::Unsupported,
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) fn directory_integration_state(
+    root: Option<&std::path::Path>,
+) -> Result<koru_url_scheme::directory_integration::State, String> {
+    std::env::current_exe()
+        .and_then(|exe| {
+            koru_url_scheme::directory_integration::state(
+                &exe.with_file_name("koru.exe"),
+                koru_channel::segment(),
+                root,
+            )
+        })
+        .map_err(|error| error.to_string())
+}
+
+pub(crate) struct DirectoryIntegrationRows {
+    pub(crate) path: String,
+    pub(crate) owner: String,
+    pub(crate) enable: bool,
+    pub(crate) disable: bool,
+}
+
+/// Pure projection: unavailable is never drawn as an absent registration.
+pub(crate) fn directory_integration_rows(
+    lang: koru_i18n::Lang,
+    available: bool,
+    state: &Result<koru_url_scheme::directory_integration::State, String>,
+) -> DirectoryIntegrationRows {
+    use koru_i18n::{Key, t};
+    use koru_url_scheme::directory_integration::Handler;
+    if !available {
+        return DirectoryIntegrationRows {
+            path: t(lang, Key::DirectoryIntegrationIsolated).into(),
+            owner: String::new(),
+            enable: false,
+            disable: false,
+        };
+    }
+    let state = match state {
+        Ok(state) => state,
+        Err(error) => {
+            return DirectoryIntegrationRows {
+                path: t(lang, Key::DirectoryIntegrationUnavailable).replace("{}", error),
+                owner: String::new(),
+                enable: true,
+                disable: false,
+            };
+        }
+    };
+    let owner = |handler: &Handler| match handler {
+        Handler::Absent => t(lang, Key::DirectoryIntegrationAbsent).into(),
+        Handler::ThisBuild => t(lang, Key::DirectoryIntegrationThisBuild).into(),
+        Handler::Other {
+            channel,
+            executable,
+        } => t(lang, Key::DirectoryIntegrationOther)
+            .replace("{}", &format!("{channel} ({executable})")),
+        Handler::Foreign => t(lang, Key::DirectoryIntegrationForeign).into(),
+    };
+    DirectoryIntegrationRows {
+        path: t(
+            lang,
+            if !state.path_needed {
+                Key::DirectoryIntegrationRootMenus
+            } else if state.path_present {
+                Key::DirectoryIntegrationPathPresent
+            } else {
+                Key::DirectoryIntegrationPathAbsent
+            },
+        )
+        .into(),
+        owner: if state.handlers().iter().all(|h| **h == state.folders[0]) {
+            owner(&state.folders[0])
+        } else {
+            format!(
+                "{} / {} / {}",
+                owner(&state.folders[0]),
+                owner(&state.folders[1]),
+                owner(&state.file)
+            )
+        },
+        enable: !state.enabled() && !state.handlers().contains(&&Handler::Foreign),
+        disable: state.owns_anything(),
     }
 }
 

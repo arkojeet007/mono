@@ -1263,6 +1263,39 @@ impl Client {
         Ok(answer.done)
     }
 
+    /// Device-local directory bindings. Requires the explicit directory read scope.
+    pub fn directory_roots(&self) -> Result<koru_store_wire::DirectoryRootsSnapshot> {
+        self.get("/v1/internal/directory-roots")
+    }
+
+    pub fn add_directory_root(
+        &self,
+        request: &koru_store_wire::AddDirectoryRoot,
+    ) -> Result<koru_store_wire::DirectoryRootsSnapshot> {
+        self.post("/v1/internal/directory-roots", request)
+    }
+
+    pub fn remove_directory_root(
+        &self,
+        request: &koru_store_wire::RemoveDirectoryRoot,
+    ) -> Result<koru_store_wire::DirectoryRootsSnapshot> {
+        self.post(
+            &format!("/v1/internal/directory-roots/{}/remove", request.id),
+            request,
+        )
+    }
+
+    /// Change what Bots and agents may do in one attached folder.
+    pub fn set_directory_root_access(
+        &self,
+        request: &koru_store_wire::SetDirectoryRootAccess,
+    ) -> Result<koru_store_wire::DirectoryRootsSnapshot> {
+        self.post(
+            &format!("/v1/internal/directory-roots/{}/access", request.id),
+            request,
+        )
+    }
+
     /// Tick one Welcome page row for every Profile on this installation.
     pub fn mark_welcome_done(&self, row: &str) -> Result<()> {
         let _: koru_store_wire::WelcomeProgress = self.put(
@@ -1952,6 +1985,26 @@ impl Client {
     /// continuation would silently draw the first page twice.
     pub fn query_tasks(&self, query: &TaskQuery) -> Result<TaskQueryResponse> {
         self.post("/v1/tasks/query", query)
+    }
+
+    /// **What a Library card draws**, for the cards in view (Library
+    /// PLAN.final §5.4): each document's first nodes from the read model, with
+    /// the revision to cache on. No document is opened; a document the read
+    /// model has not reached is absent from the answer.
+    pub fn previews(
+        &self,
+        query: &koru_store_wire::previews::PreviewQuery,
+    ) -> Result<koru_store_wire::previews::PreviewResponse> {
+        self.post("/v1/previews", query)
+    }
+
+    /// **When every document of a workspace last changed** — what a grid
+    /// sorts by before it knows which cards are in view.
+    pub fn modified_times(
+        &self,
+        query: &koru_store_wire::previews::ModifiedTimesQuery,
+    ) -> Result<koru_store_wire::previews::ModifiedTimesResponse> {
+        self.post("/v1/previews/times", query)
     }
 
     /// A workspace's live task lists, in rail order.

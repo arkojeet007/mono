@@ -30,6 +30,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 mod catalog;
 mod chrome;
 mod destination;
+mod directory_search;
+pub use directory_search::{DirectoryRecent, DirectorySelection};
 mod due_picker;
 mod elements;
 mod entity_search;
@@ -146,6 +148,9 @@ pub(crate) struct TagCompletion {
 }
 
 pub struct LauncherSurface {
+    /// Matches in the workspace's folders on disk, when the host asked for
+    /// them ([`LauncherSurface::enable_directory_results`]).
+    directory: directory_search::DirectoryResults,
     query: TextInput,
     page: SearchPage,
     next_cursor: Option<String>,

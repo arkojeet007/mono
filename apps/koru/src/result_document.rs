@@ -116,6 +116,9 @@ impl ResultDocument {
         // none of its own and must not be given one.
         leaf.hide_title_row(&doc);
         leaf.set_read_only(!editable);
+        // Its workspace is private and thrown away: a picture has nowhere to
+        // go, and outside text must not wait on the window for one.
+        leaf.without_images();
         Editing::set_view_mode(&mut leaf, MODE);
         if editable {
             // **Ctrl+Z is part of being editable.** Undo is off by default so
@@ -181,6 +184,32 @@ impl ResultDocument {
         Some(lines.join("\n"))
     }
 
+    /// Where the document stands now. A host that turns it into text on a
+    /// worker keeps this, so that when the text comes back it knows what the
+    /// text was made from ([`Self::rebase`]).
+    pub fn version(&self) -> loro::VersionVector {
+        self.workspace.ws.version()
+    }
+
+    /// The document as bytes a worker can open and export, so the export —
+    /// proportional to the document — is not done on the window thread.
+    pub fn snapshot(&self) -> Option<Vec<u8>> {
+        self.workspace.ws.export_snapshot().ok()
+    }
+
+    /// **The document as it stood at `version` is what is saved now.** An
+    /// edit made since then is still an edit.
+    pub fn rebase(&mut self, version: loro::VersionVector) {
+        self.edited = self.workspace.ws.version() != version;
+        self.opened_at = version;
+    }
+
+    /// Plain text pasted at the caret.
+    pub fn paste_text(&mut self, text: &str) {
+        View::paste_text(&mut self.leaf, &mut self.workspace.ws, text);
+        self.note_change();
+    }
+
     /// Notice whether that last input moved the document. Cheap, and latched.
     fn note_change(&mut self) {
         if !self.edited && self.workspace.ws.version() != self.opened_at {
@@ -219,6 +248,16 @@ impl ResultDocument {
     /// autoscroll still in flight.
     pub fn is_animating(&self) -> bool {
         View::animating(&self.leaf)
+    }
+
+    /// **Land on the first row holding `text`**, ignoring ASCII case, and
+    /// light the words the way a search hit lights them in a document.
+    /// `false` when no row holds it.
+    pub fn reveal_text(&mut self, text: &str) -> bool {
+        let hit = Editing::body(&self.leaf).rows.iter().find_map(|row| {
+            find_ignoring_case(&row.text, text).map(|range| (row.id, row.text[range].to_owned()))
+        });
+        hit.is_some_and(|(node, words)| self.leaf.reveal_search_match(node, &words))
     }
 
     pub fn set_viewport(&mut self, w: f32, h: f32) {
@@ -307,3 +346,40 @@ fn first_document(ws: &WorkspaceDoc) -> Option<NodeId> {
 
 #[cfg(test)]
 mod tests;
+
+/// Where `needle` first occurs in `haystack`, ASCII case ignored: the byte
+/// range of the haystack's own spelling, so the words lit are the ones there.
+/// ASCII folding keeps every byte where it was, which is what lets the range
+/// found in the folded copy name the same bytes in the original.
+pub(crate) fn find_ignoring_case(haystack: &str, needle: &str) -> Option<std::ops::Range<usize>> {
+    let needle = needle.trim();
+    if needle.is_empty() {
+        return None;
+    }
+    let start = haystack.find(needle).or_else(|| {
+        haystack
+            .to_ascii_lowercase()
+            .find(&needle.to_ascii_lowercase())
+    })?;
+    Some(start..start + needle.len())
+}
+
+#[cfg(test)]
+mod find_tests {
+    use super::find_ignoring_case;
+
+    #[test]
+    fn finds_the_haystacks_own_spelling_ignoring_ascii_case() {
+        assert_eq!(
+            find_ignoring_case("See Feature Flags", "feature flags"),
+            Some(4..17)
+        );
+        assert_eq!(
+            find_ignoring_case("exact feature", " feature "),
+            Some(6..13)
+        );
+        assert_eq!(find_ignoring_case("naïve Café", "café"), Some(7..12));
+        assert_eq!(find_ignoring_case("anything", "  "), None);
+        assert_eq!(find_ignoring_case("anything", "missing"), None);
+    }
+}

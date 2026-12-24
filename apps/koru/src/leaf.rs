@@ -181,6 +181,22 @@ impl Leaf {
         d.editor.view_mut().read_only = on;
     }
 
+    /// **This page has nowhere to keep a picture.**
+    ///
+    /// For a page whose document is not the window's workspace: there is no
+    /// store behind it to put an image's bytes in. Turning the capability off
+    /// takes `/image` out of its command list, and — the part that was a bug —
+    /// makes text copied anywhere else paste at once. With images on, such
+    /// text is handed to the window to interleave any pictures that came with
+    /// it, and the window only ever answers a document tab, so in one of
+    /// these pages the paste never arrived.
+    ///
+    /// Set once, when the view is built, as [`set_read_only`](Self::set_read_only) is.
+    pub fn without_images(&mut self) {
+        let Self::Document(d) = self;
+        d.editor.view_mut().images_enabled = false;
+    }
+
     /// Drop the title row: this page's name is not in the document.
     ///
     /// A document opened from the library puts its name in row 0, editable in
@@ -660,6 +676,15 @@ impl Leaf {
         Editing::set_schedule_pills(self, schedules)
     }
 
+    /// Which referenced documents are folders, and each one's color
+    /// ([`Editing::set_entity_folders`]). A pointer test when nothing changed.
+    pub fn set_entity_folders(
+        &mut self,
+        folders: &std::sync::Arc<std::collections::HashMap<String, koru_draw::pill::FolderTint>>,
+    ) -> bool {
+        Editing::set_entity_folders(self, folders)
+    }
+
     /// Every inline object this leaf draws, by the key its name is pushed
     /// under.
     pub fn object_pill_keys(&mut self) -> Vec<(koru_core::attributes::ObjectKind, String)> {
@@ -755,6 +780,14 @@ impl Leaf {
 
     pub fn take_wants_schedule_open(&mut self) -> Option<(String, OpenWhere)> {
         Editing::take_wants_schedule_open(self)
+    }
+
+    pub fn take_wants_directory_open(&mut self) -> Option<(String, OpenWhere)> {
+        Editing::take_wants_directory_open(self)
+    }
+
+    pub fn take_committed_mentions(&mut self) -> Vec<koru_editor::trigger::MentionTarget> {
+        Editing::take_committed_mentions(self)
     }
 
     pub fn take_wants_schedule_menu(&mut self) -> Option<String> {

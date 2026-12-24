@@ -5048,6 +5048,7 @@ mod note {
             title: title.to_owned(),
             breadcrumb: String::new(),
             is_file,
+            folder: None,
         }
     }
 

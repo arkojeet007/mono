@@ -46,6 +46,9 @@ pub enum Choice {
     RemoveAttachment,
     /// Put a trashed file back; the only action offered while it is in Trash.
     RestoreFile,
+    /// **Take a document link out of its line** and leave the rest of the
+    /// line (Steven, 2026-12-08: the line's Delete removed the whole line).
+    RemoveDocumentLink,
     // Missing-file menu is Remove only — handled via RemoveAttachment.
     Cut,
     Copy,
@@ -255,7 +258,7 @@ impl PillContext {
     }
 }
 
-const DOCUMENT_PILL_PREFIX: usize = 4;
+const DOCUMENT_PILL_PREFIX: usize = 5;
 
 /// What the row the menu was opened on is **as a task** — the one fact the
 /// Complete row is built from.
@@ -671,6 +674,10 @@ fn full_rows(
                 menu::Row::item("Open in new window")
                     .with_icon(icons::POP_OUT)
                     .with_shortcut(shift_click_hint()),
+                // The link only; the line's own Delete stays below for when
+                // the whole line is meant.
+                menu::Row::item(koru_i18n::t(lang, koru_i18n::Key::MenuRemoveLink))
+                    .with_icon(icons::LINK_SIMPLE_BREAK),
                 menu::Row::Divider,
             ]);
         }
@@ -1129,6 +1136,7 @@ fn full_choice_at(
             0 => Some(Choice::Open),
             1 => Some(Choice::OpenInNewTab),
             2 => Some(Choice::OpenInNewWindow),
+            3 => Some(Choice::RemoveDocumentLink),
             i => choice_at_edit(i.checked_sub(DOCUMENT_PILL_PREFIX)?, has_table, picture),
         },
         // The due chip's rows lead with *Go to task* and end with the red
@@ -2099,10 +2107,11 @@ mod tests {
         assert_eq!(choice_at(12, PillContext::None), Some(Choice::Color));
         assert_eq!(choice_at(13, PillContext::None), Some(Choice::Due));
         assert_eq!(choice_at(14, PillContext::None), Some(Choice::Priority));
-        // Behind a document pill's three open rows they shift with the rest.
-        assert_eq!(choice_at(15, PillContext::Document), Some(Choice::Tags));
-        assert_eq!(choice_at(17, PillContext::Document), Some(Choice::Due));
-        assert_eq!(choice_at(18, PillContext::Document), Some(Choice::Priority));
+        // Behind a document pill's open rows and Remove link they shift
+        // with the rest.
+        assert_eq!(choice_at(16, PillContext::Document), Some(Choice::Tags));
+        assert_eq!(choice_at(18, PillContext::Document), Some(Choice::Due));
+        assert_eq!(choice_at(19, PillContext::Document), Some(Choice::Priority));
 
         let without = rows(
             false,
@@ -2165,9 +2174,9 @@ mod tests {
         ));
 
         // A document-pill prefix shifts every edit action together.
-        assert_eq!(choice_at(17, PillContext::Document), Some(Choice::Due));
-        assert_eq!(choice_at(18, PillContext::Document), Some(Choice::Priority));
-        assert_eq!(choice_at(19, PillContext::Document), Some(Choice::Remind));
+        assert_eq!(choice_at(18, PillContext::Document), Some(Choice::Due));
+        assert_eq!(choice_at(19, PillContext::Document), Some(Choice::Priority));
+        assert_eq!(choice_at(20, PillContext::Document), Some(Choice::Remind));
     }
 
     #[test]
@@ -2696,11 +2705,34 @@ mod tests {
             choice_at(2, PillContext::Document),
             Some(Choice::OpenInNewWindow)
         );
+        // **Remove link takes the link, not the line** (2026-12-08); the
+        // line's own Delete is still further down.
+        assert!(matches!(
+            &rows[3],
+            menu::Row::Item {
+                label,
+                icon: Some(icons::LINK_SIMPLE_BREAK),
+                enabled: true,
+                ..
+            } if label.as_ref() == "Remove link"
+        ));
         assert_eq!(
-            choice_at(11, PillContext::Document),
+            choice_at(3, PillContext::Document),
+            Some(Choice::RemoveDocumentLink)
+        );
+        assert!(matches!(rows[4], menu::Row::Divider));
+        assert!(
+            rows.iter().any(|row| matches!(
+                row,
+                menu::Row::Item { label, .. } if label.as_ref() == "Delete"
+            )),
+            "the line's Delete stays"
+        );
+        assert_eq!(
+            choice_at(12, PillContext::Document),
             Some(Choice::MoveToDocument)
         );
-        assert!(matches!(rows[11], menu::Row::Item { enabled: false, .. }));
+        assert!(matches!(rows[12], menu::Row::Item { enabled: false, .. }));
     }
 
     #[test]

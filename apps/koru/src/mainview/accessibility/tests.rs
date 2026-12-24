@@ -491,7 +491,7 @@ fn an_empty_result_set_explains_itself_and_keeps_a_route_back() {
     let lang = koru_workspace_host::accessibility::ui_lang();
     assert!(
         [
-            koru_i18n::Key::A11yEmptyDocuments,
+            koru_i18n::Key::LibraryEmpty,
             koru_i18n::Key::A11yEmptyWorkspace,
         ]
         .into_iter()

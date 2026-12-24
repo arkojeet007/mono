@@ -54,6 +54,12 @@ pub const fn is_supported() -> bool {
 /// directory is opened.
 #[cfg(windows)]
 pub fn reveal(path: &Path) -> std::io::Result<()> {
+    // Prefer a canonical path so explorer is not handed a relative form or
+    // forward slashes (e.g. from decoded `file:///D:/…` links, which explorer
+    // misinterprets as CLI switches). Fall back to normalizing separators if
+    // canonicalize fails.
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let display = windows_explorer_path(&resolved);
     // **Not `is_file()`.** A just-written path that `is_file` cannot see (or a
     // path that is only a file by extension) must still use `/select`. The
     // folder branch is only for real directories; everything else is selected,
@@ -61,16 +67,10 @@ pub fn reveal(path: &Path) -> std::io::Result<()> {
     // how Show was opening the exported markdown instead of its folder.
     if path.is_dir() {
         std::process::Command::new("explorer")
-            .arg(path)
+            .arg(display)
             .spawn()
             .map(|_| ())
     } else {
-        // Prefer a canonical path so explorer is not handed a relative form it
-        // cannot select. Fall back to the original if canonicalize fails.
-        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        // Strip the `\\?\` prefix canonicalize adds on Windows — explorer's
-        // `/select` does not accept it.
-        let display = strip_verbatim_prefix(&path);
         // Raw: one command-line fragment explorer actually understands. Do not
         // use `.arg` — it would quote the whole `/select,"…"` and break parsing.
         use std::os::windows::process::CommandExt;
@@ -81,14 +81,16 @@ pub fn reveal(path: &Path) -> std::io::Result<()> {
     }
 }
 
-/// `canonicalize` on Windows yields `\\?\C:\…`; explorer wants `C:\…`.
+/// Format a path for `explorer.exe`: strip `canonicalize`'s `\\?\` prefix and
+/// ensure Windows backslashes so `/` is never parsed as an explorer flag.
 #[cfg(windows)]
-fn strip_verbatim_prefix(path: &Path) -> String {
+fn windows_explorer_path(path: &Path) -> String {
     let s = path.display().to_string();
-    s.strip_prefix(r"\\?\")
+    let stripped = s
+        .strip_prefix(r"\\?\")
         .or_else(|| s.strip_prefix("//?/"))
-        .unwrap_or(&s)
-        .to_owned()
+        .unwrap_or(&s);
+    stripped.replace('/', r"\")
 }
 
 // --------------------------------------------------------------------- macos
@@ -125,18 +127,22 @@ pub fn reveal(_path: &Path) -> std::io::Result<()> {
 
 #[cfg(all(test, windows))]
 mod tests {
-    use super::strip_verbatim_prefix;
+    use super::windows_explorer_path;
     use std::path::Path;
 
     #[test]
-    fn verbatim_prefix_is_stripped_for_explorer() {
+    fn verbatim_prefix_and_forward_slashes_are_normalized_for_explorer() {
         assert_eq!(
-            strip_verbatim_prefix(Path::new(r"\\?\C:\dev\out.md")),
+            windows_explorer_path(Path::new(r"\\?\C:\dev\out.md")),
             r"C:\dev\out.md"
         );
         assert_eq!(
-            strip_verbatim_prefix(Path::new(r"C:\dev\out.md")),
+            windows_explorer_path(Path::new(r"C:\dev\out.md")),
             r"C:\dev\out.md"
+        );
+        assert_eq!(
+            windows_explorer_path(Path::new("D:/work/demo/app")),
+            r"D:\work\demo\app"
         );
     }
 }

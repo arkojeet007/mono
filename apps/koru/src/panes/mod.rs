@@ -12,6 +12,7 @@
 //! happened rather than reaching into the container.
 
 pub mod context;
+pub mod directory_tree;
 pub mod explore;
 pub mod fold;
 pub mod home;
@@ -52,6 +53,7 @@ pub enum DropTarget {
 /// things are, not what they mean.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Outcome {
+    Directory(directory_tree::Action),
     /// Not ours. The press belongs to whatever is underneath — usually the
     /// active view.
     Ignored,
@@ -128,6 +130,7 @@ pub enum Outcome {
     NewAgentProject,
     /// A Code project row's trailing `+`: create a new Git worktree in that project.
     NewWorktree(ProjectId),
+    RetryWorktrees(ProjectId),
     /// A chat row in the **Chats** navigator was chosen. The container
     /// focuses the tab already showing that chat, or opens one on it
     /// (`open_ai_chat_tab_for`).
@@ -311,9 +314,19 @@ pub enum Outcome {
     NewDocument,
     /// The empty Canvases section's *New canvas* button: make a canvas now.
     NewCanvas,
-    /// The Files projection's empty-state button. The container owns the OS
-    /// picker and persistence, so chrome only reports the intent.
-    ImportFiles,
+    /// The Library's *New folder*: make a folder in the folder whose page is
+    /// in front, else at the root (Library PLAN.final §5.1, Q6). The container
+    /// knows which tab is in front, so the pane only reports the intent.
+    NewFolder,
+    /// The Library's `+` was pressed: the container opens what can be added
+    /// — a document, a folder, an import, an external folder — hung under
+    /// the button at `at`.
+    LibraryNew {
+        at: (f32, f32),
+    },
+    /// The Library's heading — the workspace's name — was pressed: show Home,
+    /// the cards of the workspace's top level.
+    LibraryHome,
     /// A row of the context column's **Tasks** section: go to that task's row
     /// in the document the column is about.
     ///
@@ -364,6 +377,8 @@ pub enum Outcome {
     SubscribeCloud,
     /// Import documents into the open workspace.
     ImportContent,
+    /// The Library `…`'s *OCR settings*: the reader's page in Settings.
+    OcrSettings,
     /// The gear on a workspace row: the Manage tab on the open Profile's
     /// page, scrolled to its Workspaces.
     ManageWorkspace(WorkspaceId),

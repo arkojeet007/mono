@@ -162,6 +162,22 @@ pub fn object_spoken_name(kind: ObjectKind, label: &str) -> String {
 /// the one the writer stored, and this is the shape of a record that has none.
 const RUN_WITHOUT_A_LABEL: &str = "Run";
 const SCHEDULE_WITHOUT_A_LABEL: &str = "Routine";
+/// The same belt for a folder kept on disk: its writer stores the name.
+const FOLDER_WITHOUT_A_LABEL: &str = "Folder";
+
+/// The caption key of a pill for a folder kept on disk, away from document
+/// ids in the shared local caption cache: `directory:` and the id the pill
+/// carries.
+pub fn directory_entity_key(folder: &str) -> String {
+    format!("{DIRECTORY_KEY}{folder}")
+}
+
+/// Whether a caption key is a folder kept on disk's.
+pub fn is_directory_key(key: &str) -> bool {
+    key.starts_with(DIRECTORY_KEY)
+}
+
+const DIRECTORY_KEY: &str = "directory:";
 /// The same belt for a mention: its writer always stores the name.
 const MENTION_WITHOUT_A_LABEL: &str = "bot";
 
@@ -305,6 +321,29 @@ pub fn info_for(ws: &WorkspaceDoc, attr: &Attr) -> PillInfo {
                 AttrValue::Text(id) => Some(id.clone()),
                 _ => None,
             },
+        };
+    }
+    // **A folder kept on disk**, keyed on its role. The record is an id only
+    // this device can read, so the pill is unavailable — dimmed, its name
+    // kept — until the host says the id names a folder it can reach
+    // ([`mark_folders`]). On another device that never happens, which is the
+    // honest picture there.
+    if attr.role == koru_core::attributes::ROLE_DIRECTORY_FOLDER {
+        let folder = match &attr.value {
+            AttrValue::Text(folder) if !folder.is_empty() => Some(folder.as_str()),
+            _ => None,
+        };
+        return PillInfo {
+            kind: PillKind::Folder(koru_draw::pill::FolderTint::PLAIN),
+            label: attr
+                .label
+                .clone()
+                .filter(|label| !label.is_empty())
+                .unwrap_or_else(|| FOLDER_WITHOUT_A_LABEL.to_owned()),
+            dangling: true,
+            trashed: false,
+            url: None,
+            entity: folder.map(directory_entity_key),
         };
     }
     if attr.role == koru_core::attributes::ROLE_SCHEDULE {
@@ -513,6 +552,51 @@ pub fn info_for(ws: &WorkspaceDoc, attr: &Attr) -> PillInfo {
     }
 }
 
+/// **Draw the document pills that name a folder as folders**, in the color
+/// the host gave each, and turn back any that no longer do. `true` when a
+/// pill changed.
+///
+/// A reference does not say what kind of document it names — a page and a
+/// folder are saved alike — so [`info_for`] reads every one as a page and
+/// this corrects it from what the host knows of the workspace.
+pub fn mark_folders<'a>(
+    pills: impl IntoIterator<Item = (&'a AttrId, &'a mut PillInfo)>,
+    folders: &std::collections::HashMap<String, koru_draw::pill::FolderTint>,
+) -> bool {
+    let mut changed = false;
+    for (_, info) in pills {
+        if !matches!(info.kind, PillKind::Document | PillKind::Folder(_)) {
+            continue;
+        }
+        let Some(key) = info.entity.as_deref() else {
+            continue;
+        };
+        // A folder kept on disk is a folder whatever the host knows; what
+        // the host says is whether this device can reach it, and its color.
+        if is_directory_key(key) {
+            let tint = folders.get(key).copied();
+            let kind = PillKind::Folder(tint.unwrap_or_default());
+            if info.kind != kind || info.dangling != tint.is_none() {
+                info.kind = kind;
+                info.dangling = tint.is_none();
+                changed = true;
+            }
+            continue;
+        }
+        // A link into a heading of a page keeps its page mark; a folder has
+        // no headings, so only a bare document key can name one.
+        let kind = match folders.get(key) {
+            Some(tint) => PillKind::Folder(*tint),
+            None => PillKind::Document,
+        };
+        if info.kind != kind {
+            info.kind = kind;
+            changed = true;
+        }
+    }
+    changed
+}
+
 /// Resolve every attribute on a node, keyed by id so a run's `pill` marker can
 /// find it.
 pub fn info_for_node(
@@ -532,6 +616,49 @@ mod object_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A folder kept on disk reads as a folder by its role alone, and as
+    /// out of reach until a host says otherwise: its record is an id, so a
+    /// build or a device that knows nothing of it still shows the name.
+    #[test]
+    fn a_disk_folder_reads_as_a_folder_that_nobody_has_vouched_for() {
+        use koru_core::attributes::ROLE_DIRECTORY_FOLDER;
+        use koru_draw::pill::FolderTint;
+        let ws = WorkspaceDoc::create(koru_core::WorkspaceId::new(), "t").unwrap();
+        let attr = Attr::labelled(
+            ROLE_DIRECTORY_FOLDER,
+            AttrValue::Text("an-id".into()),
+            "Reports",
+        );
+        let mut info = info_for(&ws, &attr);
+        assert_eq!(info.kind, PillKind::Folder(FolderTint::PLAIN));
+        assert_eq!(info.label, "Reports");
+        assert!(info.dangling);
+        assert_eq!(info.entity.as_deref(), Some("directory:an-id"));
+        assert_eq!(
+            info.entity.as_deref(),
+            Some(directory_entity_key("an-id").as_str())
+        );
+
+        let id = attr.id;
+        let blue = FolderTint::of(Some("blue"));
+        let known = std::collections::HashMap::from([(directory_entity_key("an-id"), blue)]);
+        assert!(mark_folders([(&id, &mut info)], &known));
+        assert_eq!(info.kind, PillKind::Folder(blue));
+        assert!(!info.dangling);
+        assert!(!mark_folders([(&id, &mut info)], &known), "nothing new");
+        // Another folder's answer is not this one's.
+        let other = std::collections::HashMap::from([(directory_entity_key("other"), blue)]);
+        assert!(mark_folders([(&id, &mut info)], &other));
+        assert_eq!(info.kind, PillKind::Folder(FolderTint::PLAIN));
+        assert!(info.dangling);
+
+        // A record with no name and no id is still a pill, never a panic.
+        let bare = Attr::new(ROLE_DIRECTORY_FOLDER, AttrValue::Text(String::new()));
+        let bare = info_for(&ws, &bare);
+        assert_eq!(bare.label, "Folder");
+        assert_eq!(bare.entity, None);
+    }
     use chrono::NaiveDate;
     use koru_core::node::{Content, Node};
     use koru_core::schema::Parent;

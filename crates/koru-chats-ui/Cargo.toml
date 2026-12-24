@@ -36,6 +36,8 @@ koru-channel = { path = "../koru-channel" }
 koru-i18n = { path = "../koru-i18n" }
 # Drawing: the palette, the text engine, the scene helpers, the icons.
 koru-draw = { path = "../koru-draw" }
+# Shared sidebar empty-state widget.
+koru-ui = { path = "../koru-ui" }
 # `draw_icon` alone — the one place an icon glyph's font is chosen.
 koru-shell-chrome = { path = "../koru-shell-chrome" }
 vello.workspace = true

@@ -164,13 +164,14 @@ impl LauncherSurface {
         let mut engine = TextEngine::new();
         let session = initial_session_state();
         let query = TextInput::with_text(&mut engine, theme::role::ui(), &session.query);
-        let reader = Self::start_reader(root);
+        let reader = Self::start_reader(root.clone());
         let catalog_ready = reader.is_none();
         let selected_profile = match &scope {
             SearchScope::Workspace { profile, .. } => Some(*profile),
             SearchScope::Global => session.profile.as_deref().and_then(ProfileId::parse),
         };
         let mut surface = Self {
+            directory: directory_search::DirectoryResults::new(root),
             query,
             page: SearchPage {
                 hits: Vec::new(),
@@ -419,6 +420,7 @@ impl LauncherSurface {
             .is_some_and(|picker| picker.animating(now))
             .then(|| now + READ_POLL);
         [
+            self.directory_deadline(),
             read,
             sliding,
             self.exiting.deadline(),
@@ -449,6 +451,7 @@ impl LauncherSurface {
         }
         let mut changed = self.poll_clipboard();
         changed |= self.apply_ready_reads() || self.tooltip.maintain(now) || sliding;
+        changed |= self.maintain_directory_results(now);
         let searching = self.searching_for_long();
         changed |= searching != self.said_searching;
         self.said_searching = searching;
