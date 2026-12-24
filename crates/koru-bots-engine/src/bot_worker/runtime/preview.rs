@@ -818,7 +818,61 @@ enum Frame {
     Error(GuestError),
     Delta(String),
     Complete(String),
-    Approval { nonce: Uuid, tool: String },
+    Approval {
+        nonce: Uuid,
+        tool: String,
+    },
+    /// Non-terminal queue update forwarded by `route.py` (`pos >= 1` while
+    /// queued, `0` when promoted to active/working; bounded to `0..=1000`).
+    Queued(u32),
+}
+
+const MAX_QUEUE_POSITION: u32 = 1000;
+
+/// Optional unstripped queue position envelope (`{"n": ..., "turn": ..., "queued": pos}`).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QueueFrame {
+    #[serde(default)]
+    #[allow(dead_code)]
+    n: Option<u64>,
+    #[serde(default)]
+    turn: Option<Uuid>,
+    queued: u32,
+}
+
+enum WireFrame {
+    Standard(Frame),
+    Queued(QueueFrame),
+}
+
+fn parse_wire_frame(bytes: &[u8]) -> Result<WireFrame, ()> {
+    if let Ok(frame) = serde_json::from_slice::<Frame>(bytes) {
+        if let Frame::Queued(pos) = frame
+            && pos > MAX_QUEUE_POSITION
+        {
+            return Err(());
+        }
+        return Ok(WireFrame::Standard(frame));
+    }
+    if let Ok(queued) = serde_json::from_slice::<QueueFrame>(bytes) {
+        if queued.queued > MAX_QUEUE_POSITION {
+            return Err(());
+        }
+        return Ok(WireFrame::Queued(queued));
+    }
+    Err(())
+}
+
+fn queue_notice(turn_id: AgentTurnId, pos: u32) -> AgentEvent {
+    let text = if pos == 0 {
+        String::new()
+    } else if pos == 1 {
+        "Queued (#1) — starts when a slot opens".to_owned()
+    } else {
+        format!("Queued (#{pos}) — waiting for a slot")
+    };
+    AgentEvent::Notice { turn_id, text }
 }
 
 #[derive(Deserialize)]
@@ -1077,15 +1131,28 @@ impl AgentControl for Guest {
         let Some(end) = self.partial.iter().position(|b| *b == b'\n') else {
             return Ok(None);
         };
-        let frame = serde_json::from_slice(&self.partial[..end]).map_err(|_| {
+        let frame = parse_wire_frame(&self.partial[..end]).map_err(|_| {
             self.turn_failure(turn, "malformed_frame", ProviderDiagnostic::MalformedFrame)
         })?;
         let event = match frame {
-            Frame::Error(error) => {
+            WireFrame::Queued(qf) => {
+                if let Some(frame_turn) = qf.turn
+                    && frame_turn.to_string() != turn.to_string()
+                {
+                    return Err(self.turn_failure(
+                        turn,
+                        "malformed_frame",
+                        ProviderDiagnostic::MalformedFrame,
+                    ));
+                }
+                queue_notice(turn, qf.queued)
+            }
+            WireFrame::Standard(Frame::Queued(pos)) => queue_notice(turn, pos),
+            WireFrame::Standard(Frame::Error(error)) => {
                 let (reason, diagnostic) = error.classify();
                 return Err(self.turn_failure(turn, reason, diagnostic));
             }
-            Frame::Approval { nonce, tool } => {
+            WireFrame::Standard(Frame::Approval { nonce, tool }) => {
                 if !self.owner_chat || self.partial.len() != end + 1 {
                     return Err(failure());
                 }
@@ -1128,7 +1195,7 @@ impl AgentControl for Guest {
                 }
                 event
             }
-            text => decode_text(&mut self.reply, text, turn)?,
+            WireFrame::Standard(text) => decode_text(&mut self.reply, text, turn)?,
         };
         self.partial.drain(..=end);
         self.done = matches!(event, AgentEvent::TurnCompleted { .. });

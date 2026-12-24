@@ -16,23 +16,24 @@ pub(super) struct PodNames {
     owner: Option<(u64, Uuid)>,
     placements: BTreeMap<Uuid, blake3::Hash>,
     names: Names,
+    pods: Vec<BotPod>,
     reviews: BTreeMap<Uuid, ReviewMark>,
     reading: Option<mpsc::Receiver<(Uuid, ReviewMark)>>,
-    pending: Option<mpsc::Receiver<Option<Names>>>,
+    pending: Option<mpsc::Receiver<Option<(Vec<BotPod>, Names)>>>,
     next: Option<Instant>,
 }
 
-fn index(pods: Vec<BotPod>) -> Option<Names> {
+fn index(pods: Vec<BotPod>) -> Option<(Vec<BotPod>, Names)> {
     let mut names = Names::new();
-    for pod in pods {
-        for bot in pod.bots {
-            let id = Uuid::parse_str(&bot).ok()?;
+    for pod in &pods {
+        for bot in &pod.bots {
+            let id = Uuid::parse_str(bot).ok()?;
             if names.insert(id, pod.name.clone()).is_some() {
                 return None;
             }
         }
     }
-    Some(names)
+    Some((pods, names))
 }
 
 impl PodNames {
@@ -41,20 +42,30 @@ impl PodNames {
         let placements = owner
             .map(|_| routes.account_placements())
             .unwrap_or_default();
-        if owner != self.owner || placements != self.placements {
-            // Discard late replies for a previous login or an earlier move of this Bot.
+        if owner != self.owner {
+            // Discard late replies and cached Pods for a previous login or sign-out.
             *self = Self {
                 owner,
                 placements,
                 ..Default::default()
             };
+        } else if placements != self.placements {
+            // Bot placement changed under the same account: invalidate stale
+            // pending replies and re-fetch, while retaining last known Pods so
+            // the Cloud Pods UI does not flash empty mid-transition.
+            self.placements = placements;
+            self.names.retain(|id, _| self.placements.contains_key(id));
+            self.reviews.retain(|id, _| self.names.contains_key(id));
+            self.pending = None;
+            self.next = None;
         }
         if let Some(rx) = &self.pending {
             match rx.try_recv() {
                 Err(mpsc::TryRecvError::Empty) => {}
-                result => {
+                Ok(Some((pods, names))) => {
                     self.pending = None;
-                    self.names = result.ok().flatten().unwrap_or_default();
+                    self.pods = pods;
+                    self.names = names;
                     self.names.retain(|id, _| self.placements.contains_key(id));
                     self.reviews.retain(|id, _| self.names.contains_key(id));
                     #[cfg(not(test))]
@@ -68,9 +79,15 @@ impl PodNames {
                         );
                     }
                 }
+                Ok(None) | Err(mpsc::TryRecvError::Disconnected) => {
+                    // Transient network or decode failure: retain last known
+                    // Pods and names instead of wiping the UI to 0 Pods.
+                    self.pending = None;
+                }
             }
         }
         routes.set_pod_names(owner, self.names.clone());
+        routes.set_pods(owner, self.pods.clone());
         while let Some(rx) = &self.reading {
             match rx.try_recv() {
                 Ok((bot, pending)) if self.names.contains_key(&bot) => {
@@ -82,7 +99,7 @@ impl PodNames {
             }
         }
         routes.pod_reviews.clone_from(&self.reviews);
-        if self.placements.is_empty()
+        if owner.is_none()
             || self.pending.is_some()
             || self.next.is_some_and(|t| Instant::now() < t)
         {

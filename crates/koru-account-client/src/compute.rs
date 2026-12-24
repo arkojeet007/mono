@@ -49,6 +49,31 @@ pub struct Pod {
     pub region: String,
     pub desktop: bool,
     pub status: String,
+    #[serde(default)]
+    pub hosted_count: Option<u16>,
+    #[serde(default)]
+    pub hosted_limit: Option<u16>,
+    #[serde(default)]
+    pub active_limit: Option<u16>,
+    #[serde(default)]
+    pub active_now: Option<u16>,
+    #[serde(default)]
+    pub queued_now: Option<u16>,
+    #[serde(default)]
+    pub desktop_count: Option<u16>,
+    #[serde(default)]
+    pub desktop_limit: Option<u16>,
+    #[serde(default)]
+    pub disk_gb: Option<u16>,
+    #[serde(default)]
+    pub disk_free_mb: Option<u32>,
+}
+
+fn is_bad_request<T>(result: &Result<T, ClientError>) -> bool {
+    matches!(
+        result,
+        Err(ClientError::ApiWithoutCode { status: 400 } | ClientError::Api { status: 400, .. })
+    )
 }
 
 impl AccountClient {
@@ -57,22 +82,28 @@ impl AccountClient {
         authorization: &AccountAuthorization<'_>,
         after: Option<ReadUuid>,
     ) -> Result<Vec<Pod>, ClientError> {
-        let page = |body: serde_json::Value| {
-            self.send_json_at(
-                RouteId::CreateProfile,
-                "/v1/account/compute/pods".into(),
-                &body,
-                authorization,
-            )
+        let page = |path: &str, body: serde_json::Value| {
+            self.send_json_at(RouteId::CreateProfile, path.into(), &body, authorization)
         };
-        // A previous preview API rejects unknown fields. Keep the picker
-        // available there without assuming any Bot-to-Pod correspondence.
-        let pods: Vec<Pod> = match page(serde_json::json!({
-            "after":after, "inventory":true, "assignments":true
-        })) {
-            Err(ClientError::ApiWithoutCode { status: 400 }) => {
-                page(serde_json::json!({"after":after, "inventory":true}))?
-            }
+        let with_assignments = serde_json::json!({
+            "after": after, "inventory": true, "assignments": true
+        });
+        // Request extended capacity telemetry via `?capacity=1` (requires
+        // `inventory: true`). Older deployed servers reject any query string
+        // with 400 Bad Request, and even older ones reject `assignments`; fall
+        // back cleanly across both boundaries during rolling upgrades.
+        let pods: Vec<Pod> = match page(
+            "/v1/account/compute/pods?capacity=1",
+            with_assignments.clone(),
+        ) {
+            res if is_bad_request(&res) => match page("/v1/account/compute/pods", with_assignments)
+            {
+                legacy if is_bad_request(&legacy) => page(
+                    "/v1/account/compute/pods",
+                    serde_json::json!({"after": after, "inventory": true}),
+                )?,
+                result => result?,
+            },
             result => result?,
         };
         let mut last = after.map(|id| id.0).unwrap_or_default();
@@ -82,7 +113,7 @@ impl AccountClient {
         let mut assigned = std::collections::BTreeSet::new();
         for p in &pods {
             if p.id.0 <= last
-                || p.bots.len() > 5
+                || p.bots.len() > 64
                 || p.bots.iter().any(|b| b.0.is_nil() || !assigned.insert(b.0))
                 || !matches!(
                     p.status.as_str(),

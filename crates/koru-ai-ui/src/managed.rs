@@ -230,6 +230,22 @@ impl State {
     pub fn thread(&self) -> ChatId {
         self.snapshot.conversation.chat.id
     }
+
+    /// Current 1-based Pod queue position parsed from a live non-terminal
+    /// queue notice (`"Queued (#n)..."`), if a turn is currently queued.
+    pub fn queued_position(&self) -> Option<u32> {
+        if !self.running() {
+            return None;
+        }
+        self.notice
+            .as_deref()?
+            .strip_prefix("Queued (#")?
+            .split(')')
+            .next()?
+            .parse::<u32>()
+            .ok()
+            .filter(|pos| *pos > 0)
+    }
     pub fn poll(&mut self, now: Instant) -> Option<Poll> {
         self.background_poll_at = None;
         if self.polling || now < self.poll_at {
@@ -564,9 +580,18 @@ impl State {
                 continue;
             };
             if let wire::AgentEvent::Notice { turn_id, text } = &observation.event {
-                if turn_id.to_string() == turn.id.to_string() && !text.is_empty() {
-                    self.notice = Some(text.chars().take(2048).collect());
-                    changed = true;
+                if turn_id.to_string() == turn.id.to_string() {
+                    if !text.is_empty() {
+                        self.notice = Some(text.chars().take(2048).collect());
+                        changed = true;
+                    } else if self
+                        .notice
+                        .as_deref()
+                        .is_some_and(|n| n.starts_with("Queued (#"))
+                    {
+                        self.notice = None;
+                        changed = true;
+                    }
                 }
                 continue;
             }
@@ -589,6 +614,14 @@ impl State {
                 }
                 wire::AgentEvent::MessageDelta { text, .. } => {
                     if !text.is_empty() {
+                        if self
+                            .notice
+                            .as_deref()
+                            .is_some_and(|n| n.starts_with("Queued (#"))
+                        {
+                            self.notice = None;
+                            changed = true;
+                        }
                         changed |= live.progress != crate::bot_presentation::Progress::Typing;
                         live.progress = crate::bot_presentation::Progress::Typing;
                     }

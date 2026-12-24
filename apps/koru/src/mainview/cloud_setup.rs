@@ -754,6 +754,11 @@ impl Watch {
             _live: live,
         }
     }
+
+    #[cfg(test)]
+    pub(in crate::mainview) fn clear_billing_for_test(&mut self) {
+        self.billing = None;
+    }
 }
 
 impl MainView {

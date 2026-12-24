@@ -291,7 +291,7 @@ pub(super) fn apply(
         } => {
             active(&tx, *bot, true)?;
             let row = revision(&tx, *bot, *routine, *rev)?;
-            let at = schedule::enqueue(&tx, &row, now, true, now)?;
+            let at = schedule::enqueue(&tx, &row, now, true, now, None)?;
             fired = Some(occurrence(&tx, at)?);
             *routine
         }

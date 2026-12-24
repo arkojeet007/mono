@@ -44,6 +44,7 @@ impl Link {
 }
 mod plans;
 use plans::PodReturn;
+pub(in crate::mainview) use plans::checkout_origin;
 
 impl Sandbox {
     pub(super) fn configured() -> Option<Self> {

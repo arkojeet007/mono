@@ -67,6 +67,7 @@ pub enum TabView {
     CodeFile(crate::code::file_view::CodeFileView),
     BotQueue(Box<crate::bots::queue::QueueView>),
     BotMetrics(Box<crate::bots::metrics::MetricsView>),
+    CloudPods(Box<crate::bots::cloud_pods::CloudPodsView>),
     /// The Settings tab — the shared `koru-settings-ui` surface, hosted.
     ///
     /// A fifth arm rather than a flag on `Welcome`, which is what it was until
@@ -227,7 +228,8 @@ impl TabView {
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
             | Self::BotQueue(_)
-            | Self::BotMetrics(_) => false,
+            | Self::BotMetrics(_)
+            | Self::CloudPods(_) => false,
             Self::AiChat(a) => a.is_resizing_files_pane(),
             Self::Session(s) => s.is_resizing_files_pane(),
             // A result opens as a document, and a selection drawn in one
@@ -311,6 +313,7 @@ impl TabView {
             | Self::CodeFile(_)
             | Self::BotQueue(_)
             | Self::BotMetrics(_)
+            | Self::CloudPods(_)
             | Self::Home(_)
             | Self::NewTab(_) => {}
             // A diff is over two retained snapshots; the live document
@@ -386,7 +389,8 @@ impl TabView {
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
             | Self::BotQueue(_)
-            | Self::BotMetrics(_) => false,
+            | Self::BotMetrics(_)
+            | Self::CloudPods(_) => false,
             // A canvas reads its document again when its version has moved —
             // one comparison when nothing has.
             Self::Canvas(c) => c.catch_up(ws),
@@ -428,6 +432,7 @@ impl TabView {
             Self::NewTab(n) => View::reseat(n.as_mut(), ws),
             Self::BotQueue(f) => koru_workspace_host::View::reseat(f.as_mut(), ws),
             Self::BotMetrics(f) => koru_workspace_host::View::reseat(f.as_mut(), ws),
+            Self::CloudPods(f) => koru_workspace_host::View::reseat(f.as_mut(), ws),
             Self::Feedback(f) => koru_workspace_host::View::reseat(f, ws),
             Self::CodeHome(c) => koru_workspace_host::View::reseat(c, ws),
             Self::CodeWorktree(c) => koru_workspace_host::View::reseat(c, ws),
@@ -461,6 +466,7 @@ impl TabView {
             Self::Reminders(_) => Some(koru_draw::icons::BELL),
             Self::BotQueue(_) => Some(koru_draw::icons::TRAY),
             Self::BotMetrics(_) => Some(koru_draw::icons::ACTIVITY),
+            Self::CloudPods(_) => Some(koru_draw::icons::CLOUD),
             Self::Feedback(_) => Some(koru_draw::icons::USER_SOUND),
             Self::CodeHome(_) => Some(koru_draw::icons::CUBE),
             Self::CodeWorktree(_) => Some(koru_draw::icons::GIT_BRANCH),
@@ -570,7 +576,8 @@ impl TabView {
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
             | Self::BotQueue(_)
-            | Self::BotMetrics(_) => None,
+            | Self::BotMetrics(_)
+            | Self::CloudPods(_) => None,
             Self::Canvas(c) => Some(c.root()),
             Self::Leaf(l) => View::document_root(l),
         }
@@ -607,7 +614,8 @@ impl TabView {
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
             | Self::BotQueue(_)
-            | Self::BotMetrics(_) => false,
+            | Self::BotMetrics(_)
+            | Self::CloudPods(_) => false,
             // A canvas lands on the object: centred and selected.
             Self::Canvas(c) => c.reveal(id),
             Self::Leaf(l) => l.reveal(id),
@@ -639,7 +647,8 @@ impl TabView {
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
             | Self::BotQueue(_)
-            | Self::BotMetrics(_) => false,
+            | Self::BotMetrics(_)
+            | Self::CloudPods(_) => false,
             // A canvas lands on the object: centred and selected.
             Self::Canvas(c) => c.reveal(id),
             Self::Leaf(l) => l.reveal_centered(id),
@@ -672,7 +681,8 @@ impl TabView {
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
             | Self::BotQueue(_)
-            | Self::BotMetrics(_) => false,
+            | Self::BotMetrics(_)
+            | Self::CloudPods(_) => false,
             // A canvas lands on the object: centred and selected.
             Self::Canvas(c) => c.reveal(id),
             Self::Leaf(l) => l.reveal_search_match(id, match_text),
@@ -707,7 +717,8 @@ impl TabView {
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
             | Self::BotQueue(_)
-            | Self::BotMetrics(_) => false,
+            | Self::BotMetrics(_)
+            | Self::CloudPods(_) => false,
             Self::Leaf(l) => l.start_image_rename(ws, id),
         }
     }
@@ -738,7 +749,8 @@ impl TabView {
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
             | Self::BotQueue(_)
-            | Self::BotMetrics(_) => false,
+            | Self::BotMetrics(_)
+            | Self::CloudPods(_) => false,
             // The canvas answers with the same name prompt, writing its root's
             // text — so F2, the tab's Rename… and Explore's all rename it.
             Self::Canvas(c) => c.start_rename(ws),
@@ -778,7 +790,8 @@ impl TabView {
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
             | Self::BotQueue(_)
-            | Self::BotMetrics(_) => false,
+            | Self::BotMetrics(_)
+            | Self::CloudPods(_) => false,
             // The name prompt, the text dialog or the agent menu.
             Self::Canvas(c) => c.is_prompting(),
             Self::Leaf(l) => l.view().overlay.is_open(),
@@ -823,7 +836,8 @@ impl TabView {
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
             | Self::BotQueue(_)
-            | Self::BotMetrics(_) => false,
+            | Self::BotMetrics(_)
+            | Self::CloudPods(_) => false,
             Self::Canvas(c) => c.is_renaming(),
             Self::Leaf(l) => l.view().overlay.trigger().is_some_and(|trigger| {
                 matches!(trigger.anchor, Anchor::Rename(_) | Anchor::RenameImage(_))
@@ -864,7 +878,8 @@ impl TabView {
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
             | Self::BotQueue(_)
-            | Self::BotMetrics(_) => None,
+            | Self::BotMetrics(_)
+            | Self::CloudPods(_) => None,
             Self::Leaf(l) => l.editing_title().then(|| View::document_root(l)).flatten(),
         }
     }
@@ -902,7 +917,8 @@ impl TabView {
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
             | Self::BotQueue(_)
-            | Self::BotMetrics(_) => false,
+            | Self::BotMetrics(_)
+            | Self::CloudPods(_) => false,
             Self::Leaf(l) => l
                 .view()
                 .overlay
@@ -946,7 +962,8 @@ impl TabView {
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
             | Self::BotQueue(_)
-            | Self::BotMetrics(_) => None,
+            | Self::BotMetrics(_)
+            | Self::CloudPods(_) => None,
             Self::Leaf(l) => l.take_wants_open_where(),
         }
     }
@@ -977,7 +994,8 @@ impl TabView {
             | Self::CodeWorktree(_)
             | Self::CodeFile(_)
             | Self::BotQueue(_)
-            | Self::BotMetrics(_) => 0.0,
+            | Self::BotMetrics(_)
+            | Self::CloudPods(_) => 0.0,
             Self::Leaf(l) => l.view().scroll,
         }
     }
@@ -1024,6 +1042,7 @@ impl TabView {
             | Self::CodeFile(_)
             | Self::BotQueue(_)
             | Self::BotMetrics(_)
+            | Self::CloudPods(_)
             // The run views animate nothing: they draw what a run is, and a
             // run changes when the worker says so, not on a timer.
             | Self::Run(_)
@@ -1080,6 +1099,10 @@ impl TabView {
                 koru_workspace_host::View::maintenance_deadline(f.as_ref())
                     .map(|at| (at, "tab:bot_metrics"))
             }
+            Self::CloudPods(f) => {
+                koru_workspace_host::View::maintenance_deadline(f.as_ref())
+                    .map(|at| (at, "tab:cloud_pods"))
+            }
             Self::Feedback(f) => View::maintenance_deadline(f).map(|at| (at, "tab:feedback")),
             Self::CodeHome(c) => View::maintenance_deadline(c).map(|at| (at, "tab:code_home")),
             Self::CodeWorktree(c) => {
@@ -1116,6 +1139,7 @@ impl TabView {
             Self::Session(s) => View::maintain(s, ws, now),
             Self::BotQueue(f) => koru_workspace_host::View::maintain(f.as_mut(), ws, now),
             Self::BotMetrics(f) => koru_workspace_host::View::maintain(f.as_mut(), ws, now),
+            Self::CloudPods(f) => koru_workspace_host::View::maintain(f.as_mut(), ws, now),
             Self::Feedback(f) => View::maintain(f, ws, now),
             Self::CodeHome(c) => View::maintain(c, ws, now),
             Self::CodeWorktree(c) => View::maintain(c, ws, now),
@@ -2283,6 +2307,7 @@ impl Tab {
             TabView::Ocr(r) => View::set_viewport(r, w, h),
             TabView::BotQueue(v) => koru_workspace_host::View::set_viewport(v.as_mut(), w, h),
             TabView::BotMetrics(v) => koru_workspace_host::View::set_viewport(v.as_mut(), w, h),
+            TabView::CloudPods(v) => koru_workspace_host::View::set_viewport(v.as_mut(), w, h),
             TabView::Feedback(v) => View::set_viewport(v, w, h),
             TabView::CodeHome(v) => View::set_viewport(v, w, h),
             TabView::CodeWorktree(v) => View::set_viewport(v, w, h),

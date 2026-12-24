@@ -479,3 +479,62 @@ fn the_answers_are_published_as_drawn() {
         assert_eq!(c.mouse_down(&mut engine, VIEWPORT, x, y), outcome);
     }
 }
+
+#[test]
+fn review_picker_footer_action_yields_alternative_and_disabled_mode_stays_unselectable() {
+    let mut engine = engine();
+    let mut c = Confirm::asking("Move bot?", "Details.", "Move", "Cancel")
+        .with_review(
+            vec![
+                ("Account".into(), "owner@example.com".into()),
+                ("Destination Pod".into(), "Select a Pod".into()),
+            ],
+            "Cloud mode",
+            vec![
+                ("Light".into(), "Chat and Routines".into()),
+                ("Desktop".into(), "Adds browser control".into()),
+            ],
+            1,
+            "Tools",
+            "None",
+        )
+        .with_review_picker(1, vec![("Pod A · Light only".into(), 1)], "Back", "Next")
+        .with_review_picker_action("+ Add another Pod")
+        .declaring_no_default();
+
+    // Only Light (choice 0) is available for Pod A; Desktop (choice 1) is disabled.
+    assert_eq!(c.review_choice(), Some(0));
+    assert!(c.option_enabled(0));
+    assert!(!c.option_enabled(1));
+    assert!(!c.activate_option(1));
+    assert_eq!(c.review_choice(), Some(0));
+
+    // Even with a single Pod, the picker dropdown opens to offer "+ Add another Pod".
+    let controls = c.option_controls(&mut engine, VIEWPORT);
+    let dropdown_idx = controls.len() - 1;
+    let dropdown_rect = controls[dropdown_idx].2;
+    assert_eq!(
+        c.mouse_down(
+            &mut engine,
+            VIEWPORT,
+            dropdown_rect.x + 8.0,
+            dropdown_rect.y + 8.0
+        ),
+        Outcome::Keep
+    );
+    assert_eq!(c.picker_page(), Some(0));
+
+    let rows = c.option_controls(&mut engine, VIEWPORT);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1].0, "+ Add another Pod");
+    let footer_rect = rows[1].2;
+    assert_eq!(
+        c.mouse_down(
+            &mut engine,
+            VIEWPORT,
+            footer_rect.x + 8.0,
+            footer_rect.y + 8.0
+        ),
+        Outcome::Alternative
+    );
+}

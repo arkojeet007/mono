@@ -1029,7 +1029,7 @@ fn three_scheduled_firings_can_fail_in_a_single_startup_attempt() {
     // The scheduler's bounded settlement pass has yet to visit the two
     // previous scheduled minutes. Both still have outstanding obligations.
     for minute in [60_000, 120_000, 180_000] {
-        schedule::enqueue(&f.db.connection, &row, minute, false, minute).unwrap();
+        schedule::enqueue(&f.db.connection, &row, minute, false, minute, None).unwrap();
     }
     let worker = Worker {
         bot: f.bot,
@@ -1103,7 +1103,7 @@ fn only_an_actual_failed_firing_stamps_a_setup_failure_with_its_routine() {
     for manual in [false, true] {
         let mut f = Fixture::new();
         let row = f.create();
-        schedule::enqueue(&f.db.connection, &row, 60_000, manual, 60_000).unwrap();
+        schedule::enqueue(&f.db.connection, &row, 60_000, manual, 60_000, None).unwrap();
         let turn = f.claim(&row, 60_001).turn.id;
         park_for_retry(&f, turn);
         let settle = || {
@@ -1324,4 +1324,93 @@ fn a_runs_history_says_what_it_took_and_spent() {
     let detail =
         crate::routines::review::detail(&f.db.connection, f.bot, occurrence.id, 0).unwrap();
     assert_eq!(detail.run.as_ref(), Some(&run));
+}
+
+#[test]
+fn daily_routine_survives_four_minute_queue_wait_and_expires_at_fifteen_minutes() {
+    let mut f = Fixture::new();
+    // 2026-01-01 08:59:00 UTC -> 09:00:00 UTC is 1767258000_000 ms.
+    let nine_am: i64 = chrono::DateTime::parse_from_rfc3339("2026-01-01T09:00:00Z")
+        .unwrap()
+        .timestamp_millis();
+    let row = f
+        .change(
+            Change::Create {
+                importance: Default::default(),
+                bot: f.bot,
+                expected_bot_revision: 1,
+                name: "Daily briefing".into(),
+                objective: "Summarize morning metrics".into(),
+                recurrence: RecurrenceRule::zoned("0 9 * * *".parse().unwrap(), "UTC").unwrap(),
+                documents: vec![],
+                selection: None,
+            },
+            nine_am - 60_000,
+        )
+        .routine;
+    let row = f.enable(&row);
+    f.tick(nine_am);
+
+    // Waiting 4 minutes behind work slots must NOT expire a daily routine.
+    f.tick(nine_am + 4 * 60_000);
+    let history = f.history(&row);
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].state, "queued");
+
+    let delivery = f.claim(&row, nine_am + 4 * 60_000 + 500);
+    f.publish(&delivery, nine_am + 4 * 60_000 + 2_000);
+    assert_eq!(f.history(&row)[0].state, "answered");
+
+    // Next day's firing waiting unclaimed for 15 minutes expires as capacity miss.
+    let next_day = nine_am + 24 * 60 * 60 * 1_000;
+    f.tick(next_day);
+    f.tick(next_day + 14 * 60_000);
+    assert_eq!(f.history(&row)[0].state, "queued");
+    f.tick(next_day + 15 * 60_000);
+    assert_eq!(f.history(&row)[0].state, "missed");
+    assert_eq!(f.history(&row)[0].reason.as_deref(), Some("capacity"));
+}
+
+#[test]
+fn five_minute_routine_expires_before_next_firing_instead_of_fifteen_minutes() {
+    let mut f = Fixture::new();
+    let nine_am: i64 = chrono::DateTime::parse_from_rfc3339("2026-01-01T09:00:00Z")
+        .unwrap()
+        .timestamp_millis();
+    let row = f
+        .change(
+            Change::Create {
+                importance: Default::default(),
+                bot: f.bot,
+                expected_bot_revision: 1,
+                name: "Pulse check".into(),
+                objective: "Check queue depth".into(),
+                recurrence: RecurrenceRule::zoned("*/5 * * * *".parse().unwrap(), "UTC").unwrap(),
+                documents: vec![],
+                selection: None,
+            },
+            nine_am - 60_000,
+        )
+        .routine;
+    let row = f.enable(&row);
+    f.tick(nine_am);
+
+    // Still alive at +4 minutes.
+    f.tick(nine_am + 4 * 60_000);
+    assert_eq!(f.history(&row)[0].state, "queued");
+
+    // At +5 minutes (the next firing), the 09:00 firing expires so 09:05 can enqueue.
+    f.tick(nine_am + 5 * 60_000);
+    let history = f.history(&row);
+    let first = history
+        .iter()
+        .find(|o| o.occurrence_ms == nine_am)
+        .expect("09:00 occurrence");
+    let second = history
+        .iter()
+        .find(|o| o.occurrence_ms == nine_am + 5 * 60_000)
+        .expect("09:05 occurrence");
+    assert_eq!(first.state, "missed");
+    assert_eq!(first.reason.as_deref(), Some("capacity"));
+    assert_eq!(second.state, "queued");
 }

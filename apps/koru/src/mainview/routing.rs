@@ -195,6 +195,7 @@ impl MainView {
                 TabView::Settings(_) => "settings",
                 TabView::BotQueue(_) => "bot_queue",
                 TabView::BotMetrics(_) => "bot_metrics",
+                TabView::CloudPods(_) => "cloud_pods",
                 TabView::Feedback(_) => "feedback",
                 TabView::CodeHome(_) => "code-home",
                 TabView::CodeWorktree(_) => "code-worktree",
@@ -326,6 +327,7 @@ impl MainView {
             | TabView::Diff(_)
             | TabView::BotQueue(_)
             | TabView::BotMetrics(_)
+            | TabView::CloudPods(_)
             | TabView::Feedback(_)
             | TabView::CodeHome(_)
             | TabView::CodeWorktree(_)

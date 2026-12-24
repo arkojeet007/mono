@@ -599,12 +599,12 @@ impl MainView {
                     modes,
                 },
             )) => {
+                if !destinations.is_empty() {
+                    return self.open_pod_plans_or_notice(Some(bot));
+                }
                 let Some(chosen) = modes.choose(&selection, &dialog, true) else {
                     return true;
                 };
-                if !destinations.is_empty() {
-                    return true;
-                }
                 self.confirm_grok_reply(tab, bot, profile, chosen, None)
             }
             Some((_, ConfirmSubject::TrashRuns(runs))) => {

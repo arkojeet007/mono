@@ -46,6 +46,14 @@ pub(crate) struct BotRoutineCounts {
     pub paused: usize,
 }
 
+/// Active routine schedule snapshot used by the pure-local Pod overlap detector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PodRoutineRecord {
+    pub schedule_id: koru_delegate_core::ScheduleId,
+    pub name: String,
+    pub recurrence: koru_recurrence::RecurrenceRule,
+}
+
 #[derive(Default)]
 pub(crate) struct TabAppearances {
     pub rows: Vec<(ChatId, koru_workspace_host::settings::BotTabAppearance)>,
@@ -219,6 +227,11 @@ pub(crate) enum Command {
         bots: Vec<BotId>,
         enabled: bool,
     },
+    /// Read enabled routine schedules across cloud-hosted Bots for local overlap detection.
+    ReadPodRoutines {
+        seq: u64,
+        bots: Vec<BotId>,
+    },
 }
 
 #[derive(Debug)]
@@ -364,6 +377,11 @@ pub(crate) enum Answer {
         updated: usize,
         failed: usize,
         counts: Vec<(BotId, BotRoutineCounts)>,
+    },
+    /// What a [`Command::ReadPodRoutines`] answered.
+    PodRoutines {
+        seq: u64,
+        result: Result<Vec<(BotId, Vec<PodRoutineRecord>)>, Failure>,
     },
     /// **A [`Command::List`]'s second answer** (S8): the workspace's
     /// unfinished creations (`ListBotCreations`, every page), oldest first.
@@ -1711,8 +1729,87 @@ fn run(root: Option<PathBuf>, commands: Receiver<Command>, answers: SyncSender<A
                     return;
                 }
             }
+            Command::ReadPodRoutines { seq, bots } => {
+                if client.is_none() {
+                    client = connect(root.as_deref());
+                }
+                let result = match &client {
+                    Some(connected) => {
+                        let mut out = Vec::with_capacity(bots.len());
+                        let mut failure = None;
+                        for bot in bots {
+                            match list_active_pod_routines(connected, bot) {
+                                Ok(rows) => out.push((bot, rows)),
+                                Err(Failure::Unanswered) => {
+                                    failure = Some(Failure::Unanswered);
+                                    break;
+                                }
+                                Err(Failure::Refused(_)) => out.push((bot, Vec::new())),
+                            }
+                        }
+                        match failure {
+                            Some(err) => Err(err),
+                            None => Ok(out),
+                        }
+                    }
+                    None => Err(Failure::Unanswered),
+                };
+                if matches!(&result, Err(Failure::Unanswered)) {
+                    client = None;
+                }
+                if answers.send(Answer::PodRoutines { seq, result }).is_err() {
+                    return;
+                }
+            }
         }
     }
+}
+
+fn list_active_pod_routines(
+    client: &koru_api_client::Client,
+    bot_id: BotId,
+) -> Result<Vec<PodRoutineRecord>, Failure> {
+    use koru_ai_core::bots::routines::BotRoutineLiveObservation;
+    use koru_delegate_schedule::ScheduleState;
+    let mut after = None;
+    let mut seen = std::collections::HashSet::new();
+    let mut rows = Vec::new();
+    for _ in 0..8 {
+        let reply = client
+            .ai()
+            .bots(&BotCommand::ReadRoutines {
+                bot_id,
+                after_schedule: after,
+                limit: 16,
+            })
+            .map_err(|failure| Failure::of(said(failure.code, failure.retryable)))?;
+        let BotResponse::Routines { page } = reply else {
+            return Err(Failure::Unanswered);
+        };
+        for item in page.items {
+            if !seen.insert(item.schedule_id) {
+                continue;
+            }
+            if let BotRoutineLiveObservation::Current {
+                name,
+                recurrence: Some(recurrence),
+                state: ScheduleState::Active { .. },
+                ..
+            } = item.live
+            {
+                rows.push(PodRoutineRecord {
+                    schedule_id: item.schedule_id,
+                    name: name.as_str().to_owned(),
+                    recurrence,
+                });
+            }
+        }
+        after = page.next_schedule;
+        if after.is_none() {
+            break;
+        }
+    }
+    Ok(rows)
 }
 
 fn list_bot_routine_states(

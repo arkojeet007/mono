@@ -326,6 +326,7 @@ impl MainView {
                 MenuAction::BotTeamPause(_) => self.explore.bots_mut().press_team(),
                 MenuAction::BotArchived(_) => self.explore.bots_mut().toggle_archived(),
                 MenuAction::BotRooms => self.open_workspace_rooms(false),
+                MenuAction::CloudPods { .. } => self.open_cloud_pods(),
                 MenuAction::OpenTrash => self.open_trash_tab(),
                 _ => false,
             };
@@ -617,6 +618,10 @@ impl MainView {
                 MenuAnchor::Cursor,
             );
         }
+        if self.explore.bots_mut().take_cloud_pods() {
+            changed |= self.open_cloud_pods();
+        }
+        changed |= self.sync_cloud_pods();
         if let Some(outcome) = self.explore.bots_mut().take_bulk_routine_result() {
             for (_, group) in self.panes.iter_groups_mut() {
                 for tab in group.iter_tabs_mut() {
@@ -627,29 +632,29 @@ impl MainView {
                     }
                 }
             }
-            let verb = if outcome.enabled { "Enabled" } else { "Paused" };
-            let unit = if outcome.updated == 1 {
-                "routine"
-            } else {
-                "routines"
-            };
+            self.explore.bots_mut().invalidate_pod_routines();
+            let lang = crate::format::lang();
+            let updated_s = outcome.updated.to_string();
+            let failed_s = outcome.failed.to_string();
             let message = if outcome.updated > 0 && outcome.failed == 0 {
-                format!("{verb} {} {unit}.", outcome.updated)
-            } else if outcome.updated > 0 {
-                format!(
-                    "{verb} {} {unit}; {} could not be updated.",
-                    outcome.updated, outcome.failed
+                koru_i18n::fill(
+                    koru_i18n::t(
+                        lang,
+                        if outcome.enabled {
+                            koru_i18n::Key::BotsBulkRoutinesEnabled
+                        } else {
+                            koru_i18n::Key::BotsBulkRoutinesPaused
+                        },
+                    ),
+                    &[&updated_s],
                 )
-            } else if outcome.failed > 0 {
-                format!(
-                    "Could not {} routines for the selected bots.",
-                    if outcome.enabled { "enable" } else { "pause" }
+            } else if outcome.updated > 0 || outcome.failed > 0 {
+                koru_i18n::fill(
+                    koru_i18n::t(lang, koru_i18n::Key::BotsBulkRoutinesPartial),
+                    &[&updated_s, &failed_s],
                 )
             } else {
-                format!(
-                    "No {} routines on the selected bots.",
-                    if outcome.enabled { "paused" } else { "active" }
-                )
+                koru_i18n::t(lang, koru_i18n::Key::BotsBulkRoutinesNone).to_owned()
             };
             self.toast = Some((
                 koru_ui::Toast::new(message, None, Instant::now()),
@@ -700,6 +705,7 @@ impl MainView {
                 let mut items = context_menu::bots_menu_items(
                     roster.archived_open(),
                     roster.team().control().map(|control| control.words),
+                    roster.cloud_pods_indicator().pod_count,
                 );
                 items.splice(0..1, self.window_commands());
                 if roster.has_chat_header() {

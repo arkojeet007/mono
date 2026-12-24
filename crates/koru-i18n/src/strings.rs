@@ -6677,13 +6677,135 @@ pub enum Key {
     BotsEnableRoutines,
     /// Multi-select Bots action that pauses active routines on the selected Bots.
     BotsPauseRoutines,
+    /// Cloud Pods manager tab title and Bots menu item.
+    CloudPodsTitle,
+    /// Tooltip for the Bots header cloud icon when the user has 0 Cloud Pods.
+    CloudPodsNoneTooltip,
+    /// Cloud Pods manager header summary line.
+    CloudPodsSummary,
+    /// Cloud Pods manager button opening billing/subscription management.
+    CloudPodsManageSubscriptions,
+    /// Primary button to subscribe to a new Cloud Pod.
+    CloudPodsAddPod,
+    /// Picker action and callout button to add another Cloud Pod.
+    CloudPodsAddAnotherPod,
+    /// Cloud Pods empty state heading when the user has 0 Pods.
+    CloudPodsEmptyTitle,
+    /// Cloud Pods empty state explanation body.
+    CloudPodsEmptyBody,
+    /// Cloud Pods left column heading with Pod count.
+    CloudPodsYourPods,
+    /// Dashed card CTA in the Your Pods rail.
+    CloudPodsSubscribeAnother,
+    /// Explanation under the Subscribe to another Pod card.
+    CloudPodsSubscribeAnotherBody,
+    /// Center column heading naming the selected Pod and hosted bot count.
+    CloudPodsBotsOnPod,
+    /// Center column subtitle explaining rebalancing.
+    CloudPodsBalanceSubtitle,
+    /// Bot list group heading for working and queued bots on a Pod.
+    CloudPodsGroupActiveQueued,
+    /// Bot list group heading for ready-on-demand bots on a Pod.
+    CloudPodsGroupReady,
+    /// Bot list group heading for paused bots on a Pod.
+    CloudPodsGroupPaused,
+    /// Quick rebalance button moving a bot to another Pod.
+    CloudPodsMoveToPod,
+    /// Quick rebalance button returning a bot to this device.
+    CloudPodsMoveToDevice,
+    /// Right column heading for Pod capacity and schedules.
+    CloudPodsCapacityTitle,
+    /// Capacity meter label for hosted bots.
+    CloudPodsHostedBots,
+    /// Capacity meter label for currently active turns.
+    CloudPodsActiveNow,
+    /// Capacity meter label for disk usage.
+    CloudPodsDiskUsed,
+    /// Action button to upgrade a Pod's plan or capacity.
+    CloudPodsUpgradePod,
+    /// Routine overlap warning heading with peak time.
+    CloudPodsNotEnoughCapacityAt,
+    /// Routine overlap warning explanation body.
+    CloudPodsOverlapBody,
+    /// Subheading above the overlapping routines list.
+    CloudPodsOverlappingAt,
+    /// Label for overlapping routines that fit in immediate active slots.
+    CloudPodsRunsFirst,
+    /// Label for overlapping routines that will queue with estimated wait.
+    CloudPodsQueuesApprox,
+    /// Capacity warning heading when a Pod is full or low on disk.
+    CloudPodsPodFullWarning,
+    /// Capacity warning body when a Pod is full.
+    CloudPodsPodFullBody,
+    /// Notice in Move modal when Desktop browser slots are full but Light is open.
+    CloudPodsDesktopFullNotice,
+    /// Live bot state when working on a Cloud Pod.
+    CloudPodsStateWorking,
+    /// Live bot state when queued behind Pod work slots.
+    CloudPodsStateQueued,
+    /// Live bot state when hosted and ready on demand.
+    CloudPodsStateReady,
+    /// Notice when Cloud Pod subscriptions are not configured in this build.
+    CloudPodsNotConfigured,
+    /// Empty center-column message when a Pod hosts 0 bots.
+    CloudPodsMoveNoBots,
+    /// Toast after enabling routines across multi-selected bots.
+    BotsBulkRoutinesEnabled,
+    /// Toast after pausing routines across multi-selected bots.
+    BotsBulkRoutinesPaused,
+    /// Toast when some routines failed to update across multi-selected bots.
+    BotsBulkRoutinesPartial,
+    /// Toast when no matching routines existed on multi-selected bots.
+    BotsBulkRoutinesNone,
+    /// Free disk label (e.g. `3.5 GB free`).
+    CloudPodsDiskFree,
+    /// Hosted bots ratio pill (e.g. `12 / 30 bots`).
+    CloudPodsHostedRatio,
+    /// Hosted bots count when limit is omitted (plural).
+    CloudPodsHostedCount,
+    /// Hosted bots count when limit is omitted (singular).
+    CloudPodsHostedCountOne,
+    /// Hosted bots capacity summary (e.g. `5 of 30 bots`).
+    CloudPodsHostedOfLimit,
+    /// Active slots ratio pill (e.g. `1 / 3 active`).
+    CloudPodsActiveRatio,
+    /// Active + queued slots ratio pill (e.g. `3 / 3 active · 2 queued`).
+    CloudPodsActiveRatioQueued,
+    /// Active + queued capacity meter value (e.g. `3 / 3 · 2 queued`).
+    CloudPodsMeterActiveQueued,
+    /// Concurrency summary (e.g. `3 active at once`).
+    CloudPodsActiveAtOnce,
+    /// Pod tier badge when browser desktops are supported.
+    CloudPodsModeFullVm,
+    /// Light mode badge label.
+    CloudPodsModeLight,
+    /// Desktop mode badge label.
+    CloudPodsModeDesktop,
+    /// Pod card overlap warning badge (`{} routines overlap at {}`).
+    CloudPodsOverlapBadge,
+    /// Pod card low-disk warning badge.
+    CloudPodsLowDiskBadge,
+    /// Pod card full warning badge.
+    CloudPodsPodFullBadge,
+    /// Singular enabled routine count on a hosted bot card.
+    CloudPodsRoutineCountOne,
+    /// Plural enabled routine count on a hosted bot card.
+    CloudPodsRoutineCountMany,
+    /// Disk usage meter summary (`{} / {}.0 GB · {} free`).
+    CloudPodsDiskUsedSummary,
+    /// Overflow line under the 6-item overlapping routines list (`+ {} more at {}`).
+    CloudPodsMoreOverlapsAt,
+    /// Warning title when a Pod is below the free-disk floor (`Low disk space on {}`).
+    CloudPodsLowDiskWarning,
+    /// Warning body when a Pod is below the free-disk floor (`{} only has {} free...`).
+    CloudPodsLowDiskBody,
 }
 
 impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 4967] = [
+    pub const ALL: [Key; 5028] = [
         Key::Language,
         Key::Back,
         Key::TryAgain,
@@ -11651,6 +11773,67 @@ impl Key {
         Key::BotsStartRoom,
         Key::BotsEnableRoutines,
         Key::BotsPauseRoutines,
+        Key::CloudPodsTitle,
+        Key::CloudPodsNoneTooltip,
+        Key::CloudPodsSummary,
+        Key::CloudPodsManageSubscriptions,
+        Key::CloudPodsAddPod,
+        Key::CloudPodsAddAnotherPod,
+        Key::CloudPodsEmptyTitle,
+        Key::CloudPodsEmptyBody,
+        Key::CloudPodsYourPods,
+        Key::CloudPodsSubscribeAnother,
+        Key::CloudPodsSubscribeAnotherBody,
+        Key::CloudPodsBotsOnPod,
+        Key::CloudPodsBalanceSubtitle,
+        Key::CloudPodsGroupActiveQueued,
+        Key::CloudPodsGroupReady,
+        Key::CloudPodsGroupPaused,
+        Key::CloudPodsMoveToPod,
+        Key::CloudPodsMoveToDevice,
+        Key::CloudPodsCapacityTitle,
+        Key::CloudPodsHostedBots,
+        Key::CloudPodsActiveNow,
+        Key::CloudPodsDiskUsed,
+        Key::CloudPodsUpgradePod,
+        Key::CloudPodsNotEnoughCapacityAt,
+        Key::CloudPodsOverlapBody,
+        Key::CloudPodsOverlappingAt,
+        Key::CloudPodsRunsFirst,
+        Key::CloudPodsQueuesApprox,
+        Key::CloudPodsPodFullWarning,
+        Key::CloudPodsPodFullBody,
+        Key::CloudPodsDesktopFullNotice,
+        Key::CloudPodsStateWorking,
+        Key::CloudPodsStateQueued,
+        Key::CloudPodsStateReady,
+        Key::CloudPodsNotConfigured,
+        Key::CloudPodsMoveNoBots,
+        Key::BotsBulkRoutinesEnabled,
+        Key::BotsBulkRoutinesPaused,
+        Key::BotsBulkRoutinesPartial,
+        Key::BotsBulkRoutinesNone,
+        Key::CloudPodsDiskFree,
+        Key::CloudPodsHostedRatio,
+        Key::CloudPodsHostedCount,
+        Key::CloudPodsHostedCountOne,
+        Key::CloudPodsHostedOfLimit,
+        Key::CloudPodsActiveRatio,
+        Key::CloudPodsActiveRatioQueued,
+        Key::CloudPodsMeterActiveQueued,
+        Key::CloudPodsActiveAtOnce,
+        Key::CloudPodsModeFullVm,
+        Key::CloudPodsModeLight,
+        Key::CloudPodsModeDesktop,
+        Key::CloudPodsOverlapBadge,
+        Key::CloudPodsLowDiskBadge,
+        Key::CloudPodsPodFullBadge,
+        Key::CloudPodsRoutineCountOne,
+        Key::CloudPodsRoutineCountMany,
+        Key::CloudPodsDiskUsedSummary,
+        Key::CloudPodsMoreOverlapsAt,
+        Key::CloudPodsLowDiskWarning,
+        Key::CloudPodsLowDiskBody,
     ];
 }
 
@@ -30662,4 +30845,65 @@ Row { key: Key::MiniAppPreviousPins, en: "Previous pins", es: "Accesos anteriore
     Row { key: Key::BotsStartRoom, en: "Start room", es: "Iniciar sala", pt_br: "Iniciar sala", de: "Raum starten", fr: "Démarrer un salon", ar: "بدء غرفة", zh_hans: "开始群聊房间", ja: "ルームを開始" },
     Row { key: Key::BotsEnableRoutines, en: "Enable routines", es: "Activar rutinas", pt_br: "Ativar rotinas", de: "Routinen aktivieren", fr: "Activer les routines", ar: "تفعيل المهام الدورية", zh_hans: "启用例行任务", ja: "ルーティンを有効にする" },
     Row { key: Key::BotsPauseRoutines, en: "Pause routines", es: "Pausar rutinas", pt_br: "Pausar rotinas", de: "Routinen pausieren", fr: "Mettre les routines en pause", ar: "إيقاف المهام الدورية مؤقتًا", zh_hans: "暂停例行任务", ja: "ルーティンを一時停止" },
+    Row { key: Key::CloudPodsTitle, en: "Cloud Pods", es: "Cloud Pods", pt_br: "Cloud Pods", de: "Cloud Pods", fr: "Cloud Pods", ar: "Cloud Pods", zh_hans: "云端 Pod", ja: "Cloud Pods" },
+    Row { key: Key::CloudPodsNoneTooltip, en: "No Cloud Pods · Click to add a Pod", es: "Sin Cloud Pods · Haz clic para añadir un Pod", pt_br: "Sem Cloud Pods · Clique para adicionar um Pod", de: "Keine Cloud Pods · Klicken zum Hinzufügen", fr: "Aucun Cloud Pod · Cliquez pour ajouter un Pod", ar: "لا توجد Cloud Pods · انقر لإضافة Pod", zh_hans: "暂无云端 Pod · 点击添加 Pod", ja: "Cloud Pod がありません・クリックして追加" },
+    Row { key: Key::CloudPodsSummary, en: "{} Pods online · {} bots hosted · {} active · {} queued", es: "{} Pods en línea · {} bots alojados · {} activos · {} en cola", pt_br: "{} Pods on-line · {} bots hospedados · {} ativos · {} na fila", de: "{} Pods online · {} Bots gehostet · {} aktiv · {} in Warteschlange", fr: "{} Pods en ligne · {} bots hébergés · {} actifs · {} en file", ar: "{} Pods متصلة · {} بوتات مستضافة · {} نشطة · {} في الانتظار", zh_hans: "{} 个 Pod 在线 · 托管 {} 个机器人 · {} 个运行中 · {} 个排队中", ja: "{} 台オンライン・{} 体の Bot をホスト・{} 件実行中・{} 件待機中" },
+    Row { key: Key::CloudPodsManageSubscriptions, en: "Manage subscriptions", es: "Gestionar suscripciones", pt_br: "Gerenciar assinaturas", de: "Abos verwalten", fr: "Gérer les abonnements", ar: "إدارة الاشتراكات", zh_hans: "管理订阅", ja: "サブスクリプションを管理" },
+    Row { key: Key::CloudPodsAddPod, en: "Add Pod", es: "Añadir Pod", pt_br: "Adicionar Pod", de: "Pod hinzufügen", fr: "Ajouter un Pod", ar: "إضافة Pod", zh_hans: "添加 Pod", ja: "Pod を追加" },
+    Row { key: Key::CloudPodsAddAnotherPod, en: "Add another Pod", es: "Añadir otro Pod", pt_br: "Adicionar outro Pod", de: "Weiteren Pod hinzufügen", fr: "Ajouter un autre Pod", ar: "إضافة Pod آخر", zh_hans: "添加另一个 Pod", ja: "別の Pod を追加" },
+    Row { key: Key::CloudPodsEmptyTitle, en: "Run your bots in the cloud", es: "Ejecuta tus bots en la nube", pt_br: "Execute seus bots na nuvem", de: "Führe deine Bots in der Cloud aus", fr: "Exécutez vos bots dans le cloud", ar: "شغّل بوتاتك على السحابة", zh_hans: "在云端运行你的机器人", ja: "クラウドで Bot を実行" },
+    Row { key: Key::CloudPodsEmptyBody, en: "Subscribe to a Cloud Pod so your bots stay online and run Routines even when this device is asleep. One Pod hosts multiple bots.", es: "Suscríbete a un Cloud Pod para que tus bots sigan en línea y ejecuten rutinas incluso cuando este dispositivo esté en reposo. Un Pod aloja varios bots.", pt_br: "Assine um Cloud Pod para que seus bots permaneçam on-line e executem rotinas mesmo com este dispositivo em repouso. Um Pod hospeda vários bots.", de: "Abonniere einen Cloud Pod, damit deine Bots online bleiben und Routinen auch im Ruhezustand ausführen. Ein Pod hostet mehrere Bots.", fr: "Abonnez-vous à un Cloud Pod pour que vos bots restent en ligne et exécutent leurs routines même lorsque cet appareil est en veille. Un Pod héberge plusieurs bots.", ar: "اشترك في Cloud Pod ليبقى بوتاتك متصلين وينفّذوا المهام الدورية حتى عندما يكون هذا الجهاز في وضع السكون. يستضيف Pod واحد عدة بوتات.", zh_hans: "订阅云端 Pod，即使本设备休眠，你的机器人也能保持在线并运行例行任务。一个 Pod 可托管多个机器人。", ja: "Cloud Pod を購読すると、このデバイスがスリープ中でも Bot がオンラインを保ちルーティンを実行できます。1 台の Pod で複数の Bot をホストできます。" },
+    Row { key: Key::CloudPodsYourPods, en: "Your Pods ({})", es: "Tus Pods ({})", pt_br: "Seus Pods ({})", de: "Deine Pods ({})", fr: "Vos Pods ({})", ar: "أجهزة Pod لديك ({})", zh_hans: "你的 Pod ({})", ja: "あなたの Pod ({})" },
+    Row { key: Key::CloudPodsSubscribeAnother, en: "Subscribe to another Pod", es: "Suscribirse a otro Pod", pt_br: "Assinar outro Pod", de: "Weiteren Pod abonnieren", fr: "S’abonner à un autre Pod", ar: "الاشتراك في Pod آخر", zh_hans: "订阅另一个 Pod", ja: "別の Pod を購読" },
+    Row { key: Key::CloudPodsSubscribeAnotherBody, en: "Add capacity for more concurrent bots, extra desktop browsers, or a separate region.", es: "Añade capacidad para más bots simultáneos, navegadores de escritorio adicionales o una región distinta.", pt_br: "Adicione capacidade para mais bots simultâneos, navegadores de desktop extras ou outra região.", de: "Füge Kapazität für mehr gleichzeitige Bots, zusätzliche Desktop-Browser oder eine andere Region hinzu.", fr: "Ajoutez de la capacité pour plus de bots simultanés, davantage de navigateurs de bureau ou une autre région.", ar: "أضف سعة لمزيد من البوتات المتزامنة أو متصفحات سطح مكتب إضافية أو منطقة أخرى.", zh_hans: "扩展并发机器人容量、更多桌面浏览器或独立区域。", ja: "同時実行できる Bot 数、デスクトップブラウザ枠、または別リージョンの容量を追加します。" },
+    Row { key: Key::CloudPodsBotsOnPod, en: "Bots on {} ({})", es: "Bots en {} ({})", pt_br: "Bots em {} ({})", de: "Bots auf {} ({})", fr: "Bots sur {} ({})", ar: "البوتات على {} ({})", zh_hans: "{} 上的机器人 ({})", ja: "{} 上の Bot ({})" },
+    Row { key: Key::CloudPodsBalanceSubtitle, en: "Pause bots or move them back to this device to free capacity.", es: "Pausa bots o muévelos de vuelta a este dispositivo para liberar capacidad.", pt_br: "Pause bots ou mova-os de volta para este dispositivo para liberar capacidade.", de: "Pausiere Bots oder verschiebe sie zurück auf dieses Gerät, um Kapazität freizugeben.", fr: "Mettez des bots en pause ou déplacez-les vers cet appareil pour libérer de la capacité.", ar: "أوقف البوتات مؤقتًا أو انقلها إلى هذا الجهاز لتوفير سعة.", zh_hans: "暂停机器人或将其移回本设备以释放容量。", ja: "容量を空けるため、Bot を一時停止するかこのデバイスへ戻せます。" },
+    Row { key: Key::CloudPodsGroupActiveQueued, en: "Active & queued ({})", es: "Activos y en cola ({})", pt_br: "Ativos e na fila ({})", de: "Aktiv & in Warteschlange ({})", fr: "Actifs et en file ({})", ar: "النشطة وفي الانتظار ({})", zh_hans: "运行中与排队中 ({})", ja: "実行中・待機中 ({})" },
+    Row { key: Key::CloudPodsGroupReady, en: "Ready on demand ({})", es: "Listos bajo demanda ({})", pt_br: "Prontos sob demanda ({})", de: "Bei Bedarf bereit ({})", fr: "Prêts à la demande ({})", ar: "جاهزة عند الطلب ({})", zh_hans: "按需就绪 ({})", ja: "待機中（自動起動） ({})" },
+    Row { key: Key::CloudPodsGroupPaused, en: "Paused ({})", es: "En pausa ({})", pt_br: "Pausados ({})", de: "Pausiert ({})", fr: "En pause ({})", ar: "متوقفة مؤقتًا ({})", zh_hans: "已暂停 ({})", ja: "一時停止中 ({})" },
+    Row { key: Key::CloudPodsMoveToPod, en: "Move to {}", es: "Mover a {}", pt_br: "Mover para {}", de: "Zu {} verschieben", fr: "Déplacer vers {}", ar: "نقل إلى {}", zh_hans: "移至 {}", ja: "{} へ移動" },
+    Row { key: Key::CloudPodsMoveToDevice, en: "Move to this device", es: "Mover a este dispositivo", pt_br: "Mover para este dispositivo", de: "Auf dieses Gerät verschieben", fr: "Déplacer sur cet appareil", ar: "نقل إلى هذا الجهاز", zh_hans: "移至此设备", ja: "このデバイスに移動" },
+    Row { key: Key::CloudPodsCapacityTitle, en: "{} · Capacity & Schedules", es: "{} · Capacidad y horarios", pt_br: "{} · Capacidade e horários", de: "{} · Kapazität & Zeitpläne", fr: "{} · Capacité et horaires", ar: "{} · السعة والجداول", zh_hans: "{} · 容量与计划", ja: "{}・容量とスケジュール" },
+    Row { key: Key::CloudPodsHostedBots, en: "Hosted bots", es: "Bots alojados", pt_br: "Bots hospedados", de: "Gehostete Bots", fr: "Bots hébergés", ar: "البوتات المستضافة", zh_hans: "已托管机器人", ja: "ホスト中の Bot" },
+    Row { key: Key::CloudPodsActiveNow, en: "Active right now", es: "Activos ahora", pt_br: "Ativos agora", de: "Gerade aktiv", fr: "Actifs maintenant", ar: "نشطة الآن", zh_hans: "当前运行中", ja: "現在実行中" },
+    Row { key: Key::CloudPodsDiskUsed, en: "Disk used", es: "Disco usado", pt_br: "Disco usado", de: "Belegter Speicher", fr: "Disque utilisé", ar: "المساحة المستخدمة", zh_hans: "磁盘已用", ja: "ディスク使用量" },
+    Row { key: Key::CloudPodsUpgradePod, en: "Upgrade Pod", es: "Mejorar Pod", pt_br: "Atualizar Pod", de: "Pod upgraden", fr: "Mettre à niveau le Pod", ar: "ترقية Pod", zh_hans: "升级 Pod", ja: "Pod をアップグレード" },
+    Row { key: Key::CloudPodsNotEnoughCapacityAt, en: "Not enough capacity at {}", es: "Capacidad insuficiente a las {}", pt_br: "Capacidade insuficiente às {}", de: "Nicht genug Kapazität um {}", fr: "Capacité insuffisante à {}", ar: "لا توجد سعة كافية عند {}", zh_hans: "{} 容量不足", ja: "{} の容量が不足しています" },
+    Row { key: Key::CloudPodsOverlapBody, en: "{} routines on {} share {}, but {} runs {} at once. Later routines will wait in the queue.", es: "{} rutinas en {} coinciden a las {}, pero {} ejecuta {} a la vez. Las siguientes esperarán en cola.", pt_br: "{} rotinas em {} coincidem às {}, mas {} executa {} por vez. As demais aguardarão na fila.", de: "{} Routinen auf {} starten um {}, aber {} führt {} gleichzeitig aus. Spätere Routinen warten in der Warteschlange.", fr: "{} routines sur {} partagent {}, mais {} en exécute {} à la fois. Les suivantes attendront dans la file.", ar: "تتزامن {} مهام دورية على {} عند {}، بينما يشغّل {} عدد {} في وقت واحد. ستنتظر المهام اللاحقة في قائمة الانتظار.", zh_hans: "{} 上有 {} 个例行任务在 {} 同时触发，但 {} 最多同时运行 {} 个。其余任务将排队等待。", ja: "{} では {} 件のルーティンが {} に重なっていますが、{} の同時実行上限は {} 件です。残りはキューで待機します。" },
+    Row { key: Key::CloudPodsOverlappingAt, en: "Overlapping at {} ({} routines)", es: "Coinciden a las {} ({} rutinas)", pt_br: "Sobrepostas às {} ({} rotinas)", de: "Überschneidung um {} ({} Routinen)", fr: "Chevauchement à {} ({} routines)", ar: "متداخلة عند {} ({} مهام دورية)", zh_hans: "{} 重叠（{} 个例行任务）", ja: "{} の重複（{} 件のルーティン）" },
+    Row { key: Key::CloudPodsRunsFirst, en: "Runs first", es: "Se ejecuta primero", pt_br: "Executa primeiro", de: "Läuft zuerst", fr: "S’exécute en premier", ar: "يعمل أولًا", zh_hans: "优先运行", ja: "最初に実行" },
+    Row { key: Key::CloudPodsQueuesApprox, en: "Queues ~{}", es: "En cola ~{}", pt_br: "Na fila ~{}", de: "Wartet ~{}", fr: "En file ~{}", ar: "انتظار ~{}", zh_hans: "约排队 {}", ja: "約 {} 待機" },
+    Row { key: Key::CloudPodsPodFullWarning, en: "Not enough capacity on {}", es: "Sin capacidad suficiente en {}", pt_br: "Sem capacidade suficiente em {}", de: "Nicht genug Kapazität auf {}", fr: "Capacité insuffisante sur {}", ar: "لا توجد سعة كافية على {}", zh_hans: "{} 容量不足", ja: "{} の容量が不足しています" },
+    Row { key: Key::CloudPodsPodFullBody, en: "{} is hosting {} of {} bots. Move a bot to this device, pick another Pod, or add another Pod.", es: "{} aloja {} de {} bots. Mueve un bot a este dispositivo, elige otro Pod o añade uno nuevo.", pt_br: "{} hospeda {} de {} bots. Mova um bot para este dispositivo, escolha outro Pod ou adicione outro Pod.", de: "{} hostet {} von {} Bots. Verschiebe einen Bot auf dieses Gerät, wähle einen anderen Pod oder füge einen weiteren hinzu.", fr: "{} héberge {} sur {} bots. Déplacez un bot sur cet appareil, choisissez un autre Pod ou ajoutez-en un autre.", ar: "يستضيف {} عدد {} من أصل {} بوت. انقل بوتًا إلى هذا الجهاز أو اختر Pod آخر أو أضف Pod جديدًا.", zh_hans: "{} 已托管 {}/{} 个机器人。请将部分机器人移回本设备、选择其他 Pod 或添加新的 Pod。", ja: "{} は {} / {} 体の Bot をホストしています。Bot をこのデバイスへ戻すか、別の Pod を選ぶか、新しい Pod を追加してください。" },
+    Row { key: Key::CloudPodsDesktopFullNotice, en: "{}’s browser slots are full. Move in Light mode, choose another Pod, or add another Pod.", es: "Las plazas de navegador de {} están llenas. Muévelo en modo Light, elige otro Pod o añade otro Pod.", pt_br: "As vagas de navegador de {} estão cheias. Mova no modo Light, escolha outro Pod ou adicione outro Pod.", de: "Die Browser-Slots von {} sind voll. Verschiebe im Light-Modus, wähle einen anderen Pod oder füge einen weiteren hinzu.", fr: "Les emplacements navigateur de {} sont pleins. Déplacez en mode Light, choisissez un autre Pod ou ajoutez-en un autre.", ar: "مقاعد المتصفح على {} ممتلئة. انقله في وضع Light أو اختر Pod آخر أو أضف Pod جديدًا.", zh_hans: "{} 的浏览器槽位已满。请使用轻量模式迁移、选择其他 Pod 或添加新的 Pod。", ja: "{} のブラウザ枠がいっぱいです。Light モードで移動するか、別の Pod を選ぶか、新しい Pod を追加してください。" },
+    Row { key: Key::CloudPodsStateWorking, en: "Working", es: "Trabajando", pt_br: "Trabalhando", de: "Arbeitet", fr: "En cours", ar: "يعمل", zh_hans: "运行中", ja: "実行中" },
+    Row { key: Key::CloudPodsStateQueued, en: "Queued (#{})", es: "En cola (#{})", pt_br: "Na fila (#{})", de: "In Warteschlange (#{})", fr: "En file (#{})", ar: "في الانتظار (#{})", zh_hans: "排队中 (#{})", ja: "待機中 (#{})" },
+    Row { key: Key::CloudPodsStateReady, en: "Ready", es: "Listo", pt_br: "Pronto", de: "Bereit", fr: "Prêt", ar: "جاهز", zh_hans: "就绪", ja: "待機中" },
+    Row { key: Key::CloudPodsNotConfigured, en: "Pod subscriptions are not configured in this build.", es: "Las suscripciones de Pod no están configuradas en esta compilación.", pt_br: "As assinaturas de Pod não estão configuradas nesta compilação.", de: "Pod-Abonnements sind in diesem Build nicht konfiguriert.", fr: "Les abonnements Pod ne sont pas configurés dans cette version.", ar: "اشتراكات Pod غير مهيّأة في هذا الإصدار.", zh_hans: "此构建未配置 Pod 订阅功能。", ja: "このビルドでは Pod サブスクリプションが設定されていません。" },
+    Row { key: Key::CloudPodsMoveNoBots, en: "No bots are hosted on this Pod yet.", es: "Aún no hay bots alojados en este Pod.", pt_br: "Ainda não há bots hospedados neste Pod.", de: "Auf diesem Pod sind noch keine Bots gehostet.", fr: "Aucun bot n’est encore hébergé sur ce Pod.", ar: "لا توجد بوتات مستضافة على هذا Pod بعد.", zh_hans: "此 Pod 尚未托管任何机器人。", ja: "この Pod にホストされている Bot はまだありません。" },
+    Row { key: Key::BotsBulkRoutinesEnabled, en: "Enabled {} routines.", es: "Se activaron {} rutinas.", pt_br: "{} rotinas ativadas.", de: "{} Routinen aktiviert.", fr: "{} routines activées.", ar: "تم تفعيل {} مهام دورية.", zh_hans: "已启用 {} 个例行任务。", ja: "{} 件のルーティンを有効にしました。" },
+    Row { key: Key::BotsBulkRoutinesPaused, en: "Paused {} routines.", es: "Se pausaron {} rutinas.", pt_br: "{} rotinas pausadas.", de: "{} Routinen pausiert.", fr: "{} routines mises en pause.", ar: "تم إيقاف {} مهام دورية مؤقتًا.", zh_hans: "已暂停 {} 个例行任务。", ja: "{} 件のルーティンを一時停止しました。" },
+    Row { key: Key::BotsBulkRoutinesPartial, en: "Updated {} routines; {} could not be updated.", es: "Se actualizaron {} rutinas; {} no se pudieron actualizar.", pt_br: "{} rotinas atualizadas; {} não puderam ser atualizadas.", de: "{} Routinen aktualisiert; {} konnten nicht aktualisiert werden.", fr: "{} routines mises à jour ; {} n’ont pas pu être mises à jour.", ar: "تم تحديث {} مهام دورية؛ تعذر تحديث {}.", zh_hans: "已更新 {} 个例行任务；{} 个无法更新。", ja: "{} 件のルーティンを更新しました（{} 件は更新できませんでした）。" },
+    Row { key: Key::BotsBulkRoutinesNone, en: "No matching routines on the selected bots.", es: "No hay rutinas coincidentes en los bots seleccionados.", pt_br: "Nenhuma rotina correspondente nos bots selecionados.", de: "Keine passenden Routinen bei den ausgewählten Bots.", fr: "Aucune routine correspondante sur les bots sélectionnés.", ar: "لا توجد مهام دورية مطابقة لدى البوتات المحددة.", zh_hans: "所选机器人没有匹配的例行任务。", ja: "選択した Bot に該当するルーティンがありません。" },
+    Row { key: Key::CloudPodsDiskFree, en: "{} free", es: "{} libres", pt_br: "{} livres", de: "{} frei", fr: "{} libre", ar: "{} متاح", zh_hans: "剩余 {}", ja: "空き {}" },
+    Row { key: Key::CloudPodsHostedRatio, en: "{} / {} bots", es: "{} / {} bots", pt_br: "{} / {} bots", de: "{} / {} Bots", fr: "{} / {} bots", ar: "{} / {} بوت", zh_hans: "{} / {} 个机器人", ja: "{} / {} 体の Bot" },
+    Row { key: Key::CloudPodsHostedCount, en: "{} bots", es: "{} bots", pt_br: "{} bots", de: "{} Bots", fr: "{} bots", ar: "{} بوتات", zh_hans: "{} 个机器人", ja: "{} 体の Bot" },
+    Row { key: Key::CloudPodsHostedCountOne, en: "1 bot", es: "1 bot", pt_br: "1 bot", de: "1 Bot", fr: "1 bot", ar: "بوت واحد", zh_hans: "1 个机器人", ja: "1 体の Bot" },
+    Row { key: Key::CloudPodsHostedOfLimit, en: "{} of {} bots", es: "{} de {} bots", pt_br: "{} de {} bots", de: "{} von {} Bots", fr: "{} sur {} bots", ar: "{} من {} بوت", zh_hans: "{} / {} 个机器人", ja: "{} / {} 体の Bot" },
+    Row { key: Key::CloudPodsActiveRatio, en: "{} / {} active", es: "{} / {} activos", pt_br: "{} / {} ativos", de: "{} / {} aktiv", fr: "{} / {} actifs", ar: "{} / {} نشط", zh_hans: "{} / {} 个运行中", ja: "{} / {} 件実行中" },
+    Row { key: Key::CloudPodsActiveRatioQueued, en: "{} / {} active · {} queued", es: "{} / {} activos · {} en cola", pt_br: "{} / {} ativos · {} na fila", de: "{} / {} aktiv · {} in Warteschlange", fr: "{} / {} actifs · {} en file", ar: "{} / {} نشط · {} في الانتظار", zh_hans: "{} / {} 个运行中 · {} 个排队中", ja: "{} / {} 件実行中・{} 件待機中" },
+    Row { key: Key::CloudPodsMeterActiveQueued, en: "{} / {} · {} queued", es: "{} / {} · {} en cola", pt_br: "{} / {} · {} na fila", de: "{} / {} · {} in Warteschlange", fr: "{} / {} · {} en file", ar: "{} / {} · {} في الانتظار", zh_hans: "{} / {} · {} 个排队中", ja: "{} / {}・{} 件待機中" },
+    Row { key: Key::CloudPodsActiveAtOnce, en: "{} active at once", es: "{} activos a la vez", pt_br: "{} ativos por vez", de: "{} gleichzeitig aktiv", fr: "{} actifs à la fois", ar: "{} نشطة في وقت واحد", zh_hans: "同时运行 {} 个", ja: "同時実行上限 {} 件" },
+    Row { key: Key::CloudPodsModeFullVm, en: "Full VM", es: "VM completa", pt_br: "VM completa", de: "Volle VM", fr: "VM complète", ar: "جهاز افتراضي كامل", zh_hans: "完整虚拟机", ja: "フル VM" },
+    Row { key: Key::CloudPodsModeLight, en: "Light", es: "Light", pt_br: "Light", de: "Light", fr: "Light", ar: "خفيف", zh_hans: "轻量", ja: "Light" },
+    Row { key: Key::CloudPodsModeDesktop, en: "Desktop", es: "Escritorio", pt_br: "Desktop", de: "Desktop", fr: "Bureau", ar: "سطح المكتب", zh_hans: "桌面", ja: "デスクトップ" },
+    Row { key: Key::CloudPodsOverlapBadge, en: "{} routines overlap at {}", es: "{} rutinas coinciden a las {}", pt_br: "{} rotinas coincidem às {}", de: "{} Routinen überschneiden sich um {}", fr: "{} routines se chevauchent à {}", ar: "تتداخل {} مهام دورية عند {}", zh_hans: "{} 个例行任务在 {} 重叠", ja: "{} 件のルーティンが {} に重複" },
+    Row { key: Key::CloudPodsLowDiskBadge, en: "Low disk space", es: "Poco espacio en disco", pt_br: "Pouco espaço em disco", de: "Wenig Speicherplatz", fr: "Espace disque faible", ar: "مساحة القرص منخفضة", zh_hans: "磁盘空间不足", ja: "ディスク空き容量不足" },
+    Row { key: Key::CloudPodsPodFullBadge, en: "Pod full", es: "Pod lleno", pt_br: "Pod lotado", de: "Pod voll", fr: "Pod plein", ar: "الـ Pod ممتلئ", zh_hans: "Pod 已满", ja: "Pod が満杯です" },
+    Row { key: Key::CloudPodsRoutineCountOne, en: "1 routine", es: "1 rutina", pt_br: "1 rotina", de: "1 Routine", fr: "1 routine", ar: "مهمة دورية واحدة", zh_hans: "1 个例行任务", ja: "1 件のルーティン" },
+    Row { key: Key::CloudPodsRoutineCountMany, en: "{} routines", es: "{} rutinas", pt_br: "{} rotinas", de: "{} Routinen", fr: "{} routines", ar: "{} مهام دورية", zh_hans: "{} 个例行任务", ja: "{} 件のルーティン" },
+    Row { key: Key::CloudPodsDiskUsedSummary, en: "{} / {}.0 GB · {} free", es: "{} / {}.0 GB · {} libres", pt_br: "{} / {}.0 GB · {} livres", de: "{} / {}.0 GB · {} frei", fr: "{} / {}.0 GB · {} libre", ar: "{} / {}.0 GB · {} متاح", zh_hans: "{} / {}.0 GB · 剩余 {}", ja: "{} / {}.0 GB・空き {}" },
+    Row { key: Key::CloudPodsMoreOverlapsAt, en: "+ {} more at {}", es: "+ {} más a las {}", pt_br: "+ {} mais às {}", de: "+ {} weitere um {}", fr: "+ {} de plus à {}", ar: "+ {} أخرى عند {}", zh_hans: "另有 {} 个在 {}", ja: "{} に他 {} 件" },
+    Row { key: Key::CloudPodsLowDiskWarning, en: "Low disk space on {}", es: "Poco espacio en disco en {}", pt_br: "Pouco espaço em disco em {}", de: "Wenig Speicherplatz auf {}", fr: "Espace disque faible sur {}", ar: "مساحة القرص منخفضة على {}", zh_hans: "{} 磁盘空间不足", ja: "{} のディスク空き容量が不足しています" },
+    Row { key: Key::CloudPodsLowDiskBody, en: "{} only has {} free. Move a bot to this device, free disk space, or add another Pod.", es: "{} solo tiene {} libres. Mueve un bot a este dispositivo, libera espacio o añade otro Pod.", pt_br: "{} só tem {} livres. Mova um bot para este dispositivo, libere espaço ou adicione outro Pod.", de: "{} hat nur noch {} frei. Verschiebe einen Bot auf dieses Gerät, gib Speicher frei oder füge einen weiteren Pod hinzu.", fr: "{} n’a plus que {} libre. Déplacez un bot sur cet appareil, libérez de l’espace ou ajoutez un autre Pod.", ar: "لا يتبقى على {} سوى {}. انقل بوتًا إلى هذا الجهاز أو فرّغ مساحة أو أضف Pod آخر.", zh_hans: "{} 仅剩 {} 可用空间。请将机器人移回本设备、清理磁盘或添加另一个 Pod。", ja: "{} の空き容量は {} のみです。Bot をこのデバイスへ戻すか、空き容量を確保するか、別の Pod を追加してください。" },
 ];

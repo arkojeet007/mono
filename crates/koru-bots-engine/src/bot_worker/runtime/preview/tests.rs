@@ -1123,3 +1123,51 @@ fn guest_error_wire_codes_decode_backward_compatibly_and_classify_new_reasons() 
     // Unknown raw strings stay rejected at decode time.
     assert!(serde_json::from_value::<Frame>(json!({"error": "raw stderr text"})).is_err());
 }
+
+#[test]
+fn optional_queue_position_frames_parse_non_terminally_and_reject_unknown_fields() {
+    let turn_uuid = Uuid::new_v4();
+    let turn_id: AgentTurnId = turn_uuid.to_string().parse().unwrap();
+
+    // Stripped frame forwarded by route.py: {"queued": <u32>}
+    let WireFrame::Standard(Frame::Queued(2)) =
+        parse_wire_frame(br#"{"queued":2}"#).expect("valid stripped queue frame")
+    else {
+        panic!("expected Frame::Queued(2)");
+    };
+    assert!(matches!(
+        queue_notice(turn_id, 2),
+        AgentEvent::Notice { ref text, .. } if text.contains("Queued (#2)")
+    ));
+
+    let WireFrame::Standard(Frame::Queued(0)) =
+        parse_wire_frame(br#"{"queued":0}"#).expect("valid promoted frame")
+    else {
+        panic!("expected Frame::Queued(0)");
+    };
+    assert!(matches!(
+        queue_notice(turn_id, 0),
+        AgentEvent::Notice { ref text, .. } if text.is_empty()
+    ));
+
+    // Bound check: > 1000 is rejected.
+    assert!(parse_wire_frame(br#"{"queued":1001}"#).is_err());
+
+    // Unstripped envelope with n + turn also remains accepted.
+    let queued_one = format!(r#"{{"n":1,"turn":"{turn_uuid}","queued":1}}"#);
+    let WireFrame::Queued(qf) = parse_wire_frame(queued_one.as_bytes()).expect("valid queue frame")
+    else {
+        panic!("expected WireFrame::Queued");
+    };
+    assert_eq!(qf.queued, 1);
+    assert_eq!(qf.turn, Some(turn_uuid));
+    assert!(matches!(
+        queue_notice(turn_id, qf.queued),
+        AgentEvent::Notice { ref text, .. } if text.contains("Queued (#1)")
+    ));
+
+    // Unknown extra fields remain strictly rejected.
+    assert!(parse_wire_frame(br#"{"queued":1,"extra":"nope"}"#).is_err());
+    let bad = format!(r#"{{"n":1,"turn":"{turn_uuid}","queued":1,"extra":"nope"}}"#);
+    assert!(parse_wire_frame(bad.as_bytes()).is_err());
+}

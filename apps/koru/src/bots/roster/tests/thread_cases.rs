@@ -434,7 +434,11 @@ fn queue_activity_keeps_a_second_line_in_all_four_states() {
             .to_answer = waiting;
         assert_eq!(r.queue_activity(), label);
         let frame = frame_of(&r);
-        assert!(frame.rect_of("Thread activity").is_some());
+        let Some(Name::Text(accessible)) = &frame.node(ALL_THREADS).unwrap().label else {
+            panic!("missing Inbox label");
+        };
+        assert!(accessible.contains(label), "{accessible}");
+        assert_eq!(frame.rect_of("Inbox count").is_some(), waiting > 0);
         assert!(frame.rect_of("Waiting cards").is_none());
     }
 }

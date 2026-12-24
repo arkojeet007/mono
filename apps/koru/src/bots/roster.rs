@@ -353,6 +353,44 @@ struct MultiRoutines {
     result: Option<BulkRoutineResult>,
 }
 
+/// Visual state of the Bots header `☁` Cloud Pods button (Option A).
+#[derive(Copy, Clone, Default, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum CloudPodsTone {
+    /// 0 Pods configured (muted/inactive look, still clickable).
+    #[default]
+    Empty,
+    /// At least one Pod online and idle.
+    Ready,
+    /// At least one bot working on a Pod (green dot).
+    Working,
+    /// At least one turn queued on a Pod (amber dot).
+    Queued,
+    /// Pod full, low disk (< 512 MiB), or routine overlap (warm notice plate).
+    Warning,
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Hash, Debug)]
+pub(crate) struct CloudPodsIndicator {
+    pub pod_count: usize,
+    pub tone: CloudPodsTone,
+    pub tooltip: String,
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Hash, Debug)]
+pub(crate) struct BotCloudStatus {
+    pub pod_name: String,
+    pub queued: Option<u32>,
+}
+
+#[derive(Default)]
+struct PodRoutinesCache {
+    seq: u64,
+    rev: u64,
+    for_bots: Vec<BotId>,
+    loading: bool,
+    by_bot: std::collections::HashMap<BotId, Vec<super::link::PodRoutineRecord>>,
+}
+
 #[derive(Default)]
 pub(crate) struct BotsRoster {
     compact: bool,
@@ -513,6 +551,10 @@ pub(crate) struct BotsRoster {
     /// Dismissed episodes, staged account switch and options for the Global
     /// Bots pane allowance strip.
     allowance: allowance_strip::AllowanceState,
+    // ----------------------------------------- cloud pods (Phase B Rung 1B)
+    cloud_pods: CloudPodsIndicator,
+    bot_cloud_statuses: std::collections::HashMap<BotId, BotCloudStatus>,
+    pod_routines: PodRoutinesCache,
 }
 
 impl BotsRoster {
@@ -707,6 +749,12 @@ impl BotsRoster {
         self.selected = None;
         self.multi_selection.clear();
         self.multi_routines = MultiRoutines::default();
+        self.bot_cloud_statuses.clear();
+        let next_rev = self.pod_routines.rev.wrapping_add(1);
+        self.pod_routines = PodRoutinesCache {
+            rev: next_rev,
+            ..Default::default()
+        };
         self.focus = None;
         self.hover = None;
         self.scroll = 0.0;
@@ -1633,6 +1681,20 @@ impl BotsRoster {
                     });
                     changed = true;
                 }
+                Answer::PodRoutines { seq, result } => {
+                    if seq != self.pod_routines.seq {
+                        continue;
+                    }
+                    self.pod_routines.loading = false;
+                    self.pod_routines.by_bot.clear();
+                    if let Ok(rows) = result {
+                        for (bot_id, entries) in rows {
+                            self.pod_routines.by_bot.insert(bot_id, entries);
+                        }
+                    }
+                    self.pod_routines.rev = self.pod_routines.rev.wrapping_add(1);
+                    changed = true;
+                }
                 _ => {}
             }
         }
@@ -2258,6 +2320,104 @@ impl BotsRoster {
         self.multi_routines.counts = counts.into_iter().collect();
     }
 
+    // --------------------------------------------------------- cloud pods
+
+    pub(crate) fn set_cloud_pods_indicator(&mut self, indicator: CloudPodsIndicator) -> bool {
+        if self.cloud_pods == indicator {
+            return false;
+        }
+        self.cloud_pods = indicator;
+        true
+    }
+
+    pub(crate) fn cloud_pods_indicator(&self) -> &CloudPodsIndicator {
+        &self.cloud_pods
+    }
+
+    pub(crate) fn take_cloud_pods(&mut self) -> bool {
+        std::mem::take(&mut self.inbox.wants_cloud_pods)
+    }
+
+    pub(crate) fn set_bot_cloud_statuses(
+        &mut self,
+        statuses: std::collections::HashMap<BotId, BotCloudStatus>,
+    ) -> bool {
+        if self.bot_cloud_statuses == statuses {
+            return false;
+        }
+        self.bot_cloud_statuses = statuses;
+        true
+    }
+
+    pub(crate) fn bot_cloud_status(&self, bot: BotId) -> Option<&BotCloudStatus> {
+        self.bot_cloud_statuses.get(&bot)
+    }
+
+    pub(crate) fn is_bot_working(&self, bot: BotId) -> bool {
+        self.activity
+            .iter()
+            .any(|e| e.bot_id == bot && e.state == BotActivityState::Running)
+            || self.face_state.borrow().working.contains(&bot)
+    }
+
+    pub(crate) fn request_pod_routines(&mut self, bots: &[BotId]) {
+        let mut sorted: Vec<BotId> = bots.to_vec();
+        sorted.sort_by_key(|id| id.as_uuid());
+        sorted.dedup();
+        if sorted.is_empty() {
+            self.pod_routines.for_bots.clear();
+            if !self.pod_routines.by_bot.is_empty() {
+                self.pod_routines.by_bot.clear();
+                self.pod_routines.rev = self.pod_routines.rev.wrapping_add(1);
+            }
+            self.pod_routines.loading = false;
+            return;
+        }
+        if self.pod_routines.for_bots == sorted {
+            return;
+        }
+        self.pod_routines.for_bots = sorted.clone();
+        let Some(link) = &self.link else {
+            self.pod_routines.loading = false;
+            return;
+        };
+        self.pod_routines.seq = self.pod_routines.seq.wrapping_add(1);
+        let seq = self.pod_routines.seq;
+        self.pod_routines.loading = link.send(Command::ReadPodRoutines { seq, bots: sorted });
+    }
+
+    pub(crate) fn invalidate_pod_routines(&mut self) {
+        self.pod_routines.for_bots.clear();
+    }
+
+    pub(crate) fn pod_routines_revision(&self) -> u64 {
+        self.pod_routines.rev
+    }
+
+    pub(crate) fn pod_routines_map(
+        &self,
+    ) -> &std::collections::HashMap<BotId, Vec<super::link::PodRoutineRecord>> {
+        &self.pod_routines.by_bot
+    }
+
+    #[cfg(all(test, windows, feature = "cloud-bot-preview"))]
+    pub(crate) fn set_pod_routines_for_test(
+        &mut self,
+        rows: Vec<(BotId, Vec<super::link::PodRoutineRecord>)>,
+    ) {
+        self.pod_routines.loading = false;
+        self.pod_routines.by_bot.clear();
+        let mut bots = Vec::new();
+        for (bot_id, entries) in rows {
+            bots.push(bot_id);
+            self.pod_routines.by_bot.insert(bot_id, entries);
+        }
+        bots.sort_by_key(|id| id.as_uuid());
+        bots.dedup();
+        self.pod_routines.for_bots = bots;
+        self.pod_routines.rev = self.pod_routines.rev.wrapping_add(1);
+    }
+
     // ----------------------------------------------------------- pointer
 
     /// A press in the roster's band. Always the roster's: a press on its
@@ -2558,14 +2718,7 @@ impl BotsRoster {
         }
     }
 
-    fn bot_row(&self, bot: &RosterBot) -> El {
-        let key = row_key(bot.id);
-        let multi_active = !self.multi_selection.is_empty();
-        let selected = if multi_active {
-            self.multi_selection.contains(&bot.id)
-        } else {
-            self.selected == Some(bot.id)
-        };
+    pub(super) fn bot_row_preview(&self, bot: &RosterBot) -> String {
         let allowance_exhausted = if !bot.paused && !bot.archived {
             super::allowance::bot_exhaustion(bot.id, &bot.provider)
         } else {
@@ -2582,15 +2735,42 @@ impl BotsRoster {
                 )
             }
         });
-        let preview = if let Some(status) = allowance_subline {
+        let cloud = self.bot_cloud_statuses.get(&bot.id);
+        if let Some(status) = allowance_subline {
             status
         } else if bot.paused {
-            t(self.lang, Words::BotsPaused).into()
+            if let Some(cloud) = cloud {
+                format!("{} · {}", cloud.pod_name, t(self.lang, Words::BotsPaused))
+            } else {
+                t(self.lang, Words::BotsPaused).into()
+            }
         } else if self.held_with_team(bot) {
             t(self.lang, Words::BotsPausedWithTeam).into()
         } else {
-            summary::placement_caption(bot, self.lang, self.placement(bot.id))
+            summary::placement_caption(
+                bot,
+                self.lang,
+                self.placement(bot.id),
+                cloud,
+                self.is_bot_working(bot.id),
+            )
+        }
+    }
+
+    fn bot_row(&self, bot: &RosterBot) -> El {
+        let key = row_key(bot.id);
+        let multi_active = !self.multi_selection.is_empty();
+        let selected = if multi_active {
+            self.multi_selection.contains(&bot.id)
+        } else {
+            self.selected == Some(bot.id)
         };
+        let allowance_exhausted = if !bot.paused && !bot.archived {
+            super::allowance::bot_exhaustion(bot.id, &bot.provider)
+        } else {
+            None
+        };
+        let preview = self.bot_row_preview(bot);
         let avatar = koru_draw::el::leaf(
             "Bot face",
             super::faces::FaceLeaf {
@@ -2679,11 +2859,16 @@ impl BotsRoster {
         }
         self.with_input_frame(area, top, |_, frame| {
             let key = frame.hit_at(x, y)?;
-            if matches!(key, inbox::ADD | inbox::OPTIONS | inbox::FILTER) {
+            if matches!(
+                key,
+                inbox::ADD | inbox::CLOUD_PODS | inbox::OPTIONS | inbox::FILTER | ALL_THREADS
+            ) {
                 let id = match key {
                     inbox::ADD => (1u64 << 61) + 1,
-                    inbox::OPTIONS => (1u64 << 61) + 3,
                     inbox::FILTER => (1u64 << 61) + 2,
+                    inbox::OPTIONS => (1u64 << 61) + 3,
+                    inbox::CLOUD_PODS => (1u64 << 61) + 4,
+                    ALL_THREADS => (1u64 << 61) + 5,
                     _ => return None,
                 };
                 let node = frame.node(key)?;
@@ -3030,7 +3215,6 @@ impl BotsRoster {
         }
         root = root
             .children(self.chat_filters(area.w))
-            .children(self.all_threads(false, engine))
             .children(self.team_section())
             .children(self.multi_selection_bar());
         root = root.children(allowance_strip::build(
@@ -3708,6 +3892,17 @@ impl BotsRoster {
         }
         self.can_start_room_with(&self.multi_selection).hash(&mut h);
         self.waiting_count().hash(&mut h);
+        self.cloud_pods.hash(&mut h);
+        let mut cloud_keys: Vec<_> = self.bot_cloud_statuses.keys().copied().collect();
+        cloud_keys.sort_by_key(|id| id.as_uuid());
+        for id in cloud_keys {
+            id.as_uuid().hash(&mut h);
+            self.bot_cloud_statuses[&id].hash(&mut h);
+        }
+        for entry in &self.activity {
+            entry.bot_id.as_uuid().hash(&mut h);
+            (entry.state as u8).hash(&mut h);
+        }
         self.inbox_revision().hash(&mut h);
         self.activity_truncated.hash(&mut h);
         self.reduced_motion.hash(&mut h);

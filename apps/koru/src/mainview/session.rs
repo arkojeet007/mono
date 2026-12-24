@@ -150,6 +150,7 @@ impl MainView {
                     TabView::Home(_) | TabView::NewTab(_) => {}
                     TabView::BotQueue(f) => View::restore(f.as_mut(), workspace, settings),
                     TabView::BotMetrics(f) => View::restore(f.as_mut(), workspace, settings),
+                    TabView::CloudPods(f) => View::restore(f.as_mut(), workspace, settings),
                     TabView::Feedback(f) => View::restore(f, workspace, settings),
                     TabView::CodeHome(_) | TabView::CodeWorktree(_) | TabView::CodeFile(_) => {}
                     TabView::Diff(d) => View::restore(d, workspace, settings),
@@ -281,6 +282,7 @@ impl MainView {
                     TabView::Canvas(c) => View::capture(c, settings),
                     TabView::BotQueue(f) => View::capture(f.as_ref(), settings),
                     TabView::BotMetrics(f) => View::capture(f.as_ref(), settings),
+                    TabView::CloudPods(f) => View::capture(f.as_ref(), settings),
                     TabView::Feedback(f) => View::capture(f, settings),
                     TabView::CodeHome(_) | TabView::CodeWorktree(_) | TabView::CodeFile(_) => {}
                     TabView::Diff(_) => {}
@@ -761,6 +763,7 @@ impl MainView {
             TabView::Settings(_)
             | TabView::BotQueue(_)
             | TabView::BotMetrics(_)
+            | TabView::CloudPods(_)
             | TabView::Feedback(_)
             | TabView::CodeHome(_)
             | TabView::CodeWorktree(_)
@@ -853,6 +856,7 @@ impl MainView {
                         TabView::Settings(_)
                             | TabView::BotQueue(_)
                             | TabView::BotMetrics(_)
+                            | TabView::CloudPods(_)
                             | TabView::Feedback(_)
                             | TabView::CodeHome(_)
                             | TabView::CodeWorktree(_)

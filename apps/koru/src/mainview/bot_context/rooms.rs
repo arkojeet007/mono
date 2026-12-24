@@ -65,12 +65,33 @@ impl MainView {
                 .filter(|m| m.active && !m.deleted)
             {
                 let id = BotId::from_uuid(member.bot_id);
+                let paused = self.explore.bots().row(id).is_some_and(|b| b.paused);
                 let status = self.bot_location(id, data.lang);
-                let state = super::activity_label(self.explore.bots(), id, data.lang);
-                r.status.insert(
-                    id,
-                    state.map(|s| format!("{s} · {status}")).unwrap_or(status),
-                );
+                let queued = self
+                    .explore
+                    .bots()
+                    .bot_cloud_status(id)
+                    .and_then(|c| c.queued)
+                    .filter(|pos| *pos > 0);
+                let subtitle = if let Some(pos) = queued {
+                    let q = koru_i18n::fill(
+                        koru_i18n::t(data.lang, koru_i18n::Key::CloudPodsStateQueued),
+                        &[&pos.to_string()],
+                    );
+                    format!("{status} · {q}")
+                } else if paused {
+                    format!(
+                        "{status} · {}",
+                        koru_i18n::t(data.lang, koru_i18n::Key::BotsPaused)
+                    )
+                } else if let Some(state) =
+                    super::activity_label(self.explore.bots(), id, data.lang)
+                {
+                    format!("{status} · {state}")
+                } else {
+                    status
+                };
+                r.status.insert(id, subtitle);
                 if let Some(badge) = self.member_cloud_badge(id) {
                     r.cloud.insert(id, badge);
                 }

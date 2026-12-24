@@ -211,6 +211,7 @@ impl Fixture {
                 | Command::TrashedChats { .. }
                 | Command::WriteRoom { .. }
                 | Command::ReadBulkRoutines { .. }
+                | Command::ReadPodRoutines { .. }
                 | Command::SetBotsRoutinesEnabled { .. } => {
                     panic!("a Bot tab only reads its Bot here")
                 }

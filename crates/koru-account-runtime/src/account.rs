@@ -2942,6 +2942,15 @@ impl AccountService for ProductionAccountService {
                         name: p.name,
                         region: p.region,
                         desktop: p.desktop,
+                        hosted_count: p.hosted_count,
+                        hosted_limit: p.hosted_limit,
+                        active_limit: p.active_limit,
+                        active_now: p.active_now,
+                        queued_now: p.queued_now,
+                        desktop_count: p.desktop_count,
+                        desktop_limit: p.desktop_limit,
+                        disk_gb: p.disk_gb,
+                        disk_free_mb: p.disk_free_mb,
                     })
                     .collect();
                 Ok(ServiceOutcome {

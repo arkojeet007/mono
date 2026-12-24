@@ -80,6 +80,60 @@ impl koru_draw::el::Leaf for FilterGlyph {
     }
 }
 
+struct CloudPodsHeaderLeaf(CloudPodsTone);
+impl koru_draw::el::Leaf for CloudPodsHeaderLeaf {
+    fn measure(&self, _: Option<f32>) -> (f32, f32) {
+        (26., 26.)
+    }
+    fn paint(
+        &self,
+        scene: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        at: Rect,
+        cx: &FrameCx,
+        _: koru_draw::el::ElState,
+    ) {
+        let p = cx.palette();
+        if self.0 == CloudPodsTone::Warning {
+            let plate = koru_draw::scene::rrect(at.x, at.y, at.w, at.h, 6.);
+            koru_draw::scene::fill(scene, root, p.notice_bg, &plate);
+            koru_draw::scene::stroke(scene, root, p.notice_fg.multiply_alpha(0.35), 1.0, &plate);
+        }
+        let icon_color = match self.0 {
+            CloudPodsTone::Empty => p.text_dim.multiply_alpha(0.5),
+            CloudPodsTone::Ready | CloudPodsTone::Working | CloudPodsTone::Queued => p.text_dim,
+            CloudPodsTone::Warning => p.notice_fg,
+        };
+        let (cx_i, cy_i) = at.centre();
+        let icon_rect = Rect::new(cx_i - 8., cy_i - 8., 16., 16.);
+        koru_shell_chrome::tabs::draw_icon(
+            scene,
+            root,
+            engine,
+            icons::CLOUD,
+            icon_rect,
+            icon_color,
+        );
+        let dot_color = match self.0 {
+            CloudPodsTone::Working => Some(p.success),
+            CloudPodsTone::Queued | CloudPodsTone::Warning => Some(p.notice_fg),
+            CloudPodsTone::Empty | CloudPodsTone::Ready => None,
+        };
+        if let Some(dot) = dot_color {
+            let dx = at.x + at.w - 4.5;
+            let dy = at.y + 4.5;
+            let ring = if self.0 == CloudPodsTone::Warning {
+                p.notice_bg
+            } else {
+                p.bg
+            };
+            koru_draw::scene::fill(scene, root, ring, &koru_draw::scene::circle(dx, dy, 4.0));
+            koru_draw::scene::fill(scene, root, dot, &koru_draw::scene::circle(dx, dy, 2.6));
+        }
+    }
+}
+
 pub(super) struct CountBadge(pub koru_ui::NumericBadge);
 impl koru_draw::el::Leaf for CountBadge {
     fn measure(&self, _: Option<f32>) -> (f32, f32) {
@@ -114,10 +168,11 @@ pub(crate) const SHOW: Key = Key::surface(SURFACE, "show-all-chats");
 pub(crate) const INFO: Key = Key::surface(SURFACE, "hidden-chats");
 pub(crate) const NEW_ROOM: Key = Key::surface(SURFACE, "new-room");
 pub(crate) const ADD: Key = Key::surface(SURFACE, "new-chat");
+pub(crate) const CLOUD_PODS: Key = Key::surface(SURFACE, "cloud-pods");
 pub(crate) const OPTIONS: Key = Key::surface(SURFACE, "list-options");
 pub(crate) const TITLE: Key = Key::surface(SURFACE, "chats-heading");
-pub(crate) const PARTS: [Key; 11] = [
-    ALL, BOTS, ROOMS, SEARCH, FILTER, FIELD, SHOW, INFO, ADD, OPTIONS, TITLE,
+pub(crate) const PARTS: [Key; 12] = [
+    ALL, BOTS, ROOMS, SEARCH, FILTER, FIELD, SHOW, INFO, ADD, CLOUD_PODS, OPTIONS, TITLE,
 ];
 pub(crate) const ROOM_PART: &str = "room-chat";
 pub(super) fn thread_number(l: koru_i18n::Lang, n: u64) -> String {
@@ -155,6 +210,7 @@ pub(super) struct Inbox {
     pub trashed_room: Option<TrashedRoom>,
     pub add_menu: bool,
     pub filter_menu: bool,
+    pub wants_cloud_pods: bool,
     pub filters: Filters,
     pub rail: Cell<bool>,
     pub input: Option<Rc<RefCell<TextInput>>>,
@@ -553,8 +609,7 @@ impl BotsRoster {
             stops.extend(self.thread_keys());
             return;
         }
-        // Keep the pinned queue as the keyboard landing point.
-        if self.waiting_count().is_some() {
+        if self.inbox.rail.get() && self.waiting_count().is_some() {
             stops.push(ALL_THREADS);
         }
         if self.snapshot.is_some() && !self.inbox.rail.get() {
@@ -562,7 +617,7 @@ impl BotsRoster {
                 if SHOW_STATUS_FILTER {
                     stops.push(FILTER);
                 }
-                stops.extend([ADD, OPTIONS]);
+                stops.extend([ADD, CLOUD_PODS, OPTIONS]);
             }
             if self.compact || self.inbox.input.is_some() {
                 stops.push(FIELD);
@@ -571,6 +626,9 @@ impl BotsRoster {
                 stops.push(SEARCH);
             }
             stops.extend([ALL, BOTS, ROOMS]);
+            if self.waiting_count().is_some() {
+                stops.push(ALL_THREADS);
+            }
         }
         for item in self.selection().items {
             match item {
@@ -622,6 +680,7 @@ impl BotsRoster {
         }
         match key {
             ADD if self.has_chat_header() => self.inbox.add_menu = true,
+            CLOUD_PODS if self.has_chat_header() => self.inbox.wants_cloud_pods = true,
             FILTER if SHOW_STATUS_FILTER && self.has_chat_header() => self.inbox.filter_menu = true,
             OPTIONS if self.has_chat_header() => self.navigation.menu = Some((None, None)),
             NEW_ROOM => return self.begin_room(),
@@ -813,6 +872,31 @@ impl BotsRoster {
             .child(glyph)
             .child(spacer())
     }
+    pub(super) fn cloud_pods_header_button(&self) -> El {
+        let size = Metric::new("Chats header action", 30.);
+        let label = if self.cloud_pods.tooltip.is_empty() {
+            t(self.lang, Words::CloudPodsTitle).to_owned()
+        } else {
+            self.cloud_pods.tooltip.clone()
+        };
+        row("Cloud Pods header action")
+            .id(CLOUD_PODS)
+            .w(size)
+            .h(size)
+            .items_center()
+            .radius(Radius::M)
+            .states(&BOT_ROW_STATES)
+            .hit()
+            .focusable()
+            .action(Action::Focus)
+            .action(Action::Click)
+            .semantics(Role::Button)
+            .name_text(label)
+            .child(spacer())
+            .child(leaf("Cloud Pods icon", CloudPodsHeaderLeaf(self.cloud_pods.tone)).decorative())
+            .child(spacer())
+    }
+
     pub(super) fn chat_header(&self) -> El {
         use crate::panes::explore;
         let button = |key, words, glyph| self.header_button(key, words, glyph);
@@ -825,6 +909,7 @@ impl BotsRoster {
                     .decorative()
                     .ink(Ink::Secondary),
             ),
+            self.cloud_pods_header_button(),
             button(
                 OPTIONS,
                 Words::A11yMoreActions,
@@ -849,6 +934,45 @@ impl BotsRoster {
             .pad_x(Space::S2)
             .pad_start(Space::S4)
             .children(parts)
+    }
+
+    fn compact_inbox_chip(&self, count: u64) -> El {
+        let mut chip = row("Inbox")
+            .id(ALL_THREADS)
+            .h(Metric::new("Chat scope height", 30.))
+            .pad_x(Space::S2)
+            .gap(Space::S1)
+            .items_center()
+            .radius(Radius::Full)
+            .states(&BOT_ROW_STATES)
+            .selected(count > 0)
+            .hit()
+            .focusable()
+            .action(Action::Focus)
+            .action(Action::Click)
+            .semantics(Role::Button)
+            .name_text(self.queue_label())
+            .child(
+                icon(icons::TRAY, IconSize::S)
+                    .decorative()
+                    .ink(if count > 0 {
+                        Ink::Accent
+                    } else {
+                        Ink::Secondary
+                    }),
+            );
+        if count > 0 {
+            chip = chip.child(
+                text(thread_number(self.lang, count))
+                    .named("Inbox count")
+                    .role(roles::META)
+                    .weight(FontWeight::SemiBold)
+                    .ink(Ink::Accent),
+            );
+        } else {
+            chip = chip.bg(Surface::Chip);
+        }
+        chip
     }
 
     pub(super) fn chat_filters(&self, width: f32) -> Option<El> {
@@ -922,19 +1046,28 @@ impl BotsRoster {
             }
             filters = filters.child(search);
         }
+        let waiting = self.waiting_count();
+        let inbox_reserve = match waiting {
+            Some(n) if n > 0 => 54.,
+            Some(_) => 38.,
+            None => 0.,
+        };
+        let chip_max = ((width - 28. - inbox_reserve).max(78.)) / 3.;
+        let pad = if width < 210. {
+            Space::S1_5
+        } else if width < 250. {
+            Space::S2
+        } else {
+            Space::Px(11.)
+        };
         let mut controls = [
             (ALL, Words::QueueAll, Kind::All),
             (BOTS, Words::BotsTitle, Kind::Bots),
             (ROOMS, Words::RoomPaneRooms, Kind::Rooms),
         ]
         .map(|(key, words, kind)| {
-            let pad = if width < 210. {
-                Space::S2
-            } else {
-                Space::Px(13.)
-            };
             scope_chip(key, t(self.lang, words), f.kind == kind, pad)
-                .max_w(Metric::new("Chat scope limit", (width - 28.) / 3.))
+                .max_w(Metric::new("Chat scope limit", chip_max))
         });
         if self.lang.is_rtl() {
             controls.reverse();
@@ -944,11 +1077,27 @@ impl BotsRoster {
             .items_center()
             .gap(Space::S0_5)
             .children(controls);
-        Some(filters.child(if self.lang.is_rtl() {
+        let row_bar = if let Some(count) = waiting {
+            let inbox = self.compact_inbox_chip(count);
+            if self.lang.is_rtl() {
+                row("Chat scope alignment")
+                    .items_center()
+                    .child(inbox)
+                    .child(spacer())
+                    .child(scopes)
+            } else {
+                row("Chat scope alignment")
+                    .items_center()
+                    .child(scopes)
+                    .child(spacer())
+                    .child(inbox)
+            }
+        } else if self.lang.is_rtl() {
             row("Chat scope alignment").child(spacer()).child(scopes)
         } else {
             scopes
-        }))
+        };
+        Some(filters.child(row_bar))
     }
     pub(super) fn rail_chats(&self) -> Vec<El> {
         self.selection()

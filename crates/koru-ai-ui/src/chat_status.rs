@@ -46,6 +46,11 @@ impl ChatSurface {
         self.reply_streaming() || self.message_on_its_way()
     }
 
+    /// Live 1-based queue position when this chat's turn is queued on a Cloud Pod.
+    pub fn queued_position(&self) -> Option<u32> {
+        self.managed.as_ref().and_then(|m| m.queued_position())
+    }
+
     /// **A reply stopped to ask** — a call waits for its approval, or an
     /// agent for a permission answer, in the chat on screen.
     pub fn needs_you(&self) -> bool {

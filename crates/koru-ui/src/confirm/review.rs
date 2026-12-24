@@ -27,7 +27,7 @@ impl Review {
         if self
             .picker
             .as_ref()
-            .is_some_and(|p| p.detail == index && p.items.len() > 1)
+            .is_some_and(|p| p.detail == index && p.has_dropdown())
         {
             ROW + GAP
         } else {
@@ -73,6 +73,20 @@ impl Confirm {
     pub fn with_review_notice(mut self, notice: String) -> Self {
         if let Some(r) = &mut self.review {
             r.notice = notice;
+        }
+        self
+    }
+
+    /// Append an additional notice line above the action row without replacing
+    /// any existing review notice.
+    pub fn append_review_notice(mut self, extra: &str) -> Self {
+        if let Some(r) = &mut self.review
+            && !extra.trim().is_empty()
+        {
+            if !r.notice.is_empty() {
+                r.notice.push('\n');
+            }
+            r.notice.push_str(extra);
         }
         self
     }
@@ -130,7 +144,7 @@ impl Confirm {
         self.review.as_ref().map_or(0, |r| {
             r.choices.len()
                 + usize::from(self.options.is_some())
-                + usize::from(r.picker.as_ref().is_some_and(|p| p.items.len() > 1))
+                + usize::from(r.picker.as_ref().is_some_and(picker::Picker::has_dropdown))
         })
     }
 
@@ -143,10 +157,13 @@ impl Confirm {
             .review
             .as_ref()
             .and_then(|r| r.picker.as_ref())
-            .is_some_and(|p| p.items.len() > 1)
+            .is_some_and(picker::Picker::has_dropdown)
             && i + 1 == self.review_count()
         {
             self.activate_picker(None);
+            return;
+        }
+        if !self.review_enabled(i) {
             return;
         }
         let Some(r) = &mut self.review else { return };
@@ -196,7 +213,7 @@ impl Confirm {
                 Rect::new(body.x, y + CHOICE + GAP, body.w, button::H),
             ));
         }
-        if let Some(p) = r.picker.as_ref().filter(|p| p.items.len() > 1) {
+        if let Some(p) = r.picker.as_ref().filter(|p| p.has_dropdown()) {
             result.push((&r.details[p.detail].1, None, p.field(body)));
         }
         result
@@ -273,7 +290,7 @@ impl Confirm {
             if let Some(picker) = r
                 .picker
                 .as_ref()
-                .filter(|p| p.detail == i && p.items.len() > 1)
+                .filter(|p| p.detail == i && p.has_dropdown())
             {
                 let idx = self.review_count() - 1;
                 Dropdown::new(value).open(picker.open).draw_focused(
@@ -304,8 +321,9 @@ impl Confirm {
                 continue;
             }
             let shape = scene::rrect(rect.x, rect.y, rect.w, rect.h, 8.);
-            let selected = on == Some(true);
-            if selected || self.hover == Some(Hit::Option(i)) {
+            let enabled = self.review_enabled(i);
+            let selected = enabled && on == Some(true);
+            if selected || (enabled && self.hover == Some(Hit::Option(i))) {
                 scene::fill(
                     canvas,
                     root,
@@ -316,6 +334,8 @@ impl Confirm {
                     },
                     &shape,
                 );
+            } else if !enabled && on.is_some() {
+                scene::fill(canvas, root, p.panel_border.multiply_alpha(0.14), &shape);
             }
             scene::stroke(
                 canvas,
@@ -335,7 +355,7 @@ impl Confirm {
                     rect.x + 12.,
                     rect.y + 20.,
                     rect.w - 46.,
-                    !self.review_enabled(i),
+                    !enabled,
                 );
                 line(
                     canvas,
@@ -350,7 +370,13 @@ impl Confirm {
                 scene::stroke(
                     canvas,
                     root,
-                    if selected { p.accent } else { p.checkbox },
+                    if selected {
+                        p.accent
+                    } else if enabled {
+                        p.checkbox
+                    } else {
+                        p.panel_border
+                    },
                     theme::BORDER_W,
                     &vello::kurbo::Circle::new(at, 7.),
                 );

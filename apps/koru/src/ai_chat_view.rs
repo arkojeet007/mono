@@ -908,6 +908,10 @@ impl AiChatView {
         self.surface.managed_tab_title()
     }
 
+    pub(crate) fn queued_position(&self) -> Option<u32> {
+        self.surface.queued_position()
+    }
+
     pub(crate) fn take_memory_trash_action(&mut self) -> Option<koru_ai_ui::MemoryTrashAction> {
         self.surface.take_memory_trash_action()
     }

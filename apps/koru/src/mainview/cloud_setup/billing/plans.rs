@@ -15,7 +15,7 @@ pub(super) struct PodReturn {
     result: mpsc::Receiver<()>,
     _cancel_on_drop: mpsc::Sender<()>,
 }
-fn checkout_origin() -> String {
+pub(in crate::mainview) fn checkout_origin() -> String {
     let configured = koru_env::value(koru_env::name::KORU_SUPPORT_URL);
     crate::website::origin_from(configured.as_deref()).unwrap_or_else(|| {
         if cfg!(debug_assertions) {

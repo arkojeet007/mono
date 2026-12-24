@@ -689,7 +689,11 @@ impl Confirm {
     /// let keystrokes through would take dictation during a warning.
     pub fn key(&mut self, key: &Key) -> Outcome {
         if self.picker_key(key) {
-            return Outcome::Keep;
+            return if self.take_picker_action() {
+                Outcome::Alternative
+            } else {
+                Outcome::Keep
+            };
         }
         match key {
             Key::Named(NamedKey::Escape) => Outcome::Cancel,
@@ -752,7 +756,11 @@ impl Confirm {
         match self.hit_at(engine, viewport, x, y) {
             Some(Hit::Option(i)) => {
                 self.activate_option(i);
-                Outcome::Keep
+                if self.take_picker_action() {
+                    Outcome::Alternative
+                } else {
+                    Outcome::Keep
+                }
             }
             Some(hit) => answer(hit),
             None if self.picker_page().is_some() => {

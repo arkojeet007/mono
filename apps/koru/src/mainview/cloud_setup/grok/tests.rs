@@ -16,6 +16,7 @@ fn bulk_cloud_move_keeps_the_selected_pod_and_mode_as_capacity_changes() {
         status: "online".into(),
         region: "us".into(),
         desktop: true,
+        ..Default::default()
     };
     let select = |pod: &_, target, light| {
         batch_selection(
@@ -46,6 +47,7 @@ fn pod_choice_binds_the_visible_identity_without_granting_tools() {
         status: "online".into(),
         region: "us".into(),
         desktop: n != 2,
+        ..Default::default()
     };
     let offer = r#"s1.test.catalog:[{"id":"koru","label":"Koru"}]"#;
     let modes = MoveModes::Both;
@@ -607,4 +609,132 @@ fn refuse_unrelated_or_busy_conversations() {
     s.conversation.label.bot_id = bot.id;
     s.conversation.chat.current_model.provider = AiProviderId::parse("agent-codex").unwrap();
     assert!(selector(&bot, profile, &s, 0).is_err());
+}
+
+#[test]
+fn destinations_show_real_capacity_disable_desktop_when_full_and_offer_add_pod() {
+    use koru_ui::confirm::Outcome;
+    let offer = r#"s1.test.catalog:[{"id":"koru","label":"Koru"}]"#;
+    let modes = MoveModes::Both;
+    let dialog = || review_move("Claudio", offer, modes, Some(("Work", "owner@example.com")));
+    let mut engine = koru_draw::text::TextEngine::new();
+    let viewport = (1120., 704.);
+
+    // 1. Extended capacity pod with Desktop slots full keeps Light selectable and disables Desktop.
+    let desktop_full_pod = koru_agent_wire::BotPod {
+        id: Uuid::from_u128(1).to_string(),
+        name: "Pod A".into(),
+        status: "online".into(),
+        region: "us".into(),
+        desktop: true,
+        bots: Vec::new(),
+        hosted_count: Some(5),
+        hosted_limit: Some(30),
+        active_limit: Some(3),
+        active_now: Some(1),
+        queued_now: Some(0),
+        desktop_count: Some(1),
+        desktop_limit: Some(1),
+        disk_gb: Some(20),
+        disk_free_mb: Some(3584),
+    };
+    let (mut d, _) = destinations(dialog(), vec![desktop_full_pod], modes).unwrap();
+    let desc = d.description();
+    assert!(desc.contains("5 of 30 bots"), "desc={desc}");
+    assert!(desc.contains("3 active at once"), "desc={desc}");
+    assert!(desc.contains("3.5 GB free"), "desc={desc}");
+    assert!(
+        desc.contains("Pod A’s browser slots are full"),
+        "desc={desc}"
+    );
+    assert!(d.confirm_enabled());
+    assert_eq!(d.review_choice(), Some(0)); // Light selected
+    assert!(d.option_enabled(0));
+    assert!(!d.option_enabled(1)); // Desktop disabled
+    assert!(!d.activate_option(1));
+    assert_eq!(modes.choose(offer, &d, false).unwrap(), "s1.test.light");
+
+    // Clicking the dropdown opens "+ Add another Pod" which returns Outcome::Alternative.
+    let controls = d.option_controls(&mut engine, viewport);
+    let picker_rect = controls.last().unwrap().2;
+    assert_eq!(
+        d.mouse_down(
+            &mut engine,
+            viewport,
+            picker_rect.x + 8.,
+            picker_rect.y + 8.
+        ),
+        Outcome::Keep
+    );
+    let rows = d.option_controls(&mut engine, viewport);
+    assert_eq!(rows.last().unwrap().0, "+ Add another Pod");
+    let add_rect = rows.last().unwrap().2;
+    assert_eq!(
+        d.mouse_down(&mut engine, viewport, add_rect.x + 8., add_rect.y + 8.),
+        Outcome::Alternative
+    );
+
+    // 2. When all Pods are full (hosted_count >= hosted_limit), confirm is disabled and "+ Add Pod" alternative is shown.
+    let full_pod = koru_agent_wire::BotPod {
+        id: Uuid::from_u128(2).to_string(),
+        name: "Pod Full".into(),
+        status: "online".into(),
+        region: "eu".into(),
+        desktop: true,
+        bots: Vec::new(),
+        hosted_count: Some(30),
+        hosted_limit: Some(30),
+        active_limit: Some(3),
+        active_now: Some(2),
+        queued_now: Some(0),
+        desktop_count: Some(1),
+        desktop_limit: Some(1),
+        disk_gb: Some(20),
+        disk_free_mb: Some(1200),
+    };
+    let (d_full, _) = destinations(dialog(), vec![full_pod], modes).unwrap();
+    assert!(!d_full.confirm_enabled());
+    assert!(
+        d_full
+            .description()
+            .contains("Not enough capacity on Pod Full")
+    );
+    assert!(d_full.description().contains("30 of 30 bots"));
+    assert!(
+        d_full
+            .answers(&mut engine, viewport)
+            .iter()
+            .any(|(o, label, _)| *o == Outcome::Alternative && label == "+ Add Pod")
+    );
+
+    // 3. When a Pod is blocked by low disk (< 512 MiB) despite open bot slots, show low-disk copy instead of bot-count full copy.
+    let low_disk_pod = koru_agent_wire::BotPod {
+        id: Uuid::from_u128(3).to_string(),
+        name: "Pod Disk".into(),
+        status: "online".into(),
+        region: "us".into(),
+        desktop: true,
+        bots: Vec::new(),
+        hosted_count: Some(5),
+        hosted_limit: Some(30),
+        active_limit: Some(3),
+        active_now: Some(0),
+        queued_now: Some(0),
+        desktop_count: Some(0),
+        desktop_limit: Some(1),
+        disk_gb: Some(20),
+        disk_free_mb: Some(307),
+    };
+    let (d_disk, _) = destinations(dialog(), vec![low_disk_pod], modes).unwrap();
+    let disk_desc = d_disk.description();
+    assert!(!d_disk.confirm_enabled());
+    assert!(
+        disk_desc.contains("Low disk space on Pod Disk"),
+        "disk_desc={disk_desc}"
+    );
+    assert!(
+        disk_desc.contains("Pod Disk only has 0.2 GB free"),
+        "disk_desc={disk_desc}"
+    );
+    assert!(!disk_desc.contains("is hosting 5 of 30 bots"));
 }

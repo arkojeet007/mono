@@ -14,14 +14,31 @@ pub(super) struct Picker {
     pub(super) items: Vec<(String, usize)>,
     previous: String,
     next: String,
+    footer_action: Option<String>,
+    footer_triggered: bool,
     selected: Option<usize>,
     start: usize,
     pub(super) open: bool,
 }
 
 impl Picker {
-    // Page navigation remains available even on a page of unavailable rows.
+    pub(super) fn has_dropdown(&self) -> bool {
+        self.items.len() > 1 || self.footer_action.is_some()
+    }
+
+    fn footer_row_index(&self) -> Option<usize> {
+        self.footer_action.as_ref()?;
+        let back = usize::from(self.start > 0);
+        let page_items = self.items.len().saturating_sub(self.start).min(PAGE);
+        let next = usize::from(self.start + PAGE < self.items.len());
+        Some(back + page_items + next)
+    }
+
+    // Page navigation and any footer action remain available even on a page of unavailable rows.
     fn enabled(&self, row: usize) -> bool {
+        if self.footer_row_index() == Some(row) {
+            return true;
+        }
         let back = usize::from(self.start > 0);
         if row < back {
             return true;
@@ -50,6 +67,9 @@ impl Picker {
         );
         if self.start + PAGE < self.items.len() {
             rows.push((&self.next, None));
+        }
+        if let Some(action) = self.footer_action.as_deref() {
+            rows.push((action, None));
         }
         rows
     }
@@ -106,11 +126,32 @@ impl Confirm {
             items,
             previous: previous.into(),
             next: next.into(),
+            footer_action: None,
+            footer_triggered: false,
             selected,
             start: 0,
             open: false,
         });
         self
+    }
+
+    /// Append an always-enabled footer action (such as "+ Add another Pod")
+    /// to the review picker dropdown. Activating it yields [`Outcome::Alternative`].
+    pub fn with_review_picker_action(mut self, label: impl Into<String>) -> Self {
+        if let Some(p) = self.review.as_mut().and_then(|r| r.picker.as_mut()) {
+            let label = label.into();
+            if !label.trim().is_empty() {
+                p.footer_action = Some(label);
+            }
+        }
+        self
+    }
+
+    pub(in crate::confirm) fn take_picker_action(&mut self) -> bool {
+        self.review
+            .as_mut()
+            .and_then(|r| r.picker.as_mut())
+            .is_some_and(|p| std::mem::take(&mut p.footer_triggered))
     }
     fn picker(&self) -> Option<&Picker> {
         self.review.as_ref()?.picker.as_ref()
@@ -157,7 +198,10 @@ impl Confirm {
             if !p.enabled(row) {
                 return;
             }
-            if row == 0 && p.start > 0 {
+            if p.footer_row_index() == Some(row) {
+                p.open = false;
+                p.footer_triggered = true;
+            } else if row == 0 && p.start > 0 {
                 p.start -= PAGE;
                 focus = PAGE - 1 + usize::from(p.start > 0);
             } else {

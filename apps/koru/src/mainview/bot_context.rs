@@ -86,7 +86,7 @@ impl MainView {
             let id = _bot.as_uuid();
             let (_, state) = routes.location(id);
             match routes.pod_name(id, &self.account_state) {
-                Some(pod) if routes.preview(id).is_some() => pod.to_owned(),
+                Some(pod) if routes.reachable(id) => pod.to_owned(),
                 Some(pod) => format!("{pod} · {state}"),
                 None => state.to_owned(),
             }

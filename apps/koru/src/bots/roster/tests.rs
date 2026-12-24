@@ -2690,14 +2690,19 @@ fn all_threads_exposes_card_count_to_the_keyboard_and_native_roster_tree() {
     });
     assert_eq!(roster.waiting_count(), Some(6));
     roster.with_input_frame(area(), top(), |_, frame| {
-        let tile = frame.rect_of("Threads avatar").unwrap();
-        let face = frame.rect_of("Bot face").unwrap();
-        assert_eq!((tile.x, tile.w), (face.x, face.w));
-        let count = frame.rect_of("Thread activity").unwrap();
-        assert!(frame.rect_of("Waiting cards").is_none());
-        assert!(count.x >= tile.x + tile.w && count.x + count.w <= area().w);
+        // Option A compact sidebar: no dedicated Inbox row below the scope chips;
+        // the compact Inbox icon-chip sits right-aligned on the scope chip row.
+        assert!(frame.rect_of("Threads avatar").is_none());
+        assert!(frame.rect_of("Thread activity").is_none());
+        let all = frame.node(inbox::ALL).unwrap().rect;
+        let inbox = frame.node(ALL_THREADS).unwrap().rect;
+        assert!((inbox.y - all.y).abs() < 2.0, "{inbox:?} {all:?}");
+        assert!(inbox.x > all.x + all.w);
+        assert!(frame.rect_of("Inbox count").is_some());
     });
-    assert_eq!(roster.keyboard_stops().first(), Some(&ALL_THREADS));
+    let stops = roster.keyboard_stops();
+    let rooms_idx = stops.iter().position(|k| *k == inbox::ROOMS).unwrap();
+    assert_eq!(stops.get(rooms_idx + 1), Some(&ALL_THREADS));
     assert!(roster.focus_queue());
     let tree = crate::panes::explore::accessibility::roster_tree(&roster);
     crate::bots::tests::assert_publishable("Inbox", &tree);
@@ -2869,20 +2874,27 @@ fn zero_waiting_still_has_one_queue_row_and_only_unread_never_hides_it() {
         assert!(frame.node(inbox::NEW_ROOM).is_none());
         assert!(frame.node(inbox::FILTER).is_none());
         let add = frame.node(inbox::ADD).unwrap().rect;
+        let cloud = frame.node(inbox::CLOUD_PODS).unwrap().rect;
+        let options = frame.node(inbox::OPTIONS).unwrap().rect;
         let all = frame.node(inbox::ALL).unwrap().rect;
         let bots = frame.node(inbox::BOTS).unwrap().rect;
+        let inbox = frame.node(ALL_THREADS).unwrap().rect;
         assert_eq!(all.x, frame.node(inbox::TITLE).unwrap().rect.x);
-        assert_eq!(all.x, frame.rect_of("Threads avatar").unwrap().x);
+        assert!(add.x + add.w <= cloud.x && cloud.x + cloud.w <= options.x);
         assert!(add.y + add.h <= all.y);
+        assert!((inbox.y - all.y).abs() < 2.0);
+        assert!(inbox.x > bots.x + bots.w);
         assert!(
             all.w > 30. && all.w < bots.w && all.h == 30.,
             "{all:?} {bots:?}"
         );
         assert!(frame.rect_of("Waiting cards").is_none());
-        assert_eq!(frame.rect_of("Threads avatar").unwrap().w, 36.);
+        assert!(frame.rect_of("Threads avatar").is_none());
+        assert!(frame.rect_of("Inbox count").is_none());
     });
     for (key, words) in [
         (inbox::ADD, Words::ChatsNew),
+        (inbox::CLOUD_PODS, Words::CloudPodsTitle),
         (inbox::OPTIONS, Words::A11yMoreActions),
     ] {
         let (x, y) = roster.with_input_frame(area(), top(), |_, frame| {
@@ -2915,7 +2927,7 @@ fn zero_waiting_still_has_one_queue_row_and_only_unread_never_hides_it() {
                 label.contains(t(roster.lang, Words::QueueAllDone)),
                 "{label}"
             );
-            assert!(frame.rect_of("Thread activity").is_some());
+            assert!(frame.rect_of("Inbox count").is_none());
         });
         assert!(roster.press_key(ALL_THREADS) && roster.take_queue());
         let tree = crate::panes::explore::accessibility::roster_tree(&roster);
@@ -3210,4 +3222,131 @@ fn multi_select_bulk_routines_scans_counts_and_dispatches_toggle() {
             paused: 5
         })
     );
+}
+
+#[test]
+fn compact_bots_header_cloud_button_and_quiet_live_statuses() {
+    let _theme = crate::tests::lock_theme();
+    let home = WorkspaceId::new();
+    let mut roster = BotsRoster::default();
+    let idle = bot(BotId::mint(), home, "IdleBot", false);
+    let working = bot(BotId::mint(), home, "WorkBot", false);
+    let queued = bot(BotId::mint(), home, "QueueBot", false);
+    let paused = bot(BotId::mint(), home, "PausedBot", true);
+    roster.inbox_fixture(
+        home,
+        vec![],
+        vec![],
+        vec![
+            idle.clone(),
+            working.clone(),
+            queued.clone(),
+            paused.clone(),
+        ],
+        0,
+    );
+
+    // Cloud Pods header button renders left of `…` in all tones, carries tooltip, and triggers open.
+    for (tone, tip) in [
+        (CloudPodsTone::Empty, "No Cloud Pods · Click to add a Pod"),
+        (CloudPodsTone::Ready, "1 Pod online · 4 bots hosted"),
+        (CloudPodsTone::Working, "1 Pod online · 1 active"),
+        (CloudPodsTone::Queued, "1 Pod online · 1 queued"),
+        (
+            CloudPodsTone::Warning,
+            "Pod A · Not enough capacity at 9:00 AM",
+        ),
+    ] {
+        roster.set_cloud_pods_indicator(CloudPodsIndicator {
+            pod_count: usize::from(tone != CloudPodsTone::Empty),
+            tone,
+            tooltip: tip.into(),
+        });
+        let (x, y) = roster.with_input_frame(area(), top(), |_, frame| {
+            let add = frame.node(inbox::ADD).unwrap().rect;
+            let cloud = frame.node(inbox::CLOUD_PODS).unwrap().rect;
+            let options = frame.node(inbox::OPTIONS).unwrap().rect;
+            assert!(add.x + add.w <= cloud.x && cloud.x + cloud.w <= options.x);
+            cloud.centre()
+        });
+        let (_, _, label) = roster.rail_tooltip(area(), top(), x, y).unwrap();
+        assert_eq!(label, tip);
+        let mut scene = Scene::new();
+        crate::input_engine::with(|engine| {
+            roster.draw(&mut scene, Affine::IDENTITY, engine, area(), top());
+        });
+    }
+    assert!(roster.press_key(inbox::CLOUD_PODS));
+    assert!(roster.take_cloud_pods());
+    assert!(!roster.take_cloud_pods());
+
+    // Quiet human statuses for hosted bots (`Pod A`, `Pod A · Working`, `Pod A · Queued (#2)`, `Pod A · Paused`).
+    roster.set_bot_cloud_statuses(
+        [
+            (
+                idle.id,
+                BotCloudStatus {
+                    pod_name: "Pod A".into(),
+                    queued: None,
+                },
+            ),
+            (
+                working.id,
+                BotCloudStatus {
+                    pod_name: "Pod A".into(),
+                    queued: None,
+                },
+            ),
+            (
+                queued.id,
+                BotCloudStatus {
+                    pod_name: "Pod A".into(),
+                    queued: Some(2),
+                },
+            ),
+            (
+                paused.id,
+                BotCloudStatus {
+                    pod_name: "Pod A".into(),
+                    queued: None,
+                },
+            ),
+        ]
+        .into(),
+    );
+    roster.activity_read_for_test(
+        vec![BotActivity {
+            bot_id: working.id,
+            chat_id: working.main_chat,
+            state: BotActivityState::Running,
+        }],
+        false,
+        std::time::Instant::now(),
+    );
+    assert_eq!(
+        roster.bot_row_preview(roster.row(idle.id).unwrap()),
+        "Pod A"
+    );
+    assert_eq!(
+        roster.bot_row_preview(roster.row(working.id).unwrap()),
+        "Pod A · Working"
+    );
+    assert_eq!(
+        roster.bot_row_preview(roster.row(queued.id).unwrap()),
+        "Pod A · Queued (#2)"
+    );
+    assert_eq!(
+        roster.bot_row_preview(roster.row(paused.id).unwrap()),
+        "Pod A · Paused"
+    );
+    roster.with_input_frame(area(), top(), |_, frame| {
+        assert_eq!(
+            frame
+                .nodes
+                .iter()
+                .filter(|n| n.name == "Bot last message")
+                .count(),
+            4
+        );
+    });
 }

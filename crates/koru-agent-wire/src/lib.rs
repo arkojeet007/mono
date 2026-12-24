@@ -1311,7 +1311,7 @@ pub enum BotSessionIntent {
 }
 
 /// An account Pod. Only online destinations can be selected.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BotPod {
     pub id: String,
@@ -1320,6 +1320,24 @@ pub struct BotPod {
     pub name: String,
     pub region: String,
     pub desktop: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hosted_count: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hosted_limit: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_limit: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_now: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queued_now: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop_count: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop_limit: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_gb: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_free_mb: Option<u32>,
 }
 
 /// Commands accepted by the account worker. String ids remain strings on this

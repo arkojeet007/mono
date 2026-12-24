@@ -3,12 +3,29 @@ use super::*;
 use koru_recurrence::{OCCURRENCE_PRECISION_MS, PlannedAction, plan_schedule};
 use koru_time_zone::SystemZone;
 
+/// Maximum queue tolerance before an unclaimed scheduled routine expires
+/// waiting behind work slots (15 minutes). Cron Due/Missed checks continue
+/// using `OCCURRENCE_PRECISION_MS` (60 seconds).
+const MAX_QUEUE_DEADLINE_MS: i64 = 15 * 60_000;
+
+fn occurrence_deadline(row: &Routine, at: i64, zone: &SystemZone) -> i64 {
+    let span = row
+        .recurrence
+        .next_after(at, zone)
+        .ok()
+        .flatten()
+        .map(|next| next.instant_ms().saturating_sub(at))
+        .unwrap_or(MAX_QUEUE_DEADLINE_MS);
+    at.saturating_add(span.clamp(OCCURRENCE_PRECISION_MS, MAX_QUEUE_DEADLINE_MS))
+}
+
 pub(super) fn enqueue(
     c: &Connection,
     row: &Routine,
     at: i64,
     manual: bool,
     now: i64,
+    zone: Option<&SystemZone>,
 ) -> Result<Uuid, Error> {
     if !manual {
         let existing:Option<String>=c.query_row("SELECT id FROM routine_occurrences WHERE routine=?1 AND occurrence_ms=?2 AND manual=0",params![row.id.to_string(),at],|r|r.get(0)).optional()?;
@@ -28,7 +45,10 @@ pub(super) fn enqueue(
         return Ok(key);
     }
     let message = Uuid::new_v4();
-    let deadline = (!manual).then(|| at.saturating_add(OCCURRENCE_PRECISION_MS));
+    let deadline = (!manual).then(|| {
+        let fallback = SystemZone::utc();
+        occurrence_deadline(row, at, zone.unwrap_or(&fallback))
+    });
     let mut references = vec![
         serde_json::json!({"routine":row.id,"occurrence":key,"previous_run":previous_run(c,row.id)?}),
     ];
@@ -255,7 +275,7 @@ impl Database {
             for action in plan.actions {
                 let at = match action {
                     PlannedAction::Due { occurrence_ms } => {
-                        enqueue(&tx, &row, occurrence_ms, false, now)?;
+                        enqueue(&tx, &row, occurrence_ms, false, now, Some(zone))?;
                         occurrence_ms
                     }
                     PlannedAction::Missed { occurrence_ms } => {

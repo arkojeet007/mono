@@ -37,8 +37,34 @@ pub(super) fn placement_caption(
     bot: &RosterBot,
     lang: koru_i18n::Lang,
     movement: Option<koru_ai_ui::bot_move::Badge>,
+    cloud: Option<&super::BotCloudStatus>,
+    working: bool,
 ) -> String {
     use koru_ai_ui::bot_move::Badge;
+    let quiet_pod_status = |cloud: &super::BotCloudStatus| -> String {
+        if let Some(pos) = cloud.queued.filter(|p| *p > 0) {
+            return format!(
+                "{} · {}",
+                cloud.pod_name,
+                koru_i18n::fill(t(lang, Words::CloudPodsStateQueued), &[&pos.to_string()])
+            );
+        }
+        if working {
+            return format!(
+                "{} · {}",
+                cloud.pod_name,
+                t(lang, Words::CloudPodsStateWorking)
+            );
+        }
+        if bot
+            .summary
+            .as_ref()
+            .is_some_and(|s| s.open_requests > 0 || s.failed_starts > 0)
+        {
+            return caption(bot, lang);
+        }
+        cloud.pod_name.clone()
+    };
     match movement {
         Some(Badge::Cloud) => "Moving to cloud…".into(),
         Some(Badge::UpgradeToDesktop) => "Upgrading to desktop…".into(),
@@ -49,6 +75,9 @@ pub(super) fn placement_caption(
         Some(Badge::Reconnecting) => "Reconnecting to cloud…".into(),
         Some(Badge::Disconnected) => "Cloud connection lost".into(),
         Some(Badge::Ready | Badge::Desktop) => {
+            if let Some(cloud) = cloud {
+                return quiet_pod_status(cloud);
+            }
             let recent = caption(bot, lang);
             if recent.is_empty() {
                 "Running in the cloud".into()
@@ -56,7 +85,12 @@ pub(super) fn placement_caption(
                 recent
             }
         }
-        None => caption(bot, lang),
+        None => {
+            if let Some(cloud) = cloud {
+                return quiet_pod_status(cloud);
+            }
+            caption(bot, lang)
+        }
     }
 }
 

@@ -36,6 +36,7 @@ pub(crate) struct Routes {
     // Display only. These names cannot authorize a move or reconnect.
     pod_account: Option<(u64, Uuid)>,
     pod_names: BTreeMap<Uuid, String>,
+    pods: Vec<koru_agent_wire::BotPod>,
     // The first item can change even if a new run replaces a cleared one
     // between two reads, leaving the same total.
     pub(crate) pod_reviews: BTreeMap<Uuid, (u64, Option<Uuid>)>,
@@ -352,6 +353,46 @@ impl Routes {
     ) {
         self.pod_account = account;
         self.pod_names = names;
+    }
+
+    pub(crate) fn set_pods(
+        &mut self,
+        account: Option<(u64, Uuid)>,
+        pods: Vec<koru_agent_wire::BotPod>,
+    ) {
+        self.pod_account = account;
+        self.pods = pods;
+    }
+
+    pub(crate) fn pods(
+        &self,
+        account: &koru_agent_wire::AccountState,
+    ) -> &[koru_agent_wire::BotPod] {
+        if Self::signed_in_account(account).is_some_and(|owner| Some(owner) == self.pod_account) {
+            &self.pods
+        } else {
+            &[]
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_pods_for_test(
+        &mut self,
+        account: &koru_agent_wire::AccountState,
+        pods: Vec<koru_agent_wire::BotPod>,
+    ) {
+        let owner = Self::signed_in_account(account);
+        let mut names = BTreeMap::new();
+        for pod in &pods {
+            for bot in &pod.bots {
+                if let Ok(id) = Uuid::parse_str(bot) {
+                    names.insert(id, pod.name.clone());
+                }
+            }
+        }
+        self.pod_account = owner;
+        self.pod_names = names;
+        self.pods = pods;
     }
 
     pub(crate) fn pod_name(

@@ -422,6 +422,15 @@ impl MainView {
                         caret_on,
                         local,
                     ),
+                    TabView::CloudPods(f) => View::draw(
+                        f.as_mut(),
+                        scene,
+                        workspace,
+                        images,
+                        leaf_root,
+                        caret_on,
+                        local,
+                    ),
                     TabView::Feedback(f) => {
                         View::draw(f, scene, workspace, images, leaf_root, caret_on, local)
                     }

@@ -1442,3 +1442,40 @@ fn a_launcher_intent_prints_its_kind_and_nothing_else() {
         assert!(!printed.contains("private") && !printed.contains("somebody"));
     }
 }
+
+#[test]
+fn bot_pod_round_trips_extended_capacity_and_decodes_legacy_six_fields() {
+    let legacy = r#"{"id":"11111111-1111-4111-8111-111111111111","bots":["22222222-2222-4222-8222-222222222222"],"status":"online","name":"Pod A","region":"us","desktop":true}"#;
+    let parsed: BotPod = serde_json::from_str(legacy).expect("legacy 6-field BotPod");
+    assert_eq!(parsed.name, "Pod A");
+    assert_eq!(parsed.hosted_count, None);
+    assert_eq!(parsed.disk_free_mb, None);
+    let reencoded = json(&parsed);
+    assert!(!reencoded.contains("hosted_count"));
+    assert!(!reencoded.contains("disk_free_mb"));
+
+    let extended = BotPod {
+        id: "11111111-1111-4111-8111-111111111111".into(),
+        bots: vec!["22222222-2222-4222-8222-222222222222".into()],
+        status: "online".into(),
+        name: "Pod A".into(),
+        region: "us".into(),
+        desktop: true,
+        hosted_count: Some(12),
+        hosted_limit: Some(30),
+        active_limit: Some(3),
+        active_now: Some(2),
+        queued_now: Some(1),
+        desktop_count: Some(1),
+        desktop_limit: Some(3),
+        disk_gb: Some(6),
+        disk_free_mb: Some(3584),
+    };
+    let encoded = json(&extended);
+    let round_tripped: BotPod = serde_json::from_str(&encoded).expect("extended BotPod");
+    assert!(round_tripped == extended);
+
+    // Unknown fields remain strictly rejected.
+    let bad = r#"{"id":"11111111-1111-4111-8111-111111111111","bots":[],"status":"online","name":"Pod A","region":"us","desktop":true,"unexpected":1}"#;
+    assert!(serde_json::from_str::<BotPod>(bad).is_err());
+}

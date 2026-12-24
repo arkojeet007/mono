@@ -56,11 +56,20 @@ fn destinations(
     pods: Vec<koru_agent_wire::BotPod>,
     modes: MoveModes,
 ) -> Result<(koru_ui::Confirm, Vec<Uuid>)> {
+    use crate::bots::cloud_pods::overlap::{
+        format_disk_gb, pod_capacity_line, pod_desktop_full, pod_is_full, pod_low_disk,
+    };
     use koru_i18n::{Key, t};
+    let lang = crate::format::lang();
     let mut ids = Vec::new();
     let mut rows = Vec::new();
+    let mut any_full: Option<(String, u16, u16, Option<u32>)> = None;
+    let mut any_desktop_full: Option<String> = None;
     for pod in pods {
-        let unavailable = pod.status != "online" || (modes == MoveModes::Desktop && !pod.desktop);
+        let full = pod_is_full(&pod);
+        let desktop_full = pod_desktop_full(&pod);
+        let unavailable =
+            pod.status != "online" || full || (modes == MoveModes::Desktop && desktop_full);
         let id = Uuid::parse_str(&pod.id)
             .ok()
             .filter(|id| !id.is_nil() && id.to_string() == pod.id)
@@ -69,22 +78,54 @@ fn destinations(
             return Err(word(&words::PODS_FAILED));
         }
         ids.push(id);
+        if full && any_full.is_none() {
+            let hosted = crate::bots::cloud_pods::overlap::pod_hosted_count(&pod);
+            let limit = pod.hosted_limit.unwrap_or(hosted);
+            let low_disk_mb = pod_low_disk(&pod).then(|| pod.disk_free_mb.unwrap_or(0));
+            any_full = Some((pod.name.clone(), hosted, limit, low_disk_mb));
+        }
+        if pod.status == "online" && !full && desktop_full && any_desktop_full.is_none() {
+            any_desktop_full = Some(pod.name.clone());
+        }
         let region = pod.region.to_ascii_uppercase();
-        let status = match pod.status.as_str() {
-            "online" if !pod.desktop && modes == MoveModes::Desktop => word(&words::NO_DESKTOP),
-            "online" if !pod.desktop => "Light",
-            "online" => word(&words::POD_ONLINE),
-            "offline" => word(&words::POD_OFFLINE),
-            "held" => word(&words::POD_HELD),
-            "full" => word(&words::POD_FULL),
-            _ => word(&words::POD_UNAVAILABLE),
+        let has_capacity =
+            pod.hosted_limit.is_some() || pod.active_limit.is_some() || pod.disk_free_mb.is_some();
+        let label = if has_capacity
+            && (pod.status == "online" || full)
+            && let Some(cap) = pod_capacity_line(lang, &pod)
+        {
+            if full {
+                format!(
+                    "{} · {} · {region} · {cap}",
+                    pod.name,
+                    word(&words::POD_FULL)
+                )
+            } else if desktop_full && modes == MoveModes::Desktop {
+                format!(
+                    "{} · {} · {region} · {cap}",
+                    pod.name,
+                    word(&words::NO_DESKTOP)
+                )
+            } else {
+                format!("{} · {region} · {cap}", pod.name)
+            }
+        } else {
+            let status = match pod.status.as_str() {
+                "online" if desktop_full && modes == MoveModes::Desktop => word(&words::NO_DESKTOP),
+                "online" if desktop_full => "Light",
+                "online" => word(&words::POD_ONLINE),
+                "offline" => word(&words::POD_OFFLINE),
+                "held" => word(&words::POD_HELD),
+                "full" => word(&words::POD_FULL),
+                _ => word(&words::POD_UNAVAILABLE),
+            };
+            format!("{} · {status} · {region} · {}", pod.name, &pod.id[..8])
         };
-        let label = format!("{} · {status} · {region} · {}", pod.name, &pod.id[..8]);
         rows.push((
             label,
             if unavailable {
                 0
-            } else if pod.desktop && modes == MoveModes::Both {
+            } else if !desktop_full && modes == MoveModes::Both {
                 2
             } else {
                 1
@@ -94,16 +135,47 @@ fn destinations(
     if ids.is_empty() {
         return Err(word(&words::NO_PODS));
     }
-    let lang = crate::format::lang();
-    Ok((
-        dialog.with_review_picker(
+    let all_unavailable = rows.iter().all(|(_, available)| *available == 0);
+    let mut dialog = dialog
+        .with_review_picker(
             1,
             rows,
             t(lang, Key::Back),
             t(lang, Key::BotsReviewSkipToNext),
-        ),
-        ids,
-    ))
+        )
+        .with_review_picker_action(format!("+ {}", t(lang, Key::CloudPodsAddAnotherPod)));
+    if all_unavailable && let Some((pod_name, hosted, limit, low_disk_mb)) = any_full {
+        let notice = if let Some(free_mb) = low_disk_mb {
+            let free = format_disk_gb(free_mb);
+            format!(
+                "{}. {}",
+                koru_i18n::fill(t(lang, Key::CloudPodsLowDiskWarning), &[&pod_name]),
+                koru_i18n::fill(t(lang, Key::CloudPodsLowDiskBody), &[&pod_name, &free])
+            )
+        } else {
+            let hosted_s = hosted.to_string();
+            let limit_s = limit.to_string();
+            format!(
+                "{}. {}",
+                koru_i18n::fill(t(lang, Key::CloudPodsPodFullWarning), &[&pod_name]),
+                koru_i18n::fill(
+                    t(lang, Key::CloudPodsPodFullBody),
+                    &[&pod_name, &hosted_s, &limit_s]
+                )
+            )
+        };
+        dialog = dialog
+            .append_review_notice(&notice)
+            .with_alternative(format!("+ {}", t(lang, Key::CloudPodsAddPod)));
+    } else if modes == MoveModes::Both
+        && let Some(pod_name) = any_desktop_full
+    {
+        dialog = dialog.append_review_notice(&koru_i18n::fill(
+            t(lang, Key::CloudPodsDesktopFullNotice),
+            &[&pod_name],
+        ));
+    }
+    Ok((dialog, ids))
 }
 
 // Never forward titles, content, page references, account IDs or paths. Use
@@ -349,9 +421,12 @@ fn batch_selection(
     modes: MoveModes,
 ) -> Result<String> {
     let id = pod.to_string();
-    let available = pods
-        .iter()
-        .any(|p| p.id == id && p.status == "online" && (light || p.desktop));
+    let available = pods.iter().any(|p| {
+        p.id == id
+            && p.status == "online"
+            && !crate::bots::cloud_pods::overlap::pod_is_full(p)
+            && (light || !crate::bots::cloud_pods::overlap::pod_desktop_full(p))
+    });
     let supported = matches!(
         (light, modes),
         (_, MoveModes::Both) | (true, MoveModes::Light) | (false, MoveModes::Desktop)
@@ -793,7 +868,10 @@ impl MainView {
                     routes.selected(bot),
                     routes.supports_light(),
                     if routes.account_pod() {
-                        !pods.iter().any(|p| p.desktop)
+                        // Keep both mode cards visible so Desktop can be shown
+                        // disabled with a clear explanation while Light remains
+                        // selectable on Desktop-full Pods.
+                        false
                     } else {
                         routes.desktop_full()
                     },

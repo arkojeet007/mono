@@ -36,6 +36,7 @@
 pub(crate) mod allowance;
 pub(crate) mod artifacts;
 pub(crate) mod catalog;
+pub(crate) mod cloud_pods;
 pub(crate) mod creation;
 pub(crate) mod faces;
 

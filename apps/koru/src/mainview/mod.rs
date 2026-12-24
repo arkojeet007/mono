@@ -87,6 +87,7 @@ mod canvas_runs;
 pub(crate) mod chat_requests;
 pub(crate) mod chat_status;
 pub(crate) mod chats_window;
+mod cloud_pods;
 pub(crate) use chat_status::thread_unread;
 mod chrome_debug;
 mod chrome_focus;
@@ -865,6 +866,7 @@ pub struct MainView {
     /// tab, and its one read off the window thread (`bots::labels`).
     bot_labels: crate::bots::labels::ChatLabels,
     bot_roster_action: Option<(koru_ai_core::bots::BotId, u64, MenuAction)>,
+    cloud_pods_sync: cloud_pods::SyncCache,
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
     cloud_check: Option<cloud_setup::Check>,
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
@@ -2180,6 +2182,7 @@ impl MainView {
             document_previews: Default::default(),
             bot_labels: crate::bots::labels::ChatLabels::default(),
             bot_roster_action: None,
+            cloud_pods_sync: cloud_pods::SyncCache::default(),
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             cloud_check: None,
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
@@ -5472,7 +5475,10 @@ impl MainView {
                     .is_some_and(|control| control.enabled),
                 (
                     None,
-                    MenuAction::BotArchived(_) | MenuAction::OpenTrash | MenuAction::BotRooms,
+                    MenuAction::BotArchived(_)
+                    | MenuAction::OpenTrash
+                    | MenuAction::BotRooms
+                    | MenuAction::CloudPods { .. },
                 ) => true,
                 (
                     Some(bot),
@@ -12942,6 +12948,7 @@ impl MainView {
             TabView::NewTab(n) => View::mouse_down(n.as_mut(), doc, lx, ly, ctrl),
             TabView::BotQueue(f) => View::mouse_down(f.as_mut(), doc, lx, ly, ctrl),
             TabView::BotMetrics(f) => View::mouse_down(f.as_mut(), doc, lx, ly, ctrl),
+            TabView::CloudPods(f) => View::mouse_down(f.as_mut(), doc, lx, ly, ctrl),
             TabView::Feedback(f) => View::mouse_down(f, doc, lx, ly, ctrl),
             TabView::CodeHome(c) => View::mouse_down(c, doc, lx, ly, ctrl),
             TabView::CodeWorktree(c) => View::mouse_down(c, doc, lx, ly, ctrl),
@@ -13331,6 +13338,7 @@ impl MainView {
             TabView::NewTab(n) => View::mouse_up(n.as_mut(), doc),
             TabView::BotQueue(f) => View::mouse_up(f.as_mut(), doc),
             TabView::BotMetrics(f) => View::mouse_up(f.as_mut(), doc),
+            TabView::CloudPods(f) => View::mouse_up(f.as_mut(), doc),
             TabView::Feedback(f) => View::mouse_up(f, doc),
             TabView::CodeHome(c) => View::mouse_up(c, doc),
             TabView::CodeWorktree(c) => View::mouse_up(c, doc),
@@ -14152,6 +14160,7 @@ impl View for MainView {
                     | TabView::CodeWorktree(_)
                     | TabView::CodeFile(_)
                     | TabView::BotMetrics(_)
+                    | TabView::CloudPods(_)
                     | TabView::Home(_)
                     | TabView::NewTab(_) => false,
                     TabView::BotQueue(page) => View::context_menu(page.as_mut(), doc, lx, ly),
@@ -14487,6 +14496,7 @@ impl View for MainView {
             TabView::NewTab(n) => View::mouse_double_click(n.as_mut(), doc, lx, ly),
             TabView::BotQueue(f) => View::mouse_double_click(f.as_mut(), doc, lx, ly),
             TabView::BotMetrics(f) => View::mouse_double_click(f.as_mut(), doc, lx, ly),
+            TabView::CloudPods(f) => View::mouse_double_click(f.as_mut(), doc, lx, ly),
             TabView::Feedback(f) => View::mouse_double_click(f, doc, lx, ly),
             TabView::CodeHome(c) => View::mouse_double_click(c, doc, lx, ly),
             TabView::CodeWorktree(c) => View::mouse_double_click(c, doc, lx, ly),
@@ -14759,6 +14769,7 @@ impl View for MainView {
             TabView::NewTab(n) => View::scroll_by(n.as_mut(), delta),
             TabView::BotQueue(f) => View::scroll_by(f.as_mut(), delta),
             TabView::BotMetrics(f) => View::scroll_by(f.as_mut(), delta),
+            TabView::CloudPods(f) => View::scroll_by(f.as_mut(), delta),
             TabView::Feedback(f) => View::scroll_by(f, delta),
             TabView::CodeHome(c) => View::scroll_by(c, delta),
             TabView::CodeWorktree(c) => View::scroll_by(c, delta),
@@ -15126,6 +15137,7 @@ impl View for MainView {
                 TabView::NewTab(n) => View::cursor_icon(n.as_ref()),
                 TabView::BotQueue(f) => View::cursor_icon(f.as_ref()),
                 TabView::BotMetrics(f) => View::cursor_icon(f.as_ref()),
+                TabView::CloudPods(f) => View::cursor_icon(f.as_ref()),
                 TabView::Feedback(f) => View::cursor_icon(f),
                 TabView::CodeHome(c) => View::cursor_icon(c),
                 TabView::CodeWorktree(c) => View::cursor_icon(c),
@@ -15411,6 +15423,7 @@ impl View for MainView {
                     TabView::NewTab(n) => View::invalidate(n.as_mut()),
                     TabView::BotQueue(f) => View::invalidate(f.as_mut()),
                     TabView::BotMetrics(f) => View::invalidate(f.as_mut()),
+                    TabView::CloudPods(f) => View::invalidate(f.as_mut()),
                     TabView::Feedback(f) => View::invalidate(f),
                     TabView::CodeHome(c) => View::invalidate(c),
                     TabView::CodeWorktree(c) => View::invalidate(c),
@@ -20397,6 +20410,7 @@ impl MainView {
             TabView::NewTab(n) => View::key(n.as_mut(), doc, key, text, mods),
             TabView::BotQueue(f) => View::key(f.as_mut(), doc, key, text, mods),
             TabView::BotMetrics(f) => View::key(f.as_mut(), doc, key, text, mods),
+            TabView::CloudPods(f) => View::key(f.as_mut(), doc, key, text, mods),
             TabView::Feedback(f) => View::key(f, doc, key, text, mods),
             TabView::CodeHome(c) => View::key(c, doc, key, text, mods),
             TabView::CodeWorktree(c) => View::key(c, doc, key, text, mods),
@@ -22986,6 +23000,7 @@ impl MainView {
             TabView::NewTab(n) => View::mouse_move(n.as_mut(), lx, ly),
             TabView::BotQueue(f) => View::mouse_move(f.as_mut(), lx, ly),
             TabView::BotMetrics(f) => View::mouse_move(f.as_mut(), lx, ly),
+            TabView::CloudPods(f) => View::mouse_move(f.as_mut(), lx, ly),
             TabView::Feedback(f) => View::mouse_move(f, lx, ly),
             TabView::CodeHome(c) => View::mouse_move(c, lx, ly),
             TabView::CodeWorktree(c) => View::mouse_move(c, lx, ly),
