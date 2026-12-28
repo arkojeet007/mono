@@ -156,12 +156,13 @@ class RootArguments(unittest.TestCase):
     def test_unknown_duplicate_extra_and_empty_arguments_have_no_effects(self):
         for args in [
             ("root", "--invalid"), ("root", "--mcp", "--invalid"),
-            ("root", "", "--invalid"), ("root", "one", "two"),
+            ("root", "", "--invalid"), ("root", "--mcp", "one", "two"),
+            ("root", "one", "two", "--mcp"),
             ("root", "--mcp", "--mcp"), ("root-stop", "--mcp"),
-            ("root-open", "one", "two"), ("mcp-add", "unsafe&name"),
-            ("mcp-add", "one", "two"),
+            ("mcp-add", "unsafe&name"), ("mcp-add", "one", "two"),
         ]:
             with self.subTest(args=args):
+                self.log.unlink(missing_ok=True)
                 result = self.run_launcher(*args)
                 self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
                 self.assertNotIn("TEST_SETUP", result.stdout)
@@ -174,6 +175,21 @@ class RootArguments(unittest.TestCase):
             result = self.run_launcher(verb, path)
             self.assert_ok(result)
             self.assertIn(f"TEST_ACTION={action};ROOT={path}", result.stdout)
+
+    def test_multiple_roots_build_first_and_open_or_stop_each_path(self):
+        first = str(self.repo / "root one") + "\\"
+        second = str(self.repo / "root two") + "\\"
+        result = self.run_launcher("root", first, second)
+        self.assert_ok(result)
+        self.assertIn("TEST_LAUNCH_ROOT=" + first, result.stdout)
+        self.assertIn("TEST_ACTION=Open;ROOT=" + second, result.stdout)
+        self.assertEqual(len(self.calls("cargo")), 1)
+        for verb, action in [("root-open", "Open"), ("root-stop", "Stop")]:
+            with self.subTest(verb=verb):
+                result = self.run_launcher(verb, first, second)
+                self.assert_ok(result)
+                self.assertIn(f"TEST_ACTION={action};ROOT={first}", result.stdout)
+                self.assertIn(f"TEST_ACTION={action};ROOT={second}", result.stdout)
 
     def test_client_failure_is_named_and_prevents_launch(self):
         self.env["TEST_FAIL"] = "claude"

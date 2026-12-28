@@ -31,10 +31,7 @@ fn a_path_is_relative_to_the_folder_and_never_leaves_it() {
 /// prefix, and its name is its last part.
 #[test]
 fn a_folder_is_named_and_placed_as_a_person_reads_it() {
-    assert_eq!(
-        shown(Path::new(r"\\?\D:\projects\koru-docs")),
-        r"D:\projects\koru-docs"
-    );
+    assert_eq!(shown(Path::new(r"\\?\D:\work\notes")), r"D:\work\notes");
     assert_eq!(shown(Path::new(r"\\?\UNC\server\share")), r"\\server\share");
     assert_eq!(folder_name(Path::new("/home/me/notes")), "notes");
 }

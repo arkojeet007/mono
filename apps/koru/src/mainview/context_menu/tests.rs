@@ -1989,6 +1989,7 @@ fn every_built_menu() -> Vec<(&'static str, Vec<MenuAction>)> {
         ("a deleted workspace", workspace_items(false, false, true)),
         ("a profile", profile_items()),
         ("the window", window_items(false, false, false)),
+        #[cfg(windows)]
         ("arrange", arrange_items()),
         ("new shell", shell_plus_items()),
         ("new agent", agent_plus_items()),
