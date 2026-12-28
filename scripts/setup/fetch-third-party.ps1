@@ -78,7 +78,21 @@ function Get-Verified([string]$Url, [string]$Sha, [string]$Out, [string]$What) {
     $part = "$Out.part"
     Write-Host "[third-party] downloading $What"
     $ProgressPreference = 'SilentlyContinue'
-    Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $part
+    $maxAttempts = 5
+    for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+        try {
+            Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $part
+            break
+        } catch {
+            Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath $part
+            if ($attempt -ge $maxAttempts) {
+                Write-Host "[third-party] failed to download $What after $maxAttempts attempts: $($_.Exception.Message)"
+                return $false
+            }
+            Write-Host "[third-party] download of $What failed (attempt $attempt/$maxAttempts): $($_.Exception.Message); retrying..."
+            Start-Sleep -Seconds ($attempt * 2)
+        }
+    }
     $have = Get-Sha256 $part
     if ($have -ne $Sha) {
         Remove-Item -Force -LiteralPath $part

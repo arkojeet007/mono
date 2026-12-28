@@ -166,38 +166,74 @@ fn interactive_shell(root: &Path) -> CreateSession {
     }
 }
 
-fn render_contains(subscription: &Subscription, marker: &str) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+fn render_contains(
+    client: &SessionClient,
+    session_id: SessionId,
+    lease: koru_session_protocol::ControllerLeaseToken,
+    subscription: &Subscription,
+    marker: &str,
+) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut last_text = String::new();
+    let mut updates = 0usize;
+    let mut gaps = 0usize;
     while Instant::now() < deadline {
         if let Ok(SubscriptionUpdate::Render { update }) =
             subscription.recv_timeout(Duration::from_millis(250))
         {
-            let text = match update {
-                RenderUpdate::Snapshot { snapshot } => snapshot.rows,
-                RenderUpdate::Delta { delta } => delta.rows,
-                RenderUpdate::Gap { .. } => Vec::new(),
+            updates += 1;
+            if matches!(update, RenderUpdate::Gap { .. }) {
+                gaps += 1;
+                let _ = client.recover_snapshot(session_id, lease);
+                continue;
             }
-            .into_iter()
-            .flat_map(|row| row.cells)
-            .map(|cell| cell.text)
-            .collect::<String>();
+            let text = render_text(&update);
             if text.contains(marker) {
                 return;
             }
+            if !text.trim().is_empty() {
+                last_text = text;
+            }
         }
     }
-    panic!("raw terminal render did not contain its fixture marker")
+    panic!(
+        "raw terminal render did not contain its fixture marker {marker:?} (updates={updates}, gaps={gaps}, last_text={last_text:?})"
+    )
 }
 
-fn render_reaches_size(subscription: &Subscription, expected: GridSize) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+fn wait_for_shell_prompt(
+    client: &SessionClient,
+    session_id: SessionId,
+    lease: koru_session_protocol::ControllerLeaseToken,
+    subscription: &Subscription,
+) {
+    // Wait for Windows PowerShell (and PSReadLine) to finish initializing its
+    // console mode and draw its prompt before writing stdin into ConPTY.
+    #[cfg(windows)]
+    render_contains(client, session_id, lease, subscription, "> ");
+    #[cfg(not(windows))]
+    let _ = (client, session_id, lease, subscription);
+}
+
+fn render_reaches_size(
+    client: &SessionClient,
+    session_id: SessionId,
+    lease: koru_session_protocol::ControllerLeaseToken,
+    subscription: &Subscription,
+    expected: GridSize,
+) {
+    let deadline = Instant::now() + Duration::from_secs(20);
     while Instant::now() < deadline {
-        if let Ok(SubscriptionUpdate::Render {
-            update: RenderUpdate::Snapshot { snapshot },
-        }) = subscription.recv_timeout(Duration::from_millis(250))
-            && snapshot.size == expected
+        if let Ok(SubscriptionUpdate::Render { update }) =
+            subscription.recv_timeout(Duration::from_millis(250))
         {
-            return;
+            match update {
+                RenderUpdate::Snapshot { snapshot } if snapshot.size == expected => return,
+                RenderUpdate::Gap { .. } => {
+                    let _ = client.recover_snapshot(session_id, lease);
+                }
+                _ => {}
+            }
         }
     }
     panic!("raw terminal render did not acknowledge its resized grid")
@@ -719,6 +755,7 @@ fn built_in_raw_profiles_are_resolved_by_the_host_not_bare_terminal_argv() {
         2,
     )
     .unwrap();
+    wait_for_shell_prompt(&client, session.id, lease.token, &render);
     #[cfg(windows)]
     let marker = "echo KORU_HOST_RESOLVED_RAW\r";
     #[cfg(unix)]
@@ -732,7 +769,13 @@ fn built_in_raw_profiles_are_resolved_by_the_host_not_bare_terminal_argv() {
         },
     )
     .unwrap();
-    render_contains(&render, "KORU_HOST_RESOLVED_RAW");
+    render_contains(
+        &client,
+        session.id,
+        lease.token,
+        &render,
+        "KORU_HOST_RESOLVED_RAW",
+    );
     send_raw(&client, session.id, lease.token, RawCommand::Terminate).unwrap();
     drop(render);
     wait_until_absent(&client, session.id);
@@ -755,6 +798,7 @@ fn raw_surface_types_detaches_reconnects_and_terminates_on_an_isolated_host() {
     )
     .unwrap();
     let (mut sender, receive) = channel();
+    wait_for_shell_prompt(&client, session.id, lease.token, &render);
     #[cfg(windows)]
     let first = "echo KORU_RAW_FIRST\r";
     #[cfg(unix)]
@@ -767,7 +811,7 @@ fn raw_surface_types_detaches_reconnects_and_terminates_on_an_isolated_host() {
         lease.token,
         first,
     );
-    render_contains(&render, "KORU_RAW_FIRST");
+    render_contains(&client, session.id, lease.token, &render, "KORU_RAW_FIRST");
 
     let resized = GridSize::new(100, 30).unwrap();
     send_raw(
@@ -777,7 +821,7 @@ fn raw_surface_types_detaches_reconnects_and_terminates_on_an_isolated_host() {
         RawCommand::Resize { size: resized },
     )
     .unwrap();
-    render_reaches_size(&render, resized);
+    render_reaches_size(&client, session.id, lease.token, &render, resized);
     #[cfg(windows)]
     let after_resize = "echo KORU_RAW_AFTER_RESIZE\r";
     #[cfg(unix)]
@@ -790,7 +834,13 @@ fn raw_surface_types_detaches_reconnects_and_terminates_on_an_isolated_host() {
         lease.token,
         after_resize,
     );
-    render_contains(&render, "KORU_RAW_AFTER_RESIZE");
+    render_contains(
+        &client,
+        session.id,
+        lease.token,
+        &render,
+        "KORU_RAW_AFTER_RESIZE",
+    );
 
     client.detach(session.id, lease.token).unwrap();
     client.disconnect();
@@ -819,7 +869,13 @@ fn raw_surface_types_detaches_reconnects_and_terminates_on_an_isolated_host() {
         replacement_lease.token,
         second,
     );
-    render_contains(&replacement_render, "KORU_RAW_SECOND");
+    render_contains(
+        &replacement,
+        session.id,
+        replacement_lease.token,
+        &replacement_render,
+        "KORU_RAW_SECOND",
+    );
 
     sender.terminate();
     assert!(matches!(receive.recv().unwrap(), BackendCommand::Terminate));
@@ -1121,22 +1177,42 @@ impl RecoveryRig {
     /// stamped with `epoch` count; a frame stamped otherwise is what
     /// `observe_render` drops in the real loop, so it is skipped here too.
     fn wait_rendered(&self, epoch: u64, marker: &str) -> RenderUpdate {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut last_text = String::new();
+        let mut updates = 0usize;
+        let mut gaps = 0usize;
         while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
             match self.commands.recv_timeout(remaining) {
                 Ok(BackendCommand::ObservedRender {
                     epoch: observed,
                     update,
                 }) if observed == epoch => {
-                    if render_text(&update).contains(marker) {
+                    updates += 1;
+                    if matches!(update, RenderUpdate::Gap { .. }) {
+                        gaps += 1;
+                        if let Some(current) = self.active.as_ref() {
+                            let _ = self
+                                .connection
+                                .client
+                                .recover_snapshot(current.session_id, current.lease.token);
+                        }
+                        continue;
+                    }
+                    let text = render_text(&update);
+                    if text.contains(marker) {
                         return update;
+                    }
+                    if !text.trim().is_empty() {
+                        last_text = text;
                     }
                 }
                 Ok(_) => {}
                 Err(_) => break,
             }
         }
-        panic!("the render stream never showed {marker}")
+        panic!(
+            "the render stream never showed {marker} (updates={updates}, gaps={gaps}, last_text={last_text:?})"
+        )
     }
 
     /// Force a fresh full snapshot and wait for it: deltas carry only damaged
@@ -1147,7 +1223,7 @@ impl RecoveryRig {
             .client
             .recover_snapshot(current.session_id, current.lease.token)
             .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(20);
         while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
             match self.commands.recv_timeout(remaining) {
                 Ok(BackendCommand::ObservedRender {
@@ -1188,6 +1264,8 @@ fn a_transport_drop_with_the_host_alive_resumes_the_raw_attachment_quietly() {
         .unwrap();
     rig.attach(session.id);
     let first_epoch = rig.active.as_ref().unwrap().epoch;
+    #[cfg(windows)]
+    rig.wait_rendered(first_epoch, "> ");
     send_raw(
         &rig.connection.client,
         session.id,
@@ -1678,6 +1756,13 @@ fn two_connections_drive_two_sessions_at_once_on_an_isolated_host() {
     .expect("a second connection attaches a different session while the first holds its own");
 
     let (mut sender, receive) = channel();
+    wait_for_shell_prompt(&first_client, first.id, first_lease.token, &first_render);
+    wait_for_shell_prompt(
+        &second_client,
+        second.id,
+        second_lease.token,
+        &second_render,
+    );
     #[cfg(windows)]
     let (one, two) = ("echo KORU_LANE_ONE\r", "echo KORU_LANE_TWO\r");
     #[cfg(unix)]
@@ -1698,8 +1783,20 @@ fn two_connections_drive_two_sessions_at_once_on_an_isolated_host() {
         second_lease.token,
         two,
     );
-    render_contains(&first_render, "KORU_LANE_ONE");
-    render_contains(&second_render, "KORU_LANE_TWO");
+    render_contains(
+        &first_client,
+        first.id,
+        first_lease.token,
+        &first_render,
+        "KORU_LANE_ONE",
+    );
+    render_contains(
+        &second_client,
+        second.id,
+        second_lease.token,
+        &second_render,
+        "KORU_LANE_TWO",
+    );
 
     // One connection cannot take the other's session while it is held.
     assert!(
