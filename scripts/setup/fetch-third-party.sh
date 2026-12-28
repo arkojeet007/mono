@@ -93,7 +93,20 @@ mkdir -p "$downloads" "$marks"
 # a file that a later run takes for the real one.
 get_verified() { # url sha out what
   echo "[third-party] downloading $4"
-  curl -fsSL -o "$3.part" "$1"
+  local attempt=1 max_attempts=5
+  while true; do
+    if curl -fsSL --connect-timeout 20 --max-time 120 -o "$3.part" "$1"; then
+      break
+    fi
+    rm -f "$3.part"
+    if [ "$attempt" -ge "$max_attempts" ]; then
+      echo "[third-party] failed to download $4 after $max_attempts attempts" >&2
+      return 1
+    fi
+    echo "[third-party] download of $4 failed (attempt $attempt/$max_attempts); retrying..." >&2
+    sleep $((attempt * 2))
+    attempt=$((attempt + 1))
+  done
   local have
   have="$(sha256 "$3.part")"
   if [ "$have" != "$2" ]; then
