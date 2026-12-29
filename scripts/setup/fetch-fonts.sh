@@ -193,8 +193,22 @@ fetch() {
     return
   fi
   echo "fetch   $name"
-  # -f so an HTML error page is never written out as a .ttf
-  curl -fLsS "$url" -o "$part"
+  # -f so an HTML error page is never written out as a .ttf; retry transient
+  # HTTP 503/network errors when many CI jobs fetch from GitHub concurrently.
+  local attempt=1 max_attempts=5
+  while true; do
+    if curl -fLsS --connect-timeout 20 --max-time 120 "$url" -o "$part"; then
+      break
+    fi
+    rm -f "$part"
+    if [ "$attempt" -ge "$max_attempts" ]; then
+      echo "failed  $name (download failed after $max_attempts attempts)" >&2
+      return 1
+    fi
+    echo "retry   $name (attempt $attempt/$max_attempts)" >&2
+    sleep $((attempt * 2))
+    attempt=$((attempt + 1))
+  done
   if ! verify_manifest_font "$name" "$part"; then
     rm -f "$part"
     echo "refuse  $name (downloaded bytes do not match scripts/setup/fonts.manifest)" >&2

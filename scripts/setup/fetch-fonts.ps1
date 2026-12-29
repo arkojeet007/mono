@@ -265,7 +265,20 @@ foreach ($name in $fonts.Keys) {
         continue
     }
     Write-Host "fetch   $name"
-    Invoke-WebRequest -Uri $fonts[$name] -OutFile $part -UseBasicParsing
+    $maxAttempts = 5
+    for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+        try {
+            Invoke-WebRequest -Uri $fonts[$name] -OutFile $part -UseBasicParsing
+            break
+        } catch {
+            Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath $part
+            if ($attempt -ge $maxAttempts) {
+                throw "$name download failed after $maxAttempts attempts: $($_.Exception.Message)"
+            }
+            Write-Host "retry   $name (attempt $attempt/$maxAttempts): $($_.Exception.Message)"
+            Start-Sleep -Seconds ($attempt * 2)
+        }
+    }
     if (-not (Test-ManifestFont -Name $name -Path $part)) {
         Remove-Item -Force -LiteralPath $part
         throw "$name downloaded bytes do not match scripts/setup/fonts.manifest"
