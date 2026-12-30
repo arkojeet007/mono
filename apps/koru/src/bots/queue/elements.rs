@@ -58,6 +58,59 @@ impl Leaf for Complete {
     }
 }
 
+struct CenteredNote {
+    text: String,
+    width: f32,
+    height: f32,
+}
+
+impl CenteredNote {
+    fn new(text: impl Into<String>, max_width: f32) -> Self {
+        let text = text.into();
+        let width = max_width.max(1.);
+        let height = crate::input_engine::with(|engine| {
+            engine
+                .simple_layout_wrapped_centered(&text, koru_draw::theme::role::row(), width)
+                .height()
+        });
+        Self {
+            text,
+            width,
+            height,
+        }
+    }
+}
+
+impl Leaf for CenteredNote {
+    fn measure(&self, _: Option<f32>) -> (f32, f32) {
+        (self.width, self.height)
+    }
+
+    fn paint(
+        &self,
+        scene: &mut Scene,
+        root: Affine,
+        engine: &mut TextEngine,
+        at: Rect,
+        cx: &FrameCx,
+        _: ElState,
+    ) {
+        let layout = engine.simple_layout_wrapped_centered(
+            &self.text,
+            koru_draw::theme::role::row(),
+            at.w.max(1.),
+        );
+        koru_draw::scene::draw_layout(
+            scene,
+            root,
+            &layout,
+            at.x,
+            at.y,
+            Some(Ink::Secondary.of(cx.palette())),
+        );
+    }
+}
+
 pub(super) fn pitch(quiet: bool) -> f32 {
     let ui = koru_draw::theme::role::ui().metrics.line_height;
     if quiet {
@@ -856,14 +909,30 @@ impl Page<'_> {
         } else if n == 0 && !v.search.borrow().raw_text().trim().is_empty() {
             page = page.child(note(w(ThreadNone)));
         } else if n == 0 {
+            let hint_text = w(QueueEmptyHint);
             let mut empty = col("Empty queue")
                 .items_center()
                 .gap(Space::S5)
                 .child(leaf("Caught up", Complete).decorative())
                 .child(
-                    page_title(w(QueueNothing))
-                        .named("Empty queue title")
-                        .max_w(Length::Runtime(self.width, "available title width")),
+                    col("Empty queue heading")
+                        .items_center()
+                        .gap(Space::S2)
+                        .child(
+                            page_title(w(QueueNothing))
+                                .named("Empty queue title")
+                                .max_w(Length::Runtime(self.width, "available title width")),
+                        )
+                        .child(
+                            leaf(
+                                "Empty queue description",
+                                CenteredNote::new(hint_text, self.width.min(380.)),
+                            )
+                            .semantic()
+                            .id(Id::surface("waiting", "empty-hint"))
+                            .semantics(Role::Group)
+                            .name(QueueEmptyHint),
+                        ),
                 );
             if s.answered != 0 || s.read != 0 {
                 empty = empty.child(

@@ -52,11 +52,15 @@ pub(super) struct FirstBot {
     pub(super) dialog: Option<Box<NewBotDialog>>,
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
     pub(super) cloud_prompt: bool,
-    /// **The modal dialog put aside while its agents are set up** (Steven,
-    /// 2026-12-03: "When I click manage, it opens settings and also opens
-    /// the old new bot page"): its draft — name, face, agent — for the
-    /// workspace it was opened in. *New bot* there brings it back as it was.
+    /// The modal dialog put aside while its agents are set up (or while a
+    /// tracked terminal sign-in / update tab runs): its draft — name, face,
+    /// agent — for the workspace it was opened in. *New bot* there brings it
+    /// back as it was.
     pub(super) parked: Option<(Box<NewBotDialog>, koru_store_core::ids::WorkspaceId)>,
+    /// Tracked terminal key (`sign-in:<key>` or `update:<key>`) that parked
+    /// the modal dialog so the user could finish an interactive CLI step;
+    /// once that terminal session ends, the parked modal reopens automatically.
+    pub(super) terminal_return: Option<String>,
     /// **The embedded *New bot* surface** shown in the content area when the
     /// workspace has no Bots yet, paired with the workspace it was created for.
     /// `RefCell` lets read-only accessibility and cursor queries lazily seed it
@@ -144,7 +148,7 @@ impl MainView {
         self.menu = None;
         self.place_chooser = None;
         self.tooltip.clear();
-        let dialog = match reused {
+        let mut dialog = match reused {
             Some(mut dialog) => {
                 dialog.set_viewport(self.viewport);
                 dialog
@@ -156,6 +160,9 @@ impl MainView {
                 self.viewport,
             )),
         };
+        let actions = self.new_bot_runtime_actions(&dialog);
+        dialog.set_runtime_actions(actions);
+        self.first_bot.terminal_return = None;
         self.first_bot.dialog = Some(dialog);
         // The picked face moves from the dialog's first frame: the clock is
         // told the dialog stands now, not at the next pass.
@@ -230,6 +237,38 @@ impl MainView {
                 }
                 self.open_settings_page(koru_settings_ui::PageId::AgentProviders)
             }
+            Outcome::SignInAgent(key) => match crate::agent_sign_in::start(&key) {
+                crate::agent_sign_in::StartResult::StartedInBackground => {
+                    self.sync_agent_providers();
+                    self.sync_open_new_bot_actions();
+                    true
+                }
+                crate::agent_sign_in::StartResult::NeedsTerminal => {
+                    self.park_new_bot_for_terminal(format!("sign-in:{key}"));
+                    self.run_agent_sign_in(&key)
+                }
+                crate::agent_sign_in::StartResult::Unavailable => false,
+            },
+            Outcome::SignInAgentTerminal(key) => {
+                self.park_new_bot_for_terminal(format!("sign-in:{key}"));
+                self.sign_in_agent_in_terminal(&key)
+            }
+            Outcome::OpenAgentSignIn(key) => self.open_agent_sign_in_page(&key),
+            Outcome::CancelAgentSignIn(key) => {
+                let changed = self.cancel_agent_sign_in(&key);
+                self.sync_open_new_bot_actions();
+                changed
+            }
+            Outcome::UpdateAgent(key) => {
+                if self.update_agent_cli_or_check(&key) {
+                    self.sync_agent_providers();
+                    self.sync_open_new_bot_actions();
+                    true
+                } else {
+                    self.park_new_bot_for_terminal(format!("update:{key}"));
+                    self.run_agent_update(&key)
+                }
+            }
         }
     }
 
@@ -259,6 +298,139 @@ impl MainView {
                 }
                 self.open_settings_page(koru_settings_ui::PageId::AgentProviders)
             }
+            Outcome::SignInAgent(key) => {
+                let changed = self.sign_in_agent(&key);
+                self.sync_open_new_bot_actions();
+                changed
+            }
+            Outcome::SignInAgentTerminal(key) => {
+                let changed = self.sign_in_agent_in_terminal(&key);
+                self.sync_open_new_bot_actions();
+                changed
+            }
+            Outcome::OpenAgentSignIn(key) => self.open_agent_sign_in_page(&key),
+            Outcome::CancelAgentSignIn(key) => {
+                let changed = self.cancel_agent_sign_in(&key);
+                self.sync_open_new_bot_actions();
+                changed
+            }
+            Outcome::UpdateAgent(key) => {
+                let changed = self.update_agent(&key);
+                self.sync_open_new_bot_actions();
+                changed
+            }
+        }
+    }
+
+    /// Park the modal *New bot* dialog while a tracked terminal sign-in or
+    /// update tab runs so the terminal is not hidden behind the modal scrim.
+    fn park_new_bot_for_terminal(&mut self, tracked_key: String) {
+        if let Some(dialog) = self.first_bot.dialog.take()
+            && let Some(home) = dialog.home().or_else(|| {
+                self.current_workspace()
+                    .map(|id| koru_store_core::ids::WorkspaceId::from_uuid(id.as_uuid()))
+            })
+        {
+            self.first_bot.parked = Some((dialog, home));
+            self.first_bot.terminal_return = Some(tracked_key);
+        }
+    }
+
+    /// Bring a modal *New bot* dialog back once the terminal tab it parked for
+    /// finishes, provided the window is still on that draft's workspace with
+    /// no other modal in front.
+    pub(super) fn reopen_parked_new_bot_after_terminal(&mut self) -> bool {
+        let Some(_tracked) = self.first_bot.terminal_return.take() else {
+            return false;
+        };
+        if self.new_bot_open() || self.blockers() != Blockers::None {
+            return false;
+        }
+        let current = self
+            .current_workspace()
+            .map(|id| koru_store_core::ids::WorkspaceId::from_uuid(id.as_uuid()));
+        let matches_home = self
+            .first_bot
+            .parked
+            .as_ref()
+            .is_some_and(|(_, home)| current == Some(*home));
+        if matches_home {
+            self.open_new_bot_dialog()
+        } else {
+            false
+        }
+    }
+
+    /// Compute live local sign-in and update actions for `dialog`'s selected
+    /// agent from the shared sign-in engine and CLI updater state.
+    pub(super) fn new_bot_runtime_actions(
+        &self,
+        dialog: &NewBotDialog,
+    ) -> new_bot::AgentRuntimeActions {
+        let Some(key) = dialog.selected_agent_key() else {
+            return new_bot::AgentRuntimeActions::default();
+        };
+        let key = key.as_str();
+        let sign_in = crate::agent_sign_in::view(key);
+        let update = if let Some(offer) = self.agent_cli_update(key) {
+            Some(new_bot::AgentUpdateState {
+                versions: Some((offer.installed, offer.latest)),
+                running: offer.running || self.agent_cli_updating(key),
+            })
+        } else if self.agent_cli_updating(key) || self.terminal_agent_update_running(key) {
+            Some(new_bot::AgentUpdateState {
+                versions: None,
+                running: true,
+            })
+        } else if dialog.agent_needs_update()
+            && (koru_cli_updates::catalogue::known(key).is_some()
+                || koru_session_profiles::MANAGED_PROVIDER_REGISTRATIONS
+                    .iter()
+                    .any(|reg| reg.kind == key && reg.update_command.is_some()))
+        {
+            Some(new_bot::AgentUpdateState {
+                versions: None,
+                running: false,
+            })
+        } else {
+            None
+        };
+        new_bot::AgentRuntimeActions {
+            can_sign_in: sign_in.can_sign_in,
+            signing_in: sign_in.signing_in,
+            sign_in_url_ready: sign_in.url_ready,
+            sign_in_failed: sign_in.failed,
+            sign_in_terminal: sign_in.terminal_fallback,
+            update,
+        }
+    }
+
+    fn sync_open_new_bot_actions(&mut self) {
+        if let Some(dialog) = self.first_bot.dialog.take() {
+            let actions = self.new_bot_runtime_actions(&dialog);
+            let mut dialog = dialog;
+            dialog.set_runtime_actions(actions);
+            self.first_bot.dialog = Some(dialog);
+        }
+        let taken = self.first_bot.embedded.borrow_mut().take();
+        if let Some((mut dialog, ws)) = taken {
+            let actions = self.new_bot_runtime_actions(&dialog);
+            dialog.set_runtime_actions(actions);
+            *self.first_bot.embedded.borrow_mut() = Some((dialog, ws));
+        }
+    }
+
+    /// Ask every standing, parked, or embedded *New bot* surface to re-probe
+    /// agent readiness (after sign-in, CLI update, or host provider update).
+    pub(super) fn refresh_new_bot_readiness(&mut self) {
+        if let Some(dialog) = self.first_bot.dialog.as_mut() {
+            dialog.refresh_readiness();
+        }
+        if let Some((dialog, _)) = self.first_bot.parked.as_mut() {
+            dialog.refresh_readiness();
+        }
+        if let Some((dialog, _)) = self.first_bot.embedded.borrow_mut().as_mut() {
+            dialog.refresh_readiness();
         }
     }
 
@@ -291,6 +463,8 @@ impl MainView {
     fn pass_new_bot_dialog(&mut self, dialog: &mut NewBotDialog) -> bool {
         let settings = self.bot_agent_settings();
         let mut changed = dialog.pass(crate::search::gateway_root(), &settings);
+        let actions = self.new_bot_runtime_actions(dialog);
+        changed |= dialog.set_runtime_actions(actions);
         if let Some(creation) = dialog.take_creation_news() {
             changed |= self.explore.bots_mut().know_creation(creation);
         }

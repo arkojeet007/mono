@@ -76,7 +76,7 @@ pub const OPENCODE_REGISTRATION: ManagedProviderRegistration = ManagedProviderRe
     launch_policy: ManagedLaunchPolicy::Raw,
     minimum_host_capability: capability::MANAGED_SESSIONS,
     update_command: None,
-    sign_in_command: None,
+    sign_in_command: Some("opencode auth login"),
     desktop_app: None,
 };
 pub const KIMI_REGISTRATION: ManagedProviderRegistration = ManagedProviderRegistration {
@@ -97,7 +97,7 @@ pub const GROK_REGISTRATION: ManagedProviderRegistration = ManagedProviderRegist
     launch_policy: ManagedLaunchPolicy::Raw,
     minimum_host_capability: capability::MANAGED_SESSIONS,
     update_command: Some("grok update"),
-    sign_in_command: None,
+    sign_in_command: Some("grok login"),
     desktop_app: None,
 };
 

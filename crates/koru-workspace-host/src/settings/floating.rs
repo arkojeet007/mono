@@ -6,6 +6,95 @@
 use super::{Settings, WorkspaceId, usable_window_position};
 use uuid::Uuid;
 
+const FLOATING_RAIL_W_RANGE: std::ops::RangeInclusive<f32> = 180.0..=1000.0;
+
+/// Remembered Bots list rail state for a floating companion window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FloatingRail {
+    /// Expanded Bots list (`None` = default width, `Some(w)` = user-resized width).
+    Expanded(Option<f32>),
+    /// Compact avatar rail.
+    Compact,
+    /// Completely hidden (floating companion windows only); remembers what
+    /// "Show rail" restores.
+    Hidden {
+        restore_compact: bool,
+        expanded_width: Option<f32>,
+    },
+}
+
+impl Default for FloatingRail {
+    fn default() -> Self {
+        Self::Expanded(None)
+    }
+}
+
+impl FloatingRail {
+    fn parse(value: &str) -> Option<Self> {
+        let valid_width = |s: &str| {
+            s.parse::<f32>()
+                .ok()
+                .filter(|w| w.is_finite() && FLOATING_RAIL_W_RANGE.contains(w))
+        };
+        match value {
+            "expanded" => Some(Self::Expanded(None)),
+            "compact" => Some(Self::Compact),
+            "hidden" => Some(Self::Hidden {
+                restore_compact: false,
+                expanded_width: None,
+            }),
+            "hidden,compact" => Some(Self::Hidden {
+                restore_compact: true,
+                expanded_width: None,
+            }),
+            _ => {
+                if let Some(w) = value.strip_prefix("expanded,").and_then(valid_width) {
+                    Some(Self::Expanded(Some(w)))
+                } else if let Some(w) = value.strip_prefix("hidden,").and_then(valid_width) {
+                    Some(Self::Hidden {
+                        restore_compact: false,
+                        expanded_width: Some(w),
+                    })
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    fn write_line(&self, key: &str, out: &mut String) {
+        use std::fmt::Write;
+        match *self {
+            Self::Expanded(None) => {}
+            Self::Expanded(Some(w)) if w.is_finite() && FLOATING_RAIL_W_RANGE.contains(&w) => {
+                let _ = writeln!(out, "floating_rail.{key}=expanded,{w}");
+            }
+            Self::Expanded(Some(_)) => {}
+            Self::Compact => {
+                let _ = writeln!(out, "floating_rail.{key}=compact");
+            }
+            Self::Hidden {
+                restore_compact: true,
+                ..
+            } => {
+                let _ = writeln!(out, "floating_rail.{key}=hidden,compact");
+            }
+            Self::Hidden {
+                restore_compact: false,
+                expanded_width: Some(w),
+            } if w.is_finite() && FLOATING_RAIL_W_RANGE.contains(&w) => {
+                let _ = writeln!(out, "floating_rail.{key}=hidden,{w}");
+            }
+            Self::Hidden {
+                restore_compact: false,
+                ..
+            } => {
+                let _ = writeln!(out, "floating_rail.{key}=hidden");
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum FloatingWindow {
     Support,
@@ -117,6 +206,11 @@ impl Settings {
             {
                 self.floating_sizes.insert(item, size);
             }
+            if let Some(rail) = self.floating_rails.remove(&old)
+                && (moved || !self.floating_rails.contains_key(&item))
+            {
+                self.floating_rails.insert(item, rail);
+            }
         }
         if profile {
             self.floating_homes.insert(id, home);
@@ -135,6 +229,7 @@ impl Settings {
             if forget {
                 self.floating_places.remove(&item);
                 self.floating_sizes.remove(&item);
+                self.floating_rails.remove(&item);
             }
         }
     }
@@ -210,6 +305,16 @@ impl Settings {
         let Some(which) = FloatingWindow::parse(suffix) else {
             return;
         };
+        if kind == "floating_rail" {
+            if let Some(rail) = FloatingRail::parse(value) {
+                if rail == FloatingRail::Expanded(None) {
+                    self.floating_rails.remove(&which);
+                } else {
+                    self.floating_rails.insert(which, rail);
+                }
+            }
+            return;
+        }
         let Some((x, y)) = value.split_once(',') else {
             return;
         };
@@ -246,6 +351,11 @@ impl Settings {
         for (&which, &(w, h)) in &self.floating_sizes {
             if let Some(key) = key(which) {
                 let _ = writeln!(out, "floating_size.{key}={w},{h}");
+            }
+        }
+        for (&which, rail) in &self.floating_rails {
+            if let Some(key) = key(which) {
+                rail.write_line(&key, out);
             }
         }
     }

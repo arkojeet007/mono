@@ -29,6 +29,7 @@
 
 mod agent;
 mod agent_accounts;
+mod agent_sign_in;
 mod ai_chat_view;
 mod app_menu;
 mod bots;

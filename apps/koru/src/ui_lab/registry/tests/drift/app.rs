@@ -2019,6 +2019,12 @@ pub(super) const ROOTS: &[Root] = &[
                     "data: the window's agent accounts, their operations and plan usage; draws nothing",
                 ),
             ),
+            (
+                "agent_sign_in",
+                Module::Excluded(
+                    "io: shared local coding-agent CLI sign-in orchestrator across surfaces; draws nothing",
+                ),
+            ),
             ("ai_chat_view", Module::Records(&["H-APP-TAB-HOSTS"])),
             (
                 "app_menu",

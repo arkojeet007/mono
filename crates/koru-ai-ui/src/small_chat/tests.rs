@@ -138,3 +138,49 @@ fn keyboard_can_exit_the_header_and_actions_belong_to_an_opening() {
     assert!(view.key(&Input::Named(NamedKey::F6), true, true));
     assert_eq!(view.focused(), Some(Control::Close));
 }
+
+#[test]
+fn show_rail_sits_at_the_leading_edge_only_when_requested_and_mirrors_in_rtl() {
+    let mut engine = TextEngine::new();
+    for lang in [Lang::En, Lang::Ar] {
+        let mut chat = KoruSmallChat::new(header(Host::Desktop { can_float: true }));
+        chat.enable_thread_picker(true);
+        chat.set_window_pin(false);
+        chat.set_list_header(Some(HEIGHT));
+        chat.set_show_rail(true);
+        for card in [false, true] {
+            chat.enter(card);
+            let at = Rect::new(0., 0., 680., 450.);
+            chat.layout(&mut engine, at, lang);
+            let frame = &chat.frame.as_ref().unwrap().1;
+            assert!(frame.diagnostics.is_empty(), "{:?}", frame.diagnostics);
+            let show = chat
+                .controls()
+                .iter()
+                .find(|b| b.control == Control::ShowRail)
+                .expect("Show rail control");
+            let close = chat
+                .controls()
+                .iter()
+                .find(|b| b.control == Control::Close)
+                .unwrap();
+            assert_eq!(show.rect.x > close.rect.x, lang.is_rtl());
+            assert_eq!(chat.controls().first().unwrap().control, Control::ShowRail);
+            let (x, y) = show.rect.centre();
+            assert_eq!(chat.hit(x, y).unwrap().control, Control::ShowRail);
+            assert!(chat.key(&Input::Named(NamedKey::F6), false, lang.is_rtl()));
+            assert_eq!(chat.focused(), Some(Control::ShowRail));
+            assert!(chat.key(&Input::Named(NamedKey::Enter), false, lang.is_rtl()));
+            assert_eq!(chat.take_request(), Some(Control::ShowRail));
+        }
+        chat.set_show_rail(false);
+        chat.layout(&mut engine, Rect::new(0., 0., 680., 450.), lang);
+        assert!(
+            !chat
+                .controls()
+                .iter()
+                .any(|b| b.control == Control::ShowRail)
+        );
+        assert_eq!(chat.focused(), None);
+    }
+}

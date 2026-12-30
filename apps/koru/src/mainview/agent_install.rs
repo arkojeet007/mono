@@ -328,6 +328,67 @@ impl MainView {
         true
     }
 
+    /// ***Update …*** fallback for an agent CLI whose updater is not managed
+    /// by `koru-cli-updates` (e.g. `agy update`, `devin update`), or when the
+    /// agent link is unavailable: runs `registration.update_command` in a
+    /// tracked terminal tab and re-probes agent readiness when it finishes.
+    pub(super) fn run_agent_update(&mut self, key: &str) -> bool {
+        let Some(command) = koru_session_profiles::MANAGED_PROVIDER_REGISTRATIONS
+            .iter()
+            .find(|registration| registration.kind == key)
+            .and_then(|registration| registration.update_command)
+        else {
+            return false;
+        };
+        let tracked = format!("update:{key}");
+        if let Some(tab) = self
+            .agent_installs
+            .iter()
+            .find(|install| install.key == tracked)
+            .map(|install| install.tab)
+            && self.bring_tab_forward(tab)
+        {
+            return true;
+        }
+        let name = self
+            .agent_provider_rows()
+            .into_iter()
+            .find(|row| row.key == key)
+            .map_or_else(|| key.to_owned(), |row| row.name);
+        let lang = crate::format::lang();
+        let argv = install_argv(
+            Installer {
+                cli: InstallStep::Script {
+                    posix: command,
+                    powershell: command,
+                },
+                adapter: None,
+            },
+            Shell::this_machine(),
+            std::env::var("SHELL").ok().as_deref(),
+            &InstallWords::new(lang, &name),
+        );
+        let title = fill(t(lang, Key::SettingsAgentUpdateTab), &[&name]);
+        let profile =
+            koru_session_profiles::LaunchProfile::custom(SessionProfileId::mint(), title, argv);
+        let tab = self.open_launch_tab(profile, None, None);
+        self.agent_installs.retain(|install| install.key != tracked);
+        self.agent_installs.push(AgentInstall {
+            key: tracked,
+            tab,
+            session: None,
+        });
+        true
+    }
+
+    /// Whether a tracked terminal update tab is currently running for `key`.
+    pub(super) fn terminal_agent_update_running(&self, key: &str) -> bool {
+        let tracked = format!("update:{key}");
+        self.agent_installs
+            .iter()
+            .any(|install| install.key == tracked)
+    }
+
     /// Bring the tab `id` forward, wherever it is. Answers whether it was
     /// found.
     fn bring_tab_forward(&mut self, id: u64) -> bool {
@@ -377,21 +438,36 @@ impl MainView {
                 .iter_groups()
                 .any(|(_, group)| group.tabs().iter().any(|tab| tab.id == id))
         };
-        let before = installs.len();
-        installs.retain(|install| match install.session {
-            Some(session) => sessions.iter().any(|summary| {
-                summary.id == session
-                    && matches!(
-                        summary.process,
-                        ProcessState::Starting | ProcessState::Running
-                    )
-            }),
-            None => tab_open(self, install.tab),
+        let mut ended_keys = Vec::new();
+        installs.retain(|install| {
+            let alive = match install.session {
+                Some(session) => sessions.iter().any(|summary| {
+                    summary.id == session
+                        && matches!(
+                            summary.process,
+                            ProcessState::Starting | ProcessState::Running
+                        )
+                }),
+                None => tab_open(self, install.tab),
+            };
+            if !alive {
+                ended_keys.push(install.key.clone());
+            }
+            alive
         });
-        let ended = installs.len() < before;
+        let ended = !ended_keys.is_empty();
         self.agent_installs = installs;
         if ended {
             self.refresh_agent_status();
+            self.refresh_new_bot_readiness();
+            if self
+                .first_bot
+                .terminal_return
+                .as_deref()
+                .is_some_and(|want| ended_keys.iter().any(|done| done == want))
+            {
+                self.reopen_parked_new_bot_after_terminal();
+            }
         }
         ended
     }

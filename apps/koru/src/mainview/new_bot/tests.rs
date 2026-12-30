@@ -1547,3 +1547,142 @@ fn multi_select_cloud_moves_scope_to_selected_eligible_subset() {
     assert!(!v.chat_connected(cs.as_uuid()));
     assert!(v.chat_connected(cu.as_uuid()));
 }
+
+#[test]
+fn new_bot_sign_in_and_update_reuse_shared_flows_and_reopen_after_terminal() {
+    use koru_agent_wire::{
+        AgentCliChoice, AgentCliReport, AgentCliRow, AgentCliStage, FromShell, Request,
+    };
+
+    let (mut v, _w) = on_bots();
+    let existing = a_bot(&v, "Existing");
+    listed(&mut v, vec![RosterBot::from(existing)]);
+    crate::agent_sign_in::set_test_state("grok", None);
+
+    // 1. Background browser sign-in for Grok keeps the New bot modal open.
+    assert!(v.open_new_bot_dialog());
+    assert!(v.new_bot_open());
+    assert!(v.settle_new_bot(Outcome::SignInAgent("grok".into())));
+    assert!(
+        v.new_bot_open(),
+        "background browser sign-in keeps modal open"
+    );
+    assert!(crate::agent_sign_in::view("grok").signing_in);
+    assert!(v.settle_new_bot(Outcome::CancelAgentSignIn("grok".into())));
+    assert!(!crate::agent_sign_in::view("grok").signing_in);
+
+    // 2. Interactive CLI sign-in (OpenCode) parks the modal, opens the sign-in
+    //    terminal tab, and reopens the modal once that terminal finishes.
+    let tabs_before = v.tabs().len();
+    assert!(v.settle_new_bot(Outcome::SignInAgent("opencode".into())));
+    assert!(
+        !v.new_bot_open(),
+        "modal parks while terminal sign-in is visible"
+    );
+    assert!(v.first_bot.parked.is_some());
+    assert_eq!(
+        v.first_bot.terminal_return.as_deref(),
+        Some("sign-in:opencode")
+    );
+    assert_eq!(v.tabs().len(), tabs_before + 1);
+    let idx = v.tabs().active();
+    assert!(v.close(idx));
+    assert!(v.watch_agent_installs(&[]));
+    assert!(
+        v.new_bot_open(),
+        "modal returns once sign-in terminal finishes"
+    );
+
+    // 3. CLI update through koru-cli-updates sends AgentCliChoice::Update and keeps modal open.
+    let (feed, queue) = crate::agent::AgentCliFeed::for_test(AgentCliReport {
+        checked: true,
+        clis: vec![AgentCliRow {
+            id: "grok".into(),
+            name: "Grok".into(),
+            installed: "1.0.100".into(),
+            latest: "1.0.116".into(),
+            stage: AgentCliStage::Available,
+            message: None,
+            detail: None,
+        }],
+    });
+    v.agent_clis = feed;
+    assert!(v.settle_new_bot(Outcome::UpdateAgent("grok".into())));
+    assert!(v.new_bot_open(), "koru-cli-updates update keeps modal open");
+    assert!(v.agent_cli_updating("grok"));
+    let sent: Vec<Request> = queue
+        .try_iter()
+        .map(|FromShell::Request { body, .. }| body)
+        .collect();
+    assert_eq!(
+        sent,
+        [Request::AgentCliChoice {
+            choice: AgentCliChoice::Update { id: "grok".into() }
+        }]
+    );
+
+    // 4. Before koru-cli-updates finishes its initial startup check, Update queues CheckNow
+    //    and dispatches Update automatically once the checked report lands.
+    let (unchecked_feed, unchecked_queue) = crate::agent::AgentCliFeed::for_test(AgentCliReport {
+        checked: false,
+        clis: Vec::new(),
+    });
+    v.agent_clis = unchecked_feed;
+    assert!(v.settle_new_bot(Outcome::UpdateAgent("codex".into())));
+    assert!(v.agent_cli_updating("codex"));
+    let first_sent: Vec<Request> = unchecked_queue
+        .try_iter()
+        .map(|FromShell::Request { body, .. }| body)
+        .collect();
+    assert_eq!(
+        first_sent,
+        [Request::AgentCliChoice {
+            choice: AgentCliChoice::CheckNow
+        }]
+    );
+    let (checked_feed, checked_queue) = crate::agent::AgentCliFeed::for_test(AgentCliReport {
+        checked: true,
+        clis: vec![AgentCliRow {
+            id: "codex".into(),
+            name: "Codex".into(),
+            installed: "0.100.0".into(),
+            latest: "0.166.0".into(),
+            stage: AgentCliStage::Available,
+            message: None,
+            detail: None,
+        }],
+    });
+    v.agent_clis = checked_feed;
+    assert!(v.drain_pending_agent_cli_updates());
+    let drained_sent: Vec<Request> = checked_queue
+        .try_iter()
+        .map(|FromShell::Request { body, .. }| body)
+        .collect();
+    assert_eq!(
+        drained_sent,
+        [Request::AgentCliChoice {
+            choice: AgentCliChoice::Update { id: "codex".into() }
+        }]
+    );
+
+    // 5. CLI not tracked by koru-cli-updates (Antigravity) falls back to its tracked terminal
+    //    update tab, parks the modal, and reopens it when done.
+    let tabs_before = v.tabs().len();
+    assert!(v.settle_new_bot(Outcome::UpdateAgent("antigravity".into())));
+    assert!(!v.new_bot_open());
+    assert_eq!(
+        v.first_bot.terminal_return.as_deref(),
+        Some("update:antigravity")
+    );
+    assert_eq!(v.tabs().len(), tabs_before + 1);
+    assert!(v.terminal_agent_update_running("antigravity"));
+    let idx = v.tabs().active();
+    assert!(v.close(idx));
+    assert!(v.watch_agent_installs(&[]));
+    assert!(
+        v.new_bot_open(),
+        "modal returns once update terminal finishes"
+    );
+
+    crate::agent_sign_in::set_test_state("grok", None);
+}

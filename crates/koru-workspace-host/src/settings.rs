@@ -21,7 +21,7 @@
 //! never a failure to start.
 
 mod floating;
-pub use floating::FloatingWindow;
+pub use floating::{FloatingRail, FloatingWindow};
 
 use crate::directory_roots::session::{FileTabRef, FolderMentions, RecentFiles};
 use crate::library_view::{LastOpened, LibraryViews};
@@ -983,6 +983,8 @@ pub struct Settings {
     pub floating_places: std::collections::BTreeMap<FloatingWindow, (i32, i32)>,
     /// Preferred chat size in logical pixels, independent of the icon position.
     pub floating_sizes: std::collections::BTreeMap<FloatingWindow, (f32, f32)>,
+    /// Remembered Bots rail state per floating companion window.
+    pub floating_rails: std::collections::BTreeMap<FloatingWindow, FloatingRail>,
     /// Explicit workspace choices override the last choice for new workspaces.
     pub floating_enabled: std::collections::BTreeMap<WorkspaceId, bool>,
     /// Optional representative Bot for each workspace bubble on this device.
@@ -1679,6 +1681,7 @@ impl Default for Settings {
             peer_sizes: Default::default(),
             floating_places: Default::default(),
             floating_sizes: Default::default(),
+            floating_rails: Default::default(),
             floating_enabled: Default::default(),
             floating_avatars: Default::default(),
             floating_default: false,
@@ -2191,6 +2194,8 @@ impl Settings {
             .retain(|key, _| key.workspace().is_none_or(|id| remaining.contains(&id)));
         self.floating_sizes
             .retain(|key, _| key.workspace().is_none_or(|id| remaining.contains(&id)));
+        self.floating_rails
+            .retain(|key, _| key.workspace().is_none_or(|id| remaining.contains(&id)));
         self.floating_enabled.retain(|id, _| remaining.contains(id));
         self.floating_avatars.retain(|id, _| remaining.contains(id));
         self.floating_homes.retain(|&id, home| {
@@ -2204,6 +2209,7 @@ impl Settings {
             self.floating_items.remove(&key);
             self.floating_places.remove(&key);
             self.floating_sizes.remove(&key);
+            self.floating_rails.remove(&key);
             false
         });
         self.floating_items
@@ -2662,7 +2668,10 @@ impl Settings {
                         .collect();
                 }
                 "terminal_looks" => s.terminal_looks = read_looks(value),
-                k if k.starts_with("floating.") || k.starts_with("floating_size.") => {
+                k if k.starts_with("floating.")
+                    || k.starts_with("floating_size.")
+                    || k.starts_with("floating_rail.") =>
+                {
                     s.read_floating_place(k, value)
                 }
                 "hide_completed" => s.hide_completed = value == "1" || value == "true",

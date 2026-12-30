@@ -1295,17 +1295,25 @@ impl SignIn {
             .clone()
     }
 
+    /// Whether the command has ended, and whether it exited cleanly (`Some(true)`
+    /// on zero exit, `Some(false)` on non-zero exit, error, or timeout past
+    /// [`SIGN_IN_DEADLINE`]). `None` while still running.
+    pub fn try_finish(&mut self) -> Option<bool> {
+        match self.child.try_wait() {
+            Ok(Some(status)) => Some(status.success()),
+            Err(_) => Some(false),
+            Ok(None) if self.started.elapsed() > SIGN_IN_DEADLINE => {
+                self.cancel();
+                Some(false)
+            }
+            Ok(None) => None,
+        }
+    }
+
     /// Whether the command has ended (signed in or not: the probe after it
     /// says which). One past [`SIGN_IN_DEADLINE`] is ended here.
     pub fn finished(&mut self) -> bool {
-        match self.child.try_wait() {
-            Ok(Some(_)) | Err(_) => true,
-            Ok(None) if self.started.elapsed() > SIGN_IN_DEADLINE => {
-                self.cancel();
-                true
-            }
-            Ok(None) => false,
-        }
+        self.try_finish().is_some()
     }
 
     /// End it, and whatever it started.
@@ -1325,14 +1333,17 @@ impl SignIn {
     }
 }
 
-/// The first `https://` address on a line of a sign-in's output.
+/// The first `https://` address on a line of a sign-in's output, stripped of
+/// surrounding ANSI control characters or wrapping punctuation.
 pub fn sign_in_url(line: &str) -> Option<String> {
     let start = line.find("https://")?;
-    let url: String = line[start..]
+    let raw: String = line[start..]
         .chars()
-        .take_while(|c| !c.is_whitespace())
+        .take_while(|c| !c.is_whitespace() && !c.is_control())
         .collect();
-    (url.len() > "https://".len()).then_some(url)
+    let trimmed =
+        raw.trim_end_matches(|c| matches!(c, ')' | ']' | '>' | '"' | '\'' | ',' | '.' | ';'));
+    (trimmed.len() > "https://".len()).then(|| trimmed.to_owned())
 }
 
 /// Delete a folder, unlinking (never following) directory links first, and

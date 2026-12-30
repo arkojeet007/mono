@@ -1061,6 +1061,28 @@ impl<'a> Builder<'a> {
         );
     }
 
+    /// A switch with one or more buttons before it — e.g. *Open sign-in page*
+    /// and *Cancel* beside an agent's toggle while a background sign-in runs.
+    pub(crate) fn row_buttons_toggle(
+        &mut self,
+        label: &str,
+        hint: Option<&str>,
+        buttons: Vec<(String, Action, koru_ui::ActionStyle)>,
+        on: bool,
+        press: Action,
+    ) {
+        let toggle = Spec::Toggle(on, press);
+        let spec = match buttons
+            .into_iter()
+            .map(|(words, action, style)| Spec::Button(action, words, style))
+            .reduce(|first, next| Spec::Pair(Box::new(first), Box::new(next)))
+        {
+            Some(group) => Spec::Pair(Box::new(group), Box::new(toggle)),
+            None => toggle,
+        };
+        self.row(label, hint, spec);
+    }
+
     pub(crate) fn row_swatches(
         &mut self,
         label: &str,

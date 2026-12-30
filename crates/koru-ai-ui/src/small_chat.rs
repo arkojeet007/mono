@@ -54,6 +54,7 @@ pub struct Header {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Control {
     Back,
+    ShowRail,
     Pin,
     Threads,
     Context,
@@ -67,6 +68,7 @@ impl Control {
     pub fn part(self) -> &'static str {
         match self {
             Self::Back => "back",
+            Self::ShowRail => "show-rail",
             Self::Pin => "pin",
             Self::Threads => "threads",
             Self::Context => "context",
@@ -80,6 +82,7 @@ impl Control {
         match self {
             Self::Back if rtl => icons::CARET_RIGHT,
             Self::Back => icons::CARET_LEFT,
+            Self::ShowRail => icons::PANEL_LEFT,
             Self::Pin => icons::PUSH_PIN,
             Self::Threads => icons::CARET_DOWN,
             Self::Context => icons::PANEL_RIGHT,
@@ -113,6 +116,7 @@ pub struct KoruSmallChat {
     request: Option<Control>,
     thread_picker: bool,
     list_header: Option<Metric>,
+    show_rail: bool,
     context_open: bool,
     window_pin: Option<bool>,
 }
@@ -131,6 +135,7 @@ impl KoruSmallChat {
             request: None,
             thread_picker: false,
             list_header: None,
+            show_rail: false,
             context_open: false,
             window_pin: None,
         }
@@ -152,6 +157,13 @@ impl KoruSmallChat {
     pub fn set_list_header(&mut self, height: Option<Metric>) {
         if self.list_header != height {
             self.list_header = height;
+            self.invalidate();
+        }
+    }
+    /// Offer the leading Show rail control while the host's adjacent list is hidden.
+    pub fn set_show_rail(&mut self, show: bool) {
+        if self.show_rail != show {
+            self.show_rail = show;
             self.invalidate();
         }
     }
@@ -244,6 +256,9 @@ impl KoruSmallChat {
                 .name_text(name)
         };
         let mut parts = vec![];
+        if self.show_rail {
+            parts.push(button(Control::ShowRail, Word::FloatChatShowRail));
+        }
         // An attached card still needs Back to return to its conversation.
         if self.list_header.is_none() || self.card {
             parts.push(button(Control::Back, Word::Back));

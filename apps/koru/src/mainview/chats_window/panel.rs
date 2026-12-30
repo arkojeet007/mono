@@ -276,7 +276,12 @@ impl Chats {
                 MenuAction::ChatList(Words::BotChatSearch),
                 MenuAction::BotArchived(self.roster.archived_open()),
             ];
-            if !self.compact {
+            if self.split_chat() {
+                items.extend([
+                    MenuAction::Divider,
+                    MenuAction::ChatList(Words::FloatChatHideRail),
+                ]);
+            } else if !self.compact {
                 items.extend([
                     MenuAction::Divider,
                     MenuAction::ChatList(Words::FloatChatDock),
@@ -516,6 +521,9 @@ impl Chats {
                 MenuAction::BotArchived(_) => self.roster.toggle_archived(),
                 MenuAction::ChatList(Words::FloatChatDock) if !self.compact => {
                     self.queue_forward(Forward::Dock, true)
+                }
+                MenuAction::ChatList(Words::FloatChatHideRail) if self.split_chat() => {
+                    self.hide_rail()
                 }
                 MenuAction::ChatUnread { unread, .. } => self.roster.set_unread_filter(unread),
                 MenuAction::ChatList(Words::BotsNewBot) => self.start_creation(),

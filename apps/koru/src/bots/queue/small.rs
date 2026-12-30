@@ -195,6 +195,9 @@ impl SmallChatView {
     pub(crate) fn set_list_header(&mut self, height: Option<koru_draw::theme::Metric>) {
         self.shell.set_list_header(height);
     }
+    pub(crate) fn set_show_rail(&mut self, show: bool) {
+        self.shell.set_show_rail(show);
+    }
     pub(crate) fn set_context_open(&mut self, open: bool) {
         self.shell.set_context_open(open);
     }
@@ -216,6 +219,11 @@ impl SmallChatView {
         Some(if button.control == Control::Context {
             tip.with_optional_shortcut(koru_keys::show_hint(
                 koru_keys::ShortcutId::ToggleContext,
+                koru_keys::Section::Tooltip,
+            ))
+        } else if button.control == Control::ShowRail {
+            tip.with_optional_shortcut(koru_keys::show_hint(
+                koru_keys::ShortcutId::ToggleExplore,
                 koru_keys::Section::Tooltip,
             ))
         } else {

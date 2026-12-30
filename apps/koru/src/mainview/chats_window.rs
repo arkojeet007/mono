@@ -422,6 +422,9 @@ impl Chats {
         self.in_queue = false;
         self.forward_path.clear();
         self.columns.select_on_widen = false;
+        if scope.is_none() {
+            self.columns.adopted_for = None;
+        }
         self.lane = None;
         self.compact_focus = None;
         self.compact_command = None;
@@ -1002,9 +1005,7 @@ impl Chats {
         if self.menu_requests() {
             return true;
         }
-        if self.thread_requests() {
-            return true;
-        }
+        let thread_changed = self.thread_requests();
         if let Some(view) = self.active_bot()
             && view.take_chat_context()
         {
@@ -1051,6 +1052,7 @@ impl Chats {
             || self.open_pending_terminal()
             || self.open_pending_routine_edit()
             || self.open_chat_settings()
+            || thread_changed
     }
 
     fn open_selected(&mut self) -> bool {

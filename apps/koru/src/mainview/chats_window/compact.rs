@@ -35,6 +35,7 @@ pub(super) struct Conversation {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Button {
+    ShowRail,
     Back,
     Pin,
     Unread,
@@ -47,6 +48,7 @@ pub(super) enum Button {
 impl Button {
     pub fn part(self) -> &'static str {
         match self {
+            Self::ShowRail => "show-rail",
             Self::Back => "back",
             Self::Pin => "pin",
             Self::Unread => "only-unread",
@@ -58,6 +60,7 @@ impl Button {
     }
     pub fn label(self, queue: bool) -> Words {
         match self {
+            Self::ShowRail => Words::FloatChatShowRail,
             Self::Back => Words::Back,
             Self::Pin => Words::FloatKeepOnTop,
             Self::Open if queue => Words::InboxOpenMain,
@@ -71,6 +74,7 @@ impl Button {
     fn glyph(self, rtl: bool) -> Option<char> {
         Some(match self {
             Self::Unread => return None,
+            Self::ShowRail => icons::PANEL_LEFT,
             Self::Back if rtl => icons::ARROW_RIGHT,
             Self::Back => icons::ARROW_LEFT,
             Self::Pin => icons::PUSH_PIN,
@@ -337,6 +341,7 @@ impl Chats {
         };
         match s.view.take_request() {
             Some(Request::Header(Control::Back)) => self.return_to_inbox() || self.back_to_list(),
+            Some(Request::Header(Control::ShowRail)) => self.show_rail(),
             Some(Request::Header(Control::Context)) => self.toggle_details(),
             Some(Request::Header(Control::Pin)) => self.toggle_pin(),
             Some(Request::Header(Control::Threads)) => {
@@ -471,6 +476,9 @@ impl Chats {
         // its draft and scroll position) and don't add a history entry.
         if self.split_chat() {
             self.compact_focus = None;
+            if self.rail_hidden() {
+                self.show_rail();
+            }
             self.focus_on(Focus::List);
             return true;
         }
@@ -524,15 +532,36 @@ impl Chats {
             && self.split_chat()
             && self.queue.as_ref().is_some_and(|q| q.at_inbox_root())
         {
-            &[Button::Pin, Button::Open, Button::Dock, Button::Close]
+            if self.rail_hidden() {
+                &[
+                    Button::ShowRail,
+                    Button::Pin,
+                    Button::Open,
+                    Button::Dock,
+                    Button::Close,
+                ]
+            } else {
+                &[Button::Pin, Button::Open, Button::Dock, Button::Close]
+            }
         } else if self.in_queue {
-            &[
-                Button::Back,
-                Button::Pin,
-                Button::Open,
-                Button::Dock,
-                Button::Close,
-            ]
+            if self.rail_hidden() {
+                &[
+                    Button::ShowRail,
+                    Button::Back,
+                    Button::Pin,
+                    Button::Open,
+                    Button::Dock,
+                    Button::Close,
+                ]
+            } else {
+                &[
+                    Button::Back,
+                    Button::Pin,
+                    Button::Open,
+                    Button::Dock,
+                    Button::Close,
+                ]
+            }
         } else {
             const LIST: &[Button] = &[
                 Button::Unread,
@@ -556,9 +585,16 @@ impl Chats {
         for &b in self.buttons() {
             if let Some(rect) = self.button_bounds(b).filter(|r| r.contains(x, y)) {
                 let label = t(crate::format::lang(), self.compact_label(b));
-                return Some(
-                    koru_ui::TooltipContent::new((1u64 << 60) + b as u64, rect, label).wrapped(),
-                );
+                let tip =
+                    koru_ui::TooltipContent::new((1u64 << 60) + b as u64, rect, label).wrapped();
+                return Some(if b == Button::ShowRail {
+                    tip.with_optional_shortcut(koru_keys::show_hint(
+                        koru_keys::ShortcutId::ToggleExplore,
+                        koru_keys::Section::Tooltip,
+                    ))
+                } else {
+                    tip
+                });
             }
         }
         self.small()?.view.header_tooltip(x, y, self.body)
@@ -568,33 +604,7 @@ impl Chats {
         let buttons = self.buttons();
         if !buttons.is_empty() {
             let l = crate::format::lang();
-            let mut parts = vec![];
-            if self.in_queue && !buttons.contains(&Button::Back) {
-                parts.push(
-                    el::row("Inbox icon")
-                        .w(BUTTON)
-                        .items_center()
-                        .child(el::spacer())
-                        .child(el::icon(icons::TRAY, theme::IconSize::M).decorative())
-                        .child(el::spacer()),
-                );
-            }
-            for &b in buttons {
-                if b != Button::Back && parts.len() == usize::from(self.in_queue) {
-                    let label = t(l, self.voice.notice.map_or(self.compact_title(), |v| v.0));
-                    let key = el::Key::surface("compact-chat", "heading");
-                    parts.push(if self.in_queue {
-                        el::text(label)
-                            .role(roles::POPOVER_HEADING)
-                            .fill()
-                            .truncate()
-                            .id(key)
-                            .semantics(el::Role::Heading)
-                            .name_text(label)
-                    } else {
-                        crate::panes::explore::pane_title(key, label)
-                    });
-                }
+            let make_button = |b: Button| {
                 let mut action = el::row("Compact action")
                     .id(b.key())
                     .w(BUTTON)
@@ -614,7 +624,38 @@ impl Chats {
                         .child(roster::inbox::filter_glyph())
                         .child(el::spacer());
                 }
-                parts.push(action);
+                action
+            };
+            let leading = |b: Button| matches!(b, Button::ShowRail | Button::Back);
+            let mut parts = vec![];
+            for &b in buttons.iter().filter(|&&b| leading(b)) {
+                parts.push(make_button(b));
+            }
+            if self.in_queue && !buttons.contains(&Button::Back) {
+                parts.push(
+                    el::row("Inbox icon")
+                        .w(BUTTON)
+                        .items_center()
+                        .child(el::spacer())
+                        .child(el::icon(icons::TRAY, theme::IconSize::M).decorative())
+                        .child(el::spacer()),
+                );
+            }
+            let label = t(l, self.voice.notice.map_or(self.compact_title(), |v| v.0));
+            let key = el::Key::surface("compact-chat", "heading");
+            parts.push(if self.in_queue {
+                el::text(label)
+                    .role(roles::POPOVER_HEADING)
+                    .fill()
+                    .truncate()
+                    .id(key)
+                    .semantics(el::Role::Heading)
+                    .name_text(label)
+            } else {
+                crate::panes::explore::pane_title(key, label)
+            });
+            for &b in buttons.iter().filter(|&&b| !leading(b)) {
+                parts.push(make_button(b));
             }
             if l.is_rtl() {
                 parts.reverse();
@@ -679,6 +720,7 @@ impl Chats {
             return false;
         }
         match b {
+            Button::ShowRail => self.show_rail(),
             Button::Back => self.inbox_back(),
             Button::Pin => self.toggle_pin(),
             Button::Open if self.in_queue => self.open_in_main(Forward::AllThreads),

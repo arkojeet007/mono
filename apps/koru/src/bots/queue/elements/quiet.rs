@@ -117,12 +117,17 @@ impl Page<'_> {
             let heading = self.section_heading(QueueNeedsMe, n);
             waiting = waiting.child(self.with_menu_space(heading));
         } else if !searching && !empty && page.is_some() {
-            let clear = text(t(self.lang, QueueNothingNeedsAttention))
-                .named("Inbox clear status")
-                .role(roles::ROW)
-                .ink(Ink::Secondary)
-                .wrap()
-                .pad_top(Space::S2);
+            let clear = col("Inbox clear")
+                .gap(Space::S1)
+                .pad_top(Space::S2)
+                .child(
+                    text(t(self.lang, QueueNothingNeedsAttention))
+                        .named("Inbox clear status")
+                        .role(roles::ROW)
+                        .ink(Ink::Secondary)
+                        .wrap(),
+                )
+                .child(note(t(self.lang, QueueEmptyHint)).named("Inbox clear hint"));
             body = body.child(self.with_menu_space(clear));
         }
         if n > 0 || empty || !v.session.borrow().drafts.is_empty() {

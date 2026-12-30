@@ -217,7 +217,7 @@ pub struct SaveDocumentImage {
     pub hash: String,
     pub title: String,
 }
-pub use settings::FloatingWindow;
+pub use settings::{FloatingRail, FloatingWindow};
 /// Logical default and minimum used for the chat and its bubble menu anchor.
 pub const FLOATING_CHAT_SIZE: ((f32, f32), (f32, f32)) = ((400., 614.), (320., 360.));
 

@@ -12,6 +12,7 @@ pub(super) struct Creation {
     folder_for: Option<BotId>,
     faces: koru_draw::face::FaceClock,
     pose_due: Option<Instant>,
+    was_signing_in: bool,
 }
 
 impl Creation {
@@ -33,6 +34,7 @@ impl Creation {
             .deadline(Instant::now())
             .into_iter()
             .chain(self.pose_due)
+            .chain(crate::agent_sign_in::deadline())
             .min()
     }
     pub fn folder_request(&mut self) -> Option<koru_workspace_host::PaneRequest> {
@@ -108,6 +110,31 @@ impl Chats {
                     self.forward(Forward::Request(ChatRequest::AgentSettings));
                 }
             }
+            Outcome::SignInAgent(key) => {
+                if crate::agent_sign_in::view(&key).uses_terminal {
+                    self.creation.parked = true;
+                    self.creation.pose_due = None;
+                }
+                self.forward(Forward::Request(ChatRequest::SignInAgent(key)));
+            }
+            Outcome::SignInAgentTerminal(key) => {
+                self.creation.parked = true;
+                self.creation.pose_due = None;
+                self.forward(Forward::Request(ChatRequest::SignInAgentTerminal(key)));
+            }
+            Outcome::OpenAgentSignIn(key) => {
+                self.forward(Forward::Request(ChatRequest::OpenAgentSignIn(key)));
+            }
+            Outcome::CancelAgentSignIn(key) => {
+                self.forward(Forward::Request(ChatRequest::CancelAgentSignIn(key)));
+            }
+            Outcome::UpdateAgent(key) => {
+                if koru_cli_updates::catalogue::known(&key).is_none() {
+                    self.creation.parked = true;
+                    self.creation.pose_due = None;
+                }
+                self.forward(Forward::Request(ChatRequest::UpdateAgent(key)));
+            }
         }
         self.deadline = Some(Instant::now());
         true
@@ -127,7 +154,14 @@ impl Chats {
             favorites: crate::ai_chat_view::favorite_models(),
             default_agent: crate::ai_chat_view::agent_defaults().agent,
         };
+        let actions = standalone_runtime_actions(dialog);
+        let finished_sign_in = creation.was_signing_in && !actions.signing_in;
+        creation.was_signing_in = actions.signing_in;
+        if finished_sign_in {
+            dialog.refresh_readiness();
+        }
         let mut changed = dialog.pass(crate::search::gateway_root(), &settings);
+        changed |= dialog.set_runtime_actions(actions);
         if let Some(news) = dialog.take_creation_news() {
             changed |= self.roster.know_creation(news);
         }
@@ -153,5 +187,32 @@ impl Chats {
             self.select_chat(chat);
         }
         true
+    }
+}
+
+fn standalone_runtime_actions(
+    dialog: &NewBotDialog,
+) -> crate::bots::view::new_bot::AgentRuntimeActions {
+    let Some(key) = dialog.selected_agent_key() else {
+        return crate::bots::view::new_bot::AgentRuntimeActions::default();
+    };
+    let key = key.as_str();
+    let sign_in = crate::agent_sign_in::view(key);
+    let update = (dialog.agent_needs_update()
+        && (koru_cli_updates::catalogue::known(key).is_some()
+            || koru_session_profiles::MANAGED_PROVIDER_REGISTRATIONS
+                .iter()
+                .any(|reg| reg.kind == key && reg.update_command.is_some())))
+    .then_some(crate::bots::view::new_bot::AgentUpdateState {
+        versions: None,
+        running: false,
+    });
+    crate::bots::view::new_bot::AgentRuntimeActions {
+        can_sign_in: sign_in.can_sign_in,
+        signing_in: sign_in.signing_in,
+        sign_in_url_ready: sign_in.url_ready,
+        sign_in_failed: sign_in.failed,
+        sign_in_terminal: sign_in.terminal_fallback,
+        update,
     }
 }

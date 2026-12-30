@@ -216,6 +216,13 @@ pub(crate) enum Action {
     InstallAgent(String),
     /// *Update*: run the agent CLI's own updater, by key.
     UpdateAgent(String),
+    /// *Sign in*: sign in to the agent locally (browser OAuth or tracked
+    /// terminal), by key.
+    SignInAgent(String),
+    /// *Open sign-in page*: open the URL printed by an active local sign-in.
+    OpenAgentSignIn(String),
+    /// *Cancel*: stop an active local background sign-in.
+    CancelAgentSignIn(String),
     /// *Use* on an account: the agent's key and the account (`None`: the
     /// person's own login).
     UseAgentAccount(String, Option<String>),
@@ -383,6 +390,13 @@ pub enum Request {
     /// Update an agent's CLI, by key: the host asks the Agent to run the
     /// CLI's own updater, and the card that reports its progress appears.
     UpdateAgent(String),
+    /// Sign in to an agent locally, by key: the host launches background
+    /// browser OAuth (or the agent's tracked terminal sign-in when interactive).
+    SignInAgent(String),
+    /// Open the sign-in URL printed by a running local agent sign-in.
+    OpenAgentSignIn(String),
+    /// Cancel a running local agent sign-in.
+    CancelAgentSignIn(String),
     /// Store the permission new chats start in, on this machine: for the
     /// supported agents, or (`other`) for every other agent.
     SetAgentPermission {

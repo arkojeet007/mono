@@ -11,7 +11,7 @@ use koru_draw::{
 use koru_ui::caption;
 use koru_workspace::Workspace;
 use koru_workspace_host::{
-    ImeTarget, ImeTargetId, Settings,
+    FloatingRail, FloatingWindow, ImeTarget, ImeTargetId, Settings,
     accessibility::{CaptionGeometry, ControlPart, Occurrence, SemanticNode, ViewSlot, WindowSlot},
 };
 use vello::{Scene, kurbo::Affine};
@@ -47,15 +47,17 @@ struct Resize {
     side: Side,
     start_x: f32,
     width: f32,
+    prior_rail: FloatingRail,
 }
 
 #[derive(Default)]
 pub(super) struct Columns {
-    list: Option<f32>,
+    rail: FloatingRail,
     details: Option<f32>,
     drag: Option<Resize>,
     window: std::sync::Weak<winit::window::Window>,
     wide: bool,
+    pub(super) adopted_for: Option<FloatingWindow>,
     pub(super) select_on_widen: bool,
 }
 
@@ -72,14 +74,98 @@ impl Chats {
         self.compact && self.columns.wide && self.scope.is_some()
     }
 
+    pub(super) fn rail_hidden(&self) -> bool {
+        self.split_chat() && matches!(self.columns.rail, FloatingRail::Hidden { .. })
+    }
+
+    fn floating_key(&self) -> Option<FloatingWindow> {
+        if !self.compact {
+            return None;
+        }
+        if let Some(item) = self.companion_item() {
+            return Some(item);
+        }
+        let scope = self.scope?;
+        Some(FloatingWindow::Workspace(
+            koru_core::WorkspaceId::from_uuid(scope.workspace.as_uuid()),
+        ))
+    }
+
+    pub(super) fn hide_rail(&mut self) -> bool {
+        if !self.split_chat() || self.rail_hidden() {
+            return false;
+        }
+        let (restore_compact, expanded_width) = match self.columns.rail {
+            FloatingRail::Compact => (true, None),
+            FloatingRail::Expanded(w) => (false, w),
+            FloatingRail::Hidden { .. } => return false,
+        };
+        self.columns.rail = FloatingRail::Hidden {
+            restore_compact,
+            expanded_width,
+        };
+        self.columns.drag = None;
+        if self.capture == Some(Focus::List) {
+            self.capture = None;
+        }
+        self.roster.clear_hover();
+        self.roster.clear_focus();
+        self.list_tip.clear();
+        if self.focus == Focus::List {
+            self.focus_on(Focus::Chat);
+        }
+        self.layout();
+        true
+    }
+
+    pub(super) fn show_rail(&mut self) -> bool {
+        let FloatingRail::Hidden {
+            restore_compact,
+            expanded_width,
+        } = self.columns.rail
+        else {
+            return false;
+        };
+        self.columns.rail = if restore_compact {
+            FloatingRail::Compact
+        } else {
+            FloatingRail::Expanded(expanded_width)
+        };
+        if self.compact_focus == Some(compact::Button::ShowRail) {
+            self.compact_focus = None;
+        }
+        self.list_tip.clear();
+        self.layout();
+        if self.focus == Focus::Chat
+            && let Some(s) = self.small_mut().filter(|s| !s.view.showing_card())
+        {
+            s.view.focus_composer();
+        }
+        true
+    }
+
+    pub(super) fn toggle_rail(&mut self) -> bool {
+        if !self.split_chat() {
+            return false;
+        }
+        if self.rail_hidden() {
+            self.show_rail()
+        } else {
+            self.hide_rail()
+        }
+    }
+
     pub(super) fn expand_avatar_rail(&mut self) {
-        if self.columns.list == Some(AVATAR_RAIL) {
-            self.columns.list = None;
+        if matches!(
+            self.columns.rail,
+            FloatingRail::Compact | FloatingRail::Hidden { .. }
+        ) {
+            self.columns.rail = FloatingRail::Expanded(None);
         }
     }
 
     pub(super) fn header_height(&self, normal: theme::Metric) -> theme::Metric {
-        if self.split_chat() && self.columns.list == Some(AVATAR_RAIL) {
+        if self.split_chat() && self.columns.rail == FloatingRail::Compact {
             crate::bots::faces::RAIL_TILE
         } else {
             normal
@@ -98,11 +184,18 @@ impl Chats {
     fn column_widths(&self) -> (f32, f32) {
         let available = self.viewport.0 - theme::CONTENT_MIN_W;
         let reserve = if self.docked() { theme::CONTEXT_W } else { 0. };
-        let list = self
-            .columns
-            .list
-            .unwrap_or_else(|| (self.viewport.0 * 0.26).clamp(LIST_MIN, 328.))
-            .min((available - reserve).max(LIST_MIN));
+        let list = match self.columns.rail {
+            FloatingRail::Hidden { .. } if self.compact => 0.,
+            FloatingRail::Compact => AVATAR_RAIL,
+            FloatingRail::Expanded(width)
+            | FloatingRail::Hidden {
+                expanded_width: width,
+                ..
+            } => width
+                .map(|w| w.clamp(LIST_MIN, theme::SIDEBAR_MAX_W))
+                .unwrap_or_else(|| (self.viewport.0 * 0.26).clamp(LIST_MIN, 328.))
+                .min((available - reserve).max(LIST_MIN)),
+        };
         let details = self
             .columns
             .details
@@ -116,14 +209,19 @@ impl Chats {
             return None;
         }
         let r = match side {
-            Side::List => self.list,
+            Side::List if self.list.w > 0. => self.list,
+            Side::List => return None,
             Side::Details if self.docked() => self.panel.area,
             Side::Details => return None,
         };
         let x = if side.on_left() { r.x + r.w } else { r.x };
         // The docked panel leaves its caption clear for the window buttons.
         // Its separator and grip still span the same height as the list.
-        let top = self.list.y;
+        let top = if self.list.w > 0. {
+            self.list.y
+        } else {
+            self.body.y
+        };
         Some(Rect::new(x, top, panes::DIVIDER_W, r.y + r.h - top))
     }
 
@@ -144,33 +242,45 @@ impl Chats {
             drag.start_x - x
         };
         let available = self.viewport.0 - theme::CONTENT_MIN_W;
-        let (slot, current, min, max) = match drag.side {
+        let proposed = drag.width + delta;
+        match drag.side {
             Side::List => {
                 let other = if self.docked() { self.panel.area.w } else { 0. };
-                (
-                    &mut self.columns.list,
-                    self.list.w,
-                    LIST_MIN,
-                    theme::SIDEBAR_MAX_W.min(available - other),
-                )
+                let max = theme::SIDEBAR_MAX_W.min(available - other).max(LIST_MIN);
+                let next = if self.compact && proposed < AVATAR_RAIL / 2. {
+                    let (restore_compact, expanded_width) = match drag.prior_rail {
+                        FloatingRail::Compact => (true, None),
+                        FloatingRail::Expanded(w) => (false, w),
+                        FloatingRail::Hidden {
+                            restore_compact,
+                            expanded_width,
+                        } => (restore_compact, expanded_width),
+                    };
+                    FloatingRail::Hidden {
+                        restore_compact,
+                        expanded_width,
+                    }
+                } else if proposed < (LIST_MIN + AVATAR_RAIL) / 2. {
+                    FloatingRail::Compact
+                } else {
+                    FloatingRail::Expanded(Some(proposed.clamp(LIST_MIN, max)))
+                };
+                if next == self.columns.rail {
+                    return false;
+                }
+                self.columns.rail = next;
             }
-            Side::Details => (
-                &mut self.columns.details,
-                self.panel.area.w,
-                theme::CONTEXT_W,
-                theme::CONTEXT_MAX_W.min(available - self.list.w),
-            ),
-        };
-        let proposed = drag.width + delta;
-        let next = if drag.side == Side::List && proposed < (min + AVATAR_RAIL) / 2. {
-            AVATAR_RAIL
-        } else {
-            proposed.clamp(min, max.max(min))
-        };
-        if next == current {
-            return false;
+            Side::Details => {
+                let max = theme::CONTEXT_MAX_W
+                    .min(available - self.list.w)
+                    .max(theme::CONTEXT_W);
+                let next = proposed.clamp(theme::CONTEXT_W, max);
+                if next == self.panel.area.w {
+                    return false;
+                }
+                self.columns.details = Some(next);
+            }
         }
-        *slot = Some(next);
         self.layout();
         true
     }
@@ -362,7 +472,9 @@ impl Chats {
             window = window.child(header.child(el::row("Window buttons").w(BUTTONS)));
         }
         let (list_w, details_w) = self.column_widths();
-        let list = el::col("Chats list").w(theme::Metric::new("Chats width", list_w));
+        let show_list = list_w > 0.;
+        let list =
+            show_list.then(|| el::col("Chats list").w(theme::Metric::new("Chats width", list_w)));
         let mut body = el::col("Chat column").fill();
         if shared && self.active.is_none() {
             body = body.child(el::row("Window controls").h(CAPTION));
@@ -424,9 +536,15 @@ impl Chats {
             if docked {
                 row = row.child(panel);
             }
-            row = row.child(body).child(list);
+            row = row.child(body);
+            if let Some(list) = list {
+                row = row.child(list);
+            }
         } else {
-            row = row.child(list).child(body);
+            if let Some(list) = list {
+                row = row.child(list);
+            }
+            row = row.child(body);
             if docked {
                 row = row.child(panel);
             }
@@ -435,15 +553,19 @@ impl Chats {
     }
 
     pub(super) fn layout(&mut self) {
-        if self
-            .columns
-            .drag
-            .is_some_and(|d| self.divider(d.side).is_none())
-        {
+        if self.columns.drag.is_some_and(|d| match d.side {
+            Side::List => self.compact && !self.split_chat(),
+            Side::Details => !self.docked(),
+        }) {
             self.columns.drag = None;
         }
-        if self.compact && !self.split_chat() && !self.on_list() && self.focus == Focus::List {
+        if self.compact
+            && ((!self.split_chat() && !self.on_list()) || self.rail_hidden())
+            && self.focus == Focus::List
+        {
+            let select = self.columns.select_on_widen;
             self.focus_on(Focus::Chat);
+            self.columns.select_on_widen = select;
         }
         self.roster.set_compact(self.compact && !self.split_chat());
         let tree = self.shell();
@@ -472,8 +594,10 @@ impl Chats {
         let list_header = self
             .split_chat()
             .then(|| self.header_height(koru_ai_ui::small_chat::HEIGHT));
+        let show_rail = self.rail_hidden();
         if let Some(chat) = self.small_mut() {
             chat.view.set_list_header(list_header);
+            chat.view.set_show_rail(show_rail);
         }
         let body = self.body;
         let shares = self.shared_caption() && frame.rect_of("Chat details").is_none();
@@ -562,6 +686,17 @@ impl Chats {
         if self.panel.floating {
             return true;
         }
+        if self.rail_hidden() {
+            if self.section.is_some() {
+                let next = if self.focus == Focus::Pane {
+                    Focus::Chat
+                } else {
+                    Focus::Pane
+                };
+                self.focus_on(next);
+            }
+            return true;
+        }
         let next = match (self.focus, reverse, self.section.is_some()) {
             (Focus::List, true, true) | (Focus::Chat, false, true) => Focus::Pane,
             (Focus::List, ..) | (Focus::Pane, true, _) => Focus::Chat,
@@ -583,7 +718,7 @@ impl Chats {
     fn region(&self, x: f32, y: f32) -> Focus {
         if self.section.is_some() && self.panel.area.contains(x, y) {
             Focus::Pane
-        } else if self.list.contains(x, y) {
+        } else if self.list.w > 0. && self.list.contains(x, y) {
             Focus::List
         } else {
             Focus::Chat
@@ -645,6 +780,9 @@ impl Chats {
         if chord == Some(crate::mainview::keys::Chord::ToggleContext) && self.toggle_details() {
             return true;
         }
+        if chord == Some(crate::mainview::keys::Chord::ToggleSidebar) && self.toggle_rail() {
+            return true;
+        }
         if chord == Some(crate::mainview::keys::Chord::CloseTab) {
             if self.compact {
                 return self.close_compact();
@@ -653,7 +791,10 @@ impl Chats {
             return true;
         }
         if self.compact {
-            if self.split_chat() && matches!(key, Key::Named(NamedKey::F6)) {
+            if self.split_chat()
+                && (!self.rail_hidden() || self.section.is_some())
+                && matches!(key, Key::Named(NamedKey::F6))
+            {
                 return self.cycle(mods.shift_key());
             }
             if self.compact_key(key, mods) {
@@ -775,13 +916,32 @@ impl View for Chats {
     fn window_family(&self) -> Option<&'static str> {
         (!self.compact).then_some("chats")
     }
-    #[cfg(windows)]
     fn adopt_preferences(&mut self, settings: &Settings) {
+        #[cfg(windows)]
         if let Some(taskbar) = &mut self.taskbar {
             let workspace = self
                 .scope
                 .map(|scope| koru_core::WorkspaceId::from_uuid(scope.workspace.as_uuid()));
             taskbar.choose(workspace.and_then(|id| settings.floating_avatars.get(&id).copied()));
+        }
+        if self.compact
+            && self.scope.is_some()
+            && let Some(key) = self.floating_key()
+            && self.columns.adopted_for != Some(key)
+        {
+            self.columns.adopted_for = Some(key);
+            let next = settings
+                .floating_rails
+                .get(&key)
+                .copied()
+                .unwrap_or_default();
+            if self.columns.rail != next {
+                self.columns.rail = next;
+                if self.rail_hidden() && self.focus == Focus::List {
+                    self.focus_on(Focus::Chat);
+                }
+                self.layout();
+            }
         }
     }
     fn companion_item(&self) -> Option<koru_workspace_host::FloatingWindow> {
@@ -801,6 +961,9 @@ impl View for Chats {
     fn set_profile_item(&mut self, home: Option<koru_core::WorkspaceId>) {
         self.profile_item = home.is_some();
         self.awaiting_item = None;
+        if self.columns.adopted_for.is_some() {
+            self.columns.adopted_for = self.floating_key();
+        }
     }
     fn is_auxiliary(&self) -> bool {
         // A parked companion exists only for draft recovery and cannot
@@ -997,6 +1160,7 @@ impl View for Chats {
         let previous = self.scope;
         self.awaiting_item = None;
         self.bind(None);
+        self.columns.rail = FloatingRail::default();
         self.parked.clear();
         self.sessions = Default::default();
         self.owner = state.active_scope;
@@ -1022,6 +1186,16 @@ impl View for Chats {
     fn capture(&self, settings: &mut Settings) {
         settings.chat_seen = super::super::chat_status::capture();
         settings.chat_replies = super::super::chat_status::capture_replies();
+        if self.compact
+            && self.scope.is_some()
+            && let Some(key) = self.floating_key()
+        {
+            if self.columns.rail == FloatingRail::Expanded(None) {
+                settings.floating_rails.remove(&key);
+            } else {
+                settings.floating_rails.insert(key, self.columns.rail);
+            }
+        }
     }
     fn window_shown(&mut self) {
         self.deadline = Some(Instant::now());
@@ -1217,6 +1391,7 @@ impl View for Chats {
                 side,
                 start_x: x,
                 width,
+                prior_rail: self.columns.rail,
             });
             return true;
         }
@@ -1381,6 +1556,14 @@ impl View for Chats {
             return true;
         }
         if self.columns.drag.take().is_some() {
+            if self.rail_hidden() {
+                self.roster.clear_hover();
+                self.roster.clear_focus();
+                self.list_tip.clear();
+                if self.focus == Focus::List {
+                    self.focus_on(Focus::Chat);
+                }
+            }
             return true;
         }
         if let Some(form) = self.roster.room_form_mut() {
@@ -1423,7 +1606,11 @@ impl View for Chats {
             self.columns.drag = None;
             match side {
                 Side::List => {
-                    self.columns.list = (self.list.w > AVATAR_RAIL).then_some(AVATAR_RAIL);
+                    self.columns.rail = if self.columns.rail == FloatingRail::Compact {
+                        FloatingRail::Expanded(None)
+                    } else {
+                        FloatingRail::Compact
+                    };
                 }
                 Side::Details => self.columns.details = None,
             }

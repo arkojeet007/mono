@@ -1523,3 +1523,140 @@ fn embedded_presentation_centers_in_area_omits_dismiss_controls_and_draws() {
     embedded.type_name("Scout");
     assert_ne!(rev_closed, hash_of(&embedded));
 }
+
+#[test]
+fn signed_out_and_outdated_agents_offer_inline_sign_in_and_update_actions() {
+    use koru_ai_ui::agent_catalog::config::picker::Readiness;
+
+    let mut fx = open();
+    let (link, commands, answers) = CatalogLink::test_pair();
+    fx.dialog.host.catalog = Box::new(Catalog::with_link(link));
+    fx.dialog.host.catalog.shown();
+    fx.dialog.pass(None, &fx.settings);
+    let catalog::Command::Agents { seq } = commands.try_recv().unwrap() else {
+        panic!("expected Agents command");
+    };
+    answers
+        .send(catalog::Answer::Agents {
+            seq,
+            result: Ok(vec![agent("agent-grok", "Grok")]),
+        })
+        .unwrap();
+    fx.dialog.pass(None, &fx.settings);
+    let catalog::Command::Readiness { seq, agent: id } = commands.try_recv().unwrap() else {
+        panic!("expected Readiness command");
+    };
+    answers
+        .send(catalog::Answer::Reason {
+            seq,
+            agent: id.clone(),
+            reason: Some("agent_signed_out".into()),
+        })
+        .unwrap();
+    answers
+        .send(catalog::Answer::Readiness {
+            seq,
+            agent: id.clone(),
+            result: Ok(Readiness::SignedOut),
+        })
+        .unwrap();
+    fx.dialog.pass(None, &fx.settings);
+    assert!(fx.dialog.choose_agent(0));
+
+    // Signed out + update available: both Sign in to Grok and Update appear and fit cleanly.
+    assert!(fx.dialog.agent_needs_sign_in());
+    assert!(fx.dialog.set_runtime_actions(AgentRuntimeActions {
+        can_sign_in: true,
+        signing_in: false,
+        sign_in_url_ready: false,
+        sign_in_failed: false,
+        sign_in_terminal: true,
+        update: Some(AgentUpdateState {
+            versions: Some(("1.0.100".into(), "1.0.116".into())),
+            running: false,
+        }),
+    }));
+    for width in [360.0, 1200.0] {
+        fx.dialog.set_viewport((width, 1000.0));
+        fx.dialog.with_frame(|frame, _| {
+            assert!(frame.diagnostics.is_empty(), "{:?}", frame.diagnostics);
+            assert!(frame.contains(AGENT_SIGN_IN));
+            assert!(frame.contains(AGENT_UPDATE));
+            assert!(frame.contains(AGENT_UPDATE_NOTE));
+            assert!(frame.contains(AGENT_SETTINGS));
+        });
+    }
+    fx.dialog.set_focus(AGENT_SIGN_IN);
+    assert_eq!(fx.key(NamedKey::Enter), Outcome::SignInAgent("grok".into()));
+    fx.dialog.set_focus(AGENT_UPDATE);
+    assert_eq!(fx.key(NamedKey::Enter), Outcome::UpdateAgent("grok".into()));
+
+    // While signing in in the browser: Open sign-in page + Cancel replace Sign in.
+    assert!(fx.dialog.set_runtime_actions(AgentRuntimeActions {
+        can_sign_in: true,
+        signing_in: true,
+        sign_in_url_ready: true,
+        sign_in_failed: false,
+        sign_in_terminal: true,
+        update: None,
+    }));
+    assert!(fx.has(AGENT_SIGN_IN_OPEN));
+    assert!(fx.has(AGENT_SIGN_IN_CANCEL));
+    assert!(!fx.has(AGENT_SIGN_IN));
+    assert_eq!(
+        fx.dialog.activate(AGENT_SIGN_IN_OPEN),
+        Outcome::OpenAgentSignIn("grok".into())
+    );
+    assert_eq!(
+        fx.dialog.activate(AGENT_SIGN_IN_CANCEL),
+        Outcome::CancelAgentSignIn("grok".into())
+    );
+
+    // Failed background sign-in exposes the terminal fallback button.
+    assert!(fx.dialog.set_runtime_actions(AgentRuntimeActions {
+        can_sign_in: true,
+        signing_in: false,
+        sign_in_url_ready: false,
+        sign_in_failed: true,
+        sign_in_terminal: true,
+        update: None,
+    }));
+    assert!(fx.has(AGENT_SIGN_IN));
+    assert!(fx.has(AGENT_SIGN_IN_TERMINAL));
+    assert_eq!(
+        fx.dialog.activate(AGENT_SIGN_IN_TERMINAL),
+        Outcome::SignInAgentTerminal("grok".into())
+    );
+
+    // Ready agent with a CLI update available still shows Update, and disables it while running.
+    fx.dialog
+        .host
+        .catalog
+        .force_readiness_for_test(&id, Readiness::Ready);
+    assert!(!fx.dialog.agent_needs_sign_in());
+    assert!(fx.dialog.set_runtime_actions(AgentRuntimeActions {
+        update: Some(AgentUpdateState {
+            versions: Some(("1.0.100".into(), "1.0.116".into())),
+            running: false,
+        }),
+        ..AgentRuntimeActions::default()
+    }));
+    assert!(fx.has(AGENT_UPDATE_NOTE));
+    assert!(fx.has(AGENT_UPDATE));
+    assert_eq!(
+        fx.dialog.activate(AGENT_UPDATE),
+        Outcome::UpdateAgent("grok".into())
+    );
+    assert!(fx.dialog.set_runtime_actions(AgentRuntimeActions {
+        update: Some(AgentUpdateState {
+            versions: Some(("1.0.100".into(), "1.0.116".into())),
+            running: true,
+        }),
+        ..AgentRuntimeActions::default()
+    }));
+    assert_eq!(
+        fx.dialog.activate(AGENT_UPDATE),
+        Outcome::Ignored,
+        "running update button is disabled"
+    );
+}

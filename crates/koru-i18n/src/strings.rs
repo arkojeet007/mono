@@ -1950,6 +1950,8 @@ pub enum Key {
     FloatOpenWorkspace,
     FloatChatBots,
     FloatChatDock,
+    FloatChatHideRail,
+    FloatChatShowRail,
     FloatChatHide,
     FloatChatWorkspace,
     FloatChatWaiting,
@@ -2007,6 +2009,8 @@ pub enum Key {
     QueueCleared,
     QueueGo,
     QueueNothing,
+    /// One-sentence explanation shown in an empty Inbox saying what appears there.
+    QueueEmptyHint,
     QueueSession,
     QueueNothingNeedsAttention,
     QueueNotSent,
@@ -5043,6 +5047,14 @@ pub enum Key {
     AgentAccountWeekWindow,
     AgentAccountOpenSignIn,
     AgentAccountCancelSignIn,
+    /// Button on a signed-out agent row in *Settings → Agent providers*: *Sign in*.
+    SettingsAgentSignIn,
+    /// Fallback button when background browser sign-in fails: *Sign in in terminal*.
+    AgentSignInInTerminal,
+    /// Notice when background browser sign-in didn't finish: *Grok sign-in didn’t finish. Try again or sign in from the terminal.*
+    AgentSignInFailed,
+    /// Terminal tab title when running a CLI's own update command directly: *Update Antigravity*.
+    SettingsAgentUpdateTab,
     AgentAccountPickerHeading,
     AgentAccountPickerAdd,
     AgentAccountCount,
@@ -7048,7 +7060,7 @@ impl Key {
     /// Every key, in table order. Written out rather than derived, because it
     /// is what the completeness tests compare the table against — a list
     /// generated from the same source it is checking would prove nothing.
-    pub const ALL: [Key; 5212] = [
+    pub const ALL: [Key; 5219] = [
         Key::DirectoryRenaming,
         Key::DirectoryRenameBusy,
         Key::DirectoryRenameUnconfirmed,
@@ -8459,6 +8471,8 @@ impl Key {
         Key::FloatOpenWorkspace,
         Key::FloatChatBots,
         Key::FloatChatDock,
+        Key::FloatChatHideRail,
+        Key::FloatChatShowRail,
         Key::FloatChatHide,
         Key::FloatChatWorkspace,
         Key::FloatChatWaiting,
@@ -8515,6 +8529,7 @@ impl Key {
         Key::QueueCleared,
         Key::QueueGo,
         Key::QueueNothing,
+        Key::QueueEmptyHint,
         Key::QueueSession,
         Key::QueueNothingNeedsAttention,
         Key::QueueNotSent,
@@ -10617,6 +10632,10 @@ impl Key {
         Key::AgentAccountWeekWindow,
         Key::AgentAccountOpenSignIn,
         Key::AgentAccountCancelSignIn,
+        Key::SettingsAgentSignIn,
+        Key::AgentSignInInTerminal,
+        Key::AgentSignInFailed,
+        Key::SettingsAgentUpdateTab,
         Key::AgentAccountPickerHeading,
         Key::AgentAccountPickerAdd,
         Key::AgentAccountCount,
@@ -22371,6 +22390,28 @@ pub const ROWS: &[Row] = &[
         ja: "サイドバーに戻す",
     },
     Row {
+        key: Key::FloatChatHideRail,
+        en: "Hide rail",
+        es: "Ocultar barra",
+        pt_br: "Ocultar barra",
+        de: "Leiste ausblenden",
+        fr: "Masquer la barre",
+        ar: "إخفاء الشريط",
+        zh_hans: "隐藏侧栏",
+        ja: "レールを隠す",
+    },
+    Row {
+        key: Key::FloatChatShowRail,
+        en: "Show rail",
+        es: "Mostrar barra",
+        pt_br: "Mostrar barra",
+        de: "Leiste einblenden",
+        fr: "Afficher la barre",
+        ar: "إظهار الشريط",
+        zh_hans: "显示侧栏",
+        ja: "レールを表示",
+    },
+    Row {
         key: Key::FloatChatHide,
         en: "Hide until activity",
         es: "Ocultar hasta nueva actividad",
@@ -22925,6 +22966,17 @@ pub const ROWS: &[Row] = &[
         ar: "لا شيء بانتظارك",
         zh_hans: "没有待处理事项",
         ja: "待っている項目はありません",
+    },
+    Row {
+        key: Key::QueueEmptyHint,
+        en: "Any decisions or questions needed by your bot routines will appear here.",
+        es: "Cualquier decisión o pregunta que necesiten las rutinas de tus bots aparecerá aquí.",
+        pt_br: "Qualquer decisão ou pergunta necessária pelas rotinas dos seus bots aparecerá aqui.",
+        de: "Entscheidungen oder Fragen, die deine Bot-Routinen brauchen, erscheinen hier.",
+        fr: "Toutes les décisions ou questions nécessaires aux routines de vos bots apparaîtront ici.",
+        ar: "ستظهر هنا أي قرارات أو أسئلة تحتاجها المهام الدورية لبوتاتك.",
+        zh_hans: "机器人例行任务需要的任何决策或问题都会显示在这里。",
+        ja: "ボットのルーティンで必要な判断や質問はここに表示されます。",
     },
     Row {
         key: Key::QueueSession,
@@ -29870,6 +29922,10 @@ Row { key: Key::AccountCreationExpiredBody, en: "This sign-in expired. A Koru ac
     Row { key: Key::AgentAccountWeekWindow, en: "This week", es: "Esta semana", pt_br: "Esta semana", de: "Diese Woche", fr: "Cette semaine", ar: "هذا الأسبوع", zh_hans: "本周", ja: "今週" },
     Row { key: Key::AgentAccountOpenSignIn, en: "Open sign-in page", es: "Abrir la página de inicio de sesión", pt_br: "Abrir a página de login", de: "Anmeldeseite öffnen", fr: "Ouvrir la page de connexion", ar: "فتح صفحة تسجيل الدخول", zh_hans: "打开登录页面", ja: "サインインページを開く" },
     Row { key: Key::AgentAccountCancelSignIn, en: "Cancel", es: "Cancelar", pt_br: "Cancelar", de: "Abbrechen", fr: "Annuler", ar: "إلغاء", zh_hans: "取消", ja: "キャンセル" },
+    Row { key: Key::SettingsAgentSignIn, en: "Sign in", es: "Iniciar sesión", pt_br: "Entrar", de: "Anmelden", fr: "Se connecter", ar: "تسجيل الدخول", zh_hans: "登录", ja: "サインイン" },
+    Row { key: Key::AgentSignInInTerminal, en: "Sign in in terminal", es: "Iniciar sesión en el terminal", pt_br: "Entrar no terminal", de: "Im Terminal anmelden", fr: "Se connecter dans le terminal", ar: "تسجيل الدخول في الطرفية", zh_hans: "在终端中登录", ja: "ターミナルでサインイン" },
+    Row { key: Key::AgentSignInFailed, en: "{} sign-in didn’t finish. Try again or sign in from the terminal.", es: "No se pudo completar el inicio de sesión en {}. Inténtalo de nuevo o inicia sesión desde el terminal.", pt_br: "O login no {} não foi concluído. Tente novamente ou entre pelo terminal.", de: "Die Anmeldung bei {} wurde nicht abgeschlossen. Versuche es erneut oder melde dich im Terminal an.", fr: "La connexion à {} n’a pas abouti. Réessayez ou connectez-vous depuis le terminal.", ar: "لم يكتمل تسجيل الدخول إلى {}. حاول مرة أخرى أو سجّل الدخول من الطرفية.", zh_hans: "{} 登录未完成。请重试或在终端中登录。", ja: "{} へのサインインが完了しませんでした。もう一度試すか、ターミナルからサインインしてください。" },
+    Row { key: Key::SettingsAgentUpdateTab, en: "Update {}", es: "Actualizar {}", pt_br: "Atualizar {}", de: "{} aktualisieren", fr: "Mettre à jour {}", ar: "تحديث {}", zh_hans: "更新 {}", ja: "{} を更新" },
     Row { key: Key::AgentAccountPickerHeading, en: "Account", es: "Cuenta", pt_br: "Conta", de: "Konto", fr: "Compte", ar: "الحساب", zh_hans: "账户", ja: "アカウント" },
     Row { key: Key::AgentAccountPickerAdd, en: "Add account", es: "Añadir cuenta", pt_br: "Adicionar conta", de: "Konto hinzufügen ", fr: "Ajouter un compte", ar: "إضافة حساب", zh_hans: "添加账户", ja: "アカウントを追加" },
     Row { key: Key::AgentAccountCount, en: "{} accounts", es: "{} cuentas", pt_br: "{} contas", de: "{} Konten", fr: "{} comptes", ar: "{} حسابات", zh_hans: "{} 个账户", ja: "{} 件のアカウント" },

@@ -908,7 +908,11 @@ impl MainView {
                     );
                 }
                 Request::Header(
-                    Control::Float | Control::Threads | Control::Context | Control::Pin,
+                    Control::ShowRail
+                    | Control::Float
+                    | Control::Threads
+                    | Control::Context
+                    | Control::Pin,
                 )
                 | Request::Queue(_) => {}
             }

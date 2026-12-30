@@ -312,6 +312,10 @@ fn the_sign_in_address_is_read_from_the_agents_output() {
         Some("https://auth.openai.com/oauth/authorize?x=1&y=2")
     );
     assert_eq!(
+        sign_in_url("Open \x1b[4mhttps://cursor.com/api/auth/login?id=1\x1b[0m).").as_deref(),
+        Some("https://cursor.com/api/auth/login?id=1")
+    );
+    assert_eq!(
         sign_in_url("Starting local login server on http://localhost:1455."),
         None
     );

@@ -248,6 +248,21 @@ pub struct AgentProviderRow {
     /// ([`Request::UpdateAgent`](crate::Request::UpdateAgent)). This row is
     /// where the offer lives; nothing announces it on its own.
     pub update: Option<AgentUpdate>,
+    /// Local sign-in action and live background browser sign-in status for this
+    /// agent, shared across New bot, Settings, and chat surfaces.
+    pub sign_in: Option<AgentSignIn>,
+}
+
+/// **Local sign-in state for one coding agent**, fed by the host from the
+/// shared local sign-in engine.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AgentSignIn {
+    /// A background browser sign-in is currently running for this agent.
+    pub signing_in: bool,
+    /// The running sign-in printed a browser URL for *Open sign-in page*.
+    pub sign_in_page: bool,
+    /// The most recent background browser sign-in ended without succeeding.
+    pub failed: bool,
 }
 
 /// **One agent's accounts** on *Agent runtimes* (docs/features/agent-accounts;

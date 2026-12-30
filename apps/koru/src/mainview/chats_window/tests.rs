@@ -2486,3 +2486,288 @@ fn profile_companion_rechecks_access_returns_to_list_and_keeps_drafts_in_their_v
     assert!(!own.sync_workspace_float(true, true, false));
     assert!(!own.visible_after_restore());
 }
+
+#[test]
+fn floating_rail_hides_from_menu_or_drag_and_restores_prior_state_only_when_floating() {
+    let _theme = crate::tests::lock_theme();
+    let (_, mut sw, mut standalone, _) = launch();
+    standalone.set_viewport(1100., 650.);
+    render(&mut standalone, &sw);
+    // Standalone Chats window never offers Hide rail and stops dragging at Compact.
+    assert!(standalone.list_menu(roster::inbox::OPTIONS));
+    assert!(
+        !standalone
+            .menu
+            .as_ref()
+            .unwrap()
+            .popup
+            .items()
+            .contains(&MenuAction::ChatList(Words::FloatChatHideRail))
+    );
+    standalone.menu = None;
+    assert!(standalone.mouse_down(&mut sw.ws, standalone.list.w, 100., false));
+    assert!(standalone.mouse_move(0., 100.));
+    assert!(standalone.mouse_up(&mut sw.ws));
+    assert!(roster::BotsRoster::is_rail(standalone.list));
+    assert!(!standalone.rail_hidden());
+
+    // Floating split chat supports Expanded <-> Compact <-> Hidden.
+    let (mut w, mut chat, row) = compact_fixture();
+    chat.set_viewport(900., 614.);
+    render(&mut chat, &w);
+    let expanded = chat.list.w;
+    assert!(expanded >= 224. && !chat.rail_hidden());
+
+    // 1. Hide rail from the Bots `...` menu, verify hidden layout & accessibility,
+    //    then restore via the leading Show rail button in the chat header.
+    assert!(chat.list_menu(roster::inbox::OPTIONS));
+    let hide_index = chat
+        .menu
+        .as_ref()
+        .unwrap()
+        .popup
+        .items()
+        .iter()
+        .position(|item| *item == MenuAction::ChatList(Words::FloatChatHideRail))
+        .expect("Hide rail in floating Bots menu");
+    assert!(chat.choose(Some(hide_index)));
+    render(&mut chat, &w);
+    assert!(chat.rail_hidden());
+    assert_eq!(chat.list.w, 0.);
+    assert_eq!(chat.body.x, 0.);
+    assert_eq!(chat.body.w, 900.);
+    assert_eq!(chat.focus, Focus::Chat);
+    assert!(
+        !chat
+            .nodes(chat.slot)
+            .iter()
+            .any(|node| node.label.as_deref() == Some(t(crate::format::lang(), Words::BotsTitle)))
+    );
+    let show_label = t(crate::format::lang(), Words::FloatChatShowRail);
+    let (_, _, show_rect, _) = chat
+        .small()
+        .unwrap()
+        .view
+        .controls()
+        .into_iter()
+        .find(|(_, label, _, _)| label == show_label)
+        .expect("Show rail header button while hidden");
+    let (sx, sy) = (
+        chat.body.x + show_rect.centre().0,
+        chat.body.y + show_rect.centre().1,
+    );
+    assert!(chat.compact_tooltip(sx, sy).is_some());
+    assert!(chat.mouse_down(&mut w.ws, sx, sy, false));
+    assert!(chat.mouse_up(&mut w.ws));
+    render(&mut chat, &w);
+    assert!(!chat.rail_hidden());
+    assert_eq!(chat.list.w, expanded);
+    assert!(
+        !chat
+            .small()
+            .unwrap()
+            .view
+            .controls()
+            .iter()
+            .any(|(_, label, _, _)| label == show_label)
+    );
+
+    // 2. Resize expanded to custom width, drag through Compact to Hidden and back
+    //    within one drag, then release in Hidden; Show rail restores custom Expanded.
+    assert!(chat.mouse_down(&mut w.ws, chat.list.w, 100., false));
+    assert!(chat.mouse_move(280., 100.));
+    assert!(chat.mouse_up(&mut w.ws));
+    assert_eq!(chat.list.w, 280.);
+
+    assert!(chat.mouse_down(&mut w.ws, chat.list.w, 100., false));
+    assert!(chat.mouse_move(50., 100.));
+    assert!(roster::BotsRoster::is_rail(chat.list));
+    assert!(chat.mouse_move(10., 100.));
+    assert!(chat.rail_hidden() && chat.list.w == 0.);
+    // Still holding pointer: dragging right brings Compact back cleanly.
+    assert!(chat.mouse_move(50., 100.));
+    assert!(roster::BotsRoster::is_rail(chat.list));
+    // Drag back to Hidden and release.
+    assert!(chat.mouse_move(10., 100.));
+    assert!(chat.mouse_up(&mut w.ws));
+    render(&mut chat, &w);
+    assert!(chat.rail_hidden() && chat.list.w == 0.);
+
+    // Ctrl+Shift+E restores the pre-drag custom expanded width (280.).
+    assert!(chat.key(
+        &mut w.ws,
+        &Key::Character("e".into()),
+        Some("e"),
+        ModifiersState::CONTROL | ModifiersState::SHIFT,
+    ));
+    render(&mut chat, &w);
+    assert!(!chat.rail_hidden() && chat.list.w == 280.);
+
+    // 3. Snap to Compact, then drag from Compact to Hidden; Show rail restores Compact.
+    assert!(chat.mouse_double_click(&w.ws, chat.list.w, 100.));
+    assert!(roster::BotsRoster::is_rail(chat.list));
+    assert!(chat.mouse_down(&mut w.ws, chat.list.w, 100., false));
+    assert!(chat.mouse_move(10., 100.));
+    assert!(chat.mouse_up(&mut w.ws));
+    render(&mut chat, &w);
+    assert!(chat.rail_hidden() && chat.list.w == 0.);
+
+    // F6 reaches Show rail in the chat header and Enter restores Compact.
+    assert!(chat.key(
+        &mut w.ws,
+        &Key::Named(NamedKey::F6),
+        None,
+        ModifiersState::empty()
+    ));
+    assert!(chat.key(
+        &mut w.ws,
+        &Key::Named(NamedKey::Enter),
+        None,
+        ModifiersState::empty()
+    ));
+    render(&mut chat, &w);
+    assert!(!chat.rail_hidden() && roster::BotsRoster::is_rail(chat.list));
+
+    // 4. Floating Inbox shows leading Show rail button when hidden and restores on click.
+    assert!(chat.show_queue(Default::default()));
+    assert!(chat.hide_rail());
+    render(&mut chat, &w);
+    assert!(chat.rail_hidden() && chat.in_queue);
+    let inbox_show = chat
+        .button_bounds(compact::Button::ShowRail)
+        .expect("Show rail button in floating Inbox toolbar");
+    let (ix, iy) = inbox_show.centre();
+    assert!(chat.mouse_down(&mut w.ws, ix, iy, false));
+    chat.mouse_up(&mut w.ws);
+    render(&mut chat, &w);
+    assert!(!chat.rail_hidden() && roster::BotsRoster::is_rail(chat.list));
+    assert!(chat.button_bounds(compact::Button::ShowRail).is_none());
+
+    // 5. "Show all" threads from the header picker expands a hidden rail.
+    let mut bot = crate::bots::tests::bot(row.id, row.home, &row.name, false);
+    bot.main_chat = row.main_chat;
+    chat.roster
+        .inbox_fixture(row.home, vec![], vec![], vec![bot.clone()], 0);
+    assert!(chat.open(row.clone(), row.main_chat));
+    let ids = [
+        row.main_chat,
+        ChatId::new(),
+        ChatId::new(),
+        ChatId::new(),
+        ChatId::new(),
+    ];
+    chat.roster
+        .compact_threads_fixture(chat.lane.as_mut().unwrap(), &bot, &ids, 2);
+    assert!(chat.hide_rail());
+    render(&mut chat, &w);
+    assert!(chat.rail_hidden());
+    assert!(chat.thread_menu(row.id, (40., 40.)));
+    let all = chat
+        .menu
+        .as_ref()
+        .unwrap()
+        .popup
+        .items()
+        .iter()
+        .position(|item| {
+            matches!(item, MenuAction::ThreadPick(pick) if pick.key.part == roster::threads::ALL)
+        })
+        .unwrap();
+    assert!(chat.choose(Some(all)));
+    render(&mut chat, &w);
+    assert!(!chat.rail_hidden() && !roster::BotsRoster::is_rail(chat.list));
+}
+
+#[test]
+fn floating_rail_state_is_remembered_per_bubble_across_reopen_restart_and_workspace_switch() {
+    let _theme = crate::tests::lock_theme();
+    let (mut w, mut shared, row) = compact_fixture();
+    let scope_a = shared.scope.unwrap();
+    let scope_b = Scope {
+        workspace: koru_store_core::ids::WorkspaceId::new(),
+        ..scope_a
+    };
+    let bot_a = row.id.as_uuid();
+    let bot_b = uuid::Uuid::new_v4();
+
+    // Shared bubble in workspace A: custom expanded 290 -> Hidden.
+    shared.set_viewport(900., 614.);
+    render(&mut shared, &w);
+    assert!(shared.mouse_down(&mut w.ws, shared.list.w, 100., false));
+    assert!(shared.mouse_move(290., 100.));
+    assert!(shared.mouse_up(&mut w.ws));
+    assert!(shared.hide_rail());
+
+    // Individual bubble A: Compact.
+    let mut item_a = Chats::compact(scope_a);
+    item_a.attach_item(bot_a);
+    item_a.set_viewport(900., 614.);
+    assert!(item_a.mouse_double_click(&w.ws, item_a.list.w, 100.));
+    assert!(roster::BotsRoster::is_rail(item_a.list));
+
+    // Individual profile-wide bubble B: Compact -> Hidden.
+    let mut item_b = Chats::compact(scope_a);
+    item_b.attach_item(bot_b);
+    item_b.set_profile_item(Some(koru_core::WorkspaceId::from_uuid(
+        scope_a.workspace.as_uuid(),
+    )));
+    item_b.set_viewport(900., 614.);
+    assert!(item_b.mouse_double_click(&w.ws, item_b.list.w, 100.));
+    assert!(item_b.hide_rail());
+
+    // Capture all three into Settings (disk round-trip is covered in settings::floating::tests).
+    let mut settings = koru_workspace_host::Settings::default();
+    shared.capture(&mut settings);
+    item_a.capture(&mut settings);
+    item_b.capture(&mut settings);
+    let reloaded = settings.clone();
+
+    // Reopen fresh companions from reloaded settings.
+    let mut reopened_shared = Chats::compact(scope_a);
+    reopened_shared.roster = shared.roster;
+    reopened_shared.adopt_preferences(&reloaded);
+    reopened_shared.set_viewport(900., 614.);
+    render(&mut reopened_shared, &w);
+    assert!(reopened_shared.rail_hidden() && reopened_shared.list.w == 0.);
+    // Auto-selecting the most recent Bot on wide open still works when hidden.
+    assert_eq!(reopened_shared.active, Some(row.main_chat));
+    // Unrelated preference broadcast must not clobber live rail state.
+    assert!(reopened_shared.show_rail());
+    assert_eq!(reopened_shared.list.w, 290.);
+    reopened_shared.adopt_preferences(&reloaded);
+    assert!(!reopened_shared.rail_hidden() && reopened_shared.list.w == 290.);
+
+    // Reopen individual bubble A: stays Compact.
+    let mut reopened_a = Chats::compact(scope_a);
+    reopened_a.attach_item(bot_a);
+    reopened_a.adopt_preferences(&reloaded);
+    reopened_a.set_viewport(900., 614.);
+    assert!(!reopened_a.rail_hidden() && roster::BotsRoster::is_rail(reopened_a.list));
+
+    // Reopen individual profile-wide bubble B: stays Hidden, restores Compact.
+    let mut reopened_b = Chats::compact(scope_a);
+    reopened_b.attach_item(bot_b);
+    reopened_b.set_profile_item(Some(koru_core::WorkspaceId::from_uuid(
+        scope_a.workspace.as_uuid(),
+    )));
+    reopened_b.adopt_preferences(&reloaded);
+    reopened_b.set_viewport(900., 614.);
+    assert!(reopened_b.rail_hidden() && reopened_b.list.w == 0.);
+    assert!(reopened_b.show_rail());
+    assert!(roster::BotsRoster::is_rail(reopened_b.list));
+
+    // Workspace switch on shared bubble preserves A's state and loads B's default.
+    let profile = koru_core::ProfileId::from_uuid(scope_a.profile);
+    let ws_a = koru_core::WorkspaceId::from_uuid(scope_a.workspace.as_uuid());
+    let ws_b = koru_core::WorkspaceId::from_uuid(scope_b.workspace.as_uuid());
+    let mut live_settings = reloaded;
+    assert!(reopened_shared.hide_rail());
+    reopened_shared.capture(&mut live_settings);
+    assert!(reopened_shared.set_pane_context(vec![], profile, vec![], Some(ws_b)));
+    reopened_shared.adopt_preferences(&live_settings);
+    assert!(!reopened_shared.rail_hidden() && reopened_shared.list.w >= 224.);
+    reopened_shared.capture(&mut live_settings);
+    assert!(reopened_shared.set_pane_context(vec![], profile, vec![], Some(ws_a)));
+    reopened_shared.adopt_preferences(&live_settings);
+    assert!(reopened_shared.rail_hidden() && reopened_shared.list.w == 0.);
+}

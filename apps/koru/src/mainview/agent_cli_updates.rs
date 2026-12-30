@@ -83,6 +83,9 @@ pub(super) struct Cards {
     started: Vec<String>,
     /// The report the settings rows were last built from, to notice a new one.
     shown_in_settings: Option<AgentCliReport>,
+    /// CLIs whose *Update* was pressed before the agent's initial startup
+    /// check finished; dispatched automatically once `report.checked` lands.
+    pending_updates: Vec<String>,
 }
 
 /// One card, laid out. The action and the close are `None` where the stage
@@ -359,6 +362,23 @@ impl MainView {
             .and_then(update_offer)
     }
 
+    /// Whether `key`'s CLI updater is currently running, in flight, or waiting
+    /// on the initial startup check.
+    pub(super) fn agent_cli_updating(&self, key: &str) -> bool {
+        self.agent_cli_choice_in_flight(key)
+            || self
+                .agent_cli_cards
+                .pending_updates
+                .iter()
+                .any(|id| id == key)
+            || self.agent_clis.report().is_some_and(|report| {
+                report
+                    .clis
+                    .iter()
+                    .any(|row| row.id == key && row.stage == AgentCliStage::Updating)
+            })
+    }
+
     /// *Update* on an agent's row: ask the Agent to run the CLI's own
     /// updater. Its progress arrives as the card every run has.
     pub(super) fn update_agent_cli(&mut self, key: &str) -> bool {
@@ -374,6 +394,62 @@ impl MainView {
         asked
     }
 
+    /// Run `key`'s updater through `koru-cli-updates` when available, or kick
+    /// off a check first if the agent's startup check has not finished yet.
+    /// Returns `false` when `key` is not managed by `koru-cli-updates` or the
+    /// agent link is absent, so callers can fall back to a terminal command.
+    pub(super) fn update_agent_cli_or_check(&mut self, key: &str) -> bool {
+        if self.agent_cli_updating(key) {
+            return true;
+        }
+        if let Some(report) = self.agent_clis.report()
+            && report.checked
+        {
+            if report.clis.iter().any(|row| row.id == key) {
+                return self.update_agent_cli(key);
+            }
+            return false;
+        }
+        if koru_cli_updates::catalogue::known(key).is_none() {
+            return false;
+        }
+        if self.agent_clis.choose(AgentCliChoice::CheckNow) {
+            if !self
+                .agent_cli_cards
+                .pending_updates
+                .iter()
+                .any(|id| id == key)
+            {
+                self.agent_cli_cards.pending_updates.push(key.to_owned());
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Dispatch any queued updates once the agent's checked CLI report lands.
+    pub(super) fn drain_pending_agent_cli_updates(&mut self) -> bool {
+        if self.agent_cli_cards.pending_updates.is_empty() {
+            return false;
+        }
+        let Some(report) = self.agent_clis.report() else {
+            return false;
+        };
+        if !report.checked {
+            return false;
+        }
+        let queued = std::mem::take(&mut self.agent_cli_cards.pending_updates);
+        let mut changed = false;
+        for key in queued {
+            if report.clis.iter().any(|row| row.id == key) {
+                changed |= self.update_agent_cli(&key);
+            } else {
+                changed |= self.run_agent_update(&key);
+            }
+        }
+        changed
+    }
+
     /// Whether the Agent's report moved since the settings rows were last
     /// built from it. Asked on the window's maintenance pass, so a check
     /// that finishes while *Agent providers* is open redraws its rows.
@@ -382,7 +458,24 @@ impl MainView {
         if report == self.agent_cli_cards.shown_in_settings {
             return false;
         }
+        let any_updated = report.as_ref().is_some_and(|next| {
+            next.clis.iter().any(|row| {
+                row.stage == AgentCliStage::Updated
+                    && !self
+                        .agent_cli_cards
+                        .shown_in_settings
+                        .as_ref()
+                        .is_some_and(|prev| {
+                            prev.clis.iter().any(|before| {
+                                before.id == row.id && before.stage == AgentCliStage::Updated
+                            })
+                        })
+            })
+        });
         self.agent_cli_cards.shown_in_settings = report;
+        if any_updated {
+            self.refresh_new_bot_readiness();
+        }
         true
     }
 

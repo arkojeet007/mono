@@ -76,6 +76,7 @@ impl Chats {
             .bool(self.section.is_some())
             .bool(self.in_queue)
             .bool(self.compact)
+            .bool(self.rail_hidden())
             .str(self.compact_focus.map_or("", compact::Button::part));
         if let Some(s) = self.small() {
             s.view.revise(&mut r);
@@ -207,7 +208,7 @@ impl Chats {
             );
         }
         if self.compact && !self.panel.floating {
-            if self.split_chat() {
+            if self.split_chat() && !self.rail_hidden() {
                 out.extend(bots::semantics(
                     &self.roster,
                     &self.list_cx(view),

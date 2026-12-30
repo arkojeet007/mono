@@ -176,10 +176,15 @@ impl MainView {
         self.sync_agent_accounts();
         self.sync_chat_accounts();
         self.invalidate_code_worktree_sessions();
+        let mut refreshed = false;
         for kind in agent_accounts::take_provider_refreshes() {
             if let Ok(provider) = kind.parse() {
                 self.refresh_managed_provider(provider);
+                refreshed = true;
             }
+        }
+        if refreshed {
+            self.refresh_new_bot_readiness();
         }
         true
     }
@@ -410,15 +415,76 @@ impl MainView {
         agent_accounts::add(key)
     }
 
-    /// ***Sign in to …*** in a model picker, for an agent with no account
-    /// (2026-12-02): an agent Koru keeps accounts for gets one added, as
-    /// *Add account* does; any other runs its own sign-in command in a
-    /// terminal tab, whose end reads the agents' status again.
+    /// ***Sign in to …*** from any surface (New bot, Settings, model picker,
+    /// Bot card): delegates to the shared local sign-in engine (`agent_sign_in`),
+    /// running background browser OAuth where supported (Claude, Codex, Grok,
+    /// Antigravity) and falling back to a tracked terminal tab for interactive
+    /// CLIs (OpenCode, Kimi, Copilot, Devin, Muse).
     pub(super) fn sign_in_agent(&mut self, key: &str) -> bool {
-        if agent_accounts::available() && agent_accounts::supported(key) {
-            return self.add_agent_account(key);
+        match crate::agent_sign_in::start(key) {
+            crate::agent_sign_in::StartResult::StartedInBackground => {
+                self.sync_agent_providers();
+                true
+            }
+            crate::agent_sign_in::StartResult::NeedsTerminal => self.run_agent_sign_in(key),
+            crate::agent_sign_in::StartResult::Unavailable => false,
         }
-        self.run_agent_sign_in(key)
+    }
+
+    /// Explicit terminal fallback for signing in to `key` (e.g. if a
+    /// background browser flow failed).
+    pub(super) fn sign_in_agent_in_terminal(&mut self, key: &str) -> bool {
+        crate::agent_sign_in::clear_failed(key);
+        let opened = self.run_agent_sign_in(key);
+        self.sync_agent_providers();
+        opened
+    }
+
+    /// Open the browser URL captured by a running background sign-in for `key`.
+    pub(super) fn open_agent_sign_in_page(&mut self, key: &str) -> bool {
+        crate::agent_sign_in::open_page(key)
+    }
+
+    /// Cancel a running background sign-in for `key`.
+    pub(super) fn cancel_agent_sign_in(&mut self, key: &str) -> bool {
+        let cancelled = crate::agent_sign_in::cancel(key);
+        if cancelled {
+            self.sync_agent_providers();
+        }
+        cancelled
+    }
+
+    /// Update `key`'s local CLI through `koru-cli-updates` (the same path as
+    /// *Settings → Agent providers*), falling back to its tracked terminal
+    /// update command for CLIs not managed by `koru-cli-updates`.
+    pub(super) fn update_agent(&mut self, key: &str) -> bool {
+        if self.update_agent_cli_or_check(key) {
+            self.sync_agent_providers();
+            return true;
+        }
+        self.run_agent_update(key)
+    }
+
+    /// Fold background local sign-in updates (URL arrival, failure, finish)
+    /// into Settings, providers readiness, and any standing *New bot* surface.
+    pub(super) fn maintain_agent_sign_ins(&mut self) -> bool {
+        let seen = Some(crate::agent_sign_in::generation());
+        if seen == self.agent_sign_in_generation {
+            return false;
+        }
+        self.agent_sign_in_generation = seen;
+        let mut refreshed = false;
+        for kind in crate::agent_sign_in::take_provider_refreshes() {
+            if let Ok(provider) = kind.parse() {
+                self.refresh_managed_provider(provider);
+                refreshed = true;
+            }
+        }
+        if refreshed {
+            self.refresh_new_bot_readiness();
+        }
+        self.sync_agent_providers();
+        true
     }
 
     /// *Sign in again*: in the browser, the account shut out of launches

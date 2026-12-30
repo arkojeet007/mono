@@ -185,8 +185,10 @@ fn devins_attention_rows_name_the_command_to_run() {
         words("opencode", &incompatible).ends_with("This version isn't one Koru supports yet.")
     );
     assert!(words("kimi", &signed_out).contains("Run `kimi login` to sign in."));
+    assert!(words("grok", &signed_out).contains("Run `grok login` to sign in."));
+    assert!(words("opencode", &signed_out).contains("Run `opencode auth login` to sign in."));
     // An agent with no sign-in command of its own says where to sign in.
-    assert!(words("grok", &signed_out).ends_with("Sign in from the agent's own CLI."));
+    assert!(words("qwen", &signed_out).ends_with("Sign in from the agent's own CLI."));
 }
 
 /// **The page lists every coding agent Koru supports** — the *Agents ›*
@@ -415,6 +417,7 @@ fn the_default_agent_note_names_an_agent_that_is_not_installed() {
         on,
         install: false,
         update: None,
+        sign_in: None,
     };
     let rows = [
         row("claude", "Claude", AgentProviderStatus::Ready, true),

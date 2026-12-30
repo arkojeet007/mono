@@ -434,11 +434,23 @@ impl MainView {
             .filter_map(|(index, profile)| {
                 let key = profile.label.agent_key()?;
                 let status = agent_status(&profile, self.profile_probe.presence(index), readiness);
+                let live_sign_in = crate::agent_sign_in::view(key);
+                let signed_out = matches!(
+                    status,
+                    AgentProviderStatus::NeedsAttention(AgentAttention::SignedOut { .. })
+                );
+                let sign_in = (live_sign_in.signing_in || (signed_out && live_sign_in.can_sign_in))
+                    .then_some(koru_settings_ui::AgentSignIn {
+                        signing_in: live_sign_in.signing_in,
+                        sign_in_page: live_sign_in.url_ready,
+                        failed: live_sign_in.failed,
+                    });
                 Some(AgentProviderRow {
                     key: key.to_owned(),
                     name: koru_session_profiles::display_name(&profile, "", "").to_owned(),
                     install: install_plan(key, &status).is_some(),
                     update: self.agent_cli_update(key),
+                    sign_in,
                     status,
                     guide: setup_guide(key),
                     on: !disabled.iter().any(|off| off == key),

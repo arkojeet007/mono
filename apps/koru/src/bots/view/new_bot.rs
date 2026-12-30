@@ -143,6 +143,12 @@ pub(crate) const WAITLIST_URL: &str = "https://koru.do/bots";
 pub(crate) const AGENTS: Key = Key::surface(SURFACE, "agents");
 pub(crate) const MANAGE_AGENTS: Key = Key::surface(SURFACE, "manage-agents");
 pub(crate) const AGENT_SETTINGS: Key = Key::surface(SURFACE, "agent-settings");
+pub(crate) const AGENT_SIGN_IN: Key = Key::surface(SURFACE, "agent-sign-in");
+pub(crate) const AGENT_SIGN_IN_OPEN: Key = Key::surface(SURFACE, "agent-sign-in-open");
+pub(crate) const AGENT_SIGN_IN_CANCEL: Key = Key::surface(SURFACE, "agent-sign-in-cancel");
+pub(crate) const AGENT_SIGN_IN_TERMINAL: Key = Key::surface(SURFACE, "agent-sign-in-terminal");
+pub(crate) const AGENT_UPDATE: Key = Key::surface(SURFACE, "agent-update");
+pub(crate) const AGENT_UPDATE_NOTE: Key = Key::surface(SURFACE, "agent-update-note");
 pub(crate) const AGENT_READINESS: Key = Key::surface(SURFACE, "agent-readiness");
 pub(crate) const FOLDER: Key = Key::surface(SURFACE, "folder");
 pub(crate) const CHANGE_FOLDER: Key = Key::surface(SURFACE, "change-folder");
@@ -356,8 +362,35 @@ impl Leaf for TileLeaf {
     }
 }
 
+/// Update availability and progress for the currently selected agent, fed by
+/// the host so `NewBotDialog` stays pure and testable without process I/O.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct AgentUpdateState {
+    /// `(installed, latest)` when known from `koru-cli-updates`.
+    pub(crate) versions: Option<(String, String)>,
+    /// An update is currently running for this agent.
+    pub(crate) running: bool,
+}
+
+/// Live local sign-in and update actions for the currently selected agent.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct AgentRuntimeActions {
+    /// This agent has a sign-in flow Koru can launch.
+    pub(crate) can_sign_in: bool,
+    /// A background browser sign-in is currently running for this agent.
+    pub(crate) signing_in: bool,
+    /// The running sign-in printed a URL that *Open sign-in page* can open.
+    pub(crate) sign_in_url_ready: bool,
+    /// The most recent background browser sign-in exited without succeeding.
+    pub(crate) sign_in_failed: bool,
+    /// A terminal sign-in command exists as a fallback.
+    pub(crate) sign_in_terminal: bool,
+    /// Update offer when the agent is blocked by version or has a CLI update.
+    pub(crate) update: Option<AgentUpdateState>,
+}
+
 /// What a gesture asks of the window.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Outcome {
     /// Nothing changed.
     Ignored,
@@ -372,6 +405,16 @@ pub(crate) enum Outcome {
     /// Put the dialog aside with its draft and open the agents settings;
     /// *New bot* brings it back.
     ManageAgents,
+    /// Sign in to the named local agent key (`"grok"`, `"claude"`, …).
+    SignInAgent(String),
+    /// Run the named local agent's interactive terminal sign-in command.
+    SignInAgentTerminal(String),
+    /// Open the browser sign-in URL captured for the named agent.
+    OpenAgentSignIn(String),
+    /// Cancel an active background browser sign-in for the named agent.
+    CancelAgentSignIn(String),
+    /// Update the named local agent CLI (via `koru-cli-updates` or fallback).
+    UpdateAgent(String),
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
     ChooseCloud,
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
@@ -462,6 +505,8 @@ pub(crate) struct NewBotDialog {
     face_clock: FaceClock,
     /// The style list, while it is open under the style's field.
     style_menu: Option<koru_ui::menu::Menu<StyleOption>>,
+    /// Host-fed local sign-in and update actions for the selected agent.
+    runtime_actions: AgentRuntimeActions,
 }
 
 impl NewBotDialog {
@@ -533,6 +578,7 @@ impl NewBotDialog {
             passed: false,
             face_clock: FaceClock::new(),
             style_menu: None,
+            runtime_actions: AgentRuntimeActions::default(),
         }
     }
 
@@ -666,6 +712,80 @@ impl NewBotDialog {
     pub(crate) fn into_setup_tab(mut self) -> BotView {
         self.host.focus = None;
         self.host
+    }
+
+    /// The agent key (`"grok"`, `"claude"`, …) of the draft's selected agent.
+    pub(crate) fn selected_agent_key(&self) -> Option<String> {
+        let provider = self.host.agent_provider()?;
+        koru_ai_ui::agent_key(&provider).map(str::to_owned)
+    }
+
+    /// Hand the dialog live local sign-in and update actions for its selected
+    /// agent. Answers whether anything changed.
+    pub(crate) fn set_runtime_actions(&mut self, actions: AgentRuntimeActions) -> bool {
+        if self.runtime_actions == actions {
+            return false;
+        }
+        self.runtime_actions = actions;
+        self.keep_focus();
+        true
+    }
+
+    /// Ask the catalog to re-read agents and their readiness (for example
+    /// after a sign-in or CLI update finishes while the dialog stands).
+    pub(crate) fn refresh_readiness(&mut self) {
+        self.host.catalog.shown();
+    }
+
+    /// Whether the selected agent currently reports a signed-out readiness
+    /// state or refusal.
+    pub(crate) fn agent_needs_sign_in(&self) -> bool {
+        if self
+            .form()
+            .and_then(CreateForm::notice)
+            .is_some_and(|words| words == Words::BotsAgentReasonSignedOut)
+        {
+            return true;
+        }
+        let Some(provider) = self.host.agent_provider() else {
+            return false;
+        };
+        match self.host.catalog.standing(&provider) {
+            crate::bots::catalog::Standing::NotReady(
+                koru_ai_ui::agent_catalog::config::picker::Readiness::SignedOut,
+            ) => true,
+            crate::bots::catalog::Standing::NotReady(_) => {
+                self.host.catalog.reason(&provider) == Some("agent_signed_out")
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the selected agent is blocked by an outdated or unsupported
+    /// version that updating its CLI can address.
+    pub(crate) fn agent_needs_update(&self) -> bool {
+        if self
+            .form()
+            .and_then(CreateForm::notice)
+            .is_some_and(|words| {
+                matches!(
+                    words,
+                    Words::BotsAgentReasonTooOld | Words::BotsAgentReasonUnsupported
+                )
+            })
+        {
+            return true;
+        }
+        let Some(provider) = self.host.agent_provider() else {
+            return false;
+        };
+        matches!(
+            self.host.catalog.standing(&provider),
+            crate::bots::catalog::Standing::NotReady(_)
+        ) && matches!(
+            self.host.catalog.reason(&provider),
+            Some("agent_version_too_old" | "agent_unsupported_version")
+        )
     }
 
     // ------------------------------------------------------------ the pass
@@ -1320,6 +1440,9 @@ impl NewBotDialog {
                 agent.label.hash(&mut h);
             }
             self.agent_problem().hash(&mut h);
+            self.agent_needs_sign_in().hash(&mut h);
+            self.agent_needs_update().hash(&mut h);
+            self.runtime_actions.hash(&mut h);
             chosen
                 .as_ref()
                 .is_some_and(|provider| {
@@ -1732,6 +1855,7 @@ impl NewBotDialog {
         if let Some(form) = self.form_mut() {
             form.edit_model(draft);
         }
+        self.runtime_actions = AgentRuntimeActions::default();
         true
     }
 
@@ -1758,6 +1882,31 @@ impl NewBotDialog {
         let outcome = match key {
             k if k == CLOSE || k == CANCEL => return self.dismiss(),
             k if k == MANAGE_AGENTS || k == AGENT_SETTINGS => return Outcome::ManageAgents,
+            k if k == AGENT_SIGN_IN => {
+                return self
+                    .selected_agent_key()
+                    .map_or(Outcome::Ignored, Outcome::SignInAgent);
+            }
+            k if k == AGENT_SIGN_IN_TERMINAL => {
+                return self
+                    .selected_agent_key()
+                    .map_or(Outcome::Ignored, Outcome::SignInAgentTerminal);
+            }
+            k if k == AGENT_SIGN_IN_OPEN => {
+                return self
+                    .selected_agent_key()
+                    .map_or(Outcome::Ignored, Outcome::OpenAgentSignIn);
+            }
+            k if k == AGENT_SIGN_IN_CANCEL => {
+                return self
+                    .selected_agent_key()
+                    .map_or(Outcome::Ignored, Outcome::CancelAgentSignIn);
+            }
+            k if k == AGENT_UPDATE => {
+                return self
+                    .selected_agent_key()
+                    .map_or(Outcome::Ignored, Outcome::UpdateAgent);
+            }
             k if k == OTHERS => {
                 self.set = (self.set + 1) % PAGES;
                 true
@@ -1881,6 +2030,11 @@ impl NewBotDialog {
             THIS_DEVICE,
             MANAGE_AGENTS,
             AGENT_SETTINGS,
+            AGENT_SIGN_IN,
+            AGENT_SIGN_IN_OPEN,
+            AGENT_SIGN_IN_CANCEL,
+            AGENT_SIGN_IN_TERMINAL,
+            AGENT_UPDATE,
             CHANGE_FOLDER,
             MANAGED_FOLDER,
             RETRY,

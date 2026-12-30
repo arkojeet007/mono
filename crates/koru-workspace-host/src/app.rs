@@ -9088,7 +9088,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
             host.icon = icon.clone();
         }
         view.attach_surface_host(host);
-        if view.window_family() == Some("chats") {
+        if view.window_family() == Some("chats") || view.floating_companion() {
             view.adopt_preferences(&self.runtime.settings);
         }
         self.panes.insert(
@@ -9708,11 +9708,14 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 changed = true;
                 pane.window.request_redraw();
             }
+            if pane.view.floating_companion() {
+                pane.view.capture(&mut self.runtime.settings);
+            }
             if pane
                 .view
                 .set_pane_context(profiles.clone(), open.id, workspaces.clone(), current)
             {
-                if pane.view.window_family() == Some("chats") {
+                if pane.view.window_family() == Some("chats") || pane.view.floating_companion() {
                     pane.view.adopt_preferences(&self.runtime.settings);
                 }
                 changed = true;
@@ -17629,6 +17632,10 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 pane.view.capture(&mut self.runtime.settings);
             }
         }
+        // Floating companions keep their own rail state per bubble window.
+        for pane in self.panes.values().filter(|p| p.view.floating_companion()) {
+            pane.view.capture(&mut self.runtime.settings);
+        }
         self.capture_preferences();
     }
 
@@ -17956,6 +17963,10 @@ Nothing was written. The store starts on demand, so this usually means it could 
             // stops moving.
             self.capture_geometry();
             self.primary = None;
+        } else if let Some(pane) = self.panes.get(&id)
+            && pane.view.floating_companion()
+        {
+            pane.view.capture(&mut self.runtime.settings);
         }
         // Before the removal: after it there is no state left to retire, and a
         // request still queued for this window would have nowhere to be

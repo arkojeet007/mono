@@ -202,19 +202,33 @@ fn clear_status_is_only_for_a_loaded_unfiltered_inbox_with_other_threads() {
     deliver(&mut v, job, page(1, [2], false));
     render(&mut v, Lang::En);
     let y = status(&v).unwrap().y;
+    let hint = v
+        .frame
+        .as_ref()
+        .unwrap()
+        .rect_of("Inbox clear hint")
+        .expect("Inbox clear hint explains what appears in Inbox");
+    assert!(y < hint.y);
     assert!(
-        y < v
-            .frame
-            .as_ref()
-            .unwrap()
-            .node(v.key_for(Action::Conversation(uuid(102))))
-            .unwrap()
-            .rect
-            .y
+        hint.y
+            < v.frame
+                .as_ref()
+                .unwrap()
+                .node(v.key_for(Action::Conversation(uuid(102))))
+                .unwrap()
+                .rect
+                .y
     );
     v.search.borrow_mut().set_text(&mut v.engine, "Weekly");
     render(&mut v, Lang::En);
     assert!(status(&v).is_none());
+    assert!(
+        v.frame
+            .as_ref()
+            .unwrap()
+            .rect_of("Inbox clear hint")
+            .is_none()
+    );
 }
 
 #[test]
@@ -235,11 +249,15 @@ fn empty_queue_centers_the_success_mark_and_keeps_the_date_in_the_header() {
             let frame = v.frame.as_ref().unwrap();
             let mark = frame.rect_of("Caught up").unwrap();
             let title = frame.rect_of("Empty queue title").unwrap();
+            let desc = frame
+                .rect_of("Empty queue description")
+                .expect("empty queue explains what Inbox is for");
             assert!((mark.centre().0 - width / 2.).abs() <= 1., "{mark:?}");
             assert!((title.centre().0 - width / 2.).abs() <= 1., "{title:?}");
+            assert!((desc.centre().0 - width / 2.).abs() <= 1., "{desc:?}");
             let back = frame.node(v.key_for(Action::Return)).unwrap().rect;
             let history = frame.node(v.key_for(Action::ViewHistory)).unwrap().rect;
-            assert!(mark.y < title.y && title.y < back.y);
+            assert!(mark.y < title.y && title.y < desc.y && desc.y < back.y);
             if width > 600. {
                 assert!(history.y < mark.y);
                 assert!((back.centre().0 - width / 2.).abs() <= 2.);

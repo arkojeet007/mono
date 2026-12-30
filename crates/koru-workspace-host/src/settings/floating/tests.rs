@@ -210,3 +210,110 @@ fn profile_item_uses_one_slot_through_restart_dock_and_scope_changes() {
         s.floating_items.is_empty() && s.floating_homes.is_empty() && s.floating_places.is_empty()
     );
 }
+
+#[test]
+fn floating_rail_states_round_trip_per_bubble_migrate_scope_and_ignore_damage() {
+    let (a, b) = (WorkspaceId::new(), WorkspaceId::new());
+    let id1 = Uuid::new_v4();
+    let id2 = Uuid::new_v4();
+    let mut s = Settings::default();
+    let shared_a = FloatingWindow::Workspace(a);
+    let shared_b = FloatingWindow::Workspace(b);
+    let local = s.pin_item(id1, a, false);
+    let global = s.pin_item(id2, a, true);
+    s.floating_rails.insert(
+        shared_a,
+        FloatingRail::Hidden {
+            restore_compact: false,
+            expanded_width: Some(296.5),
+        },
+    );
+    s.floating_rails
+        .insert(shared_b, FloatingRail::Expanded(None));
+    s.floating_rails.insert(local, FloatingRail::Compact);
+    s.floating_rails.insert(
+        global,
+        FloatingRail::Hidden {
+            restore_compact: true,
+            expanded_width: None,
+        },
+    );
+    let other_local = FloatingWindow::Item {
+        workspace: Some(b),
+        id: Uuid::new_v4(),
+    };
+    s.floating_rails
+        .insert(other_local, FloatingRail::Expanded(Some(312.)));
+
+    let body = s.profile_body();
+    assert!(!body.contains(&format!("floating_rail.{}=", b.to_storage())));
+    let mut loaded = Settings::from_text(&body);
+    assert_eq!(
+        loaded.floating_rails.get(&shared_a),
+        Some(&FloatingRail::Hidden {
+            restore_compact: false,
+            expanded_width: Some(296.5),
+        })
+    );
+    assert_eq!(loaded.floating_rails.get(&shared_b), None);
+    assert_eq!(
+        loaded.floating_rails.get(&local),
+        Some(&FloatingRail::Compact)
+    );
+    assert_eq!(
+        loaded.floating_rails.get(&global),
+        Some(&FloatingRail::Hidden {
+            restore_compact: true,
+            expanded_width: None,
+        })
+    );
+    assert_eq!(
+        loaded.floating_rails.get(&other_local),
+        Some(&FloatingRail::Expanded(Some(312.)))
+    );
+
+    // Promoting local -> profile carries its rail state, docking preserves it,
+    // forgetting drops it.
+    let promoted = loaded.pin_item(id1, a, true);
+    assert_eq!(
+        loaded.floating_rails.get(&promoted),
+        Some(&FloatingRail::Compact)
+    );
+    assert_eq!(loaded.floating_rails.get(&local), None);
+    loaded.unpin_item(promoted, false);
+    assert_eq!(
+        loaded.floating_rails.get(&promoted),
+        Some(&FloatingRail::Compact)
+    );
+    assert_eq!(loaded.pin_item(id1, a, true), promoted);
+    loaded.unpin_item(promoted, true);
+    assert_eq!(loaded.floating_rails.get(&promoted), None);
+
+    // Removing workspace `a` drops `shared_a` and the profile item whose home was `a`,
+    // while keeping `other_local` in `b`.
+    loaded.retain_workspace_state(&[b].into_iter().collect());
+    assert_eq!(loaded.floating_rails.get(&shared_a), None);
+    assert_eq!(loaded.floating_rails.get(&global), None);
+    assert_eq!(
+        loaded.floating_rails.get(&other_local),
+        Some(&FloatingRail::Expanded(Some(312.)))
+    );
+
+    // Damaged lines never poison valid neighbors.
+    let ws = a.to_storage();
+    let parsed = Settings::from_text(&format!(
+        "floating_rail.{ws}=bogus\n\
+         floating_rail.{ws}.{id1}=expanded,NaN\n\
+         floating_rail.{ws}.{id2}=hidden,40\n\
+         floating_rail.profile.{id1}=expanded,5000\n\
+         floating_rail.profile.{id2}=hidden\n"
+    ));
+    assert_eq!(parsed.floating_rails.len(), 1);
+    assert_eq!(
+        parsed.floating_rails.get(&global),
+        Some(&FloatingRail::Hidden {
+            restore_compact: false,
+            expanded_width: None,
+        })
+    );
+}

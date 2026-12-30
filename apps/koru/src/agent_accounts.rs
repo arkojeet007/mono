@@ -100,6 +100,9 @@ struct Shared {
     checking: HashSet<String>,
     /// Sign-ins running in the background, by account.
     signins: HashMap<String, Arc<Mutex<koru_agent_accounts::SignIn>>>,
+    /// Accounts added from a signed-out *Sign in* flow that should become the
+    /// active default once verified ready if no active managed account is set.
+    activate_on_ready: HashSet<String>,
     /// The last operation that failed, for the page to say.
     failure: Option<String>,
     /// Agent kinds whose account set changed and should be re-probed by the
@@ -577,6 +580,56 @@ pub(crate) fn add(kind: &str) -> bool {
     }
 }
 
+/// **Add an account and make it the default once signed in** (used by inline
+/// *Sign in* flows when the agent had no working login).
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn add_and_activate(kind: &str) -> bool {
+    let Some(accounts) = service().accounts.as_ref() else {
+        return false;
+    };
+    match accounts.add(kind) {
+        Ok(account) => {
+            shared().activate_on_ready.insert(account.id.clone());
+            start_sign_in(&account.id);
+            true
+        }
+        Err(error) => {
+            tracing::warn!(target: "koru::accounts", %error, kind, "account not added");
+            shared().failure = Some(error.to_string());
+            bump();
+            false
+        }
+    }
+}
+
+/// The active managed account for `kind` when it currently needs sign-in again.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn active_needs_sign_in_id(kind: &str) -> Option<String> {
+    let reg = registry();
+    let active = reg.active(kind)?;
+    (active.state == State::NeedsSignIn).then(|| active.id.clone())
+}
+
+/// Active sign-in for `kind` (running or checking), returning `(account_id, url_ready)`.
+pub(crate) fn active_sign_in_for(kind: &str) -> Option<(String, bool)> {
+    let reg = registry();
+    let guard = shared();
+    for account in reg.of_kind(kind) {
+        if let Some(signin) = guard.signins.get(&account.id) {
+            let url_ready = signin
+                .lock()
+                .unwrap_or_else(|held| held.into_inner())
+                .url()
+                .is_some();
+            return Some((account.id.clone(), url_ready));
+        }
+        if guard.checking.contains(&account.id) {
+            return Some((account.id.clone(), false));
+        }
+    }
+    None
+}
+
 /// **Sign an account in again**: shut out of launches until it is checked,
 /// and its sign-in in the browser. One already running is left to finish.
 pub(crate) fn sign_in_again(id: &str) -> bool {
@@ -623,12 +676,17 @@ fn start_sign_in(id: &str) {
     let _ = std::thread::Builder::new()
         .name("koru-account-sign-in".into())
         .spawn(move || {
+            let mut seen_url = false;
             loop {
-                if signin
-                    .lock()
-                    .unwrap_or_else(|held| held.into_inner())
-                    .finished()
-                {
+                let (done, has_url) = {
+                    let mut guard = signin.lock().unwrap_or_else(|held| held.into_inner());
+                    (guard.finished(), guard.url().is_some())
+                };
+                if has_url && !seen_url {
+                    seen_url = true;
+                    bump();
+                }
+                if done {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(250));
@@ -678,6 +736,13 @@ pub(crate) fn check_sign_in(id: &str) {
             match accounts.finish_sign_in(&id) {
                 Ok(Some(account)) => {
                     tracing::info!(target: "koru::accounts", kind = %account.kind, state = ?account.state, "account sign-in checked");
+                    let should_activate = shared().activate_on_ready.remove(&account.id);
+                    if should_activate
+                        && account.state == State::Ready
+                        && accounts.read().active.get(&account.kind).is_none()
+                    {
+                        let _ = accounts.set_active(&account.kind, Some(&account.id));
+                    }
                     let who = (account.kind.clone(), Some(account.id.clone()));
                     koru_agent_accounts::live_usage::forget_account(
                         accounts.sessions_dir(),
@@ -688,8 +753,11 @@ pub(crate) fn check_sign_in(id: &str) {
                     guard.usage.remove(&who);
                     guard.needs_provider_refresh.insert(account.kind);
                 }
-                Ok(None) => {}
+                Ok(None) => {
+                    shared().activate_on_ready.remove(&id);
+                }
                 Err(error) => {
+                    shared().activate_on_ready.remove(&id);
                     tracing::warn!(target: "koru::accounts", %error, "account sign-in not checked");
                 }
             }

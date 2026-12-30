@@ -43,6 +43,11 @@ pub(crate) enum ChatRequest {
     Forward(String),
     Attachment(koru_ai_ui::AttachmentOpenRequest),
     AgentSettings,
+    SignInAgent(String),
+    SignInAgentTerminal(String),
+    OpenAgentSignIn(String),
+    CancelAgentSignIn(String),
+    UpdateAgent(String),
     Bot(OpenRequest),
     Metrics(ScheduleId),
     EditRoutine(BotId, ScheduleId),
@@ -239,6 +244,11 @@ impl ChatHost for MainView {
             ChatRequest::AgentSettings => {
                 self.open_settings_page(koru_settings_ui::PageId::AgentProviders)
             }
+            ChatRequest::SignInAgent(key) => self.sign_in_agent(&key),
+            ChatRequest::SignInAgentTerminal(key) => self.sign_in_agent_in_terminal(&key),
+            ChatRequest::OpenAgentSignIn(key) => self.open_agent_sign_in_page(&key),
+            ChatRequest::CancelAgentSignIn(key) => self.cancel_agent_sign_in(&key),
+            ChatRequest::UpdateAgent(key) => self.update_agent(&key),
             ChatRequest::Bot(request) => self.open_bot_request(request),
             ChatRequest::Metrics(schedule) => self.open_metrics(MetricsScope::Routine(schedule)),
             ChatRequest::EditRoutine(bot, schedule) => self.request_routine_editor(bot, schedule),

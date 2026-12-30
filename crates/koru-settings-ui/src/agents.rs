@@ -98,6 +98,11 @@ pub(crate) fn lay_out(
                     t(lang, Key::AgentCliUpdate),
                     Action::UpdateAgent(row.key.clone()),
                 ))
+            } else if row.sign_in.as_ref().is_some_and(|s| !s.signing_in) {
+                Some((
+                    t(lang, Key::SettingsAgentSignIn),
+                    Action::SignInAgent(row.key.clone()),
+                ))
             } else {
                 None
             };
@@ -114,10 +119,24 @@ pub(crate) fn lay_out(
             }
             continue;
         }
-        // *Install* only where the host knows the vendor's command and the
-        // status says something is missing; it sits before the switch, so
-        // every switch on the page stays at the card's right edge.
-        if row.install {
+        // *Install* / *Update* / *Sign in* sit before the switch, so every
+        // switch on the page stays at the card's right edge.
+        if let Some(sign_in) = row.sign_in.filter(|s| s.signing_in) {
+            let mut buttons = Vec::new();
+            if sign_in.sign_in_page {
+                buttons.push((
+                    t(lang, Key::AgentAccountOpenSignIn).to_owned(),
+                    Action::OpenAgentSignIn(row.key.clone()),
+                    koru_ui::ActionStyle::Secondary,
+                ));
+            }
+            buttons.push((
+                t(lang, Key::AgentAccountCancelSignIn).to_owned(),
+                Action::CancelAgentSignIn(row.key.clone()),
+                koru_ui::ActionStyle::Ghost,
+            ));
+            b.row_buttons_toggle(&row.name, Some(&status), buttons, row.on, switch);
+        } else if row.install {
             b.row_button_toggle(
                 &row.name,
                 Some(&status),
@@ -138,6 +157,17 @@ pub(crate) fn lay_out(
                 (
                     t(lang, Key::AgentCliUpdate),
                     Action::UpdateAgent(row.key.clone()),
+                ),
+                row.on,
+                switch,
+            );
+        } else if row.sign_in.is_some() {
+            b.row_button_toggle(
+                &row.name,
+                Some(&status),
+                (
+                    t(lang, Key::SettingsAgentSignIn),
+                    Action::SignInAgent(row.key.clone()),
                 ),
                 row.on,
                 switch,
@@ -288,9 +318,17 @@ fn account_panel(b: &mut Builder<'_>, lang: Lang, agent: &AgentAccounts, renamin
     b.row_text(t(lang, Key::AgentAccountsHint), None);
 }
 
-/// The row's sentence: its readiness, and — when its CLI is behind its
-/// channel — that an update is there, or that one is running.
+/// The row's sentence: its readiness, live sign-in progress, and — when its
+/// CLI is behind its channel — that an update is there, or that one is running.
 fn status_words(lang: Lang, row: &AgentProviderRow) -> String {
+    if let Some(sign_in) = row.sign_in {
+        if sign_in.signing_in {
+            return t(lang, Key::AgentAccountSigningIn).to_owned();
+        }
+        if sign_in.failed {
+            return koru_i18n::fill(t(lang, Key::AgentSignInFailed), &[&row.name]);
+        }
+    }
     let status = row.status.words(lang);
     match &row.update {
         Some(update) if update.running => {

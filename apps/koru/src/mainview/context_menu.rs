@@ -2140,6 +2140,7 @@ impl MenuAction {
         Some(match self {
             MenuAction::RailView { slot, .. } => return koru_keys::rail_slot(slot),
             MenuAction::ChatList(koru_i18n::Key::BotChatSearch) => ShortcutId::Search,
+            MenuAction::ChatList(koru_i18n::Key::FloatChatHideRail) => ShortcutId::ToggleExplore,
             MenuAction::Close => ShortcutId::CloseTab,
             MenuAction::CloseOthers => ShortcutId::CloseOtherTabs,
             MenuAction::RoomPanel(crate::bots::view::context_library::room::Command::Overview)
@@ -2261,9 +2262,9 @@ impl MenuAction {
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             MenuAction::RouteLocalVm => Some(koru_draw::icons::DESKTOP),
 
-            MenuAction::ChatList(koru_i18n::Key::FloatChatDock) => {
-                Some(koru_draw::icons::PANEL_LEFT)
-            }
+            MenuAction::ChatList(
+                koru_i18n::Key::FloatChatDock | koru_i18n::Key::FloatChatHideRail,
+            ) => Some(koru_draw::icons::PANEL_LEFT),
             MenuAction::ShowBotBubble(_) | MenuAction::FloatChat(_) => {
                 Some(koru_draw::icons::PICTURE_IN_PICTURE)
             }

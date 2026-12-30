@@ -106,8 +106,8 @@ pub use reader::{
 };
 pub use state::{
     AgentAccountLimit, AgentAccountRow, AgentAccounts, AgentAttention, AgentDefaults,
-    AgentProviderRow, AgentProviderStatus, AgentUpdate, AiSlot, Availability, DictionaryRow,
-    NeededVersion, Notice, OtherApps, RendererRow, VoiceFacts,
+    AgentProviderRow, AgentProviderStatus, AgentSignIn, AgentUpdate, AiSlot, Availability,
+    DictionaryRow, NeededVersion, Notice, OtherApps, RendererRow, VoiceFacts,
 };
 
 use action::Action;
@@ -3364,6 +3364,9 @@ impl SettingsSurface {
             Action::AgentGuide(url) => self.requests.push(Request::OpenAgentGuide(url)),
             Action::InstallAgent(key) => self.requests.push(Request::InstallAgent(key)),
             Action::UpdateAgent(key) => self.requests.push(Request::UpdateAgent(key)),
+            Action::SignInAgent(key) => self.requests.push(Request::SignInAgent(key)),
+            Action::OpenAgentSignIn(key) => self.requests.push(Request::OpenAgentSignIn(key)),
+            Action::CancelAgentSignIn(key) => self.requests.push(Request::CancelAgentSignIn(key)),
             Action::UseAgentAccount(key, account) => self
                 .requests
                 .push(Request::UseAgentAccount { key, account }),
@@ -3634,6 +3637,9 @@ fn clone_action(action: &Action) -> Action {
         Action::AgentGuide(url) => Action::AgentGuide(url),
         Action::InstallAgent(key) => Action::InstallAgent(key.clone()),
         Action::UpdateAgent(key) => Action::UpdateAgent(key.clone()),
+        Action::SignInAgent(key) => Action::SignInAgent(key.clone()),
+        Action::OpenAgentSignIn(key) => Action::OpenAgentSignIn(key.clone()),
+        Action::CancelAgentSignIn(key) => Action::CancelAgentSignIn(key.clone()),
         Action::UseAgentAccount(key, account) => {
             Action::UseAgentAccount(key.clone(), account.clone())
         }

@@ -1757,6 +1757,8 @@ pub struct MainView {
     /// registry file's stamp then: the first pass, a reading, a sign-in
     /// checked or a change from another window moves one of them.
     accounts_generation: Option<(u64, Option<std::time::SystemTime>)>,
+    /// Last seen generation of the shared local agent sign-in engine.
+    agent_sign_in_generation: Option<u64>,
     /// A forwarded message waiting for its chat's view, by the chat.
     pending_forward: Option<(koru_ai_ui::ChatId, String)>,
     provider_readiness: Option<Vec<koru_session_protocol::ProviderReadiness>>,
@@ -2576,6 +2578,7 @@ impl MainView {
             profile_probe: profile_probe::ProfileProbe::new(),
             agent_installs: Vec::new(),
             accounts_generation: None,
+            agent_sign_in_generation: None,
             pending_forward: None,
             provider_readiness: None,
             delegation: None,
@@ -12339,7 +12342,16 @@ impl MainView {
                 self.install_agent(&key);
             }
             Request::UpdateAgent(key) => {
-                self.update_agent_cli(&key);
+                self.update_agent(&key);
+            }
+            Request::SignInAgent(key) => {
+                self.sign_in_agent(&key);
+            }
+            Request::OpenAgentSignIn(key) => {
+                self.open_agent_sign_in_page(&key);
+            }
+            Request::CancelAgentSignIn(key) => {
+                self.cancel_agent_sign_in(&key);
             }
             Request::UseAgentAccount { key, account } => {
                 self.use_agent_account(&key, account.as_deref());
@@ -19676,6 +19688,7 @@ impl View for MainView {
             self.code_maintenance_deadline().map(|at| (at, "view:code")),
             // An account's usage reading, sign-in or its check on its way.
             crate::agent_accounts::deadline().map(|at| (at, "view:agent_accounts")),
+            crate::agent_sign_in::deadline().map(|at| (at, "view:agent_sign_in")),
         ];
         clocks.into_iter().flatten().min_by_key(|(at, _)| *at)
     }
@@ -20044,9 +20057,12 @@ impl View for MainView {
         // Not short-circuited: the report is taken note of either way, or
         // the next pass would find it moved again.
         let clis_moved = self.agent_cli_report_moved();
-        let agent_rows_changed = (probe_changed || clis_moved) && self.sync_agent_providers();
-        // Agent accounts moved — a reading, a sign-in checked, a switch.
-        let accounts_changed = self.maintain_agent_accounts();
+        let clis_queued = clis_moved && self.drain_pending_agent_cli_updates();
+        let agent_rows_changed =
+            (probe_changed || clis_moved || clis_queued) && self.sync_agent_providers();
+        // Agent accounts and local browser sign-ins moved — a reading, a
+        // sign-in URL, a finished login or a switch.
+        let accounts_changed = self.maintain_agent_accounts() | self.maintain_agent_sign_ins();
         // An open *Agents* flyout drops the agents the answer says are not
         // here (`refresh_open_agent_flyout`); the repaint is `probe_changed`'s.
         if probe_changed {

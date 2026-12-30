@@ -21,6 +21,7 @@ fn rows() -> Vec<AgentProviderRow> {
         // here, Grok's missing CLI.
         install: key == "grok",
         update: None,
+        sign_in: None,
     };
     vec![
         row("claude", "Claude", AgentProviderStatus::Ready, true),
@@ -746,6 +747,85 @@ fn an_agent_behind_its_channel_says_update_available_and_offers_update() {
     assert!(
         matches!(claude.widget, Widget::Toggle { .. }),
         "no Update beside the switch while one runs"
+    );
+}
+
+/// **A signed-out agent offers *Sign in* on its row**, shows browser progress
+/// with *Open sign-in page* and *Cancel* while running, and keeps *Sign in*
+/// available if a sign-in didn't finish.
+#[test]
+fn a_signed_out_agent_offers_sign_in_and_tracks_browser_progress() {
+    use crate::state::AgentSignIn;
+    let _guard = GLOBALS.lock().unwrap_or_else(|held| held.into_inner());
+    let mut list = rows();
+    let grok = list.iter_mut().find(|row| row.key == "grok").unwrap();
+    grok.install = false;
+    grok.status = AgentProviderStatus::NeedsAttention(AgentAttention::SignedOut {
+        sign_in: Some("grok login".into()),
+    });
+    grok.sign_in = Some(AgentSignIn {
+        signing_in: false,
+        sign_in_page: false,
+        failed: false,
+    });
+    let mut surface = on_page(list.clone());
+    assert!(press(&mut surface, t(Lang::En, Key::SettingsAgentSignIn)));
+    assert_eq!(
+        surface.take_requests(),
+        [Request::SignInAgent("grok".into())]
+    );
+    assert_eq!(switch_of(&surface, "Grok"), Some(true));
+
+    // While signing in in the browser: status updates and offers Open sign-in page + Cancel.
+    list.iter_mut()
+        .find(|row| row.key == "grok")
+        .unwrap()
+        .sign_in = Some(AgentSignIn {
+        signing_in: true,
+        sign_in_page: true,
+        failed: false,
+    });
+    let mut surface = on_page(list.clone());
+    assert!(
+        page_lines(&surface)
+            .iter()
+            .any(|line| line == t(Lang::En, Key::AgentAccountSigningIn))
+    );
+    assert!(press(
+        &mut surface,
+        t(Lang::En, Key::AgentAccountOpenSignIn)
+    ));
+    assert!(press(
+        &mut surface,
+        t(Lang::En, Key::AgentAccountCancelSignIn)
+    ));
+    assert_eq!(
+        surface.take_requests(),
+        [
+            Request::OpenAgentSignIn("grok".into()),
+            Request::CancelAgentSignIn("grok".into()),
+        ]
+    );
+
+    // If sign-in failed, the row says so and offers Sign in again.
+    list.iter_mut()
+        .find(|row| row.key == "grok")
+        .unwrap()
+        .sign_in = Some(AgentSignIn {
+        signing_in: false,
+        sign_in_page: false,
+        failed: true,
+    });
+    let mut surface = on_page(list);
+    assert!(
+        page_lines(&surface)
+            .iter()
+            .any(|line| line == &koru_i18n::fill(t(Lang::En, Key::AgentSignInFailed), &["Grok"]))
+    );
+    assert!(press(&mut surface, t(Lang::En, Key::SettingsAgentSignIn)));
+    assert_eq!(
+        surface.take_requests(),
+        [Request::SignInAgent("grok".into())]
     );
 }
 

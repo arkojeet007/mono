@@ -7620,7 +7620,13 @@ To create a Bot, choose **Bots** in the sidebar and press **+** beside
 the heading, choose **Bot** on a new tab,
 or choose **New bot** in the **Assign to Bot** picker. Enter a name, choose an avatar,
 and pick its agent/runtime from the pills below **This device**. The selected
-runtime's readiness appears beneath the choices. **Manage agent providers**
+runtime's readiness appears beneath the choices. If the chosen runtime needs
+sign-in, choose **Sign in to …** directly from the dialog (signing in through
+your browser for Claude, Codex, Grok, and Antigravity, or in a tracked Koru
+terminal tab for interactive CLIs such as OpenCode and Kimi); if the runtime is
+out of date or has a CLI update available, choose **Update** to run the same
+updater used in **Settings → Agent providers** (or its tracked terminal update
+command). **Manage agent providers**
 opens agent configuration and keeps your draft so you can
 return to it. **More** contains working-folder options. The runtime choice is
 fixed after creation.
@@ -7864,14 +7870,18 @@ the left if the display scale leaves room for both columns. The list highlights
 the Bot you're chatting with, or the open thread if its row is visible under
 that Bot. Widening the
 list alone opens the most recently active Bot beside it. If the list is
-filtered or no Bot is available, Inbox fills the right pane. Double-click the
-divider to switch between the list and a narrow rail of avatars. You can
-also drag the divider toward the list edge to collapse it, or drag it back
-to expand it. Three dots appear while the conversation loads, including
-when the only history is a group of routine runs.
+filtered or no Bot is available, Inbox fills the right pane. Double-click the divider to switch between the list and a narrow rail of
+avatars. You can also drag the divider toward the list edge to collapse it to
+the avatar rail, keep dragging to hide the rail completely, or drag it back to
+expand it. In the Bots list’s **⋯** menu you can also choose **Hide rail**
+(or press Ctrl+Shift+E). When the rail is hidden, select **Show rail** at the
+start of the conversation or Inbox header (or press Ctrl+Shift+E) to bring it
+back to its previous state. Three dots appear while the conversation loads,
+including when the only history is a group of routine runs.
 Use the chevron beside the Bot’s name in the conversation header to see
 its threads. You can switch threads while the avatar rail stays narrow.
-**Browse all** expands the rail to display the full thread list beside the chat.
+**Browse all** expands or reveals the rail to display the full thread list
+beside the chat.
 Select **Context details** in the header or press Ctrl+J to open the panel on
 the right. At 800 pixels and wider it sits beside the conversation.
 At narrower widths it floats over the conversation. Press Ctrl+J again
@@ -7882,8 +7892,8 @@ Bots list is beside a conversation or Inbox, you can also drag the
 **Bots** title or the empty space beside it.
 When you let go near a screen edge, the bubble can switch sides to stay visible.
 Drag an edge or corner to resize it. Each bubble remembers its own chat
-size. On a smaller display, Koru fits the chat to the available space
-and keeps your preferred size for larger displays.
+size and rail state. On a smaller display, Koru fits the chat to the available
+space and keeps your preferred size for larger displays.
 
 Hover over a button in the floating chat header to see what it does.
 When the chat list is hidden, use the back arrow or your mouse’s Back

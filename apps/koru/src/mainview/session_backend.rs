@@ -1282,14 +1282,24 @@ impl MainView {
                 .as_mut()
                 .is_some_and(|modal| modal.accept_models(request, result)),
             BackendEvent::Providers(providers) => {
+                for row in &providers {
+                    if matches!(
+                        row.availability,
+                        koru_session_protocol::ExecutableAvailability::Available { .. }
+                    ) {
+                        crate::agent_sign_in::clear_failed(row.kind.as_str());
+                    }
+                }
                 if self.provider_readiness.as_ref() == Some(&providers) {
                     // A retry can return the same host snapshot while the open
                     // picker locally says Checking; that answer must settle it.
+                    self.refresh_new_bot_readiness();
                     return self.update_delegate_readiness();
                 }
                 self.provider_readiness = Some(providers);
                 self.update_delegate_readiness();
                 self.sync_agent_providers();
+                self.refresh_new_bot_readiness();
                 self.ai_chat.refresh_agent_status();
                 self.each_tab_mut(|tab| {
                     if let Some(chat) = tab.view.chat_view_mut() {
