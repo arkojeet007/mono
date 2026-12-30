@@ -265,13 +265,21 @@ impl Leaf for Bubble {
         }
         drop(_bubble);
         if let Some(badge) = badge {
-            let mut panel = scene::Panel::popover(badge.h / 2.);
-            if self.count.is_none() {
-                panel.elevation = scene::Elevation::Flat;
-            }
+            // Keep the centered 1px outline inside the badge's outer bounds so
+            // a count capsule at y = 0 or x = w never clips its white border
+            // against the window edge, and keep the elevation flat so no shadow
+            // clips squarely at the edge of the transparent layered window.
+            let half = theme::BORDER_W as f32 * 0.5;
+            let paint = if badge.w > 2. * half && badge.h > 2. * half {
+                inset(badge, half)
+            } else {
+                badge
+            };
+            let mut panel = scene::Panel::popover(paint.h / 2.);
+            panel.elevation = scene::Elevation::Flat;
             panel.fill = if self.stale { p.text_dim } else { p.accent };
             panel.border = Some(p.panel_bg);
-            scene::floating_panel(scene, root, badge.x, badge.y, badge.w, badge.h, &panel);
+            scene::floating_panel(scene, root, paint.x, paint.y, paint.w, paint.h, &panel);
             if let Some(count) = &self.count {
                 let text = engine.simple_layout(count, theme::role::hint());
                 let (cx, cy) = badge.centre();

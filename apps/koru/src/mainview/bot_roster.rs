@@ -63,10 +63,19 @@ pub(super) fn bot_menu_items(
     roster: &mut crate::bots::roster::BotsRoster,
     bot: BotId,
 ) -> Vec<MenuAction> {
+    let in_cloud = roster.is_in_cloud(bot);
+    bot_menu_items_with_cloud(roster, bot, in_cloud)
+}
+
+pub(super) fn bot_menu_items_with_cloud(
+    roster: &mut crate::bots::roster::BotsRoster,
+    bot: BotId,
+    in_cloud: bool,
+) -> Vec<MenuAction> {
     let Some(row) = roster.menu_row(bot) else {
         return vec![];
     };
-    let mut items = context_menu::bot_action_items(row.archived, row.paused);
+    let mut items = context_menu::bot_action_items(row.archived, row.paused, in_cloud);
     if roster.thread_options(bot).is_some() {
         if let Some(key) = roster.bubble_menu_key(bot) {
             items.splice(0..0, [MenuAction::ShowBotBubble(key), MenuAction::Divider]);
@@ -140,6 +149,20 @@ impl MainView {
         true
     }
 
+    pub(super) fn bot_in_cloud(&self, bot: BotId) -> bool {
+        let connected = {
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            {
+                self.chat_connected(bot.as_uuid())
+            }
+            #[cfg(not(all(windows, feature = "cloud-bot-preview")))]
+            {
+                false
+            }
+        };
+        connected || self.explore.bots().is_in_cloud(bot)
+    }
+
     pub(crate) fn global_home(&self, id: uuid::Uuid) -> Option<koru_core::WorkspaceId> {
         self.explore.bots().global_home(id)
     }
@@ -164,12 +187,11 @@ impl MainView {
         {
             items.push(MenuAction::FloatChat(word));
         }
-        if matches!(subject, MenuSubject::BotChat { .. }) {
-            items.extend([
-                MenuAction::Divider,
-                MenuAction::BotSettings,
-                MenuAction::BotDownloadDiagnostics,
-            ]);
+        if let MenuSubject::BotChat { bot, .. } = &subject {
+            items.extend([MenuAction::Divider, MenuAction::BotSettings]);
+            if self.bot_in_cloud(*bot) {
+                items.push(MenuAction::BotDownloadDiagnostics);
+            }
         }
         self.open_subject_menu(subject, items, at)
     }
@@ -664,7 +686,8 @@ impl MainView {
         }
         if let Some((bot, at)) = self.explore.bots_mut().take_menu() {
             let items = if let Some(bot) = bot {
-                let items = bot_menu_items(self.explore.bots_mut(), bot);
+                let in_cloud = self.bot_in_cloud(bot);
+                let items = bot_menu_items_with_cloud(self.explore.bots_mut(), bot, in_cloud);
                 #[cfg(all(windows, feature = "cloud-bot-preview"))]
                 let items = {
                     let row = self.explore.bots().menu_row(bot);

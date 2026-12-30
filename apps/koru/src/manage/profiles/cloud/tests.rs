@@ -232,6 +232,98 @@ fn complimentary_access_enables_sync_without_purchase_actions() {
 }
 
 #[test]
+fn free_tier_plan_snapshot_shows_free_instead_of_complimentary() {
+    let mut c = signed_in();
+    let (sub_id, _) = start(&mut c);
+    c.complete_scoped(
+        1,
+        0,
+        AccountOperationResult::CloudSubscription {
+            request_id: sub_id,
+            current: Some(false),
+            access: Some(true),
+            subscription_kind: Some(koru_agent_wire::CloudSubscriptionKind::Complimentary),
+        },
+    );
+    answer_sync(&mut c, vec![]);
+    let AccountCommand::InspectCloudPlan {
+        request_id: plan_id,
+    } = c.take_request().unwrap()
+    else {
+        panic!("expected InspectCloudPlan");
+    };
+    let payload = koru_agent_wire::CloudPlanPayload::new(
+        serde_json::json!({
+            "contract": "cloud-plan-v2",
+            "revision": "1",
+            "policy_revision": "0",
+            "evaluated_at_millis": "1000",
+            "valid_until_millis": null,
+            "policy": {
+                "tier": "free",
+                "allowance": {
+                    "state": "finite",
+                    "base_bytes": "1000000000",
+                    "effective_bytes": "1000000000"
+                },
+                "access": {
+                    "state": "read_write",
+                    "reason": "free_active",
+                    "download_until_millis": null,
+                    "removal_at_millis": null
+                },
+                "mcp_allowed": true,
+                "purchase": {
+                    "state": "known",
+                    "reason": null,
+                    "manageable": false,
+                    "status": null,
+                    "interval": null,
+                    "available_intervals": ["month", "year"]
+                }
+            },
+            "usage": {
+                "state": "known",
+                "reason": null,
+                "algorithm": "files-plain-v0",
+                "generation": "b912a244-680d-46ee-b1c4-00381f21b0bc",
+                "stored_bytes": "0",
+                "reserved_bytes": "0",
+                "total_bytes": "1000000000",
+                "headroom_bytes": "1000000000"
+            },
+            "assistant_calls": {
+                "used": "0",
+                "limit": "500",
+                "resets_at_millis": "86400000"
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert!(c.complete_scoped(
+        1,
+        0,
+        AccountOperationResult::CloudPlan {
+            request_id: plan_id,
+            payload: Some(payload),
+            request_elapsed_millis: 0,
+        },
+    ));
+    assert_eq!(c.cloud_subscription_label(), "Free");
+    assert_eq!(
+        c.cloud_body_text(Lang::En),
+        "Free · syncing 0 of 0 profiles"
+    );
+    let words = c.cloud_storage_words(Lang::En);
+    assert!(words.contains("Available: 1 GB of 1 GB"), "{words}");
+    assert!(
+        words.contains("Assistant actions today: 0 of 500"),
+        "{words}"
+    );
+}
+
+#[test]
 fn an_inactive_purchase_keeps_billing_management_but_not_sync_access() {
     let mut c = signed_in();
     let work = profile("Work", Some(ACCOUNT));

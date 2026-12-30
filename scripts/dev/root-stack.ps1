@@ -286,7 +286,7 @@ try {
     $offline = $Root -eq $offlineRoot
     $cloudRoot = $Root -eq [IO.Path]::GetFullPath((Join-Path $repo '.dev-data\root-cloud'))
     $rootName = Split-Path -Leaf $Root
-    $testRoot = (Split-Path -Parent $Root) -eq (Join-Path $repo '.dev-data') -and $rootName -match '^root-test[0-9]+$'
+    $testRoot = (Split-Path -Parent $Root) -eq (Join-Path $repo '.dev-data') -and $rootName -match '^root-(test[0-9]+|live[0-9]*)$'
     $isolated = $offline -or $cloudRoot -or $testRoot
     if ($isolated) {
         # Keep the separate device's companion tickets beside its own binaries.

@@ -232,6 +232,10 @@ impl MainView {
     pub(in crate::mainview) fn offers_pod_plans(&self) -> bool {
         self.cloud_watch.billing.is_some()
     }
+
+    pub(in crate::mainview) fn needs_pod_subscription(&self) -> bool {
+        self.offers_pod_plans() && self.current_cloud_pods().is_empty()
+    }
     fn show_plan_question(&mut self, prompt: Prompt) -> bool {
         self.confirm = Some((prompt.dialog(), ConfirmSubject::TestBotPlan(prompt)));
         true

@@ -5116,13 +5116,28 @@ impl ExploreView {
         POPOVER_ROW_H
     }
 
+    /// Whether the flat `LibraryActions` popover draws a hairline divider
+    /// above row `index`. *Trash* sits in its own bottom section when other
+    /// actions precede it, matching the Bots and Projects `…` menus.
+    fn actions_divider_above(index: usize, row: PopoverRow) -> bool {
+        index > 0 && row == PopoverRow::LibraryAction(actions::Action::Trash)
+    }
+
     fn page_natural_h(&self, kind: PopoverKind) -> f32 {
         if let Some(height) = self.element_page_height(kind) {
             return height;
         }
         self.rows_for(kind)
             .into_iter()
-            .map(Self::popover_row_h)
+            .enumerate()
+            .map(|(i, row)| {
+                Self::popover_row_h(row)
+                    + if Self::actions_divider_above(i, row) {
+                        ACTIONS_DIVIDER_H
+                    } else {
+                        0.0
+                    }
+            })
             .sum::<f32>()
             + POPOVER_PAD * 2.0
     }
@@ -5182,7 +5197,11 @@ impl ExploreView {
         let beside_rail =
             p.kind != PopoverKind::LibraryActions && p.anchor != PopoverAnchor::Heading;
         let w = if p.kind == PopoverKind::LibraryActions {
-            ACTIONS_POPOVER_W
+            if self.rows_for(p.kind).len() <= 1 {
+                COMPACT_ACTIONS_POPOVER_W
+            } else {
+                ACTIONS_POPOVER_W
+            }
         } else if p.kind == PopoverKind::Profiles {
             theme::metrics::PROFILE_MENU_W.value
         } else if beside_rail {
@@ -5272,7 +5291,11 @@ impl ExploreView {
         let mut y = panel.y + POPOVER_PAD;
         self.rows_for(kind)
             .into_iter()
-            .map(|row| {
+            .enumerate()
+            .map(|(i, row)| {
+                if Self::actions_divider_above(i, row) {
+                    y += ACTIONS_DIVIDER_H;
+                }
                 let h = Self::popover_row_h(row);
                 let r = Rect::new(panel.x, y, panel.w, h);
                 y += h;
@@ -5718,6 +5741,10 @@ impl ExploreView {
                 self.close_popover();
                 self.current
                     .map_or(Outcome::ManageWorkspaces, Outcome::ManageWorkspace)
+            }
+            actions::Action::Trash => {
+                self.close_popover();
+                Outcome::OpenTrash
             }
         }
     }
@@ -6572,15 +6599,11 @@ impl ExploreView {
     /// the workspace menu then dropped its row as being at the column's
     /// foot — which left the Trash with no door at all: a document, a run
     /// or a Bot in it could not be restored (the first window run of Bots,
-    /// finding 5). Not in Socials (which has no bin, as before E63), and not
-    /// in Bots (whose header `…` menu carries *Trash* so the roster uses the
-    /// full column height).
+    /// No navigator pane pins a Trash row at its foot anymore: every pane view
+    /// reaches *Trash* from the bottom of its heading `…` menu so the column
+    /// uses its full height.
     fn footer_rows(&self) -> &'static [FooterRow] {
-        if self.showing_socials() || self.showing_bots() {
-            &[]
-        } else {
-            &[FooterRow::Trash]
-        }
+        &[]
     }
 
     /// Where each pinned row sits.
@@ -6845,6 +6868,9 @@ impl ExploreView {
 
         if self.new_at(area, x, y) {
             self.close_popover();
+            if self.mode == NavigatorMode::Chats {
+                return Outcome::NewAiChat;
+            }
             let button = self.new_button(area);
             return Outcome::LibraryNew {
                 at: (button.x, button.y + button.h),
@@ -6884,11 +6910,6 @@ impl ExploreView {
             return Outcome::Consumed;
         }
         if !self.showing_bots_rail(area) && self.actions_at(area, x, y) {
-            // The Chats heading's button is *New chat* (the review's note), not
-            // a menu: the row that was at the list's head moved up here.
-            if self.mode == NavigatorMode::Chats {
-                return Outcome::NewAiChat;
-            }
             // The Bots heading's is *Create a bot* (S8), with a workspace
             // to create it in.
             if self.mode == NavigatorMode::Bots {
@@ -9614,7 +9635,7 @@ impl ExploreView {
                 scene::draw_layout(scene, root, &hint, x, top, Some(p.text_dim));
                 return;
             }
-            self.draw_unified_empty_state(scene, root, engine, inner, top);
+            self.draw_unified_empty_state(scene, root, engine, inner, top, self.rows_bottom(area));
             return;
         }
         self.clear_empty_targets();
@@ -9733,9 +9754,27 @@ impl ExploreView {
         self.empty_secondary_hover = None;
     }
 
+    fn centered_empty_y(
+        state: &koru_ui::SidebarEmptyState<'_>,
+        engine: &mut TextEngine,
+        x: f32,
+        width: f32,
+        top: f32,
+        bottom: f32,
+        extra_h: f32,
+    ) -> f32 {
+        let measured = state.measure(engine, x, 0.0, width);
+        let content_h =
+            (measured.bounds.h - koru_ui::empty_state::PAD_TOP - koru_ui::empty_state::PAD_BOTTOM)
+                .max(0.0)
+                + extra_h;
+        (top + ((bottom - top) - content_h) * 0.5 - koru_ui::empty_state::PAD_TOP).max(top)
+    }
+
     /// Unified Option B (Borderless Centered) empty state shared across
     /// Library (*Personal*), Projects (*Code*), Canvases, and no-workspace
-    /// states (`koru-ux.pen` → *Sidebar Empty States*).
+    /// states (`koru-ux.pen` → *Sidebar Empty States*), centered vertically
+    /// inside the pane below its heading.
     fn draw_unified_empty_state(
         &mut self,
         scene: &mut Scene,
@@ -9743,6 +9782,7 @@ impl ExploreView {
         engine: &mut TextEngine,
         inner: Rect,
         top: f32,
+        bottom: f32,
     ) {
         let lang = crate::format::lang();
         let hover = koru_ui::EmptyStateHover {
@@ -9755,13 +9795,14 @@ impl ExploreView {
             .is_some_and(|id| self.receiving_profiles.contains(&id));
 
         if self.mode == NavigatorMode::Code {
-            let layout = koru_ui::SidebarEmptyState::new(
+            let state = koru_ui::SidebarEmptyState::new(
                 icons::FOLDER,
                 koru_i18n::t(lang, koru_i18n::Key::TerminalNoProjects),
                 koru_i18n::t(lang, koru_i18n::Key::SidebarEmptyProjectsBody),
             )
-            .with_action(koru_i18n::t(lang, koru_i18n::Key::SidebarEmptyOpenProject))
-            .draw(scene, root, engine, inner.x, top, inner.w, hover);
+            .with_action(koru_i18n::t(lang, koru_i18n::Key::SidebarEmptyOpenProject));
+            let draw_y = Self::centered_empty_y(&state, engine, inner.x, inner.w, top, bottom, 0.0);
+            let layout = state.draw(scene, root, engine, inner.x, draw_y, inner.w, hover);
             self.empty_cta = layout.action;
             self.empty_secondary.clear();
             self.empty_subscribe = None;
@@ -9770,9 +9811,16 @@ impl ExploreView {
 
         if self.current.is_none() {
             let (hint_text, cta_label, _) = self.empty_state();
-            let layout = koru_ui::SidebarEmptyState::new(icons::STACK, "", hint_text)
-                .with_action(cta_label)
-                .draw(scene, root, engine, inner.x, top, inner.w, hover);
+            let state =
+                koru_ui::SidebarEmptyState::new(icons::STACK, "", hint_text).with_action(cta_label);
+            let extra_h = if self.empty_state_offers_cloud() {
+                SUBSCRIBE_GAP + CTA_H
+            } else {
+                0.0
+            };
+            let draw_y =
+                Self::centered_empty_y(&state, engine, inner.x, inner.w, top, bottom, extra_h);
+            let layout = state.draw(scene, root, engine, inner.x, draw_y, inner.w, hover);
             self.empty_cta = layout.action;
             self.empty_secondary.clear();
             let max_w = (inner.w - koru_ui::empty_state::PAD_X * 2.0).max(40.0);
@@ -9810,9 +9858,10 @@ impl ExploreView {
             } else {
                 koru_i18n::t(lang, koru_i18n::Key::SidebarEmptyLibraryBody)
             };
-            let layout = koru_ui::SidebarEmptyState::new(icons::DOCUMENT, title, body)
-                .with_action(koru_i18n::t(lang, koru_i18n::Key::LibraryAdd))
-                .draw(scene, root, engine, inner.x, top, inner.w, hover);
+            let state = koru_ui::SidebarEmptyState::new(icons::DOCUMENT, title, body)
+                .with_action(koru_i18n::t(lang, koru_i18n::Key::LibraryAdd));
+            let draw_y = Self::centered_empty_y(&state, engine, inner.x, inner.w, top, bottom, 0.0);
+            let layout = state.draw(scene, root, engine, inner.x, draw_y, inner.w, hover);
             self.empty_cta = layout.action;
             self.empty_secondary.clear();
             self.empty_subscribe = None;
@@ -9824,7 +9873,8 @@ impl ExploreView {
         if !cta_label.is_empty() {
             state = state.with_action(cta_label);
         }
-        let layout = state.draw(scene, root, engine, inner.x, top, inner.w, hover);
+        let draw_y = Self::centered_empty_y(&state, engine, inner.x, inner.w, top, bottom, 0.0);
+        let layout = state.draw(scene, root, engine, inner.x, draw_y, inner.w, hover);
         self.empty_cta = layout.action;
         self.empty_secondary.clear();
         self.empty_subscribe = None;
@@ -10606,6 +10656,15 @@ impl ExploreView {
         }
         let p = theme::p();
         for (i, (row, r)) in self.page_rects(kind, panel).into_iter().enumerate() {
+            if Self::actions_divider_above(i, row) {
+                let dy = r.y - ACTIONS_DIVIDER_H * 0.5 - 0.5;
+                scene::fill(
+                    scene,
+                    root,
+                    p.panel_border,
+                    &scene::rect(panel.x + 8.0, dy, (panel.w - 16.0).max(0.0), 1.0),
+                );
+            }
             let hot = hover == Some(i);
             // **Every row is a `Row` part** in the inspector (the review's
             // note, E79), so the air between rows is read off named rects.
@@ -10661,7 +10720,7 @@ impl ExploreView {
                     actions::label(action, self.mode),
                     Rect::new(text_x, r.y, (right - text_x).max(1.0), r.h),
                     theme::role::row(),
-                    p.text_dim,
+                    p.text,
                 );
             }
         }
@@ -11027,6 +11086,8 @@ const POPOVER_W: f32 = theme::PANEL_W;
 /// right edge at the button's (the review's note: it grew with the pane and
 /// read as a sheet rather than a menu).
 const ACTIONS_POPOVER_W: f32 = 240.0;
+const COMPACT_ACTIONS_POPOVER_W: f32 = 168.0;
+const ACTIONS_DIVIDER_H: f32 = 9.0;
 const POPOVER_PAD: f32 = theme::PANEL_PAD;
 const POPOVER_RADIUS: f32 = 8.0;
 /// How far below the header the panel sits, and how close to the window's edge

@@ -334,6 +334,7 @@ fn documents_actions_menu_opens_and_routes_every_action() {
             PopoverRow::LibraryAction(actions::Action::ExpandAll),
             PopoverRow::LibraryAction(actions::Action::OcrSettings),
             PopoverRow::LibraryAction(actions::Action::ManageWorkspace),
+            PopoverRow::LibraryAction(actions::Action::Trash),
         ]
     );
     let folder = v.popover_rects(a, VIEW)[0].1.centre();
@@ -370,6 +371,13 @@ fn documents_actions_menu_opens_and_routes_every_action() {
         v.mouse_down(a, VIEW, manage.0, manage.1, false),
         Outcome::ManageWorkspace(_) | Outcome::ManageWorkspaces
     ));
+    // Trash sits at the bottom of the `…` menu.
+    v.toggle_popover(PopoverKind::LibraryActions);
+    let trash = v.popover_rects(a, VIEW)[6].1.centre();
+    assert_eq!(
+        v.mouse_down(a, VIEW, trash.0, trash.1, false),
+        Outcome::OpenTrash
+    );
 }
 
 /// **The Library's heading opens its own actions** — *New folder*, *Import…*
@@ -3743,19 +3751,17 @@ fn workspace_ids(v: &ExploreView, a: Rect) -> Vec<WorkspaceId> {
 // The pinned row and the reserved `…`: a row's right-hand end and the column's
 // floor now belong to something, and everything else has to keep clear of them.
 
-/// **The floor is reserved out of the band, not drawn on top of it.** Scrolled
-/// to the very end, the last library row still stops above the floor band. The
-/// draw clip uses the same floor (`rows_bottom`), so a straddling row is cut
-/// rather than painted into it.
+/// With the bottom Trash row removed from every pane, the library uses the
+/// full height of the column down to `area.y + area.h`.
 #[test]
 fn the_library_stops_above_the_floor_and_does_not_scroll_into_it() {
     let mut v = with_rows(60);
     let a = area();
     let floor = v.rows_bottom(a);
-    let (_, trash) = v.footer_rects(a)[0];
     assert_eq!(
-        floor, trash.y,
-        "the band ends where the pinned Trash begins"
+        floor,
+        a.y + a.h,
+        "no bottom footer reserves space below the library"
     );
 
     v.scroll_by(a, -100_000.0);
@@ -3770,43 +3776,58 @@ fn the_library_stops_above_the_floor_and_does_not_scroll_into_it() {
     }
 }
 
-/// **A list, not a special case.** The footer is whatever `footer_rows` says,
-/// bottom-anchored, so adding one grows the stack upward and the library's band
-/// shrinks by exactly that much. The Trash is pinned there again — the only
-/// door to the bin once the workspace menu dropped its row (the first window
-/// run of Bots, finding 5) — and it opens the Trash, in the person's language.
+/// No navigator mode pins a Trash row at the column's foot: every view
+/// exposes Trash from its heading `…` menu instead.
 #[test]
 fn the_footer_is_a_bottom_anchored_stack() {
-    let v = with_rows(3);
-    let a = area();
-    let rows = v.footer_rects(a);
-    assert_eq!(rows.len(), 1, "the Trash is pinned at the column's foot");
-    let (row, rect) = rows[0];
-    assert_eq!(row, FooterRow::Trash);
-    assert_eq!(
-        v.rows_bottom(a),
-        rect.y,
-        "the band stops above the pinned row"
-    );
-    assert!(rect.y + rect.h <= a.y + a.h, "inside the column");
-    assert_eq!(
-        v.footer_parts(FooterRow::Trash).1,
-        koru_i18n::t(crate::format::lang(), koru_i18n::Key::WorkspacesTrash)
-    );
-}
-
-/// **The pinned Trash row opens the Trash**, empty or not — whatever is in
-/// it, documents, runs or Bot rows, which the column cannot count — and it
-/// is published as a button a client can press.
-#[test]
-fn the_pinned_trash_row_opens_the_trash() {
     let mut v = with_rows(3);
     let a = area();
-    let (_, rect) = v.footer_rects(a)[0];
-    assert_eq!(
-        v.mouse_down(a, VIEW, rect.x + rect.w * 0.5, rect.y + rect.h * 0.5, false),
-        Outcome::OpenTrash
-    );
+    for mode in NavigatorMode::ALL {
+        v.set_navigator_mode(mode);
+        assert!(
+            v.footer_rects(a).is_empty(),
+            "no pinned Trash footer in {mode:?}"
+        );
+        assert_eq!(v.rows_bottom(a), a.y + a.h, "full height in {mode:?}");
+    }
+}
+
+/// Every non-Bots, non-Code navigator pane opens Trash from its heading `…`
+/// menu (with Trash at the bottom).
+#[test]
+fn the_pinned_trash_row_opens_the_trash() {
+    let a = area();
+    for mode in [
+        NavigatorMode::Library,
+        NavigatorMode::Tasks,
+        NavigatorMode::Chats,
+        NavigatorMode::Home,
+        NavigatorMode::Artifacts,
+        NavigatorMode::Canvases,
+        NavigatorMode::Socials,
+    ] {
+        let mut v = with_rows(3);
+        v.set_navigator_mode(mode);
+        let button = v.actions_button(a);
+        assert!(button.w > 0.0, "{mode:?} has a heading `…` button");
+        assert_eq!(
+            v.mouse_down(a, VIEW, button.centre().0, button.centre().1, false),
+            Outcome::Consumed,
+            "{mode:?} `…` opens its menu"
+        );
+        let rows = v.popover_rows();
+        assert_eq!(
+            rows.last(),
+            Some(&PopoverRow::LibraryAction(actions::Action::Trash)),
+            "Trash is at the bottom of {mode:?}'s `…` menu"
+        );
+        let trash_rect = v.popover_rects(a, VIEW).last().unwrap().1;
+        assert_eq!(
+            v.mouse_down(a, VIEW, trash_rect.centre().0, trash_rect.centre().1, false),
+            Outcome::OpenTrash,
+            "{mode:?} Trash opens the Trash tab"
+        );
+    }
 }
 
 /// A pinned row lines up with the rows above it. Drifting a few pixels left
@@ -4014,27 +4035,17 @@ fn a_press_on_the_dots_does_not_seed_a_drag() {
     assert!(!v.drag_active(), "no latent drag under the menu button");
 }
 
-/// Empty Library space offers the shell's menu — *New folder*, import and the
-/// file reader's settings, which the Files view's heading used to — while
-/// pinned chrome is swallowed rather than falling through to the view
-/// underneath.
+/// Empty Library space runs all the way to the bottom of the column and offers
+/// the shell's menu — *New folder*, import and the file reader's settings.
 #[test]
 fn files_ocr_heading_and_background_use_the_same_menu_route() {
     let mut view = with_rows(2);
     view.show_library();
     let a = area();
-    // Empty library space ends above the pinned Trash row.
-    let (_, trash) = view.footer_rects(a)[0];
     assert!(matches!(
-        view.context_menu(a, a.x + a.w * 0.5, trash.y - 2.0),
+        view.context_menu(a, a.x + a.w * 0.5, a.y + a.h - 2.0),
         Outcome::LibraryMenu { .. }
     ));
-    let (_, trash) = view.footer_rects(a)[0];
-    assert_eq!(
-        view.context_menu(a, trash.centre().0, trash.centre().1),
-        Outcome::Consumed,
-        "the pinned Trash row swallows the press"
-    );
 }
 
 #[test]
@@ -4067,14 +4078,13 @@ fn right_clicking_a_row_reports_its_menu_at_the_cursor() {
         },
         "empty space below the rows offers import"
     );
-    // Just above the pinned Trash row is still the library's.
-    let (_, trash) = v.footer_rects(a)[0];
+    // Space near the bottom of the column is library space too (no bottom Trash row).
     assert_eq!(
-        v.context_menu(a, a.x + 4.0, trash.y - 2.0),
+        v.context_menu(a, a.x + 4.0, a.y + a.h - 2.0),
         Outcome::LibraryMenu {
-            at: (a.x + 4.0, trash.y - 2.0)
+            at: (a.x + 4.0, a.y + a.h - 2.0)
         },
-        "the space above the Trash row is library space"
+        "the bottom of the column is library space"
     );
 }
 
@@ -4581,15 +4591,23 @@ fn drawing_the_rail_leaves_the_scene_balanced() {
     draw_once(&mut v, Rect::new(0.0, theme::CAPTION_H, 0.0, 600.0));
 }
 
-/// Tasks has no library actions, so it draws no `…`: a zero-width rect, the
-/// idiom a hidden control uses, rather than a button that does nothing.
+/// Tasks offers Trash from its heading `…` menu (with no library-specific
+/// actions like Import or folds).
 #[test]
 fn the_tasks_mode_offers_no_library_actions() {
     let mut view = ExploreView::new();
     let a = area();
     assert!(view.actions_button(a).w > 0.0);
     view.show_tasks();
-    assert_eq!(view.actions_button(a).w, 0.0);
+    let button = view.actions_button(a);
+    assert!(button.w > 0.0, "Tasks heading carries a `…` menu");
+    let (bx, by) = button.centre();
+    assert_eq!(view.mouse_down(a, VIEW, bx, by, false), Outcome::Consumed);
+    assert_eq!(
+        view.popover_rows(),
+        vec![PopoverRow::LibraryAction(actions::Action::Trash)]
+    );
+    assert!(!view.has_folds());
 }
 
 /// **Files sit where they were filed**, in the manifest's order, like every
@@ -6966,32 +6984,24 @@ fn the_shell_captures_its_three_sections_around_the_nodes_band() {
             }
             false
         };
-        // **The pinned Trash row in every one of these modes**, as it is
-        // published and hit: the rail, the artifacts column and the Chats
-        // list are drawn above it (the third window run of Bots found it
-        // drawn only in Documents).
+        // No pinned footer in any mode: every row answers to the nodes band.
         let footer = records.iter().position(|r| r.name == "ExploreFooter");
-        assert!(footer.is_some(), "the pinned footer shows in {mode:?}");
+        assert!(footer.is_none(), "no pinned footer shows in {mode:?}");
         let row_indices: Vec<usize> = records
             .iter()
             .enumerate()
             .filter_map(|(i, r)| (r.name == "ExploreRow").then_some(i))
             .collect();
-        let min_rows = match mode {
-            // The library's rows and the Trash row.
-            NavigatorMode::Library => 2,
-            // The Trash row, and whatever rows the mode's own surface draws.
-            _ => 1,
-        };
-        assert!(
-            row_indices.len() >= min_rows,
-            "expected at least {min_rows} ExploreRow(s) in {mode:?}, got {}",
-            row_indices.len()
-        );
+        if mode == NavigatorMode::Library {
+            assert!(
+                !row_indices.is_empty(),
+                "expected at least 1 ExploreRow in Library"
+            );
+        }
         for i in row_indices {
             assert!(
-                inside(&records, nodes, i) || footer.is_some_and(|f| inside(&records, f, i)),
-                "an ExploreRow answers to neither the nodes band nor the footer in {mode:?}"
+                inside(&records, nodes, i),
+                "an ExploreRow does not answer to the nodes band in {mode:?}"
             );
         }
         if mode == NavigatorMode::Library {
@@ -7331,14 +7341,31 @@ fn a_press_in_the_chats_view_is_reported_as_what_it_asks_for() {
         view.mouse_down(a, (1200.0, 800.0), a.x + 60.0, newest.y + 6.0, false),
         Outcome::OpenAiChat(newer)
     );
-    // *New chat* is the heading's button now (the review's note), where the
-    // library's `…` sits.
-    let button = view.actions_button(a);
-    assert!(button.w > 0.0, "the Chats heading has its button");
-    let (bx, by) = button.centre();
+    // *New chat* sits left of `…` in the Chats heading, and `…` opens the
+    // menu containing Trash.
+    let new_btn = view.new_button(a);
+    assert!(new_btn.w > 0.0, "the Chats heading has a New chat button");
+    let (nx, ny) = new_btn.centre();
+    assert_eq!(
+        view.mouse_down(a, (1200.0, 800.0), nx, ny, false),
+        Outcome::NewAiChat
+    );
+    let more_btn = view.actions_button(a);
+    assert!(more_btn.w > 0.0, "the Chats heading has a `…` button");
+    assert!(more_btn.x > new_btn.x, "`…` sits to the right of New chat");
+    let (bx, by) = more_btn.centre();
     assert_eq!(
         view.mouse_down(a, (1200.0, 800.0), bx, by, false),
-        Outcome::NewAiChat
+        Outcome::Consumed
+    );
+    assert_eq!(
+        view.popover_rows(),
+        vec![PopoverRow::LibraryAction(actions::Action::Trash)]
+    );
+    let trash = view.popover_rects(a, (1200.0, 800.0))[0].1.centre();
+    assert_eq!(
+        view.mouse_down(a, (1200.0, 800.0), trash.0, trash.1, false),
+        Outcome::OpenTrash
     );
     assert_eq!(
         view.context_menu(a, a.x + 60.0, newest.y + 6.0),
@@ -8241,4 +8268,26 @@ fn code_project_row_plus_button_requests_new_worktree_without_folding() {
             at: (plain_parts.dots.x, plain_parts.dots.y + plain_parts.dots.h),
         }
     );
+}
+
+/// Empty placeholders in Library and Projects (`Code`) sit in the vertical
+/// middle of the column below the heading rather than pinned at the top.
+#[test]
+fn empty_placeholders_sit_in_the_vertical_middle() {
+    let a = Rect::new(theme::RAIL_W, theme::CAPTION_H, 280.0, 800.0);
+    let mut engine = TextEngine::new();
+    for mode in [NavigatorMode::Library, NavigatorMode::Code] {
+        let mut view = ExploreView::new();
+        view.current = Some(WorkspaceId::new());
+        view.set_navigator_mode(mode);
+        let mut scene = vello::Scene::new();
+        view.draw(&mut scene, vello::kurbo::Affine::IDENTITY, &mut engine, a);
+        let cta = view.empty_cta.expect("empty CTA button drawn");
+        let band_top = view.rows_top(a);
+        let band_mid = band_top + (a.y + a.h - band_top) * 0.5;
+        assert!(
+            cta.y > band_mid - 20.0 && cta.y < band_mid + 140.0,
+            "{mode:?} empty CTA should be vertically centered near {band_mid}, got {cta:?}"
+        );
+    }
 }

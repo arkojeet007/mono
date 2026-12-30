@@ -237,16 +237,22 @@ on that same edge rather than introducing a second inset shape.
 
 Floating chat bubbles reserve space outside the icon for the count or unread
 badge. On Windows 11, DWM casts the `Round` shadow around the entire window
-rectangle even when the native region excludes that space. This leaves a
-second rounded box around the icon. Use `frame::apply_bubble` at creation
-and on theme changes. Its `DoNotRound` setting suppresses the window shadow
-while the native region still rounds the icon and badge.
+rectangle even when the outer pixels are transparent, leaving a second rounded
+box around the icon. Use `frame::apply_bubble` at creation and on theme changes:
+its `DoNotRound` setting suppresses that rectangular window shadow.
 
-The bubble uses a filled accent ring inside the window mask. A centered
-stroke straddles the mask and gets clipped. On Windows, `GetRgnBox` reports
-the right and bottom of a `CreateRoundRectRgn` region one pixel short of the
-supplied bounds. Add one physical pixel to those two arguments after DPI
-rounding for both the bubble and its badge.
+Because a 1-bit GDI `SetWindowRgn` clip cannot anti-alias curved edges against
+the desktop behind the bubble, floating chat bubbles on Windows do not create an
+opaque DXGI swapchain or install a shape region. Instead, `koru_window::LayeredSurface`
+renders the bubble's Vello scene with `Color::TRANSPARENT` into a tiny reusable
+`Rgba8Unorm` texture on the shared GPU device, premultiplies straight RGBA into
+a 32-bit top-down BGRA DIB, and presents it with `UpdateLayeredWindow(ULW_ALPHA)`
+on a `WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW` HWND. That gives true
+8-bit anti-aliasing on every backend (DX12, Vulkan, GL) and native click-through
+where `alpha == 0`. Because winit's `set_visible(true)` rewrites `GWL_EXSTYLE`
+and strips `WS_EX_LAYERED`, `LayeredSurface::reveal` guards `set_visible(true)`
+with a temporary 0×0 `SetWindowRgn`, restores the passive layered styles, clears
+the region, and commits the already-rendered DIB atomically with no opaque flash.
 
 On Windows, winit posts the caption drag message and returns before the
 move ends. Hide the open chat when the drag starts and keep its view alive.

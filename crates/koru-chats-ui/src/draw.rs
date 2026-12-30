@@ -59,7 +59,7 @@ impl ChatsSurface {
             &scene::rect(band.x, band.y, band.w, band.h),
         );
         for (row, rect) in self.rows(area, top) {
-            self.draw_row(scene, root, engine, area, row, rect, p);
+            self.draw_row(scene, root, engine, area, band, row, rect, p);
         }
         scene.pop_layer();
     }
@@ -71,6 +71,7 @@ impl ChatsSurface {
         root: Affine,
         engine: &mut TextEngine,
         area: Rect,
+        band: Rect,
         row: Row,
         rect: Rect,
         p: &theme::Palette,
@@ -127,18 +128,25 @@ impl ChatsSurface {
             }
             Row::GroupGap => {}
             Row::Notice(Notice::Empty) => {
-                let layout = koru_ui::SidebarEmptyState::new(
+                let state = koru_ui::SidebarEmptyState::new(
                     icons::CHAT_CIRCLE,
                     t(lang, Key::ChatsEmptyTitle),
                     t(lang, Key::ChatsEmptyBody),
                 )
-                .with_action(t(lang, Key::ChatsNew))
-                .draw(
+                .with_action(t(lang, Key::ChatsNew));
+                let measured = state.measure(engine, area.x, 0.0, area.w);
+                let content_h = (measured.bounds.h
+                    - koru_ui::empty_state::PAD_TOP
+                    - koru_ui::empty_state::PAD_BOTTOM)
+                    .max(0.0);
+                let draw_y = (band.y + (band.h - content_h) * 0.5 - koru_ui::empty_state::PAD_TOP)
+                    .max(band.y);
+                let layout = state.draw(
                     scene,
                     root,
                     engine,
                     area.x,
-                    rect.y,
+                    draw_y,
                     area.w,
                     koru_ui::EmptyStateHover {
                         action_hovered: self.empty_cta_hover,

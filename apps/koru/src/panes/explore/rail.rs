@@ -1381,13 +1381,6 @@ impl TasksRail {
             let none = Rect::new(trailing.x, r.y, 0.0, 0.0);
             (none, none)
         };
-        // The heading is not a row of the list: its label starts at the pane's
-        // own inset, where a section heading belongs, rather than in the icon
-        // lane the rows share.
-        let text_x = match row {
-            RailRow::ListsHeading => r.x + theme::NAV_PAD + 2.0,
-            _ => text_x,
-        };
         RailRowParts {
             caret,
             icon,
@@ -1973,6 +1966,7 @@ impl TasksRail {
                     }
                 }
                 RailRow::ListsHeading => {
+                    draw_icon(scene, root, engine, icons::LIST, parts.icon, p.text_dim);
                     let label = engine.simple_layout(
                         koru_i18n::t(crate::format::lang(), koru_i18n::Key::TaskListsHeading),
                         theme::role::section_heading(),

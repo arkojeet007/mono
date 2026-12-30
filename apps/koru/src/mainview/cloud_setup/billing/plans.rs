@@ -30,12 +30,24 @@ impl MainView {
     pub(in crate::mainview) fn offer_pod_plans(&mut self, bot: BotId) -> bool {
         self.confirm = Some((
             koru_ui::Confirm::asking(
-                "Choose a Cloud Pod",
-                "From $9.99/month. Compare sizes and billing options in your browser. You can use one Pod for several bots.",
-                "View plans in browser",
+                "Subscribe to a Koru Pod",
+                "Run bots and routines even when your computer is off. One Pod can host multiple bots.",
+                "Subscribe",
                 "Cancel",
-            ),
+            )
+            .with_alternative("View plans"),
             ConfirmSubject::ReviewPodPlans(bot),
+        ));
+        true
+    }
+    pub(in crate::mainview) fn open_pod_pricing(&mut self) -> bool {
+        let origin = checkout_origin();
+        self.ask_pane(koru_workspace_host::PaneRequest::OpenWebsite(
+            crate::website::page_url(
+                &origin,
+                crate::format::lang(),
+                crate::website::Page::Pricing,
+            ),
         ));
         true
     }
@@ -83,9 +95,10 @@ impl MainView {
             drop(send);
             if let Some(wake) = wake { let _ = wake.send_event(koru_workspace_host::app::Wake::Store); }
         });
-        if worker.is_err() || koru_editor::browser::open(&url).is_err() {
+        if worker.is_err() {
             return self.open_cloud_setup(Err("Couldn’t open Pod plans. Try again."));
         }
+        self.ask_pane(koru_workspace_host::PaneRequest::OpenWebsite(url));
         self.cloud_watch.billing.as_mut().unwrap().returning = Some(PodReturn {
             owner,
             workspace,

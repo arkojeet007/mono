@@ -170,10 +170,12 @@ fn destinations(
     } else if modes == MoveModes::Both
         && let Some(pod_name) = any_desktop_full
     {
-        dialog = dialog.append_review_notice(&koru_i18n::fill(
-            t(lang, Key::CloudPodsDesktopFullNotice),
-            &[&pod_name],
-        ));
+        dialog = dialog
+            .with_disabled_choice_action(word(&words::UPGRADE_POD))
+            .append_review_notice(&koru_i18n::fill(
+                t(lang, Key::CloudPodsDesktopFullNotice),
+                &[&pod_name],
+            ));
     }
     Ok((dialog, ids))
 }

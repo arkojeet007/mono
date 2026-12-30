@@ -45,6 +45,56 @@ pub(crate) static RAIL_SQUARE_STATES: StateRecipe = StateRecipe {
     focus: Some(Ring::Line(Line::Focus)),
 };
 
+/// The outer `36×36` rail hit target carries keyboard focus while the visual
+/// plate inside stays `30×30` (`metrics::PROFILE_AVATAR`) so selected views
+/// match the profile avatar's size.
+static RAIL_FOCUS_STATES: StateRecipe = StateRecipe {
+    name: "rail square focus",
+    base: Look::NONE,
+    selected: Look::NONE,
+    hover: Look::NONE,
+    pressed: Look::NONE,
+    selected_hover: Look::NONE,
+    selected_pressed: Look::NONE,
+    disabled: Look {
+        bg: None,
+        ink: Some(Ink::Hint),
+    },
+    focus: Some(Ring::Line(Line::Focus)),
+};
+
+static RAIL_PLATE_STATES: StateRecipe = StateRecipe {
+    name: "rail plate",
+    base: Look::NONE,
+    selected: Look::bg(Surface::Selected),
+    hover: Look::bg(Surface::Hover),
+    pressed: Look::bg(Surface::Hover),
+    selected_hover: Look::bg(Surface::Selected),
+    selected_pressed: Look::bg(Surface::Selected),
+    disabled: Look {
+        bg: None,
+        ink: Some(Ink::Hint),
+    },
+    focus: None,
+};
+
+/// Active workspaces wear an accent ring directly around the tile border with
+/// no selected background fill behind it.
+static RAIL_WORKSPACE_PLATE_STATES: StateRecipe = StateRecipe {
+    name: "rail workspace plate",
+    base: Look::NONE,
+    selected: Look::NONE,
+    hover: Look::bg(Surface::Hover),
+    pressed: Look::bg(Surface::Hover),
+    selected_hover: Look::bg(Surface::Hover),
+    selected_pressed: Look::bg(Surface::Hover),
+    disabled: Look {
+        bg: None,
+        ink: Some(Ink::Hint),
+    },
+    focus: None,
+};
+
 #[derive(Clone)]
 pub(crate) enum Contents {
     Profile {
@@ -80,7 +130,7 @@ struct SquareContents {
 
 impl Leaf for SquareContents {
     fn measure(&self, _: Option<f32>) -> (f32, f32) {
-        (metrics::RAIL_SQUARE.value, metrics::RAIL_SQUARE.value)
+        (metrics::PROFILE_AVATAR.value, metrics::PROFILE_AVATAR.value)
     }
 
     fn paint(
@@ -140,6 +190,28 @@ impl Leaf for SquareContents {
                         &koru_draw::scene::rect(tile.x, tile.y, tile.w, tile.h),
                     );
                 }
+                if state.selected && self.selected_border {
+                    // Hug the tile border with zero padding: half a border width
+                    // overlaps the tile edge (avoiding fractional-DPI AA seams
+                    // and covering the uncolored tile's hairline) while 1.5×
+                    // border width wraps outside.
+                    let width = koru_draw::theme::BORDER_W * 2.0;
+                    let outset = (koru_draw::theme::BORDER_W * 0.5) as f32;
+                    let radius = koru_draw::tile::Tile::corner_radius(side) + outset;
+                    koru_draw::scene::stroke(
+                        scene,
+                        root,
+                        Accent::Base.of(cx.palette()),
+                        width,
+                        &koru_draw::scene::rrect(
+                            tile.x - outset,
+                            tile.y - outset,
+                            tile.w + outset * 2.0,
+                            tile.h + outset * 2.0,
+                            radius,
+                        ),
+                    );
+                }
             }
             Contents::Glyph(glyph) => {
                 let shaped = if state.selected {
@@ -162,36 +234,47 @@ impl Leaf for SquareContents {
                     at.y + (at.h - shaped.height()) * 0.5,
                     Some(ink.of(cx.palette())),
                 );
+                if state.selected && self.selected_border {
+                    let width = koru_draw::theme::BORDER_W * 1.5;
+                    let inset = (width * 0.5) as f32;
+                    let radius = (Radius::L.px(cx.profile, at.w, at.h) - inset).max(0.0);
+                    koru_draw::scene::stroke(
+                        scene,
+                        root,
+                        Accent::Base.of(cx.palette()),
+                        width,
+                        &koru_draw::scene::rrect(
+                            at.x + inset,
+                            at.y + inset,
+                            (at.w - inset * 2.0).max(0.0),
+                            (at.h - inset * 2.0).max(0.0),
+                            radius,
+                        ),
+                    );
+                }
             }
-        }
-        if state.selected && self.selected_border {
-            let width = koru_draw::theme::BORDER_W * 1.5;
-            let inset = (width * 0.5) as f32;
-            let radius = (Radius::L.px(cx.profile, at.w, at.h) - inset).max(0.0);
-            koru_draw::scene::stroke(
-                scene,
-                root,
-                Accent::Base.of(cx.palette()),
-                width,
-                &koru_draw::scene::rrect(
-                    at.x + inset,
-                    at.y + inset,
-                    (at.w - inset * 2.0).max(0.0),
-                    (at.h - inset * 2.0).max(0.0),
-                    radius,
-                ),
-            );
         }
     }
 }
 
 fn square(item: &Item) -> El {
-    let selected_border = matches!(
-        item.hit,
-        Hit::Workspace(_) | Hit::WaitingWorkspace | Hit::App(_)
-    );
-    boxed("Rail square")
-        .id(key(item.hit))
+    let id = key(item.hit);
+    let is_workspace = matches!(item.hit, Hit::Workspace(_) | Hit::WaitingWorkspace);
+    let selected_border = is_workspace || matches!(item.hit, Hit::App(_));
+    let contents = leaf(
+        "Rail contents",
+        SquareContents {
+            contents: item.contents.clone(),
+            dimmed: item.dimmed,
+            selected_border,
+        },
+    )
+    .decorative()
+    .fill()
+    .activity([id])
+    .selected(item.selected);
+    let base = boxed("Rail square")
+        .id(id)
         .w(metrics::RAIL_SQUARE)
         .h(metrics::RAIL_SQUARE)
         .hit()
@@ -200,22 +283,30 @@ fn square(item: &Item) -> El {
         .semantics(Role::Button)
         .name_text(&item.name)
         .selected(item.selected)
-        .radius(Radius::L)
-        .states(&RAIL_SQUARE_STATES)
-        .child(
-            leaf(
-                "Rail contents",
-                SquareContents {
-                    contents: item.contents.clone(),
-                    dimmed: item.dimmed,
-                    selected_border,
-                },
+        .radius(Radius::L);
+    if matches!(item.hit, Hit::Profile) {
+        base.states(&RAIL_SQUARE_STATES).child(contents)
+    } else {
+        let plate_states = if is_workspace {
+            &RAIL_WORKSPACE_PLATE_STATES
+        } else {
+            &RAIL_PLATE_STATES
+        };
+        base.items_center()
+            .states(&RAIL_FOCUS_STATES)
+            .child(spacer())
+            .child(
+                boxed("Rail plate")
+                    .w(metrics::PROFILE_AVATAR)
+                    .h(metrics::PROFILE_AVATAR)
+                    .radius(Radius::L)
+                    .activity([id])
+                    .selected(item.selected)
+                    .states(plate_states)
+                    .child(contents),
             )
-            .decorative()
-            .fill()
-            .activity([key(item.hit)])
-            .selected(item.selected),
-        )
+            .child(spacer())
+    }
 }
 
 pub(crate) struct Rail {

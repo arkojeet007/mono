@@ -31,6 +31,7 @@ words! {
     POD_FULL => ["Full","Lleno","Lotado","Voll","Complet","ممتلئ","已满","空きなし"],
     POD_UNAVAILABLE => ["Unavailable","No disponible","Indisponível","Nicht verfügbar","Indisponible","غير متاح","不可用","利用不可"],
     NO_DESKTOP => ["Desktop full","Escritorio lleno","Desktop lotado","Desktop belegt","Bureau complet","سطح المكتب ممتلئ","桌面已满","デスクトップ満員"],
+    UPGRADE_POD => ["Upgrade Pod","Mejorar Pod","Fazer upgrade do Pod","Pod upgraden","Mettre à niveau le Pod","ترقية Pod","升级 Pod","Pod をアップグレード"],
     RETURN_READY => ["Ready to move local","Listo para mover aquí","Pronto para mover para cá","Bereit zum lokalen Verschieben","Prêt à déplacer ici","جاهز للنقل إلى هذا الجهاز","可以移回本机","この端末に戻せます"],
     PICK_POD => ["Select a Pod","Selecciona un Pod","Selecione um Pod","Pod auswählen","Choisir un Pod","اختر Pod","选择 Pod","Pod を選択"],
     NO_PODS => ["No Pods are available for this move.","No hay Pods disponibles para este traslado.","Nenhum Pod está disponível para esta transferência.","Für diesen Umzug ist kein Pod verfügbar.","Aucun Pod disponible pour ce transfert.","لا تتوفر أي Pods لهذا النقل.","没有可供此次迁移的 Pod。","移動先として利用できる Pod がありません。"],

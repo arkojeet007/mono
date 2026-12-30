@@ -100,7 +100,8 @@ use super::checkout_modal::{
 };
 use super::setup::{
     KEY_AVATAR, KEY_BACK, KEY_CARD, KEY_LEAD, KEY_NAME, KEY_NOTE, KEY_PRIMARY, KEY_RECOVERY,
-    KEY_RESUME, KEY_STATUS, KEY_TILE, KEY_WORKSPACE_NAME, KEY_WORKSPACE_ROW, KEY_YOU_ROW,
+    KEY_RESUME, KEY_SIGN_IN, KEY_STATUS, KEY_TILE, KEY_WORKSPACE_NAME, KEY_WORKSPACE_ROW,
+    KEY_YOU_ROW,
 };
 use super::welcome_modal::{
     KEY_BILLING_MONTHLY as WM_BILLING_MONTHLY, KEY_BILLING_YEARLY as WM_BILLING_YEARLY,
@@ -256,6 +257,7 @@ fn part_of(screen: Screen, hit: Hit) -> Option<ControlPart> {
         (Screen::Setup, Hit::Name) => p::OWNER_NAME,
         (Screen::Setup, Hit::WorkspaceAppearance) => p::WORKSPACE_ICON,
         (Screen::Setup, Hit::WorkspaceName) => p::WORKSPACE_NAME,
+        (Screen::Setup, Hit::WelcomeExisting) => p::WELCOME_EXISTING,
         (Screen::Setup, Hit::Recovery) => p::RECOVERY,
         (Screen::Recovery, Hit::Back) => p::BACK,
         (Screen::EmailCode, Hit::EmailCode) => p::EMAIL_CODE,
@@ -314,6 +316,7 @@ fn hit_of(screen: Screen, part: ControlPart) -> Option<Hit> {
             x if x == p::WORKSPACE_ICON => Hit::WorkspaceAppearance,
             x if x == p::WORKSPACE_NAME => Hit::WorkspaceName,
             x if x == p::PRIMARY => Hit::Primary,
+            x if x == p::WELCOME_EXISTING => Hit::WelcomeExisting,
             x if x == p::BACK => Hit::Back,
             x if x == p::RECOVERY => Hit::Recovery,
             _ => return None,
@@ -1244,6 +1247,13 @@ impl OnboardingView {
             primary = primary.with_live(Live::Polite);
         }
         children.push(primary);
+        if frame.node(KEY_SIGN_IN).is_some() {
+            children.push(button(
+                cx.at(parts::WELCOME_EXISTING),
+                t(lang, Key::WelcomeModalSignInLink),
+                rect(KEY_SIGN_IN),
+            ));
+        }
         // *Back*, *Resume* and recovery are in the frame exactly when they
         // are offered and the card is not finishing.
         if frame.node(KEY_BACK).is_some() {

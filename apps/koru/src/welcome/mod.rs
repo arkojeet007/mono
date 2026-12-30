@@ -74,6 +74,7 @@ const CUSTOMIZE_BUTTON: &str = "All settings\u{2026}";
 /// The quick choices' line labels, in the order they are drawn.
 const QUICK_THEME: &str = "Theme";
 const QUICK_ACCENT: &str = "Accent";
+const QUICK_LOGO: &str = "Logo";
 const QUICK_FONT: &str = "Font";
 const QUICK_SIZE: &str = "Size";
 const QUICK_ICONS: &str = "Icons";
@@ -318,6 +319,8 @@ pub(crate) mod quick {
     pub const ICONS: [koru_draw::icons::IconPack; 4] = koru_draw::icons::IconPack::ALL;
     /// The theme's own accent, then the six Settings offers.
     pub const ACCENTS: usize = 1 + theme::ACCENT_CHOICES_LIGHT.len();
+    /// Colorful Koru mark first, then the seven logo tones Settings offers.
+    pub const LOGOS: usize = 1 + theme::LOGO_TONES_LIGHT.len();
 
     pub fn theme_now() -> usize {
         let now = theme::theme_preference();
@@ -340,6 +343,35 @@ pub(crate) mod quick {
     pub fn icons_now() -> usize {
         let now = koru_draw::icons::active_pack();
         ICONS.iter().position(|pack| *pack == now).unwrap_or(0)
+    }
+
+    /// The Koru logo tone chosen for the active theme: `0` for Colorful,
+    /// `1..LOGOS` for a preset tone, or `None` for another custom value.
+    pub fn logo_now() -> Option<usize> {
+        let dark = theme::is_dark();
+        let tones = if dark {
+            theme::LOGO_TONES_DARK
+        } else {
+            theme::LOGO_TONES_LIGHT
+        };
+        match theme::logo_color(dark) {
+            None => Some(0),
+            Some(rgb) => tones.iter().position(|tone| *tone == rgb).map(|i| i + 1),
+        }
+    }
+
+    /// The colour each logo swatch is drawn in for the active theme (`None`
+    /// for index `0`, which draws the colorful Koru mark).
+    pub fn logo_color(index: usize) -> Option<vello::peniko::Color> {
+        if index == 0 {
+            return None;
+        }
+        let tones = if theme::is_dark() {
+            theme::LOGO_TONES_DARK
+        } else {
+            theme::LOGO_TONES_LIGHT
+        };
+        tones.get(index - 1).map(|&rgb| theme::rgb_hex(rgb))
     }
 
     /// The accent chosen for the active theme: a preset index `0..ACCENTS`,
@@ -436,6 +468,20 @@ pub(crate) mod quick {
                     theme::set_accent_color(true, Some(*dark));
                 }
             }
+            super::Target::QuickLogo(0) => {
+                theme::set_logo_color(false, None);
+                theme::set_logo_color(true, None);
+            }
+            super::Target::QuickLogo(i) => {
+                let i = usize::from(i) - 1;
+                if let (Some(light), Some(dark)) = (
+                    theme::LOGO_TONES_LIGHT.get(i),
+                    theme::LOGO_TONES_DARK.get(i),
+                ) {
+                    theme::set_logo_color(false, Some(*light));
+                    theme::set_logo_color(true, Some(*dark));
+                }
+            }
             _ => {}
         }
     }
@@ -464,6 +510,7 @@ pub(crate) enum Target {
     /// Trailing custom-accent swatch (`+` or active custom color) opening the
     /// color popover for the active theme.
     QuickAccentCustom,
+    QuickLogo(u8),
     QuickFont(u8),
     QuickSize(u8),
     QuickIcon(u8),
@@ -756,6 +803,7 @@ impl WelcomeView {
             Target::Customize => self.wants.push(WelcomeWant::Settings),
             Target::QuickTheme(_)
             | Target::QuickAccent(_)
+            | Target::QuickLogo(_)
             | Target::QuickFont(_)
             | Target::QuickSize(_)
             | Target::QuickIcon(_) => {

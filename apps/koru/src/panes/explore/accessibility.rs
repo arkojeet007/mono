@@ -1031,6 +1031,9 @@ impl ExploreView {
                     })
                 }
                 p if p == parts::ACTIONS => Some(self.open_heading_actions(area)),
+                p if p == parts::NEW && self.mode == NavigatorMode::Chats => {
+                    Some(Outcome::NewAiChat)
+                }
                 p if p == parts::NEW => {
                     let button = self.new_button(area);
                     Some(Outcome::LibraryNew {

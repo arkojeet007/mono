@@ -64,6 +64,25 @@ impl BotsRoster {
             .map(|m| m.1)
     }
 
+    /// Whether `bot` is currently hosted in the cloud (as opposed to local or
+    /// still moving to the cloud for the first time).
+    pub(crate) fn is_in_cloud(&self, bot: BotId) -> bool {
+        use koru_ai_ui::bot_move::Badge;
+        self.bot_cloud_status(bot).is_some()
+            || matches!(
+                self.placement(bot),
+                Some(
+                    Badge::Ready
+                        | Badge::Desktop
+                        | Badge::Reconnecting
+                        | Badge::Disconnected
+                        | Badge::UpgradeToDesktop
+                        | Badge::DowngradeToLight
+                        | Badge::Local
+                )
+            )
+    }
+
     pub(crate) fn set_floating(&mut self, ids: &[uuid::Uuid]) -> bool {
         if self.navigation.floating == ids {
             return false;

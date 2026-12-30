@@ -187,10 +187,19 @@ fn checkout_handoff_route_is_admitted_by_transport_path_guard() {
     assert!(crate::is_allowed_api_path(
         "/v1/billing/stripe/checkout-handoff"
     ));
+    assert!(crate::is_allowed_api_path("/v2/account/cloud-plan"));
     assert!(!crate::is_allowed_api_path(
         "/v1/billing/stripe/checkout-handoff#frag"
     ));
     assert!(!crate::is_allowed_api_path("/v1/other"));
+    for route in koru_account_wire::ROUTES {
+        assert!(
+            crate::is_allowed_api_path(route.path),
+            "catalog route {:?} ({}) must pass transport path guard",
+            route.id,
+            route.path
+        );
+    }
 }
 
 #[test]

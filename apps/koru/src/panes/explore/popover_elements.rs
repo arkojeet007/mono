@@ -154,7 +154,7 @@ impl Leaf for PinLane {
         } else {
             koru_draw::icons::PUSH_PIN
         };
-        let size = koru_draw::theme::IconSize::L.px(koru_draw::theme::Profile::Desktop);
+        let size = koru_draw::theme::IconSize::S.px(koru_draw::theme::Profile::Desktop);
         let shaped = if self.pinned && !self.pending {
             engine.icon_layout_filled(glyph, size)
         } else {

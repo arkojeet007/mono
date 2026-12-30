@@ -1083,6 +1083,8 @@ fn projects_heading_menu_uses_bots_style_and_runs_actions() {
             MenuAction::Divider,
             MenuAction::CodeCollapseAll,
             MenuAction::CodeExpandAll,
+            MenuAction::Divider,
+            MenuAction::OpenTrash,
         ]
     );
 
@@ -1098,9 +1100,11 @@ fn projects_heading_menu_uses_bots_style_and_runs_actions() {
         MenuAction::CodeHideInactiveWorktrees(true)
     );
 
-    // Collapse all and Expand all fold/unfold the Projects tree immediately.
+    // Collapse all, Expand all, and Trash all work from the Projects `…` menu.
     assert!(v.run_menu_action(MenuSubject::CodeActions, MenuAction::CodeCollapseAll));
     assert!(v.run_menu_action(MenuSubject::CodeActions, MenuAction::CodeExpandAll));
+    assert!(v.run_menu_action(MenuSubject::CodeActions, MenuAction::OpenTrash));
+    assert!(matches!(v.tabs().active_tab().view, TabView::Trash(_)));
 }
 
 /// *New session ▸* from a project row launches **into that project**: the

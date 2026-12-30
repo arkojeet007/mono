@@ -28,6 +28,45 @@ fn workspace_setup_exposes_only_the_modal_and_its_controls() {
     assert_eq!(nodes[0].role, Role::Dialog);
     assert!(nodes[0].modal);
     let flat = flatten(&nodes);
+    assert!(flat.iter().any(|node| node.role == Role::TextInput));
+    assert!(
+        flat.iter()
+            .any(|node| node.occurrence.part == parts::OWNER_NAME)
+    );
+    assert!(
+        flat.iter()
+            .any(|node| node.occurrence.part == parts::WORKSPACE_NAME)
+    );
+    assert!(
+        flat.iter()
+            .any(|node| node.occurrence.part == parts::WELCOME_EXISTING)
+    );
+    assert!(
+        !flat
+            .iter()
+            .any(|node| node.occurrence.part == parts::BILLING_MONTHLY)
+    );
+    assert!(
+        !flat
+            .iter()
+            .any(|node| node.occurrence.part == parts::CHOOSE_FREE)
+    );
+    assert!(view.pending.is_none());
+
+    view.screen = Screen::Recovery;
+    let nodes = view.accessibility_semantics(window, slot);
+    assert_eq!(nodes.len(), 1);
+    assert_eq!(nodes[0].role, Role::Dialog);
+    assert!(nodes[0].modal);
+
+    // Hidden O1 pricing modal remains accessible when re-enabled.
+    let mut pricing_view = form();
+    pricing_view.show_workspace_welcome_pricing();
+    let nodes = pricing_view.accessibility_semantics(window, slot);
+    assert_eq!(nodes.len(), 1);
+    assert_eq!(nodes[0].role, Role::Dialog);
+    assert!(nodes[0].modal);
+    let flat = flatten(&nodes);
     assert!(
         flat.iter()
             .any(|node| node.occurrence.part == parts::BILLING_MONTHLY)
@@ -56,31 +95,7 @@ fn workspace_setup_exposes_only_the_modal_and_its_controls() {
         flat.iter()
             .any(|node| node.occurrence.part == parts::CONTINUE_OFFLINE)
     );
-    assert!(view.pending.is_none());
-
-    // Continuing offline opens the Setup modal with Profile & Workspace fields.
-    view.activate(Hit::ContinueOffline);
-    let nodes = view.accessibility_semantics(window, slot);
-    assert_eq!(nodes.len(), 1);
-    assert_eq!(nodes[0].role, Role::Dialog);
-    assert!(nodes[0].modal);
-    let flat = flatten(&nodes);
-    assert!(flat.iter().any(|node| node.role == Role::TextInput));
-    assert!(
-        flat.iter()
-            .any(|node| node.occurrence.part == parts::OWNER_NAME)
-    );
-    assert!(
-        flat.iter()
-            .any(|node| node.occurrence.part == parts::WORKSPACE_NAME)
-    );
-    assert!(view.pending.is_none());
-
-    view.screen = Screen::Recovery;
-    let nodes = view.accessibility_semantics(window, slot);
-    assert_eq!(nodes.len(), 1);
-    assert_eq!(nodes[0].role, Role::Dialog);
-    assert!(nodes[0].modal);
+    assert!(pricing_view.pending.is_none());
 }
 
 // ------------------------------------------------------------------ helpers

@@ -63,6 +63,12 @@ const PAD: f32 = 24.0;
 const MAX_W: f32 = 600.0;
 const EXISTING_ROW_PITCH: f32 = 58.0;
 
+/// Whether first-run workspace setup shows the pricing/plan-picker modal (`O1`,
+/// `Screen::Entry`) before the Profile + Workspace setup card. Kept off to let
+/// people start directly on Profile + Workspace setup while preserving the
+/// pricing modal code so it can be re-enabled later.
+pub(crate) const SHOW_WELCOME_PRICING: bool = false;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Telemetry {
     Shown,
@@ -484,6 +490,9 @@ pub struct OnboardingView {
     embedded: bool,
     /// The required setup modal over the host's identity-free workspace shell.
     pub(crate) workspace_modal: bool,
+    /// Whether this onboarding session shows the O1 pricing/plan-picker modal
+    /// before Profile + Workspace setup (defaults to [`SHOW_WELCOME_PRICING`]).
+    welcome_pricing_enabled: bool,
     /// Visible host area in form coordinates; overlays must not use the
     /// scrollable form's virtual height as their window.
     embedded_visible_area: Option<Rect>,
@@ -612,6 +621,7 @@ impl Default for OnboardingView {
             custom_caption: false,
             embedded: false,
             workspace_modal: false,
+            welcome_pricing_enabled: SHOW_WELCOME_PRICING,
             embedded_visible_area: None,
             caption_hover: None,
             maximized: false,
@@ -715,6 +725,7 @@ impl OnboardingView {
         next.custom_caption = self.custom_caption;
         next.embedded = self.embedded;
         next.workspace_modal = self.workspace_modal;
+        next.welcome_pricing_enabled = self.welcome_pricing_enabled;
         next.welcome_path = self.welcome_path;
         next.welcome_cloud_enabled = self.welcome_cloud_enabled;
         next.welcome_signed_in = self.welcome_signed_in;
@@ -755,9 +766,19 @@ impl OnboardingView {
         self.embedded = embedded;
     }
 
+    /// Whether this workspace-modal session displays the hidden O1 pricing
+    /// plan picker before Profile + Workspace setup.
+    pub(super) fn welcome_pricing_shown(&self) -> bool {
+        self.workspace_modal
+            && self.welcome_pricing_enabled
+            && koru_features::cloud_sync()
+            && self.accounts_offered()
+    }
+
     /// First launch and an emptied Profile catalog share this presentation:
-    /// the unified Welcome modal (inputs + Koru Cloud opt-in) when Koru Cloud
-    /// is available, with randomized A/B copy and preselected billing interval.
+    /// opens the Profile + Workspace setup card directly (with a quiet Sign in
+    /// link when Koru Cloud is available), or the O1 pricing modal when
+    /// [`SHOW_WELCOME_PRICING`] is enabled.
     pub fn show_workspace_setup(&mut self) {
         self.workspace_modal = true;
         self.modal_account_flow = false;
@@ -765,12 +786,12 @@ impl OnboardingView {
         self.welcome_cloud_access = false;
         self.welcome_signin_mode = false;
         self.setup_finishing = false;
-        if koru_features::cloud_sync() && self.accounts_offered() {
+        self.welcome_chosen_plan = None;
+        if self.welcome_pricing_shown() {
             self.welcome_path = WelcomePath::CreateAccount;
             self.welcome_cloud_enabled = true;
             self.welcome_tier_index = 0;
             self.welcome_max_tb = 1;
-            self.welcome_chosen_plan = None;
             self.welcome_header_variant = WelcomeHeaderVariant::Purpose;
             self.welcome_cloud_variant = WelcomeCloudVariant::Sync;
             self.welcome_default_billing = WelcomeBillingInterval::Monthly;
@@ -780,8 +801,18 @@ impl OnboardingView {
         } else {
             self.welcome_path = WelcomePath::Offline;
             self.welcome_cloud_enabled = false;
+            if koru_features::cloud_sync() && self.accounts_offered() {
+                self.telemetry.push(Telemetry::Shown);
+            }
             self.show_setup();
         }
+    }
+
+    /// Test helper to exercise the hidden O1 pricing/plan-picker modal flow.
+    #[cfg(test)]
+    pub(super) fn show_workspace_welcome_pricing(&mut self) {
+        self.welcome_pricing_enabled = true;
+        self.show_workspace_setup();
     }
 
     /// Return the assigned A/B experiment codes for OAuth start and checkout
@@ -992,6 +1023,10 @@ impl OnboardingView {
         self.creation_waiting = false;
         self.enrollment_cancelling = false;
         self.modal_account_flow = false;
+        if self.workspace_modal && !self.welcome_pricing_enabled {
+            self.show_setup();
+            return;
+        }
         self.screen = Screen::first();
         self.focus = if self.screen == Screen::Setup {
             self.setup_initial_focus()
@@ -1024,6 +1059,10 @@ impl OnboardingView {
         self.browser_signin = None;
         self.creation_submission = None;
         self.creation_waiting = false;
+        if self.workspace_modal && !self.welcome_pricing_enabled {
+            self.show_setup();
+            return true;
+        }
         self.screen = Screen::first();
         self.focus = if self.screen == Screen::Setup {
             self.setup_initial_focus()
@@ -1298,6 +1337,10 @@ impl OnboardingView {
         self.error = None;
     }
     fn show_entry(&mut self) {
+        if self.workspace_modal && !self.welcome_pricing_enabled {
+            self.show_setup();
+            return;
+        }
         self.screen = Screen::first();
         self.keyboard_focus = false;
         self.focus = if self.screen == Screen::Setup {

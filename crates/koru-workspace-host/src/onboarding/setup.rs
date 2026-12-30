@@ -82,6 +82,7 @@ pub(super) const KEY_WORKSPACE_NAME: ElKey = ElKey::surface(SURFACE, "workspace-
 pub(super) const KEY_NOTE: ElKey = ElKey::surface(SURFACE, "note");
 pub(super) const KEY_STATUS: ElKey = ElKey::surface(SURFACE, "status");
 pub(super) const KEY_PRIMARY: ElKey = ElKey::surface(SURFACE, "primary");
+pub(super) const KEY_SIGN_IN: ElKey = ElKey::surface(SURFACE, "sign-in");
 pub(super) const KEY_BACK: ElKey = ElKey::surface(SURFACE, "back");
 pub(super) const KEY_RESUME: ElKey = ElKey::surface(SURFACE, "resume");
 pub(super) const KEY_RECOVERY: ElKey = ElKey::surface(SURFACE, "recovery");
@@ -98,6 +99,7 @@ fn hit_for_key(key: ElKey) -> Option<Hit> {
         k if k == KEY_TILE => Hit::WorkspaceAppearance,
         k if k == KEY_WORKSPACE_NAME => Hit::WorkspaceName,
         k if k == KEY_PRIMARY => Hit::Primary,
+        k if k == KEY_SIGN_IN => Hit::WelcomeExisting,
         k if k == KEY_BACK => Hit::Back,
         k if k == KEY_RESUME => Hit::ResumeAccount,
         k if k == KEY_RECOVERY => Hit::Recovery,
@@ -112,6 +114,7 @@ pub(super) fn key_for_hit(hit: Hit) -> Option<ElKey> {
         Hit::WorkspaceAppearance => KEY_TILE,
         Hit::WorkspaceName => KEY_WORKSPACE_NAME,
         Hit::Primary => KEY_PRIMARY,
+        Hit::WelcomeExisting => KEY_SIGN_IN,
         Hit::Back => KEY_BACK,
         Hit::ResumeAccount => KEY_RESUME,
         Hit::Recovery => KEY_RECOVERY,
@@ -156,8 +159,17 @@ impl OnboardingView {
     /// Whether the workspace-modal setup card shows *Change* in its eyebrow
     /// to return to Screen 1.
     pub(super) fn setup_has_change(&self) -> bool {
+        !self.embedded && self.welcome_pricing_shown()
+    }
+
+    /// Whether the workspace-modal setup card offers a quiet *Already have an
+    /// account? Sign in* link below the primary action so returning users can
+    /// sync existing profiles when the O1 pricing screen is hidden.
+    pub(super) fn setup_has_sign_in(&self) -> bool {
         self.workspace_modal
             && !self.embedded
+            && !self.welcome_pricing_enabled
+            && !self.connect_account
             && koru_features::cloud_sync()
             && self.accounts_offered()
     }
@@ -271,6 +283,9 @@ impl OnboardingView {
         if self.setup_primary_enabled() {
             controls.push(Hit::Primary);
         }
+        if self.setup_has_sign_in() {
+            controls.push(Hit::WelcomeExisting);
+        }
         if self.setup_has_back() {
             controls.push(Hit::Back);
         }
@@ -366,6 +381,16 @@ impl OnboardingView {
                     connect_account: self.connect_account,
                 });
             }
+            Hit::WelcomeExisting if self.setup_has_sign_in() => {
+                self.welcome_chosen_plan = Some(WelcomePlanChoice::ExistingSignIn);
+                self.welcome_path = WelcomePath::ExistingAccount;
+                self.modal_account_flow = true;
+                if self.reopen_account_creation() {
+                    return;
+                }
+                self.telemetry.push(Telemetry::EntryEmail);
+                self.begin_browser_signin(BrowserProvider::Email);
+            }
             Hit::Back if self.setup_has_back() => {
                 self.modal_account_flow = false;
                 self.show_entry();
@@ -449,14 +474,14 @@ impl OnboardingView {
             .max_w(SETUP_CARD_MAX_W)
             .pad(pad)
             .gap(SETUP_ROW_GAP);
-        if self.workspace_modal && !self.embedded {
+        if self.workspace_modal && !self.embedded && self.welcome_pricing_enabled {
             card = card.min_h(super::welcome_modal::tokens::WELCOME_MODAL_MIN_H);
         }
         // Embedded, the host page's head already says *New profile* with its
         // own lead, so the card has neither (Q-C): its first line is the
         // *Profile* label, directly under the page head.
         if !self.embedded {
-            if self.workspace_modal {
+            if self.workspace_modal && (self.welcome_pricing_enabled || self.connect_account) {
                 let mut eyebrow = row("Setup eyebrow")
                     .items_center()
                     .gap(SETUP_FIELD_GAP)
@@ -582,7 +607,7 @@ impl OnboardingView {
                     .id(KEY_STATUS),
             );
         }
-        if self.workspace_modal && !self.embedded {
+        if self.workspace_modal && !self.embedded && self.welcome_pricing_enabled {
             card = card.child(spacer());
         }
         let primary_label = self.setup_primary_label().to_owned();
@@ -602,6 +627,33 @@ impl OnboardingView {
             .id(KEY_PRIMARY)
             .hit(),
         );
+        if !finishing && self.setup_has_sign_in() {
+            let sign_in_link = LinkLeaf::new(
+                &mut self.engine,
+                t(lang, T::WelcomeModalSignInLink),
+                false,
+                false,
+                hover == Some(Hit::WelcomeExisting),
+                focused == Some(Hit::WelcomeExisting),
+            );
+            card = card.child(
+                row("Sign in prompt")
+                    .items_center()
+                    .align_self(Align::Centre)
+                    .gap(Space::S1)
+                    .child(
+                        text(t(lang, T::WelcomeModalAlreadyHaveAccount))
+                            .role(roles::META)
+                            .ink(Ink::Secondary),
+                    )
+                    .child(
+                        leaf("Sign in", sign_in_link)
+                            .semantic()
+                            .id(KEY_SIGN_IN)
+                            .hit(),
+                    ),
+            );
+        }
 
         // The quieter ways on, under the primary — none while finishing, as
         // *Back* was not drawn on the finishing screen this replaces.

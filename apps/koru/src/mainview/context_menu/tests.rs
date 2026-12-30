@@ -68,9 +68,6 @@ fn bots_menu_keeps_the_archive_check_and_team_control_in_their_own_groups() {
                 BotMetrics,
                 BotRooms,
                 ManageCloudSubscription,
-                Divider,
-                BotArchived(on),
-                OpenTrash,
                 #[cfg(all(windows, feature = "cloud-bot-preview"))]
                 Divider,
                 #[cfg(all(windows, feature = "cloud-bot-preview"))]
@@ -78,15 +75,25 @@ fn bots_menu_keeps_the_archive_check_and_team_control_in_their_own_groups() {
                 #[cfg(all(windows, feature = "cloud-bot-preview"))]
                 MoveAllBots { local: false },
                 Divider,
-                BotTeamPause(Key::BotsTeamPauseAll)
+                BotTeamPause(Key::BotsTeamPauseAll),
+                Divider,
+                BotArchived(on),
+                OpenTrash,
             ]
         );
         assert_eq!(items[4].label(), "Manage cloud subscription");
         assert_eq!(items[4].icon(), Some(koru_draw::icons::CLOUD));
-        assert_eq!(items[6].checked(), Some(on));
-        assert_eq!(items[6].label(), BotArchived(!on).label());
+        let archived_idx = items.len() - 2;
+        assert_eq!(items[archived_idx].checked(), Some(on));
+        assert_eq!(items[archived_idx].label(), BotArchived(!on).label());
         assert!(!OpenTrash.destructive());
-        assert_eq!(items.last().unwrap().icon(), Some(koru_draw::icons::PAUSE));
+        assert_eq!(items.last(), Some(&OpenTrash));
+        assert_eq!(items.last().unwrap().icon(), Some(koru_draw::icons::TRASH));
+        let pause_item = items
+            .iter()
+            .find(|item| matches!(item, BotTeamPause(_)))
+            .expect("team pause row");
+        assert_eq!(pause_item.icon(), Some(koru_draw::icons::PAUSE));
         let enabled = vec![true; items.len()];
         let selectable: Vec<_> = items
             .iter()
@@ -155,9 +162,22 @@ fn bot_actions_group_settings_and_metrics_and_isolate_move_to_trash() {
         (false, true, ResumeBot, ArchiveBot),
         (true, true, PauseBot, UnarchiveBot),
     ] {
-        let items = bot_action_items(archived, paused);
+        let local_items = bot_action_items(archived, paused, false);
         assert_eq!(
-            items,
+            local_items,
+            [
+                BotSettings,
+                BotMetrics,
+                Divider,
+                run,
+                archive,
+                Divider,
+                TrashBot
+            ]
+        );
+        let cloud_items = bot_action_items(archived, paused, true);
+        assert_eq!(
+            cloud_items,
             [
                 BotSettings,
                 BotMetrics,
@@ -169,7 +189,7 @@ fn bot_actions_group_settings_and_metrics_and_isolate_move_to_trash() {
                 TrashBot
             ]
         );
-        for action in items.into_iter().filter(|a| a.selectable()) {
+        for action in cloud_items.into_iter().filter(|a| a.selectable()) {
             assert!(action.icon().is_some());
             assert_eq!(action.height(), koru_ui::menu::ActionRow::height());
             assert_eq!(action.destructive(), action == TrashBot);
@@ -1921,6 +1941,8 @@ fn projects_heading_menu_matches_bots_popover_style() {
                 MenuAction::Divider,
                 MenuAction::CodeCollapseAll,
                 MenuAction::CodeExpandAll,
+                MenuAction::Divider,
+                MenuAction::OpenTrash,
             ]
         );
         for action in items
@@ -1961,7 +1983,8 @@ fn every_built_menu() -> Vec<(&'static str, Vec<MenuAction>)> {
             "Bots",
             bots_menu_items(false, Some(koru_i18n::Key::BotsTeamResumeAll)),
         ),
-        ("a Bot", bot_action_items(false, false)),
+        ("a local Bot", bot_action_items(false, false, false)),
+        ("a cloud Bot", bot_action_items(false, false, true)),
         (
             "a terminal tab",
             tab_items_for(

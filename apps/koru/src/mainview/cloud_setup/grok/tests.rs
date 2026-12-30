@@ -654,6 +654,16 @@ fn destinations_show_real_capacity_disable_desktop_when_full_and_offer_add_pod()
     assert!(!d.activate_option(1));
     assert_eq!(modes.choose(offer, &d, false).unwrap(), "s1.test.light");
 
+    // Disabled Desktop card exposes an inline "Upgrade Pod" action that returns Outcome::Alternative.
+    let upgrade_rect = d
+        .disabled_choice_action_rect(&mut engine, viewport)
+        .expect("Upgrade Pod action on disabled Desktop card");
+    let (ux, uy) = upgrade_rect.centre();
+    assert_eq!(
+        d.mouse_down(&mut engine, viewport, ux, uy),
+        Outcome::Alternative
+    );
+
     // Clicking the dropdown opens "+ Add another Pod" which returns Outcome::Alternative.
     let controls = d.option_controls(&mut engine, viewport);
     let picker_rect = controls.last().unwrap().2;
@@ -737,4 +747,83 @@ fn destinations_show_real_capacity_disable_desktop_when_full_and_offer_add_pod()
         "disk_desc={disk_desc}"
     );
     assert!(!disk_desc.contains("is hosting 5 of 30 bots"));
+}
+
+#[test]
+fn upgrade_pod_inline_action_closes_confirm_and_opens_pod_plans_website() {
+    use koru_ui::confirm::Outcome;
+    use koru_workspace_host::{PaneRequest, View};
+
+    let (mut view, _) = crate::mainview::harness::on_document();
+    view.account_state.stage = koru_agent_wire::AccountStage::SignedIn;
+    view.account_state.active_scope = 7;
+    view.account_state.active_account_id = Some(Uuid::new_v4().to_string());
+    while view.take_pane_request().is_some() {}
+
+    let (bot, profile, _) = fixture();
+    let modes = MoveModes::Both;
+    let offer = "s1.test";
+    let dialog = review_move(
+        "Codex",
+        offer,
+        modes,
+        Some(("Personal", "owner@example.com")),
+    );
+    let desktop_full_pod = koru_agent_wire::BotPod {
+        id: Uuid::from_u128(1).to_string(),
+        name: "Koru Pod".into(),
+        status: "online".into(),
+        region: "us".into(),
+        desktop: false,
+        bots: Vec::new(),
+        hosted_count: Some(0),
+        hosted_limit: Some(12),
+        active_limit: Some(2),
+        active_now: Some(0),
+        queued_now: Some(0),
+        desktop_count: Some(0),
+        desktop_limit: Some(0),
+        disk_gb: Some(4),
+        disk_free_mb: Some(3600),
+    };
+    let (dialog, ids) = destinations(dialog, vec![desktop_full_pod], modes).unwrap();
+    let viewport = (1280.0, 800.0);
+    let upgrade_rect = dialog
+        .disabled_choice_action_rect(&mut view.engine, viewport)
+        .expect("Upgrade Pod action on disabled Desktop card");
+    let (ux, uy) = upgrade_rect.centre();
+
+    view.confirm = Some((
+        dialog,
+        crate::mainview::trash::ConfirmSubject::SendGrokTest {
+            destinations: ids,
+            tab: 1,
+            bot: bot.id,
+            profile,
+            selection: offer.into(),
+            modes,
+        },
+    ));
+
+    let out = view
+        .confirm
+        .as_mut()
+        .unwrap()
+        .0
+        .mouse_down(&mut view.engine, viewport, ux, uy);
+    assert_eq!(out, Outcome::Alternative);
+    assert!(view.settle_confirm_outcome(out));
+    assert!(view.confirm.is_none());
+    assert!(view.toast.is_none());
+
+    let opened = std::iter::from_fn(|| view.take_pane_request()).find(|r| {
+        matches!(
+            r,
+            PaneRequest::OpenWebsite(url) if url.contains("/en/dashboard/cloud-bots/start?back=")
+        )
+    });
+    assert!(
+        opened.is_some(),
+        "expected Upgrade Pod to open /en/dashboard/cloud-bots/start?back= via OpenWebsite"
+    );
 }

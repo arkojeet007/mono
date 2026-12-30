@@ -2255,6 +2255,10 @@ struct Pane<V> {
     /// Last successfully installed native clip, including the physical surface
     /// dimensions and paint scale. Reinstall only when one of them changes.
     floating_clip: Option<(koru_window::FloatingShape, (u32, u32), f64)>,
+    /// Per-pixel alpha presenter (`WS_EX_LAYERED` + `UpdateLayeredWindow`) used
+    /// for shaped floating bubbles on Windows in place of an opaque swapchain
+    /// clipped with a 1-bit `SetWindowRgn`.
+    layered: Option<koru_window::LayeredSurface>,
     floating_place: Option<FloatingWindow>,
     bubble_menu: Option<workspace_float::BubbleMenu>,
     #[cfg(windows)]
@@ -2590,6 +2594,9 @@ impl<V: View> Pane<V> {
     }
 
     fn can_show(&self) -> bool {
+        if let Some(layered) = &self.layered {
+            return layered.has_frame();
+        }
         !self.needs_shape() || self.floating_clip.is_some()
     }
 
@@ -6462,9 +6469,8 @@ impl<H: Host> App<H> {
                     view.observe_account_projection(&host.account_state());
                     view.show_workspace_setup();
                     // Fetch live pricing from koru.do/v1/app/pricing off the UI
-                    // thread so O1 stays synchronized with /pricing without
-                    // delaying first paint.
-                    {
+                    // thread only when the O1 pricing modal is enabled.
+                    if crate::onboarding::SHOW_WELCOME_PRICING {
                         let tx = creation_tx.clone();
                         let proxy = proxy.clone();
                         let lang = view.language();
@@ -8967,59 +8973,98 @@ Nothing was written. The store starts on demand, so this usually means it could 
             koru_window::traffic_lights::shell_owns_drag(&window);
         }
         let size = window.inner_size();
+        // On Windows, shaped floating bubbles render into a transparent Vello
+        // target and present premultiplied BGRA via `UpdateLayeredWindow` so
+        // their curved borders anti-alias cleanly instead of being stair-stepped
+        // by a 1-bit GDI `SetWindowRgn`. They never create a DXGI swapchain.
+        let use_layered = cfg!(windows) && shaped;
 
         let span = timing::Span::start("gpu surface");
-        let mut surface = match pollster::block_on(self.context.create_surface(
-            window.clone(),
-            size.width.max(1),
-            size.height.max(1),
-            PRESENT_MODE,
-        )) {
-            Ok(surface) => surface,
-            Err(error) => {
-                // A configured backend degrades to the default before anything
-                // is fatal; only the default failing too is the honest dialog —
-                // which replaces what used to be a bare `expect` panic.
-                //
-                // **Only while this is the first window.** The fallback
-                // replaces the whole `RenderContext`, and every open pane holds
-                // a surface and a renderer belonging to the old one — swapping
-                // it out from under them would leave windows that draw nothing.
-                // A later window failing on a backend the first one is already
-                // drawing with is not a backend problem anyway.
-                if self.panes.is_empty() && koru_window::configured_backends().is_some() {
-                    tracing::error!(
-                        target: "koru::gpu",
-                        "surface creation failed on the configured backend ({error}); \
-                         retrying with the default"
-                    );
-                    eprintln!("[Koru][gpu] configured backend failed ({error}); using the default");
-                    self.context = context_with(default_backends());
-                    // The prebuilt renderer belongs to the abandoned device.
-                    self.renderers.clear();
-                    pollster::block_on(self.context.create_surface(
-                        window.clone(),
-                        size.width.max(1),
-                        size.height.max(1),
-                        PRESENT_MODE,
-                    ))
-                } else {
-                    Err(error)
+        let (surface, dev_id) = if use_layered {
+            let dev_id = if !self.context.devices.is_empty() {
+                0
+            } else {
+                match pollster::block_on(self.context.device(None)) {
+                    Some(id) => id,
+                    None if self.panes.is_empty()
+                        && koru_window::configured_backends().is_some() =>
+                    {
+                        tracing::error!(
+                            target: "koru::gpu",
+                            "device creation failed on the configured backend; \
+                             retrying with the default"
+                        );
+                        self.context = context_with(default_backends());
+                        self.renderers.clear();
+                        pollster::block_on(self.context.device(None)).unwrap_or_else(|| {
+                            crate::startup::fatal("Koru could not initialise a drawing device");
+                            std::process::exit(1);
+                        })
+                    }
+                    None => {
+                        crate::startup::fatal("Koru could not initialise a drawing device");
+                        std::process::exit(1);
+                    }
                 }
-                .unwrap_or_else(|error| {
-                    crate::startup::fatal(&format!(
-                        "Koru could not initialise a drawing surface: {error}"
-                    ));
-                    std::process::exit(1);
-                })
-            }
+            };
+            (None, dev_id)
+        } else {
+            let mut surface = match pollster::block_on(self.context.create_surface(
+                window.clone(),
+                size.width.max(1),
+                size.height.max(1),
+                PRESENT_MODE,
+            )) {
+                Ok(surface) => surface,
+                Err(error) => {
+                    // A configured backend degrades to the default before anything
+                    // is fatal; only the default failing too is the honest dialog —
+                    // which replaces what used to be a bare `expect` panic.
+                    //
+                    // **Only while this is the first window.** The fallback
+                    // replaces the whole `RenderContext`, and every open pane holds
+                    // a surface and a renderer belonging to the old one — swapping
+                    // it out from under them would leave windows that draw nothing.
+                    // A later window failing on a backend the first one is already
+                    // drawing with is not a backend problem anyway.
+                    if self.panes.is_empty() && koru_window::configured_backends().is_some() {
+                        tracing::error!(
+                            target: "koru::gpu",
+                            "surface creation failed on the configured backend ({error}); \
+                             retrying with the default"
+                        );
+                        eprintln!(
+                            "[Koru][gpu] configured backend failed ({error}); using the default"
+                        );
+                        self.context = context_with(default_backends());
+                        // The prebuilt renderer belongs to the abandoned device.
+                        self.renderers.clear();
+                        pollster::block_on(self.context.create_surface(
+                            window.clone(),
+                            size.width.max(1),
+                            size.height.max(1),
+                            PRESENT_MODE,
+                        ))
+                    } else {
+                        Err(error)
+                    }
+                    .unwrap_or_else(|error| {
+                        crate::startup::fatal(&format!(
+                            "Koru could not initialise a drawing surface: {error}"
+                        ));
+                        std::process::exit(1);
+                    })
+                }
+            };
+            // vello's helper hard-codes two, which lets the driver hold a finished
+            // frame back while the next keystroke is already waiting behind it.
+            // `set_present_mode` is the public way to re-apply the whole config.
+            surface.config.desired_maximum_frame_latency = 1;
+            self.context.set_present_mode(&mut surface, PRESENT_MODE);
+            let dev_id = surface.dev_id;
+            (Some(surface), dev_id)
         };
         span.stop();
-        // vello's helper hard-codes two, which lets the driver hold a finished
-        // frame back while the next keystroke is already waiting behind it.
-        // `set_present_mode` is the public way to re-apply the whole config.
-        surface.config.desired_maximum_frame_latency = 1;
-        self.context.set_present_mode(&mut surface, PRESENT_MODE);
 
         // **One renderer per *device*, not per window.** It was per window, on
         // the grounds that `Renderer` is cheap next to a window and tying it to
@@ -9035,7 +9080,6 @@ Nothing was written. The store starts on demand, so this usually means it could 
         // is handed the device, the queue, the scene and the target view. Two
         // surfaces on one device share one, and the map is keyed by `dev_id`
         // rather than assuming there is only ever one device.
-        let dev_id = surface.dev_id;
         let prebuilt = self.renderers.contains_key(&dev_id);
         if !prebuilt {
             // The warm-up missed: the switch was set, the build failed there,
@@ -9099,13 +9143,14 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 inspector_geometry: None,
                 window,
                 floating_clip: None,
+                layered: use_layered.then(koru_window::LayeredSurface::new),
                 floating_place: floating,
                 bubble_menu,
                 #[cfg(windows)]
                 icon,
                 stowed: false,
                 title: title.to_string(),
-                surface: Some(surface),
+                surface,
                 view,
                 cursor: (0.0, 0.0),
                 cursor_icon: CursorIcon::Default,
@@ -19738,12 +19783,23 @@ Nothing was written. The store starts on demand, so this usually means it could 
             // records.
             pane.window.set_maximized(true);
         }
-        pane.window.set_visible(true);
-        // A winit style rewrite can remove WS_EX_NOACTIVATE at reveal.
-        if pane.needs_shape() && !koru_window::non_activating::apply(&pane.window) {
-            pane.window.set_visible(false);
-            pane.floating_clip = None;
-            return;
+        if let Some(layered) = pane.layered.as_ref() {
+            if !layered.reveal(&pane.window) {
+                tracing::warn!(
+                    target: "koru::bubble",
+                    window = ?pane.view.floating_window(),
+                    "layered bubble reveal failed"
+                );
+                return;
+            }
+        } else {
+            pane.window.set_visible(true);
+            // A winit style rewrite can remove WS_EX_NOACTIVATE at reveal.
+            if pane.needs_shape() && !koru_window::non_activating::apply(&pane.window) {
+                pane.window.set_visible(false);
+                pane.floating_clip = None;
+                return;
+            }
         }
         self.recover_collapsed_pane(id);
     }
@@ -20052,10 +20108,16 @@ Nothing was written. The store starts on demand, so this usually means it could 
         let scale = pane.scale();
         let scale_zoom = scale * self.zoom as f64;
         let theme_ptr = theme::p() as *const _ as usize;
-        let Some(surface) = pane.surface.as_ref() else {
-            return;
+        let is_layered = pane.layered.is_some();
+        let (width, height) = if is_layered {
+            let size = pane.window.inner_size();
+            (size.width, size.height)
+        } else {
+            let Some(surface) = pane.surface.as_ref() else {
+                return;
+            };
+            (surface.config.width, surface.config.height)
         };
-        let (width, height) = (surface.config.width, surface.config.height);
         if width == 0 || height == 0 {
             return;
         }
@@ -20063,9 +20125,11 @@ Nothing was written. The store starts on demand, so this usually means it could 
         // inspector are active, caret phase did not flip, and the retained
         // full-frame texture matches current dimensions/DPI/theme, rasterize
         // only the small dirty patches and copy them onto the retained frame.
-        if ambient_only
+        if !is_layered
+            && ambient_only
             && caret_unchanged
             && pane.inspector.is_none()
+            && let Some(surface) = pane.surface.as_ref()
             && pane
                 .retained
                 .as_ref()
@@ -20167,8 +20231,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
         let inspection_root = Affine::scale(scale * self.zoom as f64);
         if let Some(inspector) = pane.inspector.as_mut() {
             inspector.constrain(
-                surface.config.width as f32 / scale as f32 / self.zoom,
-                surface.config.height as f32 / scale as f32 / self.zoom,
+                width as f32 / scale as f32 / self.zoom,
+                height as f32 / scale as f32 / self.zoom,
             );
         }
         let inspection_frame = pane
@@ -20181,8 +20245,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 let viewport = vello::kurbo::Rect::new(
                     0.0,
                     0.0,
-                    surface.config.width as f64 / scale / self.zoom as f64,
-                    surface.config.height as f64 / scale / self.zoom as f64,
+                    width as f64 / scale / self.zoom as f64,
+                    height as f64 / scale / self.zoom as f64,
                 );
                 let frame =
                     koru_draw::inspect::Frame::begin(inspector.frame, inspection_root, viewport);
@@ -20246,6 +20310,42 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 theme::p().panel_border,
             );
         }
+        if let Some(layered) = pane.layered.as_mut() {
+            let dev_id = 0usize;
+            let Some(device) = self.context.devices.get(dev_id) else {
+                return;
+            };
+            let Some(renderer) = self.renderers.get_mut(&dev_id) else {
+                return;
+            };
+            let t = framestats::Phase::start();
+            let presented = {
+                let _phase = timing::Watch::start("redraw.layered");
+                koru_window::renderer::prepare_window_text(&mut self.scene);
+                layered.present(&pane.window, renderer, device, &self.scene, width, height)
+            };
+            timing.1 = t.stop();
+            if let Err(error) = presented {
+                tracing::warn!(
+                    target: "koru::bubble",
+                    window = ?pane.view.floating_window(),
+                    %error,
+                    "layered bubble present failed"
+                );
+                return;
+            }
+            self.frames
+                .record(timing.0, timing.1, timing.2, Duration::ZERO);
+            pane.sync_cursor_icon();
+            if !self.health_signaled {
+                self.signal_update_health();
+                self.health_signaled = true;
+            }
+            return;
+        }
+        let Some(surface) = pane.surface.as_ref() else {
+            return;
+        };
         // Acquire the swapchain frame *before* running the Vello render pass so
         // an unavailable/lost surface never wastes GPU work on a discarded frame
         // and can trigger surface reconfiguration or full device recovery.
@@ -20274,13 +20374,7 @@ Nothing was written. The store starts on demand, so this usually means it could 
         let Some(renderer) = self.renderers.get_mut(&surface.dev_id) else {
             return;
         };
-        // The native bubble region includes partially covered edge pixels.
-        // Back its accent ring with the same color at fractional display scales.
-        let base_color = if cfg!(windows) && pane.needs_shape() {
-            theme::p().accent
-        } else {
-            theme::p().bg
-        };
+        let base_color = theme::p().bg;
         let retained = partial_render::RetainedFrame::ensure(
             &mut pane.retained,
             &device.device,
@@ -20440,6 +20534,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
         for pane in self.panes.values_mut() {
             pane.surface = None;
             pane.retained = None;
+            if let Some(layered) = pane.layered.as_mut() {
+                layered.invalidate_gpu();
+            }
         }
         self.patch_scratch.clear();
         self.renderers.clear();
@@ -20458,6 +20555,9 @@ Nothing was written. The store starts on demand, so this usually means it could 
                 let Some(pane) = self.panes.get(pane_id) else {
                     continue;
                 };
+                if pane.layered.is_some() {
+                    continue;
+                }
                 let surface = replacement_surface(&mut context, pane.window.clone())?;
                 let dev_id = surface.dev_id;
                 if let std::collections::hash_map::Entry::Vacant(entry) = renderers.entry(dev_id) {
@@ -20466,6 +20566,13 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     entry.insert(renderer);
                 }
                 surfaces.push((*pane_id, surface));
+            }
+            if renderers.is_empty() {
+                let dev_id = pollster::block_on(context.device(None))
+                    .ok_or_else(|| "no GPU adapter available for layered windows".to_owned())?;
+                watch_device_errors(&context.devices[dev_id].device);
+                let renderer = koru_window::build_renderer(&context.devices[dev_id].device)?;
+                renderers.insert(dev_id, renderer);
             }
             Ok((context, renderers, surfaces))
         };
@@ -20499,6 +20606,8 @@ Nothing was written. The store starts on demand, so this usually means it could 
                     if let Some(pane) = self.panes.get_mut(&pane_id) {
                         pane.surface = Some(surface);
                     }
+                }
+                for &pane_id in &ids {
                     self.request_redraw(pane_id);
                 }
                 self.gpu_recovery.consecutive_surface_errors = 0;

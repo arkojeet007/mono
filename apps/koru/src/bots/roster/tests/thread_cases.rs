@@ -307,7 +307,7 @@ fn find_an_assignment_outside_the_three_run_its_menu_and_follow_a_second_window(
         let frame = frame_of(r);
         assert!(frame.diagnostics.is_empty(), "{:?}", frame.diagnostics);
         assert!(
-            matches!(frame.node(control(r,"thread-all")).unwrap().label.as_ref(),Some(Name::Text(label)) if label=="Show all 4")
+            matches!(frame.node(control(r,"thread-all")).unwrap().label.as_ref(),Some(Name::Text(label)) if label=="All threads 4")
         );
         activate(r, "thread-all");
         assert_eq!(r.focus(), Some(control(r, lane::SEARCH)));

@@ -134,7 +134,17 @@ impl ProfilesController {
     }
     /// Short user-facing label for the current subscription type.
     pub fn cloud_subscription_label(&self) -> &'static str {
+        use koru_account_wire::cloud_plan::CloudTier;
         use koru_agent_wire::CloudSubscriptionKind;
+        if self
+            .cloud
+            .storage
+            .snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.plan.policy.tier == CloudTier::Free)
+        {
+            return "Free";
+        }
         match self.cloud.kind {
             Some(CloudSubscriptionKind::Trialing) => "Trial",
             Some(CloudSubscriptionKind::Complimentary) => "Complimentary",

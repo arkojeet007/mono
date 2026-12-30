@@ -591,7 +591,12 @@ impl MainView {
             };
             if let Some(room) = view.room_panel() {
                 if let Some(id) = room.selected {
-                    let mut items = super::bot_roster::bot_menu_items(self.explore.bots_mut(), id);
+                    let in_cloud = self.bot_in_cloud(id);
+                    let mut items = super::bot_roster::bot_menu_items_with_cloud(
+                        self.explore.bots_mut(),
+                        id,
+                        in_cloud,
+                    );
                     let actions = self.member_actions(id);
                     if !actions.is_empty() {
                         items.push(super::MenuAction::Divider);

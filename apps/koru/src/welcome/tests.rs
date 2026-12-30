@@ -817,6 +817,7 @@ fn tab_walks_the_actions_in_page_order_and_enter_presses_the_focused_one() {
     let quick = 3
         + super::quick::ACCENTS
         + 1
+        + super::quick::LOGOS
         + super::quick::FONTS.len()
         + super::quick::SIZES.len()
         + super::quick::ICONS.len();
@@ -828,6 +829,7 @@ fn tab_walks_the_actions_in_page_order_and_enter_presses_the_focused_one() {
                 Target::QuickTheme(_)
                     | Target::QuickAccent(_)
                     | Target::QuickAccentCustom
+                    | Target::QuickLogo(_)
                     | Target::QuickFont(_)
                     | Target::QuickSize(_)
                     | Target::QuickIcon(_)
@@ -976,7 +978,11 @@ fn the_inspector_shows_one_named_tree_with_no_loose_primitives() {
     assert_eq!(count("Welcome section"), 5);
     assert_eq!(count("Welcome footer"), 0, "the page has no footer");
     assert_eq!(count("Welcome pair QR"), 1);
-    assert_eq!(count("KoruLogo"), 0, "no header, so no mark");
+    assert_eq!(
+        count("KoruLogo"),
+        1,
+        "only the Colorful logo swatch inside Customize"
+    );
     assert_eq!(count("KoruTextTitle"), 0, "no header, so no greeting");
     assert_eq!(
         count("Welcome row"),
@@ -1156,6 +1162,53 @@ fn welcome_customize_card_switches_icon_pack() {
         assert_eq!(koru_draw::icons::active_pack(), *pack);
         assert_eq!(koru_draw::icons::chosen_pack(), Some(*pack));
     }
+}
+
+#[test]
+fn welcome_customize_card_switches_logo_tone() {
+    let _lock = crate::tests::lock_theme();
+    struct Restore {
+        dark: bool,
+        light: Option<u32>,
+        dark_tone: Option<u32>,
+    }
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            theme::set_dark(self.dark);
+            theme::set_logo_color(false, self.light);
+            theme::set_logo_color(true, self.dark_tone);
+        }
+    }
+    let _restore = Restore {
+        dark: theme::is_dark(),
+        light: theme::logo_color(false),
+        dark_tone: theme::logo_color(true),
+    };
+    theme::set_dark(false);
+    theme::set_logo_color(false, None);
+    theme::set_logo_color(true, None);
+
+    let mut view = page();
+    for i in 1..super::quick::LOGOS {
+        let rect = rect_of(&mut view, Target::QuickLogo(i as u8));
+        assert!(press(&mut view, rect));
+        assert_eq!(
+            theme::logo_color(false),
+            Some(theme::LOGO_TONES_LIGHT[i - 1])
+        );
+        assert_eq!(theme::logo_color(true), Some(theme::LOGO_TONES_DARK[i - 1]));
+        assert_eq!(super::quick::logo_now(), Some(i));
+        theme::set_dark(true);
+        assert_eq!(super::quick::logo_now(), Some(i));
+        theme::set_dark(false);
+    }
+
+    // Pressing swatch 0 restores the colorful Koru logo in both themes.
+    let colorful_rect = rect_of(&mut view, Target::QuickLogo(0));
+    assert!(press(&mut view, colorful_rect));
+    assert_eq!(theme::logo_color(false), None);
+    assert_eq!(theme::logo_color(true), None);
+    assert_eq!(super::quick::logo_now(), Some(0));
 }
 
 #[test]
