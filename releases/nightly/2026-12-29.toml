@@ -1,0 +1,40 @@
+title = "Library and Koru folders, Windows external folders, document-link previews, and Bots updates"
+
+summary = [
+  "Organize pages, canvases, files, and new Koru folders in one Library with preview-card folder pages, list view, sorting, and @ folder mentions.",
+  "On Windows, attach existing folders on disk beside workspace pages to browse, search, edit Markdown and text files in place, move items to the Recycle Bin, and control Bot and MCP access per folder.",
+  "Hover document links for a preview card with quick open and Remove actions, get sensible default views and clean empty states across the rail, and use session-scoped Always allow on agent permission prompts.",
+  "Use the compact Bots Inbox chip with dated history, multi-select Bots to start a Room or toggle Routines, trash Rooms immediately with Undo, and sign in with Google, Apple, or Email directly from Manage.",
+]
+
+body = """
+All app changes in this nightly are on desktop (Windows, macOS, and Linux), with Windows-only external folders noted in their own section below.
+
+## Library, Koru folders, and folder pages
+
+- **One Library and Koru folders**: Pages, canvases, files, and new Koru folders now live together in one **Library** in the rail. Create folders from **+ → Folder** (or the column's **…** menu), drag items into folders, and mention any folder with `@` (shown with its folder mark and color). Bots, Koru chats, and MCP agents can list a workspace's folders—including empty ones—see which folder a page or file is in, and create new pages inside a folder.
+- **Folder pages, list view, and sorting**: Clicking a folder or Workspace **Home** (which also opens when the last tab closes) opens a folder page with a shelf of subfolder tiles above preview cards for pages, canvases, images, and files. Switch between cards and a list view, sort by **Last opened**, **Last modified**, **Name**, or **Manual** (remembered per folder on this device), step through folder pages with **Back** / **Forward**, and right-click tiles, cards, or empty space for the same menus as the tree.
+- **Library column menu and fold shortcuts**: The Library column's **…** menu now holds **New folder**, **Import**, **Collapse all** (`Ctrl+Shift+-`), **Expand all** (`Ctrl+Shift++`), **OCR settings**, and **Manage workspace**, with **Collapse all** and **Expand all** localized across all eight languages.
+
+## External folders and in-place Markdown editing (Windows)
+
+- **Attach existing folders on disk**: Choose **+ → External folder**, run `koru .` in a folder, or choose **Open with Koru** in Windows Explorer to show an existing folder beside your workspace pages without importing or syncing copies. Koru honors `.gitignore` rules, hides dot-prefixed entries, keeps linked folders safe, and works with already-local Cloud Files folders without triggering unexpected downloads.
+- **Browse, create, rename, and move to Recycle Bin**: Disk folders open in the same card grid or sortable list view (including **Size**). One click opens text files in place (double-click opens binary files in their default app). Create new files and folders, rename items inline without losing unsaved edits, and send files or folders to the Windows **Recycle Bin** (with confirmation for folders, and never permanent deletion). Folders deleted outside Koru disappear from the tree without an error dialog.
+- **In-place Markdown and text editing**: UTF-8 text files up to 1 MiB and 20,000 lines open for editing and save automatically a second after you stop typing, without leaving stray backup copies beside them. Markdown files open as formatted pages and write back only the blocks you changed—preserving untouched bytes, line endings, frontmatter, and link definitions—with **Open as plain text** / **Open formatted** in the file's **…** menu and clear banners (**Reload from disk**, **Keep mine**, **Save a copy**) when a file changes outside Koru or cannot save. Large files open, type, and scroll smoothly without slowing down with file size.
+- **Open outside files, Local files search, and per-folder MCP access**: Choosing **Open with Koru** on a text file outside any attached folder opens a read-only preview offering **Convert to Koru doc**, **Add to folder**, or **Import as file**. Workspace search adds a **Local files** group covering included filenames and local text up to 5 MiB. Every attached folder starts as **Read** for Bots, Koru chats, and MCP agents, and can be switched individually to **Read and write** from its **MCP access** menu.
+
+## Documents, rail views, menus, and chats
+
+- **Document-link hover cards and Remove link**: Hovering a link to another page shows its Library preview card with **Open in new tab**, **Open in new window**, and **Remove**. **Remove link** is also available in the link's right-click menu, removing the link while leaving the rest of the line intact (with **Undo**).
+- **Default rail views and unified sidebar empty states**: Clicking **Library**, **Tasks**, **Chats**, or **Projects** on the rail now opens or focuses a sensible default view (Workspace **Home**, **Today**, **New chat**, or **Open project**, fixing a bug where clicking **Projects** stopped focusing **Open project** when it sat in a background tab). Empty workspaces show a quiet starter drop-zone on **Home**, and empty **Library**, **Projects**, **Chats**, and **Bots** sidebars share one clean centered layout with a direct **+** button.
+- **Always allow for agent permission prompts**: When an ACP agent only offers one-time Allow/Deny choices, Koru now adds a session-scoped **Always allow** option right after **Allow**, remembering matching requests (same kind, title, and command line) for the rest of that chat without saving permissions permanently.
+- **Consistent menu icons**: Popover menus now display icons on every row or none at all, keeping menu alignment consistent across surfaces.
+
+## Bots, Rooms, Inbox, and Koru Cloud sign-in
+
+- **Compact Bots sidebar, Inbox history, and Room collaboration**: The **Inbox** button now sits as a compact icon-chip beside **All / Bots / Rooms**, groups work by what needs attention, keeps search across sections, and adds a date picker to review earlier days alongside Room conversations and Routines. Rooms can address multiple members, hand work to another Bot, change the lead, remove a non-lead Bot, and show failures beside the Bot that hit them. Direct chats, Rooms, and floating windows share one Bot details panel, the thread switcher adds a routine edit pencil, and diagnostic exports use Bot-specific filenames.
+- **Multi-select Bot actions**: Use **Ctrl+click** (**Cmd+click** on macOS) in the Bots list to select multiple Bots and use the inline selection bar or context menu to **Start room** (up to eight Bots) or **Enable routines** / **Pause routines** in bulk.
+- **Immediate Room trash with Undo**: Trashing a Room now acts immediately—closing open Room tabs and showing an **Undo** toast (`Ctrl+Z`)—and trashed Rooms appear directly in the main **Trash** list with **Restore**, **Delete**, and **Empty Trash**.
+- **Clearer provider failures and timeline reliability**: Rate-limit, quota, overloaded, and unavailable-model failures now show clear localized notices across chat footers, Room notices, and Routine details. Routine reference cards no longer crowd out recent main-chat history, the empty-chat greeting stays hidden on Bot timelines that already have Routine history, and the composer review badge caps cleanly at `99+`.
+- **Koru Cloud sign-in in Manage**: Signed-out users can now sign in with **Google**, **Apple**, or **Email** directly on the **Koru Cloud** page in **Manage**, with progress feedback and cancellation to switch providers.
+"""

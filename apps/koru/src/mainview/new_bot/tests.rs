@@ -1037,7 +1037,7 @@ fn only_the_connected_bot_offers_move_local_until_confirmed_shutdown() {
     assert!(
         v.cloud_menu_refusal(bot, "agent-kimi")
             .unwrap()
-            .contains("Grok")
+            .contains("does not yet support moving to a Pod")
     );
     let (send, receiver) = std::sync::mpsc::channel();
     v.cloud_check = Some(Check::Startup {

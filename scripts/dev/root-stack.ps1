@@ -103,6 +103,25 @@ if ($roots.Count -gt 1) {
     exit 0
 }
 
+function Get-FileSha256([string] $Path) {
+    # Compute SHA-256 directly through .NET rather than `Get-FileHash`:
+    # koru.bat runs Windows PowerShell 5.1, which cannot load PowerShell 7's
+    # Microsoft.PowerShell.Utility module when launched from a `pwsh` shell.
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $stream = [IO.File]::Open(
+        $Path,
+        [IO.FileMode]::Open,
+        [IO.FileAccess]::Read,
+        ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete)
+    )
+    try {
+        return ([BitConverter]::ToString($sha.ComputeHash($stream))).Replace('-', '')
+    } finally {
+        $stream.Dispose()
+        $sha.Dispose()
+    }
+}
+
 function Install-BotSessionHelper([string] $Source, [string] $Directory) {
     $target = Join-Path $Directory 'koru-bot-session.exe'
     # A live connection can keep its previous image mapped across rebuilds.
@@ -113,7 +132,7 @@ function Install-BotSessionHelper([string] $Source, [string] $Directory) {
         }
     }
     $installed = Test-Path -LiteralPath $target -PathType Leaf
-    if ($installed -and (Get-FileHash -LiteralPath $Source).Hash -eq (Get-FileHash -LiteralPath $target).Hash) {
+    if ($installed -and (Get-FileSha256 $Source) -eq (Get-FileSha256 $target)) {
         return
     }
     # Windows denies in-place writes to a running executable. Publish the
@@ -485,7 +504,7 @@ try {
                     Install-BotSessionHelper (Join-Path $buildBin 'koru-bot-session.exe') $bin
                 }
             }
-            (Get-FileHash -LiteralPath $agent).Hash | Set-Content -LiteralPath (Join-Path $bin 'preview-agent.sha256') -Encoding ASCII
+            (Get-FileSha256 $agent) | Set-Content -LiteralPath (Join-Path $bin 'preview-agent.sha256') -Encoding ASCII
         }
     }
 
