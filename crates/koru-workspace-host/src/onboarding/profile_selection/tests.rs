@@ -805,10 +805,13 @@ fn workspace_modal_chooser_preselects_syncable_profiles_and_supports_not_you_wit
     assert!(view.connect_account);
     assert!(!view.controls().contains(&Hit::ResumeAccount));
 
-    // Going back to ExistingProfiles and clicking "Not you?" logs out and returns to Screen 1.
+    // Going back to ExistingProfiles and clicking "Not you?" logs out and
+    // returns to the Profile + Workspace setup card (never the hidden pricing modal).
     view.screen = Screen::ExistingProfiles;
     let not_you = view.profiles_modal_layout().not_you.centre();
     assert!(view.mouse_down(not_you.0, not_you.1));
-    assert_eq!(view.screen, Screen::Entry);
+    assert_eq!(view.screen, Screen::Setup);
+    assert!(!view.connect_account);
+    assert!(view.controls().contains(&Hit::WelcomeExisting));
     assert_eq!(view.take_action(), Some(Action::SwitchAccount));
 }

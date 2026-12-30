@@ -163,7 +163,7 @@ impl MainView {
         Some((account.active_scope, id.clone()))
     }
 
-    fn current_cloud_pods(&self) -> &[BotPod] {
+    pub(in crate::mainview) fn current_cloud_pods(&self) -> &[BotPod] {
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
         {
             self.cloud_watch.routes.pods(&self.account_state)

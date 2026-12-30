@@ -116,6 +116,7 @@ pub enum Outcome {
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 enum Hit {
     Option(usize),
+    ReviewAction,
     Cancel,
     Alternative,
     Confirm,
@@ -465,7 +466,7 @@ impl Confirm {
     /// before a key moves the focus the ring is on the declared default, and
     /// a dialog declaring none draws no ring until a button is chosen.
     pub fn focused(&self) -> Option<Outcome> {
-        if self.focused_option().is_some() {
+        if self.focused_option().is_some() || self.focus == Hit::ReviewAction {
             return None;
         }
         match self.focus_moved {
@@ -640,7 +641,7 @@ impl Confirm {
 
     fn label_of(&self, hit: Hit) -> &str {
         match hit {
-            Hit::Option(_) => unreachable!(),
+            Hit::Option(_) | Hit::ReviewAction => unreachable!(),
             Hit::Cancel => &self.cancel_label,
             Hit::Alternative => self.alternative_label.as_deref().unwrap_or_default(),
             Hit::Confirm => &self.confirm_label,
@@ -668,6 +669,12 @@ impl Confirm {
                 .iter()
                 .position(|(_, _, r)| r.contains(x, y))
                 .map(Hit::Option);
+        }
+        if self
+            .review_action_rect(engine, viewport)
+            .is_some_and(|(_, r)| r.contains(x, y))
+        {
+            return Some(Hit::ReviewAction);
         }
         self.targets(engine, viewport)
             .into_iter()
@@ -708,20 +715,23 @@ impl Confirm {
                     + self
                         .visible_options()
                         .map_or(0, |o| o.visible() + o.actions.len());
-                if count > 0 {
-                    hits.splice(
-                        ..0,
-                        (0..count)
-                            .filter(|&i| self.option_enabled(i))
-                            .map(Hit::Option),
-                    );
+                let review_action = self.has_disabled_choice_action();
+                if count > 0 || review_action {
+                    let mut extra: Vec<Hit> = (0..count)
+                        .filter(|&i| self.option_enabled(i))
+                        .map(Hit::Option)
+                        .collect();
+                    if review_action {
+                        extra.push(Hit::ReviewAction);
+                    }
+                    hits.splice(..0, extra);
                 } else if matches!(key, Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown)) {
                     return Outcome::Keep;
                 }
                 let at = hits.iter().position(|hit| *hit == self.focus).unwrap_or(0);
-                let backward =
-                    count > 0 && matches!(key, Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowUp));
-                self.focus = if !self.focus_moved && count > 0 {
+                let backward = (count > 0 || review_action)
+                    && matches!(key, Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowUp));
+                self.focus = if !self.focus_moved && (count > 0 || review_action) {
                     hits[if backward { hits.len() - 1 } else { 0 }]
                 } else {
                     hits[(at + if backward { hits.len() - 1 } else { 1 }) % hits.len()]
@@ -947,7 +957,7 @@ impl Confirm {
         let ringed = self.focused();
         for (hit, r) in self.targets(engine, viewport) {
             let role = match hit {
-                Hit::Option(_) => unreachable!(),
+                Hit::Option(_) | Hit::ReviewAction => unreachable!(),
                 Hit::Cancel => ButtonRole::Secondary,
                 Hit::Alternative if self.badge => ButtonRole::Destructive,
                 Hit::Alternative => ButtonRole::Secondary,
@@ -978,8 +988,8 @@ mod tests;
 fn answer(hit: Hit) -> Outcome {
     match hit {
         Hit::Option(_) => Outcome::Keep,
+        Hit::ReviewAction | Hit::Alternative => Outcome::Alternative,
         Hit::Cancel => Outcome::Cancel,
-        Hit::Alternative => Outcome::Alternative,
         Hit::Confirm => Outcome::Confirm,
     }
 }

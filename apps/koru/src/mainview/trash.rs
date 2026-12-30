@@ -586,6 +586,8 @@ impl MainView {
     fn settle_confirm_alternative(&mut self) -> bool {
         match self.confirm.take() {
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            Some((_, ConfirmSubject::ReviewPodPlans(_))) => self.open_pod_pricing(),
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
             Some((_, ConfirmSubject::TestBotPlan(prompt))) => self.answer_plan_test(prompt, true),
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             Some((

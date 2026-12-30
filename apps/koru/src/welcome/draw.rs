@@ -191,6 +191,24 @@ impl WelcomeView {
                         focused,
                         1.0,
                     ),
+                    layout::QuickLook::LogoColorful => {
+                        Swatch::draw(
+                            canvas,
+                            root,
+                            option.rect,
+                            None,
+                            option.chosen,
+                            hot,
+                            focused,
+                            1.0,
+                        );
+                        const MARK: f32 = 16.0;
+                        let x = option.rect.x + (option.rect.w - MARK) * 0.5;
+                        let y = option.rect.y + (option.rect.h - MARK) * 0.5;
+                        koru_ui::logo::KoruLogo::new(MARK)
+                            .colorful()
+                            .draw(canvas, root, x, y);
+                    }
                 }
                 drawn.push((option.target, option.rect));
             }

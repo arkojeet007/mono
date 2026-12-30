@@ -697,7 +697,7 @@ impl BotsRoster {
     }
 
     fn show_all_label(&self) -> String {
-        let label = t(self.lang, Words::InboxShowAll);
+        let label = t(self.lang, Words::QueueThreads);
         self.threads.total.filter(|&n| n != 0).map_or_else(
             || label.to_owned(),
             |n| format!("{label} {}", inbox::thread_number(self.lang, n)),

@@ -133,6 +133,7 @@ pub(crate) const RUNS: Key = Key::surface(SURFACE, "runs");
 pub(crate) const THIS_DEVICE: Key = Key::surface(SURFACE, "this-device");
 pub(crate) const CLOUD: Key = Key::surface(SURFACE, "cloud");
 const VIEW_PLANS: Key = Key::surface(SURFACE, "view-pod-plans");
+const SUBSCRIBE_POD: Key = Key::surface(SURFACE, "subscribe-pod");
 pub(super) const CLOUD_AVAILABLE: bool = cfg!(all(windows, feature = "cloud-bot-preview"));
 pub(crate) const LOCAL_NOTE: Key = Key::surface(SURFACE, "local-note");
 pub(crate) const CLOUD_NOTE: Key = Key::surface(SURFACE, "cloud-note");
@@ -374,6 +375,8 @@ pub(crate) enum Outcome {
     ManageAgents,
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
     ChooseCloud,
+    #[cfg(all(windows, feature = "cloud-bot-preview"))]
+    ViewPodPlans,
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
     Subscribe,
 }
@@ -979,23 +982,35 @@ impl NewBotDialog {
             let mut plans = track.child(
                 col("New bot Pod plans")
                     .gap(Space::S2)
-                    .child(text("Choose a Cloud Pod").role(roles::POPOVER_HEADING))
-                    .child(text("From $9.99/month"))
+                    .child(text("Subscribe to a Koru Pod").role(roles::POPOVER_HEADING))
                     .child(Self::sentence(
                         "Pod plan details",
                         LOCAL_NOTE,
-                        "Compare sizes in your browser. You can use one Pod for several bots."
+                        "Run bots and routines even when your computer is off. One Pod can host multiple bots."
                             .into(),
                         Ink::Secondary,
                     ))
-                    .child(row("Pod plan actions").child(spacer()).child(self.button(
-                        engine,
-                        "View Pod plans",
-                        VIEW_PLANS,
-                        "View plans in browser".into(),
-                        ActionStyle::Primary,
-                        !editable,
-                    ))),
+                    .child(
+                        row("Pod plan actions")
+                            .gap(Space::S2)
+                            .child(spacer())
+                            .child(self.button(
+                                engine,
+                                "View Pod plans",
+                                VIEW_PLANS,
+                                "View plans".into(),
+                                ActionStyle::Secondary,
+                                !editable,
+                            ))
+                            .child(self.button(
+                                engine,
+                                "Subscribe to a Koru Pod",
+                                SUBSCRIBE_POD,
+                                "Subscribe".into(),
+                                ActionStyle::Primary,
+                                !editable,
+                            )),
+                    ),
             );
             if !self.cloud_supported() {
                 plans = plans.child(Self::sentence(
@@ -1792,7 +1807,9 @@ impl NewBotDialog {
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             k if k == CLOUD && !self.cloud => return Outcome::ChooseCloud,
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
-            k if self.cloud && self.checkout && k == VIEW_PLANS => return Outcome::Subscribe,
+            k if self.cloud && self.checkout && k == VIEW_PLANS => return Outcome::ViewPodPlans,
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            k if self.cloud && self.checkout && k == SUBSCRIBE_POD => return Outcome::Subscribe,
             k if k == THIS_DEVICE && self.cloud => {
                 self.cloud = false;
                 true
@@ -1878,6 +1895,7 @@ impl NewBotDialog {
             JOIN_WAITLIST,
             CLOUD,
             VIEW_PLANS,
+            SUBSCRIBE_POD,
             THIS_DEVICE,
             MANAGE_AGENTS,
             AGENT_SETTINGS,

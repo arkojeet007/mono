@@ -79,12 +79,16 @@ impl OnboardingView {
 
     pub(super) fn browser_modal_controls(&self) -> Vec<Hit> {
         if self.workspace_modal {
-            vec![
-                Hit::ChangePlan,
+            let mut controls = Vec::with_capacity(4);
+            if self.welcome_pricing_enabled {
+                controls.push(Hit::ChangePlan);
+            }
+            controls.extend([
                 Hit::ReopenBrowser,
                 Hit::CopyBrowserLink,
                 Hit::BrowserOffline,
-            ]
+            ]);
+            controls
         } else {
             vec![Hit::ReopenBrowser, Hit::Secondary, Hit::CopyBrowserLink]
         }
@@ -155,16 +159,7 @@ impl OnboardingView {
         let width = Length::Runtime(card_w, "browser finish modal width");
 
         let (plan_name, plan_note, is_paid) = self.chosen_plan_summary();
-        let change_link = LinkLeaf::new(
-            &mut self.engine,
-            t(lang, T::BrowserFinishChange),
-            false,
-            false,
-            hover == Some(Hit::ChangePlan),
-            focused == Some(Hit::ChangePlan),
-        );
-
-        let chosen_plan_card = row("Chosen plan card")
+        let mut chosen_plan_card = row("Chosen plan card")
             .id(KEY_CHOSEN_PLAN)
             .items_center()
             .pad_x(Space::S3_5)
@@ -181,13 +176,23 @@ impl OnboardingView {
                             .ink(if is_paid { Ink::Accent } else { Ink::Primary }),
                     )
                     .child(text(plan_note).role(roles::META).ink(Ink::Secondary).wrap()),
-            )
-            .child(
+            );
+        if self.welcome_pricing_enabled {
+            let change_link = LinkLeaf::new(
+                &mut self.engine,
+                t(lang, T::BrowserFinishChange),
+                false,
+                false,
+                hover == Some(Hit::ChangePlan),
+                focused == Some(Hit::ChangePlan),
+            );
+            chosen_plan_card = chosen_plan_card.child(
                 leaf("Change plan", change_link)
                     .semantic()
                     .id(KEY_CHANGE_PLAN)
                     .hit(),
             );
+        }
 
         let header = col("Finish in browser header")
             .gap(Space::S2)

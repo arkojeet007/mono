@@ -713,13 +713,18 @@ fn cloud_subscriptions_preserve_the_draft_and_never_send_create() {
     fx.dialog.type_name("Scout");
     fx.dialog.cloud = true;
     assert!(!fx.has(VIEW_PLANS));
+    assert!(!fx.has(SUBSCRIBE_POD));
     fx.dialog.checkout = true;
     assert!(fx.dialog.tab_stops().contains(&VIEW_PLANS));
+    assert!(fx.dialog.tab_stops().contains(&SUBSCRIBE_POD));
     assert!(NewBotDialog::enter_presses(VIEW_PLANS));
-    assert_eq!(fx.press(VIEW_PLANS), Outcome::Subscribe);
+    assert!(NewBotDialog::enter_presses(SUBSCRIBE_POD));
+    assert_eq!(fx.press(VIEW_PLANS), Outcome::ViewPodPlans);
+    assert_eq!(fx.press(SUBSCRIBE_POD), Outcome::Subscribe);
     assert_eq!(fx.dialog.name(), "Scout");
     assert_eq!(fx.press(THIS_DEVICE), Outcome::Changed);
     assert!(!fx.has(VIEW_PLANS));
+    assert!(!fx.has(SUBSCRIBE_POD));
     fx.nothing_sent();
 }
 

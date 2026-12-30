@@ -130,9 +130,14 @@ impl ExploreView {
         }
         heading = heading.child(pane_title(TITLE, &label));
         let room = width >= metrics::RAIL_SQUARE.value + Space::S3.px(theme::Profile::Desktop);
-        if room && self.mode == NavigatorMode::Library {
+        if room && matches!(self.mode, NavigatorMode::Library | NavigatorMode::Chats) {
+            let (btn_name, glyph, key) = if self.mode == NavigatorMode::Chats {
+                ("New chat", icons::NOTE_PENCIL, koru_i18n::Key::ChatsNew)
+            } else {
+                ("Navigator new", icons::PLUS, koru_i18n::Key::LibraryAdd)
+            };
             heading = heading.child(
-                boxed("Navigator new")
+                boxed(btn_name)
                     .id(NEW)
                     .w(metrics::RAIL_SQUARE)
                     .h(metrics::RAIL_SQUARE)
@@ -140,12 +145,12 @@ impl ExploreView {
                     .hit()
                     .focusable()
                     .semantics(Role::Button)
-                    .name(koru_i18n::Key::LibraryAdd)
+                    .name(key)
                     .action(Action::Click)
                     .radius(Radius::M)
                     .states(&crate::panes::sidebar::rail_elements::RAIL_SQUARE_STATES)
                     .child(spacer())
-                    .child(icon(icons::PLUS, IconSize::Caption).decorative())
+                    .child(icon(glyph, IconSize::Caption).decorative())
                     .child(spacer()),
             );
         }
@@ -226,13 +231,9 @@ impl ExploreView {
             metrics::RAIL_SQUARE
         };
         if width >= action_size.value + Space::S3.px(theme::Profile::Desktop)
-            && (!actions::available(self.mode).is_empty()
-                || self.mode == NavigatorMode::Chats
-                || creates_bot)
+            && (!actions::available(self.mode).is_empty() || creates_bot)
         {
-            let (glyph, name) = if self.mode == NavigatorMode::Chats {
-                (icons::NOTE_PENCIL, koru_i18n::Key::ChatsNew)
-            } else if creates_bot {
+            let (glyph, name) = if creates_bot {
                 (icons::PLUS, koru_i18n::Key::BotsNewBot)
             } else {
                 (icons::DOTS_THREE, koru_i18n::Key::A11yMoreActions)
@@ -331,6 +332,7 @@ impl ExploreView {
                 CODE_NEW => (1u64 << 61) + 11,
                 ACTIONS => (1u64 << 61) + 12,
                 BOTS_MORE => (1u64 << 61) + 13,
+                NEW => (1u64 << 61) + 15,
                 _ => return None,
             };
             let node = frame.node(key)?;

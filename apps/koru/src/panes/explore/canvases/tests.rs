@@ -243,14 +243,28 @@ fn the_empty_section_offers_new_canvas() {
     );
 }
 
-/// No library actions — nothing imports as a canvas and a flat list has no
-/// folds — so there is no `…`, and empty space offers no import menu.
+/// Canvases offers Trash through its heading `…` menu (no import or fold
+/// actions), and empty space offers no import menu.
 #[test]
 fn the_canvases_section_has_no_library_actions() {
     let mut view = ExploreView::new();
     view.show_canvases();
     let a = area();
-    assert_eq!(view.actions_button(a).w, 0.0);
+    let button = view.actions_button(a);
+    assert!(button.w > 0.0, "Canvases heading carries a `…` menu");
+    let (bx, by) = button.centre();
+    assert_eq!(view.mouse_down(a, VIEW, bx, by, false), Outcome::Consumed);
+    assert_eq!(
+        view.popover_rows(),
+        vec![crate::panes::explore::PopoverRow::LibraryAction(
+            crate::panes::explore::actions::Action::Trash
+        )]
+    );
+    let trash = view.popover_rects(a, VIEW)[0].1.centre();
+    assert_eq!(
+        view.mouse_down(a, VIEW, trash.0, trash.1, false),
+        Outcome::OpenTrash
+    );
     let below = view.rows_top(a) + theme::NAV_ROW_H * 3.0;
     assert_eq!(
         view.context_menu(a, a.x + a.w * 0.5, below),

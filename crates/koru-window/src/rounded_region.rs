@@ -9,6 +9,9 @@
 
 use koru_draw::geometry::Rect;
 
+mod layered;
+pub use layered::LayeredSurface;
+
 /// A bubble and its optional count capsule, in the logical coordinates in
 /// which they were painted. Their union is also the native hit target.
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -1547,3 +1547,120 @@ fn multi_select_cloud_moves_scope_to_selected_eligible_subset() {
     assert!(!v.chat_connected(cs.as_uuid()));
     assert!(v.chat_connected(cu.as_uuid()));
 }
+
+#[cfg(all(windows, feature = "cloud-bot-preview"))]
+#[test]
+fn confirm_modal_hover_works_over_embedded_new_bot() {
+    let (mut v, _) = on_bots();
+    listed(&mut v, vec![]);
+    assert!(v.bots_empty_visible());
+    v.account_state.stage = koru_agent_wire::AccountStage::SignedOut;
+    assert!(v.settle_bots_empty(Outcome::ChooseCloud));
+    assert!(matches!(
+        v.confirm,
+        Some((_, crate::mainview::ConfirmSubject::SignInForCloudMove))
+    ));
+
+    let google_rect = {
+        let dialog = &v.confirm.as_ref().unwrap().0;
+        let controls = dialog.option_controls(&mut v.engine, v.viewport);
+        controls[0].2
+    };
+    let (gx, gy) = (
+        google_rect.x + google_rect.w * 0.5,
+        google_rect.y + google_rect.h * 0.5,
+    );
+    // Moving over the Sign in modal's Google button must hit the modal rather
+    // than being swallowed by the embedded New bot surface underneath.
+    assert!(v.mouse_move(gx, gy));
+    assert_eq!(
+        v.confirm.as_ref().unwrap().0.cursor(),
+        koru_ui::cursor::PRESS
+    );
+}
+
+#[cfg(all(windows, feature = "cloud-bot-preview"))]
+#[test]
+fn pod_subscription_modal_offers_subscribe_and_view_plans() {
+    use koru_workspace_host::PaneRequest;
+
+    let (mut v, _) = on_bots();
+    assert!(v.offer_pod_plans(BotId::mint()));
+    let (title, body, answers) = {
+        let dialog = &v.confirm.as_ref().unwrap().0;
+        (
+            dialog.title().to_owned(),
+            dialog.body().to_owned(),
+            dialog.answers(&mut v.engine, v.viewport),
+        )
+    };
+    assert_eq!(title, "Subscribe to a Koru Pod");
+    assert!(
+        !body.contains('$'),
+        "desktop prompt should not hardcode prices"
+    );
+    assert!(
+        answers
+            .iter()
+            .any(|(o, label, _)| *o == koru_ui::confirm::Outcome::Confirm && label == "Subscribe")
+    );
+    assert!(answers.iter().any(|(o, label, _)| {
+        *o == koru_ui::confirm::Outcome::Alternative && label == "View plans"
+    }));
+
+    assert!(v.settle_confirm_outcome(koru_ui::confirm::Outcome::Alternative));
+    let opened = std::iter::from_fn(|| v.take_pane_request())
+        .find(|r| matches!(r, PaneRequest::OpenWebsite(url) if url.ends_with("/pricing")));
+    assert!(opened.is_some(), "expected View plans to open /pricing");
+}
+
+#[cfg(all(windows, feature = "cloud-bot-preview"))]
+#[test]
+fn cloud_choice_skips_checkout_prompt_when_account_has_pod() {
+    let (mut v, _) = on_bots();
+    listed(&mut v, vec![]);
+    assert!(v.bots_empty_visible());
+    v.account_state.stage = koru_agent_wire::AccountStage::SignedIn;
+    v.account_state.active_account_id = Some(uuid::Uuid::new_v4().to_string());
+
+    assert!(v.ensure_bots_empty());
+    assert!(v.settle_bots_empty(Outcome::ChooseCloud));
+    assert!(
+        v.first_bot
+            .embedded
+            .borrow()
+            .as_ref()
+            .is_some_and(|(d, _)| d.cloud && d.checkout),
+        "signed-in user without Pods sees the subscribe prompt"
+    );
+
+    v.cloud_watch.routes.set_pods_for_test(
+        &v.account_state,
+        vec![koru_agent_wire::BotPod {
+            id: uuid::Uuid::new_v4().to_string(),
+            bots: vec![],
+            status: "online".into(),
+            name: "Koru Pod".into(),
+            region: "us".into(),
+            desktop: false,
+            hosted_count: Some(0),
+            hosted_limit: Some(12),
+            active_limit: Some(2),
+            active_now: Some(0),
+            queued_now: Some(0),
+            desktop_count: None,
+            desktop_limit: None,
+            disk_gb: Some(4),
+            disk_free_mb: Some(3729),
+        }],
+    );
+    assert!(v.maintain_new_bot());
+    assert!(
+        v.first_bot
+            .embedded
+            .borrow()
+            .as_ref()
+            .is_some_and(|(d, _)| d.cloud && !d.checkout),
+        "once a Pod is present, the subscribe prompt clears automatically"
+    );
+}

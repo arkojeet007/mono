@@ -181,11 +181,13 @@ impl MainView {
                 true
             }
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            Outcome::ViewPodPlans => self.open_pod_pricing(),
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
             Outcome::Subscribe => self.open_pod_plans(None),
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             Outcome::ChooseCloud => {
                 if self.cloud_choice_signed_in(super::cloud_setup::CloudEntry::Draft) {
-                    let checkout = self.offers_pod_plans();
+                    let checkout = self.needs_pod_subscription();
                     if let Some(dialog) = &mut self.first_bot.dialog {
                         dialog.cloud = true;
                         dialog.checkout = checkout;
@@ -237,14 +239,17 @@ impl MainView {
     fn settle_bots_empty(&mut self, outcome: Outcome) -> bool {
         match outcome {
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            Outcome::ViewPodPlans => self.open_pod_pricing(),
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
             Outcome::Subscribe => self.open_pod_plans(None),
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
             Outcome::ChooseCloud => {
-                if self.cloud_choice_signed_in(super::cloud_setup::CloudEntry::Draft)
-                    && let Some((dialog, _)) = self.first_bot.embedded.borrow_mut().as_mut()
-                {
-                    dialog.cloud = true;
-                    dialog.checkout = self.offers_pod_plans();
+                if self.cloud_choice_signed_in(super::cloud_setup::CloudEntry::Draft) {
+                    let checkout = self.needs_pod_subscription();
+                    if let Some((dialog, _)) = self.first_bot.embedded.borrow_mut().as_mut() {
+                        dialog.cloud = true;
+                        dialog.checkout = checkout;
+                    }
                 }
                 true
             }
@@ -291,6 +296,11 @@ impl MainView {
     fn pass_new_bot_dialog(&mut self, dialog: &mut NewBotDialog) -> bool {
         let settings = self.bot_agent_settings();
         let mut changed = dialog.pass(crate::search::gateway_root(), &settings);
+        #[cfg(all(windows, feature = "cloud-bot-preview"))]
+        if dialog.cloud && dialog.checkout && !self.needs_pod_subscription() {
+            dialog.checkout = false;
+            changed = true;
+        }
         if let Some(creation) = dialog.take_creation_news() {
             changed |= self.explore.bots_mut().know_creation(creation);
         }

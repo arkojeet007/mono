@@ -2880,6 +2880,8 @@ pub(super) fn code_heading_menu_items(hide_inactive: bool) -> Vec<MenuAction> {
         Divider,
         CodeCollapseAll,
         CodeExpandAll,
+        Divider,
+        OpenTrash,
     ]
 }
 
@@ -2892,9 +2894,6 @@ pub(super) fn bots_menu_items(archived: bool, team: Option<koru_i18n::Key>) -> V
         BotMetrics,
         BotRooms,
         ManageCloudSubscription,
-        Divider,
-        BotArchived(archived),
-        OpenTrash,
     ];
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
     items.extend([
@@ -2905,15 +2904,17 @@ pub(super) fn bots_menu_items(archived: bool, team: Option<koru_i18n::Key>) -> V
     if let Some(words) = team {
         items.extend([Divider, BotTeamPause(words)]);
     }
+    items.extend([Divider, BotArchived(archived), OpenTrash]);
     items
 }
 
-pub(super) fn bot_action_items(archived: bool, paused: bool) -> Vec<MenuAction> {
+pub(super) fn bot_action_items(archived: bool, paused: bool, in_cloud: bool) -> Vec<MenuAction> {
     use MenuAction::*;
-    vec![
-        BotSettings,
-        BotMetrics,
-        BotDownloadDiagnostics,
+    let mut items = vec![BotSettings, BotMetrics];
+    if in_cloud {
+        items.push(BotDownloadDiagnostics);
+    }
+    items.extend([
         Divider,
         // An archived Bot cannot run. The host disables Pause until unarchive.
         if paused && !archived {
@@ -2924,7 +2925,8 @@ pub(super) fn bot_action_items(archived: bool, paused: bool) -> Vec<MenuAction> 
         if archived { UnarchiveBot } else { ArchiveBot },
         Divider,
         TrashBot,
-    ]
+    ]);
+    items
 }
 
 /// The tab menu.

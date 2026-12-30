@@ -241,3 +241,123 @@ fn active_app_paints_an_accent_border_and_inactive_apps_do_not() {
         );
     });
 }
+
+#[test]
+fn selected_view_plate_matches_profile_avatar_size_and_workspace_has_no_selected_fill() {
+    use koru_core::WorkspaceId;
+    let active_ws = WorkspaceId::new();
+    let rail = Rail {
+        workspaces: vec![Item {
+            hit: Hit::Workspace(active_ws),
+            name: "Personal".into(),
+            contents: Contents::Tile {
+                name: "Personal".into(),
+                icon: None,
+                color: Some("red".into()),
+            },
+            selected: true,
+            dimmed: false,
+        }],
+        views: vec![
+            Item {
+                hit: Hit::App(NavigatorMode::Bots),
+                name: "Bots".into(),
+                contents: Contents::Glyph(koru_draw::icons::FILES),
+                selected: true,
+                dimmed: false,
+            },
+            Item {
+                hit: Hit::App(NavigatorMode::Library),
+                name: "Documents".into(),
+                contents: Contents::Glyph(koru_draw::icons::FILES),
+                selected: false,
+                dimmed: false,
+            },
+        ],
+        pins: Vec::new(),
+        foot: vec![Item {
+            hit: Hit::Profile,
+            name: "Steven".into(),
+            contents: Contents::Profile {
+                name: "Steven".into(),
+                icon: None,
+                color: None,
+            },
+            selected: false,
+            dimmed: false,
+        }],
+    };
+    crate::input_engine::with(|engine| {
+        let layout = rail.layout(
+            engine,
+            &mut TextCache::default(),
+            band(),
+            Interaction::default(),
+        );
+        assert!(
+            layout.frame.diagnostics.is_empty(),
+            "{:?}",
+            layout.frame.diagnostics
+        );
+        let plate_of = |hit: Hit| {
+            let square_idx = layout
+                .frame
+                .nodes
+                .iter()
+                .position(|n| n.key == Some(key(hit)))
+                .expect("square node");
+            layout
+                .frame
+                .nodes
+                .iter()
+                .find(|n| n.parent == Some(square_idx) && n.name == "Rail plate")
+                .expect("rail plate child")
+        };
+
+        // Selected view plate matches the 30×30 profile avatar size, centered
+        // inside the 36×36 hit square, and carries the selected surface fill.
+        let bots_square = layout
+            .frame
+            .node(key(Hit::App(NavigatorMode::Bots)))
+            .unwrap();
+        let bots_plate = plate_of(Hit::App(NavigatorMode::Bots));
+        assert_eq!(bots_square.look.bg, None);
+        assert_eq!(bots_plate.rect.w, metrics::PROFILE_AVATAR.value);
+        assert_eq!(bots_plate.rect.h, metrics::PROFILE_AVATAR.value);
+        assert_eq!(bots_plate.rect.centre(), bots_square.rect.centre());
+        assert_eq!(bots_plate.look.bg, Some(Surface::Selected));
+
+        // Active workspace wears a tight ring on its tile with no selected
+        // background fill behind it.
+        let ws_square = layout.frame.node(key(Hit::Workspace(active_ws))).unwrap();
+        let ws_plate = plate_of(Hit::Workspace(active_ws));
+        assert_eq!(ws_square.look.bg, None);
+        assert_eq!(ws_plate.look.bg, None);
+        assert_eq!(ws_plate.rect.w, metrics::PROFILE_AVATAR.value);
+        assert_eq!(ws_plate.rect.h, metrics::PROFILE_AVATAR.value);
+
+        // Hovering the active workspace still lights its 30×30 hover plate.
+        let hovered = rail.layout(
+            engine,
+            &mut TextCache::default(),
+            band(),
+            Interaction {
+                hot: Some(key(Hit::Workspace(active_ws))),
+                ..Interaction::default()
+            },
+        );
+        let ws_idx = hovered
+            .frame
+            .nodes
+            .iter()
+            .position(|n| n.key == Some(key(Hit::Workspace(active_ws))))
+            .unwrap();
+        let hovered_plate = hovered
+            .frame
+            .nodes
+            .iter()
+            .find(|n| n.parent == Some(ws_idx) && n.name == "Rail plate")
+            .unwrap();
+        assert_eq!(hovered_plate.look.bg, Some(Surface::Hover));
+    });
+}

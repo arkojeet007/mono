@@ -3279,23 +3279,29 @@ impl BotsRoster {
         if self.shows_empty_state() {
             return root
                 .child(
-                    koru_ui::SidebarEmptyState::new(
-                        icons::ROBOT,
-                        t(self.lang, Words::BotsNoneYet),
-                        t(self.lang, Words::BotsEmptyBody),
-                    )
-                    .with_action(t(self.lang, Words::BotsCreateAction))
-                    .compact_top()
-                    .el(
-                        engine,
-                        area.w,
-                        koru_ui::EmptyStateKeys {
-                            container: EMPTY,
-                            action: Some(CREATE),
-                        },
-                        Some(Words::BotsCreateAction),
-                        self.writes_blocked(),
-                    ),
+                    col("Bots empty band")
+                        .fill()
+                        .child(koru_draw::el::spacer())
+                        .child(
+                            koru_ui::SidebarEmptyState::new(
+                                icons::ROBOT,
+                                t(self.lang, Words::BotsNoneYet),
+                                t(self.lang, Words::BotsEmptyBody),
+                            )
+                            .with_action(t(self.lang, Words::BotsCreateAction))
+                            .compact_top()
+                            .el(
+                                engine,
+                                area.w,
+                                koru_ui::EmptyStateKeys {
+                                    container: EMPTY,
+                                    action: Some(CREATE),
+                                },
+                                Some(Words::BotsCreateAction),
+                                self.writes_blocked(),
+                            ),
+                        )
+                        .child(koru_draw::el::spacer()),
                 )
                 .children(self.unfinished_section())
                 .child(self.archived_section());

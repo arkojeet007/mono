@@ -2341,6 +2341,30 @@ fn diagnostics_download_from_the_companion_menu_forwards_the_selected_bot() {
     let (workspace, mut view, row) = compact_fixture();
     view.set_viewport(400., 614.);
     render(&mut view, &workspace);
+    // Local bots do not show Download diagnostics until they are in the cloud.
+    assert!(view.roster.press_key(roster::more_key(row.id)));
+    assert!(view.requests());
+    assert!(
+        !view
+            .menu
+            .as_ref()
+            .unwrap()
+            .popup
+            .items()
+            .contains(&MenuAction::BotDownloadDiagnostics)
+    );
+    view.menu = None;
+    view.roster.set_bot_cloud_statuses(
+        [(
+            row.id,
+            roster::BotCloudStatus {
+                pod_name: "Koru Pod".into(),
+                queued: None,
+            },
+        )]
+        .into_iter()
+        .collect(),
+    );
     assert!(view.roster.press_key(roster::more_key(row.id)));
     assert!(view.requests());
     let action = view
@@ -2407,7 +2431,7 @@ fn personal_menu_floats_from_chat_and_the_list_starts_a_thread_without_a_dock() 
     assert_eq!(items[1], MenuAction::Divider);
     assert_eq!(items[2], MenuAction::BotNewConversation);
     assert!(items.contains(&MenuAction::BotViewAllThreads));
-    assert!(items.contains(&MenuAction::BotDownloadDiagnostics));
+    assert!(!items.contains(&MenuAction::BotDownloadDiagnostics));
     assert!(!items.contains(&MenuAction::Inbox(koru_chats_ui::inbox::ChatCommand::Find)));
     assert!(v.choose(Some(2)));
     assert_eq!(v.active, Some(row.main_chat));

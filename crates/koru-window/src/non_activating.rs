@@ -45,21 +45,38 @@ fn is_passive_style(styles: isize) -> bool {
         && styles & WS_EX_APPWINDOW as isize == 0
 }
 
+#[cfg(windows)]
+fn passive_layered_style(styles: isize) -> isize {
+    use windows_sys::Win32::UI::WindowsAndMessaging::WS_EX_LAYERED;
+    passive_style(styles) | WS_EX_LAYERED as isize
+}
+
+#[cfg(windows)]
+fn is_passive_layered_style(styles: isize) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::WS_EX_LAYERED;
+    is_passive_style(styles) && styles & WS_EX_LAYERED as isize != 0
+}
+
+#[cfg(windows)]
+fn hwnd_of(window: &winit::window::Window) -> Option<*mut core::ffi::c_void> {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let handle = window.window_handle().ok()?;
+    match handle.as_raw() {
+        RawWindowHandle::Win32(handle) => Some(handle.hwnd.get() as *mut core::ffi::c_void),
+        _ => None,
+    }
+}
+
 /// Apply and verify the passive style on a host-created native window.
 #[cfg(windows)]
 pub fn apply(window: &winit::window::Window) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GWL_EXSTYLE, GetWindowLongPtrW, SetWindowLongPtrW,
     };
-    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-    let Ok(handle) = window.window_handle() else {
+    let Some(hwnd) = hwnd_of(window) else {
         return false;
     };
-    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
-        return false;
-    };
-    let hwnd = handle.hwnd.get() as *mut core::ffi::c_void;
     // SAFETY: this runs on the HWND's creator thread and preserves every
     // existing extended style.
     unsafe {
@@ -72,9 +89,54 @@ pub fn apply(window: &winit::window::Window) -> bool {
     }
 }
 
+/// Whether the window already carries the passive + layered extended styles.
+#[cfg(windows)]
+pub fn is_layered(window: &winit::window::Window) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongPtrW};
+
+    let Some(hwnd) = hwnd_of(window) else {
+        return false;
+    };
+    // SAFETY: read-only query on the HWND's creator thread.
+    unsafe { is_passive_layered_style(GetWindowLongPtrW(hwnd, GWL_EXSTYLE)) }
+}
+
+/// Apply and verify passive + layered (`WS_EX_LAYERED`) styles for a bubble
+/// window presented through `UpdateLayeredWindow` with per-pixel alpha.
+#[cfg(windows)]
+pub fn apply_layered(window: &winit::window::Window) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GetWindowLongPtrW, SetWindowLongPtrW,
+    };
+
+    let Some(hwnd) = hwnd_of(window) else {
+        return false;
+    };
+    // SAFETY: this runs on the HWND's creator thread and preserves every
+    // existing extended style.
+    unsafe {
+        let styles = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        if is_passive_layered_style(styles) {
+            return true;
+        }
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, passive_layered_style(styles));
+        is_passive_layered_style(GetWindowLongPtrW(hwnd, GWL_EXSTYLE))
+    }
+}
+
 #[cfg(not(windows))]
 pub fn apply(_window: &winit::window::Window) -> bool {
     true
+}
+
+#[cfg(not(windows))]
+pub fn is_layered(_window: &winit::window::Window) -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+pub fn apply_layered(_window: &winit::window::Window) -> bool {
+    false
 }
 
 #[cfg(all(test, windows))]
@@ -98,6 +160,16 @@ mod tests {
         let restored = passive_style(rewritten_without_noactivate);
         assert!(is_passive_style(restored));
         assert_eq!(restored & WS_EX_APPWINDOW as isize, 0);
+    }
+
+    #[test]
+    fn passive_layered_adds_layered_bit_and_clears_appwindow() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{WS_EX_APPWINDOW, WS_EX_LAYERED};
+
+        let layered = passive_layered_style(WS_EX_APPWINDOW as isize);
+        assert!(is_passive_layered_style(layered));
+        assert_ne!(layered & WS_EX_LAYERED as isize, 0);
+        assert_eq!(layered & WS_EX_APPWINDOW as isize, 0);
     }
 
     #[test]

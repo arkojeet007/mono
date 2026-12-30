@@ -5481,6 +5481,7 @@ impl MainView {
                 MenuAction::CodeHideInactiveWorktrees(_)
                     | MenuAction::CodeCollapseAll
                     | MenuAction::CodeExpandAll
+                    | MenuAction::OpenTrash
             ),
             MenuSubject::Worktree { .. } => match action {
                 MenuAction::NewShell
@@ -6204,6 +6205,7 @@ impl MainView {
                 MenuAction::CodeExpandAll => self
                     .explore
                     .apply_code_fold(crate::panes::fold::Fold::Expand),
+                MenuAction::OpenTrash => self.open_trash_tab(),
                 _ => false,
             },
             MenuSubject::Worktree { project, path } => match action {
@@ -23224,12 +23226,6 @@ impl MainView {
         if self.profile_wait_mouse_move(x, y) {
             return true;
         }
-        // The embedded New bot surface covers the tab in front: the pointer
-        // over the content area (or dragging inside its name field) is its own.
-        let empty_moved = self.bots_empty_mouse_move(x, y);
-        if self.bots_empty_covers(x, y) || self.bots_empty_dragging() {
-            return empty_moved;
-        }
         if let Some((dialog, _)) = self.confirm.as_mut() {
             // The scrim is modal over the entire window. Update button hover,
             // then claim even its empty area so the editor underneath neither
@@ -23304,6 +23300,11 @@ impl MainView {
         // goes, the way a carried tab does (`explore::apps_rail_drag`).
         if self.explore.rail_dragging() {
             return self.explore.rail_drag_move(self.rail_area(), y);
+        }
+        // Dragging inside the embedded New bot name field follows the pointer
+        // outside the content band without lighting up chrome behind it.
+        if self.bots_empty_dragging() {
+            return self.bots_empty_mouse_move(x, y);
         }
         if self.workspace_rename.is_some() {
             // A row that is no longer there — the popover closed underneath —
@@ -23740,10 +23741,25 @@ impl MainView {
         }
         self.pointer_in_content = inside;
 
+        // The embedded New bot surface covers the tab in front: once modal
+        // overlays, menus, and chrome drags have had their say, the pointer
+        // over the content area belongs to it rather than the covered tab.
+        let empty_moved = self.bots_empty_mouse_move(x, y);
+        if self.bots_empty_covers(x, y) {
+            return empty_moved
+                || reminder_moved
+                || hover_changed
+                || chrome_moved
+                || thumb_tone
+                || tooltip_changed
+                || drop_moved;
+        }
+
         // A drag deliberately follows the pointer outside the band: a text
         // selection, a row reorder, a thumb and an image resize all do.
         if !inside && !dragging {
-            return reminder_moved
+            return empty_moved
+                || reminder_moved
                 || hover_changed
                 || chrome_moved
                 || thumb_tone

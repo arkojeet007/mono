@@ -66,20 +66,22 @@ pub enum Action {
     OcrSettings,
     /// The open workspace's page in Settings.
     ManageWorkspace,
+    /// Open the workspace Trash tab (always listed at the bottom of the menu).
+    Trash,
 }
 
-/// **Empty is a real answer**, and the tasks rail is what makes it one: there
-/// is nothing to import into a queue and nothing to fold in it, so the mode
-/// offers no actions and [`button`] draws none. A menu that opened on nothing
-/// would be a control advertising something that is not there — the same
-/// argument that keeps the context column's toggle hidden while its sections
-/// are empty.
+/// Mode-dependent heading `…` menu actions.
+///
+/// Every navigator view exposes a `…` menu containing *Trash* at the bottom
+/// (Bots opens its own Bots-style `ContextMenu` through `BOTS_MORE` /
+/// `inbox::OPTIONS`, and Code opens `MenuSubject::CodeActions`, both ending
+/// with *Trash* as well).
 pub(super) fn available(mode: NavigatorMode) -> &'static [Action] {
     match mode {
         // A folder first: the Library's new container (PLAN.final §5.2),
         // filed where the person is (Q6).
         // Then the folds, then the workspace's own settings — the reader's
-        // and the workspace's page (the user, 2026-12-03).
+        // and the workspace's page (the user, 2026-12-03) — and Trash last.
         NavigatorMode::Library => &[
             Action::NewFolder,
             Action::Import,
@@ -87,25 +89,23 @@ pub(super) fn available(mode: NavigatorMode) -> &'static [Action] {
             Action::ExpandAll,
             Action::OcrSettings,
             Action::ManageWorkspace,
+            Action::Trash,
         ],
-        NavigatorMode::Tasks => &[],
         // No Import: the Projects catalog is not a workspace document store.
-        // Its `…` button opens the shell's Bots-style context menu (`CodeActions`).
+        // Its `…` button opens the shell's Bots-style context menu (`CodeActions`),
+        // which includes Trash at the bottom.
         NavigatorMode::Code => &[Action::CollapseAll, Action::ExpandAll],
-        // The artifacts column offers nothing at the workspace level: what
-        // it can do is on its rows, and a menu of nothing is a dead end.
-        NavigatorMode::Artifacts => &[],
-        // Home's nav has no folds and nothing imports into it.
-        NavigatorMode::Home => &[],
-        // Nor does the Chats view: *New chat* heads its own list, and a menu
-        // holding it a second time would be two doors to one room.
-        NavigatorMode::Chats | NavigatorMode::Socials => &[],
-        // Nor the Bots roster: creating a Bot is not built yet, and a menu
-        // holding nothing is a dead end.
+        // Every other non-Bots view offers Trash from its heading `…` menu.
+        NavigatorMode::Tasks
+        | NavigatorMode::Artifacts
+        | NavigatorMode::Home
+        | NavigatorMode::Chats
+        | NavigatorMode::Socials
+        | NavigatorMode::Canvases => &[Action::Trash],
+        // Bots opens its own Bots-style `ContextMenu` through `BOTS_MORE` /
+        // `inbox::OPTIONS`, which carries *Show archived* and *Trash* at the
+        // bottom.
         NavigatorMode::Bots => &[],
-        // Nor Canvases: nothing imports as a canvas, and a flat list has no
-        // folds to collapse or expand.
-        NavigatorMode::Canvases => &[],
     }
 }
 
@@ -117,6 +117,7 @@ pub(super) fn glyph(action: Action) -> char {
         Action::ExpandAll => icons::UNFOLD_ALL,
         Action::OcrSettings => icons::FADERS,
         Action::ManageWorkspace => icons::WRENCH,
+        Action::Trash => icons::TRASH,
     }
 }
 
@@ -143,6 +144,7 @@ pub(super) fn token(action: Action) -> &'static str {
         Action::ExpandAll => "expand-all",
         Action::OcrSettings => "ocr-settings",
         Action::ManageWorkspace => "manage-workspace",
+        Action::Trash => "trash",
     }
 }
 
@@ -161,5 +163,6 @@ fn key(action: Action) -> koru_i18n::Key {
         Action::ExpandAll => koru_i18n::Key::LibraryExpandAll,
         Action::OcrSettings => koru_i18n::Key::FilesOcrSettings,
         Action::ManageWorkspace => koru_i18n::Key::ManageWorkspace,
+        Action::Trash => koru_i18n::Key::WorkspacesTrash,
     }
 }

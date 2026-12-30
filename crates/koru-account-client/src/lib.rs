@@ -130,6 +130,7 @@ fn is_loopback_host(url: &Url) -> bool {
 
 pub(crate) fn is_allowed_api_path(path_and_query: &str) -> bool {
     (path_and_query.starts_with("/v1/account")
+        || path_and_query.starts_with("/v2/account")
         || path_and_query.starts_with("/v1/oauth")
         || path_and_query.starts_with("/v1/billing/"))
         && !path_and_query.contains('#')

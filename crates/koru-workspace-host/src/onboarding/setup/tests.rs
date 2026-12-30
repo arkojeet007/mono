@@ -9,11 +9,123 @@
 use super::*;
 
 #[test]
-fn workspace_setup_is_centered_and_switches_between_o1_and_o2() {
+fn workspace_setup_opens_profile_and_workspace_directly_with_sign_in_link() {
     for (width, height) in [(720.0, 640.0), (1000.0, 680.0), (1440.0, 900.0)] {
         let mut view = view(width, height);
         view.set_custom_caption(true);
         view.show_workspace_setup();
+        assert_eq!(view.screen, Screen::Setup);
+        assert!(!view.connect_account);
+        let (_, setup_frame) = view.setup_frame();
+        let card = rect(&setup_frame, KEY_CARD);
+        let area = view.setup_area();
+        assert!((card.x + card.w * 0.5 - width * 0.5).abs() < 0.01);
+        assert!((card.y + card.h * 0.5 - (area.y + area.h * 0.5)).abs() < 0.01);
+        assert!(
+            card.h < super::super::welcome_modal::tokens::WELCOME_MODAL_MIN_H.value,
+            "standalone setup card sizes naturally without pricing-modal padding: h={}",
+            card.h
+        );
+        assert!(setup_frame.node(KEY_BACK).is_none());
+        assert!(setup_frame.node(KEY_SIGN_IN).is_some());
+        assert!(view.controls().contains(&Hit::WelcomeExisting));
+        assert!(!view.controls().contains(&Hit::Back));
+        let records = capture(&mut view);
+        assert!(!records.iter().any(|r| r.name == "WelcomeSidebar"));
+
+        // Clicking "Sign in" opens browser sign-in without a "Change" plan link.
+        let sign_in_center = rect(&setup_frame, KEY_SIGN_IN).centre();
+        assert_eq!(
+            view.hit(sign_in_center.0, sign_in_center.1),
+            Some(Hit::WelcomeExisting)
+        );
+        assert!(view.mouse_down(sign_in_center.0, sign_in_center.1));
+        assert_eq!(view.screen, Screen::Browser);
+        assert_eq!(view.take_action(), Some(Action::StartEmailBrowser));
+        let (_, browser_frame) = view.browser_modal_frame();
+        assert!(
+            browser_frame
+                .node(super::super::browser_modal::KEY_CHANGE_PLAN)
+                .is_none()
+        );
+        assert!(!view.controls().contains(&Hit::ChangePlan));
+
+        // Cancelling or continuing offline returns directly to Setup, never Entry.
+        view.activate(Hit::BrowserOffline);
+        assert_eq!(view.screen, Screen::Setup);
+        assert!(!view.connect_account);
+
+        view.activate(Hit::WelcomeExisting);
+        let _ = view.take_action();
+        view.account_cancelled();
+        assert_eq!(view.screen, Screen::Setup);
+        assert!(!view.connect_account);
+
+        // Creating a local profile works directly from first launch.
+        view.owner_name
+            .borrow_mut()
+            .set_text(&mut view.engine, "Mara");
+        view.activate(Hit::Primary);
+        assert!(matches!(
+            view.pending,
+            Some(super::super::Action::CreateLocalProfile {
+                connect_account: false,
+                ..
+            })
+        ));
+    }
+}
+
+#[test]
+fn workspace_setup_modal_fits_minimum_window_in_every_language() {
+    for lang in koru_i18n::Lang::ALL {
+        for (width, height) in [(452.0, 640.0), (1000.0, 680.0)] {
+            let mut view = OnboardingView::default();
+            view.language = lang;
+            view.set_viewport(width, height);
+            view.set_custom_caption(true);
+            view.show_workspace_setup();
+            assert_eq!(view.screen, Screen::Setup);
+            let area = view.setup_area();
+            let (_, frame) = view.setup_frame();
+            for node in &frame.nodes {
+                assert!(
+                    !node.overflow,
+                    "{lang:?} {width}x{height}: {} overflows",
+                    node.name
+                );
+            }
+            let card = rect(&frame, KEY_CARD);
+            assert!(
+                card.x >= area.x - 0.5 && card.x + card.w <= area.x + area.w + 0.5,
+                "{lang:?} horizontal overflow: card={card:?} area={area:?}"
+            );
+            assert!(
+                card.y >= area.y - 0.5 && card.y + card.h <= area.y + area.h + 0.5,
+                "{lang:?} vertical overflow: card={card:?} area={area:?}"
+            );
+            let sign_in = rect(&frame, KEY_SIGN_IN);
+            assert!(
+                sign_in.x >= card.x
+                    && sign_in.x + sign_in.w <= card.x + card.w + 0.5
+                    && sign_in.y + sign_in.h <= card.y + card.h + 0.5,
+                "{lang:?}: Sign in link outside card: sign_in={sign_in:?} card={card:?}"
+            );
+            assert!(
+                frame.diagnostics.is_empty(),
+                "{lang:?}: {:?}",
+                frame.diagnostics
+            );
+        }
+    }
+}
+
+#[test]
+fn workspace_setup_is_centered_and_switches_between_o1_and_o2() {
+    for (width, height) in [(720.0, 640.0), (1000.0, 680.0), (1440.0, 900.0)] {
+        let mut view = view(width, height);
+        view.set_custom_caption(true);
+        view.show_workspace_welcome_pricing();
         assert_eq!(view.screen, Screen::Entry);
         let (_, welcome_frame) = view.welcome_modal_frame();
         let welcome_card = rect(&welcome_frame, super::super::welcome_modal::KEY_CARD);
@@ -47,7 +159,7 @@ fn workspace_setup_is_centered_and_switches_between_o1_and_o2() {
 fn workspace_setup_plan_picker_transitions_to_browser_and_offline_setup() {
     use winit::keyboard::{Key, ModifiersState, NamedKey};
     let mut view = view(1000.0, 680.0);
-    view.show_workspace_setup();
+    view.show_workspace_welcome_pricing();
     assert_eq!(view.screen, Screen::Entry);
 
     let (_, f) = view.welcome_modal_frame();
@@ -87,7 +199,7 @@ fn workspace_setup_plan_picker_transitions_to_browser_and_offline_setup() {
 #[test]
 fn welcome_modal_dispatches_free_paid_forest_checkout_and_o2_change() {
     let mut view = view(1000.0, 680.0);
-    view.show_workspace_setup();
+    view.show_workspace_welcome_pricing();
     assert_eq!(view.take_telemetry(), vec![Telemetry::Shown]);
 
     // Choosing Free opens browser sign-in (O2) with no paid checkout queued.
@@ -197,7 +309,7 @@ fn welcome_modal_fits_minimum_window_in_every_language() {
             let mut view = view(1000.0, 680.0);
             view.language = lang;
             view.set_custom_caption(true);
-            view.show_workspace_setup();
+            view.show_workspace_welcome_pricing();
             view.welcome_tier_index = tier_index;
             let area = view.setup_area();
             let (_, frame) = view.welcome_modal_frame();

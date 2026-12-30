@@ -94,7 +94,7 @@ impl Chats {
             Outcome::Ignored => return false,
             Outcome::Changed => {}
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
-            Outcome::ChooseCloud | Outcome::Subscribe => {
+            Outcome::ChooseCloud | Outcome::ViewPodPlans | Outcome::Subscribe => {
                 return self.forward(Forward::Create);
             }
             Outcome::Cancel => {

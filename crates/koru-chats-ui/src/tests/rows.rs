@@ -53,6 +53,12 @@ fn empty_chats_state_offers_clickable_new_chat_button() {
     let cta = surface
         .empty_cta_rect()
         .expect("empty Chats column lays out a New chat button");
+    let band = surface.band(area, TOP);
+    let band_mid = band.y + band.h * 0.5;
+    assert!(
+        cta.y > band_mid - 20.0 && cta.y < band_mid + 140.0,
+        "empty Chats CTA should be vertically centered near {band_mid}, got {cta:?}"
+    );
     assert!(surface.mouse_move(area, TOP, cta.centre().0, cta.centre().1));
     assert!(surface.mouse_down(area, TOP, cta.centre().0, cta.centre().1));
     assert!(

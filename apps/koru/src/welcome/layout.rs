@@ -95,6 +95,7 @@ pub(super) enum QuickLook {
     Chip(String),
     Swatch(Color),
     CustomSwatch(Option<Color>),
+    LogoColorful,
 }
 
 /// The quick lines' label column, and the air between lines.
@@ -872,6 +873,28 @@ fn measure_quick(
         label: super::QUICK_ACCENT,
         label_at: (left, y),
         options: accent_options,
+    });
+    y += chip_h + QUICK_LINE_GAP;
+
+    let logo_now = quick::logo_now();
+    let logo_dots = Swatch::row(options_x, y + (chip_h - Swatch::SIZE) * 0.5, quick::LOGOS);
+    let logo_options: Vec<QuickOption> = logo_dots
+        .into_iter()
+        .enumerate()
+        .map(|(i, rect)| QuickOption {
+            target: Target::QuickLogo(i as u8),
+            rect,
+            chosen: logo_now == Some(i),
+            look: match quick::logo_color(i) {
+                Some(color) => QuickLook::Swatch(color),
+                None => QuickLook::LogoColorful,
+            },
+        })
+        .collect();
+    lines.push(QuickLine {
+        label: super::QUICK_LOGO,
+        label_at: (left, y),
+        options: logo_options,
     });
     y += chip_h + QUICK_LINE_GAP;
 

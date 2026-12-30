@@ -63,6 +63,11 @@ pub struct Tile<'a> {
 }
 
 impl Tile<'_> {
+    /// The corner radius of a square tile of side `size`.
+    pub const fn corner_radius(size: f32) -> f32 {
+        size * RADIUS_OF_TILE
+    }
+
     /// Draw it filling `at`. Square is assumed; pass a square rect.
     pub fn draw(&self, scene: &mut Scene, root: Affine, engine: &mut TextEngine, at: Rect) {
         self.draw_in(scene, root, engine, at, theme::p());
@@ -79,12 +84,13 @@ impl Tile<'_> {
         p: &theme::Palette,
     ) {
         let size = at.w.min(at.h);
+        let radius = Self::corner_radius(size);
         let (tint, bordered) = appearance(self.color, p);
         scene::fill(
             scene,
             root,
             tint,
-            &scene::rrect(at.x, at.y, at.w, at.h, size * RADIUS_OF_TILE),
+            &scene::rrect(at.x, at.y, at.w, at.h, radius),
         );
         if bordered {
             scene::stroke(
@@ -92,7 +98,7 @@ impl Tile<'_> {
                 root,
                 p.panel_border,
                 theme::BORDER_W,
-                &scene::rrect(at.x, at.y, at.w, at.h, size * RADIUS_OF_TILE),
+                &scene::rrect(at.x, at.y, at.w, at.h, radius),
             );
         }
 

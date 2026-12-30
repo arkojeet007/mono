@@ -194,12 +194,14 @@ impl Chats {
                 items.push(MenuAction::FloatChat(Words::SmallChatFloat));
             }
         }
-        if !from_list && bot.is_some() && self.roster.listed_room(chat).is_none() {
-            items.extend([
-                MenuAction::Divider,
-                MenuAction::BotSettings,
-                MenuAction::BotDownloadDiagnostics,
-            ]);
+        if !from_list
+            && let Some(bot) = bot
+            && self.roster.listed_room(chat).is_none()
+        {
+            items.extend([MenuAction::Divider, MenuAction::BotSettings]);
+            if self.roster.is_in_cloud(bot) {
+                items.push(MenuAction::BotDownloadDiagnostics);
+            }
         }
         let subject = if bot.is_none() {
             MenuSubject::RoomChat { chat, visit: None }
@@ -272,16 +274,17 @@ impl Chats {
         } else if key == roster::inbox::ADD {
             super::super::bot_roster::chat_create_items(self.roster.offers_room())
         } else {
-            let mut items = vec![
-                MenuAction::ChatList(Words::BotChatSearch),
-                MenuAction::BotArchived(self.roster.archived_open()),
-            ];
+            let mut items = vec![MenuAction::ChatList(Words::BotChatSearch)];
             if !self.compact {
                 items.extend([
                     MenuAction::Divider,
                     MenuAction::ChatList(Words::FloatChatDock),
                 ]);
             }
+            items.extend([
+                MenuAction::Divider,
+                MenuAction::BotArchived(self.roster.archived_open()),
+            ]);
             items
         };
         let mut popup = ContextMenu::new(

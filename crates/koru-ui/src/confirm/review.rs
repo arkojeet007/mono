@@ -16,6 +16,7 @@ pub(super) struct Review {
     disclosure: String,
     summary: String,
     notice: String,
+    disabled_choice_action: Option<String>,
 }
 
 const ROW: f32 = 48.;
@@ -62,8 +63,69 @@ impl Confirm {
             disclosure: disclosure.into(),
             summary: summary.into(),
             notice: String::new(),
+            disabled_choice_action: None,
         }));
         self
+    }
+
+    /// Show an inline action (such as "Upgrade Pod") inside a disabled review
+    /// choice card while another choice remains selectable. Activating it
+    /// yields [`Outcome::Alternative`].
+    pub fn with_disabled_choice_action(mut self, label: impl Into<String>) -> Self {
+        if let Some(r) = &mut self.review {
+            let label = label.into();
+            if !label.trim().is_empty() {
+                r.disabled_choice_action = Some(label);
+            }
+        }
+        self
+    }
+
+    pub(super) fn has_disabled_choice_action(&self) -> bool {
+        let Some(r) = &self.review else {
+            return false;
+        };
+        r.disabled_choice_action.is_some()
+            && self.picker_page().is_none()
+            && (0..r.choices.len()).any(|i| self.review_enabled(i))
+            && (0..r.choices.len()).any(|i| !self.review_enabled(i))
+    }
+
+    fn disabled_choice_action_index(&self) -> Option<usize> {
+        if !self.has_disabled_choice_action() {
+            return None;
+        }
+        let r = self.review.as_ref()?;
+        (0..r.choices.len()).find(|&i| !self.review_enabled(i))
+    }
+
+    pub(super) fn review_action_rect(
+        &self,
+        engine: &mut TextEngine,
+        viewport: (f32, f32),
+    ) -> Option<(&str, Rect)> {
+        let idx = self.disabled_choice_action_index()?;
+        let r = self.review.as_ref()?;
+        let label = r.disabled_choice_action.as_deref()?;
+        let body = self.body_rect(engine, viewport);
+        let card = self.review_controls(body).get(idx)?.2;
+        let text_w = engine.simple_layout(label, theme::role::meta()).width();
+        let w = (text_w + 14.0).min((card.w - 24.0).max(1.0));
+        let h = 22.0;
+        Some((
+            label,
+            Rect::new(card.x + card.w - 8.0 - w, card.y + 9.0, w, h),
+        ))
+    }
+
+    /// Bounding rect of the inline action on a disabled review choice, if shown.
+    pub fn disabled_choice_action_rect(
+        &self,
+        engine: &mut TextEngine,
+        viewport: (f32, f32),
+    ) -> Option<Rect> {
+        self.review_action_rect(engine, viewport)
+            .map(|(_, rect)| rect)
     }
 
     pub fn review_choice(&self) -> Option<usize> {
@@ -316,6 +378,10 @@ impl Confirm {
             y += r.detail_height(i);
         }
         line(canvas, engine, &r.heading, body.x, y + 18., body.w, false);
+        let disabled_action_idx = self.disabled_choice_action_index();
+        let disabled_action = self
+            .review_action_rect(engine, viewport)
+            .map(|(label, rect)| (label.to_owned(), rect));
         for (i, (label, on, rect)) in self.review_controls(body).into_iter().enumerate() {
             if i >= r.choices.len() + usize::from(self.options.is_some()) {
                 continue;
@@ -348,13 +414,20 @@ impl Confirm {
                 button::focus_stroke(canvas, root, p, rect, 8., 1.);
             }
             if on.is_some() {
+                let inline_action = disabled_action_idx
+                    .filter(|&idx| idx == i)
+                    .and(disabled_action.as_ref());
+                let title_w = match inline_action {
+                    Some((_, action_rect)) => (action_rect.x - (rect.x + 12.) - 6.).max(1.),
+                    None => rect.w - 46.,
+                };
                 line(
                     canvas,
                     engine,
                     label,
                     rect.x + 12.,
                     rect.y + 20.,
-                    rect.w - 46.,
+                    title_w,
                     !enabled,
                 );
                 line(
@@ -366,22 +439,52 @@ impl Confirm {
                     rect.w - 24.,
                     true,
                 );
-                let at = ((rect.x + rect.w - 20.) as f64, (rect.y + 20.) as f64);
-                scene::stroke(
-                    canvas,
-                    root,
+                if let Some((action_label, action_rect)) = inline_action {
+                    let hovered = self.hover == Some(Hit::ReviewAction);
+                    let focused = self.focus == Hit::ReviewAction && self.focus_moved;
+                    let pill = scene::rrect(
+                        action_rect.x,
+                        action_rect.y,
+                        action_rect.w,
+                        action_rect.h,
+                        6.,
+                    );
+                    scene::fill(
+                        canvas,
+                        root,
+                        p.accent.multiply_alpha(if hovered { 0.16 } else { 0.08 }),
+                        &pill,
+                    );
+                    if focused {
+                        button::focus_stroke(canvas, root, p, *action_rect, 6., 1.);
+                    }
+                    let text = engine.simple_layout(action_label, theme::role::meta());
+                    scene::draw_layout_first_line(
+                        canvas,
+                        root,
+                        &text,
+                        action_rect.x + (action_rect.w - text.width()) * 0.5,
+                        action_rect.y + (action_rect.h - text.height()) * 0.5,
+                        Some(p.accent),
+                    );
+                } else {
+                    let at = ((rect.x + rect.w - 20.) as f64, (rect.y + 20.) as f64);
+                    scene::stroke(
+                        canvas,
+                        root,
+                        if selected {
+                            p.accent
+                        } else if enabled {
+                            p.checkbox
+                        } else {
+                            p.panel_border
+                        },
+                        theme::BORDER_W,
+                        &vello::kurbo::Circle::new(at, 7.),
+                    );
                     if selected {
-                        p.accent
-                    } else if enabled {
-                        p.checkbox
-                    } else {
-                        p.panel_border
-                    },
-                    theme::BORDER_W,
-                    &vello::kurbo::Circle::new(at, 7.),
-                );
-                if selected {
-                    scene::fill(canvas, root, p.accent, &vello::kurbo::Circle::new(at, 4.));
+                        scene::fill(canvas, root, p.accent, &vello::kurbo::Circle::new(at, 4.));
+                    }
                 }
             } else {
                 let count = self.selected_options().count();

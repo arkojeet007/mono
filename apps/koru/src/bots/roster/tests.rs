@@ -588,6 +588,14 @@ fn an_empty_roster_says_there_are_no_bots_yet() {
     f.nothing_asked();
     let box_rect = frame.node(EMPTY).expect("empty state block is drawn").rect;
     assert!(box_rect.w > 0.0 && box_rect.h > 0.0);
+    // The empty placeholder sits in the vertical middle of the remaining column
+    // rather than pinned to the top under the filter chips.
+    let mid_y = box_rect.y + box_rect.h * 0.5;
+    assert!(
+        mid_y > top() + (area().y + area().h - top()) * 0.35,
+        "empty placeholder should sit near the vertical middle (box={box_rect:?}, area={:?})",
+        area()
+    );
     assert_eq!(t(Lang::En, Words::BotsNoneYet), "No bots yet");
 }
 
