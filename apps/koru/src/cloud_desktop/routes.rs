@@ -3,9 +3,34 @@
 //! between a Bot, its computer and its one-use viewer endpoint. Never select
 //! an arbitrary ticket from the directory or carry its credentials into UI state.
 
-use koru_agent_accounts::cloud_routes::{Host, Route, compatible};
+use koru_agent_accounts::cloud_routes::{Host, Route, compatible, handoffs_dir, state_dir};
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 use uuid::Uuid;
+
+/// Explicit root from `--root` or an absolute `KORU_ROOT` env var.
+pub(crate) fn explicit_root() -> Option<PathBuf> {
+    koru_workspace_host::cli::root_from_args().or_else(|| {
+        koru_env::value(koru_env::name::KORU_ROOT)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    })
+}
+
+/// Active Koru data root for this process, falling back to the installed
+/// channel root when launched without `--root` or `KORU_ROOT`.
+pub(crate) fn active_root() -> Option<PathBuf> {
+    explicit_root().or_else(koru_channel::channel_root)
+}
+
+/// Propagate an explicit `--root` / `KORU_ROOT` to `koru-bot-session.exe`
+/// so isolated roots talk to the matching `koru-agent` and `state_dir`.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn apply_bot_session_env(cmd: &mut std::process::Command) {
+    if let Some(root) = explicit_root() {
+        cmd.env(koru_env::name::KORU_ROOT, root);
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Stamp {
@@ -115,13 +140,17 @@ impl Routes {
     // Called from the directory watcher, the setup worker and the standalone
     // viewer's startup, never on a live window's event thread.
     pub(crate) fn read() -> std::io::Result<Self> {
+        let root = active_root().ok_or(std::io::ErrorKind::NotFound)?;
+        Self::read_in_root(&root)
+    }
+
+    pub(crate) fn read_in_root(root: &std::path::Path) -> std::io::Result<Self> {
         use std::{fs, io::Read};
-        let exe = std::env::current_exe()?;
-        let dir = exe.parent().ok_or(std::io::ErrorKind::NotFound)?;
-        let host = Host::read(dir)?;
+        let dir = state_dir(root);
+        let host = Host::read_or_pool(&dir)?;
         let mut routes = Self {
             pool: host == Host::Pool,
-            light_available: dir.join("agent37.light").is_file(),
+            light_available: host == Host::Pool || dir.join("agent37.light").is_file(),
             host: if host == Host::Pool {
                 Host::Shared
             } else {
@@ -129,7 +158,13 @@ impl Routes {
             },
             ..Self::default()
         };
-        for entry in fs::read_dir(dir)? {
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(routes),
+            Err(err) => return Err(err),
+        };
+        let handoffs = handoffs_dir(root);
+        for entry in entries {
             let entry = entry?;
             let name = entry.file_name();
             if let Some(bot) = name.to_str().and_then(pilot_id) {
@@ -153,12 +188,8 @@ impl Routes {
                 && let Some(State::Active(stamp)) = routes.bots.get_mut(&bot)
                 && stamp.route.remote
                 && !stamp.route.paired
-                && let Some(root) = koru_env::value(koru_env::name::KORU_ROOT)
-                && std::path::Path::new(&root).is_absolute()
             {
-                let path = std::path::Path::new(&root)
-                    .join("bots/handoffs")
-                    .join(format!("{bot}.json"));
+                let path = handoffs.join(format!("{bot}.json"));
                 let mut receipt = Vec::new();
                 if fs::File::open(&path)
                     .and_then(|f| f.take(4097).read_to_end(&mut receipt))

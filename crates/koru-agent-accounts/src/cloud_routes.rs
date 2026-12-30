@@ -5,13 +5,25 @@
 use std::{
     fs,
     io::{self, Read},
-    path::Path,
+    path::{Path, PathBuf},
 };
 use uuid::Uuid;
 
 pub const SHARED_BOTS: usize = 5;
 pub const SHARED_DESKTOPS: usize = 3;
 pub const MAX_ROUTES: usize = SHARED_BOTS + 1; // One independent local VM.
+
+/// Directory holding cloud Bot placement tickets (`vm-<bot>.json`), per-bot
+/// locks (`vm-<bot>.lock`, `vm-<bot>.operator`), and `placement.lock`.
+pub fn state_dir(root: &Path) -> PathBuf {
+    root.join("bots").join("cloud")
+}
+
+/// Directory holding durable Routine handoff records (`<bot_uuid>.json` and
+/// `<bot_uuid>.pending`).
+pub fn handoffs_dir(root: &Path) -> PathBuf {
+    root.join("bots").join("handoffs")
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Host {
@@ -56,6 +68,17 @@ impl Host {
             );
         }
         Ok(mode)
+    }
+
+    /// Native Pool mode requires no `agent37.*` markers on disk. Returns
+    /// `Host::Pool` when `Host::read(dir)?` finds no legacy markers, while
+    /// still reporting `Host::Invalid` if corrupted or conflicting legacy
+    /// markers are present.
+    pub fn read_or_pool(dir: &Path) -> io::Result<Self> {
+        Ok(match Self::read(dir)? {
+            Self::Absent => Self::Pool,
+            other => other,
+        })
     }
 
     fn from_markers(host: Option<&[u8]>, shared: Option<&[u8]>) -> Self {

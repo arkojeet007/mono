@@ -352,6 +352,7 @@ fn review_round_trip(provider: &str, tool: &str) {
     let bot = Uuid::new_v4();
     let turn = AgentTurnId::mint();
     let mut guest = Guest {
+        root: None,
         owner_chat: true,
         room: false,
         chat_model: None,
@@ -1170,4 +1171,69 @@ fn optional_queue_position_frames_parse_non_terminally_and_reject_unknown_fields
     assert!(parse_wire_frame(br#"{"queued":1,"extra":"nope"}"#).is_err());
     let bad = format!(r#"{{"n":1,"turn":"{turn_uuid}","queued":1,"extra":"nope"}}"#);
     assert!(parse_wire_frame(bad.as_bytes()).is_err());
+}
+
+#[test]
+fn native_pool_placement_and_auth_work_under_root_without_agent37_markers() {
+    let root = tempfile::tempdir().unwrap();
+    let state = koru_agent_accounts::cloud_routes::state_dir(root.path());
+    fs::create_dir_all(&state).unwrap();
+
+    // No ticket yet -> placement creates state dir, locks, and returns None.
+    let bot = Uuid::from_bytes([0x44; 16]);
+    let owner = Uuid::from_bytes([0x11; 16]);
+    let thread = Uuid::from_bytes([0x66; 16]);
+    assert!(placement(root.path(), bot).unwrap().ticket.is_none());
+
+    // Bind a loopback listener performing the operator HMAC handshake.
+    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let key = format!("a3700001{}", "c".repeat(56));
+    let ticket_bytes = serde_json::to_vec(&json!({
+        "owner": owner,
+        "bot": bot,
+        "thread": thread,
+        "provider": "claude",
+        "model": "default",
+        "port": port,
+        "key": key,
+        "remote": true,
+        "chat_models": true,
+    }))
+    .unwrap();
+    fs::write(
+        state.join(format!("vm-{}.json", bot.simple())),
+        &ticket_bytes,
+    )
+    .unwrap();
+
+    // Zero agent37.* markers exist under `state` — Pool mode must succeed natively.
+    let placed = placement(root.path(), bot).unwrap();
+    let ticket = placed.ticket.clone().expect("native pool ticket");
+    assert!(ticket.remote && ticket.chat_models);
+
+    let expected = ticket.clone();
+    let server = std::thread::spawn(move || {
+        let (mut sock, _) = listener.accept().unwrap();
+        let mut challenge = [0u8; 16];
+        sock.read_exact(&mut challenge).unwrap();
+        let challenge_id = Uuid::from_bytes(challenge);
+        let nonce = [7u8; 32];
+        let op_proof = expected
+            .proof(b"operator", &challenge_id, &nonce)
+            .finalize()
+            .into_bytes();
+        sock.write_all(&nonce).unwrap();
+        sock.write_all(&op_proof).unwrap();
+        let mut client_proof = [0u8; 32];
+        sock.read_exact(&mut client_proof).unwrap();
+        expected
+            .proof(b"worker", &challenge_id, &nonce)
+            .verify_slice(&client_proof)
+            .unwrap();
+        sock.write_all(&[1]).unwrap();
+    });
+
+    let _stream = authenticate(root.path(), &ticket, b"worker").unwrap();
+    server.join().unwrap();
 }

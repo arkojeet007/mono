@@ -1279,6 +1279,15 @@ impl MenuAction {
             | Self::AttributePriority => f::tasks(),
             // Socials authoring (the Agent's publisher runs regardless).
             Self::NewSocialPost => f::socials(),
+            #[cfg(all(windows, feature = "cloud-bot-preview"))]
+            Self::RouteGrokChat
+            | Self::TestPodCheckout
+            | Self::RouteLocalVm
+            | Self::MoveLocal
+            | Self::MoveAllBots { .. }
+            | Self::MoveSelectedBots { .. }
+            | Self::SwitchCloudMode { .. }
+            | Self::ControlCloud => crate::bots::cloud_enabled(),
             _ => true,
         }
     }
@@ -2896,11 +2905,13 @@ pub(super) fn bots_menu_items(archived: bool, team: Option<koru_i18n::Key>) -> V
         ManageCloudSubscription,
     ];
     #[cfg(all(windows, feature = "cloud-bot-preview"))]
-    items.extend([
-        Divider,
-        MoveAllBots { local: true },
-        MoveAllBots { local: false },
-    ]);
+    if crate::bots::cloud_enabled() {
+        items.extend([
+            Divider,
+            MoveAllBots { local: true },
+            MoveAllBots { local: false },
+        ]);
+    }
     if let Some(words) = team {
         items.extend([Divider, BotTeamPause(words)]);
     }

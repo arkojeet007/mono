@@ -129,7 +129,9 @@ fn read_key(target: Target) -> io::Result<String> {
     if Routes::read()?.preview(route.bot) != Some(target) {
         return Err(denied.into());
     }
-    let file = std::env::current_exe()?.with_file_name(format!("vm-{}.json", route.bot.simple()));
+    let root = super::routes::active_root().ok_or(io::ErrorKind::NotFound)?;
+    let file = koru_agent_accounts::cloud_routes::state_dir(&root)
+        .join(format!("vm-{}.json", route.bot.simple()));
     let mut bytes = Vec::new();
     std::fs::File::open(file)?
         .take(2049)

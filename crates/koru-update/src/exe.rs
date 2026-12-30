@@ -101,6 +101,15 @@ pub const MCP: &str = if cfg!(windows) {
     "koru-mcp"
 };
 
+/// The native Cloud Bots session carrier and operator helper on Windows.
+/// Launched on demand by `koru.exe` (`prepare`, `host`, `rejoin-pool`,
+/// `move-tools`, `login`, `pods`); never restarted automatically after an update.
+pub const BOT_SESSION: &str = if cfg!(windows) {
+    "koru-bot-session.exe"
+} else {
+    "koru-bot-session"
+};
+
 /// The voice worker. It opens the microphone, hosts a speech engine and sends
 /// back transcripts; audio never leaves that process.
 ///
@@ -308,7 +317,16 @@ pub const INVENTORY_VERSION: u32 = 10;
 /// the Linux arm of `koru-release`'s `CHANNEL_BINARIES`. [`READ`] is in every
 /// arm: see its comment.
 #[cfg(windows)]
-pub const ALL: &[&str] = &[APP, AGENT, COM_NOTIFICATION, MCP, VOICE, READ, UPDATER];
+pub const ALL: &[&str] = &[
+    APP,
+    AGENT,
+    COM_NOTIFICATION,
+    MCP,
+    VOICE,
+    READ,
+    BOT_SESSION,
+    UPDATER,
+];
 #[cfg(target_os = "linux")]
 pub const ALL: &[&str] = &[APP, AGENT, MCP, READ, UPDATER];
 #[cfg(not(any(windows, target_os = "linux")))]
@@ -402,6 +420,7 @@ mod tests {
             assert_eq!(LEGACY_STORE, "koru-store.exe");
             assert_eq!(LEGACY_VOICE, "koru-voice.exe");
             assert_eq!(MCP, "koru-mcp.exe");
+            assert_eq!(BOT_SESSION, "koru-bot-session.exe");
             assert_eq!(VOICE, "koru-voice-worker.exe");
             assert_eq!(READ, "koru-read-worker.exe");
             assert_eq!(UPDATER, "koru-updater.exe");
@@ -412,6 +431,7 @@ mod tests {
             assert_eq!(AI_CHAT, "koru-ai-chat");
             assert_eq!(AGENT, "koru-agent");
             assert_eq!(COM_NOTIFICATION, "koru-com-notification");
+            assert_eq!(BOT_SESSION, "koru-bot-session");
             assert_eq!(LEGACY_VOICE, "koru-voice");
             assert_eq!(VOICE, "koru-voice-worker");
             assert_eq!(READ, "koru-read-worker");
@@ -432,7 +452,16 @@ mod tests {
     #[test]
     fn every_executable_is_in_the_list_exactly_once() {
         let expected: &[&str] = if cfg!(windows) {
-            &[APP, AGENT, COM_NOTIFICATION, MCP, VOICE, READ, UPDATER]
+            &[
+                APP,
+                AGENT,
+                COM_NOTIFICATION,
+                MCP,
+                VOICE,
+                READ,
+                BOT_SESSION,
+                UPDATER,
+            ]
         } else if cfg!(target_os = "linux") {
             &[APP, AGENT, MCP, READ, UPDATER]
         } else {
@@ -442,7 +471,7 @@ mod tests {
         assert_eq!(
             ALL.len(),
             if cfg!(windows) {
-                7
+                8
             } else if cfg!(target_os = "linux") {
                 5
             } else {

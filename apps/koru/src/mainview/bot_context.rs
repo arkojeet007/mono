@@ -12,7 +12,7 @@ mod rooms;
 #[cfg(test)]
 mod tests;
 use crate::bots::view::context_library::room;
-use crate::bots::view::context_library::{Action, Data, SECTIONS_ORDER};
+use crate::bots::view::context_library::{Action, Data, sections_order};
 use crate::panes::context::Section;
 use koru_draw::el::Key;
 use koru_draw::geometry::Rect;
@@ -81,17 +81,16 @@ pub(super) fn describe_bot(
 impl MainView {
     fn bot_location(&self, _bot: koru_ai_core::bots::BotId, _lang: koru_i18n::Lang) -> String {
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
-        {
+        if crate::bots::cloud_enabled() {
             let routes = &self.cloud_watch.routes;
             let id = _bot.as_uuid();
             let (_, state) = routes.location(id);
-            match routes.pod_name(id, &self.account_state) {
+            return match routes.pod_name(id, &self.account_state) {
                 Some(pod) if routes.reachable(id) => pod.to_owned(),
                 Some(pod) => format!("{pod} · {state}"),
                 None => state.to_owned(),
-            }
+            };
         }
-        #[cfg(not(all(windows, feature = "cloud-bot-preview")))]
         koru_i18n::t(_lang, koru_i18n::Key::ScheduleNavigatorThisDevice).to_owned()
     }
     fn active_context_library(&self) -> Option<Data> {
@@ -99,7 +98,9 @@ impl MainView {
         match &tab.view {
             TabView::Bot(view) => {
                 #[cfg(all(windows, feature = "cloud-bot-preview"))]
-                if self.context_view.section() == Section::BotProfile {
+                if crate::bots::cloud_enabled()
+                    && self.context_view.section() == Section::BotProfile
+                {
                     use crate::cloud_desktop::words;
                     let mut data = view.context_profile(tab.id)?;
                     let id = data.bot.as_uuid();
@@ -170,7 +171,7 @@ impl MainView {
     }
     pub(super) fn context_sections(&self) -> Vec<Section> {
         if self.has_bot_context() {
-            SECTIONS_ORDER.to_vec()
+            sections_order().to_vec()
         } else if self.snapshot_target_agrees() {
             Section::visible()
         } else {
@@ -228,15 +229,16 @@ impl MainView {
             TabView::Bot(view) => view.context_subject(tab.id),
             _ => None,
         };
+        let sections = sections_order();
         if data.is_some() {
-            if !SECTIONS_ORDER.contains(&self.context_view.section()) {
+            if !sections.contains(&self.context_view.section()) {
                 self.context_document_section = self.context_view.section();
                 self.context_view.select(self.context_bot_section);
             } else {
                 self.context_bot_section = self.context_view.section();
             }
         } else if !matches!(&self.tabs().active_tab().view, TabView::Bot(view) if view.bot().is_some())
-            && SECTIONS_ORDER.contains(&self.context_view.section())
+            && sections.contains(&self.context_view.section())
         {
             // A new conversation tab knows its Bot before its settings arrive.
             // Clear the previous tab's rows below, but keep the section until
@@ -328,11 +330,13 @@ impl MainView {
         let data = visible.then(|| self.active_context_library()).flatten();
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
         let data = data.map(|mut d| {
-            d.pod_name = self
-                .cloud_watch
-                .routes
-                .pod_name(d.bot.as_uuid(), &self.account_state)
-                .map(str::to_owned);
+            if crate::bots::cloud_enabled() {
+                d.pod_name = self
+                    .cloud_watch
+                    .routes
+                    .pod_name(d.bot.as_uuid(), &self.account_state)
+                    .map(str::to_owned);
+            }
             d
         });
         let data = data.map(|mut d| {
@@ -349,9 +353,13 @@ impl MainView {
         self.bot_context.live_face = data.as_ref().map(|d| self.explore.bots().live_face(d.bot));
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
         let preview_changed = self.bot_context.preview.select(
-            data.as_ref()
-                .filter(|d| d.room.as_ref().is_none_or(|r| r.selected.is_some()))
-                .and_then(|d| self.cloud_watch.routes.preview(d.bot.as_uuid())),
+            crate::bots::cloud_enabled()
+                .then(|| {
+                    data.as_ref()
+                        .filter(|d| d.room.as_ref().is_none_or(|r| r.selected.is_some()))
+                        .and_then(|d| self.cloud_watch.routes.preview(d.bot.as_uuid()))
+                })
+                .flatten(),
         );
         let changed = self.bot_context.update(data, area, floating) || room_changed;
         #[cfg(all(windows, feature = "cloud-bot-preview"))]

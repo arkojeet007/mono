@@ -12,14 +12,14 @@ fn root() -> &'static Path {
 /// **The macOS notices describe what a Mac package builds.** `package::build`
 /// builds the channel binaries, the notification owner on a Mac, and the
 /// updater; the list here is what `notices macos` walks from any host. On
-/// Windows the channel list also holds the COM notification server, which a
-/// Mac never builds.
+/// Windows the channel list also holds the COM notification server and the
+/// Cloud Bots session helper (`koru-account-runtime`), which a Mac never builds.
 #[test]
 fn the_macos_packages_are_what_a_mac_package_builds() {
     let mut expected: Vec<&str> = crate::package::CHANNEL_BINARIES
         .iter()
         .map(|(package, _)| *package)
-        .filter(|package| *package != "koru-com-notification")
+        .filter(|package| !matches!(*package, "koru-com-notification" | "koru-account-runtime"))
         .chain(["koru-notification-owner", "koru-updater"])
         // A Linux host's channel list has no voice worker until Linux rung
         // 3; a Mac package carries one.

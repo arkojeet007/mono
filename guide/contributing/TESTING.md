@@ -733,36 +733,37 @@ bots-engine` to current commands.
 
 ### Windows Bot chat placement preview
 
-The Windows `cloud-bot-preview` feature is optional. On a provisioned
-checkout `koru.bat root` enables it for both the app and Agent. This
-uses the default `.dev-data\root-mode` data root, `target\debug`
-output and a trusted companion in `.dev-data\cloud-bot-preview`. Keep
-the companion, its tickets and the guest disk private. The launcher copies
-the companion when no Bot is placed and checks the matching Agent image.
-Use `koru.bat root-open` to reopen without rebuilding. Avoid switching
-builds, deleting target files or cleaning the checkout while a VM is active.
+On Windows, `cloud-bot-preview` is compiled into `koru` and `koru-agent` by
+default and channel-gated to **Internal** and **Nightly** builds (kept off on
+Stable and Beta). `koru.bat root` builds the native `koru-bot-session.exe`
+helper alongside the stack with zero external Python, PowerShell, or
+`.dev-data\cloud-bot-preview` companion files. Placement tickets
+(`vm-<bot>.json`, `vm-<bot>.lock`, `placement.lock`) live under
+`<root>\bots\cloud`, and Routine handoff records live under
+`<root>\bots\handoffs`, so rebuilding binaries never clobbers live placement
+tickets. Use `koru.bat root-open` to reopen without rebuilding.
 
 For a signed-out first launch use `koru.bat root-offline`. It starts a
-separate device in `.dev-data\root-offline` with its own binaries and
-placement tickets in `target\offline-preview`. It still reads the checkout's
+separate device in `.dev-data\root-offline` with its own binaries in
+`target\offline-preview` and placement tickets under
+`.dev-data\root-offline\bots\cloud`. It still reads the checkout's
 Cloud configuration and keeps any account you sign in to on later launches.
-Close the normal root before rebuilding. Use one device per pilot host.
+Close the normal root before rebuilding.
 To reopen without rebuilding use `koru.bat root-open .dev-data\root-offline`.
 For another first-run walkthrough, use a fresh numbered root such as
 `koru.bat root .dev-data\root-test1`. Each numbered root under `.dev-data`
-gets a separate preview directory and starts signed out. Reopen the same
+gets a separate binary directory and starts signed out. Reopen the same
 root with `koru.bat root-open .dev-data\root-test1` to keep its account.
-When rebuilding either isolated preview with live Bots, existing connections
-keep their running session helper. New connections use the rebuilt helper.
-Windows may retain the old image as `koru-bot-session.exe.<id>.old` until
-a launch after those connections close. Leave it in place for the launcher
-to clean up.
+When rebuilding either isolated root with live Bots, existing connections
+keep their running `koru-bot-session.exe`. New connections use the rebuilt
+helper. Windows may retain the old image as `koru-bot-session.exe.<id>.old`
+until a launch after those connections close. Leave it in place for the
+launcher to clean up.
 
 For the Cloud test profile, use `koru.bat root .dev-data\root-cloud`.
-On a provisioned checkout this enables Cloud in both New Bot and Bot
-settings. The profile keeps its own binaries and placement tickets in
-`target\cloud-preview`. Reopen with `koru.bat root-open .dev-data\root-cloud`.
-Other custom roots continue to use the ordinary build.
+This profile keeps its own binaries in `target\cloud-preview` and its
+placement state under `.dev-data\root-cloud\bots\cloud`. Reopen with
+`koru.bat root-open .dev-data\root-cloud`.
 
 Internal Windows builds with `cloud-bot-preview` keep Stripe in test mode.
 Use **Test Pod checkout** on a local Bot for the simulator. Verify that the

@@ -474,7 +474,7 @@ fn exchange(
             }
             Command::Person(request) => {
                 #[cfg(all(windows, feature = "cloud-bot-preview", not(test)))]
-                if reviews::forward(&request, &actor, |reply| {
+                if reviews::forward(&bootstrap.root, &request, &actor, |reply| {
                     let _ = koru_ipc::frame::write_frame(stream, WIRE_VERSION, &reply);
                 }) {
                     return;

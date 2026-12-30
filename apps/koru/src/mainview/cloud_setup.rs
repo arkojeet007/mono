@@ -414,21 +414,15 @@ fn run_check(selector: String, mut send: impl FnMut(Stage)) -> std::io::Result<S
     {
         return Ok(Stage::ViewerFailed);
     }
-    let helper = env::current_exe()?.with_file_name("koru-cloud-prepare.ps1");
-    let system = env::var_os("SystemRoot")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
-    let mut child = Command::new(system.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
-        .args(["-NoProfile", "-NonInteractive", "-File"])
-        .arg(helper)
-        .arg("-Request")
-        .arg(&selector)
+    let helper = env::current_exe()?.with_file_name("koru-bot-session.exe");
+    let mut cmd = Command::new(helper);
+    cmd.args(["prepare", &selector])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .stdout(Stdio::piped())
-        .creation_flags(0x08000000) // CREATE_NO_WINDOW
-        .spawn()?;
+        .creation_flags(0x08000000); // CREATE_NO_WINDOW
+    crate::cloud_desktop::routes::apply_bot_session_env(&mut cmd);
+    let mut child = cmd.spawn()?;
     // Bound both the pipe read and the wait for PowerShell. A timed-out
     // bridge cannot vouch for shutdown. The host keeps its own guest lock.
     let deadline = Instant::now()
@@ -623,7 +617,8 @@ impl Watch {
     pub(super) fn start(agent: Option<&crate::agent::AgentLink>) -> Self {
         let (send, changes) = std::sync::mpsc::channel();
         let live = std::sync::Arc::new(());
-        if let Some(agent) = agent.filter(|_| !cfg!(test)) {
+        let enabled = crate::bots::cloud_enabled();
+        if enabled && let Some(agent) = agent.filter(|_| !cfg!(test)) {
             let open = std::sync::Arc::downgrade(&live);
             let agent = agent.clone();
             let _ = std::thread::Builder::new()
@@ -639,7 +634,14 @@ impl Watch {
                     let Ok(exe) = std::env::current_exe() else {
                         return;
                     };
-                    let Some(dir) = exe.parent() else { return };
+                    let helper = exe.with_file_name("koru-bot-session.exe");
+                    let Some(root) = crate::cloud_desktop::routes::active_root() else {
+                        return;
+                    };
+                    let dir = koru_agent_accounts::cloud_routes::state_dir(&root);
+                    if std::fs::create_dir_all(&dir).is_err() {
+                        return;
+                    }
                     let path = windows::core::HSTRING::from(dir.as_os_str());
                     // Register notifications before the first scan so a ticket
                     // replaced during startup is observed on the next pass.
@@ -686,17 +688,15 @@ impl Watch {
                                         os::windows::process::CommandExt,
                                         process::{Command, Stdio},
                                     };
-                                    if let Ok(child) = Command::new("python")
-                                        .args(["-I", "-B", "-u"])
-                                        .arg(dir.join("route.py"))
-                                        .arg("--rejoin-pool")
+                                    let mut cmd = Command::new(&helper);
+                                    cmd.arg("rejoin-pool")
                                         .arg(bot.simple().to_string())
                                         .creation_flags(0x08000000)
                                         .stdin(Stdio::null())
                                         .stdout(Stdio::null())
-                                        .stderr(Stdio::null())
-                                        .spawn()
-                                    {
+                                        .stderr(Stdio::null());
+                                    crate::cloud_desktop::routes::apply_bot_session_env(&mut cmd);
+                                    if let Ok(child) = cmd.spawn() {
                                         helpers.insert(bot, child);
                                     }
                                 }
@@ -741,7 +741,7 @@ impl Watch {
         Self {
             changes,
             batch: None,
-            billing: billing::Sandbox::configured(),
+            billing: enabled.then(billing::Sandbox::configured).flatten(),
             moves: Default::default(),
             account_prompt: None,
             cancelled_starts: Vec::new(),
@@ -750,7 +750,7 @@ impl Watch {
             attempts: Default::default(),
             timeline: Default::default(),
             routes: Routes::default(),
-            ready: cfg!(test) || agent.is_none(),
+            ready: !enabled || cfg!(test) || agent.is_none(),
             _live: live,
         }
     }
@@ -870,7 +870,8 @@ impl MainView {
     }
 
     pub(super) fn chat_move_enabled(&self, bot: uuid::Uuid, action: super::MenuAction) -> bool {
-        self.cloud_check.is_none()
+        crate::bots::cloud_enabled()
+            && self.cloud_check.is_none()
             && !self.cloud_watch.moves.contains_key(&bot)
             && !self
                 .cloud_watch
@@ -1068,7 +1069,7 @@ impl MainView {
         resumed: bool,
         destination: Option<uuid::Uuid>,
     ) -> bool {
-        if self.cloud_check.is_some() {
+        if !crate::bots::cloud_enabled() || self.cloud_check.is_some() {
             return false;
         }
         let selector = match request {
@@ -1156,10 +1157,7 @@ impl MainView {
             if std::thread::Builder::new()
                 .name("cloud-check".into())
                 .spawn(move || {
-                    let pool = selector.starts_with("s1.")
-                        && tab.is_some()
-                        && std::env::current_exe()
-                            .is_ok_and(|p| p.with_file_name("agent37.pool").is_file());
+                    let pool = selector.starts_with("s1.") && tab.is_some();
                     if !resumed && pool != destination.is_some() {
                         send(Progress::Stage(Stage::Failed));
                         return;

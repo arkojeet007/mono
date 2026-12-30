@@ -297,16 +297,6 @@ try {
     }
     $agent = Join-Path $bin "koru-agent.exe"
     $app = Join-Path $bin "koru.exe"
-    # An optional, locally provisioned companion. Ordinary checkouts need
-    # neither the operator tools nor the experimental routing features.
-    $companion = Join-Path $repo ".dev-data\cloud-bot-preview"
-    $preview = (Test-Path -LiteralPath (Join-Path $companion 'koru-cloud-prepare.ps1')) -and
-        ($isolated -or $Root -eq [IO.Path]::GetFullPath((Join-Path $repo ".dev-data\root-mode"))) -and
-        ($buildBin -eq [IO.Path]::GetFullPath((Join-Path $repo "target\debug")))
-    $placed = @(Get-ChildItem -LiteralPath $bin -Filter "vm-*.json" -File -ErrorAction SilentlyContinue).Count -gt 0
-    if ($Action -ne 'Stop' -and $placed -and !$preview) {
-        throw "A Bot is assigned to the cloud VM. Use the original root and companion to move it local first."
-    }
 
     # **One ask, because there is one process to ask.** The API Gateway and the
     # session host are roles of koru-agent.exe now, supervised children ended by
@@ -379,10 +369,9 @@ try {
     } else {
         Write-Host "[Koru] account client: $([Environment]::GetEnvironmentVariable('KORU_PUBLIC_API_ORIGIN', 'Process'))"
     }
-    if ($preview) {
-        $env:KORU_ROOT = $Root
+    $env:KORU_ROOT = $Root
+    if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable('KORU_ENABLE_AGENTS', 'Process'))) {
         $env:KORU_ENABLE_AGENTS = '1'
-        Write-Host "[Koru] Move to cloud uses an existing account Pod. Test Pod checkout simulates deployment with Stripe test mode."
     }
     Use-SharedDevelopmentDictionaries $repo
     Write-Host "[Koru] isolated root: $Root"
@@ -423,88 +412,20 @@ try {
             $env:ORT_LIB_PATH = Join-Path $repo "third-party\sherpa-onnx\1.13.6\sherpa-onnx-v1.13.6-win-x64-static-MT-Release-no-tts-lib\lib"
         }
         $features = 'koru-read-worker/recognition'
-        if ($preview) { $features += ',koru-agent/cloud-bot-preview,koru/cloud-bot-preview' }
         & cargo build --target-dir (Split-Path -Parent $buildBin) -p koru-agent -p koru -p koru-mcp -p koru-voice-worker -p koru-read-worker --features $features
         if ($LASTEXITCODE -ne 0) {
             throw "the root stack did not build (close any Koru window using this debug binary and retry)"
+        }
+        & cargo build --target-dir (Split-Path -Parent $buildBin) -p koru-account-runtime --features bot-session --bin koru-bot-session
+        if ($LASTEXITCODE -ne 0) {
+            throw "The Bot session helper did not build."
         }
         if ($isolated) {
             [IO.Directory]::CreateDirectory($bin) | Out-Null
             foreach ($name in $rootExecutables) {
                 Copy-Item -LiteralPath (Join-Path $buildBin $name) -Destination $bin -Force
             }
-        }
-        if ($preview) {
-            # Leave the live companion, its private ticket and the guest intact on rebuild.
-            if (!$placed -and !(Get-ChildItem -LiteralPath $bin -Filter "vm-*.json" -File -ErrorAction Stop)) {
-                $pool = Join-Path $companion 'agent37.pool'
-                $poolEnabled = Test-Path -LiteralPath $pool -PathType Leaf
-                if ($poolEnabled) {
-                    foreach ($folder in $companion,$bin) {
-                        foreach ($legacy in 'agent37-host.json','agent37-pilot.json','agent37.independent') {
-                            if (Test-Path -LiteralPath (Join-Path $folder $legacy)) {
-                                throw "Use an isolated companion and output directory for pool tests."
-                            }
-                        }
-                    }
-                    $selected = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($pool))
-                    foreach ($file in 'agent37.host','agent37.shared','agent37.light') {
-                        if ($selected -cnotmatch '\A[0-9a-f]{64}\z' -or
-                            [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes((Join-Path $companion $file))) -cne $selected) {
-                            throw "Pool preview markers do not match."
-                        }
-                    }
-                } elseif (Test-Path -LiteralPath (Join-Path $bin 'agent37.pool')) {
-                    throw "Use a clean output directory before switching away from the pool preview."
-                }
-                foreach ($name in 'koru-cloud-prepare.ps1','koru-cloud-setup.ps1','cloud_peer.exe','computer.py','route.py','viewer.py') {
-                    Copy-Item -LiteralPath (Join-Path $companion $name) -Destination $bin -Force
-                }
-                if (Test-Path -LiteralPath (Join-Path $companion 'move_tools.py')) {
-                    Copy-Item -LiteralPath (Join-Path $companion 'move_tools.py') -Destination $bin -Force
-                    if (Test-Path -LiteralPath (Join-Path $companion 'routine_transfer.py')) {
-                        Copy-Item -LiteralPath (Join-Path $companion 'routine_transfer.py') -Destination $bin -Force
-                    }
-                }
-                # Keep the operator's optional destination available after a
-                # clean build. Never copy an active Bot ticket or a credential.
-                $hostMarker = Join-Path $companion 'agent37.host'
-                $shared = Join-Path $companion 'agent37.shared'
-                $destinationFiles = @('agent37-host.json','agent37.host')
-                if ($poolEnabled) { $destinationFiles = @('agent37.pool','agent37.host') }
-                if (Test-Path -LiteralPath $shared) {
-                    # Only stage sharing with a matching host pin and no live
-                    # placements. Never change an active operator's mode.
-                    $pin = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($hostMarker))
-                    if ($pin -cnotmatch '\A[0-9a-f]{64}\z' -or
-                        [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($shared)) -cne $pin) {
-                        throw "The shared Bot host marker does not match this host."
-                    }
-                    $destinationFiles += 'agent37.shared'
-                    $light = Join-Path $companion 'agent37.light'
-                    if ((Test-Path -LiteralPath $light) -and
-                        [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($light)) -ceq $pin) {
-                        $destinationFiles += 'agent37.light'
-                    }
-                }
-                if (Test-Path -LiteralPath $hostMarker) {
-                    foreach ($name in $destinationFiles) {
-                        Copy-Item -LiteralPath (Join-Path $companion $name) -Destination $bin -Force -ErrorAction Stop
-                    }
-                }
-                Copy-Item -LiteralPath (Join-Path $companion 'novnc') -Destination $bin -Recurse -Force
-            }
-            # A placement pins the peer and its ticket. New session helpers
-            # speak the local Agent protocol and must follow its build,
-            # even when this root still uses a previously staged pool.
-            if (Test-Path -LiteralPath (Join-Path $bin 'agent37.pool') -PathType Leaf) {
-                & cargo build --target-dir (Split-Path -Parent $buildBin) -p koru-account-runtime --features bot-session --bin koru-bot-session
-                if ($LASTEXITCODE -ne 0) { throw "The Bot session helper did not build." }
-                if ($isolated) {
-                    Install-BotSessionHelper (Join-Path $buildBin 'koru-bot-session.exe') $bin
-                }
-            }
-            (Get-FileSha256 $agent) | Set-Content -LiteralPath (Join-Path $bin 'preview-agent.sha256') -Encoding ASCII
+            Install-BotSessionHelper (Join-Path $buildBin 'koru-bot-session.exe') $bin
         }
     }
 

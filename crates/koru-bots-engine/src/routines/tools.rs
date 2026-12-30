@@ -280,7 +280,7 @@ pub fn execute(
         return Err(Error::InvalidRequest);
     }
     #[cfg(all(windows, feature = "cloud-bot-preview", not(test)))]
-    let _placement = crate::cloud_route::local(change.bot(), command)?;
+    let _placement = crate::cloud_route::local(db.root.as_deref(), change.bot(), command)?;
     let subject = format!("bot:{}:{}", identity.bot, identity.thread);
     let digest = messages::receipts::digest(call.tool(), call.arguments())?;
     let tx = db.connection.transaction()?;

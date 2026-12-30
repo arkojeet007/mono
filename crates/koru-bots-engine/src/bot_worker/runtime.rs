@@ -363,7 +363,7 @@ pub(super) fn run(
                     // never falls back to another login (D12).
                     let provider = configuration.provider.as_str();
                     #[cfg(all(windows, feature = "cloud-bot-preview"))]
-                    let guard = preview::placement(bootstrap.bot);
+                    let guard = preview::placement(&bootstrap.root, bootstrap.bot);
                     #[cfg(all(windows, feature = "cloud-bot-preview"))]
                     let remote = !matches!(&guard, Ok(p) if p.ticket.is_none());
                     #[cfg(not(all(windows, feature = "cloud-bot-preview")))]

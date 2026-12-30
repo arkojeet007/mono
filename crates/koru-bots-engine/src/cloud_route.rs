@@ -6,25 +6,31 @@ use crate::{
     bot_worker::runtime::preview::{Placement, authenticate, placement},
     person,
 };
-use std::io::{Read, Write};
+use std::{
+    io::{Read, Write},
+    path::{Path, PathBuf},
+};
 use uuid::Uuid;
 
-fn marker(bot: Uuid, command: Uuid) -> std::io::Result<std::path::PathBuf> {
-    Ok(std::env::current_exe()?
-        .with_file_name(format!("vm-{}.commands", bot.simple()))
-        .join(command.simple().to_string()))
+fn marker(root: &Path, bot: Uuid, command: Uuid) -> PathBuf {
+    koru_agent_accounts::cloud_routes::state_dir(root)
+        .join(format!("vm-{}.commands", bot.simple()))
+        .join(command.simple().to_string())
 }
 
-pub(crate) fn local(bot: Uuid, id: Uuid) -> Result<Placement, Error> {
-    let guard = placement(bot).map_err(|_| Error::EngineUnavailable)?;
+pub(crate) fn local(root: Option<&Path>, bot: Uuid, id: Uuid) -> Result<Option<Placement>, Error> {
+    let Some(root) = root else {
+        return Ok(None);
+    };
+    let guard = placement(root, bot).map_err(|_| Error::EngineUnavailable)?;
     if guard.ticket.is_some()
-        || marker(bot, id)
-            .and_then(|p| p.try_exists())
+        || marker(root, bot, id)
+            .try_exists()
             .map_err(|_| Error::EngineUnavailable)?
     {
         return Err(Error::EngineUnavailable);
     }
-    Ok(guard)
+    Ok(Some(guard))
 }
 
 // Local controls must not report a paused or archived Bot while the
@@ -33,10 +39,13 @@ pub(crate) fn guard_changes(
     db: &crate::Database,
     req: &person::Request,
 ) -> Result<Vec<Placement>, Error> {
+    let Some(root) = db.root.as_deref() else {
+        return Ok(vec![]);
+    };
     use person::{Change, Command};
     let mut guards = vec![];
     let mut guard = |bot| -> Result<(), Error> {
-        let p = placement(bot).map_err(|_| Error::EngineUnavailable)?;
+        let p = placement(root, bot).map_err(|_| Error::EngineUnavailable)?;
         if let Some(ticket) = &p.ticket {
             if matches!(
                 req.command,
@@ -110,6 +119,9 @@ use koru_agent_accounts::cloud_routes::Route;
 /// Reconcile placements before showing the Inbox, including the first read
 /// after starting Koru and the first read after moving back to this device.
 pub(crate) fn reconcile(db: &mut crate::Database, req: &person::Request) -> Result<(), Error> {
+    let Some(root) = db.root.clone() else {
+        return Ok(());
+    };
     use person::{Command, Query};
     if !matches!(
         req.command,
@@ -133,7 +145,7 @@ pub(crate) fn reconcile(db: &mut crate::Database, req: &person::Request) -> Resu
         bots.insert(Uuid::parse_str(&id?).map_err(|_| Error::StorageUnavailable)?);
     }
     for bot in bots {
-        let guard = placement(bot).map_err(|_| Error::EngineUnavailable)?;
+        let guard = placement(&root, bot).map_err(|_| Error::EngineUnavailable)?;
         let route = guard.ticket.as_ref().map(|t| t.route());
         if db.cloud_inbox.get(&bot).map(|p| p.route) != route {
             db.cloud_inbox.remove(&bot);
@@ -147,7 +159,10 @@ pub(crate) fn reconcile(db: &mut crate::Database, req: &person::Request) -> Resu
     Ok(())
 }
 
-pub(crate) fn remote(req: &person::Request) -> Option<Result<(Route, person::Reply), Error>> {
+pub(crate) fn remote(
+    root: &Path,
+    req: &person::Request,
+) -> Option<Result<(Route, person::Reply), Error>> {
     use crate::cloud_requests::{Destinations, metrics_routine, routine_bot};
     static ROUTES: std::sync::Mutex<Destinations> = std::sync::Mutex::new(Destinations::new());
     let metrics = metrics_routine(&req.command);
@@ -162,7 +177,7 @@ pub(crate) fn remote(req: &person::Request) -> Option<Result<(Route, person::Rep
     } else {
         routine_bot(&req.command)?
     };
-    let Ok(guard) = placement(bot) else {
+    let Ok(guard) = placement(root, bot) else {
         return Some(Err(Error::EngineUnavailable));
     };
     let ticket = guard.ticket.as_ref()?;
@@ -178,11 +193,11 @@ pub(crate) fn remote(req: &person::Request) -> Option<Result<(Route, person::Rep
         if packet.len() > 65536 {
             return Ok(Err(Error::InvalidRequest));
         }
-        let mut stream = authenticate(ticket, b"routine")?;
+        let mut stream = authenticate(root, ticket, b"routine")?;
         if let person::Command::Routine { id, .. } = &req.command {
             // A replay after a manual return must never create a second
             // schedule on Windows, even when the first reply was lost.
-            let path = marker(bot, *id)?;
+            let path = marker(root, bot, *id);
             std::fs::create_dir_all(path.parent().unwrap())?;
             std::fs::OpenOptions::new()
                 .create(true)

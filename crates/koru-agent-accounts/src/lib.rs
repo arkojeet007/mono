@@ -32,7 +32,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-#[cfg(windows)]
 pub mod cloud_routes;
 mod home;
 pub mod live_usage;

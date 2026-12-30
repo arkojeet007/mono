@@ -1118,7 +1118,8 @@ pub fn handle(
             #[cfg(all(windows, feature = "cloud-bot-preview", not(test)))]
             if !receipt.replayed
                 && envelope.thread.is_some()
-                && let Ok(guard) = crate::bot_worker::runtime::preview::placement(envelope.to)
+                && let Some(root) = db.root.as_deref()
+                && let Ok(guard) = crate::bot_worker::runtime::preview::placement(root, envelope.to)
                 && let Some(ticket) = &guard.ticket
                 && ticket.bot == envelope.to
                 && ticket.owner.to_string() == who.owner

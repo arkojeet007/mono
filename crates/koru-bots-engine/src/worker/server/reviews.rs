@@ -10,14 +10,18 @@ use crate::{
     routines::review,
 };
 use koru_agent_accounts::cloud_routes::Route;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::{
+    path::Path,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 pub(super) struct Change(Route, u64, Update);
 
 impl Change {
     pub fn apply(self, db: &mut Database) {
         let Self(route, version, update) = self;
-        if let Ok(guard) = placement(route.bot)
+        if let Some(root) = db.root.as_deref()
+            && let Ok(guard) = placement(root, route.bot)
             && guard.ticket.as_ref().is_some_and(|t| t.route() == route)
         {
             db.apply_reviews(route, version, update);
@@ -26,13 +30,14 @@ impl Change {
 }
 
 pub(super) fn forward(
+    root: &Path,
     req: &Request,
     actor: &mpsc::SyncSender<ActorCommand>,
     send: impl FnOnce(Reply),
 ) -> bool {
     static VERSION: AtomicU64 = AtomicU64::new(1);
     let version = VERSION.fetch_add(1, Ordering::Relaxed);
-    let Some(result) = remote(req) else {
+    let Some(result) = remote(root, req) else {
         return false;
     };
     let (route, reply) = match result {
@@ -50,7 +55,7 @@ pub(super) fn forward(
             profile: None,
             command: Command::Read { query },
         };
-        let (current, reply) = remote(&request).ok_or(Error::EngineUnavailable)??;
+        let (current, reply) = remote(root, &request).ok_or(Error::EngineUnavailable)??;
         if current != route {
             return Err(Error::EngineUnavailable);
         }

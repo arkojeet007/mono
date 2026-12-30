@@ -165,24 +165,18 @@ impl MainView {
 
     pub(in crate::mainview) fn current_cloud_pods(&self) -> &[BotPod] {
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
-        {
-            self.cloud_watch.routes.pods(&self.account_state)
+        if crate::bots::cloud_enabled() {
+            return self.cloud_watch.routes.pods(&self.account_state);
         }
-        #[cfg(not(all(windows, feature = "cloud-bot-preview")))]
-        {
-            &[]
-        }
+        &[]
     }
 
     fn can_manage_cloud_billing(&self) -> bool {
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
-        {
-            self.offers_pod_plans()
+        if crate::bots::cloud_enabled() {
+            return self.offers_pod_plans();
         }
-        #[cfg(not(all(windows, feature = "cloud-bot-preview")))]
-        {
-            false
-        }
+        false
     }
 
     fn bot_is_light_hosted(&self, bot: Uuid) -> bool {

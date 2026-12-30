@@ -9,7 +9,19 @@ description = "Account session and Profile-scoped enrollment state machines with
 
 [features]
 test-support = []
-bot-session = ["dep:koru-channel", "dep:koru-ipc", "tokio/io-std", "tokio/io-util"]
+bot-session = [
+    "dep:flate2",
+    "dep:hmac",
+    "dep:iroh",
+    "dep:koru-agent-accounts",
+    "dep:koru-channel",
+    "dep:koru-ipc",
+    "dep:reqwest",
+    "dep:toml",
+    "tokio/io-std",
+    "tokio/io-util",
+    "tokio/process",
+]
 
 [[bin]]
 name = "koru-bot-session"
@@ -17,8 +29,14 @@ path = "src/bin/bot_session.rs"
 required-features = ["bot-session"]
 
 [dependencies]
+flate2 = { workspace = true, optional = true }
+hmac = { workspace = true, optional = true }
+iroh = { workspace = true, optional = true }
+koru-agent-accounts = { path = "../koru-agent-accounts", optional = true }
 koru-channel = { path = "../koru-channel", optional = true }
 koru-ipc = { path = "../koru-ipc", optional = true }
+reqwest = { workspace = true, optional = true }
+toml = { workspace = true, optional = true }
 koru-account-client = { path = "../koru-account-client" }
 koru-account-core = { path = "../koru-account-core" }
 koru-account-wire = { path = "../koru-account-wire" }
@@ -48,6 +66,13 @@ tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
 zeroize.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [dev-dependencies]
 tempfile.workspace = true

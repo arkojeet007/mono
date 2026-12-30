@@ -1454,7 +1454,7 @@ impl BotView {
         let routines = self.routines_pass() || bot_changed;
         let artifacts = self.artifacts_pass();
         #[cfg(all(windows, feature = "cloud-bot-preview"))]
-        let profile = self.profile_pass();
+        let profile = crate::bots::cloud_enabled() && self.profile_pass();
         #[cfg(not(all(windows, feature = "cloud-bot-preview")))]
         let profile = false;
 

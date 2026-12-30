@@ -196,10 +196,9 @@ fn failure() -> ProviderFailure {
         ProviderDiagnostic::Io,
     )
 }
-pub(crate) fn placement(bot: Uuid) -> Result<Placement, ()> {
-    let base = std::env::current_exe()
-        .map_err(|_| ())?
-        .with_file_name(format!("vm-{}", bot.simple()));
+pub(crate) fn placement_in_dir(dir: &std::path::Path, bot: Uuid) -> Result<Placement, ()> {
+    fs::create_dir_all(dir).map_err(|_| ())?;
+    let base = dir.join(format!("vm-{}", bot.simple()));
     let guard = fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -208,20 +207,36 @@ pub(crate) fn placement(bot: Uuid) -> Result<Placement, ()> {
         .open(base.with_extension("lock"))
         .map_err(|_| ())?;
     guard.try_lock_shared().map_err(|_| ())?;
-    let ticket = read_ticket(bot, &base)?;
+    let ticket = read_ticket(bot, dir, &base)?;
     Ok(Placement {
         _guard: guard,
         ticket,
     })
 }
 
-fn read_ticket(bot: Uuid, base: &std::path::Path) -> Result<Option<Ticket>, ()> {
+#[allow(dead_code)] // Example `preview_chat` compiles this file by `#[path]`.
+pub(crate) fn placement(root: &std::path::Path, bot: Uuid) -> Result<Placement, ()> {
+    placement_in_dir(&koru_agent_accounts::cloud_routes::state_dir(root), bot)
+}
+
+fn read_ticket(
+    bot: Uuid,
+    dir: &std::path::Path,
+    base: &std::path::Path,
+) -> Result<Option<Ticket>, ()> {
     match fs::File::open(base.with_extension("json")) {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Ok(f) => {
             let mut bytes = Vec::new();
             f.take(2049).read_to_end(&mut bytes).map_err(|_| ())?;
             let ticket = Ticket::decode(bot, &bytes)?;
+            let host = Host::read_or_pool(dir).map_err(|_| ())?;
+            if host == Host::Pool {
+                if !ticket.remote {
+                    return Err(());
+                }
+                return Ok(Some(ticket));
+            }
             let selected = base.with_extension("pilot").try_exists().map_err(|_| ())?;
             if ticket.remote != selected
                 && !(ticket.remote
@@ -277,6 +292,7 @@ impl ManagedProviderFactory for Router {
             });
         Ok(ManagedProvider {
             control: Box::new(Guest {
+                root: self.root.clone(),
                 owner_chat: ticket.owner_chat(self.bot, self.thread, self.conversation),
                 room: ticket.room(self.bot, self.thread, self.conversation),
                 full_access: Box::new(move || {
@@ -376,18 +392,21 @@ fn unique_route(
 
 // Authenticate both ends before any text leaves the worker. Use independent
 // challenges so a captured client proof cannot be used on a new connection.
-pub(crate) fn authenticate(ticket: &Ticket, purpose: &[u8]) -> std::io::Result<TcpStream> {
+pub(crate) fn authenticate_in_dir(
+    dir: &std::path::Path,
+    ticket: &Ticket,
+    purpose: &[u8],
+) -> std::io::Result<TcpStream> {
     // A pooled worker can outlive its connection. Recheck the local fence
     // before dialing. The operator checks expiry and revocation at admission.
-    let base = std::env::current_exe()?.with_file_name(format!("vm-{}", ticket.bot.simple()));
-    let dir = base.parent().ok_or(ErrorKind::NotFound)?;
+    let base = dir.join(format!("vm-{}", ticket.bot.simple()));
     unique_route(
         ticket,
-        Host::read(dir)?,
+        Host::read_or_pool(dir)?,
         fs::read_dir(dir)?.map(|entry| entry.map(|e| e.file_name())),
         |bot| {
             let base = dir.join(format!("vm-{}", bot.simple()));
-            match read_ticket(bot, &base) {
+            match read_ticket(bot, dir, &base) {
                 Ok(Some(t)) => Some(t.route()),
                 Err(()) => {
                     let mut bytes = Vec::new();
@@ -402,7 +421,7 @@ pub(crate) fn authenticate(ticket: &Ticket, purpose: &[u8]) -> std::io::Result<T
             }
         },
     )?;
-    if read_ticket(ticket.bot, &base).ok().flatten().as_ref() != Some(ticket) {
+    if read_ticket(ticket.bot, dir, &base).ok().flatten().as_ref() != Some(ticket) {
         return Err(ErrorKind::PermissionDenied.into());
     }
     let mut socket = TcpStream::connect_timeout(
@@ -413,6 +432,18 @@ pub(crate) fn authenticate(ticket: &Ticket, purpose: &[u8]) -> std::io::Result<T
     socket.set_read_timeout(Some(Duration::from_secs(4)))?;
     handshake(&mut socket, ticket, purpose, Uuid::new_v4())?;
     Ok(socket)
+}
+
+pub(crate) fn authenticate(
+    root: &std::path::Path,
+    ticket: &Ticket,
+    purpose: &[u8],
+) -> std::io::Result<TcpStream> {
+    authenticate_in_dir(
+        &koru_agent_accounts::cloud_routes::state_dir(root),
+        ticket,
+        purpose,
+    )
 }
 
 fn handshake(
@@ -445,6 +476,7 @@ fn handshake(
 }
 
 struct Guest {
+    root: Option<std::path::PathBuf>,
     owner_chat: bool,
     room: bool,
     chat_model: Option<String>,
@@ -529,6 +561,20 @@ impl PendingApproval {
 const TURN_TIMEOUT: Duration = Duration::from_secs(320);
 
 impl Guest {
+    fn auth(&self, purpose: &[u8]) -> Result<TcpStream, ProviderFailure> {
+        let result = match self.root.as_deref() {
+            Some(root) => authenticate(root, &self.ticket, purpose),
+            None => std::env::current_exe()
+                .and_then(|exe| {
+                    exe.parent()
+                        .ok_or_else(|| std::io::Error::from(ErrorKind::NotFound))
+                        .map(std::path::Path::to_path_buf)
+                })
+                .and_then(|dir| authenticate_in_dir(&dir, &self.ticket, purpose)),
+        };
+        result.map_err(|_| failure())
+    }
+
     fn turn_failure(
         &self,
         turn: AgentTurnId,
@@ -990,7 +1036,7 @@ impl AgentControl for Guest {
             {
                 // Require the same live placement proof as private sends.
                 // The Room action itself stays inside the local turn boundary.
-                drop(authenticate(&self.ticket, b"worker").map_err(|_| failure())?);
+                drop(self.auth(b"worker")?);
                 self.outbound = Some(request);
                 return Ok(());
             }
@@ -1010,7 +1056,7 @@ impl AgentControl for Guest {
             {
                 // A stale ticket cannot authorize a send. Release the probe
                 // before the local Door can wake another Bot.
-                let mut probe = authenticate(&self.ticket, b"worker").map_err(|_| failure())?;
+                let mut probe = self.auth(b"worker")?;
                 if let Some(old) = value.get("supersedes") {
                     // Local Door handles this command. Forward only the Stop
                     // and wait for the operator to register it.
@@ -1038,7 +1084,7 @@ impl AgentControl for Guest {
             }
             value
         };
-        let mut socket = authenticate(&self.ticket, b"worker").map_err(|_| failure())?;
+        let mut socket = self.auth(b"worker")?;
         writeln!(socket, "{value}").map_err(|_| failure())?;
         self.socket = Some(socket);
         Ok(())

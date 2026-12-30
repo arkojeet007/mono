@@ -34,13 +34,13 @@ pub(super) fn load_pods((scope, account): (u64, String)) -> Option<Vec<koru_agen
     let exe = std::env::current_exe()
         .ok()?
         .with_file_name("koru-bot-session.exe");
-    let output = Command::new(exe)
-        .arg("pods")
+    let mut cmd = Command::new(exe);
+    cmd.arg("pods")
         .arg(scope.to_string())
         .arg(account)
-        .creation_flags(0x08000000)
-        .output()
-        .ok()?;
+        .creation_flags(0x08000000);
+    crate::cloud_desktop::routes::apply_bot_session_env(&mut cmd);
+    let output = cmd.output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -273,9 +273,9 @@ fn read(bot: &Bot, profile: Uuid) -> Result<String> {
     // A failed session can leave an interrupted turn. Permit return only
     // for an already held route, even if that turn prevents a new move.
     {
-        let ticket = std::env::current_exe()
-            .map_err(|_| UNAVAILABLE)?
-            .with_file_name(format!("vm-{}.json", bot.id.as_uuid().simple()));
+        let root = crate::cloud_desktop::routes::active_root().ok_or(UNAVAILABLE)?;
+        let ticket = koru_agent_accounts::cloud_routes::state_dir(&root)
+            .join(format!("vm-{}.json", bot.id.as_uuid().simple()));
         if ticket.try_exists().map_err(|_| UNAVAILABLE)? {
             return Ok(format!("r1.{}", bot.id.as_uuid().simple()));
         }
@@ -340,16 +340,16 @@ struct Offer {
 fn available_tools(kind: &str) -> Option<String> {
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
-    let exe = std::env::current_exe().ok()?;
-    let out = Command::new("python")
-        .args(["-I", "-B"])
-        .arg(exe.with_file_name("route.py"))
-        .args(["--move-tools", kind])
+    let exe = std::env::current_exe()
+        .ok()?
+        .with_file_name("koru-bot-session.exe");
+    let mut cmd = Command::new(exe);
+    cmd.args(["move-tools", kind])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
-        .creation_flags(0x08000000)
-        .output()
-        .ok()?;
+        .creation_flags(0x08000000);
+    crate::cloud_desktop::routes::apply_bot_session_env(&mut cmd);
+    let out = cmd.output().ok()?;
     if !out.status.success() || out.stdout.len() > 65536 {
         return None;
     }

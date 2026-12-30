@@ -134,7 +134,9 @@ pub(crate) const THIS_DEVICE: Key = Key::surface(SURFACE, "this-device");
 pub(crate) const CLOUD: Key = Key::surface(SURFACE, "cloud");
 const VIEW_PLANS: Key = Key::surface(SURFACE, "view-pod-plans");
 const SUBSCRIBE_POD: Key = Key::surface(SURFACE, "subscribe-pod");
-pub(super) const CLOUD_AVAILABLE: bool = cfg!(all(windows, feature = "cloud-bot-preview"));
+pub(super) fn cloud_available() -> bool {
+    crate::bots::cloud_enabled()
+}
 pub(crate) const LOCAL_NOTE: Key = Key::surface(SURFACE, "local-note");
 pub(crate) const CLOUD_NOTE: Key = Key::surface(SURFACE, "cloud-note");
 /// *Join the waitlist*, after the cloud note (Steven, 2026-12-03).
@@ -1032,7 +1034,7 @@ impl NewBotDialog {
                 self.words(Words::BotsNewBotLocalNote)
             }, Ink::Secondary,
         ));
-        if CLOUD_AVAILABLE {
+        if cloud_available() {
             track
         } else {
             track.child(cloud_note(self.lang))
@@ -1805,11 +1807,15 @@ impl NewBotDialog {
             k if k == START_OVER => self.host.perform_create(Act::StartOver),
             k if k == CREATE => self.host.perform_create(Act::Create),
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
-            k if k == CLOUD && !self.cloud => return Outcome::ChooseCloud,
+            k if cloud_available() && k == CLOUD && !self.cloud => return Outcome::ChooseCloud,
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
-            k if self.cloud && self.checkout && k == VIEW_PLANS => return Outcome::ViewPodPlans,
+            k if cloud_available() && self.cloud && self.checkout && k == VIEW_PLANS => {
+                return Outcome::ViewPodPlans;
+            }
             #[cfg(all(windows, feature = "cloud-bot-preview"))]
-            k if self.cloud && self.checkout && k == SUBSCRIBE_POD => return Outcome::Subscribe,
+            k if cloud_available() && self.cloud && self.checkout && k == SUBSCRIBE_POD => {
+                return Outcome::Subscribe;
+            }
             k if k == THIS_DEVICE && self.cloud => {
                 self.cloud = false;
                 true
@@ -2168,11 +2174,12 @@ pub(super) fn device_track(lang: Lang, interactive: bool, cloud: bool, can_selec
     } else {
         device.semantics(Role::Group)
     };
-    let available = CLOUD_AVAILABLE && can_select;
+    let cloud_on = cloud_available();
+    let available = cloud_on && can_select;
     let remote = segment(
         "New bot cloud",
         CLOUD,
-        if cloud || CLOUD_AVAILABLE {
+        if cloud || cloud_on {
             icons::CLOUD
         } else {
             icons::CLOUD_SLASH
@@ -2187,7 +2194,7 @@ pub(super) fn device_track(lang: Lang, interactive: bool, cloud: bool, can_selec
     } else {
         Role::Button
     })
-    .name(if cloud || CLOUD_AVAILABLE {
+    .name(if cloud || cloud_on {
         Words::BotsNewBotCloud
     } else {
         Words::BotsNewBotCloudUnavailable
