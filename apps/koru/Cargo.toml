@@ -80,6 +80,8 @@ koru-channel = { path = "../../crates/koru-channel" }
 koru-autostart = { path = "../../crates/koru-autostart" }
 koru-log = { path = "../../crates/koru-log" }
 koru-env = { path = "../../crates/koru-env" }
+# Telling browsers where the web-clip helper is, at start (web clipper §8).
+koru-browser-host = { path = "../../crates/koru-browser-host" }
 # The support chat's web surface. The one product binary that links wry,
 # through this crate and nothing else (ADR-276).
 koru-webview = { path = "../../crates/koru-webview" }

@@ -693,7 +693,7 @@ fn the_two_version_numbers_are_not_the_same_declaration() {
     // 51 for optional `owner_display_name` on `CreateProfile`, browser email
     // sign-in and desktop checkout handoff, Launcher at 53, and the combined
     // Launcher and Cloud Bots protocol after the two branches merged.
-    assert_eq!(PROTOCOL_VERSION, 57);
+    assert_eq!(PROTOCOL_VERSION, 58);
     assert_eq!(FRAME_VERSION, 1);
 }
 

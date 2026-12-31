@@ -242,6 +242,9 @@ try {
     $packages = @(
         "-p", "koru-agent",
         "-p", "koru",
+        # The web clipper's helper, always: a browser starts the koru-clip
+        # beside the Agent that registered it.
+        "-p", "koru-clip",
         "-p", "koru-voice-worker",
         # The Store's sibling, resolved beside koru-agent like the voice worker,
         # with recognition: the launcher has set ORT_LIB_PATH to the ONNX

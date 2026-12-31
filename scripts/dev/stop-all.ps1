@@ -70,6 +70,7 @@ Stop-KoruProcessGroup "koru-ai-chat" "Koru AI window (retired image)" $true
 Stop-KoruProcessGroup "koru-session-host" "Session Host (retired image)" $false
 Stop-KoruProcessGroup "koru-api-gateway" "API Gateway (retired image)" $false
 Stop-KoruProcessGroup "koru-mcp" "MCP" $false
+Stop-KoruProcessGroup "koru-clip" "web-clip helper" $false
 Stop-KoruProcessGroup "koru-store-server" "diagnostic Store host" $false
 if ($failed) {
     exit 1

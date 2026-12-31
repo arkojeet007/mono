@@ -33,6 +33,7 @@
 //! In memory only. Nothing that describes what is *running* belongs on a disk.
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use koru_store_core::ids::{ProfileId, WorkspaceId};
 
@@ -79,6 +80,19 @@ pub struct Registry {
     /// One counter for both stamps, so an `Active` and a connection can always
     /// be ordered against each other.
     seq: u64,
+    /// The workspace in front, and since when this Agent has known it — what
+    /// [`Self::clip_target`] answers. Refreshed after every change below.
+    front: Option<(ProfileId, WorkspaceId, Instant)>,
+}
+
+/// The web clipper's answer: the workspace last brought to the front, and
+/// how long it has been (web clipper TECHNICAL §10; D14).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ClipTarget {
+    pub profile: ProfileId,
+    pub workspace: WorkspaceId,
+    pub workspace_name: String,
+    pub settled_for: Duration,
 }
 
 impl Registry {
@@ -144,6 +158,7 @@ impl Registry {
                 pinned,
             },
         );
+        self.refresh_front();
     }
 
     pub fn set_pinned(
@@ -209,6 +224,7 @@ impl Registry {
             shell.profile_name = profile_name.to_owned();
             shell.workspace_name = workspace_name.to_owned();
         }
+        self.refresh_front();
     }
 
     /// Attach the transport-authenticated pid when its accept event arrives.
@@ -228,11 +244,45 @@ impl Registry {
         if let Some(shell) = self.entries.get_mut(&connection) {
             shell.active_seq = seq;
         }
+        self.refresh_front();
     }
 
     /// The socket ended. Clean close, crash or kill — all the same.
     pub fn gone(&mut self, connection: ConnectionId) -> bool {
-        self.entries.remove(&connection).is_some()
+        let gone = self.entries.remove(&connection).is_some();
+        self.refresh_front();
+        gone
+    }
+
+    /// Restart the clock only when the workspace in front is a different one.
+    /// Another window on the same workspace coming forward is not a change of
+    /// destination.
+    fn refresh_front(&mut self) {
+        let now = self
+            .most_recent()
+            .map(|shell| (shell.profile, shell.workspace));
+        match (now, self.front) {
+            (Some(now), Some((profile, workspace, _))) if now == (profile, workspace) => {}
+            (Some((profile, workspace)), _) => {
+                self.front = Some((profile, workspace, Instant::now()));
+            }
+            (None, _) => self.front = None,
+        }
+    }
+
+    /// Where a web clip would go: the workspace last in front, and for how
+    /// long. From memory alone, so it is safe on the event loop. `None` when no
+    /// window has said what it shows. In slice 1 a closed window takes its
+    /// answer with it; remembering one past the window is Increment 7.
+    pub fn clip_target(&self, now: Instant) -> Option<ClipTarget> {
+        let (profile, workspace, since) = self.front?;
+        let shell = self.most_recent()?;
+        Some(ClipTarget {
+            profile,
+            workspace,
+            workspace_name: shell.workspace_name.clone(),
+            settled_for: now.saturating_duration_since(since),
+        })
     }
 
     /// Registered workspace windows — the `Status.shells` count.

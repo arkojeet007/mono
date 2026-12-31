@@ -270,6 +270,42 @@ pub fn genesis_peer(document: DocumentId) -> u64 {
     }
 }
 
+// ---------------------------------------------------- web clips
+
+/// The namespace every `V1` *Web clips* page id is derived in (web clipper
+/// TECHNICAL §7, "Web clips: a derived id"; [ADR-000-webclipsidentity]).
+///
+/// **`V1` names the derivation, not a format**, as [`PAGE_DOCUMENT_NS_V1`]
+/// does. It is its own namespace so that no Web clips id can equal a task
+/// page's id, whatever the two inputs are.
+///
+/// [ADR-000-webclipsidentity]: ../../../docs/decisions/ADR-000-webclipsidentity.md
+pub const WEB_CLIPS_DOCUMENT_NS_V1: Uuid = uuid::uuid!("cb560243-c8ca-4dcb-8fa8-fe8c2374be5b");
+
+/// The id of generation `generation` of `workspace`'s **Web clips** page, the
+/// page browser clips are saved under.
+///
+/// `UUIDv5(WEB_CLIPS_DOCUMENT_NS_V1, "{workspace}|{generation}")`, the
+/// workspace id in its hyphenated storage form and the generation in decimal.
+/// **The second exception to [ADR-39]'s rule that ids are minted**, made for
+/// the reason [`page_document_id`] is: two devices that save their first clip
+/// into one workspace while offline must create *one* page, so both derive its
+/// id, and [`WorkspaceDoc::page_genesis`] writes identical bytes on both. It
+/// derives from the workspace's id and a counter, never from a path, a folder,
+/// a machine or a name.
+///
+/// Which generation is in use is not recorded anywhere: the caller takes the
+/// lowest one that is neither in Trash, removed for good, living in another
+/// workspace, nor once held and let go (TECHNICAL §7). A removed id is never
+/// listed again, because its purge event outlives the list entry.
+///
+/// [ADR-39]: ../../../docs/decisions/ADR-026-050.md#adr-39-identity--identity-is-client-minted-document-scoped-and-cloud-ready
+/// [`WorkspaceDoc::page_genesis`]: crate::schema::WorkspaceDoc::page_genesis
+pub fn web_clips_document_id(workspace: WorkspaceId, generation: u64) -> DocumentId {
+    let name = format!("{workspace}|{generation}");
+    DocumentId::from_uuid(Uuid::new_v5(&WEB_CLIPS_DOCUMENT_NS_V1, name.as_bytes()))
+}
+
 // ---------------------------------------------------- reading documents
 
 /// The namespace every `V1` reading-document id is derived in (OCR
@@ -567,6 +603,64 @@ mod tests {
     fn ids_round_trip_through_storage() {
         let id = NodeId::new();
         assert_eq!(NodeId::parse(&id.to_storage()), Some(id));
+    }
+
+    /// The derivation is pinned to vectors computed independently of this
+    /// crate (Python's `uuid.uuid5` over `"{workspace}|{generation}"`), so a
+    /// change to it fails here before two devices disagree.
+    #[test]
+    fn a_web_clips_id_is_derived_from_its_workspace_and_generation_alone() {
+        let workspace = WorkspaceId::from_uuid(uuid::uuid!("44444444-4444-4444-8444-444444444444"));
+        for (generation, expected) in [
+            (0, "c1698ece-2685-5c41-a75b-41d714be8651"),
+            (1, "1589e9b6-b397-5b88-a759-787c20f71401"),
+            (1000, "9c22d7b7-de4f-5240-b741-5bc11dc75ee5"),
+        ] {
+            assert_eq!(
+                web_clips_document_id(workspace, generation).to_storage(),
+                expected
+            );
+        }
+        assert_eq!(
+            web_clips_document_id(workspace, 0),
+            web_clips_document_id(workspace, 0)
+        );
+        assert_ne!(
+            web_clips_document_id(workspace, 0),
+            web_clips_document_id(WorkspaceId::new(), 0),
+            "another workspace, another page"
+        );
+    }
+
+    /// Two devices that create the same Web clips page write the same bytes,
+    /// so the second import changes nothing (TECHNICAL §7).
+    #[test]
+    fn two_builds_of_a_web_clips_genesis_are_byte_identical() {
+        let workspace = WorkspaceId::new();
+        let id = web_clips_document_id(workspace, 0);
+        let one = crate::schema::WorkspaceDoc::page_genesis(workspace, id)
+            .unwrap()
+            .export_snapshot()
+            .unwrap();
+        let two = crate::schema::WorkspaceDoc::page_genesis(workspace, id)
+            .unwrap()
+            .export_snapshot()
+            .unwrap();
+        assert_eq!(one, two);
+    }
+
+    /// Its own namespace: no task page's id is a Web clips id.
+    #[test]
+    fn a_web_clips_id_is_never_a_page_document_id() {
+        let workspace = WorkspaceId::new();
+        let clips: std::collections::HashSet<_> = (0..64)
+            .map(|g| web_clips_document_id(workspace, g))
+            .collect();
+        for bucket in Bucket::ALL {
+            for g in 0..64 {
+                assert!(!clips.contains(&page_document_id(workspace, PageKey::Bucket(bucket), g)));
+            }
+        }
     }
 
     #[test]

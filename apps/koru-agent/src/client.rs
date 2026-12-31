@@ -154,6 +154,9 @@ pub fn status(paths: &Paths) -> Result<(), String> {
             Err("the agent answered status with a first-party grant".into())
         }
         Response::Ok => Err("the agent answered a status question with `ok`".into()),
+        Response::ClipTarget { .. } => {
+            Err("the agent answered status with a web clip's destination".into())
+        }
         Response::NotificationControl { .. } => {
             Err("the agent answered status with notification control state".into())
         }

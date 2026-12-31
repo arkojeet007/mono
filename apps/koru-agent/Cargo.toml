@@ -30,6 +30,8 @@ koru-socials-publisher = { path = "../../crates/koru-socials-publisher" }
 koru-features = { path = "../../crates/koru-features" }
 koru-account-runtime = { path = "../../crates/koru-account-runtime" }
 koru-env = { path = "../../crates/koru-env" }
+# Telling browsers where the web-clip helper is, at start (web clipper §8).
+koru-browser-host = { path = "../../crates/koru-browser-host" }
 # The endpoint, the framing, the blocking listener, and the peer's pid. It
 # cannot start a process — that is this crate's job, because which binary and
 # which channel are knowledge about a product. See ADR-105.

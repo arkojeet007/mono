@@ -392,7 +392,7 @@ try {
         Write-Host "[Koru] stopping shared debug binaries across this checkout's roots before rebuilding"
         # An isolated root runs copies in $bin, but Cargo replaces the
         # originals in $buildBin. Either directory can have a live process.
-        $rootExecutables = 'koru.exe', 'koru-agent.exe', 'koru-read-worker.exe', 'koru-voice-worker.exe', 'koru-mcp.exe'
+        $rootExecutables = 'koru.exe', 'koru-agent.exe', 'koru-read-worker.exe', 'koru-voice-worker.exe', 'koru-mcp.exe', 'koru-clip.exe'
         $rebuildImages = foreach ($directory in (@($bin, $buildBin) | Select-Object -Unique)) {
             foreach ($name in $rootExecutables) {
                 Join-Path $directory $name
@@ -412,7 +412,7 @@ try {
             $env:ORT_LIB_PATH = Join-Path $repo "third-party\sherpa-onnx\1.13.6\sherpa-onnx-v1.13.6-win-x64-static-MT-Release-no-tts-lib\lib"
         }
         $features = 'koru-read-worker/recognition'
-        & cargo build --target-dir (Split-Path -Parent $buildBin) -p koru-agent -p koru -p koru-mcp -p koru-voice-worker -p koru-read-worker --features $features
+        & cargo build --target-dir (Split-Path -Parent $buildBin) -p koru-agent -p koru -p koru-mcp -p koru-clip -p koru-voice-worker -p koru-read-worker --features $features
         if ($LASTEXITCODE -ne 0) {
             throw "the root stack did not build (close any Koru window using this debug binary and retry)"
         }

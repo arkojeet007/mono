@@ -295,3 +295,46 @@ fn foreground_pid_matching_is_unique_or_explicitly_ambiguous() {
         WorkspacePidMatch::Unique(ConnectionId(1))
     );
 }
+
+/// The web clipper's question (TECHNICAL §10, D14): the workspace last in
+/// front, with a clock that restarts only when the workspace changes.
+#[test]
+fn the_clip_target_is_the_workspace_in_front_and_how_long_it_has_been() {
+    use std::time::{Duration, Instant};
+
+    let mut registry = Registry::new();
+    assert!(registry.clip_target(Instant::now()).is_none());
+
+    let profile = ProfileId::new();
+    let (a, b) = (WorkspaceId::new(), WorkspaceId::new());
+    registry.hello_named(ConnectionId(1), None, profile, a, "P", "A");
+    let first = registry
+        .clip_target(Instant::now())
+        .expect("a window said what it shows");
+    assert_eq!((first.workspace, first.workspace_name.as_str()), (a, "A"));
+
+    // A second window on the same workspace coming forward is no change.
+    registry.hello_named(ConnectionId(2), None, profile, a, "P", "A");
+    registry.active(ConnectionId(2));
+    let later = Instant::now() + Duration::from_secs(60);
+    let same = registry.clip_target(later).unwrap();
+    assert_eq!(same.workspace, a);
+    assert!(
+        same.settled_for >= Duration::from_secs(60),
+        "the clock restarted"
+    );
+
+    // Another workspace in front restarts it.
+    registry.hello_named(ConnectionId(3), None, profile, b, "P", "B");
+    registry.active(ConnectionId(3));
+    let moved = registry.clip_target(Instant::now()).unwrap();
+    assert_eq!(moved.workspace, b);
+    assert!(moved.settled_for < Duration::from_secs(60));
+
+    // Its window gone, the answer falls back to the last one still open.
+    registry.gone(ConnectionId(3));
+    assert_eq!(registry.clip_target(Instant::now()).unwrap().workspace, a);
+    registry.gone(ConnectionId(1));
+    registry.gone(ConnectionId(2));
+    assert!(registry.clip_target(Instant::now()).is_none());
+}

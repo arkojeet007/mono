@@ -147,6 +147,10 @@ pub fn run(
     };
     // 1. The claim. Before anything is read, written or spawned.
     let listener = claim_endpoint(&paths)?;
+    // Telling the browsers where the web-clip helper is, on its own thread.
+    // A registration made under KORU_CLIP_REGISTER is put back at exit below.
+    let browser_hosts =
+        koru_browser_host::start(paths.root().to_path_buf(), paths.explicit_root().is_some());
 
     // 2. Who this device is. A file that will not parse is replaced rather than
     //    fatal — see `device.rs`.
@@ -690,6 +694,7 @@ pub fn run(
     // kills the Store a few milliseconds into a shutdown it had agreed to.
     // Bounded; the job object is still the fallback.
     crate::app::finish_quit_stop();
+    browser_hosts.finish();
     ended.map_err(|e| StartError::Failed(e.to_string()))
 }
 

@@ -270,7 +270,10 @@ use serde::{Deserialize, Serialize};
 /// 56 combines the Launcher pushes with the preview's Pod inventory. An
 /// existing 55 preview cannot handle the new Launcher pushes.
 /// 57 includes the signed-in account's active Bot IDs in Pod inventory.
-pub const PROTOCOL_VERSION: u32 = 57;
+/// 58 adds [`Request::ClipTarget`], the web clipper's question of where a
+/// clip goes. An older Agent refuses the hello rather than failing to read
+/// the request, and the helper answers the browser `koru_unavailable`.
+pub const PROTOCOL_VERSION: u32 = 58;
 
 /// The frame version the agent's stream stamps, handed to `koru_ipc::frame`.
 ///
@@ -590,6 +593,12 @@ pub enum Request {
     /// **A question, not a subscription.** Anything that wanted to watch would
     /// need pushes, and there is nothing here worth waking a process for.
     Status,
+    /// Where would a web clip go? The workspace last brought to the front,
+    /// and for how long it has been (web clipper TECHNICAL §10, *Which
+    /// workspace*; D14). Answered with [`Response::ClipTarget`] from the
+    /// window registry alone, with no I/O, so it is safe on the event loop;
+    /// the caller checks the workspace against the catalog on its own thread.
+    ClipTarget,
     StartPairing,
     AcceptLinkCode {
         code: LinkCode,
@@ -876,6 +885,12 @@ pub enum Response {
     ReminderStatus {
         reminders: ReminderDiagnostics,
     },
+    /// Answer to [`Request::ClipTarget`]. `None` when no window has told this
+    /// Agent what it shows.
+    ClipTarget {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<ClipTarget>,
+    },
     /// What a running agent is and what it is holding. Counts rather than
     /// contents: **a shell's profile and workspace are a person's, and a status
     /// line printed into a terminal or pasted into a bug report is not the
@@ -937,6 +952,17 @@ pub enum Response {
         code: String,
         message: String,
     },
+}
+
+/// The workspace a web clip would go to: the one last brought to the front.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipTarget {
+    pub profile: String,
+    pub workspace: String,
+    pub workspace_name: String,
+    /// How long this has been the answer, never longer than the truth: an
+    /// Agent that restarted counts from when the window told it.
+    pub settled_for_ms: u64,
 }
 
 /// A short-lived device-linking secret. It serializes as the underlying text

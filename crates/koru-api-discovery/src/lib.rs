@@ -4,7 +4,7 @@
 //! It cannot launch a process and contains no Store or AI business type.
 
 use std::fmt;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use koru_ipc::Endpoint;
 use serde::{Deserialize, Serialize};
@@ -184,7 +184,22 @@ pub fn connect_at(
     root: &std::path::Path,
     hello: &ClientHello,
 ) -> Result<GatewayHello, DiscoveryError> {
-    connect_to(&gateway_endpoint_at(segment, root)?, hello)
+    connect_at_by(segment, root, hello, Instant::now() + HANDSHAKE_TIMEOUT)
+}
+
+/// [`connect_at`] within the caller's `deadline`.
+///
+/// A caller that has promised an answer by a time (the web clipper's helper
+/// answers the browser within R11's bounds) cannot spend a fixed
+/// [`HANDSHAKE_TIMEOUT`] per read on a gateway that accepted and then stalled.
+/// See [`connect_to_by`].
+pub fn connect_at_by(
+    segment: &str,
+    root: &std::path::Path,
+    hello: &ClientHello,
+    deadline: Instant,
+) -> Result<GatewayHello, DiscoveryError> {
+    connect_to_by(&gateway_endpoint_at(segment, root)?, hello, deadline)
 }
 
 /// Test only whether a root-qualified gateway rendezvous is accepting local
@@ -227,10 +242,41 @@ pub fn connect_to(
     endpoint: &Endpoint,
     hello: &ClientHello,
 ) -> Result<GatewayHello, DiscoveryError> {
-    let mut stream = koru_ipc::connect_timed(endpoint, HANDSHAKE_TIMEOUT)
+    connect_to_by(endpoint, hello, Instant::now() + HANDSHAKE_TIMEOUT)
+}
+
+/// What is left of `deadline`, at most [`HANDSHAKE_TIMEOUT`]; `None` once it
+/// has passed.
+fn handshake_budget(deadline: Instant) -> Option<Duration> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    (!left.is_zero()).then(|| left.min(HANDSHAKE_TIMEOUT))
+}
+
+/// [`connect_to`] within the caller's `deadline`: the handshake's send and
+/// receive timeouts are what remains of it, never more than the
+/// [`HANDSHAKE_TIMEOUT`] every other caller has. The remainder is taken again
+/// before the greeting is read, so a gateway that accepts and then stalls is
+/// given up on by the deadline and not 5 seconds a read later. A deadline
+/// that has passed sends nothing.
+pub fn connect_to_by(
+    endpoint: &Endpoint,
+    hello: &ClientHello,
+    deadline: Instant,
+) -> Result<GatewayHello, DiscoveryError> {
+    let passed = || DiscoveryError::Handshake("the caller's deadline passed".into());
+    let budget = handshake_budget(deadline).ok_or_else(passed)?;
+    let mut stream = koru_ipc::connect_timed(endpoint, budget)
         .map_err(|error| DiscoveryError::NotRunning(error.to_string()))?;
+    koru_ipc::set_timeouts(
+        &stream,
+        Some(handshake_budget(deadline).ok_or_else(passed)?),
+    );
     koru_ipc::frame::write_frame(&mut stream, HANDSHAKE_VERSION, hello)
         .map_err(|error| DiscoveryError::Handshake(error.to_string()))?;
+    koru_ipc::set_timeouts(
+        &stream,
+        Some(handshake_budget(deadline).ok_or_else(passed)?),
+    );
     let (version, response): (u8, GatewayResponse) = koru_ipc::frame::read_frame(&mut stream)
         .map_err(|error| DiscoveryError::Handshake(error.to_string()))?;
     if version != HANDSHAKE_VERSION {
@@ -342,6 +388,65 @@ pub mod server {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A gateway that accepts and never greets is given up on within the
+    /// caller's deadline, not after the 5 seconds a read every other caller
+    /// waits (web clipper PLAN, Increment 1 step 7).
+    #[test]
+    fn a_stalled_greeting_gives_up_within_the_deadline() {
+        let root = tempfile::tempdir().expect("temp root");
+        let segment = "internal-debug";
+        let endpoint = gateway_endpoint_at(segment, root.path()).expect("endpoint");
+        let listener = koru_ipc::Listener::bind(endpoint.clone()).expect("bind");
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let stalled = std::thread::spawn(move || {
+            let stream = listener.accept().expect("accept");
+            let _ = held.recv();
+            drop(stream);
+        });
+        let hello = ClientHello {
+            product: "test".into(),
+            client_version: "1".into(),
+            segment: segment.into(),
+            api_version: 1,
+            requested_scopes: Vec::new(),
+            grant: None,
+        };
+        let budget = Duration::from_millis(100);
+        let started = Instant::now();
+        let answer = connect_to_by(&endpoint, &hello, started + budget);
+        let took = started.elapsed();
+        let _ = release.send(());
+        stalled.join().expect("join");
+        assert!(
+            matches!(answer, Err(DiscoveryError::Handshake(_))),
+            "{answer:?}"
+        );
+        assert!(
+            took < budget + Duration::from_millis(150),
+            "gave up after {took:?}, past its {budget:?} budget"
+        );
+    }
+
+    #[test]
+    fn a_passed_deadline_sends_nothing() {
+        let root = tempfile::tempdir().expect("temp root");
+        let endpoint = gateway_endpoint_at("internal-debug", root.path()).expect("endpoint");
+        let hello = ClientHello {
+            product: "test".into(),
+            client_version: "1".into(),
+            segment: "internal-debug".into(),
+            api_version: 1,
+            requested_scopes: Vec::new(),
+            grant: None,
+        };
+        // Nothing is bound: had it dialled, the error would be NotRunning.
+        let answer = connect_to_by(&endpoint, &hello, Instant::now());
+        assert!(
+            matches!(answer, Err(DiscoveryError::Handshake(_))),
+            "{answer:?}"
+        );
+    }
 
     #[test]
     fn credentials_are_redacted() {

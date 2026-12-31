@@ -1,0 +1,18 @@
+[package]
+rust-version.workspace = true
+name = "koru-clip-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "The web clipper's library: the web-clip-v1 contract, reassembly, the clip's page, Web clips, and its publication. No async runtime."
+
+[dependencies]
+koru-core = { path = "../koru-core" }
+koru-import-markdown = { path = "../koru-import-markdown" }
+base64.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]

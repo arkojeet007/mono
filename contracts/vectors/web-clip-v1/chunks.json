@@ -1,0 +1,361 @@
+{
+  "vectors": "web-clip-v1/chunks",
+  "source": "contracts/web-clip-v1.md §3",
+  "note": "Each case is a message sequence on one port after a hello that was answered ready.",
+  "sequences": [
+    {
+      "case": "K1",
+      "valid": true,
+      "why": "Markdown in three chunks, cut inside a multibyte character; the bytes are joined before they are read as UTF-8.",
+      "messages": [
+        {
+          "type": "begin",
+          "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+          "workspace_id": "44444444-4444-4444-8444-444444444444",
+          "clicked_at": 1798675200000,
+          "kind": "article",
+          "url": "https://example.org/a",
+          "title": "Ein Titel",
+          "lang": "de",
+          "dir": "ltr",
+          "still_loading": false,
+          "text_cut": false,
+          "picture_count": 3
+        },
+        {
+          "type": "chunk",
+          "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+          "part": "markdown",
+          "seq": 0,
+          "data": "IyBFaW4gVGl0ZWwKCsM=",
+          "last": false
+        },
+        {
+          "type": "chunk",
+          "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+          "part": "markdown",
+          "seq": 1,
+          "data": "nGJlciBHcsO2w59lIOKAlCA=",
+          "last": false
+        },
+        {
+          "type": "chunk",
+          "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+          "part": "markdown",
+          "seq": 2,
+          "data": "5pel5pys6Kqe44Gu5paH44CCCg==",
+          "last": true
+        }
+      ],
+      "expect": {
+        "markdown": "# Ein Titel\n\nÜber Größe — 日本語の文。\n"
+      }
+    },
+    {
+      "case": "K2",
+      "valid": true,
+      "why": "An empty part is one chunk with empty data and last.",
+      "messages": [
+        {
+          "type": "begin",
+          "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+          "workspace_id": "44444444-4444-4444-8444-444444444444",
+          "clicked_at": 1798675200000,
+          "kind": "article",
+          "url": "https://example.org/a",
+          "title": "Ein Titel",
+          "lang": "de",
+          "dir": "ltr",
+          "still_loading": false,
+          "text_cut": false,
+          "picture_count": 3
+        },
+        {
+          "type": "chunk",
+          "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+          "part": "markdown",
+          "seq": 0,
+          "data": "",
+          "last": true
+        }
+      ],
+      "expect": {
+        "markdown": ""
+      }
+    },
+    {
+      "case": "K3",
+      "valid": true,
+      "why": "The picture list in two chunks. begin counts three pictures and the list names two: index 1's address was over 8 KiB, so it is counted missing and is not a link (D40).",
+      "messages": [
+        {
+          "type": "begin",
+          "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+          "workspace_id": "44444444-4444-4444-8444-444444444444",
+          "clicked_at": 1798675200000,
+          "kind": "article",
+          "url": "https://example.org/a",
+          "title": "Ein Titel",
+          "lang": "de",
+          "dir": "ltr",
+          "still_loading": false,
+          "text_cut": false,
+          "picture_count": 3
+        },
+        {
+          "type": "chunk",
+          "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+          "part": "picture_list",
+          "seq": 0,
+          "data": "W3siaW5kZXgiOjAsInVybCI6Img=",
+          "last": false
+        },
+        {
+          "type": "chunk",
+          "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+          "part": "picture_list",
+          "seq": 1,
+          "data": "dHRwczovL2V4YW1wbGUub3JnLzAucG5nIiwibG9hZGVkIjp0cnVlfSx7ImluZGV4IjoyLCJ1cmwiOiJodHRwczovL2V4YW1wbGUub3JnLzIud2VicCIsImxvYWRlZCI6ZmFsc2V9XQ==",
+          "last": true
+        }
+      ],
+      "expect": {
+        "pictures": [
+          {
+            "index": 0,
+            "url": "https://example.org/0.png",
+            "loaded": true
+          },
+          {
+            "index": 2,
+            "url": "https://example.org/2.webp",
+            "loaded": false
+          }
+        ],
+        "unlisted": [
+          1
+        ]
+      }
+    },
+    {
+      "case": "K4",
+      "valid": false,
+      "why": "A gap in seq.",
+      "messages": [
+        {
+          "type": "begin",
+          "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+          "workspace_id": "44444444-4444-4444-8444-444444444444",
+          "clicked_at": 1798675200000,
+          "kind": "article",
+          "url": "https://example.org/a",
+          "title": "Ein Titel",
+          "lang": "de",
+          "dir": "ltr",
+          "still_loading": false,
+          "text_cut": false,
+          "picture_count": 3
+        },
+        {
+          "type": "chunk",
+          "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+          "part": "markdown",
+          "seq": 0,
+          "data": "IyBFaW4gVGl0ZWwKCsM=",
+          "last": false
+        },
+        {
+          "type": "chunk",
+          "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+          "part": "markdown",
+          "seq": 2,
+          "data": "5pel5pys6Kqe44Gu5paH44CCCg==",
+          "last": true
+        }
+      ],
+      "expect_code": "protocol"
+    },
+    {
+      "case": "K5",
+      "valid": false,
+      "why": "A repeated seq.",
+      "messages": [
+        {
+          "type": "begin",
+          "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+          "workspace_id": "44444444-4444-4444-8444-444444444444",
+          "clicked_at": 1798675200000,
+          "kind": "article",
+          "url": "https://example.org/a",
+          "title": "Ein Titel",
+          "lang": "de",
+          "dir": "ltr",
+          "still_loading": false,
+          "text_cut": false,
+          "picture_count": 3
+        },
+        {
+          "type": "chunk",
+          "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+          "part": "markdown",
+          "seq": 0,
+          "data": "IyBFaW4gVGl0ZWwKCsM=",
+          "last": false
+        },
+        {
+          "type": "chunk",
+          "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+          "part": "markdown",
+          "seq": 0,
+          "data": "IyBFaW4gVGl0ZWwKCsM=",
+          "last": false
+        }
+      ],
+      "expect_code": "protocol"
+    },
+    {
+      "case": "K6",
+      "valid": false,
+      "why": "A chunk after the part's last.",
+      "messages": [
+        {
+          "type": "begin",
+          "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+          "workspace_id": "44444444-4444-4444-8444-444444444444",
+          "clicked_at": 1798675200000,
+          "kind": "article",
+          "url": "https://example.org/a",
+          "title": "Ein Titel",
+          "lang": "de",
+          "dir": "ltr",
+          "still_loading": false,
+          "text_cut": false,
+          "picture_count": 3
+        },
+        {
+          "type": "chunk",
+          "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+          "part": "markdown",
+          "seq": 0,
+          "data": "",
+          "last": true
+        },
+        {
+          "type": "chunk",
+          "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+          "part": "markdown",
+          "seq": 1,
+          "data": "",
+          "last": true
+        }
+      ],
+      "expect_code": "protocol"
+    },
+    {
+      "case": "K7",
+      "valid": false,
+      "why": "A chunk for another clip.",
+      "messages": [
+        {
+          "type": "begin",
+          "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+          "workspace_id": "44444444-4444-4444-8444-444444444444",
+          "clicked_at": 1798675200000,
+          "kind": "article",
+          "url": "https://example.org/a",
+          "title": "Ein Titel",
+          "lang": "de",
+          "dir": "ltr",
+          "still_loading": false,
+          "text_cut": false,
+          "picture_count": 3
+        },
+        {
+          "type": "chunk",
+          "clip_id": "1d1d1d1d-1d1d-4d1d-9d1d-1d1d1d1d1d1d",
+          "part": "markdown",
+          "seq": 0,
+          "data": "IyBFaW4gVGl0ZWwKCsM=",
+          "last": false
+        }
+      ],
+      "expect_code": "protocol"
+    },
+    {
+      "case": "K8",
+      "valid": false,
+      "why": "Data that is not base64.",
+      "messages": [
+        {
+          "type": "begin",
+          "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+          "workspace_id": "44444444-4444-4444-8444-444444444444",
+          "clicked_at": 1798675200000,
+          "kind": "article",
+          "url": "https://example.org/a",
+          "title": "Ein Titel",
+          "lang": "de",
+          "dir": "ltr",
+          "still_loading": false,
+          "text_cut": false,
+          "picture_count": 3
+        },
+        {
+          "type": "chunk",
+          "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+          "part": "markdown",
+          "seq": 0,
+          "data": "!!!",
+          "last": true
+        }
+      ],
+      "expect_code": "protocol"
+    },
+    {
+      "case": "K9",
+      "valid": false,
+      "why": "A chunk before begin.",
+      "messages": [
+        {
+          "type": "chunk",
+          "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+          "part": "markdown",
+          "seq": 0,
+          "data": "IyBFaW4gVGl0ZWwKCsM=",
+          "last": false
+        }
+      ],
+      "expect_code": "protocol"
+    },
+    {
+      "case": "K10",
+      "valid": false,
+      "why": "Markdown that is not UTF-8 once joined.",
+      "messages": [
+        {
+          "type": "begin",
+          "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+          "workspace_id": "44444444-4444-4444-8444-444444444444",
+          "clicked_at": 1798675200000,
+          "kind": "article",
+          "url": "https://example.org/a",
+          "title": "Ein Titel",
+          "lang": "de",
+          "dir": "ltr",
+          "still_loading": false,
+          "text_cut": false,
+          "picture_count": 3
+        },
+        {
+          "type": "chunk",
+          "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+          "part": "markdown",
+          "seq": 0,
+          "data": "//4=",
+          "last": true
+        }
+      ],
+      "expect_code": "protocol"
+    }
+  ]
+}

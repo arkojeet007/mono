@@ -1,0 +1,31 @@
+[package]
+rust-version.workspace = true
+name = "koru-browser-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Telling browsers where Koru's web-clip helper is: the native-messaging manifests and each browser's pointer at them."
+
+# Small on purpose: `koru` and the Agent call this at every start, and neither
+# should link the clip library to write a registry value. `koru-channel` says
+# whether this is a development build, `koru-env` reads the two registration
+# variables, `serde_json` writes the manifest.
+
+[dependencies]
+koru-channel = { path = "../koru-channel" }
+koru-env = { path = "../koru-env" }
+serde_json.workspace = true
+tracing.workspace = true
+
+# The per-user registry values are Windows-only. The decisions are portable and
+# tested on a fake.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Registry",
+] }
+
+[dev-dependencies]
+tempfile.workspace = true

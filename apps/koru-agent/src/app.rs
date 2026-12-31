@@ -4175,6 +4175,21 @@ impl Agent {
                     ),
                 }
             }
+            Request::ClipTarget => {
+                // From memory alone: the caller checks the workspace against
+                // the catalog on its own thread, never this loop.
+                let target = self
+                    .registry
+                    .clip_target(std::time::Instant::now())
+                    .map(|target| koru_agent_wire::ClipTarget {
+                        profile: target.profile.to_storage(),
+                        workspace: target.workspace.to_storage(),
+                        workspace_name: target.workspace_name,
+                        settled_for_ms: u64::try_from(target.settled_for.as_millis())
+                            .unwrap_or(u64::MAX),
+                    });
+                self.reply(connection, id, Response::ClipTarget { target });
+            }
             Request::Status => {
                 let body = Response::Status {
                     agent_version: env!("CARGO_PKG_VERSION").into(),

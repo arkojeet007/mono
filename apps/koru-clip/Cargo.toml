@@ -1,0 +1,37 @@
+[package]
+rust-version.workspace = true
+name = "koru-clip"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "The helper a browser starts to save a page into Koru (web clipper TECHNICAL §10). One save, then it exits."
+
+[[bin]]
+name = "koru-clip"
+path = "src/main.rs"
+
+[dependencies]
+# The web clipper's library: the contract, the page and the publication.
+clip = { package = "koru-clip-core", path = "../../crates/koru-clip-core" }
+koru-agent-wire = { path = "../../crates/koru-agent-wire" }
+koru-api-client = { path = "../../crates/koru-api-client" }
+koru-browser-host = { path = "../../crates/koru-browser-host" }
+koru-channel = { path = "../../crates/koru-channel" }
+koru-core = { path = "../../crates/koru-core" }
+koru-env = { path = "../../crates/koru-env" }
+koru-i18n = { path = "../../crates/koru-i18n" }
+koru-ipc = { path = "../../crates/koru-ipc" }
+koru-log = { path = "../../crates/koru-log" }
+koru-store-client = { path = "../../crates/koru-store-client" }
+koru-store-core = { path = "../../crates/koru-store-core" }
+koru-store-wire = { path = "../../crates/koru-store-wire" }
+koru-system-locale = { path = "../../crates/koru-system-locale" }
+serde_json.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+# Only to hold the helper's Agent endpoint to the Agent's own rule.
+koru-agent = { path = "../koru-agent" }
+tempfile.workspace = true

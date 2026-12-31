@@ -1,0 +1,556 @@
+{
+  "vectors": "web-clip-v1/messages",
+  "source": "contracts/web-clip-v1.md §4 to §7",
+  "protocol": 1,
+  "note": "Synthetic ids and text only. Every `json` is one message as it travels, before framing. A case with `valid: false` is refused with `expect_code`.",
+  "from_extension": [
+    {
+      "case": "E1",
+      "valid": true,
+      "why": "A first save: no destination yet, nothing to recheck.",
+      "json": {
+        "type": "hello",
+        "protocol": 1,
+        "extension_version": "0.1.0",
+        "browser": "chrome",
+        "purpose": "save",
+        "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+        "recheck": []
+      }
+    },
+    {
+      "case": "E2",
+      "valid": true,
+      "why": "A retry: the clip has a destination and its Store; two withdrawn records ride along (D19). `purpose` absent means save.",
+      "json": {
+        "type": "hello",
+        "protocol": 1,
+        "extension_version": "0.1.0",
+        "browser": "chrome",
+        "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+        "workspace_id": "44444444-4444-4444-8444-444444444444",
+        "koru_store": "store-6f6f6f6f6f6f6f6f",
+        "recheck": [
+          {
+            "clip_id": "1d1d1d1d-1d1d-4d1d-9d1d-1d1d1d1d1d1d",
+            "workspace_id": "44444444-4444-4444-8444-444444444444",
+            "koru_store": "store-6f6f6f6f6f6f6f6f"
+          },
+          {
+            "clip_id": "2d2d2d2d-2d2d-4d2d-ad2d-2d2d2d2d2d2d",
+            "workspace_id": "55555555-5555-4555-9555-555555555555",
+            "koru_store": "store-7a7a7a7a7a7a7a7a"
+          }
+        ]
+      }
+    },
+    {
+      "case": "E3",
+      "valid": true,
+      "why": "Open in Koru is a hello with purpose open on its own port, and nothing follows it (D39).",
+      "json": {
+        "type": "hello",
+        "protocol": 1,
+        "extension_version": "0.1.0",
+        "browser": "chrome",
+        "purpose": "open",
+        "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+        "workspace_id": "44444444-4444-4444-8444-444444444444",
+        "koru_store": "store-6f6f6f6f6f6f6f6f",
+        "recheck": []
+      }
+    },
+    {
+      "case": "E4",
+      "valid": true,
+      "why": "Undo, the same way.",
+      "json": {
+        "type": "hello",
+        "protocol": 1,
+        "extension_version": "0.1.0",
+        "browser": "edge",
+        "purpose": "undo",
+        "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+        "workspace_id": "44444444-4444-4444-8444-444444444444",
+        "koru_store": "store-6f6f6f6f6f6f6f6f",
+        "recheck": []
+      }
+    },
+    {
+      "case": "E5",
+      "valid": true,
+      "why": "An article with every optional fact.",
+      "json": {
+        "type": "begin",
+        "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+        "workspace_id": "44444444-4444-4444-8444-444444444444",
+        "clicked_at": 1798675200000,
+        "kind": "article",
+        "url": "https://example.org/a/b",
+        "title": "A headline",
+        "site_name": "Example",
+        "author": "A. Writer",
+        "published": "2026-12-30",
+        "lang": "en",
+        "dir": "ltr",
+        "still_loading": false,
+        "text_cut": false,
+        "picture_count": 3
+      }
+    },
+    {
+      "case": "E6",
+      "valid": true,
+      "why": "A link: only what is required. Absent optional facts are absent, never empty strings.",
+      "json": {
+        "type": "begin",
+        "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+        "workspace_id": "44444444-4444-4444-8444-444444444444",
+        "clicked_at": 1798675200000,
+        "kind": "link",
+        "url": "https://example.org/",
+        "title": "Example",
+        "lang": "",
+        "dir": "auto",
+        "still_loading": true,
+        "text_cut": false,
+        "picture_count": 0
+      }
+    },
+    {
+      "case": "E7",
+      "valid": true,
+      "why": "One chunk of Markdown.",
+      "json": {
+        "type": "chunk",
+        "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+        "part": "markdown",
+        "seq": 0,
+        "data": "IyBBIGhlYWRsaW5lCg==",
+        "last": true
+      }
+    },
+    {
+      "case": "E8",
+      "valid": true,
+      "why": "One chunk of the picture list (D40).",
+      "json": {
+        "type": "chunk",
+        "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+        "part": "picture_list",
+        "seq": 0,
+        "data": "W3siaW5kZXgiOjAsInVybCI6Imh0dHBzOi8vZXhhbXBsZS5vcmcvcC5wbmciLCJsb2FkZWQiOnRydWV9XQ==",
+        "last": true
+      }
+    },
+    {
+      "case": "E9",
+      "valid": true,
+      "why": "Commit: nothing sent by the page (slice 1), one picture left out for a limit, the tab still open.",
+      "json": {
+        "type": "commit",
+        "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+        "sent": [],
+        "left_out": [
+          2
+        ],
+        "closed_early": false
+      }
+    },
+    {
+      "case": "E10",
+      "valid": true,
+      "why": "Cancel.",
+      "json": {
+        "type": "cancel",
+        "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d"
+      }
+    },
+    {
+      "case": "E11",
+      "valid": true,
+      "why": "An unknown field is ignored.",
+      "json": {
+        "type": "cancel",
+        "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+        "from_a_later_version": {
+          "x": 1
+        }
+      }
+    },
+    {
+      "case": "E12",
+      "valid": false,
+      "why": "An unknown type is answered error protocol.",
+      "expect_code": "protocol",
+      "json": {
+        "type": "open",
+        "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d"
+      }
+    },
+    {
+      "case": "E13",
+      "valid": false,
+      "why": "More than 20 recheck entries.",
+      "expect_code": "protocol",
+      "json": {
+        "type": "hello",
+        "protocol": 1,
+        "extension_version": "0.1.0",
+        "browser": "chrome",
+        "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+        "recheck": [
+          {
+            "clip_id": "1d1d1d1d-1d1d-4d1d-9d1d-1d1d1d1d1d1d",
+            "workspace_id": "44444444-4444-4444-8444-444444444444",
+            "koru_store": "store-6f6f6f6f6f6f6f6f"
+          },
+          {
+            "clip_id": "1d1d1d1d-1d1d-4d1d-9d1d-1d1d1d1d1d1d",
+            "workspace_id": "44444444-4444-4444-8444-444444444444",
+            "koru_store": "store-6f6f6f6f6f6f6f6f"
+          },
+          {
+            "clip_id": "1d1d1d1d-1d1d-4d1d-9d1d-1d1d1d1d1d1d",
+            "workspace_id": "44444444-4444-4444-8444-444444444444",
+            "koru_store": "store-6f6f6f6f6f6f6f6f"
+          },
+          {
+            "clip_id": "1d1d1d1d-1d1d-4d1d-9d1d-1d1d1d1d1d1d",
+            "workspace_id": "44444444-4444-4444-8444-444444444444",
+            "koru_store": "store-6f6f6f6f6f6f6f6f"
+          },
+          {
+            "clip_id": "1d1d1d1d-1d1d-4d1d-9d1d-1d1d1d1d1d1d",
+            "workspace_id": "44444444-4444-4444-8444-444444444444",
+            "koru_store": "store-6f6f6f6f6f6f6f6f"
+          },
+          {
+            "clip_id": "1d1d1d1d-1d1d-4d1d-9d1d-1d1d1d1d1d1d",
+            "workspace_id": "44444444-4444-4444-8444-444444444444",
+            "koru_store": "store-6f6f6f6f6f6f6f6f"
+          },
+          {
+            "clip_id": "1d1d1d1d-1d1d-4d1d-9d1d-1d1d1d1d1d1d",
+            "workspace_id": "44444444-4444-4444-8444-444444444444",
+            "koru_store": "store-6f6f6f6f6f6f6f6f"
+          },
+          {
+            "clip_id": "1d1d1d1d-1d1d-4d1d-9d1d-1d1d1d1d1d1d",
+            "workspace_id": "44444444-4444-4444-8444-444444444444",
+            "koru_store": "store-6f6f6f6f6f6f6f6f"
+          },
+          {
+            "clip_id": "1d1d1d1d-1d1d-4d1d-9d1d-1d1d1d1d1d1d",
+            "workspace_id": "44444444-4444-4444-8444-444444444444",
+            "koru_store": "store-6f6f6f6f6f6f6f6f"
+          },
+          {
+            "clip_id": "1d1d1d1d-1d1d-4d1d-9d1d-1d1d1d1d1d1d",
+            "workspace_id": "44444444-4444-4444-8444-444444444444",
+            "koru_store": "store-6f6f6f6f6f6f6f6f"
+          },
+          {
+            "clip_id": "1d1d1d1d-1d1d-4d1d-9d1d-1d1d1d1d1d1d",
+            "workspace_id": "44444444-4444-4444-8444-444444444444",
+            "koru_store": "store-6f6f6f6f6f6f6f6f"
+          },
+          {
+            "clip_id": "1d1d1d1d-1d1d-4d1d-9d1d-1d1d1d1d1d1d",
+            "workspace_id": "44444444-4444-4444-8444-444444444444",
+            "koru_store": "store-6f6f6f6f6f6f6f6f"
+          },
+          {
+            "clip_id": "1d1d1d1d-1d1d-4d1d-9d1d-1d1d1d1d1d1d",
+            "workspace_id": "44444444-4444-4444-8444-444444444444",
+            "koru_store": "store-6f6f6f6f6f6f6f6f"
+          },
+          {
+            "clip_id": "1d1d1d1d-1d1d-4d1d-9d1d-1d1d1d1d1d1d",
+            "workspace_id": "44444444-4444-4444-8444-444444444444",
+            "koru_store": "store-6f6f6f6f6f6f6f6f"
+          },
+          {
+            "clip_id": "1d1d1d1d-1d1d-4d1d-9d1d-1d1d1d1d1d1d",
+            "workspace_id": "44444444-4444-4444-8444-444444444444",
+            "koru_store": "store-6f6f6f6f6f6f6f6f"
+          },
+          {
+            "clip_id": "1d1d1d1d-1d1d-4d1d-9d1d-1d1d1d1d1d1d",
+            "workspace_id": "44444444-4444-4444-8444-444444444444",
+            "koru_store": "store-6f6f6f6f6f6f6f6f"
+          },
+          {
+            "clip_id": "1d1d1d1d-1d1d-4d1d-9d1d-1d1d1d1d1d1d",
+            "workspace_id": "44444444-4444-4444-8444-444444444444",
+            "koru_store": "store-6f6f6f6f6f6f6f6f"
+          },
+          {
+            "clip_id": "1d1d1d1d-1d1d-4d1d-9d1d-1d1d1d1d1d1d",
+            "workspace_id": "44444444-4444-4444-8444-444444444444",
+            "koru_store": "store-6f6f6f6f6f6f6f6f"
+          },
+          {
+            "clip_id": "1d1d1d1d-1d1d-4d1d-9d1d-1d1d1d1d1d1d",
+            "workspace_id": "44444444-4444-4444-8444-444444444444",
+            "koru_store": "store-6f6f6f6f6f6f6f6f"
+          },
+          {
+            "clip_id": "1d1d1d1d-1d1d-4d1d-9d1d-1d1d1d1d1d1d",
+            "workspace_id": "44444444-4444-4444-8444-444444444444",
+            "koru_store": "store-6f6f6f6f6f6f6f6f"
+          },
+          {
+            "clip_id": "1d1d1d1d-1d1d-4d1d-9d1d-1d1d1d1d1d1d",
+            "workspace_id": "44444444-4444-4444-8444-444444444444",
+            "koru_store": "store-6f6f6f6f6f6f6f6f"
+          }
+        ]
+      }
+    },
+    {
+      "case": "E14",
+      "valid": false,
+      "why": "A purpose the contract does not name.",
+      "expect_code": "protocol",
+      "json": {
+        "type": "hello",
+        "protocol": 1,
+        "extension_version": "0.1.0",
+        "browser": "chrome",
+        "purpose": "delete",
+        "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+        "recheck": []
+      }
+    },
+    {
+      "case": "E15",
+      "valid": false,
+      "why": "A clip id that is not a UUID.",
+      "expect_code": "protocol",
+      "json": {
+        "type": "cancel",
+        "clip_id": "not-a-uuid"
+      }
+    },
+    {
+      "case": "E16",
+      "valid": false,
+      "why": "A kind the contract does not name.",
+      "expect_code": "protocol",
+      "json": {
+        "type": "begin",
+        "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+        "workspace_id": "44444444-4444-4444-8444-444444444444",
+        "clicked_at": 1,
+        "kind": "video",
+        "url": "https://example.org/",
+        "title": "t",
+        "lang": "",
+        "dir": "auto",
+        "still_loading": false,
+        "text_cut": false,
+        "picture_count": 0
+      }
+    }
+  ],
+  "from_helper": [
+    {
+      "case": "H1",
+      "valid": true,
+      "why": "Ready, with the workspace in front, how long it has been there, and the five recheck answers.",
+      "json": {
+        "type": "ready",
+        "protocol": 1,
+        "koru_version": "0.0.0-dev",
+        "state": "ready",
+        "koru_store": "store-6f6f6f6f6f6f6f6f",
+        "workspace": {
+          "id": "44444444-4444-4444-8444-444444444444",
+          "name": "Reading"
+        },
+        "settled_for_ms": 42000,
+        "rechecked": [
+          {
+            "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+            "answer": "saved",
+            "workspace": {
+              "id": "44444444-4444-4444-8444-444444444444",
+              "name": "Reading"
+            }
+          },
+          {
+            "clip_id": "1d1d1d1d-1d1d-4d1d-9d1d-1d1d1d1d1d1d",
+            "answer": "gone"
+          },
+          {
+            "clip_id": "2d2d2d2d-2d2d-4d2d-ad2d-2d2d2d2d2d2d",
+            "answer": "absent"
+          },
+          {
+            "clip_id": "3d3d3d3d-3d3d-4d3d-bd3d-3d3d3d3d3d3d",
+            "answer": "elsewhere"
+          },
+          {
+            "clip_id": "4d4d4d4d-4d4d-4d4d-8d4d-4d4d4d4d4d4d",
+            "answer": "never"
+          }
+        ]
+      }
+    },
+    {
+      "case": "H2",
+      "valid": true,
+      "why": "Koru has no Profile yet: no workspace.",
+      "json": {
+        "type": "ready",
+        "protocol": 1,
+        "koru_version": "0.0.0-dev",
+        "state": "needs_setup",
+        "koru_store": "store-6f6f6f6f6f6f6f6f",
+        "rechecked": []
+      }
+    },
+    {
+      "case": "H3",
+      "valid": true,
+      "why": "Progress through the pictures.",
+      "json": {
+        "type": "progress",
+        "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+        "done": 2,
+        "total": 6
+      }
+    },
+    {
+      "case": "H4",
+      "valid": true,
+      "why": "Saved with counts and one missing reason.",
+      "json": {
+        "type": "saved",
+        "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+        "workspace": {
+          "id": "44444444-4444-4444-8444-444444444444",
+          "name": "Reading"
+        },
+        "pictures_kept": 4,
+        "pictures_total": 6,
+        "missing": [
+          {
+            "reason": "pictures",
+            "count": 2
+          }
+        ],
+        "replayed": false
+      }
+    },
+    {
+      "case": "H5",
+      "valid": true,
+      "why": "Saved by an earlier try: no counts (D30).",
+      "json": {
+        "type": "saved",
+        "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+        "workspace": {
+          "id": "44444444-4444-4444-8444-444444444444",
+          "name": "Reading"
+        },
+        "missing": [],
+        "replayed": true
+      }
+    },
+    {
+      "case": "H6",
+      "valid": true,
+      "why": "Cancelled. `final` is never sent in slice 1 (D22).",
+      "json": {
+        "type": "cancelled",
+        "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d"
+      }
+    },
+    {
+      "case": "H7",
+      "valid": true,
+      "why": "Open in Koru was accepted.",
+      "json": {
+        "type": "opened",
+        "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d"
+      }
+    },
+    {
+      "case": "H8",
+      "valid": true,
+      "why": "Undo was done, or the clip was already in Trash.",
+      "json": {
+        "type": "undone",
+        "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d"
+      }
+    },
+    {
+      "case": "H9",
+      "valid": true,
+      "why": "Unconfirmed: either meaning, the same message.",
+      "json": {
+        "type": "error",
+        "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+        "code": "unconfirmed"
+      }
+    },
+    {
+      "case": "H10",
+      "valid": true,
+      "why": "In Trash.",
+      "json": {
+        "type": "error",
+        "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+        "code": "clip_gone",
+        "cause": "trash"
+      }
+    },
+    {
+      "case": "H11",
+      "valid": true,
+      "why": "The disk is full.",
+      "json": {
+        "type": "error",
+        "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+        "code": "write_failed",
+        "cause": "disk_full"
+      }
+    },
+    {
+      "case": "H12",
+      "valid": true,
+      "why": "The destination is gone; another workspace is in front.",
+      "json": {
+        "type": "error",
+        "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+        "code": "workspace_gone",
+        "front": {
+          "id": "55555555-5555-4555-9555-555555555555",
+          "name": "Work"
+        }
+      }
+    },
+    {
+      "case": "H13",
+      "valid": true,
+      "why": "A protocol error may have no clip.",
+      "json": {
+        "type": "error",
+        "code": "protocol"
+      }
+    },
+    {
+      "case": "H14",
+      "valid": false,
+      "why": "A code the contract does not name.",
+      "expect_code": "protocol",
+      "json": {
+        "type": "error",
+        "clip_id": "0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d",
+        "code": "busy"
+      }
+    }
+  ]
+}

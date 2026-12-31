@@ -1054,6 +1054,14 @@ fn main() {
         // that may register a machine-wide shortcut; asking any earlier would
     }
     span.stop();
+    // Telling the browsers where the web-clip helper is, on its own thread.
+    // The Agent puts a KORU_CLIP_REGISTER registration back when it exits.
+    if run {
+        let explicit = koru_workspace_host::cli::root_from_args();
+        if let Some(root) = explicit.clone().or_else(koru_channel::channel_root) {
+            drop(koru_browser_host::start(root, explicit.is_some()));
+        }
+    }
     // **Linux's app-menu entry follows the folder.** An entry naming a `koru`
     // that is gone, because the folder moved, is pointed at this one; an
     // entry that is fine, or none at all, is left alone. Queued off the main thread.

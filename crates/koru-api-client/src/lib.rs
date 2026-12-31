@@ -387,6 +387,39 @@ impl Client {
         )
     }
 
+    /// Connect to the gateway of `root` (or of the channel's own, with
+    /// `None`), **giving up by `deadline`**: the handshake's waits are cut to
+    /// what remains of it (`koru_api_discovery::connect_to_by`), so a gateway
+    /// that accepts and then stalls costs the caller its budget and no more.
+    /// For a caller that has promised an answer by a time, such as the web
+    /// clipper's helper (TECHNICAL R11). Renewal later reconnects with the
+    /// ordinary bound.
+    pub fn connect_by(
+        segment: &str,
+        root: Option<&Path>,
+        scopes: &[&str],
+        deadline: std::time::Instant,
+    ) -> Result<Self> {
+        let root = root.map(Path::to_path_buf);
+        let scopes = scopes
+            .iter()
+            .map(|scope| (*scope).to_owned())
+            .collect::<Vec<_>>();
+        let hello = identity(segment, scopes.clone());
+        let found = match &root {
+            Some(root) => koru_api_discovery::connect_at_by(segment, root, &hello, deadline),
+            None => koru_api_discovery::gateway_endpoint(segment).and_then(|endpoint| {
+                koru_api_discovery::connect_to_by(&endpoint, &hello, deadline)
+            }),
+        }
+        .map_err(discovery_error)?;
+        let segment = segment.to_owned();
+        Self::from_gateway_with_renewal(
+            found,
+            Arc::new(move || discover_gateway(&segment, root.as_ref(), &scopes)),
+        )
+    }
+
     /// **Connect as a Koru window the Agent vouches for, carrying a grant.**
     ///
     /// The one constructor that can come back holding

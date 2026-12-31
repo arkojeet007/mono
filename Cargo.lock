@@ -5219,6 +5219,7 @@ dependencies = [
  "koru-artifact-wire",
  "koru-artifacts-ui",
  "koru-autostart",
+ "koru-browser-host",
  "koru-canvas-flow",
  "koru-canvas-ui",
  "koru-channel",
@@ -5445,6 +5446,7 @@ dependencies = [
  "koru-artifact-sqlite",
  "koru-artifact-wire",
  "koru-bots-engine",
+ "koru-browser-host",
  "koru-channel",
  "koru-cli-updates",
  "koru-core",
@@ -6159,6 +6161,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "koru-browser-host"
+version = "0.0.3"
+dependencies = [
+ "koru-channel",
+ "koru-env",
+ "serde_json",
+ "tempfile",
+ "tracing",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "koru-canvas-flow"
 version = "0.0.3"
 dependencies = [
@@ -6213,6 +6227,43 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "koru-clip"
+version = "0.0.3"
+dependencies = [
+ "koru-agent",
+ "koru-agent-wire",
+ "koru-api-client",
+ "koru-browser-host",
+ "koru-channel",
+ "koru-clip-core",
+ "koru-core",
+ "koru-env",
+ "koru-i18n",
+ "koru-ipc",
+ "koru-log",
+ "koru-store-client",
+ "koru-store-core",
+ "koru-store-wire",
+ "koru-system-locale",
+ "serde_json",
+ "tempfile",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "koru-clip-core"
+version = "0.0.3"
+dependencies = [
+ "base64 0.22.1",
+ "koru-core",
+ "koru-import-markdown",
+ "serde",
+ "serde_json",
+ "uuid",
 ]
 
 [[package]]

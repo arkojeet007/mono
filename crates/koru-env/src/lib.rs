@@ -338,6 +338,22 @@ pub const VARS: &[EnvVar] = &[
         "koru-api-gateway, koru-store-server, koru.exe",
     ),
     switch_var(
+        name::KORU_CLIP_DEBUG,
+        "Logs each stage of a web clip in koru-clip, the helper the browser starts: ids, codes, counts, sizes and times, never an address, a title or a page's text. Failures log without it.",
+        "koru-clip",
+    ),
+    switch_var(
+        name::KORU_CLIP_REGISTER,
+        "Lets a development build, or one run on an isolated root, register koru-clip with the browsers. The registration then names a launcher generated in that root, so the helper serves that root alone, and only a registration this run wrote is ever removed or restored. Without it such a build registers nothing.",
+        "koru.exe, koru-agent (browser registration)",
+    ),
+    value_var(
+        name::KORU_CLIP_REGISTER_INTO,
+        "a Chromium user-data folder (the one given to `--user-data-dir`)",
+        "With KORU_CLIP_REGISTER=1, the browser registration is written into this folder's `NativeMessagingHosts` and into no other browser's folder, so a test Chrome started on that folder reaches the helper and the person's own browsers are never written to. Ignored without KORU_CLIP_REGISTER.",
+        "koru.exe, koru-agent (browser registration)",
+    ),
+    switch_var(
         name::KORU_GOOGLE_DEBUG,
         "Google Docs import OAuth, Picker, keychain and export stages — ids, counts and error codes, never a token or document text.",
         "koru.exe (Google Docs import)",
@@ -1070,6 +1086,9 @@ pub mod name {
     pub const KORU_SEARCH_DEBUG: &str = "KORU_SEARCH_DEBUG";
     pub const KORU_CODE_DEBUG: &str = "KORU_CODE_DEBUG";
     pub const KORU_READ_DEBUG: &str = "KORU_READ_DEBUG";
+    pub const KORU_CLIP_DEBUG: &str = "KORU_CLIP_DEBUG";
+    pub const KORU_CLIP_REGISTER: &str = "KORU_CLIP_REGISTER";
+    pub const KORU_CLIP_REGISTER_INTO: &str = "KORU_CLIP_REGISTER_INTO";
     pub const KORU_GOOGLE_DEBUG: &str = "KORU_GOOGLE_DEBUG";
     pub const KORU_GOOGLE_DOCS_CLIENT_ID: &str = "KORU_GOOGLE_DOCS_CLIENT_ID";
     pub const KORU_GOOGLE_DOCS_CLIENT_SECRET: &str = "KORU_GOOGLE_DOCS_CLIENT_SECRET";

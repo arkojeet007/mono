@@ -36,9 +36,11 @@ use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, T
 
 mod body;
 mod looks;
+mod web;
 
 pub use body::insert_pasted;
 pub use looks::looks_like_markdown;
+pub use web::{PictureCounts, WebDocument, build_web_document};
 
 pub static DESCRIPTOR: ImporterDescriptor = ImporterDescriptor {
     id: "markdown",
@@ -234,7 +236,7 @@ fn is_markdown(path: &Path) -> bool {
 }
 
 fn read_markdown(path: &Path) -> Result<String, ImportError> {
-    let bytes = std::fs::read(path)
+    let bytes = read_from_disk(path)
         .map_err(|error| ImportError::new(format!("could not read the file: {error}")))?;
     let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
     String::from_utf8(bytes.to_vec())
@@ -290,6 +292,12 @@ pub fn document_snapshot(
 /// Google Docs already has an authoritative title and must not mistake a real
 /// section heading for one.
 fn parse_body(text: &str) -> Vec<Block> {
+    parse_body_with(text, false)
+}
+
+/// [`parse_body`], and with `web` the reference lines [`parse_with`] would
+/// leave behind for a picture are not written.
+fn parse_body_with(text: &str, web: bool) -> Vec<Block> {
     let (frontmatter, body) = split_frontmatter(text);
     let mut blocks = Vec::new();
     if let Some(yaml) = frontmatter {
@@ -301,7 +309,7 @@ fn parse_body(text: &str) -> Vec<Block> {
             ..Default::default()
         }));
     }
-    blocks.extend(parse(body));
+    blocks.extend(parse_with(body, web));
     blocks
 }
 
@@ -343,8 +351,12 @@ pub fn build_document_from_text(
 /// read, and an image whose bytes no blob sink accepted has already become a
 /// link in the document.
 ///
-/// Touches no disk: images resolve through `context.blobs`, and the context
-/// this builds has [`koru_import::NoBlobSink`].
+/// **Can read the disk.** It builds through the file importer's picture
+/// handling, so a picture address that is a path is read from the disk —
+/// relative to the process's working directory, since there is no file
+/// beside it — before [`koru_import::NoBlobSink`] refuses the bytes and the
+/// picture becomes a link. Only text Koru wrote itself belongs here; text from
+/// anywhere else goes through [`build_web_document`], which reads nothing.
 pub fn document_from_text(
     workspace: koru_core::WorkspaceId,
     text: &str,
@@ -589,6 +601,9 @@ struct Adapter {
     /// A footnote definition (`[^label]: ...`) opened and its first block has
     /// not yet been started; that block leads with `[label] `.
     footnote_pending: Option<String>,
+    /// Every picture's address and, written by reference, its label: what
+    /// the web entry needs to leave no reference line behind for one.
+    pictures: Vec<(String, String)>,
 }
 
 impl Adapter {
@@ -607,6 +622,7 @@ impl Adapter {
             open_links: Vec::new(),
             image: None,
             footnote_pending: None,
+            pictures: Vec::new(),
         }
     }
     fn begin(&mut self, heading: Option<Heading>, kind: TextKind) {
@@ -981,14 +997,16 @@ fn html_attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
 /// file paths and blob storage are importer concerns, clipboard conversion is a
 /// shell concern.
 pub fn parse(text: &str) -> Vec<Block> {
+    parse_with(text, false)
+}
+
+/// [`parse`], and with `web` a reference definition is written as a line of
+/// its own only when it is a web address no picture used: the line would
+/// otherwise keep, as text and a link, a picture address the web entry has
+/// rewritten or dropped ([`build_web_document`]).
+fn parse_with(text: &str, web: bool) -> Vec<Block> {
     let references: Vec<_> = text.lines().filter_map(reference_definition).collect();
-    let mut options = Options::empty();
-    options.insert(Options::ENABLE_STRIKETHROUGH);
-    options.insert(Options::ENABLE_TASKLISTS);
-    options.insert(Options::ENABLE_TABLES);
-    // Old footnotes enables both `[^label]: ...` definitions and standalone
-    // `[^label]` references — required when chat renders each block on its own.
-    options.insert(Options::ENABLE_OLD_FOOTNOTES);
+    let options = markdown_options();
     let mut out = Adapter::new();
     let mut in_table = false;
     let mut table_references = std::collections::HashSet::new();
@@ -1088,8 +1106,9 @@ pub fn parse(text: &str) -> Vec<Block> {
                 Tag::Strong => out.marks.change(Mark::Bold, true),
                 Tag::Strikethrough => out.marks.change(Mark::Strike, true),
                 Tag::Link { dest_url, .. } => out.start_link(dest_url.into_string()),
-                Tag::Image { dest_url, .. } => {
+                Tag::Image { dest_url, id, .. } => {
                     out.flush();
+                    out.pictures.push((dest_url.to_string(), id.to_lowercase()));
                     out.image = Some(ImageBlock {
                         alt: String::new(),
                         destination: dest_url.into_string(),
@@ -1202,6 +1221,14 @@ pub fn parse(text: &str) -> Vec<Block> {
         if reference.url.starts_with("data:") {
             continue;
         }
+        if web
+            && (!web::is_web_address(&reference.url)
+                || out.pictures.iter().any(|(address, label)| {
+                    *address == reference.url || *label == reference.label.to_lowercase()
+                }))
+        {
+            continue;
+        }
         let label = reference
             .title
             .as_deref()
@@ -1219,6 +1246,19 @@ pub fn parse(text: &str) -> Vec<Block> {
         }));
     }
     out.blocks
+}
+
+/// The Markdown this crate reads: CommonMark with GitHub's strikethrough,
+/// task lists and tables.
+fn markdown_options() -> Options {
+    let mut options = Options::empty();
+    options.insert(Options::ENABLE_STRIKETHROUGH);
+    options.insert(Options::ENABLE_TASKLISTS);
+    options.insert(Options::ENABLE_TABLES);
+    // Old footnotes enables both `[^label]: ...` definitions and standalone
+    // `[^label]` references — required when chat renders each block on its own.
+    options.insert(Options::ENABLE_OLD_FOOTNOTES);
+    options
 }
 
 #[derive(Debug)]
@@ -1502,7 +1542,7 @@ fn insert_blocks(
                         continue;
                     }
                     None => match local_image_path(source, &image.destination) {
-                        Some(path) => match std::fs::read(&path) {
+                        Some(path) => match read_from_disk(&path) {
                             Ok(bytes) => {
                                 let mime = image_mime(&path);
                                 let id = insert_image(
@@ -1876,6 +1916,35 @@ fn image_mime(path: &Path) -> &'static str {
 
 fn import_failed(error: impl std::fmt::Display) -> ImportError {
     ImportError::new(error.to_string())
+}
+
+/// **Every read of this computer's disk the reader makes.** One door, so a
+/// test can count what went through it: the web entry's tests assert it was
+/// never used ([`build_web_document`]).
+fn read_from_disk(path: &Path) -> std::io::Result<Vec<u8>> {
+    #[cfg(test)]
+    disk_reads::count();
+    std::fs::read(path)
+}
+
+/// The test-only count of [`read_from_disk`], per thread: a build runs on the
+/// thread that asked for it, and tests run side by side.
+#[cfg(test)]
+pub(crate) mod disk_reads {
+    use std::cell::Cell;
+
+    thread_local! {
+        static READS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(crate) fn count() {
+        READS.set(READS.get() + 1);
+    }
+
+    /// How many reads this thread made since the last call, and start again.
+    pub(crate) fn take() -> usize {
+        READS.replace(0)
+    }
 }
 
 #[cfg(test)]

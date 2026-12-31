@@ -1,0 +1,28 @@
+{
+  "vectors": "web-clip-v1/framing",
+  "source": "contracts/web-clip-v1.md §1",
+  "note": "`frame_le_hex` is the frame on a little-endian computer (every Mac and Windows computer Koru runs on). The length is in native byte order.",
+  "limits": {
+    "max_message_bytes": 524288,
+    "max_chunk_payload_bytes": 262144,
+    "max_markdown_bytes": 8388608,
+    "max_picture_bytes": 16777216,
+    "max_clip_bytes": 268435456,
+    "max_pictures": 200,
+    "max_address_bytes": 8192,
+    "max_recheck": 20
+  },
+  "frames": [
+    {
+      "case": "F1",
+      "json": "{\"type\":\"cancel\",\"clip_id\":\"0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d\"}",
+      "frame_le_hex": "420000007b2274797065223a2263616e63656c222c22636c69705f6964223a2230643064306430642d306430642d346430642d386430642d306430643064306430643064227d"
+    },
+    {
+      "case": "F2",
+      "why": "A length over max_message_bytes is refused before anything is read.",
+      "length": 524289,
+      "expect_code": "protocol"
+    }
+  ]
+}
