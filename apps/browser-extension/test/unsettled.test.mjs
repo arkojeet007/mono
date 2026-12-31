@@ -34,6 +34,7 @@ import {
   retryFrom,
   saveAndSettle,
   settle,
+  tryAgain,
   tryEachUnsettled,
 } from '../src/unsettled.mjs';
 import { makeWords } from '../src/words.mjs';
@@ -59,7 +60,20 @@ const READY = {
 /** The helper's `ready` to a try that named the workspace: no `settled_for_ms` (vector H15). */
 const READY_NAMED = (({ settled_for_ms: _figure, ...rest }) => rest)(READY);
 /** `ready` as the helper gives it: with the figure only when Koru chose the workspace. */
-const READY_FOR = (m) => (m.workspace_id ? READY_NAMED : READY);
+const OTHER_WORKSPACE = { id: '55555555-5555-4555-8555-555555555555', name: 'Projects' };
+const WORKSPACES = [WORKSPACE, OTHER_WORKSPACE];
+/** The workspace Koru proposed at the click for a clip in doubt. */
+const PROPOSED = { workspace_id: OTHER_WORKSPACE.id, workspace_name: OTHER_WORKSPACE.name, koru_store: STORE_ID };
+/** Koru's answer to a `hello` that named no workspace, with `workspace` in front. */
+const READY_IN = (workspace) => ({ ...READY, workspace });
+/**
+ * `ready` as the helper gives it: to a `hello` that named a workspace, that
+ * workspace and no figure (vector H15); otherwise the one in front.
+ */
+const READY_FOR = (m) =>
+  m.workspace_id
+    ? { ...READY_NAMED, workspace: WORKSPACES.find((w) => w.id === m.workspace_id) ?? WORKSPACE }
+    : READY;
 const SAVED = (clipId) => ({
   type: 'saved',
   clip_id: clipId,
@@ -179,10 +193,18 @@ function captureOf(raw = articleReading({ words: 60 })) {
 function recordIn(state, { clipId = CLIP, capture = captureOf(), clickedAt = 1_798_675_100_000 } = {}) {
   let r = newRecord({ clipId, url: TAB.url, title: TAB.title, clickedAt });
   if (state === 'reading') return r;
+  // A kept page that never had a destination (D14): Koru's answer came after
+  // a change of workspace, the background restarted, or Koru was not reached.
+  if (state.endsWith(', no destination') || state === 'waiting, not set up') {
+    r = toCaptured(r, capture);
+    if (state === 'captured, no destination') return r;
+    if (state === 'waiting, no destination') return toWaiting(r, { reason: 'destination', proposed: PROPOSED });
+    if (state === 'waiting, not set up') return toWaiting(r, { reason: 'needs_setup' });
+    if (state === 'failed_kept, no destination') return toFailedKept(r, { code: 'koru_unavailable' });
+  }
   r = withDestination(r, { workspaceId: WORKSPACE.id, workspaceName: WORKSPACE.name, koruStore: STORE_ID });
   r = toCaptured(r, capture);
   if (state === 'captured') return r;
-  if (state === 'waiting') return toWaiting(r, { reason: 'needs_setup' });
   r = toSending(r);
   if (state === 'sending') return r;
   if (state === 'failed_kept') return toFailedKept(r, { code: 'koru_unavailable' });
@@ -207,7 +229,7 @@ const hasPage = (record) => record !== undefined && PAGE_FIELDS.some((f) => f in
  * - nothing is sent twice for one attempt: one `hello`, one `begin`, one
  *   `commit` and one `cancel` at most on any port.
  */
-function assertRules({ before, after, cancelled, helper }) {
+function assertRules({ before, after, cancelled, helper, shown = null }) {
   const koruHeld = helper.ports.some((p) =>
     p.replies.some(
       (m) =>
@@ -226,6 +248,22 @@ function assertRules({ before, after, cancelled, helper }) {
   if (after?.state === 'withdrawn') {
     assert.ok(after.summary, 'withdrawn without its summary');
     assert.ok(!hasPage(after), 'withdrawn with page bytes');
+  }
+  // A page goes only to the destination it already had, or, if it had none,
+  // to the workspace the person was shown and accepted (D14).
+  const allowed = before.destination ?? shown;
+  for (const port of helper.ports) {
+    const hello = port.sent.find((s) => s.message.type === 'hello')?.message;
+    if (port.sent.some((s) => s.message.type === 'begin' && s.message.clip_id === before.clip_id)) {
+      assert.ok(allowed, `a ${before.state} page with no destination was sent unasked`);
+      assert.equal(hello.workspace_id, allowed.workspace_id, 'sent to a workspace the person was not shown');
+      assert.equal(hello.koru_store, allowed.koru_store, 'sent to another Store');
+    }
+  }
+  if (!before.destination && after?.destination) {
+    assert.ok(shown, 'a destination given without the person answering');
+    assert.equal(after.destination.workspace_id, shown.workspace_id);
+    assert.equal(after.destination.koru_store, shown.koru_store);
   }
   for (const port of helper.ports) {
     for (const type of ['hello', 'begin', 'commit', 'cancel']) {
@@ -248,12 +286,15 @@ const stateOf = (record) => (record?.state === 'sending' && record.commit_sent ?
 const STATES = [
   'reading',
   'captured',
+  'captured, no destination',
   'sending',
   'sending+commit_sent',
   'unconfirmed',
   'cancelling',
-  'waiting',
+  'waiting, no destination',
+  'waiting, not set up',
   'failed_kept',
+  'failed_kept, no destination',
   'withdrawn',
   'finished',
 ];
@@ -262,6 +303,11 @@ const STATES = [
 const ANSWERS = {
   'found (saved, replayed)': { hello: (m) => REPLAYED(m.clip_id) },
   'not found, then saved': { hello: READY_FOR, commit: (m) => SAVED(m.clip_id), cancel: (m) => ({ type: 'cancelled', clip_id: m.clip_id }) },
+  'Koru has B in front, then saved': {
+    hello: (m) => (m.workspace_id ? READY_FOR(m) : READY_IN(OTHER_WORKSPACE)),
+    commit: (m) => SAVED(m.clip_id),
+    cancel: (m) => ({ type: 'cancelled', clip_id: m.clip_id }),
+  },
   'not found, then the port lost': { hello: READY_FOR, commit: 'drop', cancel: 'drop' },
   'not found, then refused (write_failed)': {
     hello: READY_FOR,
@@ -277,8 +323,23 @@ const ANSWERS = {
   'no answer: the 90-second timer': {},
 };
 
+/**
+ * The panel opened, and the person answered its question with `choice`, if
+ * one was drawn. Resolves to the target the question named, or null.
+ */
+async function answerInPanel(deps, choice) {
+  const drawn = [];
+  const session = new PanelSession(deps, (message) => drawn.push(message));
+  await session.open();
+  const question = drawn.at(-1)?.question ?? null;
+  if (!question) return null;
+  const shown = session.question.target;
+  await session.answer({ question: question.id, choice });
+  return shown;
+}
+
 const EVENTS = {
-  'Try again': (deps) => settle(deps, CLIP),
+  'Try again': (deps) => tryAgain(deps, CLIP),
   Cancel: (deps) => cancelFor(deps, { clipId: CLIP }),
   'browser restart': async (deps) => {
     await recover(deps);
@@ -286,21 +347,42 @@ const EVENTS = {
   },
   'panel open': (deps) => new PanelSession(deps, () => {}).open(),
   'alarm (step 2)': (deps) => onAlarm(deps, `${ALARM_PREFIX}${CLIP}:2`),
+  'Save, in the panel': (deps) => answerInPanel(deps, 'save'),
+  'Discard, in the panel': (deps) => answerInPanel(deps, 'discard'),
 };
 
 /** What each state may become, whatever the event and the answer. */
 const MAY_BECOME = {
-  reading: ['reading', undefined],
-  captured: ['captured', undefined],
-  sending: ['sending', undefined],
+  // A background restarted: the page's reading went with it.
+  reading: ['reading', 'finished', undefined],
+  // Sent again at a restart; let go only on Cancel.
+  captured: ['captured', 'failed_kept', 'unconfirmed', 'finished', undefined],
+  // Never sent: it waits for the person once nothing can fix a destination.
+  'captured, no destination': ['captured', 'waiting', undefined],
+  sending: ['sending', 'failed_kept', 'unconfirmed', 'finished', undefined],
   'sending+commit_sent': ['sending+commit_sent', 'unconfirmed', 'cancelling', 'withdrawn', 'finished'],
   unconfirmed: ['unconfirmed', 'cancelling', 'withdrawn', 'finished', undefined],
   cancelling: ['cancelling', 'withdrawn', 'finished', undefined],
-  waiting: ['waiting', undefined],
-  failed_kept: ['failed_kept', undefined],
+  'waiting, no destination': ['waiting', 'failed_kept', 'unconfirmed', 'finished', undefined],
+  'waiting, not set up': ['waiting', 'failed_kept', 'unconfirmed', 'finished', undefined],
+  failed_kept: ['failed_kept', 'unconfirmed', 'finished', undefined],
+  'failed_kept, no destination': ['failed_kept', 'waiting', 'finished', undefined],
   withdrawn: ['withdrawn'],
   finished: ['finished'],
 };
+
+/** Events after which no port may be opened for a record in `state`. */
+function opensNoPort(state, eventName) {
+  if (['withdrawn', 'finished', 'reading', 'captured, no destination'].includes(state)) return true;
+  // Nothing of a kept page is with Koru: Cancel lets it go without asking.
+  const kept = ['captured', 'sending', 'waiting, no destination', 'waiting, not set up', 'failed_kept', 'failed_kept, no destination'];
+  if (kept.includes(state) && eventName === 'Cancel') return true;
+  // A kept page with a destination is sent again only at a restart or on Try again.
+  if (['captured', 'sending', 'failed_kept'].includes(state)) {
+    return !['browser restart', 'Try again'].includes(eventName);
+  }
+  return false;
+}
 
 describe('every state of the record against every event, the rules after each', () => {
   for (const state of STATES) {
@@ -312,8 +394,10 @@ describe('every state of the record against every event, the rules after each', 
           const before = recordIn(state);
           await store.put(before);
           let done = false;
-          const running = Promise.resolve(event(deps)).then(() => {
+          let shown = null;
+          const running = Promise.resolve(event(deps)).then((value) => {
             done = true;
+            if (eventName.startsWith('Save')) shown = value;
           });
           // Without an answer only the timer ends a try; a restart may make
           // more than one.
@@ -324,19 +408,20 @@ describe('every state of the record against every event, the rules after each', 
           await running;
           assert.ok(done);
           const after = await store.get(CLIP);
-          assertRules({ before, after, cancelled: eventName === 'Cancel', helper });
+          const cancelled = eventName === 'Cancel' || eventName.startsWith('Discard');
+          assertRules({ before, after, cancelled, helper, shown });
           assert.ok(
             MAY_BECOME[state].includes(stateOf(after)),
             `${state} became ${stateOf(after)}`,
           );
-          // A record with nothing in Koru never opens a port for these events,
-          // and no port is ever opened only to recheck a withdrawn record.
-          if (['withdrawn', 'finished', 'reading', 'captured', 'sending', 'waiting', 'failed_kept'].includes(state)) {
-            assert.equal(helper.ports.length, 0, `${state} opened a port`);
+          // No port is opened only to recheck a withdrawn record, nor for a
+          // record whose event has nothing to ask Koru.
+          if (opensNoPort(state, eventName)) {
+            assert.equal(helper.ports.length, 0, `${state} opened a port on ${eventName}`);
           }
           // The tries that follow, at 5 s, 30 s and 2 min, keep the rules too.
           await drain(clock);
-          assertRules({ before, after: await store.get(CLIP), cancelled: eventName === 'Cancel', helper });
+          assertRules({ before, after: await store.get(CLIP), cancelled, helper, shown });
         });
       }
     }
@@ -544,8 +629,11 @@ describe('the tries without being asked: at once, 5 s, 30 s, 2 min (D18)', () =>
     await recover(deps);
     assert.ok(store.writes.some((w) => w.clip_id === CLIP && w.state === 'unconfirmed' && w.code === 'restart'));
     assert.equal((await store.get(CLIP)).state, 'finished');
-    // Without `commit_sent`, nothing was published: it is not unconfirmed.
-    assert.equal((await store.get(OTHER)).state, 'sending');
+    // Without `commit_sent`, nothing was published: it is never unconfirmed,
+    // and is sent again (TECHNICAL §7, `sending`, "Without: sent again";
+    // Increment 11). Here Koru has it.
+    assert.ok(!store.writes.some((w) => w.clip_id === OTHER && w.state === 'unconfirmed'));
+    assert.equal((await store.get(OTHER)).state, 'finished');
   });
 
   test('the browser starting tries each unsettled record once', async () => {
@@ -1024,4 +1112,345 @@ test('retryFrom stops at a settled record', async () => {
   assert.equal(result.outcome, 'settled');
   assert.equal(helper.ports.length, 0);
   assert.equal(alarms.set.size, 0);
+});
+
+// --- When the destination is in doubt (PLAN Increment 11, S9; D14) --------
+
+/** Every `begin` any port carried, with the workspace its `hello` named. */
+const begins = (helper) =>
+  helper.ports
+    .filter((p) => p.sent.some((s) => s.message.type === 'begin'))
+    .map((p) => p.sent.find((s) => s.message.type === 'hello').message.workspace_id);
+
+/** A panel session whose drawn messages are kept. */
+function openPanel(deps) {
+  const drawn = [];
+  const session = new PanelSession(deps, (message) => drawn.push(message));
+  return { session, drawn, last: () => drawn.at(-1) };
+}
+
+const READY_AFTER_THE_CLICK = { ...READY_IN(OTHER_WORKSPACE), settled_for_ms: 0 };
+
+describe('the three causes reach the panel’s question, and nothing is sent before it is answered (D14)', () => {
+  test('Koru’s answer is newer than the click: the page is kept, the panel names the workspace now in front', async () => {
+    const { deps, store, helper } = makeDeps();
+    // The front changed just after the click: settled for 0 ms.
+    helper.behave = { hello: (m) => (m.workspace_id ? READY_FOR(m) : READY_AFTER_THE_CLICK), commit: (m) => ({ ...SAVED(m.clip_id), workspace: OTHER_WORKSPACE }) };
+    const record = await saveTab(deps, TAB);
+    assert.equal(record.state, 'waiting');
+    assert.equal(record.reason, 'destination');
+    assert.equal(record.destination, null);
+    assert.ok(record.markdown, 'the page is kept');
+    assert.deepEqual(begins(helper), [], 'nothing sent at the click');
+
+    const { session, last } = openPanel(deps);
+    await session.open();
+    const q = last().question;
+    assert.equal(q.heading, '1 page is waiting');
+    assert.equal(q.ask, 'Save it to Web clips in Projects?');
+    assert.deepEqual([q.save, q.discard], ['Save it', 'Discard']);
+    assert.deepEqual(q.pages, [{ clip_id: CLIP, title: 'A headline', line: 'example.org · kept on this computer' }]);
+    assert.deepEqual(begins(helper), [], 'nothing sent by asking');
+
+    await session.answer({ question: q.id, choice: 'save' });
+    assert.deepEqual(begins(helper), [OTHER_WORKSPACE.id], 'sent once, to the workspace named');
+    const after = await store.get(CLIP);
+    assert.equal(after.state, 'finished');
+    assert.equal(after.destination.workspace_id, OTHER_WORKSPACE.id);
+    assert.equal(after.unseen, true, 'its row shows Saved until the panel closes');
+  });
+
+  test('the background restarted between the click and Koru’s answer: the page is kept, and the panel asks', async () => {
+    const first = makeDeps();
+    // Koru has not answered when the page is read: it is kept at once, with no destination.
+    first.helper.behave = {};
+    const saving = saveTab(first.deps, TAB);
+    await until(() => first.store.writes.some((w) => w.state === 'captured'));
+    const kept = await first.store.get(CLIP);
+    assert.equal(kept.state, 'captured');
+    assert.equal(kept.destination, null);
+    first.clock.advance(90_000);
+    await saving;
+
+    // A new background, with that record on disk: nothing can measure the
+    // time since the click, so nothing can fix a destination.
+    const { deps, store, helper } = makeDeps();
+    await store.put(kept);
+    helper.behave = { hello: (m) => (m.workspace_id ? READY_FOR(m) : READY), commit: (m) => SAVED(m.clip_id) };
+    await recover(deps);
+    assert.equal((await store.get(CLIP)).state, 'waiting');
+    assert.equal(helper.ports.length, 0, 'no port at the restart');
+
+    const { session, last } = openPanel(deps);
+    await session.open();
+    assert.equal(last().question.ask, 'Save it to Web clips in Reading?');
+    assert.deepEqual(begins(helper), []);
+    await session.answer({ question: last().question.id, choice: 'save' });
+    assert.deepEqual(begins(helper), [WORKSPACE.id]);
+  });
+
+  test('Koru could not be reached at the click: Not saved with Try again, which asks before anything is sent', async () => {
+    const { deps, store, helper } = makeDeps();
+    helper.behave = { hello: (m) => ERROR(m.clip_id, 'koru_unavailable') };
+    const record = await saveTab(deps, TAB);
+    assert.equal(record.state, 'failed_kept');
+    assert.equal(record.destination, null);
+    const notSaved = deps.page.shown.at(-1);
+    assert.equal(notSaved.title, 'Not saved');
+    assert.deepEqual(notSaved.actions.map((a) => a.action), ['retry']);
+
+    // Koru is up now. Try again on the confirmation asks; it does not send.
+    helper.behave = { hello: (m) => (m.workspace_id ? READY_FOR(m) : READY), commit: (m) => SAVED(m.clip_id) };
+    const hiddenBefore = deps.page.hidden;
+    const result = await tryAgain(deps, CLIP, { tabId: TAB.id });
+    assert.equal(result.outcome, 'ask');
+    assert.equal(result.target.workspace_id, WORKSPACE.id);
+    assert.equal(deps.page.hidden, hiddenBefore + 1, 'the confirmation closes: the panel asks');
+    assert.equal((await store.get(CLIP)).state, 'waiting');
+    assert.deepEqual(begins(helper), []);
+
+    // A second Try again still only asks.
+    await tryAgain(deps, CLIP);
+    assert.deepEqual(begins(helper), []);
+
+    const { session, last } = openPanel(deps);
+    await session.open();
+    await session.answer({ question: last().question.id, choice: 'save' });
+    assert.deepEqual(begins(helper), [WORKSPACE.id]);
+    assert.equal((await store.get(CLIP)).state, 'finished');
+  });
+
+  test('Try again on the panel’s Not saved row turns it into the question, in place', async () => {
+    const { deps, store, helper } = makeDeps();
+    await store.put(recordIn('failed_kept, no destination'));
+    helper.behave = { hello: (m) => ERROR(m.clip_id, 'koru_unavailable') };
+    const { session, last } = openPanel(deps);
+    await session.open();
+    assert.equal(last().question, null);
+    assert.equal(last().rows[0].line, 'Not saved, the page is kept');
+    assert.deepEqual(last().rows[0].actions.map((a) => a.label), ['Try again', 'Cancel']);
+
+    helper.behave = { hello: (m) => (m.workspace_id ? READY_FOR(m) : READY) };
+    await session.press({ clip_id: CLIP, action: 'retry' });
+    assert.equal(last().rows.length, 0);
+    assert.equal(last().question.ask, 'Save it to Web clips in Reading?');
+    assert.deepEqual(begins(helper), []);
+  });
+});
+
+describe('no path sends a page to a workspace the person was not shown', () => {
+  test('the front changes after the question is drawn: the page goes to the one shown', async () => {
+    const { deps, store, helper } = makeDeps();
+    await store.put(recordIn('waiting, no destination'));
+    helper.behave = { hello: (m) => (m.workspace_id ? READY_FOR(m) : READY) };
+    const { session, last } = openPanel(deps);
+    await session.open();
+    const shown = last().question;
+    assert.equal(shown.ask, 'Save it to Web clips in Reading?');
+    // Koru now has another workspace in front; the person answers what they saw.
+    helper.behave = {
+      hello: (m) => (m.workspace_id ? READY_FOR(m) : READY_IN(OTHER_WORKSPACE)),
+      commit: (m) => SAVED(m.clip_id),
+    };
+    await session.answer({ question: shown.id, choice: 'save' });
+    assert.deepEqual(begins(helper), [WORKSPACE.id]);
+  });
+
+  test('a page that arrives after the question was drawn is not sent with its answer', async () => {
+    const { deps, store, helper } = makeDeps();
+    await store.put(recordIn('waiting, no destination'));
+    helper.behave = { hello: (m) => (m.workspace_id ? READY_FOR(m) : READY), commit: (m) => SAVED(m.clip_id) };
+    const { session, last } = openPanel(deps);
+    await session.open();
+    const shown = last().question;
+    await store.put(recordIn('waiting, no destination', { clipId: OTHER }));
+    await session.refresh();
+    // The old question is gone from the screen: its answer does nothing.
+    assert.equal((await session.answer({ question: shown.id, choice: 'save' })).outcome, 'stale');
+    assert.deepEqual(begins(helper), []);
+    assert.equal(last().question.heading, '2 pages are waiting');
+    assert.equal(last().question.ask, 'Save them to Web clips in Reading?');
+    assert.equal(last().question.save, 'Save them');
+    await session.answer({ question: last().question.id, choice: 'save' });
+    assert.deepEqual(begins(helper), [WORKSPACE.id, WORKSPACE.id]);
+  });
+
+  test('an answer naming no question on screen, or another choice, does nothing', async () => {
+    const { deps, store, helper } = makeDeps();
+    await store.put(recordIn('waiting, no destination'));
+    helper.behave = { hello: (m) => (m.workspace_id ? READY_FOR(m) : READY), commit: (m) => SAVED(m.clip_id) };
+    const { session, last } = openPanel(deps);
+    await session.open();
+    const id = last().question.id;
+    for (const forged of [
+      { question: `${STORE_ID}|${OTHER_WORKSPACE.id}|${CLIP}`, choice: 'save' },
+      { question: undefined, choice: 'save' },
+      { question: id, choice: 'send' },
+    ]) {
+      assert.equal((await session.answer(forged)).outcome, 'stale');
+    }
+    assert.deepEqual(begins(helper), []);
+    assert.equal((await store.get(CLIP)).destination, null);
+  });
+
+  test('the alarms, a restart and the browser starting never send a page with no destination', async () => {
+    const { deps, store, helper, clock } = makeDeps();
+    await store.put(recordIn('waiting, no destination'));
+    await store.put(recordIn('failed_kept, no destination', { clipId: OTHER }));
+    helper.behave = { hello: (m) => (m.workspace_id ? READY_FOR(m) : READY), commit: (m) => SAVED(m.clip_id) };
+    await recover(deps);
+    await tryEachUnsettled(deps);
+    await onAlarm(deps, `${ALARM_PREFIX}${CLIP}:1`);
+    await onAlarm(deps, `${ALARM_PREFIX}${OTHER}:2`);
+    await drain(clock);
+    assert.equal(helper.ports.length, 0);
+    assert.equal((await store.get(CLIP)).state, 'waiting');
+    assert.equal((await store.get(OTHER)).state, 'failed_kept');
+  });
+
+  test('a page with a destination is tried again only to that destination, never asked about', async () => {
+    const { deps, store, helper } = makeDeps();
+    await store.put(recordIn('failed_kept'));
+    helper.behave = { hello: (m) => (m.workspace_id ? READY_FOR(m) : READY_IN(OTHER_WORKSPACE)), commit: (m) => SAVED(m.clip_id) };
+    const result = await tryAgain(deps, CLIP, { tabId: TAB.id });
+    assert.equal(result.outcome, 'saved');
+    assert.deepEqual(begins(helper), [WORKSPACE.id]);
+    assert.equal(deps.page.shown.at(-1).title, 'Saved to Web clips');
+  });
+
+  test('another Koru answering the person’s answer sends nothing, and the page keeps the workspace shown', async () => {
+    const { deps, store, helper } = makeDeps();
+    await store.put(recordIn('waiting, no destination'));
+    helper.behave = { hello: (m) => (m.workspace_id ? ERROR(m.clip_id, 'other_store') : READY) };
+    const { session, last } = openPanel(deps);
+    await session.open();
+    await session.answer({ question: last().question.id, choice: 'save' });
+    assert.deepEqual(begins(helper), []);
+    const after = await store.get(CLIP);
+    assert.equal(after.state, 'failed_kept');
+    assert.equal(after.destination.workspace_id, WORKSPACE.id);
+    assert.ok(after.markdown);
+  });
+});
+
+describe('the panel’s question, otherwise', () => {
+  test('a page that comes to wait while the panel is open is asked about, once', async () => {
+    const { deps, store, helper } = makeDeps();
+    helper.behave = { hello: (m) => (m.workspace_id ? READY_FOR(m) : READY) };
+    const { session, last } = openPanel(deps);
+    await session.open();
+    assert.equal(last().question, null);
+    assert.equal(helper.ports.length, 0, 'nothing to ask about: Koru is not asked');
+    await store.put(recordIn('waiting, no destination'));
+    await session.refresh();
+    await until(() => last().question);
+    assert.equal(last().question.ask, 'Save it to Web clips in Reading?');
+    await session.refresh();
+    await session.refresh();
+    assert.equal(helper.ports.length, 1, 'asked once');
+    assert.deepEqual(begins(helper), []);
+  });
+
+  test('the panel opened as a restarted background finds a kept page: the question, not a Not saved row', async () => {
+    const { deps, store, helper } = makeDeps();
+    await store.put(recordIn('captured, no destination'));
+    helper.behave = { hello: (m) => (m.workspace_id ? READY_FOR(m) : READY) };
+    const { session, last } = openPanel(deps);
+    // The panel connects while recovery is under way, as when opening it
+    // is what started the background.
+    const opening = session.open();
+    await recover(deps);
+    await session.refresh();
+    await opening;
+    await until(() => last().question);
+    assert.equal(last().question.ask, 'Save it to Web clips in Reading?');
+    assert.deepEqual(last().rows, []);
+    assert.deepEqual(begins(helper), []);
+  });
+
+  test('Koru cannot be asked when the panel opens: each waiting page is a Not saved row, and Try again asks', async () => {
+    const { deps, store, helper } = makeDeps();
+    await store.put(recordIn('waiting, no destination'));
+    helper.behave = { hello: 'drop' };
+    const { session, last } = openPanel(deps);
+    await session.open();
+    assert.equal(last().question, null);
+    assert.equal(last().rows[0].line, 'Not saved, the page is kept');
+    helper.behave = { hello: (m) => (m.workspace_id ? READY_FOR(m) : READY) };
+    await session.press({ clip_id: CLIP, action: 'retry' });
+    assert.equal(last().question.ask, 'Save it to Web clips in Reading?');
+    assert.deepEqual(begins(helper), []);
+  });
+
+  test('Discard lets the pages go, and nothing is sent', async () => {
+    const { deps, store, helper } = makeDeps();
+    await store.put(recordIn('waiting, no destination'));
+    await store.put(recordIn('waiting, not set up', { clipId: OTHER }));
+    helper.behave = { hello: (m) => (m.workspace_id ? READY_FOR(m) : READY) };
+    const { session, last } = openPanel(deps);
+    await session.open();
+    assert.equal(last().question.heading, '2 pages are waiting');
+    await session.answer({ question: last().question.id, choice: 'discard' });
+    assert.equal(await store.get(CLIP), undefined);
+    assert.equal(await store.get(OTHER), undefined);
+    assert.deepEqual(begins(helper), []);
+    assert.equal(last().question, null);
+  });
+
+  test('Cancel while the answered page is sent: before commit it goes; after, Koru is asked (D16, D19)', async () => {
+    const before = makeDeps();
+    await before.store.put(recordIn('waiting, no destination'));
+    before.helper.behave = { hello: (m) => (m.workspace_id ? undefined : READY) };
+    const one = openPanel(before.deps);
+    await one.session.open();
+    // Koru has not answered the attempt yet when Cancel is pressed.
+    const answering = one.session.answer({ question: one.last().question.id, choice: 'save' });
+    await until(() => before.helper.ports.length === 2);
+    await cancelFor(before.deps, { clipId: CLIP });
+    await answering;
+    assert.equal(await before.store.get(CLIP), undefined);
+    assert.ok(!before.helper.ports.some((p) => p.sent.some((s) => s.message.type === 'commit')));
+
+    const after = makeDeps();
+    await after.store.put(recordIn('waiting, no destination'));
+    after.helper.behave = { hello: (m) => (m.workspace_id ? READY_FOR(m) : READY), cancel: (m) => ({ type: 'cancelled', clip_id: m.clip_id }) };
+    const two = openPanel(after.deps);
+    await two.session.open();
+    const sending = two.session.answer({ question: two.last().question.id, choice: 'save' });
+    await until(() => after.helper.ports.some((p) => p.sent.some((s) => s.message.type === 'commit')));
+    await cancelFor(after.deps, { clipId: CLIP });
+    await sending;
+    // `cancelled` without `final`: nothing in Koru, and nothing earlier unsettled.
+    assert.equal(await after.store.get(CLIP), undefined);
+  });
+
+  test('the needs-you mark counts pages waiting for the person and pages not saved', () => {
+    assert.equal(
+      needsYouCount([
+        recordIn('waiting, no destination'),
+        recordIn('failed_kept', { clipId: OTHER }),
+        recordIn('failed_kept, no destination', { clipId: '2c2c2c2c-2c2c-4c2c-8c2c-2c2c2c2c2c2c' }),
+        recordIn('captured', { clipId: '3d3d3d3d-3d3d-4d3d-8d3d-3d3d3d3d3d3d' }),
+      ]),
+      3,
+    );
+  });
+
+  test('a row sent from the question says Saving… until it ends, then Saved in place until the panel closes (Q12)', async () => {
+    const { deps, store, helper } = makeDeps();
+    await store.put(recordIn('waiting, no destination'));
+    helper.behave = { hello: (m) => (m.workspace_id ? READY_FOR(m) : READY), commit: (m) => SAVED(m.clip_id) };
+    const { session, drawn, last } = openPanel(deps);
+    await session.open();
+    const from = drawn.length;
+    await session.answer({ question: last().question.id, choice: 'save' });
+    const since = drawn.slice(from);
+    // The question leaves at once; it is never drawn again for a page being sent.
+    assert.equal(since[0].question, null);
+    assert.equal(since[0].rows[0].line, 'Web clips in Reading · Saving…');
+    assert.ok(since.every((m) => m.question === null));
+    assert.equal(last().rows[0].line, 'Web clips in Reading · Saved');
+    await session.close();
+    assert.equal((await store.get(CLIP)).unseen, undefined);
+  });
 });

@@ -54,6 +54,21 @@ export function isRunning(clipId) {
 }
 
 /**
+ * Another attempt that sends a kept page (kept.mjs) runs under the same
+ * rule: one at a time per clip, and **Cancel** reaches it through
+ * `cancelSave`. False if something already runs for the clip.
+ */
+export function claimRunning(clipId, control) {
+  if (running.has(clipId)) return false;
+  running.set(clipId, control);
+  return true;
+}
+
+export function releaseRunning(clipId, control) {
+  if (running.get(clipId) === control) running.delete(clipId);
+}
+
+/**
  * The page as it goes to the helper: `begin`, then the chunks of each part
  * (contract §2). `{ tooLarge: true }` when a record is over the limits (one
  * written by an older build, say): it is never sent for the helper to refuse.
@@ -328,8 +343,36 @@ export async function saveTab(deps, tab) {
       { failed: true },
     );
 
+    // The page is kept as soon as it is read, whether or not Koru has
+    // answered yet (TECHNICAL §7, `captured`): a background restarted while
+    // Koru starts finds the page kept, with or without a destination.
+    const keep = async (raw) => {
+      const { capture } = limitStored(processCapture(raw, { locale: deps.locale }));
+      record = toCaptured(record, capture);
+      try {
+        await store.put(record);
+        kept = true;
+      } catch {
+        log('record_write_failed', { clip_id: clipId, state: 'captured' });
+      }
+    };
+    const answering = attempt.next();
+    let reading = null;
+    const first = await Promise.race([
+      answering.then((got) => ({ kind: 'answer', got })),
+      capturing.then((got) => ({ kind: 'reading', got })),
+      cancelPressed,
+    ]);
+    if (first.kind === 'cancel') return await dropCancelled();
+    if (first.kind === 'reading') {
+      reading = first.got;
+      if (!reading.failed) await keep(reading.raw);
+      if (cancelAsked) return await dropCancelled();
+    }
+
     // Koru's answer to `hello`, unless Cancel comes first.
-    const answer = await Promise.race([attempt.next(), cancelPressed]);
+    const answer =
+      first.kind === 'answer' ? first.got : await Promise.race([answering, cancelPressed]);
     if (answer.kind === 'cancel') return await dropCancelled();
     let hello;
     if (answer.kind === 'lost') {
@@ -380,8 +423,10 @@ export async function saveTab(deps, tab) {
     }
 
     // The page's reading, unless Cancel comes first.
-    const reading = await Promise.race([capturing, cancelPressed]);
-    if (reading.kind === 'cancel') return await dropCancelled();
+    if (reading === null) {
+      reading = await Promise.race([capturing, cancelPressed]);
+      if (reading.kind === 'cancel') return await dropCancelled();
+    }
     if (reading.failed) {
       attempt.close();
       await write(toNothingKept(record, { reason: 'not_read' }));
@@ -391,14 +436,7 @@ export async function saveTab(deps, tab) {
     }
     // Counted again as it is written (TECHNICAL §6): the same rules as the
     // capture, so what is stored, and later sent, is never over them.
-    const { capture } = limitStored(processCapture(reading.raw, { locale: deps.locale }));
-    record = toCaptured(record, capture);
-    try {
-      await store.put(record);
-      kept = true;
-    } catch {
-      log('record_write_failed', { clip_id: clipId, state: 'captured' });
-    }
+    if (record.state === 'reading') await keep(reading.raw);
     if (cancelAsked) return await dropCancelled();
 
     if (hello.kind !== 'ready') {

@@ -25,14 +25,17 @@
 //   deps, as save.mjs's, and also:
 //   deps.alarms  { create(name, whenMs), clear(name) }
 
+import { deliver } from './kept.mjs';
 import { buildCancel, buildCommit, buildHello } from './messages.mjs';
 import { applyRechecked, pickRechecks } from './recheck.mjs';
 import {
   stillUnconfirmed,
   toCancelling,
   toGone,
+  toNothingKept,
   toSaved,
   toUnconfirmed,
+  toWaiting,
   toWithdrawn,
   UNSETTLED,
   withUnseen,
@@ -334,21 +337,52 @@ export async function saveAndSettle(deps, tab) {
 }
 
 /**
- * The background has just started: no save of its own is running, so a
- * record left `sending` after `commit` has an unsettled attempt. It becomes
- * `unconfirmed`, and is tried (TECHNICAL §7, "If the background restarts
- * here"). Other records are left as they are.
+ * The background has just started, and no save of its own is running: each
+ * record a stopped one left mid-save goes on as its state says (TECHNICAL §7,
+ * "If the background restarts here"):
+ * - `reading`: the page's script answered the background that stopped, so
+ *   nothing was kept: *not saved, nothing kept*, not yet shown;
+ * - `captured` with no destination: the time since the click can no longer
+ *   be measured, so nothing can fix one. It waits, and the panel asks (D14);
+ * - `captured` with a destination, or `sending` before `commit`: sent again;
+ * - `sending` after `commit`: unsettled, so `unconfirmed`, and tried.
  */
 export async function recover(deps) {
-  const orphans = await deps.store.byState(['sending']);
+  const orphans = await deps.store.byState(['reading', 'captured', 'sending']);
   const started = [];
   for (const record of orphans) {
-    if (isBusy(record.clip_id) || record.commit_sent !== true) continue;
-    await deps.store.put(toUnconfirmed(record, { code: 'restart' }));
-    deps.log('unconfirmed', { clip_id: record.clip_id, code: 'restart' });
-    started.push(retryFrom(deps, record.clip_id, 0));
+    const clipId = record.clip_id;
+    if (isBusy(clipId)) continue;
+    if (record.state === 'sending' && record.commit_sent === true) {
+      await deps.store.put(toUnconfirmed(record, { code: 'restart' }));
+      deps.log('unconfirmed', { clip_id: clipId, code: 'restart' });
+      started.push(retryFrom(deps, clipId, 0));
+    } else if (record.state === 'reading') {
+      await deps.store.put(toNothingKept(record, { reason: 'restart' }));
+      deps.log('not_read', { clip_id: clipId, code: 'restart' });
+    } else if (!record.destination) {
+      await deps.store.put(toWaiting(record, { reason: 'destination' }));
+      deps.log('not_sent', { clip_id: clipId, code: 'destination' });
+    } else {
+      started.push(deliverAndSettle(deps, clipId));
+    }
   }
   return Promise.all(started);
+}
+
+/**
+ * A kept page sent on (kept.mjs), and if it ended unsettled, its tries
+ * (D18): an unanswered `commit` is tried at once and on the schedule, and an
+ * unanswered Cancel after it is asked again from 5 seconds.
+ */
+export async function deliverAndSettle(deps, clipId, options = {}) {
+  const result = await deliver(deps, clipId, options).catch((error) => {
+    deps.log('deliver_failed', { clip_id: clipId, name: error?.name ?? 'Error' });
+    return { outcome: 'failed', record: null };
+  });
+  if (result.outcome === 'unconfirmed') retryFrom(deps, clipId, 0);
+  if (result.outcome === 'cancelling') schedule(deps, clipId, 1);
+  return result;
 }
 
 /**
@@ -360,6 +394,20 @@ export async function tryEachUnsettled(deps) {
   return Promise.all(
     records.filter((r) => !isBusy(r.clip_id)).map((r) => settle(deps, r.clip_id)),
   );
+}
+
+/**
+ * **Try again**, from the confirmation or a row of the panel: a save Koru may
+ * have is settled (above); a kept page is sent to its destination, or, if it
+ * never had one, Koru is asked and the panel asks the person (kept.mjs, D14).
+ */
+export async function tryAgain(deps, clipId, { tabId } = {}) {
+  const record = await deps.store.get(clipId);
+  if (record && UNSETTLED.includes(record.state)) return settle(deps, clipId, { tabId });
+  if (record && (record.state === 'failed_kept' || record.state === 'waiting')) {
+    return deliverAndSettle(deps, clipId, { tabId });
+  }
+  return { outcome: 'settled', record: record ?? null };
 }
 
 /**

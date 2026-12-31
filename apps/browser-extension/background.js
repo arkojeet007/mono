@@ -14,7 +14,7 @@ import {
   onAlarm,
   recover,
   saveAndSettle,
-  settle,
+  tryAgain,
   tryEachUnsettled,
 } from './src/unsettled.mjs';
 import { makeWords } from './src/words.mjs';
@@ -234,6 +234,11 @@ chrome.runtime.onConnect.addListener((port) => {
   port.onMessage.addListener((message) => {
     if (message?.type === 'press' && isClipId(message.clip_id)) {
       mine.press(message).catch((error) => log('panel_failed', { name: error?.name ?? 'Error' }));
+    } else if (message?.type === 'answer') {
+      // The person answered the question on screen (panel use 2, D14).
+      mine
+        .answer({ question: message.question, choice: message.choice })
+        .catch((error) => log('panel_failed', { name: error?.name ?? 'Error' }));
     } else if (message?.type === 'save-front') {
       chrome.tabs
         .query({ active: true, lastFocusedWindow: true })
@@ -288,9 +293,15 @@ function onAction(message, sender) {
     return;
   }
   if (message.action === 'retry') {
-    settle(deps, message.clip_id, { tabId }).catch((error) =>
-      log('retry_failed', { name: error?.name ?? 'Error' }),
-    );
+    tryAgain(deps, message.clip_id, { tabId })
+      .then((result) => {
+        // A page with no destination: the confirmation has closed, and the
+        // panel names the workspace and asks (D14, TECHNICAL §8). If the
+        // browser will not open it now, the needs-you mark leads to it.
+        if (result.outcome === 'ask') return openPanel();
+        return null;
+      })
+      .catch((error) => log('retry_failed', { name: error?.name ?? 'Error' }));
     return;
   }
   if (message.action !== 'open' && message.action !== 'undo') return;

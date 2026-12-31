@@ -135,6 +135,74 @@ li svg {
   background: var(--border);
 }
 
+/* The question over pages waiting for a place to go (design/Panel.dc.html, use 2). */
+#question {
+  padding: 16px 16px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+#question h2 {
+  margin: 0 0 4px;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+}
+
+#question p {
+  margin: 0;
+  line-height: 18px;
+}
+
+#question-pages {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+#question-pages li {
+  display: block;
+  padding: 10px 12px;
+  border-top: 1px solid var(--border);
+}
+
+#question-pages li:first-child {
+  border-top: 0;
+}
+
+#question-pages li:last-child {
+  padding-bottom: 10px;
+}
+
+#question-pages .line {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--dim);
+}
+
+.choices {
+  display: flex;
+  gap: 8px;
+}
+
+button.primary {
+  height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--accent);
+  color: #ffffff;
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+button.primary:disabled,
+.choices button.secondary:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 button.secondary {
   align-self: flex-start;
   height: 32px;

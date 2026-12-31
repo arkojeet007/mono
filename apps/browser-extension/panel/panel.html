@@ -8,6 +8,15 @@
   </head>
   <body>
     <main id="panel" aria-labelledby="title">
+      <section id="question" hidden aria-labelledby="question-heading">
+        <h2 id="question-heading"></h2>
+        <p id="question-ask"></p>
+        <ul id="question-pages"></ul>
+        <div class="choices">
+          <button type="button" id="question-save" class="primary"></button>
+          <button type="button" id="question-discard" class="secondary"></button>
+        </div>
+      </section>
       <h1 id="title"></h1>
       <ul id="rows"></ul>
       <p id="empty" hidden></p>

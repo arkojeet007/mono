@@ -67,11 +67,18 @@ export function newRecord({ clipId, url, title, clickedAt }) {
   };
 }
 
-/** The clip's destination, once Koru's answer fixes it (D14): a workspace in one Store. */
+/**
+ * The clip's destination (D14): a workspace in one Store. Fixed once, by
+ * Koru's answer to the click (`reading`, `captured`), or, for a kept page that
+ * never had one, by the person's answer to the panel's question (`waiting`,
+ * `failed_kept`). A destination is never changed.
+ */
 export function withDestination(record, { workspaceId, workspaceName, koruStore }) {
-  from(record, ['reading', 'captured'], 'take a destination');
+  from(record, ['reading', 'captured', 'waiting', 'failed_kept'], 'take a destination');
+  if (record.destination) throw new IllegalMove(record.state, 'change its destination');
+  const { proposed: _proposed, ...rest } = record;
   return {
-    ...record,
+    ...rest,
     destination: { workspace_id: workspaceId, workspace_name: workspaceName, koru_store: koruStore },
   };
 }
@@ -96,10 +103,17 @@ export function toCaptured(record, capture) {
   };
 }
 
+/**
+ * The page goes to its destination: the first time from `captured`; again
+ * from a kept page (`waiting` once the person answered, `failed_kept` on Try
+ * again, or `sending` before `commit` when the background restarted).
+ */
 export function toSending(record) {
-  from(record, ['captured'], 'start sending');
+  from(record, ['captured', 'waiting', 'failed_kept', 'sending'], 'start sending');
   if (!record.destination) throw new IllegalMove(record.state, 'send without a destination');
-  return { ...record, state: 'sending', commit_sent: false };
+  if (record.commit_sent) throw new IllegalMove(record.state, 'send again after commit');
+  const { reason: _reason, code: _code, cause: _cause, proposed: _proposed, ...rest } = record;
+  return { ...rest, state: 'sending', commit_sent: false };
 }
 
 /** Written before `commit` is sent: from here the helper may publish. */
@@ -153,7 +167,11 @@ export function toCancelling(record) {
  * result, with Undo (D16).
  */
 export function toSaved(record, saved) {
-  from(record, ['reading', 'captured', 'sending', 'cancelling', 'unconfirmed'], 'be saved');
+  from(
+    record,
+    ['reading', 'captured', 'sending', 'cancelling', 'unconfirmed', 'waiting', 'failed_kept'],
+    'be saved',
+  );
   const replayed = saved.replayed === true;
   const facts = replayed
     ? replayedFacts(record)
@@ -168,7 +186,14 @@ export function toSaved(record, saved) {
     summary.pictures_missing = saved.pictures_total - saved.pictures_kept;
   }
   // `code` was an unsettled try's reason: a saved record has none.
-  const { commit_sent: _settled, code: _code, ...rest } = withoutPage(record);
+  const {
+    commit_sent: _settled,
+    code: _code,
+    cause: _cause,
+    reason: _reason,
+    proposed: _proposed,
+    ...rest
+  } = withoutPage(record);
   return {
     ...rest,
     state: 'finished',
@@ -291,10 +316,12 @@ export function seen(record) {
  * `unconfirmed` (TECHNICAL §6, "Which answers settle an attempt").
  */
 export function toFailedKept(record, { code, cause }) {
-  from(record, ['captured', 'sending'], 'fail and keep');
-  const out = { ...record, state: 'failed_kept', code };
+  // From `waiting` too: the person answered the panel's question, and that
+  // attempt was refused before `commit`.
+  from(record, ['captured', 'sending', 'waiting'], 'fail and keep');
+  const { reason: _reason, proposed: _proposed, commit_sent: _sent, ...rest } = record;
+  const out = { ...rest, state: 'failed_kept', code };
   if (cause !== undefined) out.cause = cause;
-  delete out.commit_sent;
   return out;
 }
 
@@ -305,8 +332,14 @@ export function toFailedKept(record, { code, cause }) {
  * workspace Koru proposed, which the panel names when it asks.
  */
 export function toWaiting(record, { reason, proposed }) {
-  from(record, ['captured'], 'wait');
-  const out = { ...record, state: 'waiting', reason };
+  // From `failed_kept` too: Try again on a page that never had a destination
+  // asks before anything is sent (D14, TECHNICAL §8).
+  from(record, ['captured', 'failed_kept'], 'wait');
+  if (reason === 'destination' && record.destination) {
+    throw new IllegalMove(record.state, 'ask with a destination');
+  }
+  const { code: _code, cause: _cause, proposed: _was, ...rest } = record;
+  const out = { ...rest, state: 'waiting', reason };
   if (proposed !== undefined) out.proposed = proposed;
   return out;
 }

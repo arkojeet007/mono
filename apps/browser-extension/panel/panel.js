@@ -42,6 +42,14 @@
   var front = document.getElementById('front');
   var saveFront = document.getElementById('save-front');
   var news = document.getElementById('news');
+  var question = document.getElementById('question');
+  var questionHeading = document.getElementById('question-heading');
+  var questionAsk = document.getElementById('question-ask');
+  var questionPages = document.getElementById('question-pages');
+  var questionSave = document.getElementById('question-save');
+  var questionDiscard = document.getElementById('question-discard');
+  /** The question on screen: its id goes back with the answer, so only it is answered. */
+  var asked = null;
   /** What each row said last, so a change is announced once. */
   var said = new Map();
 
@@ -52,6 +60,48 @@
     svg.innerHTML = ICONS[tone] || ICONS.info;
     return svg;
   }
+
+  /** The question over pages with no place to go yet (panel use 2, D14). */
+  function drawQuestion(q) {
+    var was = asked;
+    asked = q ? q.id : null;
+    question.hidden = !q;
+    if (!q) return was !== null;
+    questionHeading.textContent = q.heading;
+    questionAsk.textContent = q.ask;
+    questionSave.textContent = q.save;
+    questionDiscard.textContent = q.discard;
+    questionPages.replaceChildren();
+    q.pages.forEach(function (page) {
+      var item = document.createElement('li');
+      var name = document.createElement('div');
+      name.className = 'name';
+      name.textContent = page.title;
+      item.appendChild(name);
+      var line = document.createElement('div');
+      line.className = 'line';
+      line.textContent = page.line;
+      item.appendChild(line);
+      questionPages.appendChild(item);
+    });
+    if (was !== q.id) {
+      questionSave.disabled = false;
+      questionDiscard.disabled = false;
+      news.textContent = q.heading + '. ' + q.ask;
+    }
+    return false;
+  }
+
+  function answer(choice) {
+    return function (event) {
+      if (!event.isTrusted || asked === null) return;
+      questionSave.disabled = true;
+      questionDiscard.disabled = true;
+      port.postMessage({ type: 'answer', question: asked, choice: choice });
+    };
+  }
+  questionSave.addEventListener('click', answer('save'));
+  questionDiscard.addEventListener('click', answer('discard'));
 
   function draw(message) {
     var panel = message.panel;
@@ -117,7 +167,11 @@
       if (said.has(row.clip_id) && said.get(row.clip_id) !== now) changed.push(row.title + ': ' + now);
       said.set(row.clip_id, now);
     });
-    empty.hidden = message.rows.length > 0;
+    drawQuestion(message.question || null);
+    // The question alone is the panel's use 2: no list title, no empty sentence.
+    var questionOnly = Boolean(message.question) && message.rows.length === 0;
+    title.hidden = questionOnly;
+    empty.hidden = message.rows.length > 0 || questionOnly;
     if (keep) {
       var again = list.querySelector('[data-key="' + CSS.escape(keep) + '"]');
       if (again && !again.disabled) again.focus();

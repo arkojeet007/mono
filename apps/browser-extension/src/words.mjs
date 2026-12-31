@@ -121,6 +121,24 @@ export function makeWords(getMessage, { locale = 'en', dir = 'ltr' } = {}) {
         case 'cancelling':
           // No actions until Koru can be reached (the design's second row).
           return { ...base, tone: 'progress', line: t('cancelling'), actions: [] };
+        case 'failed_kept':
+        case 'waiting':
+          // Not saved, and the browser still holds the page (the design's
+          // Recent saves). A waiting page is listed this way only while Koru
+          // cannot be asked where it goes; otherwise the panel's question
+          // holds it (`question`).
+          return {
+            ...base,
+            tone: 'needs_you',
+            line: withWhere(record, t('row_not_saved_kept')),
+            actions: [
+              { action: 'retry', label: t('action_retry') },
+              { action: 'cancel', label: t('action_cancel') },
+            ],
+          };
+        case 'sending':
+          // Sent after the person answered the panel's question.
+          return { ...base, tone: 'progress', line: withWhere(record, t('confirmation_saving')), actions: [] };
         case 'finished':
           switch (record.outcome) {
             case 'saved':
@@ -166,6 +184,35 @@ export function makeWords(getMessage, { locale = 'en', dir = 'ltr' } = {}) {
       }
       if (outcome.outcome === 'nothing') return { ...row, notice: t('action_not_done') };
       return row;
+    },
+
+    /**
+     * The panel's question over pages kept with no destination (D14; design/
+     * Panel.dc.html, "2 · What needs the person"): the workspace Koru has in
+     * front now is named, and nothing is sent until the person answers.
+     * `records` are the pages it asks about, `workspaceName` the one it names.
+     */
+    question(records, workspaceName) {
+      const n = records.length;
+      return {
+        heading: counted('question_waiting', n, [numbers.format(n)]),
+        ask: counted('question_save', n, [workspaceName]),
+        save: counted('action_save', n),
+        discard: t('action_discard'),
+        pages: records.map((record) => {
+          let host = '';
+          try {
+            host = new URL(record.url).hostname;
+          } catch {
+            // No address the browser can read: the line has no site.
+          }
+          return {
+            clip_id: record.clip_id,
+            title: record.title || record.url,
+            line: host ? t('kept_on_computer', [host]) : t('kept_on_computer_only'),
+          };
+        }),
+      };
     },
 
     /** The panel's own words (design/Panel.dc.html). */
@@ -253,9 +300,15 @@ export function makeWords(getMessage, { locale = 'en', dir = 'ltr' } = {}) {
           }
           return null;
         case 'failed_kept':
-          return view('not_saved', t('not_saved'), {
-            detail: record.cause === 'disk_full' ? t('not_saved_disk_full') : null,
-          });
+          // *Not saved*, and **Try again** (EXPERIENCE, "When it goes wrong").
+          // A page that never had a destination is asked about first (D14).
+          return {
+            ...view('not_saved', t('not_saved'), {
+              detail: record.cause === 'disk_full' ? t('not_saved_disk_full') : null,
+            }),
+            clip_id: record.clip_id,
+            actions: [{ action: 'retry', label: t('action_retry') }],
+          };
         case 'unconfirmed':
           // Never *Not saved* while Koru may have it (D18).
           return {
