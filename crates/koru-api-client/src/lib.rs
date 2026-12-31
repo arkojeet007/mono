@@ -369,6 +369,56 @@ impl Client {
         }
     }
 
+    /// [`Self::ensure`] **for one root, by one deadline** (the web
+    /// clipper's cold start, TECHNICAL R11 and D41).
+    ///
+    /// Connects to the gateway of `root` (the channel's own with `None`). If
+    /// nothing answers, it asks that root's Agent for the gateway, starting
+    /// the Agent beside this build with `--root <root>` when it is not
+    /// running, and connects again. **One deadline covers all of it:**
+    /// connecting, starting, the Agent's greeting, its readiness and the
+    /// gateway, each wait cut to what remains. The Agent is found by the
+    /// Agent's own endpoint rule (`for_service_channel_root` for an explicit
+    /// root), never the Store's.
+    pub fn ensure_by(
+        segment: &str,
+        root: Option<&Path>,
+        deadline: std::time::Instant,
+    ) -> Result<Self> {
+        Self::ensure_by_starting(segment, root, deadline, || spawn_agent_at(root))
+    }
+
+    /// [`Self::ensure_by`], with `start` in place of starting the Agent
+    /// beside this build: for tests, which must never start a real one.
+    pub fn ensure_by_starting(
+        segment: &str,
+        root: Option<&Path>,
+        deadline: std::time::Instant,
+        start: impl FnOnce() -> Result<()>,
+    ) -> Result<Self> {
+        match Self::connect_by(segment, root, &[], deadline) {
+            Ok(client) => return Ok(client),
+            // The gateway answered and refused: starting anything changes
+            // nothing.
+            Err(error) if error.code == Code::ApiVersionUnsupported => return Err(error),
+            Err(_) => {}
+        }
+        ensure_gateway_by(segment, root, deadline, start)?;
+        loop {
+            match Self::connect_by(segment, root, &[], deadline) {
+                Ok(client) => return Ok(client),
+                Err(error) if error.code == Code::ApiVersionUnsupported => return Err(error),
+                Err(error) => {
+                    let left = deadline.saturating_duration_since(std::time::Instant::now());
+                    if left.is_zero() {
+                        return Err(error);
+                    }
+                    std::thread::sleep(left.min(ENSURE_POLL));
+                }
+            }
+        }
+    }
+
     pub fn connect(segment: &str) -> Result<Self> {
         Self::connect_with_scopes(segment, &[])
     }
@@ -2180,6 +2230,155 @@ fn ensure_gateway_with_agent(segment: &str) -> Result<()> {
     }
 }
 
+/// How often [`Client::ensure_by`] looks again for an Agent or a gateway
+/// that is starting.
+const ENSURE_POLL: std::time::Duration = std::time::Duration::from_millis(25);
+
+/// What is left of `deadline`, or an error once nothing is.
+fn left_of(deadline: std::time::Instant, waiting_for: &str) -> Result<std::time::Duration> {
+    let left = deadline.saturating_duration_since(std::time::Instant::now());
+    if left.is_zero() {
+        return Err(boundary_error(format!(
+            "Koru did not answer in time: {waiting_for}"
+        )));
+    }
+    Ok(left)
+}
+
+/// [`ensure_gateway_with_agent`] for one root and by one deadline: every
+/// connect, read and write is given only what remains of it, and nothing is
+/// sent once it has passed.
+fn ensure_gateway_by(
+    segment: &str,
+    root: Option<&Path>,
+    deadline: std::time::Instant,
+    start: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    use koru_agent_wire::{
+        AgentGreeting, FRAME_VERSION, FromAgent, FromShell, PROTOCOL_VERSION, Request, Response,
+        Service, ShellHello,
+    };
+
+    let endpoint = match root {
+        Some(root) => koru_ipc::Endpoint::for_service_channel_root(koru_ipc::AGENT, segment, root),
+        None => koru_ipc::Endpoint::for_service(koru_ipc::AGENT, segment),
+    }
+    .map_err(|error| boundary_error(error.to_string()))?;
+    let mut stream = match koru_ipc::connect_timed(&endpoint, left_of(deadline, "the Agent")?) {
+        Ok(stream) => stream,
+        Err(_) => {
+            start()?;
+            loop {
+                let left = left_of(deadline, "the Agent did not start")?;
+                match koru_ipc::connect_timed(&endpoint, left) {
+                    Ok(stream) => break stream,
+                    Err(_) => std::thread::sleep(left.min(ENSURE_POLL)),
+                }
+            }
+        }
+    };
+    koru_ipc::set_timeouts(&stream, Some(left_of(deadline, "the Agent's greeting")?));
+    koru_ipc::frame::write_frame(
+        &mut stream,
+        FRAME_VERSION,
+        &ShellHello {
+            product: "koru-api-client".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            protocol_version: PROTOCOL_VERSION,
+        },
+    )
+    .and_then(|()| stream.flush())
+    .map_err(|error| boundary_error(format!("Agent greeting failed: {error}")))?;
+    koru_ipc::set_timeouts(&stream, Some(left_of(deadline, "the Agent's greeting")?));
+    let (version, greeting): (u8, AgentGreeting) = koru_ipc::frame::read_frame(&mut stream)
+        .map_err(|error| boundary_error(format!("Agent greeting failed: {error}")))?;
+    if version != FRAME_VERSION {
+        return Err(boundary_error("the Agent framing version is incompatible"));
+    }
+    if !matches!(greeting, AgentGreeting::Welcome(_)) {
+        return Err(boundary_error("the Agent protocol version is incompatible"));
+    }
+    koru_ipc::set_timeouts(&stream, Some(left_of(deadline, "the gateway")?));
+    koru_ipc::frame::write_frame(
+        &mut stream,
+        FRAME_VERSION,
+        &FromShell::Request {
+            id: 1,
+            body: Request::EnsureService {
+                service: Service::ApiGateway,
+            },
+        },
+    )
+    .and_then(|()| stream.flush())
+    .map_err(|error| boundary_error(format!("Agent readiness request failed: {error}")))?;
+    loop {
+        koru_ipc::set_timeouts(&stream, Some(left_of(deadline, "the gateway")?));
+        let (version, answer): (u8, FromAgent) = koru_ipc::frame::read_frame(&mut stream)
+            .map_err(|error| boundary_error(format!("Agent readiness response failed: {error}")))?;
+        if version != FRAME_VERSION {
+            return Err(boundary_error("the Agent framing version changed"));
+        }
+        match answer {
+            FromAgent::Response {
+                id: 1,
+                body: Response::Ok,
+            } => return Ok(()),
+            FromAgent::Response {
+                id: 1,
+                body: Response::Failed { message, .. },
+            } => return Err(boundary_error(message)),
+            _ => {}
+        }
+    }
+}
+
+/// The Agent beside this build: the only one this client ever starts. No
+/// search path and no installed copy is consulted.
+fn agent_beside_this_build() -> Result<PathBuf> {
+    let executable = std::env::current_exe()
+        .map_err(|error| boundary_error(format!("cannot locate this executable: {error}")))?;
+    let agent = executable
+        .parent()
+        .ok_or_else(|| boundary_error("this executable has no parent directory"))?
+        .join(if cfg!(windows) {
+            "koru-agent.exe"
+        } else {
+            "koru-agent"
+        });
+    if !agent.is_file() {
+        return Err(boundary_error(format!(
+            "Koru Agent is not beside this build at {}",
+            agent.display()
+        )));
+    }
+    Ok(agent)
+}
+
+/// Start the Agent beside this build for `root` (`--root <root>`), or for
+/// the channel's own root with `None`. **In a process group of its own** on
+/// Unix, so that a browser ending its native host's group does not end the
+/// Agent the helper started.
+fn spawn_agent_at(root: Option<&Path>) -> Result<()> {
+    let mut command = std::process::Command::new(agent_beside_this_build()?);
+    if let Some(root) = root {
+        command.arg("--root").arg(root);
+    }
+    command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    detach(&mut command);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    command
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| boundary_error(format!("Koru Agent could not start: {error}")))
+}
+
 fn spawn_agent() -> Result<()> {
     let executable = std::env::current_exe()
         .map_err(|error| boundary_error(format!("cannot locate this executable: {error}")))?;
@@ -2223,6 +2422,9 @@ fn detach(_command: &mut std::process::Command) {}
 fn boundary_error(message: impl Into<String>) -> Error {
     Error::new(Code::StoreUnreachable, message.into())
 }
+
+#[cfg(test)]
+mod ensure_tests;
 
 #[cfg(test)]
 mod tests {
