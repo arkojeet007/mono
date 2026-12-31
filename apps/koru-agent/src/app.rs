@@ -530,6 +530,9 @@ type HandoffSlot<T> = std::sync::Arc<std::sync::Mutex<Option<Result<T, String>>>
 pub struct Agent {
     paths: Paths,
     registry: Registry,
+    /// Writes the workspace last in front down, off the loop
+    /// (`clip_record`).
+    clip_record: crate::clip_record::Writer,
     router: Router,
     routing_log: RoutingLog,
     /// The live connections, by the id the registry keys on. Holding one keeps
@@ -898,6 +901,14 @@ fn system_theme_result(
 }
 
 impl Agent {
+    /// Queue the front for writing down, if it changed (web clipper
+    /// TECHNICAL §10). Only queued: the disk is the worker's.
+    fn write_front(&mut self) {
+        if let Some(front) = self.registry.take_changed() {
+            self.clip_record.write(front);
+        }
+    }
+
     pub fn new(paths: Paths, device_id: String, instance_id: String) -> Self {
         let launching = launcher::Launching::new(&paths);
         // In-memory Agent fixtures must not probe the production reopen file.
@@ -906,6 +917,17 @@ impl Agent {
             RoutingLog::disabled()
         } else {
             RoutingLog::open(paths.routing_log_file())
+        };
+        // What was last in front before this start, for a web clip saved
+        // before any window says what it shows (web clipper TECHNICAL §10).
+        let mut registry = Registry::new();
+        let clip_record = if cfg!(test) {
+            crate::clip_record::Writer::disabled()
+        } else {
+            if let Some(front) = crate::clip_record::read(&paths.clip_target_file()) {
+                registry.remember(front);
+            }
+            crate::clip_record::Writer::open(paths.clip_target_file())
         };
         let search_geometry = if cfg!(test) {
             SearchGeometry::disabled()
@@ -966,7 +988,8 @@ impl Agent {
             voice_settings_owed: false,
             feedback_owed: false,
             voice_input_owed: None,
-            registry: Registry::new(),
+            registry,
+            clip_record,
             router: Router::new(),
             routing_log,
             connections: Vec::new(),
@@ -3423,6 +3446,7 @@ impl Agent {
         self.peer_pids.remove(&id);
         self.reopen_claims.remove(&id);
         let removed = self.registry.gone(id);
+        self.write_front();
         self.launching.prompts.window_gone(id);
         for pending in &mut self.reminder_snoozes {
             if pending.assigned == Some(id) {
@@ -3822,6 +3846,7 @@ impl Agent {
                     &profile_name,
                     &workspace_name,
                 );
+                self.write_front();
                 self.registry.set_pinned(connection, pinned);
                 if let Some(claim) = reopen_claim.as_ref() {
                     self.reopen_claims.insert(connection, claim.clone());
@@ -3939,6 +3964,7 @@ impl Agent {
                         &profile_name,
                         &workspace_name,
                     );
+                    self.write_front();
                     self.registry.set_pinned(connection, pinned);
                     self.routing_log.event(format_args!(
                         "workspace changed connection={} profile={} workspace={} registry={}",
@@ -3953,6 +3979,7 @@ impl Agent {
             }
             Request::Active => {
                 self.registry.active(connection);
+                self.write_front();
                 self.reply(connection, id, Response::Ok);
             }
             Request::AckLauncherIntent { id: intent, state } => {
@@ -4178,16 +4205,16 @@ impl Agent {
             Request::ClipTarget => {
                 // From memory alone: the caller checks the workspace against
                 // the catalog on its own thread, never this loop.
-                let target = self
-                    .registry
-                    .clip_target(std::time::Instant::now())
-                    .map(|target| koru_agent_wire::ClipTarget {
-                        profile: target.profile.to_storage(),
-                        workspace: target.workspace.to_storage(),
-                        workspace_name: target.workspace_name,
-                        settled_for_ms: u64::try_from(target.settled_for.as_millis())
-                            .unwrap_or(u64::MAX),
-                    });
+                let target =
+                    self.registry
+                        .clip_target()
+                        .map(|target| koru_agent_wire::ClipTarget {
+                            profile: target.profile.to_storage(),
+                            workspace: target.workspace.to_storage(),
+                            workspace_name: target.workspace_name,
+                            settled_for_ms: u64::try_from(target.settled_for.as_millis())
+                                .unwrap_or(u64::MAX),
+                        });
                 self.reply(connection, id, Response::ClipTarget { target });
             }
             Request::Status => {

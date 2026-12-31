@@ -114,6 +114,12 @@ impl Paths {
         self.agent_dir().join("device.json")
     }
 
+    /// The workspace last in front, for the web clipper (`clip_record`): a
+    /// hint that a missing file only makes the extension ask.
+    pub fn clip_target_file(&self) -> PathBuf {
+        self.agent_dir().join("clip-target-v1.json")
+    }
+
     /// Rebuildable, content-free native reminder registrations for this device.
     pub fn reminder_ledger_file(&self) -> PathBuf {
         self.agent_dir().join("reminder-delivery-v1.json")

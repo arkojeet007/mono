@@ -961,7 +961,8 @@ pub struct ClipTarget {
     pub workspace: String,
     pub workspace_name: String,
     /// How long this has been the answer, never longer than the truth: an
-    /// Agent that restarted counts from when the window told it.
+    /// Agent that restarted counts from its record's since-start reading,
+    /// and says 0 when it has none (ADR-000-cliptargetrecord).
     pub settled_for_ms: u64,
 }
 

@@ -59,6 +59,7 @@ pub mod chat_prompts;
 pub mod cli;
 pub mod cli_updates;
 pub mod client;
+pub mod clip_record;
 pub mod cloud_host;
 pub(crate) mod cloud_reconcile;
 pub mod connection;

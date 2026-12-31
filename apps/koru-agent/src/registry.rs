@@ -33,7 +33,7 @@
 //! In memory only. Nothing that describes what is *running* belongs on a disk.
 
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use koru_store_core::ids::{ProfileId, WorkspaceId};
 
@@ -74,15 +74,45 @@ pub struct OpenWorkspace {
     pub label: String,
 }
 
-#[derive(Default)]
 pub struct Registry {
     entries: HashMap<ConnectionId, Shell>,
     /// One counter for both stamps, so an `Active` and a connection can always
     /// be ordered against each other.
     seq: u64,
-    /// The workspace in front, and since when this Agent has known it — what
-    /// [`Self::clip_target`] answers. Refreshed after every change below.
-    front: Option<(ProfileId, WorkspaceId, Instant)>,
+    /// The workspace last in front, and the computer's since-start reading
+    /// when it became so: what [`Self::clip_target`] answers. Refreshed after
+    /// every change below, and **kept when the last window closes**: it is
+    /// what was last in front, not what is running.
+    front: Option<Front>,
+    /// Whether `front` changed since [`Self::take_changed`] last asked.
+    changed: bool,
+    /// The since-start clock ([`crate::clip_record::since_start`]); a fake in
+    /// tests.
+    clock: fn() -> Option<Duration>,
+}
+
+impl Default for Registry {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::new(),
+            seq: 0,
+            front: None,
+            changed: false,
+            clock: crate::clip_record::since_start,
+        }
+    }
+}
+
+/// The workspace last brought to the front (web clipper TECHNICAL §10,
+/// "Which workspace").
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Front {
+    pub profile: ProfileId,
+    pub workspace: WorkspaceId,
+    pub workspace_name: String,
+    /// The computer's time since it started, when this became the front.
+    /// `None` when the clock could not be read, or a record had no reading.
+    pub since_start: Option<Duration>,
 }
 
 /// The web clipper's answer: the workspace last brought to the front, and
@@ -98,6 +128,31 @@ pub struct ClipTarget {
 impl Registry {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A registry reading `clock` for the since-start time: for tests.
+    pub fn with_clock(clock: fn() -> Option<Duration>) -> Self {
+        Self {
+            clock,
+            ..Self::default()
+        }
+    }
+
+    /// What was last in front before this Agent started, from its record.
+    /// Any window that says what it shows takes over from it.
+    pub fn remember(&mut self, front: Front) {
+        if self.front.is_none() {
+            self.front = Some(front);
+        }
+    }
+
+    /// The front, once each time it changes: for the Agent to write down,
+    /// off its loop.
+    pub fn take_changed(&mut self) -> Option<Front> {
+        if !std::mem::take(&mut self.changed) {
+            return None;
+        }
+        self.front.clone()
     }
 
     fn tick(&mut self) -> u64 {
@@ -254,34 +309,56 @@ impl Registry {
         gone
     }
 
-    /// Restart the clock only when the workspace in front is a different one.
-    /// Another window on the same workspace coming forward is not a change of
-    /// destination.
+    /// Take a new reading only when the workspace in front is a different
+    /// one. Another window on the same workspace coming forward is not a
+    /// change of destination, and a renamed workspace is the same one. With
+    /// no window left, the last front stays.
     fn refresh_front(&mut self) {
-        let now = self
+        let Some((profile, workspace, name)) = self
             .most_recent()
-            .map(|shell| (shell.profile, shell.workspace));
-        match (now, self.front) {
-            (Some(now), Some((profile, workspace, _))) if now == (profile, workspace) => {}
-            (Some((profile, workspace)), _) => {
-                self.front = Some((profile, workspace, Instant::now()));
+            .map(|shell| (shell.profile, shell.workspace, shell.workspace_name.clone()))
+        else {
+            return;
+        };
+        match &mut self.front {
+            Some(front) if (front.profile, front.workspace) == (profile, workspace) => {
+                if !name.is_empty() && front.workspace_name != name {
+                    front.workspace_name = name;
+                    self.changed = true;
+                }
             }
-            (None, _) => self.front = None,
+            _ => {
+                self.front = Some(Front {
+                    profile,
+                    workspace,
+                    workspace_name: name,
+                    since_start: (self.clock)(),
+                });
+                self.changed = true;
+            }
         }
     }
 
     /// Where a web clip would go: the workspace last in front, and for how
-    /// long. From memory alone, so it is safe on the event loop. `None` when no
-    /// window has said what it shows. In slice 1 a closed window takes its
-    /// answer with it; remembering one past the window is Increment 7.
-    pub fn clip_target(&self, now: Instant) -> Option<ClipTarget> {
-        let (profile, workspace, since) = self.front?;
-        let shell = self.most_recent()?;
+    /// long (TECHNICAL §10's table). From memory alone, so it is safe on the
+    /// event loop. `None` when nothing has ever been in front.
+    ///
+    /// **Never longer than the truth:** a reading later than the clock now
+    /// means the computer restarted since, and then the change is older than
+    /// the computer's whole running time, which is the answer. No reading,
+    /// or no clock, answers 0.
+    pub fn clip_target(&self) -> Option<ClipTarget> {
+        let front = self.front.as_ref()?;
+        let settled_for = match (front.since_start, (self.clock)()) {
+            (Some(then), Some(now)) if then <= now => now - then,
+            (Some(_), Some(now)) => now,
+            _ => Duration::ZERO,
+        };
         Some(ClipTarget {
-            profile,
-            workspace,
-            workspace_name: shell.workspace_name.clone(),
-            settled_for: now.saturating_duration_since(since),
+            profile: front.profile,
+            workspace: front.workspace,
+            workspace_name: front.workspace_name.clone(),
+            settled_for,
         })
     }
 
